@@ -221,6 +221,31 @@ class AgentRunRegistryTests(unittest.TestCase):
             self.assertEqual(first["run_id"], completed["run_id"])
             self.assertEqual("running", [run for run in active_runs(project) if run["run_id"] == second["run_id"]][0]["state"])
 
+    def test_supersession_recovers_only_a_proven_original_darwin_process(self) -> None:
+        recorded = {"pid": 101, "start_token": ""}
+        for pid, token, successor, recovered in (
+            (101, "1700000000-0", "next", True),
+            (101, "4102444800-0", "next", False),
+            (102, "1700000000-0", "next", False),
+            (101, "invalid", "next", False),
+            (101, "1700000000-0", "", False),
+        ):
+            with self.subTest(pid=pid, token=token, successor=successor), tempfile.TemporaryDirectory() as directory:
+                project = Path(directory)
+                evidence = project / ".moru" / "preflight.json"
+                with patch.object(agent_run_registry, "process_owner", return_value=recorded):
+                    run = register_run(project, evidence, {"command": "task"}, {})
+                current = {"pid": pid, "start_token": token}
+                with patch.object(agent_run_registry.sys, "platform", "darwin"), patch.object(
+                    agent_run_registry, "process_owner", return_value=current
+                ):
+                    result = agent_run_registry.cancel_active_run_if_current(
+                        project, evidence, run_id=run["run_id"],
+                        expected_resume_generation=0, expected_started_at=run["started_at"],
+                        superseded_by=successor,
+                    )
+                self.assertEqual(recovered, result is not None)
+
     def test_conditional_cancel_preserves_a_run_that_already_completed(self) -> None:
         """A superseding caller must not rewrite a terminal result."""
 

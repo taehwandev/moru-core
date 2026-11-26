@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -358,7 +359,12 @@ def cancel_active_run_if_current(
             return None
         if target.get("started_at") != expected_started_at:
             return None
-        if not _closeout_owner_matches(target) and not (
+        same_original_owner = (
+            bool(superseded_by)
+            and expected_resume_generation == 0
+            and _darwin_owner_predates_registration(target)
+        )
+        if not same_original_owner and not _closeout_owner_matches(target) and not (
             target.get("state") not in ACTIVE_RUN_STATES
             and owner_death_is_proven(target.get("owner"))
         ):
@@ -442,6 +448,27 @@ def paused_run_is_owned(run: dict[str, Any]) -> bool:
     """
 
     return run.get("state") in {"blocked", "interrupted"} and _closeout_owner_matches(run)
+
+
+def _darwin_owner_predates_registration(run: dict[str, Any]) -> bool:
+    """Recover a missing birth token only if this PID already existed at registration."""
+    if sys.platform != "darwin":
+        return False
+    owner = run.get("owner")
+    if not is_recorded_owner(owner) or owner.get("start_token") != "":
+        return False
+    current = process_owner()
+    if current.get("pid") != owner["pid"]:
+        return False
+    token = re.fullmatch(r"([1-9][0-9]{0,10})-([0-9]{1,6})", current.get("start_token") or "")
+    if token is None:
+        return False
+    try:
+        birth = datetime.fromtimestamp(int(token[1]), timezone.utc).replace(microsecond=int(token[2]))
+        registered = datetime.fromisoformat(run["started_at"])
+        return registered.tzinfo is not None and birth < registered
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return False
 
 
 def _closeout_owner_matches(run: dict[str, Any]) -> bool:
