@@ -75,7 +75,8 @@
       57,
       58,
       63,
-      65
+      65,
+      66
     ],
     "external_boundary": [
       53
@@ -931,10 +932,20 @@
       "entry_aliases": "Direct available/start/stop CLI",
       "remaining": "Port helper discovery, arguments, bounded app session start/stop and error handling. Verify with a synthetic app helper and complete platform and installed acceptance.",
       "verification": {}
+    },
+    {
+      "id": "scripts/agent_sub_run.py",
+      "inventory_id": 66,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct start/status/stop/inbox/inbox-done CLI",
+      "remaining": "Port the lead-side request writer, receipt and run-state reads, inbox and done markers, arguments and errors. Moru Control owns process execution. Verify against synthetic HQ state in tests/test_agent_sub_run.py and complete platform and installed acceptance.",
+      "verification": {}
     }
   ],
   "unmigrated_python_sources": [
     "scripts/agent_app_worker.py",
+    "scripts/agent_sub_run.py",
     "scripts/support/native_memory_context.py",
     "scripts/agent_behavior_eval.py",
     "scripts/agent_behavior_trace.py",

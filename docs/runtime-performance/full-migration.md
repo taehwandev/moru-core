@@ -10,8 +10,8 @@ type: ai-generated
 
 On 2026-11-06 the user explicitly requested a Goal covering all remaining
 migration work. The [execution inventory](../native-runtime-migration.md)
-currently contains 65 units: 31 primary entry boundaries and 34 ancillary CLIs.
-Unit 65 covers the subsequently added app worker CLI.
+currently contains 66 units: 31 primary entry boundaries and 35 ancillary CLIs.
+Units 65 and 66 cover the app worker and headless sub-run CLIs.
 Exact main-guard checks found owners absent from the 56-row
 snapshot; they are appended as 57–64 without changing existing IDs or excluding
 their already-owned Python responsibilities.
@@ -68,7 +68,7 @@ the Wikimap search path still requires the upstream Python interpreter.
 | Frequent callbacks | 12 | Pretool, prompt/mailbox, Stop, continuation, renderer and ingress paths |
 | State and observability | 10 | Mailboxes, cards, memory, snapshots, recovery and HQ reports |
 | Lifecycle and dispatch | 14 | Admission, hooks, finish, loops, routing, discovery and setup |
-| Owned tooling | 28 | Remaining direct CLIs and their owned supporting code |
+| Owned tooling | 29 | Remaining direct CLIs and their owned supporting code |
 | External boundary | 1 | Wikimap ownership and native replacement/adapter decision |
 
 These waves partition the current inventory and order investigation; they do
