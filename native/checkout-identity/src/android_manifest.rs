@@ -66,8 +66,9 @@ fn walk(root: &Path, directory: &Path, files: &mut BTreeSet<String>) -> io::Resu
         let path = entry.path();
         if snapshot_file(&path)? {
             let relative = path.strip_prefix(root).map_err(io::Error::other)?;
-            let relative = relative.to_str().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 snapshot path"))?;
-            if relevant(relative) { files.insert(relative.to_owned()); }
+            if let Some(relative) = relevant_path(relative)? {
+                files.insert(relative.to_owned());
+            }
         }
         // pathlib rglob does not descend through directory symlinks.
         if entry.file_type()?.is_dir() { walk(root, &path, files)?; }
@@ -79,6 +80,19 @@ fn relevant(path: &str) -> bool {
     matches!(path.rsplit('/').next().unwrap_or(""), "SKILL.md" | "README.md" | "INDEX.md" |
         "CONTRIBUTING.md" | "AGENTS.md" | "CLAUDE.md" | "skills.schema.json")
         || path.contains("/references/") || path.starts_with("docs/")
+}
+
+fn relevant_path(path: &Path) -> io::Result<Option<&str>> {
+    // The coverage rules match only ASCII. A non-UTF-8 path needs compatibility
+    // formatting only if it will appear in the result.
+    match path.to_str() {
+        Some(path) => Ok(relevant(path).then_some(path)),
+        None if relevant(&path.to_string_lossy()) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "non-UTF-8 snapshot path",
+        )),
+        None => Ok(None),
+    }
 }
 
 fn snapshot_file(path: &Path) -> io::Result<bool> {
@@ -117,7 +131,7 @@ fn doc_candidates(text: &str) -> impl Iterator<Item = &str> {
 fn listed(text: &str, root: &Path) -> io::Result<BTreeSet<String>> {
     let mut result = BTreeSet::new();
     for candidate in doc_candidates(text) {
-        if snapshot_file(&root.join(candidate))? {
+        if !candidate.contains('\0') && snapshot_file(&root.join(candidate))? {
             result.insert(candidate.to_owned());
         }
     }
@@ -237,6 +251,30 @@ mod tests {
             assert_eq!(doc_candidates(text).collect::<Vec<_>>().as_slice(), *expected, "{text:?}");
         }
     }
+
+    #[test]
+    fn listed_paths_with_nul_are_ignored() {
+        let fixture = Fixture::new();
+        fixture.write("README.md", "");
+        let paths = listed("`README.md` `invalid\0name.md`", &fixture.0).unwrap();
+        assert_eq!(paths, BTreeSet::from(["README.md".to_owned()]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn irrelevant_paths_with_non_utf8_names_are_ignored() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let irrelevant = Path::new(OsStr::from_bytes(b"image-\xff.png"));
+        assert_eq!(relevant_path(irrelevant).unwrap(), None);
+
+        let relevant = Path::new(OsStr::from_bytes(b"docs/image-\xff.png"));
+        assert_eq!(
+            relevant_path(relevant).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn path_probe_distinguishes_missing_files_from_indeterminate_errors() {
