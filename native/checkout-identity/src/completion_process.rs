@@ -214,7 +214,7 @@ mod status_trend_stamp;
 #[path = "status_trend_run_files.rs"]
 mod status_trend_run_files;
 #[path = "path_claim_scan.rs"]
-mod path_claim_scan;
+pub(crate) mod path_claim_scan;
 #[path = "path_claim_wait.rs"]
 mod path_claim_wait;
 #[path = "path_claim_release.rs"]

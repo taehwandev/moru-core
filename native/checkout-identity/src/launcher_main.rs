@@ -71,7 +71,6 @@ mod figma_validation_report;
 mod gitrun;
 mod launcher_backend;
 mod literal_args;
-mod live_web_check_cli;
 mod live_web_check_lookup;
 mod legacy_publication_head;
 mod local_delivery_identity;
@@ -119,6 +118,7 @@ mod darwin_process;
 mod runtime_identity;
 mod overhead_text;
 mod overhead_timings;
+mod path_claims_cli;
 mod pending_publication_partition;
 mod pending_publication_cli;
 mod pending_publication_receipt;
@@ -223,7 +223,7 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     Some(match args.first().and_then(|arg| arg.to_str())? {
         "--setup-probe" => codex_statusline::CodexStatusLine::run(launcher, args),
         "loop" => finish(loop_status::LoopStatus::run(launcher, &args[1..])?),
-        "path-claims" => finish(live_web_check_cli::LiveWebCheckCli::run(launcher, args)?),
+        "path-claims" => finish(path_claims_cli::PathClaimsCli::run(launcher, args)?),
         "codex-statusline-setup" => {
             finish(codex_statusline::CodexStatusLine::setup(launcher, &args[1..])?)
         }

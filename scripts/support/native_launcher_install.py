@@ -85,7 +85,7 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                 claude-pretool-gate|codex-pretool-gate|mailbox-hook|claude-stop-gate|codex-stop-gate) ;;
                 execution-capsule|lessons-compact|smoke-checks|microsoft-decision|codex-statusline-setup) ;;
                 path-claims)
-                    if [ "${2-}" != check ]; then
+                    if [ "${2-}" != check ] && [ "${2-}" != status ]; then
                         exec python3 "$0" "$@"
                     fi
                     ;;

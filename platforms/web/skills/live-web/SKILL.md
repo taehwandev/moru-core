@@ -32,7 +32,7 @@ editing the same project.
   names no source; find the owner from the component, text or selector.
 - The area the user assigned to you in the prompt, such as a folder or a set
   of components.
-- Current claims: `python3 <MORU_ROOT>/scripts/path_claims.py status --project <PROJECT>`.
+- Current claims: `<MORU_LAUNCHER> path-claims status --project <PROJECT>`.
 
 ## Process
 
@@ -92,7 +92,7 @@ editing the same project.
 
 - `<MORU_LAUNCHER> path-claims check --project <PROJECT> --files <changed files>` exits 0
   for the last save.
-- `path_claims.py status --project <PROJECT>` shows none of your claims after
+- `<MORU_LAUNCHER> path-claims status --project <PROJECT>` shows none of your claims after
   release.
 - The changed element still matches the reference's selector and text, or the
   new text the user asked for.

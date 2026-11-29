@@ -64,6 +64,40 @@ class NativeStableLauncherTests(unittest.TestCase):
         expected = rows(invoke(PYTHON, request(self.git.main), backend="python"))
         self.assertEqual(expected, rows(self.run_cli("checkout-identity", data=request(self.git.main), path=empty)))
 
+    def test_path_claims_status_runs_without_python_and_preserves_cleanup(self):
+        from datetime import datetime, timedelta, timezone
+
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        project = self.base / "web project"
+        project.mkdir()
+        args = ("path-claims", "status", "--project", str(project))
+        with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+            result = self.run_cli(*args, "--json", path=empty)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"[]\n", b""))
+            claims = project / ".moru/claims"
+            claims.mkdir(parents=True)
+            path = claims / "header.json"
+            now = datetime.now(timezone.utc)
+            claim = {
+                "path": "src/Header.tsx",
+                "holder": "tester",
+                "since": now.isoformat(timespec="seconds"),
+                "expires": (now + timedelta(minutes=5)).isoformat(timespec="seconds"),
+            }
+            path.write_text(json.dumps(claim), encoding="utf-8")
+            result = self.run_cli(*args, "--json", path=empty)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(json.loads(result.stdout), [claim])
+            result = self.run_cli(*args, path=empty)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertIn(b"held by tester since", result.stdout)
+            claim["expires"] = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+            path.write_text(json.dumps(claim), encoding="utf-8")
+            result = self.run_cli(*args, "--json")
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"[]\n", b""))
+            self.assertFalse(path.exists())
+
     def test_path_claims_check_runs_without_python(self):
         empty = self.base / "empty-path"
         empty.mkdir()
