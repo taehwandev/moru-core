@@ -159,7 +159,8 @@ class AgentHqReportTests(unittest.TestCase):
                 self.assertEqual(encoded, hq._bound_payload(payload))
             self.assertEqual(expected, payload)
             self.assertEqual("a" * 60, payload["result"])
-            self.assertEqual("한" * 56 + "...", payload["evidence"])
+            self.assertEqual("한" * 58 + "\u2026", payload["evidence"])
+            self.assertEqual(expected["projectId"], payload["projectId"])
 
     def test_native_decision_and_finish_write_exact_python_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -401,8 +402,43 @@ class AgentHqReportTests(unittest.TestCase):
             self.assertEqual(payload["schema"], 1)
             self.assertEqual(payload["runId"], "hq-oversized-1")
             self.assertEqual(payload["status"], "finished")
-            self.assertTrue(payload["result"].endswith("..."))
-            self.assertTrue(payload["evidence"].endswith("..."))
+            self.assertTrue(payload["result"].endswith("\u2026"))
+            self.assertTrue(payload["evidence"].endswith("\u2026"))
+            self.assertEqual("bounded-app", payload["projectId"])
+
+    def test_korean_decision_keeps_ids_and_question_within_the_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            project = Path(tmp) / "app"
+            project.mkdir()
+            env = {"MORU_HQ_RUN_ID": "hq-ko-1", "MORU_HQ_PROJECT_ID": "proj-ko", "MORU_HQ_TASK_ID": "task-ko"}
+            for question, options in (
+                ("결제 모듈을 새 API로 바꿀까요? " * 40, ["가" * 60, "나" * 60, "다" * 60]),
+                ("배포할까요?", ["예", "아니요"]),
+                ("질문 " * 2000, []),
+            ):
+                with self.subTest(question=question[:10], options=len(options)):
+                    path = hq.emit_hq_decision_report(project=project, question=question, evidence="근거 " * 300,
+                                                      options=options, result="결과 " * 300, env=env)
+                    raw = path.read_bytes()
+                    self.assertLessEqual(len(raw), MAX_REPORT_BYTES)
+                    data = json.loads(raw.decode("utf-8"))
+                    self.assertEqual(("hq-ko-1", "proj-ko", "task-ko"),
+                                     (data["runId"], data["projectId"], data["taskId"]))
+                    asked = " ".join(question.split())
+                    if len(asked.encode("utf-8")) <= hq.QUESTION_FLOOR_BYTES:
+                        self.assertEqual(asked, data["decisionNeeded"])
+                        self.assertEqual(options, data["decisionOptions"])
+                    else:
+                        self.assertTrue(data["decisionNeeded"].endswith("\u2026"))
+                        self.assertTrue(asked.startswith(data["decisionNeeded"][:-1]))
+                        self.assertGreater(len(data["decisionNeeded"]), 20)
+                    for key in ("result", "evidence", "operatorLabel"):
+                        self.assertTrue(data[key])
+
+    def test_trim_keeps_utf8_character_boundaries(self) -> None:
+        self.assertEqual("가나", hq._trim_utf8("가나", 6))
+        self.assertEqual("가\u2026", hq._trim_utf8("가나다", 8))
+        self.assertEqual("가\u2026", hq._trim_utf8("가나다", 1))
 
     def test_unsafe_run_ids_are_rejected_without_writing(self) -> None:
         unsafe_ids = [

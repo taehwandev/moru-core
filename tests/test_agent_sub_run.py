@@ -104,6 +104,49 @@ class SubRunTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sub.mark_inbox_done(self.project, "leadreq-zzz")
 
+    def test_inbox_done_records_summary_and_state(self):
+        inbox = self.hq / "lead-inbox"
+        inbox.mkdir(parents=True)
+        for item in ("leadreq-a", "leadreq-b", "leadreq-c"):
+            (inbox / f"{item}.json").write_text(json.dumps({"id": item, "title": item, "request": "do it"}))
+        sub.mark_inbox_done(self.project, "leadreq-a", summary="  장바구니 수정 완료, 테스트 통과  ")
+        done = json.loads((inbox / "leadreq-a.done.json").read_text(encoding="utf-8"))
+        self.assertEqual({"schema", "id", "state", "summary", "doneAt"}, set(done))
+        self.assertEqual(("leadreq-a", "done", "  장바구니 수정 완료, 테스트 통과  "),
+                         (done["id"], done["state"], done["summary"]))
+        brief = self.project / "summary.txt"
+        brief.write_text("가" * 5000, encoding="utf-8")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = sub.main(["--project", str(self.project), "inbox-done", "--id", "leadreq-b",
+                             "--summary-file", str(brief), "--state", "failed"])
+        self.assertEqual(0, code)
+        done = json.loads((inbox / "leadreq-b.done.json").read_text(encoding="utf-8"))
+        self.assertEqual("failed", done["state"])
+        self.assertEqual(sub.MAX_SUMMARY_CHARS, len(done["summary"]))
+        self.assertTrue(done["summary"].endswith("\u2026"))
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(0, sub.main(["--project", str(self.project), "inbox-done", "--id", "leadreq-c"]))
+        done = json.loads((inbox / "leadreq-c.done.json").read_text(encoding="utf-8"))
+        self.assertEqual(("done", ""), (done["state"], done["summary"]))
+        self.assertEqual([], sub.open_inbox(self.project))
+        with self.assertRaises(ValueError):
+            sub.mark_inbox_done(self.project, "leadreq-a", state="later")
+
+    def test_isolation_is_recorded_and_defaults_to_worktree(self):
+        default = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0)
+        chosen = sub.request_sub_run(self.project, "codex", "x", environ={}, wait_seconds=0, isolation="readonly")
+        folder = self.hq / "sub-requests"
+        self.assertEqual("worktree", json.loads((folder / f"{default['reqId']}.json").read_text())["isolation"])
+        self.assertEqual("readonly", json.loads((folder / f"{chosen['reqId']}.json").read_text())["isolation"])
+        with self.assertRaises(ValueError):
+            sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0, isolation="sandbox")
+        with patch("sys.stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = sub.main(["--project", str(self.project), "start", "--runtime", "agy", "--brief-file", "-",
+                             "--wait", "0", "--isolation", "shared"])
+        self.assertEqual(0, code)
+        recorded = sorted(json.loads(p.read_text())["isolation"] for p in folder.glob("subreq-*.json"))
+        self.assertEqual(["readonly", "shared", "worktree"], recorded)
+
     def test_cli_start_reads_the_brief_from_stdin(self):
         self.control_accepts(run_id="hqrun-cli")
         out = io.StringIO()

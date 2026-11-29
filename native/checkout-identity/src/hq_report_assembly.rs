@@ -129,8 +129,7 @@ pub(super) fn assemble(request: &Value, decision: bool) -> Option<Value> {
         if !decision || encoded.len() <= 500 {
             return Some(result);
         }
-        // Remove the next option from the already-truncated report.
-        payload = serde_json::from_str(encoded).ok()?;
+        // Drop the next option from the untrimmed report so the question keeps its floor.
         if payload["decisionOptions"].as_array_mut()?.pop().is_none() {
             return Some(json!({"skipped":true}));
         }

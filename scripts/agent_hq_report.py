@@ -26,10 +26,15 @@ from support.native_probe_transport import NativeProbe
 SCHEMA_VERSION = 1
 MAX_REPORT_BYTES = 500
 _SAFE_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$")
-_PRIMARY_SHRINK_FIELDS = ("evidence", "result", "decisionNeeded")
+# Only these texts shrink to fit the cap; runId, projectId and taskId are never
+# touched, so a multi-byte (for example Korean) question cannot blank them.
+_SHRINK_FIELDS = ("evidence", "result", "decisionNeeded", "operatorLabel")
+_ELLIPSIS = "\u2026"
+# A decision question keeps at least this many bytes while other text or
+# options can give way; options are dropped before the question shrinks further.
+QUESTION_FLOOR_BYTES = 180
 MAX_DECISION_OPTIONS = 3
 MAX_OPTION_CHARS = 60
-_FALLBACK_SHRINK_FIELDS = ("operatorLabel", "taskId", "projectId")
 
 
 def _one_line(value: Any) -> str:
@@ -116,8 +121,9 @@ def _bound_payload(payload: dict[str, Any], max_bytes: int = MAX_REPORT_BYTES) -
         except (ValueError, UnicodeError, RecursionError):
             bounded = None
         if isinstance(bounded, dict) and list(bounded) == list(payload):
-            mutable = _PRIMARY_SHRINK_FIELDS + _FALLBACK_SHRINK_FIELDS
-            if all(bounded[key] == value or (key in mutable and isinstance(bounded[key], str))
+            mutable = _SHRINK_FIELDS
+            if all(bounded[key] == value or (key in mutable and isinstance(bounded[key], str)
+                                             and bool(bounded[key]) == bool(value))
                    for key, value in payload.items()):
                 for key in mutable:
                     if key in bounded and bounded[key] != payload[key]:
@@ -126,28 +132,48 @@ def _bound_payload(payload: dict[str, Any], max_bytes: int = MAX_REPORT_BYTES) -
     return _bound_payload_reference(payload, max_bytes)
 
 
+def _trim_utf8(text: str, max_bytes: int) -> str:
+    """Cut at a character boundary to at most max_bytes UTF-8 bytes, ending in an ellipsis.
+
+    At least the first character is kept, so a trimmed field is never blank.
+    """
+    if len(text.encode("utf-8")) <= max_bytes:
+        return text
+    budget = max_bytes - len(_ELLIPSIS.encode("utf-8"))
+    used = 0
+    kept = []
+    for char in text:
+        size = len(char.encode("utf-8"))
+        if used + size > budget:
+            break
+        kept.append(char)
+        used += size
+    return ("".join(kept).rstrip() or text[0]) + _ELLIPSIS
+
+
 def _bound_payload_reference(payload: dict[str, Any], max_bytes: int = MAX_REPORT_BYTES) -> bytes:
+    decision = payload.get("status") == "decision_needed"
+    encoded = _shrink_to_fit(payload, max_bytes, {"decisionNeeded": QUESTION_FLOOR_BYTES} if decision else {})
+    if decision and not payload.get("decisionOptions") and len(encoded) > max_bytes:
+        # Only once every option is gone may the question shrink below its floor.
+        encoded = _shrink_to_fit(payload, max_bytes, {})
+    return encoded
+
+
+def _shrink_to_fit(payload: dict[str, Any], max_bytes: int, floors: dict[str, int]) -> bytes:
     encoded = _encode_compact(payload)
     while len(encoded) > max_bytes:
-        field = max(
-            _PRIMARY_SHRINK_FIELDS,
-            key=lambda key: len(str(payload.get(key) or "")),
-        )
-        if not payload.get(field):
-            field = max(
-                _FALLBACK_SHRINK_FIELDS,
-                key=lambda key: len(str(payload.get(key) or "")),
-            )
-            if not payload.get(field):
-                break
-        current = str(payload[field])
-        overflow = len(encoded) - max_bytes
-        drop = max(1, overflow // 3) if overflow > 6 else 1
-        target_len = max(0, len(current) - drop)
-        if target_len >= 4:
-            payload[field] = current[: target_len - 3].rstrip() + "..."
-        else:
-            payload[field] = current[:target_len]
+        sizes = {key: len(payload[key].encode("utf-8")) for key in _SHRINK_FIELDS
+                 if isinstance(payload.get(key), str) and payload[key]}
+        shrinkable = [key for key, size in sizes.items()
+                      if len(_trim_utf8(payload[key], floors.get(key, 1)).encode("utf-8")) < size]
+        if not shrinkable:
+            break
+        field = max(shrinkable, key=lambda key: sizes[key])
+        current = sizes[field]
+        others = max((sizes[key] for key in shrinkable if key != field), default=0)
+        target = max(floors.get(field, 1), current - (len(encoded) - max_bytes), min(others, current - 1))
+        payload[field] = _trim_utf8(payload[field], target)
         encoded = _encode_compact(payload)
     return encoded
 
@@ -235,7 +261,9 @@ def _native_assembly(operation, request):
             or record.get("runId") != request["run_id"]
             or record.get("finishedAt") != request["finished_at"] or record.get("schema") != SCHEMA_VERSION
             or record.get("status") != ("decision_needed" if decision else "finished")
-            or (decision and len(encoded) > MAX_REPORT_BYTES)):
+            or (decision and len(encoded) > MAX_REPORT_BYTES)
+            or not record["projectId"] or not record["taskId"]
+            or (decision and not record["decisionNeeded"])):
         return None
     return encoded
 
@@ -386,13 +414,13 @@ def _decision_bytes_reference(project, environ, run_id, question, evidence, opti
         "decisionOptions": choices[:MAX_DECISION_OPTIONS],
         "finishedAt": finished_at if finished_at is not None else int(time.time() * 1000),
     }
-    encoded = _bound_payload(payload, MAX_REPORT_BYTES)
-    while len(encoded) > MAX_REPORT_BYTES and payload["decisionOptions"]:
-        payload["decisionOptions"].pop()
-        encoded = _bound_payload(payload, MAX_REPORT_BYTES)
-    if len(encoded) > MAX_REPORT_BYTES:
-        return None
-    return encoded
+    # Drop options from the untrimmed report until the question fits above its floor.
+    for keep in range(len(payload["decisionOptions"]), -1, -1):
+        encoded = _bound_payload({**payload, "decisionOptions": payload["decisionOptions"][:keep]},
+                                 MAX_REPORT_BYTES)
+        if len(encoded) <= MAX_REPORT_BYTES:
+            return encoded
+    return None
 
 
 def emit_hq_report_for_finish(

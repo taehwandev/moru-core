@@ -1,6 +1,7 @@
-"""Let a project lead start, watch and stop headless sub runs through Moru Control.
+"""Let a project lead start, watch and stop sub runs through Moru Control.
 
-Owner: lead-side request writer for headless sub runs and the lead inbox.
+Owner: lead-side request writer for sub runs and the lead inbox. With the Moru
+app, Moru Control shows each sub run as a visible terminal beside the owner.
 Allowed imports: standard library only.
 Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never
 spawns an agent itself. Moru Control owns the process (it also recovers
@@ -35,6 +36,9 @@ RUNTIMES = ("claude", "codex", "agy")
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
 MAX_JSON_BYTES = 256 * 1024
 MAX_PROMPT_CHARS = 20000
+ISOLATIONS = ("worktree", "readonly", "shared")
+DONE_STATES = ("done", "failed")
+MAX_SUMMARY_CHARS = 4000
 
 
 def _now() -> str:
@@ -97,17 +101,22 @@ def _id_or_none(value: str | None) -> str | None:
 
 
 def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[str, str] | None = None,
-                    wait_seconds: float = 10.0, poll: float = 0.2) -> dict[str, Any]:
-    """Write one sub request and wait briefly for Moru Control to accept it."""
+                    wait_seconds: float = 10.0, poll: float = 0.2, isolation: str = "worktree") -> dict[str, Any]:
+    """Write one sub request and wait briefly for Moru Control to accept it.
+
+    `isolation` only records the choice; Moru Control creates any worktree.
+    """
     environ = dict(os.environ) if environ is None else environ
     if runtime not in RUNTIMES:
         raise ValueError(f"runtime must be one of {', '.join(RUNTIMES)}")
+    if isolation not in ISOLATIONS:
+        raise ValueError(f"isolation must be one of {', '.join(ISOLATIONS)}")
     if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
         raise ValueError("brief must be non-empty and at most 20000 characters")
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
     request = {
-        "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt,
+        "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
         "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
         "parentRunId": _id_or_none(environ.get("MORU_RUN_ID")),
         "moruTaskId": _id_or_none(lead.get("taskId")),
@@ -172,20 +181,28 @@ def open_inbox(project: Path) -> list[dict[str, Any]]:
     return items
 
 
-def mark_inbox_done(project: Path, item_id: str) -> dict[str, Any]:
+def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: str = "done") -> dict[str, Any]:
+    """Close one lead inbox request with its outcome for Moru Control to relay."""
     if not _id_or_none(item_id) or not (_hq(project) / "lead-inbox" / f"{item_id}.json").is_file():
         raise ValueError("no such lead inbox item")
+    if state not in DONE_STATES:
+        raise ValueError(f"state must be one of {', '.join(DONE_STATES)}")
+    # Kept exactly as written (line breaks included); only an over-long summary is cut, at its end.
+    if len(summary) > MAX_SUMMARY_CHARS:
+        summary = summary[:MAX_SUMMARY_CHARS - 1] + "\u2026"
     _write_atomic(_hq(project) / "lead-inbox" / f"{item_id}.done.json",
-                  {"schema": 1, "id": item_id, "doneAt": _now(), "by": "lead"})
-    return {"id": item_id, "done": True}
+                  {"schema": 1, "id": item_id, "state": state, "summary": summary, "doneAt": _now()})
+    return {"id": item_id, "done": True, "state": state}
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Headless sub runs and inbox for a Moru project lead.")
+    parser = argparse.ArgumentParser(description="Sub runs and inbox for a Moru project lead.")
     parser.add_argument("--project", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
-    start = sub.add_parser("start", help="start one headless sub run through Moru Control")
+    start = sub.add_parser("start", help="start one sub run through Moru Control")
     start.add_argument("--runtime", required=True, choices=RUNTIMES)
+    start.add_argument("--isolation", choices=ISOLATIONS, default="worktree",
+                       help="recorded for Moru Control, which creates any worktree (default worktree)")
     start.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
     start.add_argument("--wait", type=float, default=10.0)
     status = sub.add_parser("status", help="state of a sub run or request")
@@ -197,12 +214,17 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("inbox", help="open requests the secretary handed to this lead")
     done = sub.add_parser("inbox-done", help="mark a lead inbox request handled")
     done.add_argument("--id", required=True)
+    summary = done.add_mutually_exclusive_group()
+    summary.add_argument("--summary", help="what was done (up to 4000 characters)")
+    summary.add_argument("--summary-file", help="summary file, or - for stdin")
+    done.add_argument("--state", choices=DONE_STATES, default="done")
     args = parser.parse_args(argv)
     try:
         project = resolve_project(args.project)
         if args.action == "start":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
-            result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=max(0.0, args.wait))
+            result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=max(0.0, args.wait),
+                                          isolation=args.isolation)
         elif args.action == "status":
             result = run_status(project, args.run_id) if args.run_id else request_status(project, args.req_id)
         elif args.action == "stop":
@@ -210,7 +232,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "inbox":
             result = open_inbox(project)
         else:
-            result = mark_inbox_done(project, args.id)
+            if args.summary_file:
+                text = sys.stdin.read() if args.summary_file == "-" else Path(args.summary_file).read_text(encoding="utf-8")
+            else:
+                text = args.summary or ""
+            result = mark_inbox_done(project, args.id, summary=text, state=args.state)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub run {args.action} failed: {error}", file=sys.stderr)
         return 1
