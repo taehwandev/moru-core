@@ -248,6 +248,55 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
         self.assertEqual([{"type": "GRADIENT_LINEAR", "stops": [{"position": 0, "hex": "#FF000000"}],
                            "handlePositions": [], "count": 2, "sources": ["먼저 (background)", "다음 (strokes)"]}], gradients)
 
+    def test_native_effect_candidates_match_reference_order_rounding_and_sources(self):
+        import figma_color_analysis as color
+
+        shadow = {"type": "DROP_SHADOW", "color": {"r": 0, "g": 0, "b": 0, "a": 0.25},
+                  "offset": {"x": 0.0004, "y": 2.675}, "radius": 4.0, "spread": True}
+        nodes = [{"name": "카드", "effects": [shadow, {**shadow, "visible": False}, "skip",
+                                             {"type": "LAYER_BLUR", "radius": 8.123}]},
+                 {"name": "카드", "effects": [{**shadow, "radius": 4}, {"type": "INNER_SHADOW", "color": {"r": 1}}]},
+                 {"effects": [{"type": "BACKGROUND_BLUR"}, {"type": None}, {}]},
+                 {"name": "빈", "effects": {}}, {"name": "", "effects": [{"type": "LAYER_BLUR", "radius": 8.123}]}]
+        with patch.dict(os.environ, {**self.env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
+            expected = color.ColorAnalysis.summarize_effects(nodes)
+        with patch.dict(os.environ, {**self.env, "PATH": str(self.empty_path)}, clear=True), patch.object(
+                color, "_summarize_colors", side_effect=AssertionError("Python colors")), patch.object(
+                color, "_summarize_gradients", side_effect=AssertionError("Python gradients")), patch.object(
+                color, "_summarize_effects", side_effect=AssertionError("Python effects")), patch.object(
+                subprocess, "run", wraps=subprocess.run) as child:
+            colors, gradients, effects = color.ColorAnalysis.summarize_paint_effect_candidates(nodes, {})
+        child.assert_called_once()
+        self.assertEqual("figma-paint-candidates", child.call_args.args[0][-1])
+        self.assertEqual(([], []), (colors, gradients))
+        self.assertEqual(json.dumps(expected, ensure_ascii=False), json.dumps(effects, ensure_ascii=False))
+        self.assertEqual([("DROP_SHADOW", 2, ["카드"]), ("LAYER_BLUR", 2, ["카드"])],
+                         [(row["type"], row["count"], row["sources"]) for row in effects[:2]])
+        self.assertEqual({"type": "DROP_SHADOW", "color": "#00000040", "offsetX": 0, "offsetY": 2.67,
+                          "radius": 4, "spread": None}, {k: effects[0][k] for k in effects[0] if k not in ("count", "sources")})
+        self.assertEqual({"type": "INNER_SHADOW", "color": None, "offsetX": None, "offsetY": None, "radius": None,
+                          "spread": None, "count": 1, "sources": ["카드"]}, effects[2])
+        self.assertEqual([{"type": "BACKGROUND_BLUR", "radius": None, "count": 1, "sources": []},
+                          {"type": None, "count": 1, "sources": []}, {"type": "", "count": 1, "sources": []}], effects[3:])
+
+    def test_native_effect_decline_keeps_native_paint_and_defers_python_effects(self):
+        import figma_color_analysis as color
+
+        red = {"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}
+        for effect in ({"type": "DROP_SHADOW", "offset": None}, {"type": ["DROP_SHADOW"]}):
+            nodes = [{"name": "n", "fills": [red], "effects": [effect]}]
+            with self.subTest(effect=effect), patch.dict(os.environ, {**self.env, "PATH": str(self.empty_path)},
+                                                         clear=True), patch.object(
+                    color, "_summarize_colors", side_effect=AssertionError("Python colors")), patch.object(
+                    color, "_summarize_effects", side_effect=AssertionError("eager Python effects")), patch.object(
+                    subprocess, "run", wraps=subprocess.run) as child:
+                result = color.ColorAnalysis.summarize_paint_effect_candidates(nodes, {})
+            child.assert_called_once()
+            self.assertEqual(([{"hex": "#FF0000", "count": 1, "sources": ["n (fills)"],
+                                "boundVariableNames": [], "boundVariableIds": []}], [], None), result)
+            with self.assertRaises((AttributeError, TypeError)):
+                color.ColorAnalysis.summarize_effects(nodes)
+
     def test_native_text_style_groups_and_code_point_run_boundaries(self):
         import figma_color_analysis as color
         import figma_layout_analysis as layout

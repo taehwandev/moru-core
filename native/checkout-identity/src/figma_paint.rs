@@ -1,4 +1,4 @@
-//! Shared Figma paint projection for rendered nodes and candidate aggregation.
+//! Shared Figma paint projection for rendered nodes, paint and effect candidates.
 use super::number::round_number;
 use crate::python_json::{Number, Object, PythonJson, Value};
 
@@ -120,6 +120,11 @@ fn gradient(paint: &Value, kind: &str) -> Option<Value> {
 pub(super) struct Paint;
 
 impl Paint {
+    /// Python `round_number` over a JSON value: numbers round, anything else is `None`.
+    pub(super) fn rounded(value: &Value) -> Option<Value> {
+        rounded(value)
+    }
+
     pub(super) fn solid(color: &Value, opacity: &Value) -> Option<Option<String>> {
         hex(color, channel(opacity, 1.0)?)
     }

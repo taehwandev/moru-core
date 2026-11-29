@@ -51,6 +51,8 @@ mod paint;
 mod color_candidates;
 #[path = "figma_gradient_candidates.rs"]
 mod gradient_candidates;
+#[path = "figma_effect_candidates.rs"]
+mod effect_candidates;
 #[path = "figma_visibility_inventory.rs"]
 mod visibility_inventory;
 #[path = "figma_plan.rs"]
@@ -133,9 +135,15 @@ impl FigmaProcess {
         let nodes = input.get("nodes")?.as_array()?;
         let colors = color_candidates::summarize(nodes, input.get("variables")?)?;
         let gradients = gradient_candidates::summarize(nodes)?;
+        // A declined effect section keeps native paint results; Python then owns effects alone.
+        let effects = match effect_candidates::summarize(nodes) {
+            Some(rows) => serde_json::Value::String(PythonJson::render(&Value::Array(rows), false, false)?),
+            None => serde_json::Value::Null,
+        };
         Self::receipt(serde_json::json!({
             "colors_json": PythonJson::render(&Value::Array(colors), false, false)?,
             "gradients_json": PythonJson::render(&Value::Array(gradients), false, false)?,
+            "effects_json": effects,
         }))
     }
 

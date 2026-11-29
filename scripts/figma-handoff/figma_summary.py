@@ -119,13 +119,13 @@ def build_summary(
             included_node_ids=rendered_node_ids,
         ),
     }
-    colors, gradients = ColorAnalysis.summarize_paint_candidates(implementation_nodes, parsed_variables)
+    colors, gradients, effects = ColorAnalysis.summarize_paint_effect_candidates(implementation_nodes, parsed_variables)
     summary.update({
         "colors": colors,
         "gradients": gradients,
         "textStyles": ColorAnalysis.summarize_text_styles(implementation_nodes),
         "textRuns": LayoutAnalysis.summarize_text_runs(implementation_nodes),
-        "effects": ColorAnalysis.summarize_effects(implementation_nodes),
+        "effects": ColorAnalysis.summarize_effects(implementation_nodes) if effects is None else effects,
         "layoutMetrics": LayoutAnalysis.summarize_layout_metrics(implementation_nodes),
         "layoutNodes": layout_nodes,
         "implementationInventory": implementation_inventory,

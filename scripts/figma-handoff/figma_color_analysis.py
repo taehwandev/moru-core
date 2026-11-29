@@ -13,8 +13,8 @@ __all__ = ["ColorAnalysis"]
 
 
 def _native_paint_candidates(
-    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any], *, effects: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None] | None:
     if (type(nodes) is not list or not nodes or len(nodes) > 32000
             or any(type(node) is not dict for node in nodes) or type(parsed_variables) is not dict):
         return None
@@ -26,17 +26,25 @@ def _native_paint_candidates(
         variables[key] = [{field: row[field] for field in ("id", "name", "collectionId") if field in row}
                           for row in rows]
     fields = ("name", "background", "fills", "strokes", "backgroundColor", "boundVariables", "boundVariableIds")
+    # Effects travel only on request, so unsupported effect input never declines paint-only callers.
+    fields += ("effects",) if effects else ()
     selected = [{key: node[key] for key in fields if key in node} for node in nodes]
     receipt = _probe("figma-paint-candidates", {"nodes": selected, "variables": variables}, __file__)
-    keys = ("colors_json", "gradients_json")
-    if type(receipt) is not dict or set(receipt) != set(keys) or any(type(receipt[key]) is not str for key in keys):
+    paint_keys = ("colors_json", "gradients_json")
+    # A legacy two-section receipt or a null effect section keeps the native paint rows.
+    if (type(receipt) is not dict or set(receipt) - {"effects_json"} != set(paint_keys)
+            or any(type(receipt[key]) is not str for key in paint_keys)
+            or type(receipt.get("effects_json")) not in (str, type(None))):
         return None
+    effect_text = receipt.get("effects_json") if effects else None
     try:
-        colors, gradients = (json.loads(receipt[key]) for key in keys)
+        colors, gradients = (json.loads(receipt[key]) for key in paint_keys)
+        effect_rows = None if effect_text is None else json.loads(effect_text)
     except (ValueError, RecursionError):
         return None
-    if all(type(rows) is list and all(type(row) is dict for row in rows) for rows in (colors, gradients)):
-        return colors, gradients
+    groups = (colors, gradients) if effect_rows is None else (colors, gradients, effect_rows)
+    if all(type(rows) is list and all(type(row) is dict for row in rows) for rows in groups):
+        return colors, gradients, effect_rows
     return None
 
 
@@ -45,8 +53,22 @@ def _summarize_paint_candidates(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     result = _native_paint_candidates(nodes, parsed_variables)
     if result is not None:
-        return result
+        return result[0], result[1]
     return _summarize_colors(nodes, parsed_variables), _summarize_gradients(nodes)
+
+
+def _summarize_paint_effect_candidates(
+    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None]:
+    """Return colors, gradients and native effects; ``None`` effects defer to the caller.
+
+    Callers compute ``summarize_effects`` at the original summary position when the
+    effect section is absent or declined, which keeps Python exception order intact.
+    """
+    result = _native_paint_candidates(nodes, parsed_variables, effects=True)
+    if result is not None:
+        return result
+    return _summarize_colors(nodes, parsed_variables), _summarize_gradients(nodes), None
 
 
 def _summarize_colors(nodes: list[dict[str, Any]], parsed_variables: dict[str, Any]) -> list[dict[str, Any]]:
@@ -246,4 +268,5 @@ class ColorAnalysis:
     summarize_effects = staticmethod(_summarize_effects)
     summarize_gradients = staticmethod(_summarize_gradients)
     summarize_paint_candidates = staticmethod(_summarize_paint_candidates)
+    summarize_paint_effect_candidates = staticmethod(_summarize_paint_effect_candidates)
     summarize_text_styles = staticmethod(_summarize_text_styles)
