@@ -64,6 +64,30 @@ class NativeStableLauncherTests(unittest.TestCase):
         expected = rows(invoke(PYTHON, request(self.git.main), backend="python"))
         self.assertEqual(expected, rows(self.run_cli("checkout-identity", data=request(self.git.main), path=empty)))
 
+    def test_path_claims_record_runs_without_python_and_appends_once(self):
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        project = self.base / "web project"
+        project.mkdir()
+        log = project / ".moru/live-web/edits.jsonl"
+        args = ("path-claims", "record", "--project", str(project))
+        with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+            result = self.run_cli(
+                *args, "--files", "src/../한.tsx", "./index.tsx", path=empty,
+                MORU_SESSION_ID="fixture",
+            )
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(log.read_bytes(), result.stdout)
+            entry = json.loads(result.stdout)
+            self.assertEqual((entry["session"], entry["files"]), ("fixture", ["한.tsx", "index.tsx"]))
+            self.assertTrue(entry["time"].endswith("+00:00"))
+            rejected = self.run_cli(*args, "--holder", "fixture", "--files", "../outside.tsx", path=empty)
+            self.assertEqual(
+                (rejected.returncode, rejected.stdout, rejected.stderr),
+                (1, b"", b"outside the project: ../outside.tsx\n"),
+            )
+            self.assertEqual(log.read_bytes(), result.stdout)
+
     def test_path_claims_status_runs_without_python_and_preserves_cleanup(self):
         from datetime import datetime, timedelta, timezone
 

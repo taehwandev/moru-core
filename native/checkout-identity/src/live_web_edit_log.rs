@@ -15,10 +15,10 @@ use std::{
     path::Path,
 };
 
-pub(super) struct LiveWebEditLog;
+pub(crate) struct LiveWebEditLog;
 
 impl LiveWebEditLog {
-    pub(super) fn record(input: &Json) -> Option<io::Result<Json>> {
+    pub(crate) fn record(input: &Json) -> Option<io::Result<Json>> {
         let project = Path::new(input.get("project")?.as_str()?);
         let entry = input.get("entry")?;
         let holder = entry.get("session")?.as_str()?;

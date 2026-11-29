@@ -176,7 +176,7 @@ mod lesson_compaction_merge;
 #[path = "lesson_compaction_preview.rs"]
 mod lesson_compaction_preview;
 #[path = "live_web_edit_log.rs"]
-mod live_web_edit_log;
+pub(crate) mod live_web_edit_log;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
