@@ -93,6 +93,18 @@ class SubRunTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sub.stop_run(self.project, "hqrun-missing")
 
+    def test_a_session_sees_only_the_requests_handed_to_it(self):
+        inbox = self.hq / "lead-inbox"
+        inbox.mkdir(parents=True)
+        for item, session in (("leadreq-a", "1E52991C-AAAA-4BBB-8CCC-000000000001"),
+                              ("leadreq-b", "95874CBF-AAAA-4BBB-8CCC-000000000002"), ("leadreq-c", None)):
+            (inbox / f"{item}.json").write_text(json.dumps({"id": item, "title": item, "request": "do it"}))
+            meta = {"via": "hq-owner"} | ({"sessionId": session} if session else {})
+            (inbox / f".{item}.hq.json").write_text(json.dumps(meta))
+        mine = sub.open_inbox(self.project, session="1E52991C-AAAA-4BBB-8CCC-000000000001")
+        self.assertEqual(["leadreq-a", "leadreq-c"], [i["id"] for i in mine])
+        self.assertEqual(["leadreq-a", "leadreq-b", "leadreq-c"], [i["id"] for i in sub.open_inbox(self.project)])
+
     def test_inbox_lists_open_items_and_done_hides_them(self):
         inbox = self.hq / "lead-inbox"
         inbox.mkdir(parents=True)

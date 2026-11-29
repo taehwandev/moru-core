@@ -184,7 +184,15 @@ def stop_run(project: Path, run_id: str) -> dict[str, Any]:
     return {"runId": run_id, "stopRequested": True}
 
 
-def open_inbox(project: Path) -> list[dict[str, Any]]:
+def _assigned_session(folder: Path, item_id: str) -> str | None:
+    """The open session HQ handed this request to (`.<id>.hq.json`), or None when it is the project owner's."""
+    meta = _read(folder / f".{item_id}.hq.json")
+    return _id_or_none(meta.get("sessionId")) if meta else None
+
+
+def open_inbox(project: Path, *, session: str | None = None) -> list[dict[str, Any]]:
+    """Open requests; with `session`, only those HQ handed to that session (or to nobody in particular), so two open
+    sessions of one project never both work on the same request."""
     folder = _hq(project) / "lead-inbox"
     if not folder.is_dir() or folder.is_symlink():
         return []
@@ -194,6 +202,9 @@ def open_inbox(project: Path) -> list[dict[str, Any]]:
             continue
         item = _read(path)
         if item and _id_or_none(item.get("id")) == path.stem:
+            assigned = _assigned_session(folder, path.stem) if session else None
+            if assigned and assigned != session:
+                continue
             items.append({key: item.get(key) for key in ("id", "title", "request", "createdAt")})
     return items
 
@@ -229,7 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--req-id")
     stop = sub.add_parser("stop", help="stop one sub run")
     stop.add_argument("--run-id", required=True)
-    sub.add_parser("inbox", help="open requests the secretary handed to this lead")
+    inbox = sub.add_parser("inbox", help="open requests the secretary handed to this lead")
+    inbox.add_argument("--session", help="only requests handed to this open session (its id from the HQ line)")
     done = sub.add_parser("inbox-done", help="mark a lead inbox request handled")
     done.add_argument("--id", required=True)
     summary = done.add_mutually_exclusive_group()
@@ -248,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "stop":
             result = stop_run(project, args.run_id)
         elif args.action == "inbox":
-            result = open_inbox(project)
+            result = open_inbox(project, session=_id_or_none(args.session))
         else:
             if args.summary_file:
                 text = sys.stdin.read() if args.summary_file == "-" else Path(args.summary_file).read_text(encoding="utf-8")

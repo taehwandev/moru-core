@@ -1302,6 +1302,10 @@ def _declared_read_indices(tokens: list[str], offset: int, cwd: Path | None = No
             | {token.partition("=")[0] for token in tokens
                if PROSE_EVIDENCE_OPTION_RE.fullmatch(token.partition("=")[0])},
         )
+    if _is_hq_lead_cli(tokens):
+        # HQ owners run Moru's lead CLI by its path in the shared checkout; running it reads that script. Its writes
+        # go to `--project` (the lead inbox, sub-run records), which stays judged as a write target.
+        return [offset, offset + 1]
     outputs = git_diff_artifact_output(tokens)
     if outputs is not None:
         return [offset + index for index in range(len(tokens)) if index not in outputs]
@@ -1457,6 +1461,18 @@ def _creates_a_pull_request(tokens: list[str]) -> bool:
         return False
     words = [token for token in tokens[1:] if not token.startswith("-")]
     return words[:2] == ["pr", "create"]
+
+
+def _is_hq_lead_cli(tokens: list[str]) -> bool:
+    """Whether a Python runs Moru's own `scripts/agent_sub_run.py`, proved by its siblings like the installer."""
+
+    if len(tokens) < 2 or not _python_interpreter(tokens[0]):
+        return False
+    try:
+        script = Path(tokens[1]).expanduser().resolve()
+    except (OSError, ValueError):
+        return False
+    return _is_trusted_moru_script(script, "agent_sub_run.py")
 
 
 def _is_lifecycle_hook_invocation(tokens: list[str]) -> bool:
