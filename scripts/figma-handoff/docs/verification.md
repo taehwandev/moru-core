@@ -77,9 +77,8 @@ invalid-versus-unsupported classification; diagnostics do not silently widen it.
 `test_native_figma_validate` compares both processes and repeats supported cases
 with no executables in PATH; portable bundle smoke exercises the same alias.
 
-```bash
-python3 scripts/figma-handoff/figma_validate.py \
-  <bundle>/summary/design-summary.json
+```text
+<MORU_LAUNCHER> figma-validate "<bundle>/summary/design-summary.json"
 ```
 
 - Exit `0`: no schema violations
