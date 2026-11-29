@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import json
 import sys
 import tempfile
@@ -140,7 +141,9 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual("readonly", json.loads((folder / f"{chosen['reqId']}.json").read_text())["isolation"])
         with self.assertRaises(ValueError):
             sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0, isolation="sandbox")
-        with patch("sys.stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        clean = {k: v for k, v in os.environ.items() if k not in sub.HQ_RUN_ENV}
+        with patch.dict("os.environ", clean, clear=True), patch("sys.stdin", io.StringIO("brief")), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             code = sub.main(["--project", str(self.project), "start", "--runtime", "agy", "--brief-file", "-",
                              "--wait", "0", "--isolation", "shared"])
         self.assertEqual(0, code)
@@ -155,6 +158,35 @@ class SubRunTests(unittest.TestCase):
                              "--wait", "3"])
         self.assertEqual(0, code)
         self.assertEqual("hqrun-cli", json.loads(out.getvalue())["runId"])
+
+    def test_requester_task_and_project_are_recorded_and_absent_ids_omitted(self):
+        result = sub.request_sub_run(self.project, "claude", "x", wait_seconds=0, environ={
+            "MORU_PROJECT_ID": "proj-1", "MORU_TASK_ID": "task-env", "MORU_SESSION_ID": "sess-a"})
+        request = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
+        self.assertEqual(("proj-1", "task-env"), (request["moruProjectId"], request["moruTaskId"]))
+        self.assertNotIn("parentHqRunId", request)
+        bare = sub.request_sub_run(self.project, "claude", "x", wait_seconds=0,
+                                   environ={"MORU_PROJECT_ID": "../bad id", "MORU_TASK_ID": ""})
+        request = json.loads((self.hq / "sub-requests" / f"{bare['reqId']}.json").read_text())
+        self.assertNotIn("moruProjectId", request)
+        self.assertNotIn("moruTaskId", request)
+
+    def test_hq_started_run_cannot_start_agy_but_may_start_claude_or_codex(self):
+        for name in sub.HQ_RUN_ENV:
+            with self.subTest(env=name), self.assertRaisesRegex(ValueError, "HQ-started run cannot start an agy"):
+                sub.request_sub_run(self.project, "agy", "x", environ={name: "hqrun-parent"}, wait_seconds=0)
+        self.assertFalse((self.hq / "sub-requests").exists())
+        result = sub.request_sub_run(self.project, "codex", "x", wait_seconds=0,
+                                     environ={"MORU_HQ_ATTEMPT_RUN_ID": "hqrun-parent"})
+        request = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
+        self.assertEqual("hqrun-parent", request["parentHqRunId"])
+        err = io.StringIO()
+        with patch.dict("os.environ", {"MORU_HQ_SUB_REQUEST_ID": "subreq-1"}), \
+                patch("sys.stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = sub.main(["--project", str(self.project), "start", "--runtime", "agy", "--brief-file", "-",
+                             "--wait", "0"])
+        self.assertEqual(1, code)
+        self.assertIn("cannot start an agy sub run", err.getvalue())
 
 
 if __name__ == "__main__":

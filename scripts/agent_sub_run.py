@@ -16,6 +16,13 @@ Files (contract shared with Moru Control and the Moru app), under
 <reqId>.processed.json {runId} or <reqId>.failed.json {error};
 runs/<runId>/status.json and control.json; lead.json; lead-inbox/<id>.json
 with <id>.done.json markers.
+
+A request records where the requester runs: MORU_PROJECT_ID and MORU_TASK_ID
+(set by the Moru app for each Task session) become moruProjectId/moruTaskId so
+Moru Control opens the sub run as a terminal in that same Task. A caller that
+is itself an HQ-started run (MORU_HQ_ATTEMPT_RUN_ID or MORU_HQ_SUB_REQUEST_ID
+set) cannot start an agy sub run, because agy always runs with permission
+bypass; its MORU_HQ_ATTEMPT_RUN_ID is recorded as parentHqRunId.
 """
 
 from __future__ import annotations
@@ -39,6 +46,8 @@ MAX_PROMPT_CHARS = 20000
 ISOLATIONS = ("worktree", "readonly", "shared")
 DONE_STATES = ("done", "failed")
 MAX_SUMMARY_CHARS = 4000
+BYPASS_RUNTIMES = ("agy",)
+HQ_RUN_ENV = ("MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID")
 
 
 def _now() -> str:
@@ -113,15 +122,23 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         raise ValueError(f"isolation must be one of {', '.join(ISOLATIONS)}")
     if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
         raise ValueError("brief must be non-empty and at most 20000 characters")
+    if runtime in BYPASS_RUNTIMES and any((environ.get(name) or "").strip() for name in HQ_RUN_ENV):
+        raise ValueError(f"an HQ-started run cannot start an {runtime} sub run (it always bypasses permissions); "
+                         "use claude or codex")
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
     request = {
         "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
         "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
         "parentRunId": _id_or_none(environ.get("MORU_RUN_ID")),
-        "moruTaskId": _id_or_none(lead.get("taskId")),
+        "moruTaskId": _id_or_none(environ.get("MORU_TASK_ID")) or _id_or_none(lead.get("taskId")),
         "requestedAt": _now(),
     }
+    optional = {"moruProjectId": _id_or_none(environ.get("MORU_PROJECT_ID")),
+                "parentHqRunId": _id_or_none(environ.get("MORU_HQ_ATTEMPT_RUN_ID"))}
+    request.update({key: value for key, value in optional.items() if value})
+    if not request["moruTaskId"]:
+        del request["moruTaskId"]
     folder = _safe_dir(_hq(project) / "sub-requests")
     _write_atomic(folder / f"{req_id}.json", request)
     deadline = time.monotonic() + wait_seconds
@@ -199,7 +216,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sub runs and inbox for a Moru project lead.")
     parser.add_argument("--project", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
-    start = sub.add_parser("start", help="start one sub run through Moru Control")
+    start = sub.add_parser("start", help="start one sub run through Moru Control (shown in the requester's Task; "
+                                         "an HQ-started run cannot choose agy)")
     start.add_argument("--runtime", required=True, choices=RUNTIMES)
     start.add_argument("--isolation", choices=ISOLATIONS, default="worktree",
                        help="recorded for Moru Control, which creates any worktree (default worktree)")
