@@ -77,6 +77,14 @@ file-private -> flow/role package -> unsplit module/target -> api + impl
   without searching the destination scope for colliding declarations first.
 - Do not call a split complete when the host/app target net-grew or retained
   the moved screen/service behind glue without an inline owner and removal rule.
+- Do not place platform capability managers, SDK wrappers, or feature banners
+  directly inside an app entrypoint target (`androidApp`, `iosApp`, `host`) when
+  the repo already uses `api`/`impl` feature modules; keep entrypoints as thin
+  composition/DI shells.
+- Do not place domain or platform action contracts (such as update, auth,
+  billing, or share callbacks) inside a pure UI `design-system` module; expose
+  them from a capability-named `api` module (`core/<capability>:api`) so callers
+  keep ISP boundaries clean.
 
 ## Verification
 
