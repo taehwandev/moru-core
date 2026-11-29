@@ -135,12 +135,9 @@ impl FigmaProcess {
         let nodes = input.get("nodes")?.as_array()?;
         let colors = color_candidates::summarize(nodes, input.get("variables")?)?;
         let gradients = gradient_candidates::summarize(nodes)?;
-        // A declined effect section keeps native paint results; Python then owns effects alone.
-        let effects = match effect_candidates::summarize(nodes) {
-            Some(rows) => serde_json::Value::String(PythonJson::render(&Value::Array(rows), false, false)?),
-            None => serde_json::Value::Null,
-        };
-        Self::receipt(serde_json::json!({
+        let effects = effect_candidates::summarize(nodes)
+            .and_then(|rows| PythonJson::render(&Value::Array(rows), false, false));
+        Self::paint_receipt(serde_json::json!({
             "colors_json": PythonJson::render(&Value::Array(colors), false, false)?,
             "gradients_json": PythonJson::render(&Value::Array(gradients), false, false)?,
             "effects_json": effects,
@@ -168,7 +165,23 @@ impl FigmaProcess {
     }
 
     fn receipt(value: serde_json::Value) -> Option<serde_json::Value> {
-        (serde_json::to_vec(&value).ok()?.len() <= 1024 * 1024 - 64).then_some(value)
+        Self::receipt_fits(&value).then_some(value)
+    }
+
+    fn receipt_fits(value: &serde_json::Value) -> bool {
+        serde_json::to_vec(value).is_ok_and(|bytes| bytes.len() <= 1024 * 1024 - 64)
+    }
+
+    fn paint_receipt(mut value: serde_json::Value) -> Option<serde_json::Value> {
+        if Self::receipt_fits(&value) {
+            return Some(value);
+        }
+        if value["effects_json"].is_null() {
+            return None;
+        }
+        // A large effect section can defer without losing colors and gradients.
+        value["effects_json"] = serde_json::Value::Null;
+        Self::receipt(value)
     }
 
     pub(crate) fn schema(
@@ -480,5 +493,36 @@ impl FigmaProcess {
             stdout: String::new(),
             stderr: format!("ERROR: cannot read summary: {error}\n"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FigmaProcess;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn oversized_effects_defer_without_losing_paint_results() {
+        let ordinary = json!({
+            "colors_json": "[{}]",
+            "gradients_json": "[]",
+            "effects_json": "[]"
+        });
+        assert_eq!(
+            FigmaProcess::paint_receipt(ordinary.clone()),
+            Some(ordinary.clone())
+        );
+
+        let mut oversized_effects = ordinary.clone();
+        oversized_effects["effects_json"] = Value::String("x".repeat(1024 * 1024));
+        let mut paints_only = ordinary;
+        paints_only["effects_json"] = Value::Null;
+        assert_eq!(
+            FigmaProcess::paint_receipt(oversized_effects),
+            Some(paints_only.clone())
+        );
+
+        paints_only["colors_json"] = Value::String("x".repeat(1024 * 1024));
+        assert!(FigmaProcess::paint_receipt(paints_only).is_none());
     }
 }

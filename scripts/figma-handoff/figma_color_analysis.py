@@ -13,7 +13,7 @@ __all__ = ["ColorAnalysis"]
 
 
 def _native_paint_candidates(
-    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any], *, effects: bool = False,
+    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None] | None:
     if (type(nodes) is not list or not nodes or len(nodes) > 32000
             or any(type(node) is not dict for node in nodes) or type(parsed_variables) is not dict):
@@ -25,9 +25,7 @@ def _native_paint_candidates(
             return None
         variables[key] = [{field: row[field] for field in ("id", "name", "collectionId") if field in row}
                           for row in rows]
-    fields = ("name", "background", "fills", "strokes", "backgroundColor", "boundVariables", "boundVariableIds")
-    # Effects travel only on request, so unsupported effect input never declines paint-only callers.
-    fields += ("effects",) if effects else ()
+    fields = ("name", "background", "fills", "strokes", "backgroundColor", "boundVariables", "boundVariableIds", "effects")
     selected = [{key: node[key] for key in fields if key in node} for node in nodes]
     receipt = _probe("figma-paint-candidates", {"nodes": selected, "variables": variables}, __file__)
     paint_keys = ("colors_json", "gradients_json")
@@ -36,7 +34,7 @@ def _native_paint_candidates(
             or any(type(receipt[key]) is not str for key in paint_keys)
             or type(receipt.get("effects_json")) not in (str, type(None))):
         return None
-    effect_text = receipt.get("effects_json") if effects else None
+    effect_text = receipt.get("effects_json")
     try:
         colors, gradients = (json.loads(receipt[key]) for key in paint_keys)
         effect_rows = None if effect_text is None else json.loads(effect_text)
@@ -48,15 +46,6 @@ def _native_paint_candidates(
     return None
 
 
-def _summarize_paint_candidates(
-    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    result = _native_paint_candidates(nodes, parsed_variables)
-    if result is not None:
-        return result[0], result[1]
-    return _summarize_colors(nodes, parsed_variables), _summarize_gradients(nodes)
-
-
 def _summarize_paint_effect_candidates(
     nodes: list[dict[str, Any]], parsed_variables: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None]:
@@ -65,7 +54,7 @@ def _summarize_paint_effect_candidates(
     Callers compute ``summarize_effects`` at the original summary position when the
     effect section is absent or declined, which keeps Python exception order intact.
     """
-    result = _native_paint_candidates(nodes, parsed_variables, effects=True)
+    result = _native_paint_candidates(nodes, parsed_variables)
     if result is not None:
         return result
     return _summarize_colors(nodes, parsed_variables), _summarize_gradients(nodes), None
@@ -267,6 +256,5 @@ class ColorAnalysis:
     summarize_colors = staticmethod(_summarize_colors)
     summarize_effects = staticmethod(_summarize_effects)
     summarize_gradients = staticmethod(_summarize_gradients)
-    summarize_paint_candidates = staticmethod(_summarize_paint_candidates)
     summarize_paint_effect_candidates = staticmethod(_summarize_paint_effect_candidates)
     summarize_text_styles = staticmethod(_summarize_text_styles)

@@ -240,9 +240,10 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
                 color, "_summarize_colors", side_effect=AssertionError("Python colors")), patch.object(
                 color, "_summarize_gradients", side_effect=AssertionError("Python gradients")), patch.object(
                 subprocess, "run", wraps=subprocess.run) as child:
-            colors, gradients = color.ColorAnalysis.summarize_paint_candidates(nodes, variables)
+            colors, gradients, effects = color.ColorAnalysis.summarize_paint_effect_candidates(nodes, variables)
         child.assert_called_once()
         self.assertEqual("figma-paint-candidates", child.call_args.args[0][-1])
+        self.assertEqual([], effects)
         self.assertEqual([{"hex": "#FF0000", "count": 4, "sources": ["먼저 (fills)", "다음 (strokes)", "다음 (backgroundColor)"],
                            "boundVariableIds": ["node", "paint"], "boundVariableNames": ["색/node", "색/paint"]}], colors)
         self.assertEqual([{"type": "GRADIENT_LINEAR", "stops": [{"position": 0, "hex": "#FF000000"}],

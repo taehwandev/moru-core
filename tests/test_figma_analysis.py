@@ -120,19 +120,16 @@ class EffectCandidateTests(unittest.TestCase):
         with patch.object(color, "_probe", return_value=declined), self.assertRaises(AttributeError):
             build_summary(**arguments)
 
-    def test_native_receipt_carries_effects_only_for_the_summary_bundle(self) -> None:
+    def test_native_receipt_carries_effects_for_the_summary_bundle(self) -> None:
         import figma_color_analysis as color
 
         receipt = {"colors_json": "[]", "gradients_json": "[]", "effects_json": '[{"type": "", "count": 1, "sources": []}]'}
         with patch.object(color, "_probe", return_value=receipt) as probe, patch.object(
                 color, "_summarize_effects", side_effect=AssertionError("Python effects")):
             bundled = color.ColorAnalysis.summarize_paint_effect_candidates(self.NODES, {})
-            paint_only = color.ColorAnalysis.summarize_paint_candidates(self.NODES, {})
         self.assertEqual(([], [], [{"type": "", "count": 1, "sources": []}]), bundled)
-        self.assertEqual(([], []), paint_only)
-        sent = [call.args[1]["nodes"] for call in probe.call_args_list]
-        self.assertTrue(all("effects" in node for node in sent[0]))
-        self.assertFalse(any("effects" in node for node in sent[1]))
+        probe.assert_called_once()
+        self.assertTrue(all("effects" in node for node in probe.call_args.args[1]["nodes"]))
         native_red = '[{"hex": "#FF0000", "count": 1, "sources": ["n (fills)"]}]'
         for receipt in ({"colors_json": native_red, "gradients_json": "[]"},
                         {"colors_json": native_red, "gradients_json": "[]", "effects_json": None}):
@@ -140,15 +137,13 @@ class EffectCandidateTests(unittest.TestCase):
                     patch.object(color, "_summarize_colors", side_effect=AssertionError("Python colors")), \
                     patch.object(color, "_summarize_effects", side_effect=AssertionError("eager Python effects")):
                 bundled = color.ColorAnalysis.summarize_paint_effect_candidates(self.NODES, {})
-                paint_only = color.ColorAnalysis.summarize_paint_candidates(self.NODES, {})
             self.assertEqual(([{"hex": "#FF0000", "count": 1, "sources": ["n (fills)"]}], [], None), bundled)
-            self.assertEqual(bundled[:2], paint_only)
-            self.assertEqual(2, probe.call_count)
+            probe.assert_called_once()
         for receipt in ({"colors_json": "[]", "gradients_json": "[]", "effects_json": 1},
                         {"colors_json": "[]", "gradients_json": "[]", "effects_json": "[]", "extra": "[]"},
                         {"colors_json": "[]", "effects_json": "[]"}):
             with self.subTest(receipt=receipt), patch.object(color, "_probe", return_value=receipt):
-                self.assertIsNone(color._native_paint_candidates(self.NODES, {}, effects=True))
+                self.assertIsNone(color._native_paint_candidates(self.NODES, {}))
 
 
 if __name__ == "__main__":
