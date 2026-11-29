@@ -46,7 +46,7 @@ from workflow_classified_exemption import (
 from workflow_intent_dual_run import route_intake_decision
 from workflow_intent_envelope import read_approval_record, read_intent_envelope
 from workflow_request import infer_concerns_from_request, inferred_concern_note
-from workflow_platform_inference import infer_platform
+from workflow_platform_inference import infer_platform, infer_project_platform
 from workflow_effect_policy import route_minimum_effect
 from workflow_route import resolve_docs
 
@@ -207,11 +207,17 @@ def route_payload(
     document_context = "\n".join(filter(None, (
         intent_text, getattr(args, "continuation_scope", ""),
     )))
+    resolved_platform = (
+        args.platform[-1]
+        if args.platform
+        else infer_platform(
+            args.request or "", getattr(args, "continuation_scope", "")
+        )
+        or infer_project_platform(args.project.resolve())
+    )
     route = resolve_docs(
         args.command,
-        args.platform[-1] if args.platform else infer_platform(
-            args.request or "", getattr(args, "continuation_scope", "")
-        ),
+        resolved_platform,
         concerns,
         request_classification=request_classification,
         request_classified=args.request_classified,
