@@ -64,6 +64,34 @@ class NativeStableLauncherTests(unittest.TestCase):
         expected = rows(invoke(PYTHON, request(self.git.main), backend="python"))
         self.assertEqual(expected, rows(self.run_cli("checkout-identity", data=request(self.git.main), path=empty)))
 
+    def test_path_claims_check_runs_without_python(self):
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        project = self.base / "web project"
+        log = project / ".moru/live-web/checks.jsonl"
+        log.parent.mkdir(parents=True)
+        cutoff = "2026-10-15T09:16:12Z"
+        clean = {"time": cutoff, "files": ["src/Header.tsx"], "errors": []}
+        problem = {"time": cutoff, "files": ["src/App.tsx"], "errors": ["reload error"]}
+        log.write_text("\n".join(map(json.dumps, [clean, problem])) + "\n", encoding="utf-8")
+        args = ("path-claims", "check", "--project", str(project), "--since", cutoff)
+        with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+            for filename, code, status, check in (
+                ("Header.tsx", 0, "ok", clean),
+                ("App.tsx", 4, "problems", problem),
+                ("missing.tsx", 5, "none", None),
+            ):
+                with self.subTest(filename=filename):
+                    result = self.run_cli(*args, "--files", filename, "--json", path=empty)
+                    self.assertEqual((result.returncode, result.stderr), (code, b""))
+                    self.assertEqual(json.loads(result.stdout), {"status": status, "check": check})
+            result = self.run_cli(*args, "--files", "Header.tsx", path=empty)
+            self.assertIn(b"Header.tsx: no views; errors 0; reload ok", result.stdout)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            result = self.run_cli("path-claims", "check", "--project", str(project), "--files")
+            self.assertEqual((result.returncode, result.stdout), (2, b""))
+            self.assertIn(b"expected at least one argument", result.stderr)
+
     def test_microsoft_decision_alias_runs_without_python_and_delegates_execute(self):
         empty = self.base / "empty-path"
         empty.mkdir()

@@ -44,6 +44,7 @@ SCRIPT_ALIASES = {
     "microsoft-decision": "research-triage/microsoft_decision.py",
     "codex-statusline-setup": "support/codex_statusline_setup.py",
     "loop": "agent_loop.py",
+    "path-claims": "path_claims.py",
     "workflow-dispatch": "workflow_dispatch.py",
     "workflow-dispatch-launch": "workflow_dispatch_launch.py",
     "claude-pretool-gate": "claude_pretool_gate.py",
@@ -127,9 +128,10 @@ def main():
         )
 
     os.environ.setdefault("MORU_HOME", str(root))
-    if script_alias == "agent-hq-report":
-        # This process is the selected fallback. Its report helpers must not
-        # retry the native command or its component writes.
+    if script_alias == "agent-hq-report" or (
+        script_alias == "path-claims" and passthrough_args[:1] == ["check"]
+    ):
+        # The selected compatibility path must not retry through native probes.
         os.environ["MORU_LAUNCHER_BACKEND"] = "python"
     if script_alias == "codex-statusline-setup":
         sys.path.insert(0, str(root / "scripts"))

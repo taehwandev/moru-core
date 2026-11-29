@@ -8,6 +8,7 @@ use crate::publication_evidence::PublicationEvidence;
 use crate::{
     completion_progress::Progress, completion_quality::Quality,
     completion_requirements::Requirements, legacy_publication_head::LegacyPublicationHead,
+    live_web_check_lookup,
     local_delivery_identity::LocalDeliveryIdentity,
     local_delivery_observation::LocalDeliveryObservation,
     local_delivery_prepare::LocalDeliveryPrepare,
@@ -164,8 +165,6 @@ mod structure_review_baseline;
 mod structure_unstaged_match;
 #[path = "structure_diff_acquisition.rs"]
 mod structure_diff_acquisition;
-#[path = "live_web_check_lookup.rs"]
-mod live_web_check_lookup;
 #[path = "lesson_compaction_inbox.rs"]
 mod lesson_compaction_inbox;
 #[path = "lesson_compaction_apply.rs"]
