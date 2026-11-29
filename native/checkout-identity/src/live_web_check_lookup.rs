@@ -156,6 +156,11 @@ impl LiveWebCheckLookup {
         let Some(stamp) = OverheadStamp::parse(raw)? else {
             return Some(None);
         };
+        // The shared parser also accepts compact and week dates. Python's
+        // fromisoformat support for those shapes depends on the interpreter.
+        if !matches!(raw.as_bytes(), [_, _, _, _, b'-', _, _, b'-', _, _, ..]) {
+            return None;
+        }
         let ticks = stamp.ticks() - Self::EPOCH;
         // A larger integer could round once on conversion and again on division.
         (ticks.unsigned_abs() <= 1 << 53).then_some(Some(ticks as f64 / 1_000_000.0))
