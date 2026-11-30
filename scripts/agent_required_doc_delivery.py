@@ -39,7 +39,10 @@ from support.global_state import project_state_dir_target
 MARKER = "required-docs-delivered.json"
 # One small core contract is ~4-6 KB; the cap keeps a delivery to a few of them.
 MAX_INLINE_DOC_BYTES = 8 * 1024
-MAX_DELIVERY_BYTES = 24 * 1024
+# Claude Code puts hook context of up to 10,000 characters into the conversation and moves anything longer to a file,
+# showing only a 2 KB preview, so a larger delivery reaches the model as a preview. Measured on 2026-11-30: deliveries
+# up to 9.0 KB arrived inline, every one from 10.1 KB was moved to a file. Docs past the cap are listed to be read.
+MAX_DELIVERY_BYTES = 9 * 1024
 # A long run that compacts many times must not re-pay the delivery each time.
 MAX_REDELIVERIES = 3
 _LOCK_WAIT_SECONDS = 2.0
@@ -382,6 +385,8 @@ def _read_in_context(transcript: Path, rules: Path, texts: dict[str, str]) -> se
 
     if not texts or not transcript.is_file():
         return set()
+    bodies = {doc: [line.strip() for line in _FRONTMATTER.sub("", text).splitlines() if line.strip()]
+              for doc, text in texts.items()}
     texts = {doc: [line.strip() for line in text.splitlines() if line.strip()]
              for doc, text in texts.items()}
     texts = {doc: lines for doc, lines in texts.items() if lines}
@@ -389,7 +394,7 @@ def _read_in_context(transcript: Path, rules: Path, texts: dict[str, str]) -> se
     covered: dict[str, set[int]] = {}
     with transcript.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            if not any(kind in line for kind in (*_TOOL_EVENT, '"compact_boundary"', '"compacted"')):
+            if not any(kind in line for kind in (*_TOOL_EVENT, '"compact_boundary"', '"compacted"', _HOOK_CONTEXT)):
                 continue
             try:
                 row = json.loads(line)
@@ -405,6 +410,10 @@ def _read_in_context(transcript: Path, rules: Path, texts: dict[str, str]) -> se
                 continue
             if not any(doc in line for doc in texts) and not any(call in line for call in calls):
                 continue
+            # This hook's own earlier delivery, shown in full, is as much in context as a read: without this every
+            # new run of a session delivered the same docs again (67 inline deliveries, 848 KB, in one session).
+            for doc in _delivered_inline(row, bodies):
+                covered[doc] = set(range(len(texts[doc])))
             for call_id, named, output, failed in _tool_events(row, texts):
                 if output is None:
                     calls[call_id] = named
@@ -415,6 +424,33 @@ def _read_in_context(transcript: Path, rules: Path, texts: dict[str, str]) -> se
                     for doc, span in _read_spans(named, texts, output, unchanged).items():
                         covered.setdefault(doc, set()).update(span)
     return {doc for doc, span in covered.items() if len(span) == len(texts[doc])}
+
+
+_HOOK_CONTEXT = '"hook_additional_context"'
+
+
+def _delivered_inline(row: dict, bodies: dict[str, list[str]]) -> set[str]:
+    """Docs a Claude hook context row (`_render`'s `=== doc ===` sections) showed in full and unchanged.
+
+    A row Claude Code moved to a file (`Output too large`) put only a preview into context, so it credits nothing.
+    """
+
+    attachment = row.get("attachment") if row.get("type") == "attachment" else None
+    if not isinstance(attachment, dict) or attachment.get("type") != "hook_additional_context":
+        return set()
+    content = attachment.get("content")
+    text = "\n".join(str(part) for part in content) if isinstance(content, list) else str(content or "")
+    if "Output too large" in text:
+        return set()
+    shown = set()
+    for doc, body in bodies.items():
+        header = f"=== {doc} ==="
+        if not body or header not in text:
+            continue
+        section = text.split(header, 1)[1].split("\n=== ", 1)[0]
+        if [line.strip() for line in section.splitlines() if line.strip()] == body:
+            shown.add(doc)
+    return shown
 
 
 def _read_spans(named: list[str], texts: dict[str, list[str]], output: str,
