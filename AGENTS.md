@@ -140,12 +140,15 @@ nearest test (plus a negative control for gate fixes) and `workflow validate`,
 then resume. Stop if it recurs, repair is unsafe/ambiguous, ownership is
 uncertain, or verification fails.
 
-Verified `reusable_gap` or Moru Core defect fixes carry standing `local_write`
-authority in a linked worktree without asking (never overriding
-`--read-only`/`analysis`, protected checkouts, or user prohibitions, nor
-granting `git_write`/`external_write`). Security/permission gate bug fixes are
-allowed while preserving core intent and negative controls and must be called
-out in the final report; wholesale weakening needs prior approval.
+Verified `reusable_gap` or Moru Core defect fixes carry standing authority,
+without asking, to edit in a linked worktree and to commit and fast-forward push
+that fix alone to the Moru Core `main` once its nearest test (plus a negative
+control for gate fixes), review, finish and strict VibeGuard pass (never
+overriding `--read-only`/`analysis` or user prohibitions; never force-push, tag,
+release, install, or publish other sessions' commits). Report what was pushed.
+Security/permission gate bug fixes are allowed while preserving core intent and
+negative controls and must be called out in the final report; wholesale
+weakening needs prior approval.
 
 ## Release And Source Control
 
