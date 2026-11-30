@@ -28,11 +28,9 @@ type: ai-generated
    says `triage`); when bounded inspection leaves outcome shape, UX flow or incompatible prose genre open—or requires unapproved
    sibling-page expansion—align pre-`start` with findings, a concrete sketch or
    2–3-line sample, full scope and focused questions. Change only the authorized
-   outcome; incidental findings grant no cleanup authority. In an active
-   linked worktree, verified Moru Core defect/`reusable_gap` fixes carry standing
-   authority without asking, through commit and fast-forward push to Moru Core
-   `main` once checks pass (AGENTS.md Failure And Recovery). Unchanged pointers
-   need no edit.
+   outcome; incidental findings grant no cleanup authority. Verified Moru Core
+   defect fixes may commit and push to `main` unasked (AGENTS.md Failure And
+   Recovery). Unchanged pointers need no edit.
 5. Stop after outcome/checks; extra checks need evidence.
 
 ## Live Session Continuity
