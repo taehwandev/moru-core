@@ -160,14 +160,39 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
             "note": "Moru Control has not picked it up yet; check `status --req-id` later or confirm the HQ dispatcher is running."}
 
 
+TERMINAL_STATES = ("done", "failed", "stopped", "decision_needed")
+MAX_CHAIN = 20
+
+
+def run_chain(project: Path, run_id: str) -> list[str]:
+    """The run and the runs that continued it (`continuedBy`, written when the CEO answered a permission request),
+    oldest first."""
+    chain = [run_id]
+    while len(chain) < MAX_CHAIN:
+        status = _read(_hq(project) / "runs" / chain[-1] / "status.json") or {}
+        following = _id_or_none(status.get("continuedBy"))
+        if not following or following in chain:
+            break
+        chain.append(following)
+    return chain
+
+
 def run_status(project: Path, run_id: str) -> dict[str, Any]:
+    """The run's state, followed through its continuations: a run that waited for the CEO's permission answer is
+    reported as the run that went on after it."""
     if not _id_or_none(run_id):
         raise ValueError("invalid run id")
-    status = _read(_hq(project) / "runs" / run_id / "status.json")
-    if status is None:
+    if _read(_hq(project) / "runs" / run_id / "status.json") is None:
         raise ValueError("no such run in this project")
-    return {key: status.get(key) for key in ("runId", "runtime", "state", "lastStep", "summary", "sessionId",
-                                             "origin", "parentSessionId", "permissionBypass")}
+    chain = run_chain(project, run_id)
+    status = _read(_hq(project) / "runs" / chain[-1] / "status.json") or {}
+    result = {key: status.get(key) for key in ("runId", "runtime", "state", "lastStep", "summary", "sessionId",
+                                               "origin", "parentSessionId", "permissionBypass")}
+    if len(chain) > 1:
+        result["firstRunId"] = run_id
+    if status.get("state") == "permission_needed":
+        result["waitingFor"] = "the CEO's answer in the CEO Room; the run goes on by itself once answered"
+    return result
 
 
 def request_status(project: Path, req_id: str) -> dict[str, Any]:
@@ -208,8 +233,9 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     if status.get("state") != "done":
         raise ValueError(f"run {run_id} is {status.get('state')}, not done; land it once it finished")
     folder = _hq(project) / "sub-requests"
+    chain = set(run_chain(project, run_id))
     record = next((r for r in (_read(path) for path in sorted(folder.glob("subreq-*.processed.json"))) if r
-                   and r.get("runId") == run_id), None) if folder.is_dir() else None
+                   and r.get("runId") in chain), None) if folder.is_dir() else None
     worktrees = (project / ".moru" / "worktrees").resolve()
     work_dir = Path(str((record or {}).get("workDir") or "")).resolve() if record and record.get("workDir") else None
     branch = str((record or {}).get("branch") or "")
@@ -257,6 +283,24 @@ def open_inbox(project: Path, *, session: str | None = None) -> list[dict[str, A
                 continue
             items.append({key: item.get(key) for key in ("id", "title", "request", "createdAt")})
     return items
+
+
+def handoffs(project: Path, item_id: str) -> list[dict[str, Any]]:
+    """Open sessions this request was handed to with `hand`, each with its `report` once the session sent one."""
+    folder = _hq(project) / "lead-inbox"
+    found = []
+    if not folder.is_dir() or folder.is_symlink():
+        return found
+    for path in sorted(folder.glob(f".{item_id}.hand-*.json")):
+        hand = _read(path) or {}
+        session = _id_or_none(hand.get("sessionId"))
+        if not session:
+            continue
+        report = _read(folder / f".{item_id}.report-{session}.json")
+        found.append({"sessionId": session, "handedAt": hand.get("handedAt"),
+                      **({"report": str(report.get("summary") or ""), "reportedAt": report.get("reportedAt")}
+                         if report else {})})
+    return found
 
 
 def _sub_runs_for(project: Path, item_id: str) -> list[str]:
@@ -308,6 +352,12 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         sessions.append(value)
     reason = " ".join((direct or "").split())[:300]
     runs = _sub_runs_for(project, item_id)
+    handed = handoffs(project, item_id)
+    silent = [hand["sessionId"] for hand in handed if "report" not in hand]
+    if state == "done" and silent:
+        raise ValueError(f"sessions you handed this request to have not reported yet: {', '.join(silent)}; wait with "
+                         f"`wait --for {item_id}`, or close it with --state failed")
+    sessions += [hand["sessionId"] for hand in handed if hand["sessionId"] not in sessions]
     if state == "done" and not runs and not sessions and not reason:
         raise ValueError(
             "this request was not handed out: start a sub run for it (`start --for <id> ...`) or pass the other "
@@ -346,6 +396,17 @@ def main(argv: list[str] | None = None) -> int:
     land = sub.add_parser("land", help="bring a finished worktree sub run's changes into the project, uncommitted")
     land.add_argument("--run-id", required=True)
     land.add_argument("--keep-worktree", action="store_true", help="keep the sub run's worktree and branch")
+    hand = sub.add_parser("hand", help="send a part of a request to another open session; it reports back")
+    hand.add_argument("--for", dest="inbox_id", required=True)
+    hand.add_argument("--session", required=True)
+    hand.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
+    rep = sub.add_parser("report", help="from a session a part was handed to: its result for the lead")
+    rep.add_argument("--for", dest="inbox_id", required=True)
+    rep.add_argument("--session", help="this session's id (default MORU_SESSION_ID)")
+    rep.add_argument("--summary-file", required=True, help="summary file, or - for stdin")
+    wait = sub.add_parser("wait", help="wait for every sub run and handed session of a request; one compact result")
+    wait.add_argument("--for", dest="inbox_id", required=True)
+    wait.add_argument("--timeout", type=float, default=540.0)
     stop = sub.add_parser("stop", help="stop one sub run")
     stop.add_argument("--run-id", required=True)
     inbox = sub.add_parser("inbox", help="open requests the secretary handed to this lead")
@@ -368,6 +429,16 @@ def main(argv: list[str] | None = None) -> int:
                                           isolation=args.isolation, inbox_id=args.inbox_id)
         elif args.action == "status":
             result = run_status(project, args.run_id) if args.run_id else request_status(project, args.req_id)
+        elif args.action in ("hand", "report", "wait"):
+            import agent_lead_handoff as handoff
+            if args.action == "hand":
+                result = handoff.hand_session(project, args.inbox_id, args.session,
+                                              handoff.read_text(args.brief_file))
+            elif args.action == "report":
+                result = handoff.report(project, args.inbox_id, handoff.read_text(args.summary_file),
+                                        session=args.session)
+            else:
+                result = handoff.wait_for(project, args.inbox_id, timeout=args.timeout)
         elif args.action == "land":
             result = land_run(project, args.run_id, remove=not args.keep_worktree)
         elif args.action == "stop":
