@@ -108,8 +108,8 @@ failure-repair and skill-learning automation boundary.
    closeout when `reusable_gap` is recorded. In an active writable worktree,
    canonical skill and rule updates carry standing `local_write` self-evolution
    authority (never overriding `--read-only`/`analysis`, protected-checkout
-   isolation, or explicit user prohibitions, and never auto-authorizing
-   `git_write`/`external_write` publication): do not pause to ask the user for
+   isolation, or explicit user prohibitions; publishing the verified fix to
+   Moru Core `main` follows AGENTS.md Failure And Recovery): do not pause to ask the user for
    permission to edit a canonical skill. The agent authors the canonical skill
    change, and `skill-maintenance` verifies the changed target and re-seals the
    active review attestation before finish when no other file drifted.
