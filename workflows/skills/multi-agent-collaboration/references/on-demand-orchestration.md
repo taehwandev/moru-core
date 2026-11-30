@@ -40,13 +40,18 @@ is needed merely to name a persona.
    requester's Task (from `MORU_PROJECT_ID`/`MORU_TASK_ID`) and closes when it
    finishes. A run that HQ itself started cannot start an `agy` sub run, since
    `agy` always bypasses permissions; use `claude` or `codex` there. Read the requests the HQ secretary handed over
-   with `python3 <MORU_ROOT>/scripts/agent_sub_run.py inbox`, split independent
-   parts into sub runs with `start --runtime <claude|codex|agy> --brief-file -
+   with `python3 <MORU_ROOT>/scripts/agent_sub_run.py inbox`. The lead
+   directs and does not do the work itself: hand each part to a sub run with
+   `start --for <id> --runtime <claude|codex|agy> --brief-file -
    [--isolation worktree|readonly|shared]` (default `worktree`; Moru Control
-   creates it; use the runtime the operator names), follow them with
-   `status --run-id` and `stop --run-id`, integrate the results yourself, and
-   close each request with `inbox-done --id <id> --summary <text>` (or
-   `--summary-file`; add `--state failed` when it could not be done). Keep the
+   creates it; use the runtime the operator names) or to another open session,
+   follow them with `status --run-id` and `stop --run-id`, check the results,
+   bring a finished worktree run's changes into the project uncommitted with
+   `land --run-id <id>` (it removes that run's worktree), and close each request with `inbox-done --id <id>
+   --summary <text>` (or `--summary-file`). A request closes as done only after
+   a sub run for it or `--handed-to <session id>`; otherwise pass `--direct
+   "<reason>"`, which the CEO Room shows. Add `--state failed` when it could not
+   be done. Keep the
    ids for the slice; when a worker reports a shared-contract contradiction,
    stop the other writers whose slices depend on that contract before
    answering, then restart them with the refreshed brief. Without the app, use

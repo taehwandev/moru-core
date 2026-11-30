@@ -112,7 +112,7 @@ class SubRunTests(unittest.TestCase):
             (inbox / f"{item}.json").write_text(json.dumps({"id": item, "title": item, "request": "do it"}))
         (inbox / "leadreq-b.done.json").write_text("{}")
         self.assertEqual(["leadreq-a"], [i["id"] for i in sub.open_inbox(self.project)])
-        sub.mark_inbox_done(self.project, "leadreq-a")
+        sub.mark_inbox_done(self.project, "leadreq-a", direct="한 줄 확인이라 직접")
         self.assertEqual([], sub.open_inbox(self.project))
         with self.assertRaises(ValueError):
             sub.mark_inbox_done(self.project, "leadreq-zzz")
@@ -122,9 +122,11 @@ class SubRunTests(unittest.TestCase):
         inbox.mkdir(parents=True)
         for item in ("leadreq-a", "leadreq-b", "leadreq-c"):
             (inbox / f"{item}.json").write_text(json.dumps({"id": item, "title": item, "request": "do it"}))
-        sub.mark_inbox_done(self.project, "leadreq-a", summary="  장바구니 수정 완료, 테스트 통과  ")
+        sub.mark_inbox_done(self.project, "leadreq-a", summary="  장바구니 수정 완료, 테스트 통과  ",
+                            handed_to=("SESS-OTHER",))
         done = json.loads((inbox / "leadreq-a.done.json").read_text(encoding="utf-8"))
-        self.assertEqual({"schema", "id", "state", "summary", "doneAt"}, set(done))
+        self.assertEqual({"schema", "id", "state", "summary", "doneAt", "delegation"}, set(done))
+        self.assertEqual({"runs": [], "sessions": ["SESS-OTHER"]}, done["delegation"])
         self.assertEqual(("leadreq-a", "done", "  장바구니 수정 완료, 테스트 통과  "),
                          (done["id"], done["state"], done["summary"]))
         brief = self.project / "summary.txt"
@@ -138,12 +140,102 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual(sub.MAX_SUMMARY_CHARS, len(done["summary"]))
         self.assertTrue(done["summary"].endswith("\u2026"))
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(0, sub.main(["--project", str(self.project), "inbox-done", "--id", "leadreq-c"]))
+            self.assertEqual(0, sub.main(["--project", str(self.project), "inbox-done", "--id", "leadreq-c",
+                                          "--direct", "  상태만 묻는\n요청  "]))
         done = json.loads((inbox / "leadreq-c.done.json").read_text(encoding="utf-8"))
-        self.assertEqual(("done", ""), (done["state"], done["summary"]))
+        self.assertEqual(("done", "", "상태만 묻는 요청"), (done["state"], done["summary"], done["direct"]))
         self.assertEqual([], sub.open_inbox(self.project))
         with self.assertRaises(ValueError):
             sub.mark_inbox_done(self.project, "leadreq-a", state="later")
+
+    def test_a_lead_closes_a_request_as_done_only_after_handing_it_out_or_saying_why_not(self):
+        inbox = self.hq / "lead-inbox"
+        inbox.mkdir(parents=True)
+        rep = "1E52991C-AAAA-4BBB-8CCC-000000000001"
+        for item, created in (("leadreq-a", "2026-11-30T01:00:00.000Z"), ("leadreq-b", "2026-11-30T02:00:00.000Z"),
+                              ("leadreq-c", "2026-11-30T03:00:00.000Z")):
+            (inbox / f"{item}.json").write_text(json.dumps({"id": item, "request": "do it", "createdAt": created}))
+            (inbox / f".{item}.hq.json").write_text(json.dumps({"via": "hq-owner", "sessionId": rep}))
+        with self.assertRaisesRegex(ValueError, "not handed out"):
+            sub.mark_inbox_done(self.project, "leadreq-a", summary="직접 다 했어요")
+        self.assertFalse((inbox / "leadreq-a.done.json").exists())
+        with self.assertRaisesRegex(ValueError, "another open session"):
+            sub.mark_inbox_done(self.project, "leadreq-a", handed_to=(rep,))
+        # A sub run named for the request, and one the representative started after it arrived, both count.
+        folder = self.hq / "sub-requests"
+        folder.mkdir(parents=True)
+        # Moru Control leaves only `.processed.json` (the request plus its run id) once it took the request.
+        (folder / "subreq-1.processed.json").write_text(json.dumps(
+            {"inboxId": "leadreq-a", "requestedAt": "2026-11-29T00:00:00Z", "runId": "hqrun-1"}))
+        (folder / "subreq-2.json").write_text(json.dumps({"parentSessionId": rep, "requestedAt": "2026-11-30T02:30:00Z"}))
+        (folder / "subreq-3.json").write_text(json.dumps({"parentSessionId": rep, "requestedAt": "2026-11-30T02:40:00Z"}))
+        (folder / "subreq-3.failed.json").write_text(json.dumps({"error": "cap"}))
+        sub.mark_inbox_done(self.project, "leadreq-a")
+        self.assertEqual({"runs": ["hqrun-1", "subreq-2"], "sessions": []},
+                         json.loads((inbox / "leadreq-a.done.json").read_text())["delegation"])
+        sub.mark_inbox_done(self.project, "leadreq-b")
+        self.assertEqual(["subreq-2"], json.loads((inbox / "leadreq-b.done.json").read_text())["delegation"]["runs"])
+        # A sub run from before the request, or one Moru Control refused, is not this request's.
+        with self.assertRaisesRegex(ValueError, "not handed out"):
+            sub.mark_inbox_done(self.project, "leadreq-c")
+        sub.mark_inbox_done(self.project, "leadreq-c", state="failed", summary="막혔어요")
+        self.assertNotIn("delegation", json.loads((inbox / "leadreq-c.done.json").read_text()))
+
+    def git(self, cwd, *args):
+        import subprocess
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+    def finished_worktree_run(self, run_id="hqrun-9", state="done"):
+        self.git(self.project, "init", "-q", "-b", "main")
+        self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+        (self.project / "README.md").write_text("# demo\n")
+        self.git(self.project, "add", "README.md")
+        self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "-m", "readme")
+        work = self.project / ".moru" / "worktrees" / "hq-subreq-9"
+        self.git(self.project, "worktree", "add", "-q", "-b", "hq/subreq-9", str(work), "HEAD")
+        (work / "README.md").write_text("# demo\n\n## 사용법\n")
+        (work / "hello.sh").write_text("echo hello\n")
+        (work / ".moru" / "runs").mkdir(parents=True)
+        (work / ".moru" / "runs" / "x.json").write_text("{}")
+        (self.hq / "runs" / run_id).mkdir(parents=True)
+        (self.hq / "runs" / run_id / "status.json").write_text(json.dumps({"runId": run_id, "state": state}))
+        (self.hq / "sub-requests").mkdir(parents=True)
+        (self.hq / "sub-requests" / "subreq-9.processed.json").write_text(json.dumps(
+            {"runId": run_id, "workDir": str(work), "branch": "hq/subreq-9"}))
+        return work
+
+    def test_land_brings_a_finished_sub_runs_changes_into_the_project_uncommitted_and_removes_its_worktree(self):
+        work = self.finished_worktree_run()
+        result = sub.land_run(self.project, "hqrun-9")
+        self.assertEqual((True, ["A\thello.sh", "M\tREADME.md"], True),
+                         (result["landed"], sorted(result["files"]), result["worktreeRemoved"]))
+        self.assertEqual("# demo\n\n## 사용법\n", (self.project / "README.md").read_text())
+        self.assertTrue((self.project / "hello.sh").is_file())
+        self.assertFalse((self.project / ".moru" / "runs" / "x.json").exists(), "the sub's .moru state stays behind")
+        self.assertEqual("readme", self.git(self.project, "log", "-1", "--format=%s").strip(), "nothing is committed")
+        self.assertFalse(work.exists())
+        self.assertEqual("", self.git(self.project, "branch", "--list", "hq/subreq-9"))
+
+    def test_land_refuses_an_unfinished_run_and_a_patch_that_no_longer_applies_changes_nothing(self):
+        self.finished_worktree_run(state="running")
+        with self.assertRaisesRegex(ValueError, "not done"):
+            sub.land_run(self.project, "hqrun-9")
+        (self.hq / "runs" / "hqrun-9" / "status.json").write_text(json.dumps({"runId": "hqrun-9", "state": "done"}))
+        (self.project / "README.md").write_text("# changed meanwhile\n")
+        with self.assertRaisesRegex(RuntimeError, "do not apply"):
+            sub.land_run(self.project, "hqrun-9")
+        self.assertEqual("# changed meanwhile\n", (self.project / "README.md").read_text())
+        self.assertFalse((self.project / "hello.sh").exists(), "a patch applies whole or not at all")
+        self.assertTrue((self.project / ".moru" / "worktrees" / "hq-subreq-9").is_dir(), "the worktree is kept")
+
+    def test_cli_start_for_names_the_inbox_request(self):
+        with patch.object(sys, "stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()):
+            self.assertEqual(0, sub.main(["--project", str(self.project), "start", "--runtime", "claude",
+                                          "--brief-file", "-", "--wait", "0", "--for", "leadreq-a"]))
+        request = next((self.hq / "sub-requests").glob("subreq-*.json"))
+        self.assertEqual("leadreq-a", json.loads(request.read_text())["inboxId"])
+        with self.assertRaises(ValueError):
+            sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0, inbox_id="../x")
 
     def test_isolation_is_recorded_and_defaults_to_worktree(self):
         default = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0)
