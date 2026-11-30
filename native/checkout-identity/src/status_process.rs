@@ -5,6 +5,7 @@
 //! Verification: canonical output and lock/contention/source/CLI fallback parity.
 use crate::{
     pretool_guard::CallbackGuard, status_snapshot::StatusSnapshot, status_state::StatusState,
+    status_trend_cli::StatusOptions,
 };
 use serde_json::{json, Value};
 use std::{
@@ -43,19 +44,14 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
         .iter()
         .map(|s| s.to_str())
         .collect::<Option<Vec<_>>>()?;
-    if words.contains(&"--efficiency-trends") {
-        return crate::status_trend_cli::snapshot(launcher, &words);
+    let options = StatusOptions::from_words(&words)?;
+    if options.efficiency_trends {
+        return options.trend_snapshot(launcher);
     }
-    let (project, validated) = match words.as_slice() {
-        [] => (env::current_dir().ok()?, false),
-        ["--validate"] => (env::current_dir().ok()?, true),
-        ["--project", path] if !path.starts_with('-') => (PathBuf::from(path), false),
-        ["--project", path, "--validate"] | ["--validate", "--project", path]
-            if !path.starts_with('-') =>
-        {
-            (PathBuf::from(path), true)
-        }
-        _ => return None,
+    let project = match options.project {
+        Some("") => PathBuf::from("."),
+        Some(path) => PathBuf::from(path),
+        None => env::current_dir().ok()?,
     };
     if !project.is_dir() {
         return None;
@@ -73,5 +69,5 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
         project.join(".moru/run-registry.json").exists(),
         project.join(".moru/scheduler.json").exists(),
     ];
-    StatusSnapshot::render(&values, &captured, present, validated)
+    StatusSnapshot::render(&values, &captured, present, options.validated)
 }

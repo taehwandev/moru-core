@@ -3493,6 +3493,13 @@ class NativeCompletionTests(unittest.TestCase):
         self.assertEqual(owed, invoke(empty=True))
         trailing_slash = [value + "/" if value == str(run.evidence) else value for value in status]
         self.assertEqual(owed, invoke(empty=True, args=trailing_slash))
+        attached = [str(self.entry), "pending-publication",
+                    "--checkpoint=unused", "--project=unused", f"--project={run.project}", "status",
+                    f"--evidence={run.evidence}", "--observation-file=unused"]
+        self.assertEqual(owed, invoke(empty=True, args=attached))
+        ambiguous = [str(self.entry), "pending-publication", "status",
+                     f"--proj={run.project}", f"--evidence={run.evidence}"]
+        self.assertEqual(127, invoke(empty=True, args=ambiguous)[0])
         receipt = run.evidence.with_name("pending-publication.json")
         record = json.loads(receipt.read_text())
         record["items"][0]["state"] = "observed"

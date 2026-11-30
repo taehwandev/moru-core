@@ -31,9 +31,8 @@ impl PendingPublicationCli {
             crate::exec_python(launcher, args);
         }
         let response = match args.get(1).and_then(|value| value.to_str()) {
-            Some("status") => Self::status(args).map(|text| (0, text)),
             Some("settle") => Self::settle(args),
-            _ => None,
+            _ => Self::status(args).map(|text| (0, text)),
         };
         let Some((status, text)) = response else {
             crate::exec_python(launcher, args);
@@ -158,22 +157,7 @@ impl PendingPublicationCli {
     }
 
     fn status(args: &[OsString]) -> Option<String> {
-        let [_, action, first_flag, first_value, second_flag, second_value] = args else {
-            return None;
-        };
-        if action != "status"
-            || [first_value, second_value].iter().any(|v| {
-                v.to_str()
-                    .is_none_or(|v| v.is_empty() || v.starts_with('-'))
-            })
-        {
-            return None;
-        }
-        let (project, evidence) = match (first_flag.to_str()?, second_flag.to_str()?) {
-            ("--project", "--evidence") => (first_value, second_value),
-            ("--evidence", "--project") => (second_value, first_value),
-            _ => return None,
-        };
+        let (project, evidence) = Self::status_options(&args[1..])?;
         let project = Path::new(project).canonicalize().ok()?;
         let evidence: PathBuf = env::current_dir()
             .ok()?
@@ -217,6 +201,38 @@ impl PendingPublicationCli {
         } else {
             PendingPublicationStatus::reason(&owed)
         })
+    }
+
+    fn status_options(args: &[OsString]) -> Option<(&str, &str)> {
+        let mut project = None;
+        let mut evidence = None;
+        let mut status = false;
+        let mut words = args.iter();
+        while let Some(word) = words.next() {
+            let word = word.to_str()?;
+            if word == "status" && !status {
+                status = true;
+                continue;
+            }
+            let (name, attached) = word
+                .split_once('=')
+                .map_or((word, None), |(name, value)| (name, Some(value)));
+            let value = match attached {
+                Some(value) => value,
+                None => words
+                    .next()?
+                    .to_str()
+                    .filter(|value| !value.starts_with('-') || *value == "-")?,
+            };
+            match name {
+                "--project" => project = Some(value),
+                "--evidence" => evidence = Some(value),
+                // These options are accepted by the reference but unused for status.
+                "--checkpoint" | "--observation-file" => {}
+                _ => return None,
+            }
+        }
+        status.then_some((project?, evidence?))
     }
 
     fn possible_checkpoints(packet: &Path) -> Option<Vec<String>> {

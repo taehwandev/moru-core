@@ -95,6 +95,20 @@ class NativeRuntimeStatusTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(before, state_hashes(self.project))
 
+    def test_attached_and_abbreviated_options_stay_native(self):
+        args = ["--project=unused", "--proj=.", "--val", "--month=unused", "--all-projects"]
+        done = invoke(self.entry, self.base, self.project, args, PATH=str(self.empty))
+        self.assertEqual((0, b""), (done.returncode, done.stderr))
+        result = json.loads(done.stdout)
+        self.assertTrue(result["valid"])
+        self.assertEqual(2, result["snapshot"]["active_runs"])
+
+        args = ["--efficiency", "--project=.", "--month=2026-11"]
+        done = invoke(self.entry, self.base, self.project, args, PATH=str(self.empty))
+        self.assertEqual((0, b""), (done.returncode, done.stderr))
+        result = json.loads(done.stdout)
+        self.assertEqual((1, "2026-11"), (result["project_count"], result["month_filter"]))
+
     def test_unicode_controls_unknown_counts_and_nonlist_collections(self):
         (self.local / "scheduler.json").write_text(json.dumps({"tasks": [
             {"state": "한글"}, {"state": 'quote"\n'}, {"state": ""}, {}, {"state": None}]}))
