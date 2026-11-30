@@ -29,11 +29,10 @@ type: ai-generated
    sibling-page expansion—align pre-`start` with findings, a concrete sketch or
    2–3-line sample, full scope and focused questions. Change only the authorized
    outcome; incidental findings grant no cleanup authority. In an active
-   linked worktree, verified Moru Core defect/`reusable_gap` fixes (false-positive
-   gate bugs: keep negative controls, note in report) carry standing authority
-   without asking, through commit and fast-forward push of that fix to Moru Core
-   `main` once its checks pass (AGENTS.md Failure And Recovery). Unchanged
-   pointers need no edit.
+   linked worktree, verified Moru Core defect/`reusable_gap` fixes carry standing
+   authority without asking, through commit and fast-forward push to Moru Core
+   `main` once checks pass (AGENTS.md Failure And Recovery). Unchanged pointers
+   need no edit.
 5. Stop after outcome/checks; extra checks need evidence.
 
 ## Live Session Continuity
