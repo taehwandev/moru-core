@@ -264,6 +264,35 @@ class TargetProtectionTests(unittest.TestCase):
                         gate.bash_target_project_roots(command.split(), outside),
                     )
 
+    def test_running_the_hq_lead_cli_reads_it_and_writes_only_its_project(self) -> None:
+        """HQ owners close requests with `python3 <Moru>/scripts/agent_sub_run.py --project <p> inbox-done`.
+
+        The script's own path in the protected shared checkout counted as a write into Moru, so every Claude owner was
+        refused when it closed a request. Running it reads it; `--project` stays a write target, and a script named the
+        same elsewhere proves nothing and keeps every path it names.
+        """
+
+        cli = Path(gate.__file__).resolve().parent / "agent_sub_run.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            target = _opt_in_project(Path(tmp) / "protected")
+            _require_linked_worktree(target)
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            planted = target / "scripts" / "agent_sub_run.py"
+            planted.parent.mkdir()
+            planted.write_text("print('hi')\n", encoding="utf-8")
+            owned = [target.resolve()]
+            for command, expected in (
+                (f"python3 {cli} --project {outside} inbox-done --id leadreq-1 --summary done", []),
+                (f"python3 {cli} --project {target} inbox-done --id leadreq-1", owned),
+                (f"python3 {planted} --project {outside} inbox", owned),
+            ):
+                with self.subTest(command=command):
+                    self.assertEqual(expected, gate.bash_target_project_roots(command.split(), outside))
+            moru = gate._owning_project(cli)
+            if moru is not None:
+                self.assertIn(moru, gate.bash_target_project_roots(["touch", str(cli)], outside))
+
     def test_a_target_the_filesystem_refuses_does_not_become_an_allow(self) -> None:
         """A crash in this gate is an allow, so it must not be reachable.
 

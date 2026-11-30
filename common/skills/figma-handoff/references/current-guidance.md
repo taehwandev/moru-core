@@ -275,12 +275,11 @@ expected; an existing file in the diff is not itself a reason to stop.
 
 ## 7. Verify And Report
 
-For a newly produced bundle, check the CLI-recorded warnings and run the
-validator:
+For a newly produced bundle, check the CLI-recorded warnings and validate the
+summary with the installed Moru launcher.
 
-```bash
-python3 -B "$REPO_ROOT/scripts/figma-handoff/figma_validate.py" \
-  "<bundle>/summary/design-summary.json"
+```text
+<MORU_LAUNCHER> figma-validate "<bundle>/summary/design-summary.json"
 ```
 
 When real UI changed, add the target repository's approved build, test,

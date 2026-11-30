@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "figma-handoff"))
 
@@ -70,6 +71,79 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         self.assertEqual(by_id["2:1"]["visibilityReasons"], ["ancestor:1:1.visible=false"])
         self.assertFalse(by_id["2:2"]["effectiveVisible"])
         self.assertEqual(by_id["2:2"]["visibilityReasons"], ["ancestor:1:1.visible=false"])
+
+
+class EffectCandidateTests(unittest.TestCase):
+    SHADOW = {"type": "DROP_SHADOW", "color": {"r": 0, "g": 0, "b": 0, "a": 0.25},
+              "offset": {"x": 0.0004, "y": 2.675}, "radius": 4.0, "spread": True}
+    NODES = [{"name": "카드", "effects": [SHADOW, {**SHADOW, "visible": False}, "skip",
+                                         {"type": "LAYER_BLUR", "radius": 8.123}]},
+             {"name": "카드", "effects": [{**SHADOW, "radius": 4}, {"type": "INNER_SHADOW", "color": {"r": 1}}]},
+             {"effects": [{"type": "BACKGROUND_BLUR"}, {"type": None}, {}]},
+             {"name": "빈", "effects": {}}, {"name": "", "effects": [{"type": "LAYER_BLUR", "radius": 8.123}]}]
+
+    def test_reference_fallback_preserves_order_rounding_defaults_and_sources(self) -> None:
+        import figma_color_analysis as color
+
+        with patch.object(color, "_probe", return_value=None), patch.object(
+                color, "_summarize_effects", side_effect=AssertionError("eager Python effects")):
+            colors, gradients, deferred = color.ColorAnalysis.summarize_paint_effect_candidates(self.NODES, {})
+        self.assertEqual(([], [], None), (colors, gradients, deferred))
+        effects = color.ColorAnalysis.summarize_effects(self.NODES)
+        self.assertEqual([
+            {"type": "DROP_SHADOW", "color": "#00000040", "offsetX": 0, "offsetY": 2.67, "radius": 4,
+             "spread": None, "count": 2, "sources": ["카드"]},
+            {"type": "LAYER_BLUR", "radius": 8.12, "count": 2, "sources": ["카드"]},
+            {"type": "INNER_SHADOW", "color": None, "offsetX": None, "offsetY": None, "radius": None,
+             "spread": None, "count": 1, "sources": ["카드"]},
+            {"type": "BACKGROUND_BLUR", "radius": None, "count": 1, "sources": []},
+            {"type": None, "count": 1, "sources": []},
+            {"type": "", "count": 1, "sources": []},
+        ], effects)
+        for effect in ({"type": "DROP_SHADOW", "offset": None}, {"type": ["DROP_SHADOW"]}):
+            with self.subTest(effect=effect), self.assertRaises((AttributeError, TypeError)):
+                color.ColorAnalysis.summarize_effects([{"name": "n", "effects": [effect]}])
+
+    def test_summary_keeps_python_exception_order_for_deferred_effects(self) -> None:
+        import figma_color_analysis as color
+
+        frame = {"id": "1:1", "name": "F", "type": "FRAME", "effects": [{"type": "DROP_SHADOW", "offset": None}],
+                 "absoluteBoundingBox": {"x": 0, "y": 0, "width": 10, "height": 10}}
+        arguments = dict(file_key="FILE", start_node_id="1:1", source_url=None, node_documents={"1:1": frame},
+                         flow_edges=[], image_paths={}, named_styles={}, style_node_details={}, variables={},
+                         file_styles={}, warnings=[])
+        declined = {"colors_json": "[]", "gradients_json": "[]", "effects_json": None}
+        with patch.object(color, "_probe", return_value=declined), patch.object(
+                color.ColorAnalysis, "summarize_text_styles", side_effect=RuntimeError("text styles first")), \
+                self.assertRaisesRegex(RuntimeError, "text styles first"):
+            build_summary(**arguments)
+        with patch.object(color, "_probe", return_value=declined), self.assertRaises(AttributeError):
+            build_summary(**arguments)
+
+    def test_native_receipt_carries_effects_for_the_summary_bundle(self) -> None:
+        import figma_color_analysis as color
+
+        receipt = {"colors_json": "[]", "gradients_json": "[]", "effects_json": '[{"type": "", "count": 1, "sources": []}]'}
+        with patch.object(color, "_probe", return_value=receipt) as probe, patch.object(
+                color, "_summarize_effects", side_effect=AssertionError("Python effects")):
+            bundled = color.ColorAnalysis.summarize_paint_effect_candidates(self.NODES, {})
+        self.assertEqual(([], [], [{"type": "", "count": 1, "sources": []}]), bundled)
+        probe.assert_called_once()
+        self.assertTrue(all("effects" in node for node in probe.call_args.args[1]["nodes"]))
+        native_red = '[{"hex": "#FF0000", "count": 1, "sources": ["n (fills)"]}]'
+        for receipt in ({"colors_json": native_red, "gradients_json": "[]"},
+                        {"colors_json": native_red, "gradients_json": "[]", "effects_json": None}):
+            with self.subTest(receipt=receipt), patch.object(color, "_probe", return_value=receipt) as probe, \
+                    patch.object(color, "_summarize_colors", side_effect=AssertionError("Python colors")), \
+                    patch.object(color, "_summarize_effects", side_effect=AssertionError("eager Python effects")):
+                bundled = color.ColorAnalysis.summarize_paint_effect_candidates(self.NODES, {})
+            self.assertEqual(([{"hex": "#FF0000", "count": 1, "sources": ["n (fills)"]}], [], None), bundled)
+            probe.assert_called_once()
+        for receipt in ({"colors_json": "[]", "gradients_json": "[]", "effects_json": 1},
+                        {"colors_json": "[]", "gradients_json": "[]", "effects_json": "[]", "extra": "[]"},
+                        {"colors_json": "[]", "effects_json": "[]"}):
+            with self.subTest(receipt=receipt), patch.object(color, "_probe", return_value=receipt):
+                self.assertIsNone(color._native_paint_candidates(self.NODES, {}))
 
 
 if __name__ == "__main__":

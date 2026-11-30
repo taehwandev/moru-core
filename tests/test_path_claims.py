@@ -1310,7 +1310,7 @@ class PathClaimsCheckTests(unittest.TestCase):
             cli = [("--json", "--files", path, "--since", moment) for path in filters]
             with mock.patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
                 expected = [self.check(*argv) for argv in cli]
-                expected_latest = [live_web_checks.latest_check(self.project, [path], moment) for path in filters]
+            expected_latest = [json.loads(output)["check"] for _, output in expected]
             self.assertEqual(expected_latest, [mixed] * 5 + [None, None])
             self.assertEqual([code for code, _ in expected], [4] * 5 + [5, 5])
             with (
@@ -1318,9 +1318,15 @@ class PathClaimsCheckTests(unittest.TestCase):
                 mock.patch.object(live_web_checks, "read_checks", side_effect=AssertionError("Python read the log")),
             ):
                 self.assertEqual(expected, [self.check(*argv) for argv in cli])
-                self.assertEqual(expected_latest, [
-                    live_web_checks.latest_check(self.project, [path], moment) for path in filters
-                ])
+            for path, check in zip(filters, expected_latest):
+                with self.subTest(path=path):
+                    response = live_web_checks.NativeProbe.request("--completion-probe", "live-web-check", {
+                        "project": str(self.project), "files": [path], "since": moment,
+                    })
+                    self.assertIsNotNone(response)
+                    self.assertEqual(set(response), {"line"})
+                    line = response["line"]
+                    self.assertEqual(check, json.loads(line) if line is not None else None)
 
 
 class PathClaimsProcessTests(unittest.TestCase):

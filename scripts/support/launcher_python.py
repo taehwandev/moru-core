@@ -21,6 +21,7 @@ SCRIPT_ALIASES = {
     "project-discover": "project-discover.py",
     "setup-agent-hooks": "setup-agent-hooks.py",
     "agent-os-status": "agent-os-status.py",
+    "agent-hq-report": "agent_hq_report.py",
     "agent-os-watchdog": "agent-os-watchdog.py",
     "agent-os-maintenance": "agent-os-maintenance.py",
     "agent-mailbox": "agent-mailbox.py",
@@ -30,6 +31,8 @@ SCRIPT_ALIASES = {
     "check-android-skill-manifest": "check_android_external_skill_manifest.py",
     "check-react-rn-skill-manifest": "check_react_rn_external_skill_manifest.py",
     "figma-validate": "figma-handoff/figma_validate.py",
+    "figma-handoff": "figma-handoff/figma-handoff.py",
+    "figma-live-smoke": "figma-handoff/live_smoke.py",
     "behavior-eval": "agent_behavior_eval.py",
     "experience-eval": "agent_experience_eval.py",
     "overhead-report": "moru_overhead_report.py",
@@ -41,6 +44,7 @@ SCRIPT_ALIASES = {
     "microsoft-decision": "research-triage/microsoft_decision.py",
     "codex-statusline-setup": "support/codex_statusline_setup.py",
     "loop": "agent_loop.py",
+    "path-claims": "path_claims.py",
     "workflow-dispatch": "workflow_dispatch.py",
     "workflow-dispatch-launch": "workflow_dispatch_launch.py",
     "claude-pretool-gate": "claude_pretool_gate.py",
@@ -124,11 +128,16 @@ def main():
         )
 
     os.environ.setdefault("MORU_HOME", str(root))
+    if script_alias == "agent-hq-report" or (
+        script_alias == "path-claims" and passthrough_args[:1] == ["check"]
+    ):
+        # The selected compatibility path must not retry through native probes.
+        os.environ["MORU_LAUNCHER_BACKEND"] = "python"
     if script_alias == "codex-statusline-setup":
         sys.path.insert(0, str(root / "scripts"))
     main_options = {"display_python": "python3"} if script_alias == "mutation-check" else {}
     return _run_in_process(script, passthrough_args,
-                           explicit_main=script_alias in ("behavior-eval", "mutation-check", "smoke-checks"),
+                           explicit_main=script_alias in ("behavior-eval", "checkout-identity", "mutation-check", "smoke-checks"),
                            main_options=main_options)
 
 def _run_in_process(script, passthrough_args, explicit_main=False, main_options=None):

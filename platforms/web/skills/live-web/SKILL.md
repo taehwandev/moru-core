@@ -32,7 +32,7 @@ editing the same project.
   names no source; find the owner from the component, text or selector.
 - The area the user assigned to you in the prompt, such as a folder or a set
   of components.
-- Current claims: `python3 <MORU_ROOT>/scripts/path_claims.py status --project <PROJECT>`.
+- Current claims: `<MORU_LAUNCHER> path-claims status --project <PROJECT>`.
 
 ## Process
 
@@ -49,7 +49,7 @@ editing the same project.
    files another area owns.
 5. After saving, wait about 2 seconds for the page to reload, then read what
    Moru saw for the files you changed:
-   `path_claims.py check --project <PROJECT> --files src/components/Header.tsx`.
+   `<MORU_LAUNCHER> path-claims check --project <PROJECT> --files src/components/Header.tsx`.
    It prints one line such as
    `check 2026-10-15T09:16:12Z src/components/Header.tsx: Phone 1 element (388x47), Desktop 1 element; errors 0; reload ok`.
    Exit 0 is clean; exit 4 means `errors N: <first error>` or
@@ -90,9 +90,9 @@ editing the same project.
 
 ## Verification
 
-- `path_claims.py check --project <PROJECT> --files <changed files>` exits 0
+- `<MORU_LAUNCHER> path-claims check --project <PROJECT> --files <changed files>` exits 0
   for the last save.
-- `path_claims.py status --project <PROJECT>` shows none of your claims after
+- `<MORU_LAUNCHER> path-claims status --project <PROJECT>` shows none of your claims after
   release.
 - The changed element still matches the reference's selector and text, or the
   new text the user asked for.

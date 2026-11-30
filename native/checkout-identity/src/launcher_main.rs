@@ -62,13 +62,16 @@ mod wikimap_search;
 #[path = "dispatch_guardian/mod.rs"]
 mod dispatch_guardian;
 mod figma_coverage;
+mod figma_handoff_entry;
 mod figma_process;
+mod figma_smoke_entry;
 mod figma_validation;
 mod figma_validation_report;
 #[allow(dead_code)] // Shared source; this crate only uses the status adapter.
 mod gitrun;
 mod launcher_backend;
 mod literal_args;
+mod live_web_check_lookup;
 mod legacy_publication_head;
 mod local_delivery_identity;
 mod local_delivery_observation;
@@ -115,6 +118,7 @@ mod darwin_process;
 mod runtime_identity;
 mod overhead_text;
 mod overhead_timings;
+mod path_claims_cli;
 mod pending_publication_partition;
 mod pending_publication_cli;
 mod pending_publication_receipt;
@@ -138,6 +142,7 @@ mod react_manifest;
 mod read_process;
 mod registry_read;
 mod status_process;
+mod status_trend_cli;
 mod status_snapshot;
 mod status_state;
 mod statusline;
@@ -218,6 +223,7 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     Some(match args.first().and_then(|arg| arg.to_str())? {
         "--setup-probe" => codex_statusline::CodexStatusLine::run(launcher, args),
         "loop" => finish(loop_status::LoopStatus::run(launcher, &args[1..])?),
+        "path-claims" => finish(path_claims_cli::PathClaimsCli::run(launcher, args)?),
         "codex-statusline-setup" => {
             finish(codex_statusline::CodexStatusLine::setup(launcher, &args[1..])?)
         }
@@ -233,6 +239,9 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
         "--workflow-query-probe" => workflow_query_process::WorkflowQueryProcess::run(launcher, args),
         "--decision-cache-probe" => decision_cache_plan::DecisionCachePlan::run(launcher, args),
         "--review-packet-probe" => review_packet_assembly::ReviewPacketAssembly::run(launcher, args),
+        "agent-hq-report" => finish(completion_process::hq_decision_ingress::run(launcher, args)),
+        "figma-handoff" => finish(figma_handoff_entry::run(launcher, args)),
+        "figma-live-smoke" => finish(figma_smoke_entry::run(launcher, args)),
         "microsoft-decision" => finish(decision_cache_plan::DecisionCachePlan::alias(launcher, &args[1..])?),
         "smoke-checks" => finish(smoke_hook_suite::SmokeHookSuite::alias(launcher, args)),
         _ => return None,

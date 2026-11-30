@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 import os
 import random
 import sys
@@ -117,6 +118,47 @@ class DeliveryTests(unittest.TestCase):
                    "tool_input": {"file_path": str(self.project / "src" / "Screen.kt")}}
         found = self.evidence if evidence is None else evidence
         return delivery_text(payload, lambda project: found if project == self.project else None)
+
+    def _hook_context(self, text: str, stamp: str = STARTED) -> dict:
+        return {"type": "attachment", "timestamp": stamp,
+                "attachment": {"type": "hook_additional_context", "hookEvent": "PreToolUse", "content": [text]}}
+
+    def test_a_doc_this_hook_already_showed_in_full_is_not_delivered_again_by_the_next_run(self) -> None:
+        first = self._deliver()
+        self.assertIn(f"=== {CORE} ===", first)
+        self.assertIn(f"=== {OTHER} ===", first)
+        # The next run of the same session sees that delivery in the transcript: nothing to deliver again.
+        self._transcript(rows=[self._hook_context(first)])
+        second_run = self.project / ".moru" / "runs" / ("b" * 32)
+        second_run.mkdir(parents=True)
+        evidence = second_run / "preflight.json"
+        evidence.write_text(self.evidence.read_text(encoding="utf-8"), encoding="utf-8")
+        self.assertEqual("", self._deliver(evidence))
+
+    def test_a_delivery_moved_to_a_file_a_changed_doc_or_a_compaction_still_delivers_again(self) -> None:
+        first = self._deliver()
+        cases = {
+            "moved to a file": [self._hook_context("Output too large (12.8KB). Full output saved to: x\n\nPreview "
+                                                   "(first 2KB):\n" + first)],
+            "compacted since": [self._hook_context(first), {"type": "system", "subtype": "compact_boundary"}],
+        }
+        for name, rows in cases.items():
+            with self.subTest(name):
+                self._transcript(rows=rows)
+                self.assertIn(f"=== {CORE} ===", _render_after(self, rows))
+        (self.rules / CORE).write_text("---\nkeyflow_id: k\n---\n## Must\n\n- Keep state immutable.\n- New rule.\n",
+                                       encoding="utf-8")
+        self.assertIn(f"=== {CORE} ===", _render_after(self, [self._hook_context(first)]))
+
+    def test_one_delivery_stays_under_what_claude_code_shows_inline(self) -> None:
+        import agent_required_doc_delivery as delivery
+
+        for doc in (CORE, OTHER):
+            (self.rules / doc).write_text("---\nkeyflow_id: k\n---\n" + ("- rule line\n" * 500), encoding="utf-8")
+        text = self._deliver()
+        self.assertLess(len(text), 10_000, "Claude Code moves hook context over 10,000 characters to a file")
+        self.assertEqual(9 * 1024, delivery.MAX_DELIVERY_BYTES)
+        self.assertIn("Read each of these whole", text, "what does not fit is listed to be read")
 
     def test_work_loop_delivers_missing_documents_after_compaction_without_user_input(self) -> None:
         import agy_hook_adapter
@@ -763,3 +805,14 @@ class GateCarriesTheDeliveryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _render_after(case: "DeliveryTests", rows: list[dict]) -> str:
+    """What a fresh run of the same session would deliver after these transcript rows."""
+
+    case._transcript(rows=rows)
+    run = case.project / ".moru" / "runs" / (uuid.uuid4().hex)
+    run.mkdir(parents=True)
+    evidence = run / "preflight.json"
+    evidence.write_text(case.evidence.read_text(encoding="utf-8"), encoding="utf-8")
+    return case._deliver(evidence)

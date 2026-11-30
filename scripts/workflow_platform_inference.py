@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 import re
 
 
@@ -53,3 +54,34 @@ def infer_platform(request: str, continuation_scope: str = "") -> str | None:
         if re.search(_NEGATIVE, scope_clause) or re.search(_UNCERTAIN, scope_clause):
             return None
     return platform if re.search(name + _SCOPE, text) else None
+
+
+_KMP_COMMON_MAIN_GLOBS = (
+    "shared/src/commonMain",
+    "composeApp/src/commonMain",
+    "shared/*/src/commonMain",
+    "shared/*/*/src/commonMain",
+    "shared/*/*/*/src/commonMain",
+    "shared/*/*/*/*/src/commonMain",
+)
+
+
+def infer_project_platform(project_root: Path | None) -> str | None:
+    """Detect KMP repositories from bounded Gradle + commonMain markers.
+
+    Used only as a fallback when neither --platform nor explicit request text
+    selected a single platform, so KMP repos still route kmp skills on generic
+    or Android+iOS requests.
+    """
+    if project_root is None or not project_root.is_dir():
+        return None
+    has_gradle = (
+        (project_root / "settings.gradle.kts").is_file()
+        or (project_root / "settings.gradle").is_file()
+    )
+    if not has_gradle:
+        return None
+    for pattern in _KMP_COMMON_MAIN_GLOBS:
+        if any(path.is_dir() for path in project_root.glob(pattern)):
+            return "kmp"
+    return None

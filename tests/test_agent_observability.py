@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import sqlite3
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +54,9 @@ class AgentObservabilityTests(unittest.TestCase):
                     {
                         "version": 1,
                         "runs": [
+                            {"run_id": "run_fresh_codex", "started_at": "2026-09-01", "state": "failed"},
+                            {"run_id": "empty-preflight", "started_at": "2026-10-05"},
+                            {"run_id": "missing-preflight", "started_at": "2026-10-05"},
                             {
                                 "run_id": "run_fresh_codex",
                                 "command": "task",
@@ -124,8 +126,10 @@ class AgentObservabilityTests(unittest.TestCase):
 
             codex_db = ws / "state_5.sqlite"
             with sqlite3.connect(codex_db) as conn:
-                conn.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, model TEXT, reasoning_effort TEXT)")
+                conn.execute("CREATE TABLE threads (id TEXT, model TEXT, reasoning_effort TEXT)")
+                conn.execute("INSERT INTO threads VALUES (?, ?, ?)", (codex_session_id, "old-model", "low"))
                 conn.execute("INSERT INTO threads VALUES (?, ?, ?)", (codex_session_id, "gpt-6.1-sol", "xhigh"))
+                conn.execute("INSERT INTO threads VALUES (?, ?, ?)", ("unused-thread", "unused-model", None))
 
             spill_db = ws / "events.sqlite3"
             with sqlite3.connect(spill_db) as conn:
@@ -140,27 +144,51 @@ class AgentObservabilityTests(unittest.TestCase):
                     "INSERT INTO token_usage_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [
                         (codex_spill_id, "2026-10-05T09:50:00Z", "gpt-6.1-sol", 999999, 0, 0, 99999, 1099998, 9999),
-                        (codex_spill_id, "2026-10-05T10:01:00Z", "gpt-6.1-sol", 100000, 0, 500000, 10000, 610000, 4000),
+                        (codex_spill_id, "2026-10-04 23:01:00.125-11:00", "gpt-6.1-sol", 100000, 0, 500000, 10000, 610000, 4000),
                         (codex_spill_id, "2026-10-05T10:02:00+00:00", "gpt-6.1-sol", 100000, 0, 500000, 10000, 610000, 4000),
                         (codex_spill_id, "2026-10-16T10:01:00+00:00", "gpt-6.1-sol", 50000, 0, 200000, 5000, 255000, 1500),
                         (claude_session_id, "2026-10-20T12:01:00+00:00", "claude-opus-5-5", 2000, 10000, 100000, 3000, 115000, 0),
-                        (agy_spill_id, "2026-10-23T05:01:00+00:00", "gemini-4-argon", 5000, 0, 95000, 1000, 101000, 0),
+                        (agy_spill_id, "2026-10-23T05:01:00-00:00", "gemini-4-argon", 5000, 0, 95000, 1000, 101000, 0),
+                        ("unused-spill", "2026-10-23T05:01:00+00:00", "unused-model", 97, 0, 0, 0, 97, 0),
                     ],
                 )
 
             discovered = discover_governed_projects(ws)
             self.assertEqual([project.resolve()], discovered)
+            (runs_dir / "missing-preflight").mkdir()
+            (runs_dir / "empty-preflight").mkdir()
+            (runs_dir / "empty-preflight" / "preflight.json").write_text("{}")
 
             native_home = ws / "native-probe"
             native_home.mkdir()
-            prepare(native_home)
+            launcher, _ = prepare(native_home)
             env = environment(native_home)
+            discovery_root = ws / "discovery-only"
+            alias_target = discovery_root / "z-project"
+            registry_only = discovery_root / "a-project"
+            (alias_target / ".moru" / "runs").mkdir(parents=True)
+            (registry_only / ".moru").mkdir(parents=True)
+            (registry_only / ".moru" / "run-registry.json").write_text("{}")
+            (discovery_root / "00-link").symlink_to(alias_target, target_is_directory=True)
+            with patch.dict(os.environ, env, clear=True), patch(
+                "agent_observability._discover_governed_projects_reference", side_effect=AssertionError("native discovery declined"),
+            ):
+                self.assertEqual([alias_target, registry_only, alias_target], discover_governed_projects(discovery_root))
+                self.assertEqual(discovered, discover_governed_projects(ws))
             with patch.dict(os.environ, {**env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
                 report = efficiency_trend_snapshot(discovered, spill_db=spill_db, codex_db=codex_db, month="2026-10")
             with patch.dict(os.environ, env, clear=True), patch(
                 "agent_observability._trend_groups_reference", side_effect=AssertionError("native declined"),
             ), patch(
                 "agent_observability._trend_window_reference", side_effect=AssertionError("native window declined"),
+            ), patch("sqlite3.connect", side_effect=AssertionError("native database read declined")), patch(
+                "agent_observability._trend_report_reference", side_effect=AssertionError("native report declined"),
+            ), patch(
+                "agent_observability._trend_run_sources_reference", side_effect=AssertionError("native run files declined"),
+            ), patch(
+                "agent_observability._collect_runs_reference", side_effect=AssertionError("native run metadata declined"),
+            ), patch(
+                "agent_observability._bind_run_metrics_reference", side_effect=AssertionError("native run binding declined"),
             ):
                 native = efficiency_trend_snapshot(discovered, spill_db=spill_db, codex_db=codex_db, month="2026-10")
             self.assertEqual({**report, "captured_at": native["captured_at"]}, native)
@@ -186,27 +214,36 @@ class AgentObservabilityTests(unittest.TestCase):
             self.assertEqual({"2026-10-W1", "2026-10-W3", "2026-10-W4"}, periods)
             self.assertNotIn("secret_prompt_fingerprint_should_never_leak", json.dumps(report))
 
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "agent-os-status.py"),
-                    "--efficiency-trends",
-                    "--all-projects",
-                    "--workspace-root",
-                    str(ws),
-                    "--month",
-                    "2026-10",
-                    "--spill-db",
-                    str(spill_db),
-                    "--codex-db",
-                    str(codex_db),
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-            cli_payload = json.loads(proc.stdout)
-            self.assertEqual(4, cli_payload["spill_matched_runs"])
+            from native_runtime_status_support import invoke
+            args = ["--efficiency-trends", "--all-projects", "--workspace-root", str(ws),
+                    "--month", "2026-10", "--spill-db", str(spill_db), "--codex-db", str(codex_db)]
+            reference = invoke(launcher, native_home, project, args, backend="python")
+            actual = invoke(launcher, native_home, project, args, PATH="")
+            for process in (reference, actual):
+                self.assertEqual((0, b""), (process.returncode, process.stderr))
+            reference_report, actual_report = (json.loads(proc.stdout) for proc in (reference, actual))
+            self.assertEqual(4, actual_report["spill_matched_runs"])
+            self.assertRegex(actual_report["captured_at"], r"^\d{4}-\d\d-\d\dT")
+            self.assertEqual(actual.stdout, reference.stdout.replace(
+                json.dumps(reference_report["captured_at"]).encode(),
+                json.dumps(actual_report["captured_at"]).encode(), 1,
+            ))
+
+            # Fraction lengths outside the shared Python profile must defer.
+            from support.native_probe_transport import NativeProbe
+            with patch.dict(os.environ, env, clear=True):
+                native_sources = NativeProbe.request("--completion-probe", "status-trend-run-files", {
+                    "state_dir": str(project / ".moru"),
+                })
+            self.assertEqual(4, len(native_sources["runs"]))
+            self.assertNotIn("secret_prompt_fingerprint_should_never_leak", json.dumps(native_sources))
+            with sqlite3.connect(spill_db) as conn:
+                conn.execute("UPDATE token_usage_events SET created_at = ? WHERE run_id = ?",
+                             ("2026-10-05T10:01:00.1Z", codex_spill_id))
+            with patch.dict(os.environ, env, clear=True):
+                self.assertIsNone(NativeProbe.request("--completion-probe", "status-trend-db-utc", {
+                    "dataset": "spill", "path": str(spill_db), "ids": [codex_spill_id],
+                }))
 
     def test_native_trend_ties_keep_report_order_and_even_percentile_rank(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -286,23 +323,32 @@ class AgentObservabilityTests(unittest.TestCase):
                  "started_at": start, "settled_at": settled, "stamped_model": "m", "stamped_effort": ""}
                 for name, start, settled in (
                     ("first", stamp("01"), stamp("02")),   # finished before the next run starts
-                    ("open", stamp("05"), ""),             # never settled: runs to the next start
+                    ("open", stamp("05"), stamp("10")),    # settle cannot extend past the next start
                     ("late", stamp("08"), stamp("09")),    # last run in the session, finished
                 )
             ]
             events = {spill_id: [(stamp(day), "m", 1.0, 1, 0)
-                                 for day in ("01", "03", "05", "06", "08", "10", "20")]}
+                                 for day in ("01", "02", "03", "05", "06", "08", "09", "10", "20")]}
             env = environment(base)
             with patch.dict(os.environ, {**env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
                 reference = _bind_run_metrics(runs, events, {}, month="2026-10")
-            # Usage after a run settles (days 03, 10 and 20) is charged to no run.
+            # Usage at or after settlement is unattributed until the next run.
             self.assertEqual({"first": 1, "open": 2, "late": 1},
                              {row["run_id"]: row["turns"] for row in reference})
+            from support.native_probe_transport import NativeProbe
             with patch.dict(os.environ, env, clear=True), patch(
                 "agent_observability._trend_window_reference", side_effect=AssertionError("native declined"),
-            ):
+            ), patch.object(NativeProbe, "request", wraps=NativeProbe.request) as transport:
                 native = _bind_run_metrics(runs, events, {}, month="2026-10")
             self.assertEqual(reference, native)
+            projected = transport.call_args.args[2]["runs"]
+            allowed = {"runtime", "session_id", "spill_run_id", "started_at", "settled_at",
+                       "stamped_model", "stamped_effort", "index"}
+            self.assertTrue(all(set(row) <= allowed for row in projected))
+            self.assertEqual(
+                [(stamp("01"), stamp("02")), (stamp("05"), stamp("10")), (stamp("08"), stamp("09"))],
+                [(row["started_at"], row["settled_at"]) for row in projected],
+            )
 
 
 if __name__ == "__main__":

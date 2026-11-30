@@ -8,6 +8,7 @@ use crate::publication_evidence::PublicationEvidence;
 use crate::{
     completion_progress::Progress, completion_quality::Quality,
     completion_requirements::Requirements, legacy_publication_head::LegacyPublicationHead,
+    live_web_check_lookup,
     local_delivery_identity::LocalDeliveryIdentity,
     local_delivery_observation::LocalDeliveryObservation,
     local_delivery_prepare::LocalDeliveryPrepare,
@@ -22,6 +23,26 @@ use std::{
     os::fd::AsFd,
 };
 
+#[path = "hq_decision_ingress.rs"]
+pub(crate) mod hq_decision_ingress;
+#[path = "hq_decision_cli.rs"]
+mod hq_decision_cli;
+#[path = "hq_report_replace.rs"]
+mod hq_report_replace;
+#[path = "hq_report_run_id.rs"]
+mod hq_report_run_id;
+#[path = "hq_report_assembly.rs"]
+mod hq_report_assembly;
+#[path = "hq_report_encoding.rs"]
+mod hq_report_encoding;
+#[path = "skill_bundle_links.rs"]
+mod skill_bundle_links;
+#[path = "skill_bundle_target.rs"]
+mod skill_bundle_target;
+#[path = "skill_bundle_render.rs"]
+mod skill_bundle_render;
+#[path = "skill_bundle_sources.rs"]
+mod skill_bundle_sources;
 #[path = "capsule_artifact.rs"]
 mod capsule_artifact;
 #[path = "capsule_binding.rs"]
@@ -144,8 +165,6 @@ mod structure_review_baseline;
 mod structure_unstaged_match;
 #[path = "structure_diff_acquisition.rs"]
 mod structure_diff_acquisition;
-#[path = "live_web_check_lookup.rs"]
-mod live_web_check_lookup;
 #[path = "lesson_compaction_inbox.rs"]
 mod lesson_compaction_inbox;
 #[path = "lesson_compaction_apply.rs"]
@@ -178,8 +197,24 @@ mod scheduler_recovery;
 mod status_trends;
 #[path = "status_trend_windows.rs"]
 mod status_trend_windows;
+#[path = "status_trend_sqlite.rs"]
+mod status_trend_sqlite;
+#[path = "status_trend_projects.rs"]
+pub(crate) mod status_trend_projects;
+#[path = "status_trend_pipeline.rs"]
+pub(crate) mod status_trend_pipeline;
+#[path = "status_trend_route.rs"]
+mod status_trend_route;
+#[path = "status_trend_binding.rs"]
+mod status_trend_binding;
+#[path = "status_trend_metadata.rs"]
+mod status_trend_metadata;
+#[path = "status_trend_stamp.rs"]
+mod status_trend_stamp;
+#[path = "status_trend_run_files.rs"]
+mod status_trend_run_files;
 #[path = "path_claim_scan.rs"]
-mod path_claim_scan;
+pub(crate) mod path_claim_scan;
 #[path = "path_claim_wait.rs"]
 mod path_claim_wait;
 #[path = "path_claim_release.rs"]
@@ -190,10 +225,28 @@ mod path_claim_filename;
 mod path_claim_write;
 
 impl CompletionProcess {
+    fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
+        use moru_checkout_identity::CheckoutIdentity;
+
+        let fields = payload.as_object()?;
+        let root = fields.get("root")?.as_str()?;
+        if fields.len() != 1 || !root.starts_with('/') || root.contains('\0') {
+            return None;
+        }
+        match operation {
+            "checkout-common-dir" => Some(json!({"value": CheckoutIdentity::common_dir(root).ok()?})),
+            "checkout-current-branch" => Some(json!({"value": CheckoutIdentity::branch(root).ok()?})),
+            _ => None,
+        }
+    }
+
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-        if args.len() != 2 || CallbackGuard::root(launcher, "completion-probe").is_none() {
+        if args.len() != 2 {
             return 125;
         }
+        let Some(root) = CallbackGuard::root(launcher, "completion-probe") else {
+            return 125;
+        };
         let mut bytes = Vec::new();
         if std::io::stdin()
             .take(1024 * 1024 + 1)
@@ -212,6 +265,20 @@ impl CompletionProcess {
         let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
             return 125;
         };
+        if args[1] == "hq-decision-cli" {
+            return match hq_decision_cli::run(&payload) {
+                Some(Ok(result)) => Self::respond(Some(result)),
+                Some(Err(_)) => 1,
+                None => 125,
+            };
+        }
+        if args[1] == "hq-report-replace" {
+            return match hq_report_replace::replace(&payload) {
+                Some(Ok(receipt)) => Self::respond(Some(receipt)),
+                Some(Err(_)) => 1,
+                None => 125,
+            };
+        }
         if args[1] == "live-web-edit-hook" {
             return match live_web_edit_hook::LiveWebEditHook::record(&payload) {
                 Some(Ok(receipt)) => Self::respond(Some(receipt)),
@@ -300,6 +367,37 @@ impl CompletionProcess {
             return Self::write_encoded(PendingPublicationReceipt::encode(payload));
         }
         let result = match args[1].to_str() {
+            Some(operation @ ("checkout-common-dir" | "checkout-current-branch")) => {
+                Self::checkout_field(operation, &payload)
+            }
+            Some("figma-smoke-frames") => crate::figma_process::FigmaProcess::frames(&payload, &root),
+            Some("figma-smoke-file-result") => crate::figma_process::FigmaProcess::smoke_file_result(&payload, &root),
+            Some("figma-smoke-result") => crate::figma_process::FigmaProcess::smoke_result(&payload, &root),
+            Some("figma-smoke-verdict") => crate::figma_process::FigmaProcess::smoke_verdict(&payload, &root),
+            Some("figma-smoke-analysis") => crate::figma_process::FigmaProcess::smoke_analysis(&payload, &root),
+            Some("figma-summary-schema") => crate::figma_process::FigmaProcess::schema(&payload, &root),
+            Some("figma-bundle-prepare") => crate::figma_process::FigmaProcess::bundle_prepare(&payload, &root),
+            Some("figma-bundle-manifest") => crate::figma_process::FigmaProcess::bundle_manifest(&payload, &root),
+            Some("figma-plan") => crate::figma_process::FigmaProcess::plan(&payload, &root),
+            Some("figma-target") => crate::figma_process::FigmaProcess::target(&payload, &root),
+            Some("figma-prototype-interactions") => crate::figma_process::FigmaProcess::prototype_interactions(&payload, &root),
+            Some("figma-variables") => crate::figma_process::FigmaProcess::variables(&payload, &root),
+            Some("figma-asset-candidates") => crate::figma_process::FigmaProcess::asset_candidates(&payload, &root),
+            Some("figma-asset-inventory") => crate::figma_process::FigmaProcess::asset_inventory(&payload, &root),
+            Some("figma-layout-metrics") => crate::figma_process::FigmaProcess::layout_metrics(&payload, &root),
+            Some("figma-layout-nodes") => crate::figma_process::FigmaProcess::layout_nodes(&payload, &root),
+            Some("figma-text-styles") => crate::figma_process::FigmaProcess::text_styles(&payload, &root),
+            Some("figma-text-runs") => crate::figma_process::FigmaProcess::text_runs(&payload, &root),
+            Some("figma-paint-candidates") => crate::figma_process::FigmaProcess::paint_candidates(&payload, &root),
+            Some("figma-visibility-inventory") => crate::figma_process::FigmaProcess::visibility_inventory(&payload, &root),
+            Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
+            Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),
+            Some("hq-finish-assemble") => hq_report_assembly::assemble(&payload, false),
+            Some("hq-decision-assemble") => hq_report_assembly::assemble(&payload, true),
+            Some("skill-bundle-links") => skill_bundle_links::payload(&payload),
+            Some("skill-bundle-render") => skill_bundle_render::render(&payload),
+            Some("skill-bundle-sources") => skill_bundle_sources::discover(&payload),
+            Some("hq-report-encode") => hq_report_encoding::encode(&payload),
             Some("loop-budget") => loop_budget::LoopBudget::decide(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
@@ -311,6 +409,12 @@ impl CompletionProcess {
             Some("scheduler-next-attempt") => scheduler_recovery::SchedulerRecovery::next_attempt(&payload),
             Some("status-trend-groups") => status_trends::StatusTrends::summarize(&payload),
             Some("status-trend-windows") => status_trend_windows::TrendWindows::bind(&payload),
+            Some("status-trend-db" | "status-trend-db-utc") => status_trend_sqlite::TrendSqlite::read(&payload),
+            Some("status-trend-report") => status_trends::StatusTrends::report(&payload),
+            Some("status-trend-projects") => status_trend_projects::discover(&payload),
+            Some("status-trend-metadata") => status_trend_run_files::read(&payload).and_then(|rows| status_trend_metadata::project(&rows)),
+            Some("status-trend-binding") => status_trend_binding::TrendBinding::bind(&payload),
+            Some("status-trend-run-files") => status_trend_run_files::read(&payload),
             Some("structure-diff") => structure_diff::StructureDiff::decode(&payload),
             Some("structure-diff-acquisition") => structure_diff_acquisition::StructureDiffAcquisition::probe(&payload),
             Some("structure-file-size") => structure_file_size::StructureFileSize::batch(&payload),

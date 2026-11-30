@@ -28,7 +28,8 @@
       12,
       15,
       16,
-      17
+      17,
+      64
     ],
     "lifecycle_and_dispatch": [
       3,
@@ -73,7 +74,9 @@
       56,
       57,
       58,
-      63
+      63,
+      65,
+      66
     ],
     "external_boundary": [
       53
@@ -86,7 +89,7 @@
       "kind": "primary",
       "status": "native_revalidation",
       "entry_aliases": "checkout-identity",
-      "remaining": "The Wikimap adapter extracted exact exit status from the shared bounded process capture. The receipt below describes the previous revision. Repeat transported and installed platform acceptance for the new shared source. Direct Python entry and shared Python callers remain open.",
+      "remaining": "The Wikimap adapter extracted exact exit status from the shared bounded process capture. The receipt below describes the previous revision. Repeat transported and installed platform acceptance for the new shared source. Direct script invocation selects the native process when available; explicit Python fallback keeps the compatibility implementation. Shared worktree-policy callers select a single native field for absolute checkout paths and retain the Python reference for unsupported inputs or rollback.",
       "verification": {
         "native_owner": "native/checkout-identity/src/lib.rs",
         "platform_evidence": "Four-host CI42189502554 at750f5e73 passed, including shared ReadProcess extraction from7e194aed; live GitHub job results and matching source hashes verified.",
@@ -185,7 +188,7 @@
       "kind": "primary",
       "status": "partial_native",
       "entry_aliases": "agent-os-status",
-      "remaining": "Prepared status handles relative projects, typed labels and known JSON syntax failures natively. Rust binds ordinary trend events to ordered run windows and computes cohort grouping, percentile, exact mean and aggregates. Python retains SQLite access, project and session selection, final report assembly, trend CLI, initialization, exceptional profiles and contention. Portable and installed acceptance remain open.",
+      "remaining": "Prepared status handles relative projects, typed labels and known JSON syntax failures natively. Rust discovers ordinary trend projects, normalizes ordinary run metadata, session hashes and SQLite timestamps, groups sessions, binds event metrics and model labels and assembles trend aggregates and coverage. The generated status launcher runs ordinary single-project and workspace-wide efficiency reports end to end in Rust, including the report clock and sorted JSON output. Python retains unsupported CLI, source, state, and value profiles, status initialization and contention handling. Portable and installed acceptance remain open.",
       "verification": {
         "native_owner": "native/checkout-identity/src/status_process.rs",
         "portable": "PENDING transported acceptance for expanded profiles.",
@@ -541,7 +544,7 @@
       "kind": "ancillary",
       "status": "partial_native",
       "entry_aliases": "check-android-skill-manifest; legacy direct Python CLI",
-      "remaining": "Native manifest/snapshot comparison and bounded Git identity reads are implemented; maintained guidance uses the installed alias. Native file probes distinguish ordinary absence, non-directory ancestors and link loops from indeterminate stat errors, which defer before output. Exceptional filesystem and encoding profiles, direct Python callers and full delivery remain open. No snapshot fetching is authorized.",
+      "remaining": "Native manifest/snapshot comparison and bounded Git identity reads are implemented; maintained guidance uses the installed alias. Native file probes distinguish ordinary absence, non-directory ancestors and link loops from indeterminate stat errors, which defer before output. The Rust snapshot scan skips irrelevant non-UTF-8 names and NUL-containing listed paths. Reportable non-UTF-8 names, other exceptional profiles, direct Python callers and full delivery remain open. No snapshot fetching is authorized.",
       "verification": {
         "native_owner": "native/checkout-identity/src/android_manifest.rs",
         "local": "Eight focused Rust unit tests passed on macOS ARM64. The Python reference returned the same missing-path diagnostics for a non-directory ancestor and a symlink loop.",
@@ -571,9 +574,9 @@
       "id": "scripts/figma-handoff/figma-handoff.py",
       "inventory_id": 39,
       "kind": "ancillary",
-      "status": "planned",
-      "entry_aliases": "Direct CLI",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "status": "partial_native",
+      "entry_aliases": "figma-handoff; direct Python CLI",
+      "remaining": "Ordinary in-memory schema validation, extractor target resolution, dry-run plan generation and bundle manifest projection delegate to Rust. Bundle persistence validates ordinary summaries, projects their manifest and serializes both JSON artifacts in one Rust request. Rust renders all ordinary Markdown sections, including component and style candidates, layout metrics and assets. Python assembles and writes the artifacts in the original order and renders sections that Rust cannot represent. The generated alias runs ordinary dry runs without Python. Rust projects ordinary prototype interactions from extracted nodes, including legacy transitions, modern actions and raw metadata. The Figma variable parser also delegates ordinary collections, per-mode values and alias chains to Rust with ordered, lossless JSON. Rust extracts ordinary asset candidates and builds their deduplicated inventory, preserving vector keys and image reference multiplicity. Rust assigns parent render fallbacks and nearest component labels in the candidate request when the node documents fit the transport budget. Rust aggregates ordinary layout metrics and builds the implementation inventory from the flattened nodes. Rust also flattens ordinary node trees and projects inherited visibility and rendered paints. Rust summarizes ordinary text style candidates and computes character-indexed override runs. Rust aggregates ordinary solid color, gradient and visible effect candidates in one summary request, including bound variable labels, rounded effect fields and source order; a declined or absent effect section keeps native paint rows while Python computes effects at the original summary position. An isolated offline debug fixture built from the exact sources passed the native effect, paint and bundle Markdown cases with the Figma Python suites (68 focused tests, local macOS only). Named effect styles stay in Python. Portable platform and installed acceptance remain pending. Other extraction, provider access, artifact writes, exceptional inputs and remaining CLI behavior remain.",
       "verification": {}
     },
     {
@@ -581,8 +584,8 @@
       "inventory_id": 40,
       "kind": "ancillary",
       "status": "partial_native",
-      "entry_aliases": "figma-validate; direct Python reference",
-      "remaining": "Native offline schema, visibility, coverage, builder-bound numeric sums, ordinary file errors, UTF-8 decoding and JSON syntax diagnostics, and Markdown report run through a source-bound alias. Unhashable IDs, integer-to-float overflow and formatting-limit exceptions, stream inputs, stdio failures, unsupported surrogate/depth parser inputs, direct Python and imported extraction/live-smoke callers remain owned migration scope. This is not full unit closure.",
+      "entry_aliases": "figma-validate; direct Python compatibility CLI",
+      "remaining": "Native offline schema, visibility, coverage, builder-bound numeric sums, ordinary file errors, UTF-8 decoding and JSON syntax diagnostics, and Markdown report run through a source-bound alias. The direct Python CLI delegates ordinary files for a matching source tree and interpreter profile. Unhashable IDs, integer-to-float overflow and formatting-limit exceptions, stream inputs, stdio failures, unsupported surrogate/depth parser inputs and compatibility fallback remain owned migration scope. Ordinary extracted and smoke summaries use the shared Rust schema validator when the encoded request fits the 1 MiB transport budget and the input satisfies the object and traversal limits. This is not full unit closure.",
       "verification": {
         "native_owner": "native/checkout-identity/src/figma_process.rs",
         "behavior": "PASS:78 Figma/reference/inventory/launcher tests completed with one digit-limit test skipped on builder Python3.9;127 Rust tests passed. Shared statusline/manifest/next consumers:41 passed under sandbox, process-inspection test passed separately with required permission. Exact JSON syntax offsets and UTF-8 byte diagnostics preserve builder Python messages; Python3.9 and3.14 diagnostic probes passed.",
@@ -594,9 +597,9 @@
       "id": "scripts/figma-handoff/live_smoke.py",
       "inventory_id": 41,
       "kind": "ancillary",
-      "status": "planned",
-      "entry_aliases": "Direct CLI",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "status": "partial_native",
+      "entry_aliases": "figma-live-smoke; direct Python CLI",
+      "remaining": "One Rust call validates ordinary in-memory summaries, computes coverage and renders the Markdown report. Rust discovers ordinary downloaded frames and counts assets in the same batch that checks PNG headers and expected frame dimensions. Rust also reports incomplete layout coverage and image-fill recovery. Rust reads the extracted summary directly and assembles the ordinary post-extraction report, sample dimensions, ordered diagnostics and exit status in one call. The generated alias owns ordinary smoke orchestration and temporary bundle cleanup in Rust. It invokes the existing Figma extractor and can inspect an unsupported result through Python without repeating extraction. The extractor and exceptional or direct Python CLI branches remain.",
       "verification": {}
     },
     {
@@ -632,9 +635,9 @@
       "id": "scripts/migrate_skill_bundles.py",
       "inventory_id": 45,
       "kind": "ancillary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "Direct CLI",
-      "remaining": "Port the owned CLI and supporting flow; retain exact arguments, outputs, failures and effect boundaries.",
+      "remaining": "Rust discovers ordinary flat source documents and renders skill entrypoints and optional stubs. Rust also relocates ordinary Markdown links. Python retains exceptional link resolution, migration writes and the CLI; platform and installed acceptance remain open.",
       "verification": {}
     },
     {
@@ -675,8 +678,8 @@
       "inventory_id": 48,
       "kind": "ancillary",
       "status": "partial_native",
-      "entry_aliases": "Direct CLI",
-      "remaining": "Port exceptional claim wait profiles, rollback and release diagnostics, and unsupported storage, time, selection, expiry or overlap profiles while preserving courtesy-lock semantics. Port unsupported edit path, hook, append and live-web check profiles, and verify supported platforms and installed runtime.",
+      "entry_aliases": "path-claims check and status aliases; direct CLI",
+      "remaining": "The generated launcher sends ordinary check calls and status for empty or fresh standard UTC claims directly to Rust. Status cleanup and exceptional records retain Python. Unsupported check profiles and the direct script retain Python compatibility. Port exceptional claim wait profiles, rollback and release diagnostics, and unsupported storage, time, selection, expiry or overlap profiles while preserving courtesy-lock semantics. Port unsupported edit path, hook, append and live-web check profiles, and verify supported platforms and installed runtime.",
       "verification": {
         "local": "The existing check command selects recent live-web entries using a bounded native log tail, Python-compatible JSON parsing, whole path suffixes and an inclusive timestamp floor. Native handles ordinary file and since arguments, status and Python-compatible text and JSON together with the lookup. The history library reads bounded tails directly through Rust in original file order. The CLI and latest-check library share raw cutoff parsing and Python string conversion for mixed legacy filename arrays. Direct and hook edit records use a native UTC timestamp and anchored JSONL append. Supported claim, release and edit paths resolve within the project, including missing path components and dangling symlinks. Claim arguments are sorted and deduplicated; direct record preserves argument order and prints the persisted JSON. Claim reads use a bounded native scan for status, overlap, post-write priority and release selection, with original records in filename order. Native rereads supported expiry candidates and guards deletion with a file identity check. Contiguous cleanup batches return the exact processed prefix so only untouched entries resume through the host. Scan and expiry recheck recognize terminal UTC Z and supported fractional seconds under the Python 3.11+ ISO profile. Regular creation, renewal and guarded release derive the existing SHA-1 filename from exact UTF-8. Rust formats claim registration and expiry timestamps from the caller clock and TTL, retaining the original registration on renewal. Bounded multi-path writes report an exact completed prefix and preserve Python suffix fallback and rollback ownership. Ambiguous native mutations are never replayed. Ordinary release and partial-acquisition rollback combine bounded selection and guarded removal in Rust while preserving refusal order. Finite claim waits poll fresh conflicts in bounded Rust calls, preserve the original deadline across long waits, and resume host acquisition or cleanup when a call ends."
       }
@@ -911,9 +914,38 @@
       "verification": {
         "local": "Source-bound Rust reads admitted regular descriptors and decodes and hashes bounded Git blobs. Python pins size and blob queries to the recorded baseline commit. Rust assembles and renders the canonical packet under the exact byte budget and creates explicit outputs exclusively with inherited umask and no replay. Python owns source admission, Git subprocesses, context extraction and compatibility."
       }
+    },
+    {
+      "id": "scripts/agent_hq_report.py",
+      "inventory_id": 64,
+      "kind": "ancillary",
+      "status": "partial_native",
+      "entry_aliases": "agent-hq-report; direct decision CLI",
+      "remaining": "Rust assembles and encodes ordinary finish and decision reports, including field precedence and bounded option removal. Rust selects ordinary HQ run IDs and atomically replaces validated reports beneath the project. The direct script forwards ordinary decision invocations to one native operation for argument handling, timestamping, report construction and delivery. The generated launcher handles ordinary decision commands without Python. Exceptional CLI profiles and compatibility for library callers remain. Portable and installed acceptance remain open.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_app_worker.py",
+      "inventory_id": 65,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct available/start/stop CLI",
+      "remaining": "Port helper discovery, arguments, bounded app session start/stop and error handling. Verify with a synthetic app helper and complete platform and installed acceptance.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_sub_run.py",
+      "inventory_id": 66,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct start/status/stop/inbox/inbox-done CLI",
+      "remaining": "Port the lead-side request writer, receipt and run-state reads, inbox and done markers, arguments and errors. Moru Control owns process execution. Verify against synthetic HQ state in tests/test_agent_sub_run.py and complete platform and installed acceptance.",
+      "verification": {}
     }
   ],
   "unmigrated_python_sources": [
+    "scripts/agent_app_worker.py",
+    "scripts/agent_sub_run.py",
     "scripts/support/native_memory_context.py",
     "scripts/agent_behavior_eval.py",
     "scripts/agent_behavior_trace.py",
@@ -993,6 +1025,7 @@
     "scripts/agent_hook_gate_records.py",
     "scripts/agent_hook_resume.py",
     "scripts/agent_hook_runtime.py",
+    "scripts/agent_hq_report.py",
     "scripts/agent_inprocess.py",
     "scripts/agent_ipc.py",
     "scripts/agent_lesson_files.py",
@@ -1179,6 +1212,7 @@
     "scripts/figma-handoff/figma_manifest.py",
     "scripts/figma-handoff/figma_markdown.py",
     "scripts/figma-handoff/figma_metadata_fetch.py",
+    "scripts/figma-handoff/figma_native_probe.py",
     "scripts/figma-handoff/figma_parse.py",
     "scripts/figma-handoff/figma_render.py",
     "scripts/figma-handoff/figma_report.py",
@@ -1235,7 +1269,6 @@
     "scripts/support/managed_agent_files.py",
     "scripts/support/marketing_bot_lane.py",
     "scripts/support/marketing_catalog.py",
-    "scripts/support/moru_run_state.py",
     "scripts/support/native_bundle.py",
     "scripts/support/native_card_write.py",
     "scripts/support/native_cards.py",
@@ -1323,7 +1356,11 @@
   "external_python_sources": [
     "scripts/third_party/wikimap/wikimap.py"
   ],
-  "retired_python_sources": {},
+  "retired_python_sources": {
+    "scripts/support/moru_run_state.py": {
+      "caller_proof": "Commit 124015fa removed the open-run segment from the shared Claude and AGY renderer. Only obsolete helper tests still imported it. Public whole-line tests retain an active run and ledger fixture and verify model, location and quota output."
+    }
+  },
   "supported_platforms": [
     "macos-arm64",
     "linux-x86_64"

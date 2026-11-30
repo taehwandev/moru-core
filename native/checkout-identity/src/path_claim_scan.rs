@@ -9,12 +9,43 @@ use crate::{
     python_json::{InputDiagnostic, PythonJson, Value as Claim},
 };
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-pub(super) struct PathClaimScan;
+pub(crate) struct PathClaimScan;
 
 impl PathClaimScan {
     pub(super) fn probe(input: &Value) -> Option<Value> {
+        Self::scan(input, false)
+    }
+
+    pub(crate) fn portable_status(project: &str, as_json: bool) -> Option<String> {
+        let result = Self::scan(
+            &json!({"project": project, "digit_limit": 640, "status_json": as_json}),
+            true,
+        )?;
+        let Some(status) = result.get("status") else {
+            // An absent claims directory is the only scan result without a projection key.
+            return Self::status(Vec::new(), as_json);
+        };
+        let earliest = status.get("earliest")?;
+        if !earliest.is_null() {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_secs_f64();
+            if earliest.as_f64()? <= now {
+                // The host rechecks and cleans expired or unreadable claims.
+                return None;
+            }
+        }
+        Some(status.get("output")?.as_str()?.to_owned())
+    }
+
+    fn scan(input: &Value, portable_status: bool) -> Option<Value> {
         let project = Path::new(input.get("project")?.as_str()?);
         if !project.is_absolute() {
             return None;
@@ -53,6 +84,9 @@ impl PathClaimScan {
             }
             let parsed = Self::parse(&raw, digit_limit, modern_iso)?;
             if let Some((expiry, claim)) = parsed {
+                if portable_status && !Self::writer_expiry(&claim) {
+                    return None;
+                }
                 rows.push(json!([name, expiry, raw]));
                 if status_json.is_some() || conflict.is_some() || release.is_some() {
                     claims.push(claim);
@@ -117,6 +151,20 @@ impl PathClaimScan {
         let ticks = stamp.ticks() - 719163 * 86_400_000_000;
         (stamp.aware() && ticks.unsigned_abs() <= 1 << 53)
             .then_some(Some((ticks as f64 / 1_000_000.0, record)))
+    }
+
+    fn writer_expiry(claim: &Claim) -> bool {
+        // The claim writer emits calendar dates, seconds and a UTC offset.
+        // Other ISO shapes depend on the fallback interpreter version.
+        let Some(clock) = claim
+            .get("expires")
+            .and_then(Claim::as_str)
+            .and_then(|expiry| expiry.strip_suffix("+00:00"))
+            .map(str::as_bytes)
+        else {
+            return false;
+        };
+        clock.len() == 19 && [4, 7, 10, 13, 16].map(|index| clock[index]) == *b"--T::"
     }
 
     fn normalize_fraction(expiry: &str) -> Option<String> {

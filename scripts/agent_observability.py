@@ -57,6 +57,15 @@ def status_snapshot(project: Path) -> dict[str, Any]:
 def discover_governed_projects(workspace_root: Path | None = None) -> list[Path]:
     """Return local git repositories under ``workspace_root`` that contain ``.moru`` state."""
     root = (workspace_root or (Path.home() / "git")).expanduser().resolve()
+    if NativeProbe.available():
+        result = NativeProbe.request("--completion-probe", "status-trend-projects", {"root": str(root)})
+        if (result is not None and set(result) == {"projects"} and type(result["projects"]) is list
+                and all(type(path) is str and Path(path).is_absolute() for path in result["projects"])):
+            return [Path(path) for path in result["projects"]]
+    return _discover_governed_projects_reference(root)
+
+
+def _discover_governed_projects_reference(root: Path) -> list[Path]:
     if not root.is_dir():
         return []
     return [
@@ -70,18 +79,53 @@ def efficiency_trend_snapshot(
 ) -> dict[str, Any]:
     """Build a content-free cohort and rolling trend summary across Moru runs."""
     resolved_projects = [Path(project).expanduser().resolve() for project in projects]
-    codex_threads = _load_codex_threads((codex_db or DEFAULT_CODEX_DB).expanduser())
     raw_runs = _collect_runs(resolved_projects)
+    session_ids = {run["session_id"] for run in raw_runs if run["session_id"]}
+    codex_threads = _load_codex_threads((codex_db or DEFAULT_CODEX_DB).expanduser(), session_ids)
     spill_ids = {run["spill_run_id"] for run in raw_runs if run["spill_run_id"]}
     spill_events = _load_spill_events((spill_db or DEFAULT_SPILL_DB).expanduser(), spill_ids)
-    bound_runs = _bind_run_metrics(raw_runs, spill_events, codex_threads, month=month.strip())
+    month = month.strip()
+    bound_runs = _bind_run_metrics(raw_runs, spill_events, codex_threads, month=month)
+    summary = _native_trend_report(bound_runs, month, len(resolved_projects))
+    if summary is None:
+        summary = _trend_report_reference(bound_runs, month, len(resolved_projects))
+    return {"captured_at": datetime.now(timezone.utc).isoformat(), **summary}
+
+
+_TREND_GROUP_FIELDS = ("runtime", "model", "reasoning_effort", "same_work_mode", "route",
+                       "period_bucket", "state", "turns", "weighted_tokens", "reasoning_tokens",
+                       "required_docs_count", "reused_gate_count")
+_TREND_GROUP_KEYS = {"cohorts", "route_cohorts", "period_trends"}
+_TREND_REPORT_KEYS = _TREND_GROUP_KEYS | {
+    "schema_version", "month_filter", "project_count", "total_runs", "session_bound_runs",
+    "spill_matched_runs", "binding_coverage_ratio", "fresh_runs", "continuation_runs",
+}
+
+
+def _native_trend_report(bound_runs: list[dict[str, Any]], month: str, project_count: int) -> dict | None:
+    if not NativeProbe.available():
+        return None
+    runs = [
+        {**{key: run[key] for key in (_TREND_GROUP_FIELDS if run["turns"] > 0 else ("turns", "same_work_mode"))},
+         "session_bound": bool(run["runtime"] and run["session_id"])}
+        for run in bound_runs
+    ]
+    summary = NativeProbe.request("--completion-probe", "status-trend-report", {
+        "runs": runs, "month": month, "project_count": project_count,
+    })
+    if (summary is not None and set(summary) == _TREND_REPORT_KEYS
+            and all(type(summary[key]) is list for key in _TREND_GROUP_KEYS)):
+        return summary
+    return None
+
+
+def _trend_report_reference(bound_runs: list[dict[str, Any]], month: str, project_count: int) -> dict[str, Any]:
 
     matched = [run for run in bound_runs if run["turns"] > 0]
     groups = _trend_groups(matched)
     session_bound = [run for run in bound_runs if run["runtime"] and run["session_id"]]
     return {
-        "schema_version": 1, "captured_at": datetime.now(timezone.utc).isoformat(),
-        "month_filter": month.strip() or "all", "project_count": len(resolved_projects),
+        "schema_version": 1, "month_filter": month or "all", "project_count": project_count,
         "total_runs": len(bound_runs), "session_bound_runs": len(session_bound),
         "spill_matched_runs": len(matched),
         "binding_coverage_ratio": round(len(matched) / len(session_bound), 4) if session_bound else 0.0,
@@ -93,13 +137,10 @@ def efficiency_trend_snapshot(
 
 def _trend_groups(matched: list[dict[str, Any]]) -> dict[str, Any]:
     if matched and NativeProbe.available():
-        fields = ("runtime", "model", "reasoning_effort", "same_work_mode", "route",
-                  "period_bucket", "state", "turns", "weighted_tokens", "reasoning_tokens",
-                  "required_docs_count", "reused_gate_count")
         # Exclude paths, session IDs and unrelated source record fields.
-        selected = [{field: run[field] for field in fields} for run in matched]
+        selected = [{field: run[field] for field in _TREND_GROUP_FIELDS} for run in matched]
         result = NativeProbe.request("--completion-probe", "status-trend-groups", {"matched": selected})
-        if (result is not None and set(result) == {"cohorts", "route_cohorts", "period_trends"}
+        if (result is not None and set(result) == _TREND_GROUP_KEYS
                 and all(type(value) is list for value in result.values())):
             return result
     return _trend_groups_reference(matched)
@@ -131,22 +172,60 @@ def _trend_groups_reference(matched: list[dict[str, Any]]) -> dict[str, Any]:
     return {"cohorts": cohorts, "route_cohorts": route_cohorts, "period_trends": periods}
 
 
+def _trend_run_sources_reference(state_dir: Path) -> Iterable[tuple]:
+    reg_runs = read_json_object(state_dir / "run-registry.json").get("runs")
+    reg_by_id = {str(i.get("run_id")): i for i in (reg_runs if isinstance(reg_runs, list) else []) if isinstance(i, dict) and i.get("run_id")}
+    runs_dir = state_dir / "runs"
+    if not runs_dir.is_dir():
+        return
+    for run_dir in sorted(runs_dir.iterdir()):
+        preflight_path = run_dir / "preflight.json"
+        preflight = read_json_object(preflight_path) if preflight_path.is_file() else {}
+        if preflight:
+            route = preflight.get("route")
+            docs = route.get("required_docs") if isinstance(route, dict) else None
+            yield (run_dir.name, reg_by_id.get(run_dir.name) or {}, preflight,
+                   len(docs) if isinstance(docs, list) else 0, run_dir / "gate-evidence.json")
+
+
+def _trend_run_sources(state_dir: Path) -> Iterable[tuple | list]:
+    if NativeProbe.available():
+        result = NativeProbe.request("--completion-probe", "status-trend-run-files", {"state_dir": str(state_dir)})
+        if result is not None and set(result) == {"runs"} and type(result["runs"]) is list:
+            rows = result["runs"]
+            if all(type(row) is list and len(row) == 5
+                   and tuple(map(type, row)) == (str, dict, dict, int, int) for row in rows):
+                return rows
+    return _trend_run_sources_reference(state_dir)
+
+
 def _collect_runs(projects: list[Path]) -> list[dict[str, Any]]:
+    collected = []
+    for project in projects:
+        state = project_state_dir_target(project)
+        result = (NativeProbe.request("--completion-probe", "status-trend-metadata", {"state_dir": str(state)})
+                  if NativeProbe.available() else None)
+        rows = result.get("runs") if result is not None else None
+        if type(rows) is list and all(
+            type(row) is dict and all(type(row.get(key)) is str for key in (
+                "run_id", "work_id", "runtime", "session_id", "spill_run_id", "stamped_model",
+                "stamped_effort", "route", "state", "same_work_mode", "started_at", "settled_at",
+            )) and all(type(row.get(key)) is int for key in (
+                "resume_generation", "required_docs_count", "reused_gate_count",
+            )) for row in rows
+        ):
+            collected.extend(rows)
+        else:
+            collected.extend(_collect_runs_reference([project]))
+    return collected
+
+
+def _collect_runs_reference(projects: list[Path]) -> list[dict[str, Any]]:
     import hashlib
 
     collected: list[dict[str, Any]] = []
     for project in projects:
-        state_dir = project_state_dir_target(project)
-        reg_runs = read_json_object(state_dir / "run-registry.json").get("runs")
-        reg_by_id = {str(i.get("run_id")): i for i in (reg_runs if isinstance(reg_runs, list) else []) if isinstance(i, dict) and i.get("run_id")}
-        runs_dir = state_dir / "runs"
-        if not runs_dir.is_dir():
-            continue
-        for run_dir in sorted(runs_dir.iterdir()):
-            preflight = read_json_object(run_dir / "preflight.json") if (run_dir / "preflight.json").is_file() else {}
-            if not preflight:
-                continue
-            reg = reg_by_id.get(run_dir.name) or {}
+        for run_name, reg, preflight, docs_count, gates in _trend_run_sources(project_state_dir_target(project)):
             session = preflight.get("runtime_session") if isinstance(preflight.get("runtime_session"), dict) else {}
             runtime, session_id = str(session.get("runtime") or "").strip().lower(), str(session.get("session_id") or "").strip()
             if runtime == "agy":
@@ -158,17 +237,17 @@ def _collect_runs(projects: list[Path]) -> list[dict[str, Any]]:
             resume_gen = _safe_int(reg.get("resume_generation") or session.get("resume_generation"))
             is_cont = bool(str(work.get("previous_action") or "").strip()) or resume_gen > 0
             route_obj = preflight.get("route") if isinstance(preflight.get("route"), dict) else {}
-            req_docs = route_obj.get("required_docs") if isinstance(route_obj.get("required_docs"), list) else []
             spill_id = ("run_" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24] if runtime in {"codex", "antigravity"} else session_id) if (runtime and session_id) else ""
             collected.append({
-                "run_id": run_dir.name, "work_id": str(work.get("id") or run_dir.name),
+                "run_id": run_name, "work_id": str(work.get("id") or run_name),
                 "runtime": runtime, "session_id": session_id, "spill_run_id": spill_id,
                 "stamped_model": str(session.get("model") or "").strip(),
                 "stamped_effort": str(session.get("reasoning_effort") or "").strip().lower(),
                 "route": _extract_route_name(reg, preflight, route_obj), "state": str(reg.get("state") or "unknown"),
                 "same_work_mode": "continuation" if is_cont else "fresh",
-                "resume_generation": resume_gen, "required_docs_count": len(req_docs),
-                "reused_gate_count": _count_reused_gates(run_dir / "gate-evidence.json"), "started_at": norm_start,
+                "resume_generation": resume_gen, "required_docs_count": docs_count,
+                "reused_gate_count": _count_reused_gates(gates) if isinstance(gates, Path) else gates,
+                "started_at": norm_start,
                 "settled_at": _utc_iso(reg.get("updated_at")) if str(reg.get("state") or "") in _SETTLED_STATES else "",
             })
     return collected
@@ -219,39 +298,65 @@ def _count_reused_gates(gate_evidence_path: Path) -> int:
     )
 
 
-def _load_codex_threads(codex_db: Path) -> dict[str, tuple[str, str]]:
-    if not codex_db.is_file():
-        return {}
-    import sqlite3
+def _native_trend_db_rows(dataset: str, path: Path, ids: set[str]) -> list | None:
+    if not NativeProbe.available():
+        return None
+    operation = "status-trend-db-utc" if dataset == "spill" else "status-trend-db"
+    result = NativeProbe.request("--completion-probe", operation, {
+        "dataset": dataset, "path": str(path), "ids": sorted(ids),
+    })
+    if result is None or set(result) != {"rows"} or type(result["rows"]) is not list:
+        return None
+    rows = result["rows"]
+    width = 3 if dataset == "codex" else 6
+    for row in rows:
+        if (type(row) is not list or len(row) != width
+                or any(type(value) is not str for value in row[:3]) or row[0] not in ids):
+            return None
+        if width == 6 and (type(row[3]) not in (int, float) or any(type(value) is not int for value in row[4:])):
+            return None
+    return rows
 
-    try:
-        with sqlite3.connect(f"file:{codex_db}?mode=ro", uri=True) as conn:
-            rows = conn.execute("SELECT id, COALESCE(model, ''), COALESCE(reasoning_effort, '') FROM threads").fetchall()
-    except sqlite3.Error:
+
+def _load_codex_threads(codex_db: Path, session_ids: set[str]) -> dict[str, tuple[str, str]]:
+    if not session_ids or not codex_db.is_file():
         return {}
-    return {str(r[0]): (str(r[1]).strip(), str(r[2]).strip().lower() or "unknown") for r in rows if r and r[0]}
+    rows = _native_trend_db_rows("codex", codex_db, session_ids)
+    if rows is None:
+        import sqlite3
+
+        try:
+            with sqlite3.connect(f"file:{codex_db}?mode=ro", uri=True) as conn:
+                rows = conn.execute("SELECT id, COALESCE(model, ''), COALESCE(reasoning_effort, '') FROM threads").fetchall()
+        except sqlite3.Error:
+            return {}
+    return {str(r[0]): (str(r[1]).strip(), str(r[2]).strip().lower() or "unknown")
+            for r in rows if r and r[0] and str(r[0]) in session_ids}
 
 
 def _load_spill_events(spill_db: Path, spill_run_ids: set[str]) -> dict[str, list[tuple[str, str, float, int, int]]]:
     if not spill_db.is_file() or not spill_run_ids:
         return {}
-    import sqlite3
-
     by_run: dict[str, list[tuple[str, str, float, int, int]]] = defaultdict(list)
-    try:
-        with sqlite3.connect(f"file:{spill_db}?mode=ro", uri=True) as conn:
-            rows = conn.execute(
-                "SELECT run_id, created_at, COALESCE(model, ''), "
-                "(COALESCE(accounting_uncached_input_tokens, 0)*1.0 + COALESCE(accounting_cache_creation_input_tokens, 0)*1.25 + "
-                "COALESCE(accounting_cache_read_input_tokens, 0)*0.1 + COALESCE(output_tokens, 0)*1.0), "
-                "COALESCE(total_tokens, 0), COALESCE(accounting_reasoning_output_tokens, 0) "
-                "FROM token_usage_events WHERE run_id IS NOT NULL"
-            ).fetchall()
-    except sqlite3.Error:
-        return {}
+    rows = _native_trend_db_rows("spill", spill_db, spill_run_ids)
+    normalized = rows is not None
+    if rows is None:
+        import sqlite3
+
+        try:
+            with sqlite3.connect(f"file:{spill_db}?mode=ro", uri=True) as conn:
+                rows = conn.execute(
+                    "SELECT run_id, created_at, COALESCE(model, ''), "
+                    "(COALESCE(accounting_uncached_input_tokens, 0)*1.0 + COALESCE(accounting_cache_creation_input_tokens, 0)*1.25 + "
+                    "COALESCE(accounting_cache_read_input_tokens, 0)*0.1 + COALESCE(output_tokens, 0)*1.0), "
+                    "COALESCE(total_tokens, 0), COALESCE(accounting_reasoning_output_tokens, 0) "
+                    "FROM token_usage_events WHERE run_id IS NOT NULL"
+                ).fetchall()
+        except sqlite3.Error:
+            return {}
     for run_id, created_at, model, weighted, total, reasoning in rows:
         if str(run_id or "") in spill_run_ids:
-            norm_ts = _utc_iso(created_at)
+            norm_ts = created_at if normalized else _utc_iso(created_at)
             if norm_ts:
                 by_run[str(run_id)].append((norm_ts, str(model or "").strip(), float(weighted or 0.0), int(total or 0), int(reasoning or 0)))
     for key in by_run:
@@ -260,6 +365,39 @@ def _load_spill_events(spill_db: Path, spill_run_ids: set[str]) -> dict[str, lis
 
 
 def _bind_run_metrics(
+    runs: list[dict[str, Any]], spill_events: dict[str, list[tuple[str, str, float, int, int]]],
+    codex_threads: dict[str, tuple[str, str]], *, month: str
+) -> list[dict[str, Any]]:
+    if runs and NativeProbe.available():
+        sessions, spills, projected, events, threads = {}, {}, [], {}, {}
+        for index, run in enumerate(runs):
+            session, spill = run["session_id"], run["spill_run_id"]
+            session_key = sessions.setdefault(session, str(len(sessions))) if session else ""
+            spill_key = spills.setdefault(spill, str(len(spills))) if spill else ""
+            projected.append({key: run.get(key, "") for key in (
+                "runtime", "started_at", "settled_at", "stamped_model", "stamped_effort",
+            )} | {"index": index, "session_id": session_key, "spill_run_id": spill_key})
+            if spill_key not in events and spill in spill_events:
+                events[spill_key] = spill_events[spill]
+            if session in codex_threads:
+                threads[session_key] = codex_threads[session]
+        result = NativeProbe.request("--completion-probe", "status-trend-binding", {
+            "runs": projected, "spill_events": events, "codex_threads": threads, "month": month,
+        })
+        fields = ("model", "reasoning_effort", "period_bucket", "turns", "weighted_tokens",
+                  "raw_tokens", "reasoning_tokens")
+        if result is not None and type(result.get("runs")) is list:
+            rows = result["runs"]
+            expected = {index for index, run in enumerate(runs) if run["started_at"].startswith(month)}
+            if (len(rows) == len(expected)
+                    and all(type(row) is dict and type(row.get("index")) is int
+                            and all(key in row for key in fields) for row in rows)
+                    and {row["index"] for row in rows} == expected):
+                return [runs[row["index"]] | {key: row[key] for key in fields} for row in rows]
+    return _bind_run_metrics_reference(runs, spill_events, codex_threads, month=month)
+
+
+def _bind_run_metrics_reference(
     runs: list[dict[str, Any]], spill_events: dict[str, list[tuple[str, str, float, int, int]]],
     codex_threads: dict[str, tuple[str, str]], *, month: str
 ) -> list[dict[str, Any]]:
@@ -272,24 +410,23 @@ def _bind_run_metrics(
         session_runs.sort(key=lambda item: item["started_at"])
         events = spill_events.get(session_runs[0]["spill_run_id"], [])
         sessions.append((runtime, session_id, session_runs, events))
-    boundaries = [_session_boundaries(session_runs) for _, _, session_runs, _ in sessions]
     native_windows = _native_trend_windows(
-        [(stamps, events) for (stamps, _), (_, _, _, events) in zip(boundaries, sessions)], month,
+        [(session_runs, events) for _, _, session_runs, events in sessions], month,
     )
     bound: list[dict[str, Any]] = []
     for session_index, (runtime, session_id, session_runs, events) in enumerate(sessions):
         codex_model, codex_effort = codex_threads.get(session_id, ("", "unknown"))
-        stamps, run_slots = boundaries[session_index]
         for idx, run in enumerate(session_runs):
             start_ts = run["started_at"]
             if month and not start_ts.startswith(month):
                 continue
-            slot = run_slots[idx]
             if native_windows is None:
-                next_ts = stamps[slot + 1] if slot + 1 < len(stamps) else "9999-99-99"
-                metrics = _trend_window_reference(events, start_ts, next_ts)
+                next_start = session_runs[idx + 1]["started_at"] if idx + 1 < len(session_runs) else None
+                settled = str(run.get("settled_at") or "")
+                end = settled if settled > start_ts and (next_start is None or settled < next_start) else next_start
+                metrics = _trend_window_reference(events, start_ts, end if end is not None else "9999-99-99")
             else:
-                metrics = native_windows[session_index][slot]
+                metrics = native_windows[session_index][idx]
             event_model = metrics.pop("event_model")
             bound.append({
                 **run, "model": run["stamped_model"] or codex_model or event_model or "unknown",
@@ -306,31 +443,12 @@ def _bind_run_metrics(
     return bound
 
 
-def _session_boundaries(session_runs: list[dict[str, Any]]) -> tuple[list[str], list[int]]:
-    """Window boundaries for one session and the boundary index of each run.
-
-    A run's window ends when it settles (completed or cancelled), not when the
-    next run starts: questions, cleanup and untracked work after finish in a
-    long session belong to no run. The settle stamp becomes an extra boundary
-    whose own window is dropped, so the native windows stay start-only.
-    """
-    stamps: list[str] = []
-    run_slots: list[int] = []
-    for idx, run in enumerate(session_runs):
-        run_slots.append(len(stamps))
-        stamps.append(run["started_at"])
-        settled = str(run.get("settled_at") or "")
-        next_start = session_runs[idx + 1]["started_at"] if idx + 1 < len(session_runs) else None
-        if settled > run["started_at"] and (next_start is None or settled < next_start):
-            stamps.append(settled)
-    return stamps, run_slots
-
-
-def _native_trend_windows(sessions: list[tuple[list[str], list]], month: str) -> list | None:
+def _native_trend_windows(sessions: list[tuple[list[dict[str, Any]], list]], month: str) -> list | None:
     if not sessions or not NativeProbe.available():
         return None
     # Preserve session boundaries without transmitting identifiers or paths.
-    projected = [{"starts": stamps, "events": events} for stamps, events in sessions]
+    projected = [{"runs": [(run["started_at"], str(run.get("settled_at") or "")) for run in runs],
+                  "events": events} for runs, events in sessions]
     result = NativeProbe.request("--completion-probe", "status-trend-windows", {
         "sessions": projected, "month": month,
     })
@@ -340,11 +458,11 @@ def _native_trend_windows(sessions: list[tuple[list[str], list]], month: str) ->
     if type(windows) is not list or len(windows) != len(sessions):
         return None
     integer_fields = ("turns", "raw_tokens", "reasoning_tokens")
-    for (stamps, _), metrics in zip(sessions, windows):
-        if type(metrics) is not list or len(metrics) != len(stamps):
+    for (runs, _), metrics in zip(sessions, windows):
+        if type(metrics) is not list or len(metrics) != len(runs):
             return None
-        for stamp, window in zip(stamps, metrics):
-            if not stamp.startswith(month):
+        for run, window in zip(runs, metrics):
+            if not run["started_at"].startswith(month):
                 if window is not None:
                     return None
             elif (type(window) is not dict

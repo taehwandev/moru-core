@@ -94,27 +94,6 @@ def _since_epoch(text: str) -> Optional[float]:
     return moment.timestamp()
 
 
-def latest_check(project: Path, files: Optional[list[str]] = None, since: Optional[str] = None) -> Optional[dict]:
-    """The newest check touching any of ``files`` (any check when empty), at or after ``since``."""
-    wanted = list(files or [])
-    if (since is None or type(since) is str) and all(isinstance(path, str) for path in wanted):
-        result = NativeProbe.request("--completion-probe", "live-web-check", {
-            "project": str(project), "files": wanted, "since": since,
-        })
-        if result is not None and set(result) == {"line"}:
-            line = result["line"]
-            if line is None:
-                return None
-            if isinstance(line, str):
-                try:
-                    check = json.loads(line)
-                except ValueError:
-                    check = None
-                if isinstance(check, dict):
-                    return check
-    return _latest_python(project, wanted, _since_epoch(since) if since else None)
-
-
 def _latest_python(project: Path, wanted: list[str], floor: float | None) -> Optional[dict]:
     for check in reversed(read_checks(project)):
         if floor is not None:

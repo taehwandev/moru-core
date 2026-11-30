@@ -50,7 +50,10 @@ not create it:
 practice" are not concrete present risks. Valid reasons are a second real caller
 that exists now, a test seam a real test needs now, a platform or security
 boundary this change actually crosses, or an owner boundary the repo already
-enforces.
+enforces (including existing multi-module `api`/`impl` conventions, keeping app
+entrypoints as thin composition shells, and keeping pure UI `design-system`
+modules free of platform/domain callbacks — see
+`common/nodes/package-module-boundaries.md`).
 
 Proportionality gate, run before writing code:
 

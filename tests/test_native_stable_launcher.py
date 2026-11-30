@@ -53,7 +53,7 @@ class NativeStableLauncherTests(unittest.TestCase):
         for root in (self.git.main, self.git.linked, self.git.detached):
             with self.subTest(root=root.name):
                 payload = request(root)
-                expected = rows(invoke(PYTHON, payload))
+                expected = rows(invoke(PYTHON, payload, backend="python"))
                 self.assertEqual(expected, rows(self.run_cli("checkout-identity", data=payload)))
                 self.assertEqual(expected, rows(self.run_cli("checkout-identity", data=payload, backend="python")))
                 self.assertEqual(expected, rows(self.run_cli("checkout-identity", data=payload, metadata="python")))
@@ -61,8 +61,70 @@ class NativeStableLauncherTests(unittest.TestCase):
     def test_native_fast_path_has_no_python_or_toolchain_on_path(self):
         empty = self.base / "empty-path"
         empty.mkdir()
-        expected = rows(invoke(PYTHON, request(self.git.main)))
+        expected = rows(invoke(PYTHON, request(self.git.main), backend="python"))
         self.assertEqual(expected, rows(self.run_cli("checkout-identity", data=request(self.git.main), path=empty)))
+
+    def test_path_claims_status_runs_without_python_and_preserves_cleanup(self):
+        from datetime import datetime, timedelta, timezone
+
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        project = self.base / "web project"
+        project.mkdir()
+        args = ("path-claims", "status", "--project", str(project))
+        with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+            result = self.run_cli(*args, "--json", path=empty)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"[]\n", b""))
+            claims = project / ".moru/claims"
+            claims.mkdir(parents=True)
+            path = claims / "header.json"
+            now = datetime.now(timezone.utc)
+            claim = {
+                "path": "src/Header.tsx",
+                "holder": "tester",
+                "since": now.isoformat(timespec="seconds"),
+                "expires": (now + timedelta(minutes=5)).isoformat(timespec="seconds"),
+            }
+            path.write_text(json.dumps(claim), encoding="utf-8")
+            result = self.run_cli(*args, "--json", path=empty)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertEqual(json.loads(result.stdout), [claim])
+            result = self.run_cli(*args, path=empty)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            self.assertIn(b"held by tester since", result.stdout)
+            claim["expires"] = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+            path.write_text(json.dumps(claim), encoding="utf-8")
+            result = self.run_cli(*args, "--json")
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"[]\n", b""))
+            self.assertFalse(path.exists())
+
+    def test_path_claims_check_runs_without_python(self):
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        project = self.base / "web project"
+        log = project / ".moru/live-web/checks.jsonl"
+        log.parent.mkdir(parents=True)
+        cutoff = "2026-10-15T09:16:12Z"
+        clean = {"time": cutoff, "files": ["src/Header.tsx"], "errors": []}
+        problem = {"time": cutoff, "files": ["src/App.tsx"], "errors": ["reload error"]}
+        log.write_text("\n".join(map(json.dumps, [clean, problem])) + "\n", encoding="utf-8")
+        args = ("path-claims", "check", "--project", str(project), "--since", cutoff)
+        with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+            for filename, code, status, check in (
+                ("Header.tsx", 0, "ok", clean),
+                ("App.tsx", 4, "problems", problem),
+                ("missing.tsx", 5, "none", None),
+            ):
+                with self.subTest(filename=filename):
+                    result = self.run_cli(*args, "--files", filename, "--json", path=empty)
+                    self.assertEqual((result.returncode, result.stderr), (code, b""))
+                    self.assertEqual(json.loads(result.stdout), {"status": status, "check": check})
+            result = self.run_cli(*args, "--files", "Header.tsx", path=empty)
+            self.assertIn(b"Header.tsx: no views; errors 0; reload ok", result.stdout)
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            result = self.run_cli("path-claims", "check", "--project", str(project), "--files")
+            self.assertEqual((result.returncode, result.stdout), (2, b""))
+            self.assertIn(b"expected at least one argument", result.stderr)
 
     def test_microsoft_decision_alias_runs_without_python_and_delegates_execute(self):
         empty = self.base / "empty-path"
@@ -174,7 +236,7 @@ class NativeStableLauncherTests(unittest.TestCase):
 
     def test_missing_native_falls_back_and_forced_native_reports_absence(self):
         (self.launcher.parent / "moru-hook-native").unlink()
-        expected = rows(invoke(PYTHON, request(self.git.main)))
+        expected = rows(invoke(PYTHON, request(self.git.main), backend="python"))
         self.assertEqual(expected, rows(self.run_cli("checkout-identity", data=request(self.git.main))))
         self.assertEqual(127, self.run_cli("checkout-identity", backend="rust").returncode)
 
@@ -280,7 +342,7 @@ class NativeStableLauncherTests(unittest.TestCase):
         document = (PROJECT / "docs/native-runtime-migration.md").read_text()
         covered = [line.split("|")[2].strip().strip("`") for line in document.splitlines()
                    if line.startswith("| ") and line.split("|")[1].strip().isdigit()]
-        self.assertEqual(63, len(covered))
+        self.assertEqual(64, len(covered))
         self.assertEqual(len(covered), len(set(covered)))
         self.assertEqual(owners, set(covered))
 

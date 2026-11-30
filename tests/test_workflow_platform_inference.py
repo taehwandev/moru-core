@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -11,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from agent_route_state import request_fingerprint
-from workflow_platform_inference import infer_platform
+from workflow_platform_inference import infer_platform, infer_project_platform
 
 SPEC = importlib.util.spec_from_file_location("platform_preflight", ROOT / "scripts/agent-preflight.py")
 assert SPEC and SPEC.loader
@@ -157,6 +158,27 @@ class PlatformInferenceTests(unittest.TestCase):
         ]:
             with self.subTest(request=request):
                 self.assertIsNone(infer_platform(request, continuation))
+
+    def test_kmp_project_fallback_routes_kmp_skills_without_explicit_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "settings.gradle.kts").write_text('rootProject.name = "Demo"\n', encoding="utf-8")
+            (repo / "shared/feature/core/update/api/src/commonMain").mkdir(parents=True)
+            self.assertEqual(infer_project_platform(repo), "kmp")
+
+            args = self.args("모바일 앱 Android+iOS 리팩토링", "", command="refactor")
+            args.project = repo
+            route, error, status = preflight.route_payload(args)
+            self.assertEqual((error, status), ("", 0))
+            self.assertEqual(route["platform"], "kmp")
+            self.assertTrue(any(doc.startswith("platforms/kmp/") for doc in route["required_docs"]))
+
+    def test_non_kmp_gradle_project_does_not_infer_kmp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "settings.gradle.kts").write_text('rootProject.name = "AndroidOnly"\n', encoding="utf-8")
+            (repo / "app/src/main").mkdir(parents=True)
+            self.assertIsNone(infer_project_platform(repo))
 
 
 if __name__ == "__main__":

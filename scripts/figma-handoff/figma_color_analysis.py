@@ -4,10 +4,60 @@ import json
 from collections import Counter, defaultdict
 from typing import Any
 
+from figma_native_probe import request as _probe, request_text_rows
+
 from figma_style_parse import _parse_effect_entry
 from figma_util import _color_dict_to_hex, extract_text_style, paint_to_hex, parse_gradient_paint
 
 __all__ = ["ColorAnalysis"]
+
+
+def _native_paint_candidates(
+    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None] | None:
+    if (type(nodes) is not list or not nodes or len(nodes) > 32000
+            or any(type(node) is not dict for node in nodes) or type(parsed_variables) is not dict):
+        return None
+    variables = {}
+    for key in ("collections", "variables"):
+        rows = parsed_variables.get(key, [])
+        if type(rows) is not list or len(rows) > 32000 or any(type(row) is not dict for row in rows):
+            return None
+        variables[key] = [{field: row[field] for field in ("id", "name", "collectionId") if field in row}
+                          for row in rows]
+    fields = ("name", "background", "fills", "strokes", "backgroundColor", "boundVariables", "boundVariableIds", "effects")
+    selected = [{key: node[key] for key in fields if key in node} for node in nodes]
+    receipt = _probe("figma-paint-candidates", {"nodes": selected, "variables": variables}, __file__)
+    paint_keys = ("colors_json", "gradients_json")
+    # A legacy two-section receipt or a null effect section keeps the native paint rows.
+    if (type(receipt) is not dict or set(receipt) - {"effects_json"} != set(paint_keys)
+            or any(type(receipt[key]) is not str for key in paint_keys)
+            or type(receipt.get("effects_json")) not in (str, type(None))):
+        return None
+    effect_text = receipt.get("effects_json")
+    try:
+        colors, gradients = (json.loads(receipt[key]) for key in paint_keys)
+        effect_rows = None if effect_text is None else json.loads(effect_text)
+    except (ValueError, RecursionError):
+        return None
+    groups = (colors, gradients) if effect_rows is None else (colors, gradients, effect_rows)
+    if all(type(rows) is list and all(type(row) is dict for row in rows) for rows in groups):
+        return colors, gradients, effect_rows
+    return None
+
+
+def _summarize_paint_effect_candidates(
+    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None]:
+    """Return colors, gradients and native effects; ``None`` effects defer to the caller.
+
+    Callers compute ``summarize_effects`` at the original summary position when the
+    effect section is absent or declined, which keeps Python exception order intact.
+    """
+    result = _native_paint_candidates(nodes, parsed_variables)
+    if result is not None:
+        return result
+    return _summarize_colors(nodes, parsed_variables), _summarize_gradients(nodes), None
 
 
 def _summarize_colors(nodes: list[dict[str, Any]], parsed_variables: dict[str, Any]) -> list[dict[str, Any]]:
@@ -154,6 +204,11 @@ def _extract_variable_id(value: Any) -> str:
 
 
 def _summarize_text_styles(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = request_text_rows("figma-text-styles", nodes, __file__)
+    return _summarize_text_styles_reference(nodes) if rows is None else rows
+
+
+def _summarize_text_styles_reference(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     counter: Counter[str] = Counter()
     samples: dict[str, list[str]] = defaultdict(list)
     parsed: dict[str, dict[str, Any]] = {}
@@ -201,4 +256,5 @@ class ColorAnalysis:
     summarize_colors = staticmethod(_summarize_colors)
     summarize_effects = staticmethod(_summarize_effects)
     summarize_gradients = staticmethod(_summarize_gradients)
+    summarize_paint_effect_candidates = staticmethod(_summarize_paint_effect_candidates)
     summarize_text_styles = staticmethod(_summarize_text_styles)

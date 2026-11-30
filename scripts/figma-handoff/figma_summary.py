@@ -3,7 +3,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from figma_asset_analysis import AssetAnalysis
+from figma_asset_analysis import AssetAnalysis, _native_asset_candidates
 from figma_color_analysis import ColorAnalysis
 from figma_component_analysis import ComponentAnalysis
 from figma_interaction_analysis import summarize_flow_interactions
@@ -89,7 +89,7 @@ def build_summary(
         for candidate in asset_candidates
         if candidate.get("id") and candidate.get("dedupKey")
     }
-    return {
+    summary = {
         "schemaVersion": 4,
         "meta": {
             "generatedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -118,21 +118,37 @@ def build_summary(
             asset_keys,
             included_node_ids=rendered_node_ids,
         ),
-        "colors": ColorAnalysis.summarize_colors(implementation_nodes, parsed_variables),
-        "gradients": ColorAnalysis.summarize_gradients(implementation_nodes),
+    }
+    colors, gradients, effects = ColorAnalysis.summarize_paint_effect_candidates(implementation_nodes, parsed_variables)
+    summary.update({
+        "colors": colors,
+        "gradients": gradients,
         "textStyles": ColorAnalysis.summarize_text_styles(implementation_nodes),
         "textRuns": LayoutAnalysis.summarize_text_runs(implementation_nodes),
-        "effects": ColorAnalysis.summarize_effects(implementation_nodes),
+        "effects": ColorAnalysis.summarize_effects(implementation_nodes) if effects is None else effects,
         "layoutMetrics": LayoutAnalysis.summarize_layout_metrics(implementation_nodes),
         "layoutNodes": layout_nodes,
         "implementationInventory": implementation_inventory,
         "assetCandidates": asset_candidates,
         "assetInventory": AssetAnalysis.build_asset_inventory(asset_candidates),
         "warnings": warnings,
-    }
+    })
+    return summary
 
 
 def _asset_candidates_with_fallback(
+    all_nodes: list[dict[str, Any]],
+    node_documents: dict[str, dict[str, Any]],
+    component_labels: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    if type(node_documents) is dict:
+        native = _native_asset_candidates(all_nodes, documents=node_documents, component_labels=component_labels)
+        if native is not None:
+            return native
+    return _asset_candidates_with_fallback_reference(all_nodes, node_documents, component_labels)
+
+
+def _asset_candidates_with_fallback_reference(
     all_nodes: list[dict[str, Any]],
     node_documents: dict[str, dict[str, Any]],
     component_labels: dict[str, str] | None = None,
