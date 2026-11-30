@@ -44,12 +44,16 @@ is needed merely to name a persona.
    directs and does not do the work itself: hand each part to a sub run with
    `start --for <id> --runtime <claude|codex|agy> --brief-file -
    [--isolation worktree|readonly|shared]` (default `worktree`; Moru Control
-   creates it; use the runtime the operator names) or to another open session,
-   follow them with `status --run-id` and `stop --run-id`, check the results,
+   creates it; use the runtime the operator names) or to another open session
+   with `hand --for <id> --session <session id> --brief-file -` (that session
+   reports back with `report --for <id>`). Wait for all parts with one
+   `wait --for <id>` instead of polling each run; a sub run refused a command
+   waits as `permission_needed` until the CEO answers in the CEO Room, then goes
+   on by itself. Use `status --run-id` and `stop --run-id` as needed, check the results,
    bring a finished worktree run's changes into the project uncommitted with
    `land --run-id <id>` (it removes that run's worktree), and close each request with `inbox-done --id <id>
    --summary <text>` (or `--summary-file`). A request closes as done only after
-   a sub run for it or `--handed-to <session id>`; otherwise pass `--direct
+   a sub run for it, a reported `hand`, or `--handed-to <session id>`; otherwise pass `--direct
    "<reason>"`, which the CEO Room shows. Add `--state failed` when it could not
    be done. Keep the
    ids for the slice; when a worker reports a shared-contract contradiction,

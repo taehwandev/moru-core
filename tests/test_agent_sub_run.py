@@ -228,6 +228,93 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse((self.project / "hello.sh").exists(), "a patch applies whole or not at all")
         self.assertTrue((self.project / ".moru" / "worktrees" / "hq-subreq-9").is_dir(), "the worktree is kept")
 
+    def inbox_item(self, item="leadreq-h", rep="REP-SESS"):
+        inbox = self.hq / "lead-inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / f"{item}.json").write_text(json.dumps({"id": item, "request": "x", "createdAt": "2026-11-30T00:00:00Z"}))
+        (inbox / f".{item}.hq.json").write_text(json.dumps({"sessionId": rep, "projectId": "PROJ-1"}))
+        return inbox
+
+    def test_a_part_handed_to_another_session_must_report_before_the_request_closes(self):
+        import agent_lead_handoff as handoff
+        self.inbox_item()
+        sent = []
+
+        class Done:
+            returncode = 0
+            stderr = b""
+
+        def run(argv, input=None, **_):
+            sent.append((argv, input.decode()))
+            return Done()
+
+        env = {"MORU_ADE_BIN": "/opt/moru-ade"}
+        with self.assertRaisesRegex(ValueError, "another open session"):
+            handoff.hand_session(self.project, "leadreq-h", "REP-SESS", "x", environ=env, run=run)
+        handoff.hand_session(self.project, "leadreq-h", "WIN-2", "README 줄 수를 세 주세요", environ=env, run=run)
+        argv, prompt = sent[0]
+        self.assertEqual(["/opt/moru-ade", "session", "send", "--project", "PROJ-1", "--session", "WIN-2", "--submit",
+                          "--prompt-file", "-"], argv)
+        self.assertIn("README 줄 수를 세 주세요", prompt)
+        self.assertIn("report --for leadreq-h --session WIN-2 --summary-file -", prompt)
+        self.assertEqual({"finished": False, "sessions": [{"sessionId": "WIN-2", "reported": False}]},
+                         {k: handoff.snapshot(self.project, "leadreq-h")[k] for k in ("finished", "sessions")})
+        with self.assertRaisesRegex(ValueError, "not reported yet"):
+            sub.mark_inbox_done(self.project, "leadreq-h", summary="끝")
+        # A session older than MORU_ADE_BIN uses the moru-ade and catalog Moru Control recorded beside the request.
+        meta = self.hq / "lead-inbox" / ".leadreq-h.hq.json"
+        meta.write_text(json.dumps({"sessionId": "REP-SESS", "projectId": "PROJ-1", "ade": "/app/moru-ade",
+                                    "catalogPath": "/Lib/App Support/catalog.sqlite"}))
+        handoff.hand_session(self.project, "leadreq-h", "WIN-4", "x", environ={}, run=run)
+        self.assertEqual(["/app/moru-ade", "--catalog-path", "/Lib/App Support/catalog.sqlite", "session", "send"],
+                         sent[1][0][:5])
+        handoff.report(self.project, "leadreq-h", "WIN-4 확인", session="WIN-4")
+        with self.assertRaisesRegex(ValueError, "no part"):
+            handoff.report(self.project, "leadreq-h", "끝", session="WIN-3")
+        handoff.report(self.project, "leadreq-h", "README는 3줄, wc -l 로 확인", environ={"MORU_SESSION_ID": "WIN-2"})
+        result = handoff.wait_for(self.project, "leadreq-h", timeout=0)
+        self.assertEqual((True, "README는 3줄, wc -l 로 확인"), (result["finished"], result["sessions"][0]["report"]))
+        sub.mark_inbox_done(self.project, "leadreq-h", summary="끝")
+        done = json.loads((self.hq / "lead-inbox" / "leadreq-h.done.json").read_text())
+        self.assertEqual({"runs": [], "sessions": ["WIN-2", "WIN-4"]}, done["delegation"])
+
+    def test_wait_follows_a_run_through_the_ceos_permission_answer_and_returns_one_compact_result(self):
+        import agent_lead_handoff as handoff
+        self.inbox_item()
+        folder = self.hq / "sub-requests"
+        folder.mkdir(parents=True)
+        (folder / "subreq-p.processed.json").write_text(json.dumps({"inboxId": "leadreq-h", "runId": "hqrun-a"}))
+        for run_id, status in (("hqrun-a", {"state": "permission_needed", "summary": "chmod 허락 필요"}),):
+            (self.hq / "runs" / run_id).mkdir(parents=True)
+            (self.hq / "runs" / run_id / "status.json").write_text(json.dumps({"runId": run_id, **status}))
+        ticks = []
+
+        def sleep(_):
+            # The CEO answers while the lead waits: the run is continued by hqrun-b, which finishes.
+            ticks.append(1)
+            (self.hq / "runs" / "hqrun-a" / "status.json").write_text(json.dumps(
+                {"runId": "hqrun-a", "state": "permission_needed", "continuedBy": "hqrun-b"}))
+            (self.hq / "runs" / "hqrun-b").mkdir(exist_ok=True)
+            (self.hq / "runs" / "hqrun-b" / "status.json").write_text(json.dumps(
+                {"runId": "hqrun-b", "state": "done", "summary": "  chmod 하고\n실행: hi  "}))
+
+        # A run held on a permission prompt (the broker waits for the CEO) also shows it is waiting for the CEO.
+        (self.hq / "runs" / "hqrun-a" / "permission.json").write_text(json.dumps({"state": "waiting"}))
+        first = handoff.snapshot(self.project, "leadreq-h")
+        self.assertEqual(("permission_needed", "CEO", False),
+                         (first["runs"][0]["state"], first["runs"][0]["waitingFor"], first["finished"]))
+        result = handoff.wait_for(self.project, "leadreq-h", timeout=60, poll=0, sleep=sleep)
+        self.assertEqual(1, len(ticks))
+        self.assertEqual({"runId": "hqrun-a", "state": "done", "summary": "chmod 하고 실행: hi", "files": []},
+                         result["runs"][0])
+        self.assertEqual("hqrun-b", sub.run_status(self.project, "hqrun-a")["runId"])
+        self.assertEqual("hqrun-a", sub.run_status(self.project, "hqrun-a")["firstRunId"])
+        timed = handoff.wait_for(self.project, "leadreq-h", timeout=0)
+        self.assertTrue(timed["finished"])
+        self.inbox_item("leadreq-empty")
+        empty = handoff.wait_for(self.project, "leadreq-empty", timeout=60, sleep=lambda _: self.fail("no wait"))
+        self.assertEqual((False, "nothing was handed out for this request yet"), (empty["finished"], empty["note"]))
+
     def test_cli_start_for_names_the_inbox_request(self):
         with patch.object(sys, "stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()):
             self.assertEqual(0, sub.main(["--project", str(self.project), "start", "--runtime", "claude",
