@@ -1,0 +1,199 @@
+"""Grok Build runtime bridge, hook and status-line setup.
+
+Owner: Grok user-level setup. Allowed imports: support.runtime_bridge,
+support.setup_config_files, support.stable_launcher and stdlib. Forbidden imports:
+gate policy, lifecycle and registry modules. Callers/tests:
+support.setup_agent_hooks_impl (`--runtime grok`, or every run when ~/.grok exists);
+tests/test_grok_setup.py. Verification: python3 -m unittest tests.test_grok_setup.
+
+What it writes, each preserving everything it does not own:
+- ``~/.grok/hooks/moru-core.json``: Moru's own hook file (other files in the folder
+  stay untouched) routing UserPromptSubmit, PreToolUse and Stop through
+  ``moru-hook grok-hook <event>`` with explicit timeouts.
+- ``~/.grok/rules/moru-core.md``: the runtime bridge pointer; Grok loads every
+  ``$GROK_HOME/rules/*.md`` as a home rule.
+- ``~/.grok/config.toml``: ``[compat.claude] hooks = false`` so Moru's Claude hooks
+  do not also run under Grok with the Claude runtime label, and a
+  ``[ui.status_line]`` command row unless another status line already holds it.
+
+Python 3.9 has no TOML parser, so the config edit is a bounded line edit of the
+two tables it owns; a layout it cannot edit safely is reported as a conflict.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from support.runtime_bridge import merge_runtime_bridge, runtime_bridge_block, runtime_bridge_required_phrases
+from support.setup_config_files import BACKUP_SUFFIX, _atomic_write_bytes, quote, read_json, write_json
+from support.stable_launcher import stable_launcher_path
+
+GROK_RUNTIME_NAME = "Grok"
+GROK_INSTRUCTION_FILE = "AGENTS.md"
+GROK_RUNTIME_BRIDGE_REQUIRED_PHRASES = runtime_bridge_required_phrases(GROK_RUNTIME_NAME, GROK_INSTRUCTION_FILE)
+HOOK_FILE_NAME = "moru-core.json"
+STATUSLINE_ALIAS = "grok-statusline"
+STATUSLINE_REFRESH_SECONDS = 300
+# Grok's default hook timeout is 5 seconds; the gates spawn Python and git.
+HOOK_TIMEOUTS = {"user-prompt-submit": 60, "pre-tool": 30, "stop": 600}
+
+
+def grok_home(home: Path | None = None) -> Path:
+    return (Path.home() if home is None else home) / ".grok"
+
+
+def configure_grok(dry_run: bool, *, root: Path, launcher_path: Path | None = None,
+                   home: Path | None = None) -> list[dict]:
+    launcher = stable_launcher_path() if launcher_path is None else launcher_path
+    base = grok_home(home)
+    hooks_path = base / "hooks" / HOOK_FILE_NAME
+    bridge_path = base / "rules" / "moru-core.md"
+    config_path = base / "config.toml"
+    rows = [
+        ("hooks.moru-core", hooks_path, merge_grok_hooks(hooks_path, grok_hooks_spec(launcher), dry_run)),
+        ("runtime_bridge.rules", bridge_path, merge_runtime_bridge(
+            bridge_path, dry_run, block=runtime_bridge_block(root, GROK_RUNTIME_NAME, GROK_INSTRUCTION_FILE),
+            required_phrases=GROK_RUNTIME_BRIDGE_REQUIRED_PHRASES)),
+        ("config.compat.claude.hooks", config_path, merge_compat_claude_hooks(config_path, dry_run)),
+        ("config.ui.status_line", config_path, merge_status_line(config_path, statusline_command(launcher), dry_run)),
+    ]
+    return [{"tool": "grok", "hook": hook, "status": status, "path": str(path)} for hook, path, status in rows]
+
+
+def grok_hooks_spec(launcher_path: Path) -> dict:
+    def handler(event: str) -> dict:
+        return {"type": "command", "command": str(launcher_path), "args": ["grok-hook", event],
+                "env": {"MORU_HOOK_SOFT_FAIL": "1"}, "timeout": HOOK_TIMEOUTS[event]}
+
+    return {"hooks": {
+        "UserPromptSubmit": [{"hooks": [handler("user-prompt-submit")]}],
+        # No matcher: queued prompt guidance rides the turn's first tool call of any kind.
+        "PreToolUse": [{"hooks": [handler("pre-tool")]}],
+        "Stop": [{"hooks": [handler("stop")]}],
+    }}
+
+
+def merge_grok_hooks(target: Path, spec: dict, dry_run: bool) -> str:
+    current = read_json(target) if target.exists() else None
+    if current == spec:
+        return "ok"
+    if dry_run:
+        return "missing" if current is None else "would_update"
+    write_json(target, spec)
+    return "installed"
+
+
+def statusline_command(launcher_path: Path) -> str:
+    return f"{quote(str(launcher_path))} {STATUSLINE_ALIAS}"
+
+
+def merge_compat_claude_hooks(target: Path, dry_run: bool) -> str:
+    return _merge_table(target, "compat.claude", {"hooks": "false"}, dry_run)
+
+
+def merge_status_line(target: Path, command: str, dry_run: bool) -> str:
+    text = _read_text(target)
+    table = _find_table(text.splitlines(), "ui.status_line")
+    if table is not None:
+        lines = text.splitlines()
+        values = {key: value for key, (_, value) in _table_keys(lines, *table).items()}
+        kind = values.get("type", '"disabled"').strip('"\' ').lower()
+        held = kind not in {"disabled", "off", "none", "hidden"}
+        if held and STATUSLINE_ALIAS not in values.get("command", ""):
+            return "ok (kept: another status line holds [ui.status_line])"
+    desired = {"type": '"command"', "command": json.dumps(command),
+               "refresh_interval": str(STATUSLINE_REFRESH_SECONDS)}
+    return _merge_table(target, "ui.status_line", desired, dry_run)
+
+
+def _read_text(target: Path) -> str:
+    try:
+        return target.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+
+
+def _header(line: str) -> str | None:
+    match = re.match(r"^\s*\[\s*([A-Za-z0-9_.\- ]+?)\s*\]\s*(#.*)?$", line)
+    return re.sub(r"\s*\.\s*", ".", match.group(1)) if match else None
+
+
+def _find_table(lines: list[str], name: str) -> tuple[int, int] | None:
+    for index, line in enumerate(lines):
+        if _header(line) == name:
+            end = index + 1
+            while end < len(lines) and not re.match(r"^\s*\[", lines[end]):
+                end += 1
+            return index, end
+    return None
+
+
+def _table_keys(lines: list[str], start: int, end: int) -> dict[str, tuple[int, str]]:
+    keys = {}
+    for index in range(start + 1, end):
+        match = re.match(r"^\s*([A-Za-z0-9_\-]+)\s*=\s*(.*?)\s*$", lines[index])
+        if match:
+            keys[match.group(1)] = (index, match.group(2))
+    return keys
+
+
+def _foreign_definition(lines: list[str], name: str) -> bool:
+    """A dotted key or inline table for ``name`` outside its own header.
+
+    Writing a ``[name]`` table beside one would define the table twice, which Grok
+    rejects at startup, so such a layout is left for the user.
+    """
+
+    parent, child = name.split(".", 1)
+    first_header = next((index for index, line in enumerate(lines) if re.match(r"^\s*\[", line)), len(lines))
+    root_form = re.compile(rf"^\s*{re.escape(parent)}\s*(=|\.\s*{re.escape(child)}\s*[.=])")
+    if any(root_form.match(line) for line in lines[:first_header]):
+        return True
+    parent_table = _find_table(lines, parent)
+    if parent_table is None:
+        return False
+    child_form = re.compile(rf"^\s*{re.escape(child)}\s*[.=]")
+    return any(child_form.match(line) for line in lines[parent_table[0] + 1:parent_table[1]])
+
+
+def _merge_table(target: Path, name: str, desired: dict[str, str], dry_run: bool) -> str:
+    text = _read_text(target)
+    lines = text.splitlines()
+    table = _find_table(lines, name)
+    if _foreign_definition(lines, name):
+        return "conflict"
+    if table is None:
+        separator = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
+        body = "\n".join(f"{key} = {value}" for key, value in desired.items())
+        updated = f"{text}{separator}[{name}]\n{body}\n"
+    else:
+        keys = _table_keys(lines, *table)
+        if all(keys.get(key, (0, None))[1] == value for key, value in desired.items()):
+            return "ok"
+        insert_at = table[1]
+        while insert_at > table[0] + 1 and not lines[insert_at - 1].strip():
+            insert_at -= 1
+        added = []
+        for key, value in desired.items():
+            if key in keys:
+                lines[keys[key][0]] = f"{key} = {value}"
+            else:
+                added.append(f"{key} = {value}")
+        lines[insert_at:insert_at] = added
+        updated = "\n".join(lines) + "\n"
+    if dry_run:
+        return "missing" if table is None else "would_update"
+    _write_text(target, updated)
+    return "installed"
+
+
+def _write_text(target: Path, text: str) -> None:
+    path = target.resolve() if target.is_symlink() else target
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file():
+        backup = path.with_name(path.name + BACKUP_SUFFIX)
+        if not backup.exists():
+            _atomic_write_bytes(backup, path.read_bytes(), path)
+    _atomic_write_bytes(path, text.encode("utf-8"), path)

@@ -1,0 +1,89 @@
+"""Grok status line: payload segments, usage.json fallback and the plan-usage cache."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import grok_statusline  # noqa: E402
+from support import grok_plan_usage  # noqa: E402
+
+
+class GrokStatuslineTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.env = patch.dict(os.environ, {"HOME": str(self.home)})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def payload(self, **extra) -> str:
+        base = {"session_id": "s", "model": {"id": "grok-4.7", "display_name": "Grok 4.7"},
+                "workspace": {"current_dir": "/w/demo"},
+                "context_window": {"used_percentage": 16, "session_input_tokens": 452844,
+                                   "session_output_tokens": 7925},
+                "cost": {"total_cost_usd": 0.364566}, "trigger": "state"}
+        base.update(extra)
+        return json.dumps(base)
+
+    def test_renders_model_location_context_cost_and_tokens(self):
+        with patch.object(grok_plan_usage, "fetch_plan_usage", side_effect=AssertionError("state run must not fetch")):
+            line = grok_statusline.render(self.payload())
+        self.assertEqual("Grok 4.7 · /w/demo · ctx 16% · $0.36 461k tok", line)
+
+    def test_falls_back_to_the_session_usage_file(self):
+        session = self.home / "sessions" / "s"
+        session.mkdir(parents=True)
+        (session / "usage.json").write_text(json.dumps({"session": {"totalTokens": 460769,
+                                                                    "costUsdTicks": 3645660000}}))
+        line = grok_statusline.render(self.payload(cost={}, context_window={"used_percentage": 3},
+                                                   transcript_path=str(session / "updates.jsonl")))
+        self.assertIn("$0.36 461k tok", line)
+
+    def test_missing_fields_shorten_the_line(self):
+        self.assertEqual("", grok_statusline.render("not json"))
+        self.assertEqual("/w", grok_statusline.render(json.dumps({"workspace": {"current_dir": "/w"}})))
+
+    def test_refresh_run_fetches_and_state_runs_read_the_cache(self):
+        usage = {"limits": [{"name": "five_hour", "used_percent": 40}, {"window_minutes": 10080, "utilization": 90}]}
+        with patch.object(grok_plan_usage, "fetch_plan_usage", return_value=usage) as fetch:
+            line = grok_statusline.render(self.payload(trigger="refresh_interval"))
+            fetch.assert_called_once()
+        self.assertIn("5h", line)
+        self.assertIn("60%", line)
+        self.assertIn("!7d", line)
+        with patch.object(grok_plan_usage, "fetch_plan_usage", side_effect=AssertionError("no fetch")):
+            self.assertIn("60%", grok_statusline.render(self.payload()))
+
+    def test_failed_fetch_keeps_last_reading_and_stale_reading_is_dropped(self):
+        with patch.object(grok_plan_usage, "fetch_plan_usage", return_value={"week": {"percent": 10}}):
+            grok_plan_usage.refresh_cache(now=1000.0)
+        with patch.object(grok_plan_usage, "fetch_plan_usage", return_value=None):
+            grok_plan_usage.refresh_cache(now=2000.0)
+        self.assertEqual([("7d", 10.0)], grok_plan_usage.cached_windows(now=1500.0))
+        self.assertEqual([], grok_plan_usage.cached_windows(now=1000.0 + grok_plan_usage.MAX_AGE_SECONDS + 1))
+
+    def test_unrecognised_or_unavailable_plan_usage_draws_nothing(self):
+        self.assertEqual([], grok_plan_usage.plan_windows({"message": "Usage limits are managed by your team."}))
+        self.assertEqual([], grok_plan_usage.plan_windows(None))
+        self.assertEqual([("1d", 25.0)], grok_plan_usage.plan_windows({"daily": {"used": 25, "limit": 100}}))
+        self.assertIsNone(grok_plan_usage.fetch_plan_usage(binary=str(self.home / "missing-grok")))
+        fake = self.home / "grok"
+        fake.write_text("#!/bin/sh\necho \"Error: can't show your plan's usage here yet\" >&2\nexit 1\n")
+        fake.chmod(0o755)
+        self.assertIsNone(grok_plan_usage.fetch_plan_usage(binary=str(fake)))
+
+
+if __name__ == "__main__":
+    unittest.main()

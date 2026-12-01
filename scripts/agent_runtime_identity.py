@@ -1,19 +1,43 @@
 """Select the executing tool before reading its session ID.
 
-Owner: runtime identity selection. Allowed imports: OS metadata and run owner.
+Owner: runtime identity selection. Allowed imports: OS metadata, run owner and the
+Grok hook adapter's process-session record (read only).
 Forbidden imports: registry, lifecycle writers and tool adapters.
-Callers/tests: session, preflight and Spill. Verification: test_nested_runtime_start.
+Callers/tests: session, preflight and Spill. Verification: test_nested_runtime_start,
+test_grok_hook_adapter.
 """
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Mapping
 
 import agent_run_owner
 
 
 STRICT_SESSION_ENV_VARS = (("claude", "CLAUDE_CODE_SESSION_ID"), ("codex", "CODEX_THREAD_ID"))
-SESSION_ENV_VARS = (*STRICT_SESSION_ENV_VARS, ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"))
+SESSION_ENV_VARS = (
+    *STRICT_SESSION_ENV_VARS,
+    ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
+    ("grok", "GROK_SESSION_ID"),
+)
+# Runtimes whose process can be named by PID plus birth time when no ID reaches a child shell.
+PROCESS_IDENTITY_RUNTIMES = ("antigravity", "grok")
+# The Grok hook adapter records which session a Grok process is running here, keyed by
+# that process identity, so a Grok shell resolves the same ID its hooks receive.
+GROK_PROCESS_SESSION_DIR = (".moru", "grok-hook", "process")
+
+
+def grok_process_session(process_id: str) -> str:
+    """The Grok session ID last recorded for this process identity, or empty."""
+    safe = "".join(ch for ch in process_id if ch.isalnum() or ch in "-_.")
+    if not safe:
+        return ""
+    try:
+        text = Path.home().joinpath(*GROK_PROCESS_SESSION_DIR, safe).read_text(encoding="utf-8")
+    except (OSError, UnicodeError, RuntimeError):
+        return ""
+    return text.strip() if len(text) <= 256 else ""
 
 
 def detect_runtime(env: Mapping[str, str] | None = None) -> tuple[str, str]:
@@ -24,6 +48,8 @@ def detect_runtime(env: Mapping[str, str] | None = None) -> tuple[str, str]:
     IDs take precedence over the Claude ID commonly exported to child shells.
     A marker-only AGY process can span separate hooks without a conversation ID:
     its PID plus birth time identifies that invocation without borrowing a parent ID.
+    Grok exports GROK_SESSION_ID to its hooks; a Grok shell without it reads the ID
+    the hook adapter recorded for its Grok process, else the PID-plus-birth identity.
     """
     values = os.environ if env is None else env
     ids = {name: values.get(key, "").strip() for name, key in SESSION_ENV_VARS}
@@ -36,12 +62,16 @@ def detect_runtime(env: Mapping[str, str] | None = None) -> tuple[str, str]:
     # A supplied env is an offline description, independent of this process tree.
     if env is None:
         ancestor, process_id = agent_run_owner.runtime_ancestor()
-        if ancestor and (ids.get(ancestor) or ancestor == "antigravity"):
+        if ancestor == "grok" and not ids["grok"]:
+            return ancestor, grok_process_session(process_id) or process_id
+        if ancestor and (ids.get(ancestor) or ancestor in PROCESS_IDENTITY_RUNTIMES):
             return ancestor, ids[ancestor] or process_id
     if explicit in (*ids, "openai", "gemini"):
         return explicit, ids.get(explicit, "")
     if ids["antigravity"]:
         return "antigravity", ids["antigravity"]
+    if ids["grok"]:
+        return "grok", ids["grok"]
     if ids["codex"]:
         return "codex", ids["codex"]
     if agy_marker and not codex_marker:

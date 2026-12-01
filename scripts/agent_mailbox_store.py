@@ -37,6 +37,7 @@ _RUNTIME_ALIASES = {
     "antigravity": "antigravity",
     "claude": "claude",
     "codex": "codex",
+    "grok": "grok",
 }
 
 
@@ -371,7 +372,7 @@ def _aware(value: datetime) -> datetime:
 def _runtime(value: str) -> str:
     selected = _RUNTIME_ALIASES.get(value.strip().lower())
     if not selected:
-        raise ValueError("runtime must be agy, antigravity, claude, or codex")
+        raise ValueError("runtime must be agy, antigravity, claude, codex, or grok")
     return selected
 
 

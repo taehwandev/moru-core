@@ -11,7 +11,7 @@ from pathlib import Path
 
 _MAX_STDIN_BYTES = 32 * 1024
 _DEFAULT_RULES = Path(__file__).resolve().parents[1]
-_RUNTIMES = ("agy", "antigravity", "claude", "codex")
+_RUNTIMES = ("agy", "antigravity", "claude", "codex", "grok")
 
 
 def main() -> int:

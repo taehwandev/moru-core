@@ -56,6 +56,8 @@ SCRIPT_ALIASES = {
     "operator-review": "codex_operator_review.py",
     "agy-statusline": "agy_statusline.py",
     "agy-hook": "agy_hook_adapter.py",
+    "grok-statusline": "grok_statusline.py",
+    "grok-hook": "grok_hook_adapter.py",
     "doctor": "agent_doctor.py",
     "next": "agent_next_action.py",
 }

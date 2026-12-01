@@ -71,6 +71,7 @@ class SetupAgentHooksTests(unittest.TestCase):
             patch.object(setup_agent_hooks_impl, "_has_codex", return_value=True),
             patch.object(setup_agent_hooks_impl, "_has_claude", return_value=True),
             patch.object(setup_agent_hooks_impl, "_has_agy", return_value=True),
+            patch.object(setup_agent_hooks_impl, "_has_grok", return_value=True),
             patch.object(setup_agent_hooks_impl, "ensure_stable_launcher", return_value=[]),
             patch.object(
                 setup_agent_hooks_impl,
@@ -80,6 +81,7 @@ class SetupAgentHooksTests(unittest.TestCase):
             patch.object(setup_agent_hooks_impl, "configure_codex", return_value=[]) as configure_codex,
             patch.object(setup_agent_hooks_impl, "configure_claude", return_value=[]) as configure_claude,
             patch.object(setup_agent_hooks_impl, "configure_agy", return_value=[]) as configure_agy,
+            patch.object(setup_agent_hooks_impl, "configure_grok", return_value=[]) as configure_grok,
             patch.object(setup_agent_hooks_impl, "configure_target_projects", return_value=[]),
         ):
             setup_agent_hooks_impl.main()
@@ -87,6 +89,7 @@ class SetupAgentHooksTests(unittest.TestCase):
         configure_codex.assert_called_once()
         configure_claude.assert_called_once()
         configure_agy.assert_called_once()
+        configure_grok.assert_called_once()
         configure_maintenance.assert_called_once_with(ROOT, True)
 
 
@@ -101,6 +104,7 @@ class SetupAgentHooksTests(unittest.TestCase):
             patch.object(setup_agent_hooks_impl, "_has_codex", return_value=False),
             patch.object(setup_agent_hooks_impl, "_has_claude", return_value=False),
             patch.object(setup_agent_hooks_impl, "_has_agy", return_value=False),
+            patch.object(setup_agent_hooks_impl, "_has_grok", return_value=False),
             patch.object(setup_agent_hooks_impl, "ensure_stable_launcher", return_value=[]),
             patch.object(setup_agent_hooks_impl.shutil, "which", side_effect=installed_binary),
             patch.object(setup_agent_hooks_impl.subprocess, "run") as subprocess_run,
@@ -121,6 +125,7 @@ class SetupAgentHooksTests(unittest.TestCase):
                 ["setup-agent-hooks.py", "--runtime", "agy"],
             ),
             patch.object(setup_agent_hooks_impl, "_has_agy", return_value=True),
+            patch.object(setup_agent_hooks_impl, "_has_grok", return_value=True),
             patch.object(
                 setup_agent_hooks_impl,
                 "ensure_stable_launcher",

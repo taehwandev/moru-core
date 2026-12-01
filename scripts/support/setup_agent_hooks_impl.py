@@ -12,6 +12,7 @@ from pathlib import Path
 
 from support.agy_setup import configure_agy
 from support.claude_setup import configure_claude
+from support.grok_setup import configure_grok
 from support.codex_agent_setup import install_codex_agents
 from support.codex_approval_setup import merge_codex_approvals_reviewer
 from support.codex_permissions import merge_codex_worktree_roots, reset_moru_permission_default
@@ -92,7 +93,7 @@ def _argument_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--runtime",
         action="append",
-        choices=("agy", "claude", "codex"),
+        choices=("agy", "claude", "codex", "grok"),
         default=[],
         help="Limit user-level runtime bridge setup to one or more runtimes.",
     )
@@ -130,6 +131,7 @@ def _main() -> None:
     configure_claude_runtime = _runtime_selected("claude", selected_runtimes) and _has_claude()
     configure_codex_runtime = _runtime_selected("codex", selected_runtimes) and _has_codex()
     configure_agy_runtime = _runtime_selected("agy", selected_runtimes) and _has_agy()
+    configure_grok_runtime = _runtime_selected("grok", selected_runtimes) and _has_grok()
     if args.codex_auto_review and not configure_codex_runtime:
         parser.error("--codex-auto-review requires an installed Codex runtime")
     if args.codex_auto_review:
@@ -137,7 +139,7 @@ def _main() -> None:
     for project in args.refresh_project_guidance:
         results.append(refresh_project_guidance(project, ROOT, dry_run=dry_run))
     launcher_configured = any(
-        (configure_claude_runtime, configure_codex_runtime, configure_agy_runtime)
+        (configure_claude_runtime, configure_codex_runtime, configure_agy_runtime, configure_grok_runtime)
     )
     if launcher_configured:
         results += ensure_stable_launcher(ROOT, dry_run)
@@ -164,6 +166,9 @@ def _main() -> None:
             launcher_path=stable_launcher_path(),
             spill_available=spill_available,
         )
+
+    if configure_grok_runtime:
+        results += configure_grok(dry_run, root=ROOT, launcher_path=stable_launcher_path())
 
     results += configure_target_projects(
         args,
@@ -306,6 +311,10 @@ def _has_agy() -> bool:
         or bool(shutil.which("antigravity"))
         or bool(shutil.which("gemini"))
     )
+
+
+def _has_grok() -> bool:
+    return (Path.home() / ".grok").is_dir() or bool(shutil.which("grok"))
 
 
 def _spill_setup_helper_path() -> Path:

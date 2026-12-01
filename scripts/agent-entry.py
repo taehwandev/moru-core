@@ -17,7 +17,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cwd", default=str(Path.cwd()), help="Runtime current working directory.")
     parser.add_argument(
         "--runtime",
-        choices=("codex", "claude", "antigravity", "generic"),
+        choices=("codex", "claude", "antigravity", "grok", "generic"),
         default="generic",
         help="Runtime requesting the entry manifest.",
     )

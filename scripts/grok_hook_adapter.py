@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Adapt Grok Build lifecycle hooks to Moru's shared Claude gates.
+
+Owner: Grok hook translation. Allowed imports: stdlib, grok_hook_state and, lazily, agy_hook_adapter's workspace-entry trim. Forbidden imports:
+gate policy, registry and lifecycle writers -- every decision stays in the gate the
+adapter runs as a subprocess. Callers/tests: `moru-hook grok-hook <event>` from
+~/.grok/hooks/moru-core.json; tests/test_grok_hook_adapter.py. Verification:
+python3 -m unittest tests.test_grok_hook_adapter.
+
+Grok runs a hook command with a camelCase JSON payload on stdin that also carries
+Claude's snake_case aliases (session_id, tool_name, tool_input, stop_hook_active),
+and reads a JSON verdict from stdout. Grok's tool names and input keys differ from
+Claude's, so this module maps them and nothing else.
+
+Events:
+- ``user-prompt-submit``: build the advisory workflow route and project entry for the
+  prompt. Grok discards an allowing UserPromptSubmit hook's stdout, so the text is
+  queued and handed to the model as ``additionalContext`` on the turn's first tool call.
+- ``pre-tool``: run the shared pre-mutation gate for shell, edit and write tools. A deny
+  or ask becomes advisory context unless MORU_GROK_GATE=strict.
+- ``stop``: run the shared Stop gate on a genuine turn end (``reason == "end_turn"``);
+  its block becomes Grok's ``{"decision": "block"}``. Grok caps continuations per turn.
+
+Every failure allows: a gate that traps a session is worse than one that misses.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from grok_hook_state import queue_guidance, record_process_session, take_guidance
+
+SCRIPTS = Path(__file__).resolve().parent
+RUNTIME = "grok"
+TIMEOUT_SECONDS = 25
+UNCHANGED_NOTE = "unchanged since this session already received it"
+
+SHELL_TOOLS = frozenset({"run_terminal_command", "run_terminal_cmd", "Shell", "Bash"})
+WRITE_TOOLS = frozenset({"write", "Write", "write_file", "create_file"})
+EDIT_TOOLS = frozenset({
+    "search_replace", "hashline_edit", "StrReplace", "Edit", "MultiEdit", "edit_file",
+    "EditNotebook", "NotebookEdit", "Delete", "delete_file",
+})
+_PATH_KEYS = ("file_path", "path", "target_file", "filePath", "file", "target_notebook", "notebook_path")
+_OLD_KEYS = ("old_string", "old_str", "oldString", "search")
+_NEW_KEYS = ("new_string", "new_str", "newString", "replace")
+_CONTENT_KEYS = ("content", "contents", "text")
+
+
+def run_script(name: str, args: list[str], stdin: dict | str, cwd: str, env: dict | None = None) -> str:
+    text = stdin if isinstance(stdin, str) else json.dumps(stdin)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPTS / name), *args],
+        input=text, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
+        cwd=cwd if cwd and Path(cwd).is_dir() else None, env={**os.environ, **(env or {})}, check=False,
+    )
+    return result.stdout
+
+
+def parse_json(text: str) -> dict:
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def session_id(payload: dict) -> str:
+    return str(payload.get("sessionId") or payload.get("session_id") or os.environ.get("GROK_SESSION_ID") or "")
+
+
+def workspace(payload: dict) -> str:
+    return str(payload.get("cwd") or payload.get("workspaceRoot") or os.environ.get("GROK_WORKSPACE_ROOT")
+               or os.getcwd())
+
+
+def _trim_entry(entry: str, cwd: str) -> str:
+    """Drop instruction-read prompts for files Grok already auto-loaded from the workspace."""
+
+    try:
+        from agy_hook_adapter import _trim_autoloaded_workspace_entry
+
+        return _trim_autoloaded_workspace_entry(entry, {"workspacePaths": [cwd]})
+    except Exception:  # noqa: BLE001 - an untrimmed entry is still correct
+        return entry
+
+
+def prompt_guidance(payload: dict) -> str:
+    sid = session_id(payload)
+    cwd = workspace(payload)
+    prompt = str(payload.get("prompt") or payload.get("userPrompt") or payload.get("user_prompt") or "")
+    claude = {"session_id": sid, "cwd": cwd, "prompt": prompt, "hook_event_name": "UserPromptSubmit"}
+    route = run_script("workflow.py", ["route", "triage", "--advisory", "--hook-stdin"], claude, cwd).strip()
+    if not route:
+        return ""
+    unchanged = UNCHANGED_NOTE in route
+    if unchanged and not prompt.strip():
+        return ""
+    entry = run_script("agent-entry.py", ["--runtime", RUNTIME, "--cwd", cwd, "--no-default-search-roots",
+                                          "--request", prompt], "", cwd).strip()
+    if entry:
+        entry = _trim_entry(entry, str(payload.get("workspaceRoot") or cwd))
+    base = "" if unchanged else route
+    return base if not entry else f"{base}\n\n## Project entry\n{entry}".strip()
+
+
+def user_prompt_submit(payload: dict) -> dict:
+    sid = session_id(payload)
+    record_process_session(sid)
+    if payload.get("subagentType"):
+        return {}
+    text = prompt_guidance(payload)
+    if text:
+        queue_guidance(sid, text)
+    return {}
+
+
+def _first(values: dict, keys: tuple[str, ...]) -> object:
+    for key in keys:
+        if key in values:
+            return values[key]
+    return None
+
+
+def claude_tool(name: str, tool_input: dict) -> tuple[str, dict] | None:
+    """Grok's tool call in Claude's shape, or None when the gate does not govern it."""
+
+    if name in SHELL_TOOLS:
+        return "Bash", {"command": str(tool_input.get("command") or tool_input.get("cmd") or "")}
+    if name not in WRITE_TOOLS and name not in EDIT_TOOLS:
+        return None
+    path = str(_first(tool_input, _PATH_KEYS) or "")
+    old = _first(tool_input, _OLD_KEYS)
+    new = _first(tool_input, _NEW_KEYS)
+    content = _first(tool_input, _CONTENT_KEYS)
+    # A replace with an empty search string creates the file, which is Claude's Write.
+    if name in WRITE_TOOLS or (old == "" and content is None):
+        body = content if content is not None else new
+        return "Write", {"file_path": path, "content": str(body or "")}
+    claude = {"file_path": path}
+    if old is not None:
+        claude["old_string"] = str(old)
+    if new is not None:
+        claude["new_string"] = str(new)
+    if isinstance(tool_input.get("replace_all"), bool):
+        claude["replace_all"] = tool_input["replace_all"]
+    if isinstance(tool_input.get("edits"), list):
+        claude["edits"] = tool_input["edits"]
+    return "Edit", claude
+
+
+def _with_context(verdict: dict, context: str) -> dict:
+    if not context:
+        return verdict
+    return {**verdict, "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": context}}
+
+
+# Grok reads an explicit "allow" as an approval that skips its own permission prompt, so a
+# call the gate has no objection to gets no decision at all and keeps Grok's normal flow.
+NO_OPINION: dict = {}
+
+
+def gate_verdict(payload: dict, name: str, tool_input: dict) -> tuple[str, str]:
+    """(decision, reason) from the shared pre-mutation gate; ("allow", "") when ungoverned."""
+
+    mapped = claude_tool(name, tool_input)
+    if mapped is None:
+        return "allow", ""
+    tool, claude_input = mapped
+    cwd = workspace(payload)
+    claude = {"session_id": session_id(payload), "cwd": cwd, "tool_name": tool, "tool_input": claude_input,
+              "hook_event_name": "PreToolUse"}
+    out = parse_json(run_script("claude_pretool_gate.py", [], claude, cwd, {"MORU_PRETOOL_RUNTIME": RUNTIME}))
+    specific = out.get("hookSpecificOutput") if isinstance(out.get("hookSpecificOutput"), dict) else {}
+    decision = str(specific.get("permissionDecision") or out.get("decision") or "allow")
+    reason = str(specific.get("permissionDecisionReason") or specific.get("additionalContext")
+                 or out.get("reason") or "")
+    return decision, reason
+
+
+def pre_tool(payload: dict) -> dict:
+    sid = session_id(payload)
+    record_process_session(sid)
+    name = str(payload.get("toolName") or payload.get("tool_name") or "")
+    raw_input = payload.get("toolInput") if isinstance(payload.get("toolInput"), dict) else payload.get("tool_input")
+    tool_input = raw_input if isinstance(raw_input, dict) else {}
+    decision, reason = gate_verdict(payload, name, tool_input)
+    if decision in {"deny", "ask"}:
+        if os.environ.get("MORU_GROK_GATE", "").strip().lower() == "strict":
+            # A deny drops additionalContext, so queued guidance waits for the next call.
+            return {"decision": "deny", "reason": reason or "Blocked by the Moru workflow gate."}
+        reason = f"Moru workflow note (not enforced): {reason}".strip()
+    guidance = take_guidance(sid)
+    context = "\n\n".join(part for part in (guidance, reason) if part)
+    return _with_context(NO_OPINION, context)
+
+
+def stop(payload: dict) -> dict:
+    # Grok also fires an observe-only Stop at session end; only a genuine turn end is gated.
+    if str(payload.get("reason") or "end_turn") != "end_turn" or payload.get("subagentType"):
+        return {}
+    tasks = payload.get("backgroundTasks")
+    if isinstance(tasks, list) and tasks:
+        return {}
+    cwd = workspace(payload)
+    claude = {
+        "session_id": session_id(payload), "cwd": cwd, "hook_event_name": "Stop",
+        "stop_hook_active": bool(payload.get("stop_hook_active") or payload.get("stopHookActive")),
+        "last_assistant_message": str(payload.get("last_assistant_message") or payload.get("lastAssistantMessage")
+                                      or ""),
+    }
+    out = parse_json(run_script("claude_stop_gate.py", [], claude, cwd, {"MORU_STOP_RUNTIME": RUNTIME}))
+    if out.get("decision") == "block":
+        return {"decision": "block", "reason": str(out.get("reason") or "")}
+    return {}
+
+
+HANDLERS = {"user-prompt-submit": user_prompt_submit, "pre-tool": pre_tool, "stop": stop}
+FAIL_OPEN = {"user-prompt-submit": {}, "pre-tool": {}, "stop": {}}
+
+
+def main(argv: list[str]) -> int:
+    event = argv[1] if len(argv) > 1 else ""
+    if event not in HANDLERS:
+        return 0
+    try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else {}
+        verdict = HANDLERS[event](payload if isinstance(payload, dict) else {})
+    except Exception:  # noqa: BLE001 - a failing adapter must never trap the session
+        verdict = FAIL_OPEN[event]
+    print(json.dumps(verdict, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -9,13 +9,20 @@ impl RuntimeIdentity {
         let claude = Self::value("CLAUDE_CODE_SESSION_ID")?;
         let codex = Self::value("CODEX_THREAD_ID")?;
         let agy = Self::value("ANTIGRAVITY_CONVERSATION_ID")?;
+        let grok = Self::value("GROK_SESSION_ID")?;
         let explicit = Self::value("MORU_AI_TOOL")?.to_lowercase();
         // The Python reference chooses the nearest recognized ancestor before
         // consulting launcher hints or inherited environment IDs.
         if let Some((runtime, pid_identity)) = Self::ancestor() {
+            if runtime == "grok" && grok.is_empty() {
+                let recorded = Self::grok_process_session(&pid_identity);
+                let id = if recorded.is_empty() { pid_identity } else { recorded };
+                return Some(Some((runtime, id)));
+            }
             let id = match runtime {
                 "claude" => &claude,
                 "codex" => &codex,
+                "grok" => &grok,
                 _ => &agy,
             };
             if !id.is_empty() {
@@ -29,11 +36,15 @@ impl RuntimeIdentity {
             "claude" => return Some(Self::nonempty("claude", claude)),
             "codex" => return Some(Self::nonempty("codex", codex)),
             "antigravity" | "agy" => return Some(Self::nonempty("antigravity", agy)),
+            "grok" => return Some(Self::nonempty("grok", grok)),
             "gemini" | "openai" => return Some(None),
             _ => {}
         }
         if !agy.is_empty() {
             return Some(Some(("antigravity", agy)));
+        }
+        if !grok.is_empty() {
+            return Some(Some(("grok", grok)));
         }
         if !codex.is_empty() {
             return Some(Some(("codex", codex)));
@@ -82,6 +93,10 @@ impl RuntimeIdentity {
                 "agy" | "agy-real" => "antigravity",
                 "claude" => "claude",
                 "codex" => "codex",
+                // Grok installs a platform binary (grok-macos-aarch64) behind its `grok` link.
+                name if name == "grok" || name.starts_with("grok-macos") || name.starts_with("grok-linux") => {
+                    "grok"
+                }
                 _ => {
                     pid = parent;
                     continue;
@@ -90,6 +105,25 @@ impl RuntimeIdentity {
             return Some((runtime, format!("pid-{pid}-{birth}")));
         }
         None
+    }
+
+    /// The session the Grok hook adapter recorded for this Grok process, or empty.
+    fn grok_process_session(process_id: &str) -> String {
+        let safe: String = process_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .collect();
+        let Some(home) = env::var_os("HOME") else {
+            return String::new();
+        };
+        if safe.is_empty() {
+            return String::new();
+        }
+        let path = std::path::Path::new(&home).join(".moru/grok-hook/process").join(safe);
+        match std::fs::read_to_string(path) {
+            Ok(text) if text.len() <= 256 => text.trim_matches(PythonText::whitespace).into(),
+            _ => String::new(),
+        }
     }
 
     #[cfg(target_os = "macos")]

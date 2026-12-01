@@ -1,0 +1,200 @@
+"""Grok hook adapter: payload translation, guidance queueing, stop filtering and identity."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import agent_run_owner  # noqa: E402
+import agent_runtime_identity  # noqa: E402
+import grok_hook_adapter as adapter  # noqa: E402
+
+REAL_ANCESTOR = agent_run_owner.runtime_ancestor
+SID = "01a22f41-b906-7261-9e15-1239e55c311e"
+
+
+def pre_tool_payload(name: str, tool_input: dict) -> dict:
+    """Shape captured from a real Grok 1.0.96 PreToolUse hook (paths neutralised)."""
+
+    return {
+        "hookEventName": "pre_tool_use", "hook_event_name": "PreToolUse", "sessionId": SID, "session_id": SID,
+        "cwd": "/w", "workspaceRoot": "/w", "permissionMode": "default", "permission_mode": "default",
+        "timestamp": "2026-12-01T01:39:32Z", "toolName": name, "tool_name": name, "toolInput": tool_input,
+        "tool_input": tool_input, "toolInputTruncated": False, "toolUseId": "call-1", "tool_use_id": "call-1",
+        "transcriptPath": f"/h/.grok/sessions/%2Fw/{SID}/updates.jsonl",
+        "transcript_path": f"/h/.grok/sessions/%2Fw/{SID}/updates.jsonl",
+    }
+
+
+def stop_payload(reason: str = "end_turn", **extra) -> dict:
+    return {"hookEventName": "stop", "hook_event_name": "Stop", "sessionId": SID, "session_id": SID, "cwd": "/w",
+            "workspaceRoot": "/w", "reason": reason, "stopHookActive": False, "stop_hook_active": False,
+            "lastAssistantMessage": "done", "backgroundTasks": [], "sessionCrons": [], **extra}
+
+
+def gate_output(decision: str, reason: str) -> str:
+    return json.dumps({"hookSpecificOutput": {"permissionDecision": decision, "permissionDecisionReason": reason}})
+
+
+class HomeCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.patches = [patch.dict(os.environ, {"HOME": str(self.home), "MORU_GROK_GATE": ""}),
+                        patch.object(agent_run_owner, "runtime_ancestor", return_value=("", ""))]
+        for item in self.patches:
+            item.start()
+
+    def tearDown(self):
+        for item in reversed(self.patches):
+            item.stop()
+        self.tmp.cleanup()
+
+
+class ToolTranslationTests(HomeCase):
+    def test_grok_tools_map_to_claude_shapes(self):
+        self.assertEqual(("Bash", {"command": "cat hello.txt"}),
+                         adapter.claude_tool("run_terminal_command", {"command": "cat hello.txt", "description": "x"}))
+        self.assertEqual(("Write", {"file_path": "/w/hello.txt", "content": "hi\n"}),
+                         adapter.claude_tool("write", {"file_path": "/w/hello.txt", "content": "hi\n"}))
+        self.assertEqual(("Edit", {"file_path": "/w/a.py", "old_string": "a", "new_string": "b", "replace_all": True}),
+                         adapter.claude_tool("search_replace", {"file_path": "/w/a.py", "old_string": "a",
+                                                                "new_string": "b", "replace_all": True}))
+        self.assertEqual(("Write", {"file_path": "/w/n.py", "content": "x"}),
+                         adapter.claude_tool("search_replace", {"file_path": "/w/n.py", "old_string": "",
+                                                                "new_string": "x"}))
+        for name, tool_input in (("read_file", {"target_file": "/w/a"}), ("list_dir", {"target_directory": "/w"}),
+                                 ("grep", {"pattern": "x", "path": "/w"}), ("spawn_subagent", {"prompt": "p"})):
+            self.assertIsNone(adapter.claude_tool(name, tool_input), name)
+
+    def test_ungoverned_tools_skip_the_gate(self):
+        with patch.object(adapter, "run_script", side_effect=AssertionError("gate must not run")):
+            self.assertEqual({},
+                             adapter.pre_tool(pre_tool_payload("read_file", {"target_file": "/w/a", "limit": 150})))
+
+    def test_shell_and_write_reach_the_gate_in_claude_shape_with_grok_runtime(self):
+        seen = []
+
+        def fake(name, args, stdin, cwd, env=None):
+            seen.append((name, stdin, env))
+            return ""
+
+        with patch.object(adapter, "run_script", fake):
+            adapter.pre_tool(pre_tool_payload("run_terminal_command", {"command": "ls", "description": "list"}))
+            adapter.pre_tool(pre_tool_payload("write", {"file_path": "/w/hello.txt", "content": "hi\n"}))
+        self.assertEqual("claude_pretool_gate.py", seen[0][0])
+        self.assertEqual(("Bash", {"command": "ls"}), (seen[0][1]["tool_name"], seen[0][1]["tool_input"]))
+        self.assertEqual("Write", seen[1][1]["tool_name"])
+        self.assertEqual(SID, seen[0][1]["session_id"])
+        self.assertEqual("/w", seen[0][1]["cwd"])
+        self.assertEqual({"MORU_PRETOOL_RUNTIME": "grok"}, seen[0][2])
+
+    def test_deny_is_advisory_context_by_default_and_enforced_in_strict_mode(self):
+        payload = pre_tool_payload("write", {"file_path": "/w/a.txt", "content": ""})
+        with patch.object(adapter, "run_script", return_value=gate_output("deny", "start first")):
+            verdict = adapter.pre_tool(payload)
+            self.assertNotIn("decision", verdict, "an advisory note must not approve past Grok's prompt")
+            self.assertIn("start first", verdict["hookSpecificOutput"]["additionalContext"])
+            self.assertEqual("PreToolUse", verdict["hookSpecificOutput"]["hookEventName"])
+            with patch.dict(os.environ, {"MORU_GROK_GATE": "strict"}):
+                self.assertEqual({"decision": "deny", "reason": "start first"}, adapter.pre_tool(payload))
+
+
+class GuidanceQueueTests(HomeCase):
+    def test_prompt_guidance_rides_the_first_tool_call_once(self):
+        def fake(name, args, stdin, cwd, env=None):
+            if name == "workflow.py":
+                self.assertEqual("Create hello.txt", stdin["prompt"])
+                return "Advisory route: small-change"
+            if name == "agent-entry.py":
+                self.assertEqual(["--runtime", "grok"], args[:2])
+                return ""
+            return ""
+
+        prompt = {"hookEventName": "user_prompt_submit", "hook_event_name": "UserPromptSubmit", "sessionId": SID,
+                  "session_id": SID, "cwd": "/w", "workspaceRoot": "/w", "prompt": "Create hello.txt"}
+        with patch.object(adapter, "run_script", fake):
+            self.assertEqual({}, adapter.user_prompt_submit(prompt))
+            first = adapter.pre_tool(pre_tool_payload("read_file", {"target_file": "/w/a"}))
+            second = adapter.pre_tool(pre_tool_payload("read_file", {"target_file": "/w/a"}))
+            self.assertEqual({}, adapter.user_prompt_submit(prompt))
+            third = adapter.pre_tool(pre_tool_payload("read_file", {"target_file": "/w/a"}))
+        self.assertIn("Advisory route: small-change", first["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual({}, second)
+        self.assertEqual({}, third, "unchanged guidance is not re-sent")
+
+    def test_strict_deny_keeps_the_guidance_queued(self):
+        adapter.queue_guidance(SID, "route text")
+        with patch.dict(os.environ, {"MORU_GROK_GATE": "strict"}), \
+                patch.object(adapter, "run_script", return_value=gate_output("deny", "no")):
+            adapter.pre_tool(pre_tool_payload("write", {"file_path": "/w/a", "content": ""}))
+        self.assertEqual("route text", adapter.take_guidance(SID))
+
+
+class StopTests(HomeCase):
+    def test_block_becomes_grok_block_on_a_genuine_turn_end(self):
+        captured = []
+
+        def fake(name, args, stdin, cwd, env=None):
+            captured.append((name, stdin, env))
+            return json.dumps({"decision": "block", "reason": "finish first"})
+
+        with patch.object(adapter, "run_script", fake):
+            self.assertEqual({"decision": "block", "reason": "finish first"}, adapter.stop(stop_payload()))
+        name, stdin, env = captured[0]
+        self.assertEqual(("claude_stop_gate.py", "Stop", False), (name, stdin["hook_event_name"],
+                                                                   stdin["stop_hook_active"]))
+        self.assertEqual({"MORU_STOP_RUNTIME": "grok"}, env)
+
+    def test_session_end_subagent_and_background_stops_are_not_gated(self):
+        with patch.object(adapter, "run_script", side_effect=AssertionError("must not gate")):
+            self.assertEqual({}, adapter.stop(stop_payload("shutdown")))
+            self.assertEqual({}, adapter.stop(stop_payload("channel_closed")))
+            self.assertEqual({}, adapter.stop(stop_payload(subagentType="explore")))
+            self.assertEqual({}, adapter.stop(stop_payload(backgroundTasks=[{"id": "t", "type": "shell"}])))
+
+    def test_main_fails_open_per_event(self):
+        for event, expected in (("pre-tool", {}), ("stop", {}), ("user-prompt-submit", {})):
+            out = io.StringIO()
+            with patch.object(sys, "stdin", io.StringIO("{broken")), patch.object(sys, "stdout", out):
+                self.assertEqual(0, adapter.main(["grok_hook_adapter.py", event]))
+            self.assertEqual(expected, json.loads(out.getvalue()))
+
+
+class RuntimeIdentityTests(HomeCase):
+    def test_env_description_names_grok(self):
+        detect = agent_runtime_identity.detect_runtime
+        self.assertEqual(("grok", SID), detect({"GROK_SESSION_ID": SID}))
+        self.assertEqual(("grok", SID), detect({"GROK_SESSION_ID": SID, "CLAUDE_CODE_SESSION_ID": "c"}))
+        self.assertEqual(("grok", SID), detect({"MORU_AI_TOOL": "grok", "GROK_SESSION_ID": SID}))
+
+    def test_a_grok_shell_resolves_the_session_its_hooks_recorded(self):
+        with patch.object(agent_run_owner, "runtime_ancestor", return_value=("grok", "pid-42-1-2")), \
+                patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "parent-claude"}):
+            os.environ.pop("GROK_SESSION_ID", None)
+            self.assertEqual(("grok", "pid-42-1-2"), agent_runtime_identity.detect_runtime())
+            adapter.record_process_session(SID)
+            self.assertEqual(("grok", SID), agent_runtime_identity.detect_runtime())
+            with patch.dict(os.environ, {"GROK_SESSION_ID": "from-env"}):
+                self.assertEqual(("grok", "from-env"), agent_runtime_identity.detect_runtime())
+
+    def test_platform_binary_name_is_a_grok_ancestor(self):
+        names = iter([(7, "zsh", "b1"), (1, "grok-macos-aarch64", "b2")])
+        with patch.object(agent_run_owner, "_darwin_process_info", side_effect=lambda pid: next(names)), \
+                patch.object(agent_run_owner.sys, "platform", "darwin"), \
+                patch.object(agent_run_owner.os, "getppid", return_value=9):
+            inner = REAL_ANCESTOR.__wrapped__
+            self.assertEqual(("grok", "pid-7-b2"), inner())
+
+
+if __name__ == "__main__":
+    unittest.main()
