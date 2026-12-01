@@ -118,6 +118,44 @@ class NativeCompletionTests(unittest.TestCase):
         with patch.dict(os.environ, self.env, clear=True):
             self.assertEqual(expected_review, structure.structure_review(self.project, 1, 100, git))
 
+    def test_structure_preview_cli_uses_native_git_batches_without_duplicate_reads(self):
+        path = self.project / "src.rs"
+        path.write_text("pub fn value() -> usize { 1 }\n", encoding="utf-8")
+        subprocess.run(["git", "add", "src.rs"], cwd=self.project, check=True)
+        subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "baseline"],
+                       cwd=self.project, check=True)
+        path.write_text("pub fn value() -> usize { 2 }\n", encoding="utf-8")
+        cli = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/agent-structure-check.py"))
+        needed = {"structure-diff-acquisition", "structure-review-baseline"}
+        batches = []
+        python_reads = []
+        request = NativeProbe.request
+        run = subprocess.run
+
+        def observe(protocol, operation, payload, **kwargs):
+            reply = request(protocol, operation, payload, **kwargs)
+            if operation in needed and reply is not None:
+                batches.append(operation)
+            return reply
+
+        def track(argv, *args, **kwargs):
+            if argv[0] == "git" and ({"--name-status", "--numstat"}.intersection(argv)
+                                    or "HEAD:src.rs" in argv):
+                python_reads.append(argv)
+            return run(argv, *args, **kwargs)
+
+        stdout = io.StringIO()
+        with patch.dict(os.environ, self.env, clear=True), redirect_stdout(stdout), (
+            patch.object(NativeProbe, "request", side_effect=observe)
+        ), patch.object(subprocess, "run", side_effect=track):
+            code = cli["main"](["--project", str(self.project), "--review-path", "src.rs"])
+
+        self.assertEqual(0, code, stdout.getvalue())
+        self.assertEqual(["src.rs"], json.loads(stdout.getvalue())["checked_paths"])
+        self.assertCountEqual(batches, needed)
+        self.assertEqual([], python_reads)
+
     def test_structure_owner_baseline_batches_git_blobs_and_preserves_fallback(self):
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=self.project, env=self.env)

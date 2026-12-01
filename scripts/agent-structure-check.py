@@ -2,7 +2,7 @@
 """Stateless preview of the final review's structural checks.
 
 Owner: changed-source structural preview CLI.
-Allowed imports: standard library, agent_review_structure and the local native probe.
+Allowed imports: standard library, shared command runtime, structure review and the local native probe.
 Forbidden imports: lifecycle writers, gates, provider runtimes.
 Callers/tests: refactor workflow; test_agent_structure_check.py.
 Verification: CLI tests against temporary Git projects.
@@ -13,11 +13,11 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-import subprocess
 import sys
 
 sys.dont_write_bytecode = True
 
+from agent_command_runtime import run_command
 from agent_review_structure import (
     REVIEW_FUNCTION_LINE_LIMIT,
     REVIEW_SOURCE_FILE_LINE_LIMIT,
@@ -28,11 +28,6 @@ from support.native_probe_transport import NativeProbe
 _REPORT_FIELDS = ("checked_paths", "failures", "warnings", "boundary_note_requirements", "net_deletions")
 
 
-def _run(command: list[str], cwd: Path) -> dict:
-    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
-    return {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", type=Path, default=Path.cwd())
@@ -41,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = structure_review(
             args.project.resolve(), REVIEW_SOURCE_FILE_LINE_LIMIT,
-            REVIEW_FUNCTION_LINE_LIMIT, _run, args.review_path or None,
+            REVIEW_FUNCTION_LINE_LIMIT, run_command, args.review_path or None,
         )
     except (OSError, RuntimeError, ValueError) as error:
         text = str(error)
