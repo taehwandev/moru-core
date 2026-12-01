@@ -46,16 +46,24 @@ impl RegistryRead {
     }
 
     pub(super) fn retention_report(options: &Value, policy: &Value) -> Option<String> {
-        let project = Path::new(options["project"].as_str()?);
-        // Existing readers require physical absolute paths. Preserve other
-        // Pathlib spellings by deferring before producing any report output.
-        if project.canonicalize().ok()?.to_str()? != options["project"].as_str()? {
+        let project_arg = options["project"].as_str()?;
+        let requested = Path::new(project_arg);
+        // Check the original path before resolving "..": a symlink before a
+        // parent component might lead to a different directory.
+        LocalState::safe_path(Path::new("/"), requested)?;
+        let project = requested.canonicalize().ok()?;
+        let display_project = options.get("display_project");
+        let expected = if display_project.is_some() {
+            Text::lexical_clean(project_arg)
+        } else {
+            project_arg.to_owned()
+        };
+        if project.to_str()? != expected {
             return None;
         }
-        LocalState::safe_path(Path::new("/"), project)?;
         let state = project.join(policy["state_dir"].as_str()?);
         let directory = state.join(policy["runs_dir"].as_str()?);
-        let display = match options.get("display_project") {
+        let display = match display_project {
             Some(relative) => {
                 let suffix = format!(
                     "{}/{}",
@@ -66,7 +74,7 @@ impl RegistryRead {
             }
             None => directory.to_str()?.to_owned(),
         };
-        LocalState::safe_path(project, &directory)?;
+        LocalState::safe_path(&project, &directory)?;
         if !directory_kind(&directory)? {
             return Some(format!("no run directory at {display}\n"));
         }

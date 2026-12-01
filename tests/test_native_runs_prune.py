@@ -150,6 +150,26 @@ class NativeRunsPruneTests(unittest.TestCase):
         nested = self.same("--project", "./child//.")
         self.assertEqual(b"no run directory at child/.moru/runs\n", nested.stdout)
 
+    def test_parent_relative_preview_resolves_without_losing_spelling(self):
+        child = self.project / "child"
+        child.mkdir()
+        self.make_run(0)
+        before = self.snapshot()
+        preview = self.same("--project", "child/..", "--keep=0")
+        self.assertTrue(preview.stdout.startswith(b"runs: child/../.moru/runs\n"))
+        self.assertIn(b"removable: 1", preview.stdout)
+        self.assertEqual(before, self.snapshot())
+
+        sibling = self.same("--project", "../empty-path")
+        self.assertEqual(b"no run directory at ../empty-path/.moru/runs\n", sibling.stdout)
+
+        # The parent of a symlink target can differ from the lexical parent.
+        (self.project / "alias").symlink_to(self.base / "empty-path", target_is_directory=True)
+        fallback = self.run_cli("--project", "alias/..", env=self.no_python)
+        self.assertEqual((127, b""), (fallback.returncode, fallback.stdout))
+        self.same("--project", "alias/..", native=False)
+        self.assertEqual(before, self.snapshot())
+
     def test_abbreviations_and_integer_spellings_run_without_python(self):
         self.make_run(0)
         self.make_run(1)
