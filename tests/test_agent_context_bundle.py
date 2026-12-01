@@ -4,11 +4,18 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
 from scripts.agent_context_bundle import ContextBundleCompiler, MAX_MEMORY_CHARS, MAX_MEMORY_ITEMS
+from support.launcher_python import LAUNCHER_SCRIPT
 
 
 class TestAgentContextBundle(unittest.TestCase):
@@ -62,6 +69,59 @@ class TestAgentContextBundle(unittest.TestCase):
             self.assertIsNotNone(bundle["worker_slice"])
             self.assertEqual(bundle["worker_slice"]["owned_scope"], ["src/auth/*.py"])
             self.assertEqual(bundle["worker_slice"]["forbidden_scope"], ["src/billing/*.py"])
+
+    def test_moru_hook_context_bundle_subcommand_passes_arguments_to_main(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            project = base / "project"
+            moru = project / ".moru"
+            moru.mkdir(parents=True)
+            (moru / "project-memory.json").write_text(
+                json.dumps(
+                    {
+                        "records": [
+                            {
+                                "id": "m1",
+                                "review_on": "2027-01-01",
+                                "summary": "auth cache invalidation note",
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            launcher = base / "moru-hook"
+            launcher.write_text(LAUNCHER_SCRIPT, encoding="utf-8")
+
+            env = dict(os.environ)
+            env["MORU_HOME"] = str(ROOT)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(launcher),
+                    "context-bundle",
+                    "--project",
+                    str(project),
+                    "--route",
+                    "bugfix",
+                    "--required-doc",
+                    "AGENTS.md",
+                    "--query",
+                    "auth",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            bundle = json.loads(result.stdout)
+            self.assertEqual(str(project.resolve()), bundle["project"])
+            self.assertEqual("bugfix", bundle["route"])
+            self.assertEqual(["AGENTS.md"], bundle["required_docs"])
+            self.assertEqual(["m1"], [item["id"] for item in bundle["project_memory"]])
+            # Read-only: no extra files created in .moru
+            self.assertEqual(["project-memory.json"], sorted(p.name for p in moru.iterdir()))
 
 
 if __name__ == "__main__":

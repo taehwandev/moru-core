@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sys
 import uuid
@@ -42,6 +43,15 @@ DEFAULT_STALE_AFTER_SECONDS = 3600
 # per lifecycle hook.
 HEARTBEAT_MIN_INTERVAL_SECONDS = 60
 MAX_RUNS = 100
+HQ_RUN_ID_ENV = "MORU_HQ_ATTEMPT_RUN_ID"
+HQ_RUN_ID_RE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+
+
+def _hq_run_id_from_env() -> str | None:
+    raw = os.environ.get(HQ_RUN_ID_ENV, "")
+    if raw and HQ_RUN_ID_RE.fullmatch(raw):
+        return raw
+    return None
 
 
 def register_run(
@@ -1141,6 +1151,8 @@ def _register_locked(
         existing.pop("refresh_previous_state", None)
         existing.pop("refresh_previous_owner", None)
         existing["updated_at"] = run["updated_at"]
+        if "hq_run_id" in run:
+            existing["hq_run_id"] = run["hq_run_id"]
         return existing, True
     # An adopted id can only come from a terminal record for the same isolated
     # evidence directory: that record's evidence file is about to be overwritten
@@ -1267,6 +1279,9 @@ def _new_run(
         "started_at": now,
         "updated_at": now,
     }
+    hq_run_id = _hq_run_id_from_env()
+    if hq_run_id is not None:
+        run["hq_run_id"] = hq_run_id
     if state == CLAIMING_RUN_STATE:
         run["claim_owner"] = process_owner(current_process=True)
     else:

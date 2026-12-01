@@ -60,6 +60,7 @@ SCRIPT_ALIASES = {
     "grok-hook": "grok_hook_adapter.py",
     "doctor": "agent_doctor.py",
     "next": "agent_next_action.py",
+    "context-bundle": "agent_context_bundle.py",
 }
 HOOK_ALIASES = {
     "start",
