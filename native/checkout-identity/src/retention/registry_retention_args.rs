@@ -1,10 +1,10 @@
 //! owner: existing RegistryRead ordinary retention-report argument contract;
-//! allowed imports: generated policy JSON, std and serde_json;
+//! allowed imports: generated policy JSON, Python text, std and serde_json;
 //! forbidden imports: target filesystem reads, writes, deletion and policy execution;
 //! callers/tests: retention report ingress and sibling parsing tests;
 //! verification: offline native argument/default/unsupported-profile tests.
 use super::RegistryRead;
-use crate::text::Text;
+use crate::{python_text::PythonText, text::Text};
 use serde_json::{json, Value};
 use std::{ffi::OsString, path::Path};
 
@@ -71,9 +71,22 @@ impl RegistryRead {
         let mut words = args.iter();
         while let Some(word) = words.next() {
             let word = word.to_str()?;
-            let (flag, value) = match word.split_once('=') {
-                Some(pair) => pair,
-                None => (word, words.next()?.to_str()?),
+            let (flag, attached) = word
+                .split_once('=')
+                .map_or((word, None), |(flag, value)| (flag, Some(value)));
+            let flag = Self::retention_preview_option(flag)?;
+            let value = match attached {
+                Some(value) => value,
+                None => {
+                    let value = words.next()?.to_str()?;
+                    // Detached option-like values need argparse's interpreter-specific rules.
+                    if let Some(digits) = value.strip_prefix('-') {
+                        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                            return None;
+                        }
+                    }
+                    value
+                }
             };
             if value.len() > 4096 {
                 return None;
@@ -93,17 +106,62 @@ impl RegistryRead {
                     }
                 }
                 "--keep" | "--abandoned-after-seconds" | "--orphan-after-seconds" => {
-                    let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
-                    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-                        return None;
-                    }
-                    let number = value.parse::<i64>().ok()?.max(0);
+                    let number = Self::retention_preview_number(value)?.max(0);
                     options[&flag[2..].replace('-', "_")] = json!(number);
                 }
                 _ => return None,
             }
         }
         Some(options)
+    }
+
+    fn retention_preview_option(flag: &str) -> Option<&'static str> {
+        const OPTIONS: [&str; 6] = [
+            "--project",
+            "--keep",
+            "--abandoned-after-seconds",
+            "--orphan-after-seconds",
+            "--apply",
+            "--help",
+        ];
+        if !flag.starts_with("--") || flag.len() == 2 {
+            return None;
+        }
+        let mut matches = OPTIONS
+            .into_iter()
+            .filter(|option| option.starts_with(flag));
+        let option = matches.next()?;
+        if matches.next().is_some() || matches!(option, "--apply" | "--help") {
+            return None;
+        }
+        Some(option)
+    }
+
+    fn retention_preview_number(value: &str) -> Option<i64> {
+        let value = value.trim_matches(|character: char| {
+            if character.is_ascii() {
+                matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
+            } else {
+                PythonText::whitespace(character)
+            }
+        });
+        let (sign, digits) = match value.strip_prefix('-') {
+            Some(digits) => ("-", digits),
+            None => ("", value.strip_prefix('+').unwrap_or(value)),
+        };
+        let mut ascii = sign.to_owned();
+        for group in digits.split('_') {
+            if group.is_empty() {
+                return None;
+            }
+            for character in group.chars() {
+                ascii.push(char::from(b'0' + PythonText::decimal_value(character)?));
+            }
+        }
+        // 640 is the lowest supported nonzero Python digit limit.
+        (ascii.len() - sign.len() <= 640)
+            .then(|| ascii.parse().ok())
+            .flatten()
     }
 }
 

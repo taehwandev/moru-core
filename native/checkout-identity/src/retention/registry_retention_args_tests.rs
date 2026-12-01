@@ -66,17 +66,37 @@ fn relative_target_keeps_its_display_path_and_absolute_override_clears_it() {
 }
 
 #[test]
+fn report_abbreviations_and_python_integer_spellings_stay_native() {
+    let policy = RegistryRead::retention_policy().unwrap();
+    let options =
+        RegistryRead::retention_report_args(&args(&["--kee= ＋1", "--or", " ١_٢ "]), &policy);
+    assert!(
+        options.is_none(),
+        "a fullwidth sign is not a Python integer"
+    );
+    let options = RegistryRead::retention_report_args(
+        &args(&["--kee= １_２ ", "--or", " ١_٢ ", "--ab=-1_0"]),
+        &policy,
+    )
+    .unwrap();
+    assert_eq!(options["keep"], 12);
+    assert_eq!(options["orphan_after_seconds"], 12);
+    assert_eq!(options["abandoned_after_seconds"], 0);
+}
+
+#[test]
 fn unsupported_profiles_decline_including_every_apply_form() {
     let policy = RegistryRead::retention_policy().unwrap();
     for values in [
         vec!["--apply"],
         vec!["--apply=true"],
         vec!["--app"],
+        vec!["--a", "1"],
+        vec!["--keep", "-1_0"],
+        vec!["--keep=1__0"],
+        vec!["--keep=١ ٢"],
         vec!["--help"],
         vec!["--keep"],
-        vec!["--keep", "1_0"],
-        vec!["--keep= 1"],
-        vec!["--keep=１２"],
         vec!["--keep=9223372036854775808"],
         vec!["--keep=1", "extra"],
         vec!["--unknown=value"],

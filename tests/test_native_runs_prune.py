@@ -150,11 +150,12 @@ class NativeRunsPruneTests(unittest.TestCase):
         nested = self.same("--project", "./child//.")
         self.assertEqual(b"no run directory at child/.moru/runs\n", nested.stdout)
 
-    def test_argparse_unsupported_forms_keep_python_behavior(self):
+    def test_abbreviations_and_integer_spellings_run_without_python(self):
         self.make_run(0)
-        for args in (("--kee", "0"), ("--keep", " 1 "), ("--keep", "١")):
+        self.make_run(1)
+        for args in (("--kee", "0"), ("--keep", " 1 "), ("--keep=١",), ("--kee=0_1", "--or=６０")):
             with self.subTest(args=args):
-                self.same(*args, native=False)
+                self.same(*args)
 
     def test_help_and_invalid_arguments_preserve_exact_python_diagnostics(self):
         for args in (("--help",), ("--unknown",), ("--keep",), ("--keep", "bad")):
@@ -164,10 +165,12 @@ class NativeRunsPruneTests(unittest.TestCase):
     def test_apply_needs_python_even_with_soft_fail_and_never_deletes_natively(self):
         self.make_run(0)
         before = self.snapshot()
-        actual = self.run_cli("--keep=0", "--apply",
-                              env={**self.no_python, "MORU_HOOK_SOFT_FAIL": "1"})
-        self.assertEqual((127, b""), (actual.returncode, actual.stdout))
-        self.assertEqual(before, self.snapshot())
+        for flag in ("--apply", "--app"):
+            with self.subTest(flag=flag):
+                actual = self.run_cli("--keep=0", flag,
+                                      env={**self.no_python, "MORU_HOOK_SOFT_FAIL": "1"})
+                self.assertEqual((127, b""), (actual.returncode, actual.stdout))
+                self.assertEqual(before, self.snapshot())
 
     def test_apply_fallback_preserves_whole_argv_stdin_cwd_and_exit(self):
         spy_path = self.project / "spy-path"
