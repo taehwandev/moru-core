@@ -20,6 +20,11 @@ from agent_observed_tests import (  # noqa: E402
     record_claude_post_tool,
     record_observed_shell_result,
     validate_observed_test_execution,
+    worktree_fingerprint,
+)
+from support.claude_setup import (  # noqa: E402
+    _CONTINUATION_POST_TOOL_MATCHER,
+    _EDIT_TOOL_MATCHER,
 )
 
 
@@ -46,24 +51,44 @@ class AgentObservedTestsCase(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_command_classifier_distinguishes_tests_from_wrappers(self) -> None:
-        self.assertTrue(is_test_or_check_command("pytest tests/test_a.py"))
-        self.assertTrue(is_test_or_check_command("python3 -m unittest discover -s tests"))
-        self.assertTrue(is_test_or_check_command("cd macos && swift test --filter MoruHQ"))
-        self.assertTrue(is_test_or_check_command("git diff --check"))
-        self.assertFalse(is_test_or_check_command("ls -la"))
-        self.assertFalse(is_test_or_check_command("moru-hook finish"))
+    def test_command_classifier_distinguishes_tests_and_blocks_masking(self) -> None:
+        for cmd in (
+            "pytest tests/test_a.py",
+            "PYTHONPATH=scripts python3 -m unittest discover -s tests",
+            "cd macos && swift test --filter MoruHQ",
+            "git diff --check",
+            "pytest tests/ 2>&1",
+            "set -o pipefail && pytest tests/ | tail -n 20",
+            "moru-hook verify",
+        ):
+            self.assertTrue(is_test_or_check_command(cmd), f"expected test: {cmd}")
+        for cmd in (
+            "ls -la",
+            "moru-hook finish",
+            "echo pytest",
+            "true # pytest",
+            "grep -r eslint .",
+            "cat tsc.log",
+            "pytest || true",
+            "pytest; exit 0",
+            "pytest | tail -n 20",
+            "pytest &",
+            "! pytest",
+        ):
+            self.assertFalse(is_test_or_check_command(cmd), f"expected non-test: {cmd}")
 
     def test_passes_when_observed_test_exited_zero_on_current_worktree(self) -> None:
         record_observed_shell_result(
             self.evidence, "python3 -m unittest tests/test_a.py", 0, project=self.project
         )
-        failures = validate_observed_test_execution(
-            self.evidence, self.project, "unittest: 5 tests passed, 0 failures"
+        self.assertEqual(
+            validate_observed_test_execution(
+                self.evidence, self.project, "unittest: 5 tests passed, 0 failures"
+            ),
+            [],
         )
-        self.assertEqual(failures, [])
 
-    def test_passes_without_observer_file_or_on_explained_skip(self) -> None:
+    def test_passes_without_observer_file_or_on_pure_explained_skip(self) -> None:
         self.assertEqual(
             validate_observed_test_execution(self.evidence, self.project, "pytest: 3 passed"),
             [],
@@ -76,6 +101,14 @@ class AgentObservedTestsCase(unittest.TestCase):
             [],
         )
 
+    def test_partial_skip_with_pass_claim_is_not_exempted(self) -> None:
+        record_observed_shell_result(self.evidence, "ls -la", 0, project=self.project)
+        failures = validate_observed_test_execution(
+            self.evidence, self.project, "40 passed, 2 skipped (reason: slow)"
+        )
+        self.assertEqual(len(failures), 1)
+        self.assertIn("no test or check command execution was observed", failures[0])
+
     def test_rejects_self_reported_tests_when_only_non_test_commands_ran(self) -> None:
         record_observed_shell_result(self.evidence, "git status --short", 0, project=self.project)
         failures = validate_observed_test_execution(
@@ -84,37 +117,107 @@ class AgentObservedTestsCase(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("no test or check command execution was observed", failures[0])
 
-    def test_rejects_self_reported_pass_when_observed_tests_failed(self) -> None:
-        record_observed_shell_result(self.evidence, "pytest tests/", 1, project=self.project)
+    def test_rejects_when_latest_observed_test_on_same_fingerprint_failed(self) -> None:
+        record_observed_shell_result(self.evidence, "pytest tests/", 0, project=self.project)
+        record_observed_shell_result(self.evidence, "eslint src/", 1, project=self.project)
         failures = validate_observed_test_execution(
             self.evidence, self.project, "pytest: 12 tests passed, 0 failures"
         )
         self.assertEqual(len(failures), 1)
-        self.assertIn("every observed test command failed", failures[0])
+        self.assertIn("latest observed test command failed", failures[0])
 
-    def test_rejects_stale_observed_test_after_subsequent_file_edit(self) -> None:
+    def test_rejects_stale_after_tracked_untracked_dir_and_korean_edits(self) -> None:
         record_observed_shell_result(self.evidence, "pytest tests/", 0, project=self.project)
         (self.project / "app.py").write_text("x = 2\n", encoding="utf-8")
+        self.assertIn(
+            "stale",
+            validate_observed_test_execution(self.evidence, self.project, "pytest: 12 passed")[0],
+        )
+
+        # Untracked directory file change must also invalidate fingerprint
+        untracked = self.project / "newdir" / "sub.py"
+        untracked.parent.mkdir()
+        untracked.write_text("a = 1\n", encoding="utf-8")
+        record_observed_shell_result(self.evidence, "pytest tests/", 0, project=self.project)
+        untracked.write_text("a = 2\n", encoding="utf-8")
+        self.assertIn(
+            "stale",
+            validate_observed_test_execution(self.evidence, self.project, "pytest: 12 passed")[0],
+        )
+
+        # Non-ASCII/Korean filename change must also invalidate fingerprint
+        ko_file = self.project / "한글테스트.py"
+        ko_file.write_text("v = 1\n", encoding="utf-8")
+        record_observed_shell_result(self.evidence, "pytest tests/", 0, project=self.project)
+        ko_file.write_text("v = 2\n", encoding="utf-8")
+        self.assertIn(
+            "stale",
+            validate_observed_test_execution(self.evidence, self.project, "pytest: 12 passed")[0],
+        )
+
+    def test_non_test_commands_never_evict_observed_passing_test(self) -> None:
+        record_observed_shell_result(self.evidence, "pytest tests/", 0, project=self.project)
+        for idx in range(40):
+            record_observed_shell_result(self.evidence, f"ls -la #{idx}", 0, project=self.project)
+        self.assertEqual(
+            validate_observed_test_execution(self.evidence, self.project, "pytest: 5 passed"),
+            [],
+        )
+
+    def test_fails_closed_on_malformed_record_or_unreadable_git_worktree(self) -> None:
+        observed_tests_path(self.evidence).write_text("{corrupt json", encoding="utf-8")
         failures = validate_observed_test_execution(
-            self.evidence, self.project, "pytest: 12 tests passed, 0 failures"
+            self.evidence, self.project, "pytest: 5 passed"
         )
         self.assertEqual(len(failures), 1)
-        self.assertIn("stale", failures[0])
+        self.assertIn("malformed", failures[0])
 
-    def test_claude_post_tool_records_pass_and_failure_and_enforce_pops_gate(self) -> None:
+        non_git = Path(self._tmp.name) / "plain"
+        non_git.mkdir()
+        self.assertEqual(worktree_fingerprint(non_git), "")
+
+    def test_claude_real_bash_payloads_handle_interrupt_background_and_error(self) -> None:
+        # Interrupted PostToolUse -> exit 130
+        record_claude_post_tool(
+            {
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": "pytest tests/"},
+                "tool_response": {"stdout": "partial", "stderr": "", "interrupted": True},
+            },
+            root=self.project,
+            evidence=self.evidence,
+        )
+        stored = json.loads(observed_tests_path(self.evidence).read_text(encoding="utf-8"))
+        self.assertEqual(stored["entries"][-1]["exit_code"], 130)
+
+        # Backgrounded Bash -> exit 1 (unverified)
+        record_claude_post_tool(
+            {
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": "pytest tests/", "run_in_background": True},
+                "tool_response": {"stdout": "started"},
+            },
+            root=self.project,
+            evidence=self.evidence,
+        )
+        stored = json.loads(observed_tests_path(self.evidence).read_text(encoding="utf-8"))
+        self.assertEqual(stored["entries"][-1]["exit_code"], 1)
+
+        # PostToolUseFailure with top-level error string (no tool_response.exit_code)
         record_claude_post_tool(
             {
                 "hook_event_name": "PostToolUseFailure",
                 "tool_name": "Bash",
                 "tool_input": {"command": "pytest tests/test_a.py"},
-                "tool_response": {"exit_code": 2},
+                "error": "Exit code 2\n1 failed",
             },
             root=self.project,
             evidence=self.evidence,
         )
         stored = json.loads(observed_tests_path(self.evidence).read_text(encoding="utf-8"))
         self.assertEqual(stored["entries"][-1]["exit_code"], 2)
-        self.assertTrue(stored["entries"][-1]["is_test_command"])
 
         gate_evidence = {"tests": "pytest: 4 passed"}
         ledger: dict = {"sources": {"tests": "gate-batch"}}
@@ -130,6 +233,26 @@ class AgentObservedTestsCase(unittest.TestCase):
         self.assertNotIn("tests", gate_evidence)
         self.assertFalse(ledger["observed_tests"]["valid"])
         self.assertEqual(len(failures), 1)
+
+        # Real Claude PostToolUse success (no exit_code field, interrupted=False)
+        record_claude_post_tool(
+            {
+                "hook_event_name": "PostToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": "pytest tests/test_a.py"},
+                "tool_response": {"stdout": "4 passed", "stderr": "", "interrupted": False},
+            },
+            root=self.project,
+            evidence=self.evidence,
+        )
+        self.assertEqual(
+            validate_observed_test_execution(self.evidence, self.project, "pytest: 4 passed"),
+            [],
+        )
+
+    def test_claude_setup_continuation_matcher_includes_bash(self) -> None:
+        self.assertIn("Bash", _CONTINUATION_POST_TOOL_MATCHER.split("|"))
+        self.assertNotIn("Bash", _EDIT_TOOL_MATCHER.split("|"))
 
 
 if __name__ == "__main__":

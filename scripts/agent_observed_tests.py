@@ -2,48 +2,61 @@
 
 Owner: runtime-observed test verification for the `tests` gate.
 Allowed imports: stdlib, agent_execution_capsule_state.atomic_write_json,
-agent_finish_gate_doc_test_validators._claims_a_run.
+agent_finish_gate_doc_test_validators (TEST_PASSED_PHRASES, _has_falsifiable_result).
 Forbidden imports: shell execution of user tests, network access, or mutation
 of project source files.
 Callers/tests: claude_continuation_hook.post_mutation, agent-finish-check,
 tests/test_agent_observed_tests.py.
+
+Runtime coverage: shell PostToolUse/PostToolUseFailure observation covers
+Claude Code; `moru-hook verify` covers execution-attested unittest across
+runtimes. Codex and AGY do not currently expose a shell PostToolUse hook.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shlex
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from agent_execution_capsule_state import atomic_write_json
+from agent_finish_gate_doc_test_validators import (
+    TEST_PASSED_PHRASES,
+    _has_falsifiable_result,
+)
 
 
 OBSERVED_TESTS_FILENAME = "observed-tests.json"
-OBSERVED_TESTS_SCHEMA_VERSION = 1
+OBSERVED_TESTS_SCHEMA_VERSION = 2
 MAX_OBSERVED_ENTRIES = 32
 TEST_GATE = "tests"
 
-_WRAPPER_ONLY_RE = re.compile(
-    r"^\s*(?:cd\s+\S+\s*&&\s*)?(?:\S*/)?moru-hook\s+(?:start|review|finish|gate-batch|checkpoint|handoff)\b",
-    re.IGNORECASE,
-)
-_TEST_OR_CHECK_RE = re.compile(
-    r"\b(?:"
-    r"pytest|unittest|vitest|jest|mocha|ava|tap|rspec|phpunit|"
-    r"swift\s+(?:test|build)|cargo\s+(?:test|check|clippy)|go\s+test|"
-    r"(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|lint|build|typecheck|check)[\w:-]*)|"
-    r"npx\s+(?:vitest|jest|tsc|eslint|playwright)|"
-    r"(?:\./)?gradlew\s+\S*(?:test|check|compile|assemble|lint)\S*|"
-    r"xcodebuild\b|node\s+(?:--import\s+\S+\s+)?--test\b|"
-    r"git\s+diff\s+--check\b|workflow\.py\s+validate\b|moru-hook\s+verify\b|"
-    r"mypy\b|ruff\s+check\b|flake8\b|eslint\b|tsc\b"
-    r")",
-    re.IGNORECASE,
-)
+_DIRECT_RUNNERS = frozenset({
+    "pytest", "py.test", "vitest", "jest", "mocha", "ava", "tap", "rspec",
+    "phpunit", "xcodebuild", "mypy", "flake8", "eslint", "tsc", "detekt", "ktlint",
+})
+_SUBCOMMAND_RUNNERS: dict[str, frozenset[str]] = {
+    "moru-hook": frozenset({"verify"}),
+    "ruff": frozenset({"check"}),
+    "swift": frozenset({"test", "build"}),
+    "cargo": frozenset({"test", "check", "clippy"}),
+    "go": frozenset({"test", "vet"}),
+    "npx": frozenset({"vitest", "jest", "tsc", "eslint", "playwright"}),
+    "make": frozenset({"test", "check", "lint"}),
+}
+_PKG_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
+_WRAPPER_PREFIXES = frozenset({"env", "time", "command", "exec"})
+_PYTHON_MOD_RUNNERS = frozenset({"unittest", "pytest", "mypy", "flake8"})
+_NPM_SCRIPT_RE = re.compile(r"^(?:test|lint|build|typecheck|check)[\w:-]*$", re.IGNORECASE)
+_GRADLE_TASK_RE = re.compile(r"(?:test|check|compile|assemble|lint)", re.IGNORECASE)
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+_EXIT_CODE_ERR_RE = re.compile(r"exit\s+code\s+(\d+)", re.IGNORECASE)
 _SKIP_PHRASES = ("skipped", "not run", "unable", "cannot run")
 _EXPLAINED_SKIP_PHRASES = (
     "because", "reason", "not applicable", "docs-only", "no useful test",
@@ -56,64 +69,142 @@ def observed_tests_path(evidence_path: Path) -> Path:
     return evidence_path.parent / OBSERVED_TESTS_FILENAME
 
 
-def is_test_or_check_command(command: str) -> bool:
-    text = command.strip()
-    if not text or _WRAPPER_ONLY_RE.match(text):
+def _split_shell_segments(command: str) -> list[tuple[list[str], str]] | None:
+    try:
+        tokens = list(shlex.shlex(command, posix=True, punctuation_chars=";&|"))
+    except ValueError:
+        return None
+    segments: list[tuple[list[str], str]] = []
+    current: list[str] = []
+    for tok in tokens:
+        if tok in {"&&", "||", ";", "|", "&"}:
+            if tok == "&" and current and current[-1].endswith(">"):
+                current.append(tok)
+                continue
+            segments.append((current, tok))
+            current = []
+        else:
+            current.append(tok)
+    if current:
+        segments.append((current, ""))
+    return segments
+
+
+def _enables_pipefail(tokens: list[str]) -> bool:
+    if not tokens or tokens[0] != "set":
         return False
-    return bool(_TEST_OR_CHECK_RE.search(text))
+    return any(
+        tok == "pipefail" and tokens[idx - 1].startswith("-") and "o" in tokens[idx - 1]
+        for idx, tok in enumerate(tokens[1:], start=1)
+    )
+
+
+def _strip_wrappers(tokens: list[str]) -> list[str]:
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if _ENV_ASSIGN_RE.match(tok) or tok in _WRAPPER_PREFIXES:
+            idx += 1
+        elif tok == "timeout" and idx + 1 < len(tokens):
+            idx += 2
+        elif tok in {"uv", "poetry", "pipenv"} and idx + 1 < len(tokens) and tokens[idx + 1] == "run":
+            idx += 2
+        else:
+            break
+    return tokens[idx:]
+
+
+def _segment_is_test_command(tokens: list[str]) -> bool:
+    if not tokens or tokens[0] == "!":
+        return False
+    core = _strip_wrappers(tokens)
+    if not core:
+        return False
+    exe, args = os.path.basename(core[0]).lower(), core[1:]
+    if exe in _DIRECT_RUNNERS:
+        return True
+    if exe in _SUBCOMMAND_RUNNERS:
+        return bool(args) and args[0].lower() in _SUBCOMMAND_RUNNERS[exe]
+    if exe.startswith("python"):
+        for idx, arg in enumerate(args):
+            if arg == "-m" and idx + 1 < len(args):
+                mod = args[idx + 1].lower()
+                if mod in _PYTHON_MOD_RUNNERS or (mod == "ruff" and "check" in [a.lower() for a in args[idx + 2:]]):
+                    return True
+        return any(os.path.basename(a) == "workflow.py" for a in args) and "validate" in args
+    if exe in _PKG_MANAGERS:
+        return bool(args) and (
+            args[0].lower() == "test"
+            or (args[0].lower() == "run" and len(args) > 1 and bool(_NPM_SCRIPT_RE.match(args[1])))
+        )
+    if exe == "gradlew":
+        return any(_GRADLE_TASK_RE.search(a) for a in args)
+    if exe == "node":
+        return "--test" in args
+    if exe == "git":
+        return len(args) >= 2 and args[0] == "diff" and "--check" in args[1:]
+    return False
+
+
+def is_test_or_check_command(command: str) -> bool:
+    """True only when a shell command runs a test/check without masking its exit."""
+    segments = _split_shell_segments(command.strip()) if command.strip() else None
+    if not segments:
+        return False
+    pipefail = False
+    saw_test = False
+    for idx, (tokens, op) in enumerate(segments):
+        if _enables_pipefail(tokens):
+            pipefail = True
+        if not _segment_is_test_command(tokens):
+            continue
+        has_following = any(seg_tokens for seg_tokens, _ in segments[idx + 1:])
+        if op in {"||", "&"} or (op == ";" and has_following) or (op == "|" and not pipefail):
+            return False
+        saw_test = True
+    return saw_test
 
 
 def worktree_fingerprint(project: Path) -> str:
-    """Fast deterministic digest of current tracked/untracked project files."""
+    """Deterministic digest of tracked/untracked project files; empty string on failure."""
     digest = hashlib.sha256()
     try:
         head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=str(project),
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
+            ["git", "rev-parse", "HEAD"], cwd=str(project), capture_output=True, text=True, timeout=5, check=False
         )
         status = subprocess.run(
-            ["git", "status", "--porcelain=v1"],
-            cwd=str(project),
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
+            ["git", "-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "-uall"],
+            cwd=str(project), capture_output=True, timeout=5, check=False,
         )
-        if head.returncode == 0 and status.returncode == 0:
-            digest.update(head.stdout.strip().encode("utf-8"))
-            digest.update(b"\0")
-            for line in sorted(status.stdout.splitlines()):
-                digest.update(line.encode("utf-8"))
-                digest.update(b"\n")
-                rel = line[3:].split(" -> ")[-1].strip().strip('"')
-                if not rel or rel.startswith(".moru/") or rel == ".moru":
-                    continue
-                target = project / rel
-                if target.is_file():
-                    try:
-                        digest.update(hashlib.sha256(target.read_bytes()).digest())
-                    except OSError:
-                        pass
-            return digest.hexdigest()
+        if head.returncode != 0 or status.returncode != 0:
+            return ""
+        digest.update(head.stdout.strip().encode("utf-8") + b"\0")
+        raw_parts, records, idx = status.stdout.split(b"\0"), [], 0
+        while idx < len(raw_parts):
+            entry = raw_parts[idx]
+            idx += 1
+            if len(entry) < 4:
+                continue
+            code = entry[:2].decode("utf-8", errors="replace")
+            rel = entry[3:].decode("utf-8", errors="surrogateescape")
+            if ("R" in code or "C" in code) and idx < len(raw_parts):
+                idx += 1
+            if rel and rel != ".moru" and not rel.startswith(".moru/"):
+                records.append((code, rel))
+        for code, rel in sorted(records):
+            digest.update(code.encode("utf-8") + rel.encode("utf-8", errors="surrogateescape") + b"\0")
+            target = project / rel
+            if target.is_file():
+                digest.update(hashlib.sha256(target.read_bytes()).digest())
+        return digest.hexdigest()
     except (OSError, subprocess.SubprocessError):
-        pass
-    digest.update(str(project.resolve()).encode("utf-8"))
-    return digest.hexdigest()
+        return ""
 
 
 def record_observed_shell_result(
-    evidence_path: Path,
-    command: str,
-    exit_code: int,
-    *,
-    project: Path,
-    source: str = "post_tool",
+    evidence_path: Path, command: str, exit_code: int, *, project: Path, source: str = "post_tool"
 ) -> None:
-    """Persist one observed shell command result under the active run directory."""
+    """Persist observed test command results without letting non-test calls evict them."""
     cmd = command.strip()
     if not cmd or not evidence_path.parent.is_dir():
         return
@@ -123,38 +214,48 @@ def record_observed_shell_result(
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
-                entries = [item for item in loaded["entries"] if isinstance(item, dict)]
+                entries = [i for i in loaded["entries"] if isinstance(i, dict) and i.get("is_test_command")]
         except (OSError, json.JSONDecodeError):
             entries = []
-    entries.append(
-        {
+    if is_test_or_check_command(cmd):
+        entries.append({
             "command": cmd[:500],
             "exit_code": int(exit_code),
-            "is_test_command": is_test_or_check_command(cmd),
+            "is_test_command": True,
             "worktree_fingerprint": worktree_fingerprint(project),
             "source": source,
             "recorded_at": datetime.now(timezone.utc).isoformat(),
-        }
-    )
-    payload = {
+        })
+    atomic_write_json(path, {
         "schema_version": OBSERVED_TESTS_SCHEMA_VERSION,
+        "observer_active": True,
         "entries": entries[-MAX_OBSERVED_ENTRIES:],
-    }
-    atomic_write_json(path, payload)
+    })
 
 
 def _claude_exit_code(payload: dict[str, Any]) -> int:
-    if str(payload.get("hook_event_name") or "") == "PostToolUseFailure":
-        response = payload.get("tool_response")
-        if isinstance(response, dict) and isinstance(response.get("exit_code"), int) and response["exit_code"] != 0:
-            return response["exit_code"]
+    tool_input = payload.get("tool_input")
+    if isinstance(tool_input, dict) and tool_input.get("run_in_background") is True:
         return 1
+    if payload.get("is_interrupt") is True:
+        return 130
     response = payload.get("tool_response")
+    if str(payload.get("hook_event_name") or "") == "PostToolUseFailure":
+        if isinstance(response, dict):
+            code = response.get("exit_code")
+            if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+                return code
+        err = payload.get("error")
+        match = _EXIT_CODE_ERR_RE.search(err) if isinstance(err, str) else None
+        return int(match.group(1)) if match and int(match.group(1)) != 0 else 1
     if isinstance(response, dict):
-        if isinstance(response.get("exit_code"), int):
-            return response["exit_code"]
+        if response.get("interrupted") is True:
+            return 130
         if response.get("is_error") is True:
             return 1
+        code = response.get("exit_code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
     return 0
 
 
@@ -163,35 +264,24 @@ def record_claude_post_tool(payload: dict[str, Any], *, root: Path, evidence: Pa
     if payload.get("tool_name") != "Bash":
         return
     tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return
-    command = tool_input.get("command")
-    if not isinstance(command, str) or not command.strip():
-        return
-    record_observed_shell_result(
-        evidence,
-        command,
-        _claude_exit_code(payload),
-        project=root,
-        source="claude_post_tool",
-    )
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if isinstance(command, str) and command.strip():
+        record_observed_shell_result(
+            evidence, command, _claude_exit_code(payload), project=root, source="claude_post_tool"
+        )
 
 
 def _is_explained_skip(test_evidence: str) -> bool:
     text = test_evidence.lower()
+    if any(phrase in text for phrase in TEST_PASSED_PHRASES) or _has_falsifiable_result(text):
+        return False
     if "not applicable" in text:
         return True
-    skipped = any(phrase in text for phrase in _SKIP_PHRASES)
-    explained = any(phrase in text for phrase in _EXPLAINED_SKIP_PHRASES)
-    return skipped and explained
+    return any(p in text for p in _SKIP_PHRASES) and any(p in text for p in _EXPLAINED_SKIP_PHRASES)
 
 
 def validate_observed_test_execution(
-    evidence_path: Path,
-    project: Path,
-    test_evidence: str,
-    *,
-    ledger_source: str = "",
+    evidence_path: Path, project: Path, test_evidence: str, *, ledger_source: str = ""
 ) -> list[str]:
     """Verify claimed passing tests against runtime-observed shell executions."""
     if ledger_source == "execution" or _is_explained_skip(test_evidence):
@@ -202,29 +292,26 @@ def validate_observed_test_execution(
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return []
+        return ["tests gate observed-tests record is unreadable or malformed; rerun tests before finish"]
     entries = loaded.get("entries") if isinstance(loaded, dict) else None
-    if not isinstance(entries, list) or not entries:
+    if not isinstance(loaded, dict) or not isinstance(entries, list):
+        return ["tests gate observed-tests record is malformed; rerun tests before finish"]
+    if not loaded.get("observer_active") and not entries:
         return []
-
-    test_entries = [item for item in entries if isinstance(item, dict) and item.get("is_test_command")]
+    test_entries = [i for i in entries if isinstance(i, dict) and i.get("is_test_command")]
     if not test_entries:
-        return [
-            "tests gate claims passing tests, but no test or check command execution "
-            "was observed in this run; run the verification command before finish"
-        ]
-    passing = [item for item in test_entries if item.get("exit_code") == 0]
-    if not passing:
-        return [
-            "tests gate claims passing tests, but every observed test command failed "
-            "(no exit code 0); fix and rerun tests before finish"
-        ]
+        return ["tests gate claims passing tests, but no test or check command execution was observed in this run; run the verification command before finish"]
     current_fp = worktree_fingerprint(project)
-    if not any(item.get("worktree_fingerprint") == current_fp for item in passing):
-        return [
-            "tests gate is stale: project files changed after the last observed passing "
-            "test run; rerun tests on the final worktree before finish"
-        ]
+    if not current_fp:
+        return ["tests gate could not compute a git worktree fingerprint; verify git status and rerun tests before finish"]
+    current_entries = [i for i in test_entries if i.get("worktree_fingerprint") == current_fp]
+    if not current_entries:
+        if any(i.get("exit_code") == 0 for i in test_entries):
+            return ["tests gate is stale: project files changed after the last observed passing test run; rerun tests on the final worktree before finish"]
+        return ["tests gate claims passing tests, but every observed test command failed (no exit code 0); fix and rerun tests before finish"]
+    latest = current_entries[-1]
+    if latest.get("exit_code") != 0:
+        return [f"tests gate claims passing tests, but the latest observed test command failed (exit code {latest.get('exit_code')}); fix and rerun tests before finish"]
     return []
 
 
@@ -238,22 +325,13 @@ def enforce_observed_test_execution(
     failures: list[str],
 ) -> None:
     """Reject self-reported tests success when observed shell records contradict it."""
-    if TEST_GATE not in (route.get("gates") or []):
-        return
-    if TEST_GATE not in gate_evidence:
+    if TEST_GATE not in (route.get("gates") or []) or TEST_GATE not in gate_evidence:
         return
     source = (gate_evidence_ledger.get("sources") or {}).get(TEST_GATE, "")
     observed_failures = validate_observed_test_execution(
-        evidence_path,
-        project,
-        gate_evidence.get(TEST_GATE, ""),
-        ledger_source=source,
+        evidence_path, project, gate_evidence.get(TEST_GATE, ""), ledger_source=source
     )
-    gate_evidence_ledger["observed_tests"] = {
-        "valid": not observed_failures,
-        "failures": observed_failures,
-    }
-    if not observed_failures:
-        return
-    gate_evidence.pop(TEST_GATE, None)
-    failures.extend(observed_failures)
+    gate_evidence_ledger["observed_tests"] = {"valid": not observed_failures, "failures": observed_failures}
+    if observed_failures:
+        gate_evidence.pop(TEST_GATE, None)
+        failures.extend(observed_failures)

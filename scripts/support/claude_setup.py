@@ -33,6 +33,7 @@ _BASELINE_COMMAND_RE = re.compile(
 )
 _EDIT_TOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit"
 _PRETOOL_GATE_MATCHER = f"{_EDIT_TOOL_MATCHER}|Bash"
+_CONTINUATION_POST_TOOL_MATCHER = f"{_EDIT_TOOL_MATCHER}|Bash"
 _PRETOOL_GATE_ALIAS = "claude-pretool-gate"
 _STOP_GATE_ALIAS = "claude-stop-gate"
 _MAILBOX_HOOK_ALIAS = "mailbox-hook"
@@ -109,7 +110,7 @@ def configure_claude(
             target,
             dry_run=dry_run,
             launcher_path=launcher_path,
-            matcher=_EDIT_TOOL_MATCHER,
+            matcher=_CONTINUATION_POST_TOOL_MATCHER,
         )
     )
 
