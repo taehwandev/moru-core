@@ -28,6 +28,9 @@ class VisibleWorkerRuleTests(unittest.TestCase):
             ("Bash", bash("codex exec 'fix the test' > log 2>&1 &")),
             ("Bash", bash("setsid claude -p 'summarize' > /tmp/x")),
             ("Bash", bash("claude --print 'summarize'", background=True)),
+            ("Bash", bash("bash -c \"nohup agy -p 'x' > o &\"")),
+            ("Bash", bash("sh <<EOF\nnohup agy -p x > o &\nEOF")),
+            ("Bash", bash("nohup agy -p \"$(cat brief.md)\" > out.json 2> err.log < /dev/null & echo $! > pid")),
         ]:
             with self.subTest(tool=tool, tool_input=tool_input):
                 reason = denial(tool, tool_input, MORU)
@@ -41,6 +44,11 @@ class VisibleWorkerRuleTests(unittest.TestCase):
             ("Bash", bash("npm test &")),
             ("Bash", bash("git log --oneline && echo done")),
             ("Bash", bash("swift test", background=True)),
+            ("Bash", bash("python3 -c \"print('nohup agy -p hi > o &')\"")),
+            ("Bash", bash("grep -n 'codex exec' notes.md &")),
+            ("Bash", bash("echo \"run: claude -p x &\" >> log")),
+            ("Bash", bash("python3 - <<'EOF'\ncase = 'nohup agy -p x &'\nEOF\n")),
+            ("Bash", bash("cat > notes.md <<EOF\nnohup codex exec fix &\nEOF")),
             ("Read", {"file_path": "/tmp/a"}),
         ]:
             with self.subTest(tool=tool, tool_input=tool_input):

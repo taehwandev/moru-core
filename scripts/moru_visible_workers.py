@@ -26,6 +26,19 @@ _AGENT_TURN = re.compile(
 )
 # Sent to the background: nohup/setsid/disown, or a single `&` (not `&&`) ending a command.
 _BACKGROUND = re.compile(r"\b(?:nohup|setsid|disown)\b|(?<!&)&(?!&)\s*(?:$|[);\n]|\s)")
+# Quoted text and here-document bodies are data (a script, a message, a file being written), not commands -- unless
+# a shell is handed them as its script (`bash -c "…"`, `… | sh`, `sh <<EOF`).
+_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?:\n|$)", re.S)
+_SHELL_SCRIPT = re.compile(r"(?:^|[\s;(&|/])(?:ba|z|da)?sh\b(?:\s+-[a-z]*c\b|\s*<<|\s*$)|\|\s*(?:ba|z|da)?sh\b")
+
+
+def _shell_text(command: str) -> str:
+    """The command as the shell runs it: data blanked out unless a shell is handed it as a script."""
+
+    if _SHELL_SCRIPT.search(command):
+        return command
+    return _QUOTED.sub("''", _HEREDOC.sub("<<DATA\n", command))
 
 
 def _worker() -> str:
@@ -60,7 +73,7 @@ def denial(tool_name: str, tool_input: Mapping[str, object], environ: Mapping[st
         return _message(f"A {tool_name} subagent")
     if tool_name != "Bash":
         return None
-    command = str(tool_input.get("command") or "")
+    command = _shell_text(str(tool_input.get("command") or ""))
     if not _AGENT_TURN.search(command):
         return None
     if tool_input.get("run_in_background") is True or _BACKGROUND.search(command):
