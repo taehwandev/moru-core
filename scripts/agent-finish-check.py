@@ -471,6 +471,16 @@ def _validated_gate_evidence(
         gate_evidence_ledger=ledger,
         failures=failures,
     )
+    from agent_observed_tests import enforce_observed_test_execution
+
+    enforce_observed_test_execution(
+        route=route,
+        project=project,
+        evidence_path=evidence_path,
+        gate_evidence=gate_evidence,
+        gate_evidence_ledger=ledger,
+        failures=failures,
+    )
     return gate_evidence, ledger
 
 

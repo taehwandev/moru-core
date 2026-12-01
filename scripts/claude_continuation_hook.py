@@ -128,6 +128,8 @@ class ClaudeContinuationAdapter:
         if payload.get("tool_name") in EDIT_TOOLS:
             _checkpoint(root, evidence, "post_mutation",
                         mutation={"tool_use_id": payload.get("tool_use_id")})
+        elif payload.get("tool_name") == "Bash":
+            _observe_bash_post_tool(payload, root, evidence)
         return None
 
     @staticmethod
@@ -175,6 +177,15 @@ class ClaudeContinuationAdapter:
             reason = ClaudeContinuationAdapter.post_mutation(payload)
             return {"decision": "block", "reason": reason} if reason else None
         return None
+
+
+def _observe_bash_post_tool(payload: dict[str, Any], root: Path, evidence: Path) -> None:
+    try:
+        from agent_observed_tests import record_claude_post_tool
+
+        record_claude_post_tool(payload, root=root, evidence=evidence)
+    except Exception:  # noqa: BLE001 - observer must never block PostToolUse
+        pass
 
 
 def _checkpoint(
