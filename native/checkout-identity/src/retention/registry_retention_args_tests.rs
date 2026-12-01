@@ -51,6 +51,21 @@ fn ordinary_split_equal_repeated_signed_options_match_argparse() {
 }
 
 #[test]
+fn relative_target_keeps_its_display_path_and_absolute_override_clears_it() {
+    let policy = RegistryRead::retention_policy().unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    let relative = args(&["--project", "./child//."]);
+    let options = RegistryRead::retention_report_args(&relative, &policy).unwrap();
+    assert_eq!(options["project"], json!(cwd.join("child")));
+    assert_eq!(options["display_project"], json!("child"));
+
+    let absolute = args(&["--project=child", "--project=/ordinary/project"]);
+    let options = RegistryRead::retention_report_args(&absolute, &policy).unwrap();
+    assert_eq!(options["project"], json!("/ordinary/project"));
+    assert!(options.get("display_project").is_none());
+}
+
+#[test]
 fn unsupported_profiles_decline_including_every_apply_form() {
     let policy = RegistryRead::retention_policy().unwrap();
     for values in [
@@ -63,7 +78,6 @@ fn unsupported_profiles_decline_including_every_apply_form() {
         vec!["--keep= 1"],
         vec!["--keep=１２"],
         vec!["--keep=9223372036854775808"],
-        vec!["--project", "relative"],
         vec!["--keep=1", "extra"],
         vec!["--unknown=value"],
         vec!["--"],

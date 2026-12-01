@@ -4,6 +4,7 @@
 //! callers/tests: retention report ingress and sibling parsing tests;
 //! verification: offline native argument/default/unsupported-profile tests.
 use super::RegistryRead;
+use crate::text::Text;
 use serde_json::{json, Value};
 use std::{ffi::OsString, path::Path};
 
@@ -58,7 +59,9 @@ impl RegistryRead {
     }
 
     pub(super) fn retention_report_args(args: &[OsString], policy: &Value) -> Option<Value> {
-        let mut options = json!({"project":std::env::current_dir().ok()?.to_str()?,
+        let cwd = std::env::current_dir().ok()?;
+        let cwd = cwd.to_str()?;
+        let mut options = json!({"project":cwd,
             "keep":policy["keep"].as_i64()?.max(0),
             "abandoned_after_seconds":policy["abandoned_after_seconds"].as_i64()?.max(0),
             "orphan_after_seconds":policy["orphan_after_seconds"].as_i64()?.max(0)});
@@ -77,14 +80,17 @@ impl RegistryRead {
             }
             match flag {
                 "--project" => {
-                    if value.is_empty()
-                        || value.starts_with('-')
-                        || value.contains('\0')
-                        || !Path::new(value).is_absolute()
-                    {
+                    if value.starts_with('-') || value.contains('\0') {
                         return None;
                     }
-                    options["project"] = json!(value);
+                    if Path::new(value).is_absolute() {
+                        options["project"] = json!(value);
+                        options.as_object_mut()?.remove("display_project");
+                    } else {
+                        let display = Text::norm_path(value);
+                        options["project"] = json!(Text::join_path(cwd, &display));
+                        options["display_project"] = json!(display);
+                    }
                 }
                 "--keep" | "--abandoned-after-seconds" | "--orphan-after-seconds" => {
                     let digits = value.strip_prefix(['+', '-']).unwrap_or(value);

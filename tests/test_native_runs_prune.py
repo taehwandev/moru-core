@@ -137,9 +137,22 @@ class NativeRunsPruneTests(unittest.TestCase):
         actual = self.run_cli("--keep=0", env=self.no_python)
         self.assertEqual((127, b""), (actual.returncode, actual.stdout))
 
-    def test_relative_paths_and_argparse_unsupported_forms_keep_python_behavior(self):
+    def test_relative_preview_keeps_display_path_without_python(self):
+        missing = self.same("--project=.")
+        self.assertEqual(b"no run directory at .moru/runs\n", missing.stdout)
         self.make_run(0)
-        for args in (("--project", "."), ("--kee", "0"), ("--keep", " 1 "), ("--keep", "١")):
+        before = self.snapshot()
+        preview = self.same("--project", "./.")
+        self.assertTrue(preview.stdout.startswith(b"runs: .moru/runs\n"))
+        self.assertEqual(before, self.snapshot())
+        child = self.project / "child"
+        child.mkdir()
+        nested = self.same("--project", "./child//.")
+        self.assertEqual(b"no run directory at child/.moru/runs\n", nested.stdout)
+
+    def test_argparse_unsupported_forms_keep_python_behavior(self):
+        self.make_run(0)
+        for args in (("--kee", "0"), ("--keep", " 1 "), ("--keep", "١")):
             with self.subTest(args=args):
                 self.same(*args, native=False)
 

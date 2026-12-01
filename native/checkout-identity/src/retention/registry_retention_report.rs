@@ -6,6 +6,7 @@
 use super::RegistryRead;
 use crate::{
     callback_state::LocalState, pretool_guard::CallbackGuard, python_encoding::PythonEncoding,
+    text::Text,
 };
 use serde_json::{json, Value};
 use std::{
@@ -54,9 +55,20 @@ impl RegistryRead {
         LocalState::safe_path(Path::new("/"), project)?;
         let state = project.join(policy["state_dir"].as_str()?);
         let directory = state.join(policy["runs_dir"].as_str()?);
+        let display = match options.get("display_project") {
+            Some(relative) => {
+                let suffix = format!(
+                    "{}/{}",
+                    policy["state_dir"].as_str()?,
+                    policy["runs_dir"].as_str()?
+                );
+                Text::join_path(relative.as_str()?, &suffix)
+            }
+            None => directory.to_str()?.to_owned(),
+        };
         LocalState::safe_path(project, &directory)?;
         if !directory_kind(&directory)? {
-            return Some(format!("no run directory at {}\n", directory.to_str()?));
+            return Some(format!("no run directory at {display}\n"));
         }
         let registry_path = state.join("run-registry.json");
         // A missing registry supports evidence-only reports. Every existing
@@ -89,13 +101,13 @@ impl RegistryRead {
             "keep":options["keep"], "holding_states":policy["holding_states"],
             "settled_states":policy["settled_states"], "finished_phases":policy["finished_phases"],
             "int_digits":int_digits()?}))?;
-        Self::retention_report_text(&directory, &plan)
+        Self::retention_report_text(&directory, &display, &plan)
     }
 }
 
 impl RegistryRead {
-    fn retention_report_text(directory: &Path, plan: &Value) -> Option<String> {
-        let mut output = format!("runs: {}\n", directory.to_str()?);
+    fn retention_report_text(directory: &Path, display: &str, plan: &Value) -> Option<String> {
+        let mut output = format!("runs: {display}\n");
         let rows = |name: &str| plan.get(name)?.as_array();
         let (finished, unfinished, abandoned, orphaned) = (
             rows("finished")?,
