@@ -3041,6 +3041,9 @@ def decide(payload: dict) -> int:
         _AUTO_START["note"] = ""
     try:
         payload = _with_codex_exec_workdir(payload)
+        hidden = _hidden_worker_denial(payload)
+        if hidden:
+            return deny(hidden, code="moru_hidden_worker")
         _queue_unread_required_docs(payload)
         if os.environ.get("MORU_SCOPE_FIREWALL") == "1":
             return _decide_with_scope_firewall(payload)
@@ -3048,6 +3051,17 @@ def decide(payload: dict) -> int:
     except Exception as error:  # noqa: BLE001 - the gate fails open, never silently
         _gate_internal_error(error, "the command was allowed")
         return allow()
+
+
+def _hidden_worker_denial(payload: dict) -> str | None:
+    """Inside the Moru app a delegated agent opens as a visible Lab (``moru_visible_workers``)."""
+
+    try:
+        from moru_visible_workers import denial
+    except ImportError:
+        from scripts.moru_visible_workers import denial
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    return denial(str(payload.get("tool_name") or ""), tool_input, os.environ)
 
 
 def _queue_unread_required_docs(payload: dict) -> None:

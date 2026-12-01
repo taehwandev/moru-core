@@ -61,6 +61,7 @@ SCRIPT_ALIASES = {
     "doctor": "agent_doctor.py",
     "next": "agent_next_action.py",
     "context-bundle": "agent_context_bundle.py",
+    "worker": "agent_lab_worker.py",
 }
 HOOK_ALIASES = {
     "start",

@@ -33,7 +33,11 @@ that exceeds coordination cost, with available tools and existing access.
 Independent slices alone do not require delegation. Otherwise record the
 concrete serial reason. Map the selected execution primitive to the active runtime:
 Codex native workers, Claude Agent/Task workers, or the available
-Gemini/Antigravity/AGY agent runner.
+Gemini/Antigravity/AGY agent runner. Inside a Moru app session (`MORU_SESSION_ID`
+and `MORU_ADE_BIN` set) every delegated agent opens as a visible Lab in the
+session's Task: `<MORU_LAUNCHER> worker start --runtime <claude|codex|agy>
+--prompt-file <file|->` then `worker wait --run <runId>`; the pre-tool gate
+refuses Agent/Task subagents and backgrounded agent CLI runs there.
 
 ## Do Not
 
