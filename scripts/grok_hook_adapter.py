@@ -20,6 +20,8 @@ Events:
   or ask becomes advisory context unless MORU_GROK_GATE=strict.
 - ``stop``: run the shared Stop gate on a genuine turn end (``reason == "end_turn"``);
   its block becomes Grok's ``{"decision": "block"}``. Grok caps continuations per turn.
+- ``stop-failure``: observe-only; a ``rate_limit`` failure records the plan-limit marker
+  that the Grok status line shows until a later model reply clears it.
 
 Every failure allows: a gate that traps a session is worse than one that misses.
 """
@@ -30,14 +32,19 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from grok_hook_state import queue_guidance, record_process_session, take_guidance
+from grok_hook_state import (
+    clear_rate_limit, queue_guidance, record_process_session, record_rate_limit, take_guidance,
+)
 
 SCRIPTS = Path(__file__).resolve().parent
 RUNTIME = "grok"
 TIMEOUT_SECONDS = 25
 UNCHANGED_NOTE = "unchanged since this session already received it"
+# A Stop that follows the failed turn's StopFailure must not clear the marker it just wrote.
+RATE_LIMIT_CLEAR_GRACE_SECONDS = 60
 
 SHELL_TOOLS = frozenset({"run_terminal_command", "run_terminal_cmd", "Shell", "Bash"})
 WRITE_TOOLS = frozenset({"write", "Write", "write_file", "create_file"})
@@ -185,6 +192,8 @@ def gate_verdict(payload: dict, name: str, tool_input: dict) -> tuple[str, str]:
 def pre_tool(payload: dict) -> dict:
     sid = session_id(payload)
     record_process_session(sid)
+    # A tool call is a model reply, so the plan is usable again.
+    clear_rate_limit()
     name = str(payload.get("toolName") or payload.get("tool_name") or "")
     raw_input = payload.get("toolInput") if isinstance(payload.get("toolInput"), dict) else payload.get("tool_input")
     tool_input = raw_input if isinstance(raw_input, dict) else {}
@@ -203,6 +212,7 @@ def stop(payload: dict) -> dict:
     # Grok also fires an observe-only Stop at session end; only a genuine turn end is gated.
     if str(payload.get("reason") or "end_turn") != "end_turn" or payload.get("subagentType"):
         return {}
+    clear_rate_limit(older_than=time.time() - RATE_LIMIT_CLEAR_GRACE_SECONDS)
     tasks = payload.get("backgroundTasks")
     if isinstance(tasks, list) and tasks:
         return {}
@@ -219,8 +229,17 @@ def stop(payload: dict) -> dict:
     return {}
 
 
-HANDLERS = {"user-prompt-submit": user_prompt_submit, "pre-tool": pre_tool, "stop": stop}
-FAIL_OPEN = {"user-prompt-submit": {}, "pre-tool": {}, "stop": {}}
+def stop_failure(payload: dict) -> dict:
+    # Observe-only in Grok: output is ignored, so this only records the marker.
+    error = str(payload.get("error") or "")
+    if error == "rate_limit" and not payload.get("subagentType"):
+        record_rate_limit(session_id(payload), error, time.time())
+    return {}
+
+
+HANDLERS = {"user-prompt-submit": user_prompt_submit, "pre-tool": pre_tool, "stop": stop,
+            "stop-failure": stop_failure}
+FAIL_OPEN = {"user-prompt-submit": {}, "pre-tool": {}, "stop": {}, "stop-failure": {}}
 
 
 def main(argv: list[str]) -> int:

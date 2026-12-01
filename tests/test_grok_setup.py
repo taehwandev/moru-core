@@ -55,6 +55,8 @@ class GrokSetupTests(unittest.TestCase):
         pre = hooks["PreToolUse"][0]["hooks"][0]
         self.assertEqual((str(LAUNCHER), ["grok-hook", "pre-tool"], 30), (pre["command"], pre["args"], pre["timeout"]))
         self.assertEqual(600, hooks["Stop"][0]["hooks"][0]["timeout"])
+        failure = hooks["StopFailure"][0]
+        self.assertEqual(("rate_limit", ["grok-hook", "stop-failure"]), (failure["matcher"], failure["hooks"][0]["args"]))
         self.assertEqual(["user-prompt-submit"], hooks["UserPromptSubmit"][0]["hooks"][0]["args"][1:])
         config = (self.grok / "config.toml").read_text()
         self.assertTrue(config.startswith(EXISTING_CONFIG))

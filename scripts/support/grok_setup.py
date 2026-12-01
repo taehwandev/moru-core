@@ -8,7 +8,7 @@ tests/test_grok_setup.py. Verification: python3 -m unittest tests.test_grok_setu
 
 What it writes, each preserving everything it does not own:
 - ``~/.grok/hooks/moru-core.json``: Moru's own hook file (other files in the folder
-  stay untouched) routing UserPromptSubmit, PreToolUse and Stop through
+  stay untouched) routing UserPromptSubmit, PreToolUse, Stop and StopFailure through
   ``moru-hook grok-hook <event>`` with explicit timeouts.
 - ``~/.grok/rules/moru-core.md``: the runtime bridge pointer; Grok loads every
   ``$GROK_HOME/rules/*.md`` as a home rule.
@@ -37,7 +37,7 @@ HOOK_FILE_NAME = "moru-core.json"
 STATUSLINE_ALIAS = "grok-statusline"
 STATUSLINE_REFRESH_SECONDS = 300
 # Grok's default hook timeout is 5 seconds; the gates spawn Python and git.
-HOOK_TIMEOUTS = {"user-prompt-submit": 60, "pre-tool": 30, "stop": 600}
+HOOK_TIMEOUTS = {"user-prompt-submit": 60, "pre-tool": 30, "stop": 600, "stop-failure": 10}
 
 
 def grok_home(home: Path | None = None) -> Path:
@@ -72,6 +72,8 @@ def grok_hooks_spec(launcher_path: Path) -> dict:
         # No matcher: queued prompt guidance rides the turn's first tool call of any kind.
         "PreToolUse": [{"hooks": [handler("pre-tool")]}],
         "Stop": [{"hooks": [handler("stop")]}],
+        # Grok's only plan-limit signal; 503/529 capacity errors also classify as rate_limit.
+        "StopFailure": [{"matcher": "rate_limit", "hooks": [handler("stop-failure")]}],
     }}
 
 

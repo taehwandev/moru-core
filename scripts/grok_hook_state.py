@@ -10,6 +10,7 @@ python3 -m unittest tests.test_grok_hook_adapter.
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 RUNTIME = "grok"
@@ -96,3 +97,50 @@ def take_guidance(sid: str) -> str:
     except OSError:
         pass
     return text
+
+
+# Grok reports a plan limit only by failing a turn (StopFailure `rate_limit`, which also
+# covers 503/529 capacity errors); it exposes no remaining percent or reset time outside
+# its TUI. The marker records that moment for the status line until a later model reply.
+RATE_LIMIT_FILE = "rate-limit.json"
+RATE_LIMIT_MAX_AGE_SECONDS = 24 * 60 * 60
+
+
+def _rate_limit_path() -> Path:
+    return state_dir() / RATE_LIMIT_FILE
+
+
+def record_rate_limit(sid: str, error: str, at: float) -> None:
+    try:
+        target = _rate_limit_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"at": at, "error": error, "sessionId": sid}), encoding="utf-8")
+    except OSError:
+        return
+
+
+def clear_rate_limit(*, older_than: float | None = None) -> None:
+    """Drop the marker; with ``older_than``, only a marker recorded before that time."""
+
+    target = _rate_limit_path()
+    if older_than is not None:
+        marker = rate_limit_marker(now=older_than)
+        if marker and float(marker["at"]) >= older_than:
+            return
+    try:
+        target.unlink()
+    except OSError:
+        return
+
+
+def rate_limit_marker(*, now: float) -> dict:
+    """The current limit marker, or {} when absent, unreadable or older than a day."""
+
+    try:
+        data = json.loads(_rate_limit_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    at = data.get("at") if isinstance(data, dict) else None
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or now - at > RATE_LIMIT_MAX_AGE_SECONDS:
+        return {}
+    return data

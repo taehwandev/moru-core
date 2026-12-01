@@ -2,7 +2,7 @@
 """Grok Build's entry point to the Moru status line.
 
 Owner: Grok status-line composition. Allowed imports: support.statusline,
-support.runtime_quota and support.grok_plan_usage. Forbidden imports: lifecycle,
+support.runtime_quota, support.grok_plan_usage and grok_hook_state (limit marker). Forbidden imports: lifecycle,
 registry and setup modules. Callers/tests: `[ui.status_line] command` written by
 support.grok_setup (`moru-hook grok-statusline`); tests/test_grok_statusline.py.
 Verification: python3 -m unittest tests.test_grok_statusline.
@@ -19,11 +19,14 @@ from __future__ import annotations
 
 import json
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from grok_hook_state import rate_limit_marker  # noqa: E402
 from support import grok_plan_usage  # noqa: E402
 from support.runtime_quota import (  # noqa: E402
     BLUE, LOW_REMAINING_PERCENT, SEPARATOR, YELLOW, gauge, level_color, paint,
@@ -103,6 +106,16 @@ def session_segment(payload: dict) -> str:
     return " ".join(parts)
 
 
+def limit_segment(*, now: float | None = None, color: bool = False) -> str:
+    """`limit hit HH:MM` while the last turn failed on Grok's plan limit (see grok_hook_state)."""
+
+    marker = rate_limit_marker(now=time.time() if now is None else now)
+    if not marker:
+        return ""
+    text = f"limit hit {datetime.fromtimestamp(float(marker['at'])).strftime('%H:%M')}"
+    return paint(text, YELLOW) if color else text
+
+
 def plan_segment(windows: list[tuple[str, float]], *, color: bool = False) -> str:
     parts = []
     for label, used in windows:
@@ -125,6 +138,7 @@ def render(payload_text: str, *, color: bool = False, binary: str | None = None)
         location,
         context_segment(payload, color=color),
         session_segment(payload),
+        limit_segment(color=color),
         plan_segment(grok_plan_usage.cached_windows(), color=color),
     )
     return SEPARATOR.join(segment for segment in segments if segment)

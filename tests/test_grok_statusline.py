@@ -85,5 +85,16 @@ class GrokStatuslineTests(unittest.TestCase):
         self.assertIsNone(grok_plan_usage.fetch_plan_usage(binary=str(fake)))
 
 
+    def test_limit_marker_shows_until_cleared(self):
+        import grok_hook_state as state
+
+        state.record_rate_limit("s", "rate_limit", 1_000_000.0)
+        expected = "limit hit " + grok_statusline.datetime.fromtimestamp(1_000_000.0).strftime("%H:%M")
+        self.assertEqual(expected, grok_statusline.limit_segment(now=1_000_100.0))
+        self.assertEqual("", grok_statusline.limit_segment(now=1_000_000.0 + 2 * 24 * 3600))
+        state.clear_rate_limit()
+        self.assertEqual("", grok_statusline.limit_segment(now=1_000_100.0))
+
+
 if __name__ == "__main__":
     unittest.main()

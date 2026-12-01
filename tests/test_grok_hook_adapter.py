@@ -170,6 +170,39 @@ class StopTests(HomeCase):
             self.assertEqual(expected, json.loads(out.getvalue()))
 
 
+class RateLimitMarkerTests(HomeCase):
+    def test_rate_limit_failure_records_marker_and_other_failures_do_not(self):
+        import grok_hook_state as state
+
+        self.assertEqual({}, adapter.stop_failure({"sessionId": "s1", "error": "server_error"}))
+        self.assertEqual({}, state.rate_limit_marker(now=1e10))
+        adapter.stop_failure({"sessionId": "s1", "error": "rate_limit", "subagentType": "explore"})
+        self.assertEqual({}, state.rate_limit_marker(now=1e10))
+        with patch.object(adapter.time, "time", return_value=1000.0):
+            adapter.stop_failure({"sessionId": "s1", "error": "rate_limit"})
+        self.assertEqual({"at": 1000.0, "error": "rate_limit", "sessionId": "s1"},
+                         state.rate_limit_marker(now=1000.0))
+        self.assertEqual({}, state.rate_limit_marker(now=1000.0 + state.RATE_LIMIT_MAX_AGE_SECONDS + 1))
+
+    def test_the_failed_turns_own_stop_keeps_the_marker_and_a_tool_call_clears_it(self):
+        import grok_hook_state as state
+
+        with patch.object(adapter.time, "time", return_value=1000.0):
+            adapter.stop_failure({"sessionId": "s1", "error": "rate_limit"})
+        with patch.object(adapter.time, "time", return_value=1010.0), \
+                patch.object(adapter, "run_script", return_value=""):
+            adapter.stop({"sessionId": "s1", "reason": "end_turn"})
+        self.assertTrue(state.rate_limit_marker(now=1010.0))
+        with patch.object(adapter.time, "time", return_value=1200.0), \
+                patch.object(adapter, "run_script", return_value=""):
+            adapter.stop({"sessionId": "s1", "reason": "end_turn"})
+        self.assertEqual({}, state.rate_limit_marker(now=1200.0))
+        with patch.object(adapter.time, "time", return_value=2000.0):
+            adapter.stop_failure({"sessionId": "s1", "error": "rate_limit"})
+        adapter.pre_tool({"sessionId": "s1", "toolName": "read_file", "toolInput": {"target_file": "x"}})
+        self.assertEqual({}, state.rate_limit_marker(now=2000.0))
+
+
 class RuntimeIdentityTests(HomeCase):
     def test_env_description_names_grok(self):
         detect = agent_runtime_identity.detect_runtime
