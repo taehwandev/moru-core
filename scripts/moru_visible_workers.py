@@ -28,16 +28,18 @@ _AGENT_TURN = re.compile(
 _BACKGROUND = re.compile(r"\b(?:nohup|setsid|disown)\b|(?<!&)&(?!&)\s*(?:$|[);\n]|\s)")
 
 
-def _launcher() -> str:
-    return str(Path.home() / ".moru" / "bin" / "moru-hook")
+def _worker() -> str:
+    """The Lab worker as a command that runs with any installed launcher (``moru-hook worker`` needs a fresh one)."""
+
+    return f"python3 {Path(__file__).resolve().parent / 'agent_lab_worker.py'}"
 
 
 def _message(what: str) -> str:
-    hook = _launcher()
+    run = _worker()
     return (
         f"{what} would run hidden from the Moru app. Open it as a visible Lab in this Task instead: "
-        f"`{hook} worker start --runtime <claude|codex|agy> --prompt-file <file|-> [--folder <dir>]` "
-        f"prints its runId; `{hook} worker wait --run <runId>` returns its answer. "
+        f"`{run} start --runtime <claude|codex|agy> --prompt-file <file|-> [--folder <dir>]` "
+        f"prints its runId; `{run} wait --run <runId>` returns its answer. "
         "Use MORU_ALLOW_BACKGROUND_AGENTS=1 only when the user asks for a hidden run."
     )
 

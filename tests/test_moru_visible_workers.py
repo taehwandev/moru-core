@@ -32,7 +32,7 @@ class VisibleWorkerRuleTests(unittest.TestCase):
             with self.subTest(tool=tool, tool_input=tool_input):
                 reason = denial(tool, tool_input, MORU)
                 self.assertIsNotNone(reason)
-                self.assertIn("worker start --runtime", reason)
+                self.assertIn("agent_lab_worker.py start --runtime", reason)
 
     def test_foreground_and_unrelated_commands_run_as_asked(self) -> None:
         for tool, tool_input in [

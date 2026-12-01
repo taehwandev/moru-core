@@ -36,7 +36,8 @@ Codex native workers, Claude Agent/Task workers, or the available
 Gemini/Antigravity/AGY agent runner. Inside a Moru app session (`MORU_SESSION_ID`
 and `MORU_ADE_BIN` set) every delegated agent opens as a visible Lab in the
 session's Task: `<MORU_LAUNCHER> worker start --runtime <claude|codex|agy>
---prompt-file <file|->` then `worker wait --run <runId>`; the pre-tool gate
+--prompt-file <file|->` then `worker wait --run <runId>` (or `python3
+<MORU_ROOT>/scripts/agent_lab_worker.py …` where the launcher predates it); the pre-tool gate
 refuses Agent/Task subagents and backgrounded agent CLI runs there.
 
 ## Do Not
