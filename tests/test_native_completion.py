@@ -199,6 +199,35 @@ class NativeCompletionTests(unittest.TestCase):
                 expected = structure.structure_review(self.project, 200, 1, structure.review_runtime_command)
             self.assertEqual(expected, actual)
 
+    def test_structure_baseline_deduplicates_before_git_output_limit(self):
+        blob = "# baseline " + "x" * (40 * 1024) + "\n"
+        (self.project / "source.py").write_text(blob, encoding="utf-8")
+        (self.project / "other.py").write_text("pass\n", encoding="utf-8")
+        subprocess.run(["git", "add", "source.py", "other.py"], cwd=self.project, check=True)
+        subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "base"],
+                       cwd=self.project, check=True)
+        paths = ["source.py", "missing.py", "source.py", "other.py",
+                 "source.py", "bad\nname.py", "source.py"]
+        # Repeated blobs would otherwise overflow the 128 KiB Git capture limit.
+        response = self.raw("structure-review-baseline", {
+            "project": str(self.project), "revision": "HEAD", "paths": paths,
+        }, PATH=self.env["PATH"])
+        self.assertEqual((0, b""), (response.returncode, response.stderr))
+        self.assertEqual(
+            {"rows": [blob, False, blob, "pass\n", blob, None, blob]},
+            json.loads(response.stdout)["result"],
+        )
+        bounded = self.raw("structure-review-baseline", {
+            "project": str(self.project), "revision": "HEAD", "paths": ["source.py"] * 40,
+        }, PATH=self.env["PATH"])
+        self.assertEqual(0, bounded.returncode)
+        self.assertLessEqual(len(bounded.stdout), 1024 * 1024)
+        rows = json.loads(bounded.stdout)["result"]["rows"]
+        self.assertEqual(40, len(rows))
+        self.assertEqual(blob, rows[0])
+        self.assertIsNone(rows[-1])
+
     def test_structure_diff_acquisition_matches_real_git_and_legacy_evidence(self):
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=self.project, env=self.env)

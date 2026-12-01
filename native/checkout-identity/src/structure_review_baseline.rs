@@ -6,6 +6,7 @@
 use crate::{read_process::status::capture_status, text::Text};
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     path::{Component, Path},
     process::Command,
     time::Duration,
@@ -40,9 +41,22 @@ impl StructureReviewBaseline {
             })
             .collect::<Vec<_>>();
         let mut input = Vec::new();
-        for query in queries.iter().flatten() {
-            input.extend_from_slice(query.as_bytes());
-            input.push(b'\n');
+        let mut unique = Vec::new();
+        let mut index = BTreeMap::new();
+        let mut rows = Vec::with_capacity(queries.len());
+        for query in &queries {
+            let Some(query) = query else {
+                rows.push(None);
+                continue;
+            };
+            let position = index.entry(query.as_str()).or_insert_with(|| {
+                input.extend_from_slice(query.as_bytes());
+                input.push(b'\n');
+                let position = unique.len();
+                unique.push(Some(query.clone()));
+                position
+            });
+            rows.push(Some(*position));
         }
         if input.is_empty() {
             return Some(json!({"rows": vec![Value::Null; paths.len()]}));
@@ -63,7 +77,30 @@ impl StructureReviewBaseline {
         if !status.success() || !stderr.is_empty() {
             return None;
         }
-        Self::decode(&queries, &bytes)
+        if rows.iter().flatten().count() == unique.len() {
+            return Self::decode(&queries, &bytes);
+        }
+        let decoded = Self::decode(&unique, &bytes)?;
+        let values = decoded["rows"].as_array()?;
+        let lengths = values
+            .iter()
+            .map(|value| serde_json::to_vec(value).ok().map(|encoded| encoded.len()))
+            .collect::<Option<Vec<_>>>()?;
+        // Deduplication can make the expanded reply larger than the Git read.
+        // Reserve room for separators, null rows and the protocol envelope.
+        let mut remaining = 1024 * 1024 - 64 - rows.len() * 5;
+        let rows = rows
+            .into_iter()
+            .map(|index| {
+                index
+                    .and_then(|index| {
+                        remaining = remaining.checked_sub(lengths[index])?;
+                        Some(values[index].clone())
+                    })
+                    .unwrap_or(Value::Null)
+            })
+            .collect::<Vec<_>>();
+        Some(json!({"rows": rows}))
     }
 
     fn object_id(text: &str) -> bool {
