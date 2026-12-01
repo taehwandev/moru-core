@@ -2940,6 +2940,91 @@ def _workflow_start_verdict(
     return deny(reason, "workflow_start_worktree") if reason else allow()
 
 
+def _emitted_decision(raw_output: str) -> str:
+    if not raw_output.strip():
+        return ""
+    try:
+        parsed = json.loads(raw_output)
+    except ValueError:
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    hook_out = parsed.get("hookSpecificOutput")
+    if not isinstance(hook_out, dict):
+        return ""
+    return str(hook_out.get("permissionDecision") or "")
+
+
+def _scope_firewall_denial(payload: dict) -> tuple[str, str] | None:
+    """Evaluate opt-in ScopeFirewall for the call; return (reason, code) on deny."""
+
+    try:
+        from claude_pretool_scope_firewall import READ_TOOLS, WRITE_TOOLS, ScopeFirewall
+    except ImportError:
+        from scripts.claude_pretool_scope_firewall import READ_TOOLS, WRITE_TOOLS, ScopeFirewall
+
+    tool_name = str(payload.get("tool_name") or "")
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    cwd = Path(str(payload.get("cwd") or os.getcwd())).resolve()
+    env_root = os.environ.get("MORU_PROJECT_ROOT", "").strip()
+    project_root = Path(env_root) if env_root else (find_project_root(cwd) or cwd)
+    rules_env = os.environ.get("MORU_RULES_ROOT", "").strip()
+    rules_root = Path(rules_env) if rules_env else None
+    owned = [p.strip() for p in os.environ.get("MORU_OWNED_SCOPE", "").split(",") if p.strip()]
+    forbidden = [p.strip() for p in os.environ.get("MORU_FORBIDDEN_SCOPE", "").split(",") if p.strip()]
+
+    checks: list[tuple[str, str]] = []
+    if tool_name in BASH_TOOLS:
+        checks.append(("Bash", bash_command(payload)))
+    elif tool_name in PATCH_TOOLS:
+        checks.extend(("Edit", str(path)) for path, _ in _patch_target_paths(payload, cwd))
+    elif tool_name in WRITE_TOOLS or tool_name in READ_TOOLS:
+        target = str(
+            tool_input.get("file_path")
+            or tool_input.get("notebook_path")
+            or tool_input.get("path")
+            or ""
+        )
+        if target:
+            checks.append((tool_name, target))
+
+    for check_tool, target_path in checks:
+        verdict = ScopeFirewall.evaluate(
+            tool_name=check_tool,
+            target_path=target_path,
+            project_root=project_root,
+            owned_scope=owned,
+            forbidden_scope=forbidden,
+            rules_root=rules_root,
+        )
+        if not verdict.get("allowed"):
+            code = str(verdict.get("code") or "denied")
+            reason = str(verdict.get("reason") or "Blocked by scope firewall")
+            return reason, f"scope_firewall_{code}"
+    return None
+
+
+def _decide_with_scope_firewall(payload: dict) -> int:
+    """Run existing gate checks first, then apply opt-in ScopeFirewall on non-denied calls."""
+
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        verdict = _decide(payload)
+    raw_output = buffer.getvalue()
+    if _emitted_decision(raw_output) == "deny":
+        sys.stdout.write(raw_output)
+        sys.stdout.flush()
+        return verdict
+    denial = _scope_firewall_denial(payload)
+    if denial is not None:
+        reason, code = denial
+        return deny(reason, code=code)
+    if raw_output:
+        sys.stdout.write(raw_output)
+        sys.stdout.flush()
+    return verdict
+
+
 def decide(payload: dict) -> int:
     """Answer one tool call; the gate's own failure allows, visibly.
 
@@ -2957,6 +3042,8 @@ def decide(payload: dict) -> int:
     try:
         payload = _with_codex_exec_workdir(payload)
         _queue_unread_required_docs(payload)
+        if os.environ.get("MORU_SCOPE_FIREWALL") == "1":
+            return _decide_with_scope_firewall(payload)
         return _decide(payload)
     except Exception as error:  # noqa: BLE001 - the gate fails open, never silently
         _gate_internal_error(error, "the command was allowed")

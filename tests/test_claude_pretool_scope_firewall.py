@@ -3,11 +3,22 @@
 
 from __future__ import annotations
 
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.claude_pretool_scope_firewall import ScopeFirewall
+from tests.test_claude_pretool_gate import (
+    STATE_HOME_ENV,
+    _decide,
+    _decision_of,
+    _opt_in_project,
+    _reason,
+    _write_preflight,
+)
 
 
 class TestClaudePretoolScopeFirewall(unittest.TestCase):
@@ -105,6 +116,136 @@ class TestClaudePretoolScopeFirewall(unittest.TestCase):
             )
             self.assertTrue(ok_rules_read["allowed"])
             self.assertEqual(ok_rules_read["code"], "ok_rules_read")
+
+
+class TestClaudePretoolGateScopeFirewallOptIn(unittest.TestCase):
+    def _base_env(self, tmp: str) -> dict[str, str]:
+        return {
+            "MORU_PRETOOL_RUNTIME": "claude",
+            STATE_HOME_ENV: str(Path(tmp) / "state"),
+            "MORU_SCOPE_FIREWALL": "",
+            "MORU_OWNED_SCOPE": "",
+            "MORU_FORBIDDEN_SCOPE": "",
+            "MORU_PROJECT_ROOT": "",
+            "MORU_RULES_ROOT": "",
+        }
+
+    def test_opt_in_denies_out_of_scope_and_secret_env_writes_through_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _opt_in_project(Path(tmp))
+            _write_preflight(project, "fw-deny", runtime="claude")
+
+            out_of_scope_payload = {
+                "tool_name": "Write",
+                "cwd": str(project),
+                "session_id": "fw-deny",
+                "tool_input": {"file_path": str(project / "src/billing/charge.py")},
+            }
+            env_file_payload = {
+                "tool_name": "Write",
+                "cwd": str(project),
+                "session_id": "fw-deny",
+                "tool_input": {"file_path": str(project / ".env")},
+            }
+            env = {
+                **self._base_env(tmp),
+                "MORU_SCOPE_FIREWALL": "1",
+                "MORU_OWNED_SCOPE": "src/auth/*.py",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                code_scope, out_scope = _decide(out_of_scope_payload)
+                code_env, out_env = _decide(env_file_payload)
+
+            self.assertEqual(0, code_scope)
+            self.assertEqual("deny", _decision_of(out_scope))
+            self.assertIn("outside worker owned_scope", _reason(out_scope))
+
+            self.assertEqual(0, code_env)
+            self.assertEqual("deny", _decision_of(out_env))
+            self.assertIn("secret env file", _reason(out_env))
+
+    def test_negative_control_unset_or_non_one_matches_baseline_exactly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _opt_in_project(Path(tmp))
+            _write_preflight(project, "fw-off", runtime="claude")
+
+            payloads = [
+                {
+                    "tool_name": "Write",
+                    "cwd": str(project),
+                    "session_id": "fw-off",
+                    "tool_input": {"file_path": str(project / "src/billing/charge.py")},
+                },
+                {
+                    "tool_name": "Write",
+                    "cwd": str(project),
+                    "session_id": "fw-off",
+                    "tool_input": {"file_path": str(project / ".env")},
+                },
+            ]
+            clean_env = {**self._base_env(tmp), "MORU_OWNED_SCOPE": "src/auth/*.py"}
+            clean_env.pop("MORU_SCOPE_FIREWALL", None)
+
+            with patch.dict(os.environ, clean_env, clear=False), patch.object(
+                ScopeFirewall, "evaluate", side_effect=AssertionError("firewall must not run when unset")
+            ):
+                os.environ.pop("MORU_SCOPE_FIREWALL", None)
+                unset_results = [_decide(p) for p in payloads]
+
+            with patch.dict(os.environ, {**clean_env, "MORU_SCOPE_FIREWALL": "0"}, clear=False), patch.object(
+                ScopeFirewall, "evaluate", side_effect=AssertionError("firewall must not run when 0")
+            ):
+                zero_results = [_decide(p) for p in payloads]
+
+            self.assertEqual(unset_results, zero_results)
+            for code, out in unset_results:
+                self.assertEqual(0, code)
+                self.assertEqual("allow", _decision_of(out))
+
+    def test_allowed_write_passes_with_firewall_enabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _opt_in_project(Path(tmp))
+            _write_preflight(project, "fw-allow", runtime="claude")
+
+            payload = {
+                "tool_name": "Write",
+                "cwd": str(project),
+                "session_id": "fw-allow",
+                "tool_input": {"file_path": str(project / "src/auth/login.py")},
+            }
+            env = {
+                **self._base_env(tmp),
+                "MORU_SCOPE_FIREWALL": "1",
+                "MORU_OWNED_SCOPE": "src/auth/*.py",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                code, out = _decide(payload)
+
+            self.assertEqual(0, code)
+            self.assertEqual("allow", _decision_of(out))
+
+    def test_existing_gate_denial_is_not_weakened_when_firewall_enabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = _opt_in_project(Path(tmp))
+            # No preflight recorded: existing gate must still deny before firewall allows.
+            payload = {
+                "tool_name": "Write",
+                "cwd": str(project),
+                "session_id": "fw-no-start",
+                "tool_input": {"file_path": str(project / "src/auth/login.py")},
+            }
+            env = {
+                **self._base_env(tmp),
+                "MORU_SCOPE_FIREWALL": "1",
+                "MORU_OWNED_SCOPE": "src/auth/*.py",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                code, out = _decide(payload)
+
+            self.assertEqual(0, code)
+            self.assertEqual("deny", _decision_of(out))
+            parsed = json.loads(out)
+            self.assertIn("start", parsed["hookSpecificOutput"]["permissionDecisionReason"].lower())
 
 
 if __name__ == "__main__":
