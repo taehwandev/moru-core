@@ -1104,6 +1104,68 @@ class IsolatedEvidenceIdAdoptionTests(unittest.TestCase):
             self.assertEqual(32, len(run["run_id"]))
 
 
+class HqRunIdRegistryTests(unittest.TestCase):
+    def test_records_safe_hq_run_id_from_env(self) -> None:
+        hq_id = "hqrun-4b97e4c8-1234:56.7_8"
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            evidence = project / ".moru" / "preflight.json"
+            with patch.dict(os.environ, {"MORU_HQ_ATTEMPT_RUN_ID": hq_id}, clear=False):
+                run = register_run(project, evidence, {"command": "task"}, {})
+            self.assertEqual(hq_id, run.get("hq_run_id"))
+            stored = json.loads(registry_path(project).read_text(encoding="utf-8"))["runs"][0]
+            self.assertEqual(hq_id, stored.get("hq_run_id"))
+
+    def test_omits_hq_run_id_when_env_unset(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            evidence = project / ".moru" / "preflight.json"
+            env = {k: v for k, v in os.environ.items() if k != "MORU_HQ_ATTEMPT_RUN_ID"}
+            with patch.dict(os.environ, env, clear=True):
+                run = register_run(project, evidence, {"command": "task"}, {})
+            self.assertNotIn("hq_run_id", run)
+            stored = json.loads(registry_path(project).read_text(encoding="utf-8"))["runs"][0]
+            self.assertNotIn("hq_run_id", stored)
+
+    def test_omits_unsafe_hq_run_id_values(self) -> None:
+        unsafe_values = [
+            "",
+            "../escape",
+            "hqrun with space",
+            "hqrun-newline\n",
+            "hqrun;rm",
+            "a" * 129,
+        ]
+        for bad in unsafe_values:
+            with self.subTest(value=bad), tempfile.TemporaryDirectory() as directory:
+                project = Path(directory)
+                evidence = project / ".moru" / "preflight.json"
+                with patch.dict(os.environ, {"MORU_HQ_ATTEMPT_RUN_ID": bad}, clear=False):
+                    run = register_run(project, evidence, {"command": "task"}, {})
+                self.assertNotIn("hq_run_id", run)
+                stored = json.loads(registry_path(project).read_text(encoding="utf-8"))["runs"][0]
+                self.assertNotIn("hq_run_id", stored)
+
+    def test_claim_and_promote_preserves_safe_hq_run_id(self) -> None:
+        hq_id = "hqrun-4b97e4c8-promote"
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            evidence = project / ".moru" / "preflight.json"
+            with patch.dict(os.environ, {"MORU_HQ_ATTEMPT_RUN_ID": hq_id}, clear=False):
+                claimed = claim_run(project, evidence, {"command": "task"}, {})["run"]
+                self.assertEqual(hq_id, claimed.get("hq_run_id"))
+                promoted = register_run(
+                    project,
+                    evidence,
+                    {"command": "task"},
+                    {},
+                    reuse_run_id=claimed["run_id"],
+                )
+            self.assertEqual(hq_id, promoted.get("hq_run_id"))
+            stored = json.loads(registry_path(project).read_text(encoding="utf-8"))["runs"][0]
+            self.assertEqual(hq_id, stored.get("hq_run_id"))
+
+
 if __name__ == "__main__":
     unittest.main()
 
