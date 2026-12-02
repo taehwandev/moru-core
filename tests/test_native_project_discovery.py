@@ -113,8 +113,7 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
         registry = self.base / "registry.json"
         registry.write_text(json.dumps({"projects": [{"path": str(self.project), "aliases": ["target"]}]}))
         self.parity(["--request", str(self.project)])
-        cases = [["--request", "'경로'"],
-                 ["--request", "진행", "--cwd", str(self.base / "missing")],
+        cases = [["--request", "진행", "--cwd", str(self.base / "missing")],
                  ["--help"], ["--request", "진행", "--format", "unknown"],
                  ["--request", "진행", "--max-depth", "2147483648"]]
         self.project_at("ΟΣ")
@@ -126,6 +125,10 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
         registry.write_text('{"workspace_groups": [{"name": "group"}]}')
         args = ["--request", "진행", "--registry", str(registry)]
         self.parity(args)
+
+    def test_quoted_request_selects_project_with_spaces(self):
+        root = self.project_at("project with spaces")
+        self.parity(["--request", f'work on "{root}"', "--cwd", str(self.workspace)])
 
     def test_entry_manifest_reuses_native_with_one_registry_snapshot(self):
         from agent_project_discovery import build_entry_manifest

@@ -7,9 +7,12 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub(super) fn read(connection: &Connection, wanted: &HashSet<&str>) -> Option<Value> {
-    let mut statement = connection
+    let mut statement = match connection
         .prepare("SELECT id, COALESCE(model, ''), COALESCE(reasoning_effort, '') FROM threads")
-        .ok()?;
+    {
+        Ok(statement) => statement,
+        Err(error) => return super::missing_schema(error),
+    };
     let mut rows = statement.query([]).ok()?;
     let mut selected = Vec::new();
     let mut budget = 0;

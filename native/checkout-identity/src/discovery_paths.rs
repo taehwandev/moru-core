@@ -41,20 +41,16 @@ impl RequestPaths {
         Some(())
     }
 
-    fn tokens(request: &str) -> Option<BTreeSet<&str>> {
-        // For this closed subset shlex has no quoting/escaping work to do.
+    fn tokens(request: &str) -> Option<BTreeSet<String>> {
         // Unusual whitespace stays Python-owned: shlex and regex differ there.
-        if request.contains(['\'', '"', '\\', '`', '$'])
-            || request.chars().any(|c| {
-                (c.is_control() || c.is_whitespace()) && ![' ', '\t', '\r', '\n'].contains(&c)
-            })
+        if request
+            .chars()
+            .any(|c| (c.is_control() || c.is_whitespace()) && ![' ', '\t', '\r', '\n'].contains(&c))
         {
             return None;
         }
-        let mut tokens: BTreeSet<_> = request
-            .split([' ', '\t', '\r', '\n'])
-            .filter(|v| !v.is_empty())
-            .collect();
+        let mut tokens = Self::shell_words(request)
+            .unwrap_or_else(|| request.split_whitespace().map(str::to_owned).collect());
         // Equivalent to (?:~|/|\.)[^\s,;:]+ for the subset admitted above.
         // Include embedded paths as well as complete whitespace-delimited words.
         let mut tail = request;
@@ -66,13 +62,46 @@ impl RequestPaths {
                 .find(|(_, c)| c.is_whitespace() || [',', ';', ':'].contains(c))
                 .map_or(value.len(), |(index, _)| index);
             if end > 1 {
-                tokens.insert(&value[..end]);
+                tokens.insert(value[..end].to_owned());
                 tail = &value[end..];
             } else {
                 tail = &value[1..];
             }
         }
         Some(tokens)
+    }
+
+    fn shell_words(request: &str) -> Option<BTreeSet<String>> {
+        let mut words = BTreeSet::new();
+        let mut word = String::new();
+        let mut quote = None;
+        let mut chars = request.chars();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (Some(delimiter), c) if delimiter == c => quote = None,
+                (None, '\'' | '"') => quote = Some(c),
+                (None | Some('"'), '\\') => {
+                    let escaped = chars.next()?;
+                    if quote.is_some() && !matches!(escaped, '"' | '\\') {
+                        word.push('\\');
+                    }
+                    word.push(escaped);
+                }
+                (None, ' ' | '\t' | '\r' | '\n') => {
+                    if !word.is_empty() {
+                        words.insert(std::mem::take(&mut word));
+                    }
+                }
+                _ => word.push(c),
+            }
+        }
+        if quote.is_some() {
+            return None;
+        }
+        if !word.is_empty() {
+            words.insert(word);
+        }
+        Some(words)
     }
 }
 
@@ -99,16 +128,11 @@ mod tests {
     }
 
     #[test]
-    fn complex_quoting_expansion_and_non_shlex_whitespace_defer() {
-        for request in [
-            "'/one two'",
-            "\"/one\"",
-            "/one\\ two",
-            "$ROOT",
-            "`pwd`",
-            "x\u{a0}/one",
-            "x\u{1c}/one",
-        ] {
+    fn quoted_words_preserve_spaces() {
+        let tokens = RequestPaths::tokens("\"/one two\" /three\\ four").unwrap();
+        assert!(tokens.contains("/one two"));
+        assert!(tokens.contains("/three four"));
+        for request in ["x\u{a0}/one", "x\u{1c}/one"] {
             assert!(RequestPaths::tokens(request).is_none(), "{request}");
         }
     }

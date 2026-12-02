@@ -6,6 +6,7 @@ use super::status_trend_route::route_token;
 use crate::{
     discovery_fs::DiscoveryFs,
     python_input_file::{FileRead, PythonInputFile},
+    python_json::{InputDiagnostic, PythonJson},
     text::Text,
 };
 use serde_json::{json, Map, Value};
@@ -106,13 +107,25 @@ fn read_object(path: &Path, remaining: &mut u64) -> Option<Option<Object>> {
     };
     *remaining = remaining.checked_sub(bytes.len().try_into().ok()?)?;
     let source = std::str::from_utf8(&bytes).ok()?;
-    // An unescaped CR inside a string is rejected in either parser.
-    if source.contains('\r') {
-        serde_json::from_str(&Text::universal_newlines(source))
-            .ok()
-            .map(Some)
-    } else {
-        serde_json::from_str(source).ok().map(Some)
+    let source = Text::universal_newlines(source);
+    let invalid = || {
+        Some(Some(Map::from_iter([(
+            "invalid_json".into(),
+            Value::Bool(true),
+        )])))
+    };
+    match serde_json::from_str::<Value>(&source) {
+        Ok(Value::Object(object)) => Some(Some(object)),
+        Ok(_) => invalid(),
+        Err(_)
+            if matches!(
+                PythonJson::parse_with_diagnostic(&source, None, None),
+                Err(InputDiagnostic::Syntax(_))
+            ) =>
+        {
+            invalid()
+        }
+        Err(_) => None,
     }
 }
 

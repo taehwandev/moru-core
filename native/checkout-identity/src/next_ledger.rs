@@ -7,7 +7,10 @@ mod binding;
 mod fields;
 #[path = "next_input_freshness.rs"]
 mod freshness;
-use crate::python_json::{PythonJson as Py, Value};
+use crate::{
+    python_json::{InputDiagnostic, PythonJson as Py, Value},
+    text::Text,
+};
 use std::{collections::BTreeSet, fs, path::Path};
 include!(concat!(env!("OUT_DIR"), "/next_contract.rs"));
 pub(super) struct NextLedger;
@@ -24,7 +27,12 @@ impl NextLedger {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(recorded),
             Err(_) => return None,
         };
-        let parsed = Py::parse(&text)?;
+        let text = Text::universal_newlines(&text);
+        let parsed = match Py::parse_with_diagnostic(&text, None, None) {
+            Ok(Some(value)) => value,
+            Err(InputDiagnostic::Syntax(_)) => return Some(recorded),
+            _ => return None,
+        };
         if !Py::truthy(&parsed) {
             return Some(recorded);
         }

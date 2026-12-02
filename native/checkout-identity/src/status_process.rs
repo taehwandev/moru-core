@@ -57,14 +57,9 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
         return None;
     }
     let project = project.canonicalize().ok()?;
-    // Reject-only precheck. Fresh state is read again under locks after the
-    // complete source scan; this cannot admit output or retain stale values.
-    if !StatusSnapshot::supported(&StatusState::read(&project)?) {
-        return None;
-    }
     CallbackGuard::root(launcher, "agent-os-status")?;
     let captured = StatusSnapshot::capture_time()?;
-    let values = StatusState::read(&project)?; // All locks released before render/fallback.
+    let values = StatusState::read_cli(&project)?; // Locks released before render/fallback.
     let present = [
         project.join(".moru/run-registry.json").exists(),
         project.join(".moru/scheduler.json").exists(),

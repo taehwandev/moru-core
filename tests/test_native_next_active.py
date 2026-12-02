@@ -61,10 +61,7 @@ class NativeNextActiveTests(unittest.TestCase):
                 ledger.write_text(content)
                 before = self.snapshot()
                 self.assertEqual(result(self.call(backend="python")), result(self.call()))
-                if content == "{":
-                    self.assertEqual(127, self.call(no_python=True).returncode)
-                else:
-                    self.assertEqual(result(self.call(backend="python")), result(self.call(no_python=True)))
+                self.assertEqual(result(self.call(backend="python")), result(self.call(no_python=True)))
                 self.assertEqual(before, self.snapshot())
 
     def test_gate_templates_and_skill_aliases_match_canonical_owners(self):

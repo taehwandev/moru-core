@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -118,26 +119,26 @@ class NativeRuntimeStatusTests(unittest.TestCase):
             (self.local / name).write_text(json.dumps({key: "not a list"}))
         self.assertEqual(0, self.parity(native_only=True).returncode)
 
-    def test_missing_state_initializes_in_python_then_uses_native(self):
+    def test_missing_state_initializes_without_python(self):
         other = self.base / "unprepared"
         other.mkdir()
-        done = invoke(self.entry, self.base, other, PATH=str(self.empty))
-        self.assertEqual(127, done.returncode)
-        self.assertFalse((other / ".moru").exists())
-        reference = invoke(self.entry, self.base, other, backend="python")
         actual = invoke(self.entry, self.base, other, PATH=str(self.empty))
+        self.assertEqual(0, actual.returncode)
+        self.assertTrue((other / ".moru/.state.lock.lock").is_file())
+        reference = invoke(self.entry, self.base, other, backend="python")
         self.assertEqual(comparable(reference), comparable(actual))
         self.assertFalse(json.loads(actual.stdout)["registry_present"])
 
-    def test_each_missing_lock_is_left_for_python_creation(self):
+    def test_each_missing_lock_is_created_without_python(self):
         for name in (".state.lock.lock", ".run-registry.json.lock", ".scheduler.json.lock", ".events.json.lock"):
             with self.subTest(name=name):
                 lock = self.local / name
                 lock.unlink()
-                self.assertEqual(127, invoke(self.entry, self.base, self.project, PATH=str(self.empty)).returncode)
-                self.assertFalse(lock.exists())
-                self.assertEqual(0, self.parity().returncode)
+                actual = invoke(self.entry, self.base, self.project, PATH=str(self.empty))
+                self.assertEqual(0, actual.returncode)
                 self.assertTrue(lock.is_file())
+                reference = invoke(self.entry, self.base, self.project, backend="python")
+                self.assertEqual(comparable(reference), comparable(actual))
 
     def test_typed_labels_and_hashable_nonstring_run_states_stay_native(self):
         (self.local / "scheduler.json").write_text(
@@ -161,6 +162,12 @@ class NativeRuntimeStatusTests(unittest.TestCase):
         }, snapshot["task_counts"])
         self.assertEqual({"inf": 1, "nan": 1, "1e-07": 1, "-inf": 1, "1.0": 1}, snapshot["events"])
         self.assertEqual(before, state_hashes(self.project))
+
+    def test_project_local_linked_state_uses_existing_locks(self):
+        relocated = self.project / "local-state"
+        self.local.rename(relocated)
+        self.local.symlink_to(relocated, target_is_directory=True)
+        self.assertEqual(0, self.parity(native_only=True).returncode)
 
     def test_known_syntax_and_nonobject_state_count_as_empty_without_python(self):
         (self.local / "scheduler.json").write_text("{malformed")
@@ -272,6 +279,29 @@ class NativeRuntimeStatusTests(unittest.TestCase):
                 fcntl.flock(outer, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 fcntl.flock(outer, fcntl.LOCK_UN)
         self.assertEqual(0, self.parity(native_only=True).returncode)
+
+    def test_trends_tolerate_unusable_evidence_and_older_optional_databases(self):
+        run = self.local / "runs/example"
+        run.mkdir(parents=True)
+        preflight = run / "preflight.json"
+        preflight.write_text(json.dumps({
+            "timestamp": "2026-11-01T00:00:00Z",
+            "runtime_session": {"runtime": "codex", "session_id": str(uuid.uuid4())},
+        }))
+        codex = self.base / "old-codex.sqlite"
+        spill = self.base / "old-spill.sqlite"
+        for path in (codex, spill):
+            sqlite3.connect(path).close()
+        args = ["--project", str(self.project), "--efficiency-trends",
+                "--codex-db", str(codex), "--spill-db", str(spill)]
+        for gate_text in ("{}", "{", "[]"):
+            with self.subTest(gate_text=gate_text):
+                (run / "gate-evidence.json").write_text(gate_text)
+                reference = invoke(self.entry, self.base, self.project, args, backend="python")
+                native = invoke(self.entry, self.base, self.project, args, PATH=str(self.empty))
+                self.assertEqual((0, b""), (native.returncode, native.stderr))
+                expected = normalize_output(reference.stdout, "trends")
+                self.assertEqual(expected, normalize_output(native.stdout, "trends"))
 
     def test_snapshot_installer_uses_its_own_frozen_source(self):
         root = self.base / "frozen-installer"

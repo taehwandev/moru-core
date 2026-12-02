@@ -57,15 +57,16 @@ impl TrendSqlite {
     fn spill(connection: &Connection, wanted: &HashSet<&str>) -> Option<Value> {
         // Keep exactly the reference query and row order. Equal event timestamps
         // are stable-sorted by the caller, so scan order affects the final model.
-        let mut statement = connection
-            .prepare(
+        let mut statement = match connection.prepare(
                 "SELECT run_id, created_at, COALESCE(model, ''), \
                  (COALESCE(accounting_uncached_input_tokens, 0)*1.0 + COALESCE(accounting_cache_creation_input_tokens, 0)*1.25 + \
                  COALESCE(accounting_cache_read_input_tokens, 0)*0.1 + COALESCE(output_tokens, 0)*1.0), \
                  COALESCE(total_tokens, 0), COALESCE(accounting_reasoning_output_tokens, 0) \
                  FROM token_usage_events WHERE run_id IS NOT NULL",
-            )
-            .ok()?;
+            ) {
+            Ok(statement) => statement,
+            Err(error) => return missing_schema(error),
+        };
         let mut query = statement.query([]).ok()?;
         let mut rows = Vec::new();
         let mut budget = 0;
@@ -96,6 +97,21 @@ impl TrendSqlite {
             )?;
         }
         Some(json!({"rows": rows}))
+    }
+}
+
+fn missing_schema(error: rusqlite::Error) -> Option<Value> {
+    // Older optional stores may predate these tables or columns. Python's
+    // SQLite reader reports an empty dataset for that SQL error.
+    match error {
+        rusqlite::Error::SqliteFailure(_, Some(message))
+        | rusqlite::Error::SqlInputError { msg: message, .. }
+            if message.starts_with("no such table: ")
+                || message.starts_with("no such column: ") =>
+        {
+            Some(json!({"rows": []}))
+        }
+        _ => None,
     }
 }
 

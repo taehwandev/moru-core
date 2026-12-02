@@ -52,10 +52,6 @@ impl StatusSnapshot {
         })
     }
 
-    pub(crate) fn supported(values: &[Value; 3]) -> bool {
-        Self::aggregate(values).is_some()
-    }
-
     pub(crate) fn active_runs(values: &[Value; 3]) -> Option<usize> {
         // Validate the complete snapshot because the reference can fail on
         // scheduler or event data even when its caller uses only the count.
