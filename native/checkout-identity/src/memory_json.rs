@@ -55,14 +55,22 @@ impl MemoryJson {
         let text = Self::canonical(&Value::Object(fields))?;
         Some(format!("{:x}", Sha256::digest(text.as_bytes())))
     }
+    pub(crate) fn command_output(value: &Value) -> Option<String> {
+        Self::render(value, true)
+    }
+
     fn canonical(value: &Value) -> Option<String> {
+        Self::render(value, false)
+    }
+
+    fn render(value: &Value, command_output: bool) -> Option<String> {
         match value {
             Value::String(text) => serde_json::to_string(text).ok(),
             Value::Array(values) => Some(format!(
                 "[{}]",
                 values
                     .iter()
-                    .map(Self::canonical)
+                    .map(|value| Self::render(value, command_output))
                     .collect::<Option<Vec<_>>>()?
                     .join(", ")
             )),
@@ -75,13 +83,15 @@ impl MemoryJson {
                         .map(|key| Some(format!(
                             "{}: {}",
                             serde_json::to_string(key).ok()?,
-                            Self::canonical(&values[key])?
+                            Self::render(&values[key], command_output)?
                         )))
                         .collect::<Option<Vec<_>>>()?
                         .join(", ")
                 ))
             }
-            _ => None, // Valid digest fields contain only strings and containers.
+            Value::Null | Value::Bool(_) if command_output => Some(value.to_string()),
+            Value::Number(number) if command_output && !number.is_f64() => Some(number.to_string()),
+            _ => None, // Digest fields use strings and containers; command output also declines floats.
         }
     }
 }

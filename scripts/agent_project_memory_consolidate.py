@@ -378,9 +378,29 @@ def findings(records: list[dict[str, Any]], unreadable: int, *, today: date,
     return report
 
 
+_STORE_SCAN_BINDING = _context_binding(scan_records)
+
+
 def consolidate(project: Path, *, today: date | None = None,
                 within_days: int = DEFAULT_WITHIN_DAYS) -> dict[str, Any]:
     """Scan one repository's store and report what needs a decision."""
+    if (today is None and type(within_days) is int and 0 <= within_days
+            and date is _NATIVE_DATE and timedelta is _NATIVE_DELTA
+            and _date_entry_profile() and _native_relation_profile()
+            and _context_bound(scan_records, _STORE_SCAN_BINDING)):
+        from agent_project_memory import store_dir
+        from support.native_memory import store_profile
+        current = date.today()
+        try:
+            horizon = current + timedelta(days=within_days)
+        except OverflowError:
+            horizon = None  # The compatibility path preserves validation order.
+        if horizon is not None:
+            result = store_profile("consolidate", store_dir(project),
+                review={"today": current.isoformat(), "horizon": horizon.isoformat(),
+                        "render_days": within_days, "statuses": sorted(RECALLABLE_STATUSES)})
+            if type(result) is dict and set(result) == {"report"} and type(result["report"]) is dict:
+                return result["report"]
     records, unreadable = scan_records(project)
     return findings(records, unreadable, today=today or date.today(), within_days=within_days)
 

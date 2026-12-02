@@ -22,6 +22,9 @@ mod experience_fixture;
 #[path = "memory_experience_records.rs"]
 mod experience_records;
 
+#[path = "memory_store_profiles.rs"]
+mod store_profiles;
+
 pub(crate) struct MemoryProcess;
 impl MemoryProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
@@ -45,6 +48,8 @@ impl MemoryProcess {
             .and_then(|payload| {
                 if operation == "capture-inputs" {
                     MemoryRecord::capture_inputs(&payload)
+                } else if operation.starts_with("store-") {
+                    store_profiles::evaluate(operation, payload)
                 } else if operation == "experience-metrics" {
                     experience::ExperienceMetrics::evaluate(&payload)
                 } else if operation == "experience-recall-metrics" {

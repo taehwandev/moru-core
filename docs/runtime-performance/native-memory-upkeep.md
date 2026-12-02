@@ -175,3 +175,19 @@ during the request pass their controls. Command quoting retains spaces, quotes,
 Unicode and newline behavior. The rebuilt 628-input debug receipt is bound to
 the synchronized main base. No release, installation, Linux or timing claim is
 added; command assembly and custom/legacy rendering remain Python-owned.
+
+## Store-backed command profiles
+
+Project-memory approve can render validated records using the existing Rust
+record reader and sorted JSON encoder. History combines the store scan and
+replacement-chain projection. Lexical recall combines scan, ranking and
+replacement preview while Python still checks source freshness. Analysis
+recall combines scan and candidate selection while Python still verifies
+the evidence inputs. Consolidation combines scan, review, grouping and report
+projection, including the unreadable count. The bounded recall renderer used by
+memory closeout can return JSON lines directly from the existing context
+probe.
+
+The profiles are read-only. Unsupported stores, older probes and incompatible
+requests retain the prior Python-backed behavior. Task start still does not
+scan or inject project memory.

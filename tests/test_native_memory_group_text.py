@@ -194,7 +194,7 @@ class NativeMemoryGroupTextTests(unittest.TestCase):
         operations=[c.args[1] for c in requested.call_args_list]
         self.assertEqual(["report-text-groups"],operations)
 
-    def test_real_store_cli_uses_raw_grouping_and_preserves_store_bytes(self):
+    def test_real_store_cli_fuses_scan_and_grouping_and_preserves_store_bytes(self):
         from datetime import date
         directory=self.base/"cli-records";directory.mkdir()
         rows=[row("a"*16,"ΟΣ!",schema_version=1),row("b"*16,"ος",schema_version=1)]
@@ -214,5 +214,5 @@ class NativeMemoryGroupTextTests(unittest.TestCase):
         self.assertEqual(0,result)
         self.assertEqual(expected,json.loads(output.getvalue()))
         self.assertEqual([],calls)
-        self.assertEqual(["scan","report-text-groups"],[c.args[1] for c in requested.call_args_list])
+        self.assertEqual(["store-consolidate"],[c.args[1] for c in requested.call_args_list])
         self.assertEqual(before,{p.name:p.read_bytes() for p in directory.iterdir()})

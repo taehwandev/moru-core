@@ -12,7 +12,11 @@ const OPTIONAL: [&str; 2] = ["applies_when", "not_when"];
 impl MemoryContext {
     pub(crate) fn evaluate(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
-        if object.len() != 6 || object.get("unicode")?.as_str()? != MemoryTerms::version() {
+        let render = object.contains_key("render");
+        if object.len() != 6 + usize::from(render)
+            || (render && !object.get("render")?.as_bool()?)
+            || object.get("unicode")?.as_str()? != MemoryTerms::version()
+        {
             return None;
         }
         let records = object.get("records")?.as_array()?;
@@ -23,6 +27,13 @@ impl MemoryContext {
             records,
         )?;
         let projected = Self::project(records, &indices, object.get("limits")?)?;
+        if render {
+            let lines: Vec<_> = projected
+                .into_iter()
+                .map(|(_, text)| format!("- {text}"))
+                .collect();
+            return Some(json!({"lines":lines}));
+        }
         let items: Vec<_> = projected.into_iter().map(|(fields, _)| fields).collect();
         Some(json!({"items": items}))
     }

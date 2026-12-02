@@ -564,6 +564,12 @@ def _analysis_selection(project, scope, binding):
                and all(_context_bound(globals().get(name), mark)
                        for name, mark in _ANALYSIS_SELECTION_BINDINGS.items()))
     if trusted and type(scope) is str and SCOPE_RE.fullmatch(scope):
+        from support.native_memory import store_items
+        if _context_bound(scan_records, _STORE_SCAN_BINDING):
+            selected = store_items("analysis", store_dir(project),
+                scope=scope, today=date.today().isoformat(), binding=binding)
+            if selected is not None:
+                return selected
         from support.native_memory_analysis import NativeMemoryAnalysis
         today = date.today()
         records = scan_records(project)[0]
@@ -723,6 +729,7 @@ def _context_bound(func, mark):
             and all(current[key] is value for key, value in keywords.items()))
 
 
+_STORE_SCAN_BINDING = _context_binding(scan_records)
 _CONTEXT_DATE = date
 _CAPTURE_INPUTS_BINDING = _context_binding(_capture_inputs_reference)
 _CAPTURE_SHA256 = hashlib.sha256
@@ -745,6 +752,26 @@ _CONTEXT_BINDINGS = {name:_context_binding(globals()[name])
 _ANALYSIS_SELECTION_STATUSES = RECALLABLE_STATUSES
 _ANALYSIS_SELECTION_BINDINGS = {name:_context_binding(globals()[name]) for name in
     ("_recall", "_recall_reference", "_analysis_candidates", "_analysis_candidates_reference", "_terms", "_relevance")}
+
+
+def _cli_recall(project, args):
+    from support.native_memory import store_profile
+    selected = None
+    if SCOPE_RE.fullmatch(args.scope):
+        selected = store_profile("recall", store_dir(project),
+            scope=args.scope, today=date.today().isoformat(),
+            context=" ".join((args.request, args.target_summary, *args.target_path)))
+    blobs = {}
+    if (type(selected) is dict and set(selected) == {"items"} and type(selected["items"]) is list
+            and all(type(item) is list and len(item) == 2 and all(type(part) is dict for part in item)
+                    for item in selected["items"])):
+        return [{**record, **previous, **_source_status(project, record, blobs)}
+                for record, previous in selected["items"]]
+    records = scan_records(project)[0]
+    by_id = {record["id"]: record for record in records}
+    return [{**record, **_previously(record, by_id), **_source_status(project, record, blobs)}
+            for record in _recall(project, args.scope, records=records, request=args.request,
+                                  target_summary=args.target_summary, target_paths=tuple(args.target_path))]
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -791,11 +818,20 @@ def _main(argv: list[str] | None = None) -> int:
                               applies_when=args.applies_when, not_when=args.not_when,
                               analysis_question=args.analysis_question, analysis_context=args.analysis_context)
         elif args.command == "approve":
+            from support.native_memory import store_profile
+            native = store_profile("approve", _record_path(project, args.id))
+            if type(native) is dict and set(native) == {"text"} and type(native["text"]) is str:
+                print(native["text"])
+                return 0
             result = _existing(project, args.id)[1]
         elif args.command == "retire":
             result = _retire(project, args.id)
         elif args.command == "history":
-            result = _history(project, args.id)
+            from support.native_memory import store_items
+            result = store_items("history", _record_path(project, args.id).parent,
+                record_id=args.id, fields=_HISTORY_FIELDS)
+            if result is None:
+                result = _history(project, args.id)
         elif args.command == "consolidate":
             # Imported here: the rules module imports this one.
             from agent_project_memory_consolidate import consolidate
@@ -806,13 +842,7 @@ def _main(argv: list[str] | None = None) -> int:
                 raise ValueError("analysis lookup cannot be mixed with lexical recall options")
             result = _analysis_recall(project, args.scope, args.analysis_question, args.analysis_context)
         else:
-            blobs: dict[str, str] = {}
-            records = scan_records(project)[0]
-            by_id = {record["id"]: record for record in records}
-            result = [{**record, **_previously(record, by_id), **_source_status(project, record, blobs)}
-                      for record in _recall(project, args.scope, records=records, request=args.request,
-                                            target_summary=args.target_summary,
-                                            target_paths=tuple(args.target_path))]
+            result = _cli_recall(project, args)
     except (OSError, ValueError) as error:
         parser.exit(2, f"project memory: {error}\n")
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))

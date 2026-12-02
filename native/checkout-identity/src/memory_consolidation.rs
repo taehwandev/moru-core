@@ -41,6 +41,60 @@ impl MemoryConsolidation {
         }
     }
 
+    pub(super) fn store_report(payload: &Value, unreadable: &Value) -> Option<Value> {
+        if payload.as_object()?.len() != 3
+            || payload.get("unicode")?.as_str()? != MemoryTerms::version()
+        {
+            return None;
+        }
+        let review = payload.get("review")?;
+        let records = payload.get("records")?.as_array()?;
+        let rows: Vec<_> = records
+            .iter()
+            .map(|row| {
+                json!({
+                    "id":row["id"], "scope":row["scope"], "status":row["status"],
+                    "body":row["body"], "source":row["source"], "review":row["review_on"],
+                    "replaces":row["replaces"]
+                })
+            })
+            .collect();
+        let mut plan = Self::report_plan(&rows, review)?;
+        let mut report = plan.as_object_mut()?.remove("group_entries")?;
+        let dates = plan.get("date_entries")?;
+        report["expired"] = dates.get("expired")?.clone();
+        report["expiring"] = dates.get("expiring")?.clone();
+        report["unfinished_replacements"] = plan.get("replacement_entries")?.clone();
+        let by_id: BTreeMap<_, _> = records
+            .iter()
+            .filter_map(|row| Some((row["id"].as_str()?, row)))
+            .collect();
+        for key in ["expired", "expiring", "unfinished_replacements"] {
+            Self::restore_conditions(report.get_mut(key)?, &by_id)?;
+        }
+        for key in ["duplicate_groups", "shared_source_groups"] {
+            for group in report.get_mut(key)?.as_array_mut()? {
+                Self::restore_conditions(group.get_mut("records")?, &by_id)?;
+            }
+        }
+        report["today"] = review.get("today")?.clone();
+        report["within_days"] = review.get("render_days")?.clone();
+        report["unreadable"] = unreadable.clone();
+        Some(json!({"report":report}))
+    }
+
+    fn restore_conditions(entries: &mut Value, records: &BTreeMap<&str, &Value>) -> Option<()> {
+        for entry in entries.as_array_mut()? {
+            let row = records.get(entry["id"].as_str()?)?;
+            for key in ["applies_when", "not_when"] {
+                if let Some(value) = row.get(key) {
+                    entry[key] = value.clone();
+                }
+            }
+        }
+        Some(())
+    }
+
     fn report_plan(records: &[Value], review: &Value) -> Option<Value> {
         let review = review.as_object()?;
         let render_days = review.get("render_days").map(Value::as_u64);

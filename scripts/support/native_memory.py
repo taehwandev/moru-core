@@ -120,3 +120,20 @@ class NativeMemory:
         if type(value) is dict:
             return all(type(key) is str and NativeMemory._ordinary(item, depth+1) for key,item in value.items())
         return False
+
+
+def store_profile(operation, path, **fields):
+    if type(path) is not type(Path()):
+        return None
+    try:
+        return NativeProbe.request("--memory-probe", "store-" + operation,
+            {"unicode": unicodedata.unidata_version, "path": str(path), **fields})
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+def store_items(operation, path, **fields):
+    result = store_profile(operation, path, **fields)
+    if (type(result) is dict and set(result) == {"items"} and type(result["items"]) is list
+            and all(type(item) is dict and type(item.get("id")) is str for item in result["items"])):
+        return result["items"]
+    return None

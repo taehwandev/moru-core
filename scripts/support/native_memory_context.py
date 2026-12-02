@@ -45,8 +45,16 @@ class NativeMemoryContext:
             result = NativeProbe.request("--memory-probe", "recall-context", {
                 "unicode": unicodedata.unidata_version, "scope": scope, "today": today.isoformat(),
                 "records": records, "context": " ".join((request, summary, *map(str, paths))),
-                "limits": limits})
+                "limits": limits, "render": True})
         except (OSError, ValueError, RuntimeError):
+            return None, True
+        if type(result) is dict and set(result) == {"lines"}:
+            lines = result["lines"]
+            if (type(lines) is list and len(lines) <= limits["items"]
+                    and all(type(line) is str and line.startswith("- {") and line.endswith("}")
+                            and "\n" not in line and "\r" not in line for line in lines)
+                    and sum(len(line) - 2 for line in lines) <= limits["chars"]):
+                return lines, True
             return None, True
         if type(result) is not dict or set(result) != {"items"} or type(result["items"]) is not list:
             return None, True
