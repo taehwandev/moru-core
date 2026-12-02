@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from typing import Any
 
 from figma_native_probe import request as _probe
@@ -14,6 +15,8 @@ _SIGNATURE_FIELDS = (
     "strokeWeight", "strokeAlign", "individualStrokeWeights", "cornerRadius",
     "rectangleCornerRadii", "effects", "opacity", "blendMode", "fillGeometry", "strokeGeometry",
 )
+_INVENTORY_FIELDS = ("dedupKey", "id", "type", "imageRefs", "name", "nearestComponentName")
+_ANCESTRY_FIELDS = ("id", "name", "componentId")
 
 
 def _native_assets(operation: str, payload: Any) -> list[dict[str, Any]] | None:
@@ -58,8 +61,10 @@ def _pick_representative_name(names: list[str], nearest_names: list[str]) -> str
 
 
 def _build_asset_inventory(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if type(candidates) is list and candidates and len(candidates) <= 32000:
-        assets = _native_assets("figma-asset-inventory", candidates)
+    if type(candidates) is list and 0 < len(candidates) <= 32000 and all(type(row) is dict for row in candidates):
+        # Geometry, export settings and render ancestors do not affect grouping.
+        payload = [{key: row[key] for key in _INVENTORY_FIELDS if key in row} for row in candidates]
+        assets = _native_assets("figma-asset-inventory", payload)
         if assets is not None:
             return assets
     return _build_asset_inventory_reference(candidates)
@@ -114,20 +119,53 @@ def _summarize_asset_candidates(nodes: list[dict[str, Any]]) -> list[dict[str, A
     return _summarize_asset_candidates_reference(nodes) if assets is None else assets
 
 
+def _ancestry_document(node: Any) -> Any:
+    if type(node) is not dict:
+        return node
+    projected = {key: node[key] for key in _ANCESTRY_FIELDS if key in node}
+    if "children" in node:
+        children = node["children"]
+        projected["children"] = (
+            [_ancestry_document(child) for child in children if isinstance(child, dict)]
+            if type(children) is list else children
+        )
+    return projected
+
+
+def _candidate_batches(nodes: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    assets = _native_assets("figma-asset-candidates", nodes) if len(nodes) <= 32000 else None
+    if assets is not None or len(nodes) <= 1:
+        return assets
+    midpoint = len(nodes) // 2
+    left = _candidate_batches(nodes[:midpoint])
+    if left is None:
+        return None
+    right = _candidate_batches(nodes[midpoint:])
+    return None if right is None else left + right
+
+
 def _native_asset_candidates(
     nodes: list[dict[str, Any]],
     *,
     documents: dict[str, dict[str, Any]] | None = None,
     component_labels: dict[str, str] | None = None,
 ) -> list[dict[str, Any]] | None:
-    if type(nodes) is not list or not nodes or len(nodes) > 32000 or any(type(node) is not dict for node in nodes):
+    if (os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(nodes) is not list
+            or not nodes or any(type(node) is not dict for node in nodes)):
         return None
     fields = ("id", "exportSettings", *_SIGNATURE_FIELDS)
     projected = [{key: node[key] for key in fields if key in node} for node in nodes]
-    payload = projected if documents is None else {
-        "nodes": projected, "documents": documents, "component_labels": component_labels or {},
-    }
-    return _native_assets("figma-asset-candidates", payload)
+    if documents is None:
+        return _candidate_batches(projected)
+    if len(nodes) > 32000:
+        return None
+    try:
+        ancestry = {key: _ancestry_document(node) for key, node in documents.items()}
+    except RecursionError:
+        return None
+    return _native_assets("figma-asset-candidates", {
+        "nodes": projected, "documents": ancestry, "component_labels": component_labels or {},
+    })
 
 
 def _summarize_asset_candidates_reference(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:

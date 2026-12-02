@@ -3,7 +3,7 @@
 //! callers/tests: MemoryProcess analysis dispatch and memory_analysis_tests;
 //! verification: Python _analysis_binding and _analysis_recall candidate parity.
 use crate::{memory_recall::MemoryRecall, memory_terms::MemoryTerms, python_text::PythonText};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 const MAX_ANALYSIS_CHARS: usize = 300;
 
@@ -15,8 +15,33 @@ impl MemoryAnalysis {
             "analysis-binding" => Self::binding(payload),
             "analysis-candidates" => Self::candidates(payload),
             "analysis-recall" => Self::shortlist(payload),
+            "analysis-output" => Self::output(payload),
             _ => None,
         }
+    }
+
+    fn output(payload: &Value) -> Option<Value> {
+        let object = payload.as_object()?;
+        if object.len() != 2 || object.get("unicode")?.as_str()? != MemoryTerms::version() {
+            return None;
+        }
+        let mut projected = Vec::new();
+        for row in object.get("records")?.as_array()? {
+            let row = row.as_object()?;
+            let mut item = Map::new();
+            for key in ["id", "digest", "body", "source", "applies_when", "not_when"] {
+                if let Some(value) = row.get(key) {
+                    value.as_str()?;
+                    item.insert(key.to_owned(), value.clone());
+                }
+            }
+            item.insert("analysis_status".to_owned(), json!("candidate_only"));
+            // Compact JSON omits one space after each colon and each comma.
+            let compact = serde_json::to_string(&item).ok()?;
+            let size = compact.chars().count() + item.len() * 2 - 1;
+            projected.push(json!({"item":item,"size":size}));
+        }
+        Some(json!({"rows":projected}))
     }
 
     fn shortlist(payload: &Value) -> Option<Value> {

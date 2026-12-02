@@ -1865,6 +1865,7 @@ class NativeCompletionTests(unittest.TestCase):
                 '  }";', "}", ".unfinished {", "  // }", "  color: blue;",
             ],
             ["'unterminated", ".kept {", "  color: blue;", "}"],
+            ["/* unterminated " * 80, ".kept {", "  color: blue;", "}"],
             [],
         ]
         for suffix in (".css", ".scss", ".sass"):
@@ -1878,6 +1879,7 @@ class NativeCompletionTests(unittest.TestCase):
             self.assertEqual([6, 4, 3], [block["span"] for blocks in expected[:2] for block in blocks])
             self.assertEqual(80, len(expected[1][0]["label"]))
             self.assertEqual([2], [block["line"] for block in expected[2]])
+            self.assertEqual([3], [block["span"] for block in expected[3]])
 
     def test_structure_python_declarations_match_unicode_regex_profile(self):
         lines = [
@@ -2336,11 +2338,14 @@ class NativeCompletionTests(unittest.TestCase):
         other.write_text(f"{doctor.MANAGED_BEGIN}\n{doctor.MANAGED_END}\n")
         agents.unlink()
         agents.symlink_to(other)
-        declined = self.raw("doctor-project", payload)
-        self.assertEqual((125, b"", b""), (declined.returncode, declined.stdout, declined.stderr))
-        with patch.dict(os.environ, self.env, clear=True):
-            instructions = doctor.inspect_project_health(self.project)["instructions"]
-        self.assertEqual({"agents_md_present": True, "managed_routing_block": True}, instructions)
+        with patch.dict(os.environ, {**self.env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
+            reference = doctor.inspect_project_health(self.project)
+        self.assertEqual({"agents_md_present": True, "managed_routing_block": True},
+                         reference["instructions"])
+        with patch.dict(os.environ, self.env, clear=True), patch.object(
+            doctor, "_inspect_project_files", side_effect=AssertionError("Python re-read instructions"),
+        ):
+            self.assertEqual(reference, doctor.inspect_project_health(self.project))
 
     def test_doctor_node_manifest_scan_preserves_permission_deduplication_and_errors(self):
         (self.project / "package.json").write_text('{"scripts":{"test":"root","install":"other"}}')
@@ -3574,6 +3579,15 @@ class NativeCompletionTests(unittest.TestCase):
         self.assertEqual((0, b"no pending publication\n", b""), invoke(empty=True))
         self.assertEqual(invoke("python"), invoke(empty=True))
         run.evidence.with_name("continuation.json").write_text("{")
+        self.assertEqual(invoke("python"), invoke(empty=True))
+        # An invalid continuation cannot hide a pending item in a valid receipt.
+        record["items"][0]["state"] = "pending"
+        receipt.write_text(json.dumps(record))
+        self.assertEqual(owed, invoke("python"))
+        self.assertEqual(owed, invoke(empty=True))
+        # A Python-compatible but unsupported JSON profile still delegates.
+        run.evidence.with_name("continuation.json").write_text(
+            json.dumps({"opaque": "\ud800"}), encoding="utf-8")
         self.assertEqual(invoke("python"), invoke())
         self.assertEqual(127, invoke(empty=True)[0])
 
@@ -3615,12 +3629,22 @@ class NativeCompletionTests(unittest.TestCase):
                 self.assertEqual(before, (run.evidence.read_bytes(), path.read_bytes()))
                 self.assertFalse(run.evidence.with_name("pending-publication.json").exists())
                 if effect == "git_write":
-                    run.evidence.write_bytes(b"{corrupt")
-                    declined = subprocess.run(args, capture_output=True, timeout=15,
-                                              env={**self.env, "PATH": str(self.empty)})
-                    self.assertEqual(127, declined.returncode)
-                    self.assertEqual(b"{corrupt", run.evidence.read_bytes())
-                    self.assertEqual(before[1], path.read_bytes())
+                    for rejected in (b"{corrupt", b"[]", None):
+                        with self.subTest(preflight=rejected):
+                            if rejected is None:
+                                run.evidence.unlink()
+                            else:
+                                run.evidence.write_bytes(rejected)
+                            reference = subprocess.run(args, capture_output=True, timeout=15,
+                                                       env={**self.env, "MORU_LAUNCHER_BACKEND": "python"})
+                            native = subprocess.run(args, capture_output=True, timeout=15,
+                                                    env={**self.env, "PATH": str(self.empty)})
+                            self.assertEqual((0, b"no pending publication\n", b""),
+                                             (reference.returncode, reference.stdout, reference.stderr))
+                            self.assertEqual((0, reference.stdout, b""),
+                                             (native.returncode, native.stdout, native.stderr))
+                            self.assertEqual(rejected, run.evidence.read_bytes() if run.evidence.exists() else None)
+                            self.assertEqual(before[1], path.read_bytes())
 
     def test_legacy_local_settlement_launcher_needs_git_but_no_python_or_registry(self):
         def git(*args):
@@ -3762,11 +3786,10 @@ class NativeCompletionTests(unittest.TestCase):
         receipt.write_bytes(b"\xff")
         self.assertEqual(["receipt (unreadable)"], compare(False))
         self.assertEqual(list(dict.fromkeys(names)), compare(True))
-        receipt.write_bytes(b"")
-        result = self.raw("pending-publication-status", {"evidence": str(evidence), "declared": []})
-        self.assertEqual((125, b"", b""), (result.returncode, result.stdout, result.stderr))
-        with patch.dict(os.environ, self.env, clear=True):
-            self.assertEqual(["receipt (unreadable)"], outstanding(self.project, evidence))
+        for invalid in (b"", b'{"items": [}', b'{} trailing'):
+            receipt.write_bytes(invalid)
+            self.assertEqual(["receipt (unreadable)"], compare(False))
+            self.assertEqual(list(dict.fromkeys(names)), compare(True))
         record = {"schema_version": 2, "run_id": run.name, "base_head": "base",
                   "evidence_sha256": hashlib.sha256(evidence.read_bytes()).hexdigest(),
                   "items": [{"checkpoint": "publication.integrate/main", "state": "pending"},
@@ -3775,9 +3798,34 @@ class NativeCompletionTests(unittest.TestCase):
         receipt.write_text(json.dumps(record), encoding="utf-8")
         self.assertEqual(["publication.integrate/main", "publication.integrate/main",
                           "publication.push", "publication.pull-request/main"], compare(True))
+        receipt.write_text(json.dumps({**record, "opaque": [2**100, 1.5, float("nan")]}), encoding="utf-8")
+        self.assertEqual(["publication.integrate/main", "publication.integrate/main",
+                          "publication.push", "publication.pull-request/main"], compare(True))
+        receipt.write_text(json.dumps({**record, "schema_version": 2.0}), encoding="utf-8")
+        self.assertEqual(["receipt (foreign or malformed)"], compare(False))
+        receipt.write_text(json.dumps({**record, "opaque": 2**100}), encoding="utf-8")
         evidence.write_bytes(b"changed")
         self.assertEqual(["receipt (foreign or malformed)"], compare(False))
         self.assertEqual(list(dict.fromkeys(names)), compare(True))
+
+    def test_pending_publication_status_probe_uses_relative_evidence_with_lexical_binding(self):
+        run = self.project / "relative run"
+        run.mkdir()
+        evidence = run / "preflight.json"
+        receipt = run / "pending-publication.json"
+        evidence.write_bytes(b"fixture")
+        receipt.write_text(json.dumps({
+            "schema_version": 1, "run_id": run.name, "base_head": "base",
+            "evidence_sha256": hashlib.sha256(evidence.read_bytes()).hexdigest(),
+            "items": [{"checkpoint": "publication.commit", "state": "pending"}],
+        }), encoding="utf-8")
+        request = {"evidence": str(evidence.relative_to(self.project)), "declared": ["publication.push"]}
+        before = evidence.read_bytes(), receipt.read_bytes()
+        expected = self.check("pending-publication-status", {**request, "evidence": str(evidence)})
+        self.assertEqual(["publication.commit", "publication.push"], expected["owed"])
+        self.assertEqual(expected, self.check("pending-publication-status", request))
+        self.assertEqual(125, self.raw("pending-publication-status", {**request, "evidence": evidence.name}).returncode)
+        self.assertEqual(before, (evidence.read_bytes(), receipt.read_bytes()))
 
     def test_pending_publication_reads_verify_raw_evidence_and_keep_reference_fallback(self):
         run = self.base / "run-fixture"

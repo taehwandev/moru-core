@@ -96,11 +96,18 @@ impl Verification {
         paths: Vec<String>,
         mut collected: TargetCollector,
     ) -> Option<Self> {
-        // Batches above 64 selectors require multi-batch Python verification receipt handling.
-        if collected.selectors.len() > RUNNER_SELECTOR_LIMIT {
-            return None;
-        }
         let selectors: Vec<String> = collected.selectors.into_iter().collect();
+        let batch_len = selectors.len().min(RUNNER_SELECTOR_LIMIT);
+        if selectors.len() > batch_len {
+            VerificationRender::push_omission(
+                &mut collected.omissions,
+                &mut collected.seen,
+                "batch_limit",
+                "",
+                "exceeds_runner_64_selector_limit",
+                Some(selectors.len() - batch_len),
+            );
+        }
         let modules: Vec<String> = collected.modules.into_iter().collect();
         let compile: Vec<String> = collected.compile.into_iter().collect();
         let compile_batch_len = compile.len().min(COMPILE_TARGET_LIMIT);
@@ -126,9 +133,9 @@ impl Verification {
         Some(Self {
             paths,
             modules,
-            next_batch: selectors.clone(),
+            next_batch: selectors[..batch_len].to_vec(),
+            remaining_selectors: selectors[batch_len..].to_vec(),
             selectors,
-            remaining_selectors: Vec::new(),
             omissions: collected.omissions,
             coverage_note,
             commands,
@@ -375,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn selector_count_above_64_falls_back_to_none() {
+    fn selector_count_above_64_retains_all_batches() {
         let build = |count: usize| {
             let mut collector = TargetCollector::default();
             for i in 0..count {
@@ -385,6 +392,9 @@ mod tests {
             Verification::from_collected(Path::new("/project"), Vec::new(), collector)
         };
         assert_eq!(build(RUNNER_SELECTOR_LIMIT).unwrap().selectors.len(), 64);
-        assert!(build(RUNNER_SELECTOR_LIMIT + 1).is_none());
+        let verification = build(RUNNER_SELECTOR_LIMIT + 1).unwrap();
+        assert_eq!(verification.next_batch.len(), 64);
+        assert_eq!(verification.remaining_selectors, ["test_case_64"]);
+        assert_eq!(verification.commands.len(), 2);
     }
 }

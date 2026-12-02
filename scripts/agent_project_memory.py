@@ -529,14 +529,19 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
         inputs = EvidenceInputs.capture(project.resolve(), [])
     except (OSError, ValueError, RuntimeError):
         return []  # Unavailable inputs never mean unchanged inputs.
+    projected = None
+    if APPLICABILITY_FIELDS is _CONTEXT_APPLICABILITY and _default_context_encoder():
+        from support.native_memory_analysis import project_output
+        projected = project_output(candidates)
     result, used, blobs = [], 2, {}
-    for record in candidates:
+    for index, record in enumerate(candidates):
         if record["analysis"]["inputs"] != inputs or _source_status(project, record, blobs).get("source_status") != "unchanged":
             continue
-        item = {key: record[key] for key in ("id", "digest", "body", "source", *APPLICABILITY_FIELDS)
-                if key in record}
-        item["analysis_status"] = "candidate_only"
-        size = len(json.dumps(item, ensure_ascii=False)) + (2 if result else 0)
+        if projected is None:
+            item, size = _analysis_output_reference(record)
+        else:
+            item, size = projected[index]["item"], projected[index]["size"]
+        size += 2 if result else 0
         if used + size > MAX_RECALL_CHARS:
             continue
         result.append(item)
@@ -544,6 +549,13 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
         if len(result) == MAX_RECALL_ITEMS:
             break
     return result
+
+
+def _analysis_output_reference(record):
+    item = {key: record[key] for key in ("id", "digest", "body", "source", *APPLICABILITY_FIELDS)
+            if key in record}
+    item["analysis_status"] = "candidate_only"
+    return item, len(json.dumps(item, ensure_ascii=False))
 
 
 def _analysis_selection(project, scope, binding):
@@ -666,12 +678,7 @@ def recall_lines(project: Path, scope: str, *,
     if records is None:
         records = scan_records(project)[0]
     trusted = (date is _CONTEXT_DATE and SCOPE_RE is _CONTEXT_SCOPE
-               and _context_bound(json.dumps, _CONTEXT_DUMPS)
-               and json.JSONEncoder is _CONTEXT_ENCODER
-               and json.JSONEncoder.item_separator is _CONTEXT_SEPARATORS[0]
-               and json.JSONEncoder.key_separator is _CONTEXT_SEPARATORS[1]
-               and all(_context_bound(getattr(json.JSONEncoder, name), mark)
-                       for name, mark in _CONTEXT_ENCODER_BINDINGS.items())
+               and _default_context_encoder()
                and APPLICABILITY_FIELDS is _CONTEXT_APPLICABILITY
                and all(_context_bound(globals().get(name), mark)
                        for name, mark in _CONTEXT_BINDINGS.items()))
@@ -689,6 +696,15 @@ def recall_lines(project: Path, scope: str, *,
             selected = _recall_reference(scope, today, records, request, target_summary, target_paths)
     return _recall_lines_reference(project, scope, records=records, request=request,
         target_summary=target_summary, target_paths=target_paths, _selected=selected)
+
+
+def _default_context_encoder():
+    return (_context_bound(json.dumps, _CONTEXT_DUMPS)
+            and json.JSONEncoder is _CONTEXT_ENCODER
+            and json.JSONEncoder.item_separator is _CONTEXT_SEPARATORS[0]
+            and json.JSONEncoder.key_separator is _CONTEXT_SEPARATORS[1]
+            and all(_context_bound(getattr(json.JSONEncoder, name), mark)
+                    for name, mark in _CONTEXT_ENCODER_BINDINGS.items()))
 
 
 def _context_binding(func):

@@ -54,7 +54,7 @@ fn execute(launcher: &OsString, args: &[OsString]) -> Option<(i32, String, bool)
                 if matches!(
                     e.kind(),
                     std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
+                ) || e.raw_os_error() == Some(libc::ELOOP) =>
             {
                 None
             }
@@ -68,7 +68,14 @@ fn execute(launcher: &OsString, args: &[OsString]) -> Option<(i32, String, bool)
     };
     let verification = Verification::discover(&project)?;
     if let Some(evidence) = evidence {
-        let text = selected(&project, &evidence, home, &parsed.format, &verification, &core)?;
+        let text = selected(
+            &project,
+            &evidence,
+            home,
+            &parsed.format,
+            &verification,
+            &core,
+        )?;
         input.commit();
         return Some((0, text, false));
     }
@@ -92,8 +99,20 @@ fn selected(
     core: &Path,
 ) -> Option<String> {
     let preflight_bytes = std::fs::read(&evidence).ok()?;
-    let preflight =
-        crate::python_json::PythonJson::parse(std::str::from_utf8(&preflight_bytes).ok()?)?;
+    let source = std::str::from_utf8(&preflight_bytes).ok()?;
+    if let Some(error) = unreadable_json(source) {
+        return Some(render_unreadable(
+            project.to_str()?,
+            evidence.to_str()?,
+            format,
+            error,
+        ));
+    }
+    let preflight = crate::python_json::PythonJson::parse(source)?;
+    // Active large selections still need Python's execution receipt reconciliation.
+    if !verification.remaining_selectors.is_empty() {
+        return None;
+    }
     let ledger = paths::NextPaths::ledger(evidence)?;
     let recorded = ledger::NextLedger::read(&evidence, &ledger, &preflight, &preflight_bytes)?;
     advice::NextAdvice::render(
@@ -105,6 +124,29 @@ fn selected(
         &home.join(".moru/bin/moru-hook"),
         &recorded,
         Some(core),
+    )
+}
+
+fn unreadable_json(source: &str) -> Option<&'static str> {
+    if source.starts_with('\u{feff}') {
+        Some("Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)")
+    } else if source.is_empty() {
+        Some("Expecting value: line 1 column 1 (char 0)")
+    } else {
+        None
+    }
+}
+
+fn render_unreadable(project: &str, evidence: &str, format: &str, error: &str) -> String {
+    if format == "json" {
+        let quote = |text: &str| serde_json::to_string(text).unwrap();
+        return format!(
+            "{{\"error\": {}, \"evidence\": {}, \"project\": {}, \"status\": \"unreadable_preflight\"}}\n",
+            quote(error), quote(evidence), quote(project)
+        );
+    }
+    format!(
+        "SUCCESS next (unreadable_preflight)\n- project: {project}\n- next step: start\n- copyable command: \n"
     )
 }
 

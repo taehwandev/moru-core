@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from figma_native_probe import request as _probe
@@ -10,20 +11,64 @@ __all__ = ["summarize_flow_interactions"]
 
 
 def summarize_flow_interactions(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if type(nodes) is list and len(nodes) <= 32000 and all(type(node) is dict for node in nodes):
+    if (os.environ.get("MORU_LAUNCHER_BACKEND") != "python" and type(nodes) is list
+            and all(type(node) is dict for node in nodes)):
         fields = ("id", "name", "transitionNodeID", "transitionDuration", "transitionEasing", "interactions")
         # Children are summarized separately. Do not encode their subtrees for every ancestor.
         payload = [{key: node[key] for key in fields if key in node} for node in nodes]
-        receipt = _probe("figma-prototype-interactions", payload, __file__)
-        if type(receipt) is dict and set(receipt) == {"interactions"} and type(receipt["interactions"]) is str:
-            try:
-                rows = json.loads(receipt["interactions"])
-            except (ValueError, RecursionError):
-                pass
-            else:
-                if type(rows) is list and all(type(row) is dict for row in rows):
-                    return rows
+        rows = _native_interaction_batches(payload)
+        if rows is not None:
+            return rows
     return _summarize_flow_interactions_reference(nodes)
+
+
+def _native_interactions(nodes: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    receipt = _probe("figma-prototype-interactions", nodes, __file__)
+    if type(receipt) is not dict or set(receipt) != {"interactions"} or type(receipt["interactions"]) is not str:
+        return None
+    try:
+        rows = json.loads(receipt["interactions"])
+    except (ValueError, RecursionError):
+        return None
+    return rows if type(rows) is list and all(type(row) is dict for row in rows) else None
+
+
+def _split_interaction_node(node: dict[str, Any]) -> list[dict[str, Any]]:
+    # Repeated triggers and source fields can make a single node's receipt
+    # exceed the transport limit, even when its input fits.
+    interactions = node.get("interactions")
+    if type(interactions) is not list or not interactions:
+        return []
+    if len(interactions) > 1:
+        midpoint = len(interactions) // 2
+        return [{**node, "interactions": rows} for rows in (interactions[:midpoint], interactions[midpoint:])]
+    interaction = interactions[0]
+    actions = interaction.get("actions") if type(interaction) is dict else None
+    if type(actions) is not list or len(actions) <= 1:
+        return []
+    midpoint = len(actions) // 2
+    return [
+        {**node, "interactions": [{**interaction, "actions": rows}]}
+        for rows in (actions[:midpoint], actions[midpoint:])
+    ]
+
+
+def _native_interaction_batches(nodes: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    rows = _native_interactions(nodes) if len(nodes) <= 32000 else None
+    if rows is not None:
+        return rows
+    if len(nodes) > 1:
+        midpoint = len(nodes) // 2
+        left, right = nodes[:midpoint], nodes[midpoint:]
+    elif nodes and (parts := _split_interaction_node(nodes[0])):
+        left, right = [parts[0]], [parts[1]]
+    else:
+        return None
+    first = _native_interaction_batches(left)
+    if first is None:
+        return None
+    second = _native_interaction_batches(right)
+    return None if second is None else first + second
 
 
 def _summarize_flow_interactions_reference(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:

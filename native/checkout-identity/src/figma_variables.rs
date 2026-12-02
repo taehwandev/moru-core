@@ -51,7 +51,13 @@ fn collection(row: &Value) -> Option<Value> {
     row.as_object()?;
     let mut modes = Vec::new();
     if let Some(raw) = row.get("modes") {
-        for m in raw.as_array()?.iter().filter(|m| m.is_object()) {
+        let items = match raw {
+            Value::Array(items) => items.as_slice(),
+            // Iterating either yields strings, which the reference skips.
+            Value::Object(_) | Value::String(_) => &[],
+            _ => return None,
+        };
+        for m in items.iter().filter(|m| m.is_object()) {
             modes.push(object([
                 ("modeId", field(m, "modeId")),
                 ("name", field(m, "name")),
@@ -152,7 +158,9 @@ impl<'a> Lookup<'a> {
             if !seen.insert(id.clone()) {
                 return Some(None);
             }
-            if seen.len() > 128 {
+            // Keep pathological chains on the compatibility path. The shared
+            // hop budget also bounds work across repeated alias resolutions.
+            if seen.len() > 512 {
                 return None;
             }
             let Some(v) = self.variables.get(&id).copied() else {
@@ -212,9 +220,13 @@ pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
                 if let Some(target) = lookup.terminal(id, key)? {
                     for (src, dst) in [("hex", "resolvedHex"), ("aliasName", "resolvedAliasName")] {
                         if PythonJson::truthy(&target[src]) {
-                            let string = target[src].as_str()?;
-                            budget = budget.checked_sub(string.len())?;
-                            fields.insert(dst.into(), Value::String(string.into()));
+                            let resolved = &target[src];
+                            let size = match resolved {
+                                Value::String(text) => text.len(),
+                                _ => PythonJson::render(resolved, false, false)?.len(),
+                            };
+                            budget = budget.checked_sub(size)?;
+                            fields.insert(dst.into(), resolved.clone());
                             break;
                         }
                     }

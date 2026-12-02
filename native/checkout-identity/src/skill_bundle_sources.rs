@@ -2,19 +2,23 @@
 //! directory entries and JSON. Forbidden imports: file contents and mutations.
 //! Callers/tests: source_docs probe and synthetic migration layout tests.
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::{fs, io, path::Path};
 
 const MAX_ENTRIES: usize = 8192;
 const MAX_PATH_BYTES: usize = 512 * 1024;
 
-fn names(path: &Path, remaining: &mut usize) -> Option<Vec<String>> {
+fn names(path: &Path, remaining: &mut usize) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
-    for item in fs::read_dir(path).ok()? {
-        *remaining = remaining.checked_sub(1)?;
-        names.push(item.ok()?.file_name().into_string().ok()?);
+    for item in fs::read_dir(path)? {
+        *remaining = remaining
+            .checked_sub(1)
+            .ok_or_else(|| io::Error::other("skill bundle discovery entry limit exceeded"))?;
+        names.push(item?.file_name().into_string().map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 skill bundle entry")
+        })?);
     }
     names.sort_unstable();
-    Some(names)
+    Ok(names)
 }
 
 fn is_dir(path: &Path) -> Option<bool> {
@@ -45,7 +49,14 @@ impl Sources<'_> {
         if !is_dir(&dir)? {
             return Some(());
         }
-        for name in names(&dir, &mut self.remaining)? {
+        let entries = match names(&dir, &mut self.remaining) {
+            Ok(entries) => entries,
+            // Path.glob ignores a directory it cannot list. The platforms
+            // iterdir below is intentionally stricter.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Some(()),
+            Err(_) => return None,
+        };
+        for name in entries {
             // Path.glob("*.md") includes dotfiles, symlinks and directories.
             if !name.ends_with(".md") || (relative == Path::new("workflows") && name == "README.md")
             {
@@ -85,7 +96,7 @@ pub(super) fn discover(request: &Value) -> Option<Value> {
     }
     let platforms = Path::new("platforms");
     // Unlike the glob groups, platforms.iterdir() propagates missing-directory errors.
-    for name in names(&root.join(platforms), &mut scan.remaining)? {
+    for name in names(&root.join(platforms), &mut scan.remaining).ok()? {
         scan.markdown(&platforms.join(name))?;
     }
     scan.markdown(Path::new("docs"))?;

@@ -22,9 +22,7 @@ pub(super) fn load(path: &Path, limit: u64) -> Option<Result<Vec<Entry>, String>
     let normalized = Text::norm_path(path.to_str()?);
     let bytes = match PythonInputFile::read(OsStr::new(&normalized), limit, false)? {
         FileRead::Bytes(bytes) => bytes,
-        FileRead::Error(message) if normalized.is_ascii() && plain_locale() => {
-            return Some(Err(message))
-        }
+        FileRead::Error(message) if plain_locale() => return Some(Err(message)),
         _ => return None,
     };
     let text = match PythonUtf8::decode(&bytes) {

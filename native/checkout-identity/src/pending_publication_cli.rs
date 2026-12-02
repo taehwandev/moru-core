@@ -7,7 +7,7 @@ use crate::{
     pending_publication_partition::PendingPublicationPartition,
     pending_publication_receipt::PendingPublicationReceipt,
     pending_publication_status::PendingPublicationStatus, pretool_guard::CallbackGuard,
-    python_encoding::PythonEncoding,
+    python_encoding::PythonEncoding, python_json::ParseOutcome,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -159,19 +159,15 @@ impl PendingPublicationCli {
     fn status(args: &[OsString]) -> Option<String> {
         let (project, evidence) = Self::status_options(&args[1..])?;
         let project = Path::new(project).canonicalize().ok()?;
-        let evidence: PathBuf = env::current_dir()
-            .ok()?
-            .join(evidence)
-            .components()
-            .collect();
+        let evidence = Path::new(evidence);
         let run_id = evidence.parent()?.file_name()?;
         let packet = project
             .join(".moru")
             .join("runs")
             .join(run_id)
             .join("continuation.json");
-        let possible = Self::possible_checkpoints(&packet)?;
-        let receipt = PendingPublicationReceipt::probe(&json!({"evidence": evidence.to_str()?}))?;
+        let receipt = PendingPublicationStatus::receipt(evidence)?;
+        let possible = Self::possible_checkpoints(&packet, evidence)?;
         let rows: HashSet<_> = receipt
             .get("record")?
             .get("items")
@@ -185,9 +181,12 @@ impl PendingPublicationCli {
             .filter(|name| !rows.contains(name.as_str()))
             .peekable();
         if unrecorded.peek().is_some() {
-            let bytes = PendingPublicationReceipt::read(&evidence, 4 * 1024 * 1024)?.ok()?;
-            let preflight = serde_json::from_slice(&bytes).ok()?;
-            if PendingPublicationPartition::might_defer(&preflight, unrecorded.map(String::as_str))?
+            let preflight = Self::preflight_for_report(evidence)?;
+            if preflight.is_object()
+                && PendingPublicationPartition::might_defer(
+                    &preflight,
+                    unrecorded.map(String::as_str),
+                )?
             {
                 return None;
             }
@@ -235,13 +234,23 @@ impl PendingPublicationCli {
         status.then_some((project?, evidence?))
     }
 
-    fn possible_checkpoints(packet: &Path) -> Option<Vec<String>> {
-        let bytes = match PendingPublicationReceipt::read(packet, 256 * 1024)? {
-            Ok(bytes) => bytes,
+    fn possible_checkpoints(packet: &Path, evidence: &Path) -> Option<Vec<String>> {
+        let packet = match Self::report_input(packet, 256 * 1024)? {
             Err(ErrorKind::NotFound) => return Some(Vec::new()),
-            Err(_) => return None,
+            Ok(packet) if packet.is_object() => packet,
+            _ => {
+                // The reference reads preflight before rejecting the packet.
+                // An unsupported route shape there still belongs to Python.
+                let preflight = Self::preflight_for_report(evidence)?;
+                if preflight
+                    .get("route")
+                    .is_some_and(|route| !route.is_null() && !route.is_object())
+                {
+                    return None;
+                }
+                return Some(Vec::new());
+            }
         };
-        let packet: Value = serde_json::from_slice(&bytes).ok()?;
         let work = packet.get("work")?.as_object()?;
         let remaining = work.get("remaining_work")?.as_array()?;
         Some(
@@ -252,5 +261,34 @@ impl PendingPublicationCli {
                 .map(str::to_owned)
                 .collect(),
         )
+    }
+
+    fn preflight_for_report(evidence: &Path) -> Option<Value> {
+        let evidence = PendingPublicationStatus::absolute_evidence(evidence)?;
+        Some(Self::report_input(&evidence, 4 * 1024 * 1024)?.unwrap_or(Value::Null))
+    }
+
+    // Both reference readers discard unreadable or invalid JSON inputs.
+    // A parse profile that Python might accept still requires its reader.
+    fn report_input(path: &Path, limit: u64) -> Option<Result<Value, ErrorKind>> {
+        let bytes = match PendingPublicationReceipt::read(path, limit)? {
+            Ok(bytes) => bytes,
+            Err(error) => return Some(Err(error)),
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Some(Ok(Value::Null));
+        };
+        match serde_json::from_str(text) {
+            Ok(value) => Some(Ok(value)),
+            Err(_)
+                if matches!(
+                    PendingPublicationStatus::parse_input(text),
+                    ParseOutcome::Invalid
+                ) =>
+            {
+                Some(Ok(Value::Null))
+            }
+            Err(_) => None,
+        }
     }
 }

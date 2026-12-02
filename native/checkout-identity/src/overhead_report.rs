@@ -8,7 +8,7 @@ use crate::{
     overhead_collection::OverheadCollection,
     overhead_process::OverheadProcess,
     overhead_timings::OverheadTimings,
-    python_json::{PythonJson, Value as ReportValue},
+    python_json::{Number, Object, PythonJson, Value as ReportValue},
     text::Text,
 };
 use serde_json::{json, Value};
@@ -23,8 +23,16 @@ impl OverheadReport {
             .map(|s| s.trim_end_matches('/').to_owned())
             .collect();
         let collection = OverheadCollection::read(args, &roots, clock)?;
-        let payload = json!({"sessions":collection.sessions,"hook_latency":collection.shared["hook_latency"]});
-        let analysis = OverheadAggregate::analyze(&PythonJson::parse(&payload.to_string())?)?;
+        let mut payload = Object::new();
+        payload.insert(
+            "sessions".into(),
+            PythonJson::parse(&json!(collection.sessions).to_string())?,
+        );
+        payload.insert(
+            "hook_latency".into(),
+            Self::hook_latency(&collection.shared["hook_latency"])?,
+        );
+        let analysis = OverheadAggregate::analyze_report(&ReportValue::Object(payload))?;
         let header = json!({"generated_at":clock.now,"window":{"since":clock.window()[0],"until":clock.window()[1]},
             "sources":{"transcript_files_in_window":collection.sessions.len(),"include_subagents":args.include_subagents},
             "notes":"tokens sum input, cache read, cache creation and output per unique assistant message; moru_injected_tokens_est is chars/4 of Moru hook context, plain-text hook stdout and Moru PreToolUse denial reasons, an approximation rather than a tokenizer count."});
@@ -52,6 +60,25 @@ impl OverheadReport {
             PythonJson::parse(&Self::common(&collection.shared["denials"])?.to_string())?,
         );
         Some(ReportValue::Object(result))
+    }
+    fn hook_latency(hooks: &Value) -> Option<ReportValue> {
+        let mut latency = Object::new();
+        for (hook, values) in hooks.as_object()? {
+            let samples = values
+                .as_array()?
+                .iter()
+                .map(|value| {
+                    let number = match value.as_str() {
+                        Some("Infinity") => f64::INFINITY,
+                        Some("-Infinity") => f64::NEG_INFINITY,
+                        _ => value.as_f64()?,
+                    };
+                    Some(ReportValue::Number(Number::Float(number)))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            latency.insert(hook.clone(), ReportValue::Array(samples));
+        }
+        Some(ReportValue::Object(latency))
     }
     fn common(counter: &Value) -> Option<Value> {
         let mut items: Vec<_> = counter.as_object()?.iter().collect();

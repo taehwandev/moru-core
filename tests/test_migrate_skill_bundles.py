@@ -50,6 +50,40 @@ class SkillBundleMigrationTests(unittest.TestCase):
             self.assertEqual(b"# Keep\n\n[asset](../../../../asset.txt#anchor)\n",
                              snapshots[1][Path("common/skills/alpha/references/current-guidance.md")])
 
+    def test_native_discovery_skips_unreadable_glob_directory(self):
+        if os.geteuid() == 0:
+            self.skipTest("directory mode bits do not constrain root")
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            prepare(base)
+            root = base / "fixture"
+            (root / "platforms").mkdir(parents=True)
+            (root / "common").mkdir()
+            source = root / "common/card.md"
+            source.write_text("# Card\n", encoding="utf-8")
+            hidden = root / "docs"
+            hidden.mkdir()
+            (hidden / "hidden.md").touch()
+            hidden.chmod(0o300)
+            try:
+                with self.assertRaises(PermissionError):
+                    list(hidden.iterdir())
+                self.assert_native_discovery(base, root, source)
+            finally:
+                hidden.chmod(0o700)
+
+    def assert_native_discovery(self, base, root, source):
+        with patch.object(migration, "ROOT", root):
+            self.assertEqual([source], migration._source_docs_reference())
+            with patch.dict(os.environ, {**environment(base), "PATH": ""}, clear=True), patch.object(
+                migration, "_source_docs_reference", side_effect=AssertionError("Python scanned files"),
+            ):
+                sources = migration.source_docs()
+                self.assertEqual([source], sources)
+                migration.migrate_doc(sources[0])
+            self.assertFalse(source.exists())
+            self.assertEqual("# Card\n", (root / "common/skills/card/references/current-guidance.md").read_text())
+
     def test_native_link_rewrite_preserves_regex_matches_and_unresolved_targets(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory).resolve()

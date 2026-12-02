@@ -249,6 +249,55 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
         self.assertEqual([{"type": "GRADIENT_LINEAR", "stops": [{"position": 0, "hex": "#FF000000"}],
                            "handlePositions": [], "count": 2, "sources": ["먼저 (background)", "다음 (strokes)"]}], gradients)
 
+    def test_native_paint_candidate_compatibility_cases(self):
+        import figma_color_analysis as color
+
+        cases = {
+            "decimal channels and opacity": [
+                {"type": "SOLID", "color": {"r": " 1e0 ", "g": ".5", "b": "0", "a": ".5"},
+                 "opacity": "+.5"},
+            ],
+            "iterable gradient stops and handles": [
+                {"type": "GRADIENT_LINEAR", "gradientStops": {"ignored": {}},
+                 "gradientHandlePositions": "ignored"},
+            ],
+        }
+        for label, fills in cases.items():
+            with self.subTest(case=label):
+                nodes = [{"name": "sample", "fills": fills}]
+                expected = (color._summarize_colors(nodes, {}), color._summarize_gradients(nodes), [])
+                with patch.dict(os.environ, self.env, clear=True), patch.object(
+                        color, "_summarize_colors", side_effect=AssertionError("Python colors")), patch.object(
+                        color, "_summarize_gradients", side_effect=AssertionError("Python gradients")):
+                    self.assertEqual(expected, color.ColorAnalysis.summarize_paint_effect_candidates(nodes, {}))
+
+    def test_native_variable_compatibility_cases(self):
+        import figma_variable_parse as parser
+
+        def alias(target):
+            return {"type": "VARIABLE_ALIAS", "id": target}
+
+        def row(key, value):
+            return {"id": key, "valuesByMode": {"m": value}}
+
+        chain = {str(i): row(str(i), alias(str(i + 1))) for i in range(140)}
+        chain["140"] = row("140", {"hex": "#FF0000"})
+        cases = {
+            "iterable collection modes": {"variableCollections": {"c": {"modes": {"ignored": {}}}}},
+            "deep alias chain": {"variables": chain},
+            "structured terminal metadata": {"variables": {
+                "alias": row("alias", alias("terminal")), "terminal": row("terminal", {"hex": ["red"]}),
+                "other": row("other", alias("named")), "named": row("named", {"aliasName": {"name": "blue"}}),
+            }},
+        }
+        for label, meta in cases.items():
+            with self.subTest(case=label):
+                payload = {"meta": meta}
+                expected = parser._parse_variables_reference(copy.deepcopy(payload))
+                with patch.dict(os.environ, self.env, clear=True), patch.object(
+                        parser, "_parse_variables_reference", side_effect=AssertionError("Python variables")):
+                    self.assertEqual(expected, parser.parse_variables(payload))
+
     def test_native_effect_candidates_match_reference_order_rounding_and_sources(self):
         import figma_color_analysis as color
 

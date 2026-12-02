@@ -195,6 +195,22 @@ class NativeMemorySelectionTests(unittest.TestCase):
         self.assertEqual(["b","c","d"],expected[1])
         self.assertEqual(["c","d"],[r["id"] for r in expected[0]])
 
+    def test_analysis_output_uses_native_projection_and_python_character_budget(self):
+        rows = [row("a", body='한글😀\n"\\', applies_when="condition"), row("b")]
+        first, size = source._analysis_output_reference(rows[0])
+        with patch.dict(os.environ, self.env, clear=True), \
+             patch.object(source, "_analysis_selection", return_value=rows), \
+             patch.object(source.EvidenceInputs, "capture", return_value="current"), \
+             patch.object(source, "_source_status", return_value={"source_status": "unchanged"}), \
+             patch.object(source, "_analysis_output_reference", side_effect=AssertionError("Python projection")), \
+             patch.object(NativeProbe, "request", wraps=NativeProbe.request) as requested:
+            with patch.object(source, "MAX_RECALL_CHARS", size + 2):
+                self.assertEqual([first], source._analysis_recall(self.project, "analysis", "Q", "C"))
+            with patch.object(source, "MAX_RECALL_CHARS", size + 1), \
+                 patch.object(source, "_analysis_selection", return_value=rows[:1]):
+                self.assertEqual([], source._analysis_recall(self.project, "analysis", "Q", "C"))
+        self.assertEqual(2, sum(call.args[1] == "analysis-output" for call in requested.call_args_list))
+
 
 if __name__ == "__main__":
     unittest.main()

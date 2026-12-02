@@ -119,6 +119,27 @@ class NativeMemoryAnalysis:
             return None
 
 
+def project_output(records):
+    try:
+        if not NativeProbe.available() or not NativeMemory._ordinary(records):
+            return None
+    except (OSError, ValueError, RuntimeError):
+        return None
+    packet = NativeMemoryAnalysis._request("analysis-output", {"records": records})
+    rows = packet.get("rows") if type(packet) is dict else None
+    if type(rows) is not list or len(rows) != len(records):
+        return None
+    for row in rows:
+        if (type(row) is not dict or set(row) != {"item", "size"}
+                or type(row["item"]) is not dict or type(row["size"]) is not int
+                or row["size"] < 0
+                or row["item"].get("analysis_status") != "candidate_only"
+                or not set(row["item"]) <= {
+                    "id", "digest", "body", "source", "applies_when", "not_when", "analysis_status"}
+                or any(type(value) is not str for value in row["item"].values())):
+            return None
+    return rows
+
 _SHORTLIST_RECALL = NativeMemory.recall, getattr(NativeMemory.recall, "__code__", None)
 _SHORTLIST_CANDIDATES = NativeMemoryAnalysis.candidates, NativeMemoryAnalysis.candidates.__code__
 _CAPTURE_BINDINGS = {name:(func,func.__code__,func.__defaults__,dict(func.__kwdefaults__ or {}))

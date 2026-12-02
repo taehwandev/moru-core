@@ -49,7 +49,7 @@ fn unknown_gate_keeps_generic_template_and_order() {
 fn malformed_route_shapes_decline() {
     for text in [
         "[]",
-        r#"{"route":[]}"#,
+        r#"{"route":[1]}"#,
         r#"{"route":{"gates":{}}}"#,
         r#"{"route":{"required_docs":false}}"#,
     ] {

@@ -91,7 +91,18 @@ impl OverheadProcess {
         }
         let bytes = Self::read(path)?;
         let text = Text::universal_newlines(&String::from_utf8_lossy(&bytes));
-        OverheadSession::measure(path, &text, &roots, window)
+        let measured = OverheadSession::measure(path, &text, &roots, window)?;
+        // Keep the private adapter's strict numeric response contract. The
+        // full report alone decodes the internal infinite-latency markers.
+        let hooks = measured["shared"]["hook_latency"].as_object()?;
+        if hooks.values().any(|values| {
+            values
+                .as_array()
+                .is_some_and(|values| values.iter().any(Value::is_string))
+        }) {
+            return None;
+        }
+        Some(measured)
     }
     fn timings(payload: &Value) -> Option<Value> {
         let path = payload.get("path")?.as_str()?;

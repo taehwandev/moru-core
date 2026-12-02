@@ -6,6 +6,7 @@
 use crate::atomic_sibling::AtomicSibling;
 use serde_json::{json, Value};
 use std::{
+    ffi::CString,
     fs,
     io::{ErrorKind, Read},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
@@ -188,19 +189,21 @@ impl DoctorProject {
     }
 
     fn instructions(project: &Path) -> Option<(bool, bool)> {
-        let named = match fs::symlink_metadata(project.join("AGENTS.md")) {
+        let source = project.join("AGENTS.md");
+        let named = match fs::metadata(&source) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == ErrorKind::NotFound => return Some((false, false)),
             Err(_) => return None,
         };
-        if named.is_symlink() {
-            return None;
-        }
         if !named.is_file() {
             return Some((false, false));
         }
-        let dir = AtomicSibling::open_directory(project)?;
-        let file = AtomicSibling::open_relative(&dir, c"AGENTS.md", libc::O_RDONLY)?;
+        // Python follows linked instructions. Resolve the link before the
+        // no-follow open and verify the descriptor against the observed target.
+        let target = source.canonicalize().ok()?;
+        let name = CString::new(target.file_name()?.as_bytes()).ok()?;
+        let dir = AtomicSibling::open_directory(target.parent()?)?;
+        let file = AtomicSibling::open_relative(&dir, &name, libc::O_RDONLY)?;
         let opened = file.metadata().ok()?;
         if (named.dev(), named.ino()) != (opened.dev(), opened.ino())
             || opened.len() > MAX_INSTRUCTIONS

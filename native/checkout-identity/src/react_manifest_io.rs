@@ -46,7 +46,13 @@ impl ManifestIo {
         Some(())
     }
     pub fn source_failures(payload: &Value, root: &Path) -> Option<Vec<String>> {
-        let entries = payload.get("skills")?.as_array()?;
+        let entries = match payload.get("skills")? {
+            Value::Array(entries) => entries.as_slice(),
+            // Python iterates string characters and object keys, neither of
+            // which can satisfy the reference's dictionary-entry filter.
+            Value::String(_) | Value::Object(_) => &[],
+            _ => return None,
+        };
         let mut expected = BTreeMap::new();
         for e in entries.iter().filter_map(Value::as_object) {
             expected.insert(V::string(e.get("path")?)?, V::string(e.get("sha256")?)?);
@@ -84,6 +90,21 @@ mod tests {
             ManifestIo::sources(Path::new("/moru-nonexistent-fixture-root-72"))
                 .unwrap()
                 .is_empty()
+        );
+    }
+    #[test]
+    fn invalid_iterable_skill_collections_have_no_expected_paths() {
+        let root = Path::new("/moru-nonexistent-fixture-root-72");
+        for skills in [
+            serde_json::json!("invalid"),
+            serde_json::json!({"ignored": {}}),
+        ] {
+            let payload = json!({"schema_version": 1, "skills": skills});
+            assert_eq!(ManifestIo::source_failures(&payload, root), Some(vec![]));
+        }
+        assert_eq!(
+            ManifestIo::source_failures(&json!({"skills": null}), root),
+            None
         );
     }
     #[test]

@@ -67,7 +67,7 @@ class NativeNextVerificationTests(unittest.TestCase):
                 self.assertEqual(0, reference.returncode, reference.stderr)
                 self.assertEqual(result(reference), result(actual))
                 if output == "json":
-                    verification = json.loads(actual.stdout)["verification"]
+                    verification = json.loads(actual.stdout).get("verification")
             else:
                 self.assertEqual(127, actual.returncode)
         self.assertEqual(before, {p: p.read_bytes() for p in (self.project / ".moru").rglob("*") if p.is_file()})
@@ -95,6 +95,45 @@ class NativeNextVerificationTests(unittest.TestCase):
         self.assertIn(str(external), value["changed_paths"])
         self.assertEqual(["status", "--porcelain", "--untracked-files=all"] * 6,
                          (self.base / "git-argv").read_text().splitlines())
+
+    def test_large_inactive_selection_renders_both_batches(self):
+        tests = self.project / "tests"
+        tests.mkdir()
+        for index in range(65):
+            (tests / f"test_case_{index:02}.py").touch()
+        actual = self.parity()
+        self.assertEqual(64, len(actual["next_verify_batch"]))
+        self.assertEqual(["test_case_64"], actual["remaining_test_selectors"])
+        self.assertEqual(["batch_limit", "compile_limit"],
+                         [item["kind"] for item in actual["omissions"]])
+
+    def test_unreadable_preflight_diagnostic_is_native(self):
+        evidence = self.base / "unreadable.json"
+        for content in ("", "\ufeff{}"):
+            with self.subTest(content=content):
+                evidence.write_text(content, encoding="utf-8")
+                self.assertIsNone(self.parity(extra_args=("--evidence", str(evidence))))
+
+    def test_falsey_route_keeps_empty_advice(self):
+        evidence = self.base / "empty-route.json"
+        for route in ([], "", False, 0, {}):
+            with self.subTest(route=route):
+                evidence.write_text(json.dumps({"route": route}))
+                self.parity(extra_args=("--evidence", str(evidence)))
+
+    def test_looping_explicit_evidence_is_ignored(self):
+        evidence = self.base / "loop.json"
+        evidence.symlink_to(evidence.name)
+        self.assertIsNotNone(self.parity(extra_args=("--evidence", str(evidence))))
+
+    def test_mixed_unicode_selector_with_ascii_punctuation_is_rejected(self):
+        tests = self.project / "tests"
+        tests.mkdir()
+        name = "tests/test_한글-invalid.py"
+        (self.project / name).touch()
+        actual = self.parity(self.fake_git(f"?? {name}\n".encode()))
+        self.assertEqual([], actual["test_selectors"])
+        self.assertEqual("invalid_selector_identifier", actual["omissions"][0]["reason"])
 
     def test_nonzero_git_is_empty_even_with_valid_stdout(self):
         value = self.parity(self.fake_git(b"?? misleading.py\n", b"fatal\n", 128))

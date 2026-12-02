@@ -34,15 +34,16 @@ impl VerificationSelectors {
     }
 
     fn ascii_identifier(part: &str) -> Option<bool> {
-        if !part.is_ascii() {
-            return None;
-        }
-        let mut bytes = part.bytes();
-        let first = bytes.next()?;
-        if !(first.is_ascii_alphabetic() || first == b'_') {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
+            return Some(false);
+        };
+        let invalid_start = first.is_ascii() && !(first.is_ascii_alphabetic() || first == '_');
+        let invalid_tail = chars.any(|c| c.is_ascii() && !(c.is_ascii_alphanumeric() || c == '_'));
+        if invalid_start || invalid_tail {
             return Some(false);
         }
-        Some(bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        part.is_ascii().then_some(true)
     }
 
     pub(crate) fn path_exists_lstat(path: &Path) -> Option<bool> {
@@ -73,13 +74,19 @@ impl VerificationSelectors {
         let mut parts: Vec<&str> = rel_under_tests[..rel_under_tests.len() - 1].to_vec();
         parts.push(stem);
         let selector = parts.join(".");
-        if selector.len() > MAX_SELECTOR_LENGTH {
+        if selector.chars().count() > MAX_SELECTOR_LENGTH {
             return Some(Err("invalid_selector_identifier"));
         }
+        let mut uncertain = false;
         for part in &parts {
-            if !Self::ascii_identifier(part)? {
-                return Some(Err("invalid_selector_identifier"));
+            match Self::ascii_identifier(part) {
+                Some(false) => return Some(Err("invalid_selector_identifier")),
+                Some(true) => (),
+                None => uncertain = true,
             }
+        }
+        if uncertain {
+            return None;
         }
         let Ok(resolved_tests) = std::fs::canonicalize(tests_dir) else {
             return Some(Err("missing_or_deleted"));

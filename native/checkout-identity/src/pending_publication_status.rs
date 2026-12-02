@@ -2,15 +2,23 @@
 //! reader and JSON. Forbidden: action admission, Git/provider calls and writes.
 //! Callers/tests: guarded completion probe and Python publication status.
 
-use crate::pending_publication_receipt::PendingPublicationReceipt;
+use crate::{
+    pending_publication_receipt::PendingPublicationReceipt,
+    python_json::{InputDiagnostic, Number, ParseOutcome, PythonJson, Value as PythonValue},
+};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+};
 
 pub(crate) struct PendingPublicationStatus;
 
 impl PendingPublicationStatus {
     pub(crate) fn probe(payload: &Value) -> Option<Value> {
-        let receipt = PendingPublicationReceipt::probe(payload)?;
+        let receipt = Self::receipt(Path::new(payload.get("evidence")?.as_str()?))?;
         let declared = payload.get("declared")?.as_array()?;
         let mut seen = HashSet::new();
         let declared: Vec<&str> = declared
@@ -21,6 +29,100 @@ impl PendingPublicationStatus {
         let owed = Self::outstanding(&receipt, &declared)?;
         let reason = Self::reason(&owed);
         Some(json!({"owed": owed, "reason": reason}))
+    }
+
+    pub(super) fn receipt(evidence: &Path) -> Option<Value> {
+        // The reference binds to the lexical parent name before reading files.
+        // A bare filename has no such name, even if it can be made absolute.
+        let run = evidence.parent()?.file_name()?.to_str()?;
+        let evidence = Self::absolute_evidence(evidence)?;
+        if evidence.starts_with("/dev")
+            || evidence.starts_with("/proc")
+            || evidence
+                .components()
+                .any(|part| part == Component::ParentDir)
+        {
+            return None;
+        }
+        PendingPublicationReceipt::probe(&json!({"evidence": evidence.to_str()?}))
+            .or_else(|| Self::report_receipt(&evidence, run))
+    }
+
+    pub(super) fn absolute_evidence(evidence: &Path) -> Option<PathBuf> {
+        // Python Path discards a trailing separator without following symlinks.
+        let evidence: PathBuf = evidence.components().collect();
+        std::path::absolute(evidence).ok()
+    }
+
+    fn report_receipt(evidence: &Path, run: &str) -> Option<Value> {
+        const MAX_RECEIPT: u64 = 256 * 1024;
+        const MAX_EVIDENCE: u64 = 4 * 1024 * 1024;
+        let path = evidence.with_file_name("pending-publication.json");
+        let bytes = match PendingPublicationReceipt::read(&path, MAX_RECEIPT)? {
+            Ok(bytes) => bytes,
+            Err(ErrorKind::NotFound) => return Some(Self::problem("missing")),
+            Err(_) => return Some(Self::problem("unreadable")),
+        };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return Some(Self::problem("unreadable"));
+        };
+        // Reports only need checkpoint/state pairs. The full receipt reader
+        // must preserve opaque fields for settlement, including Python numbers.
+        let record = match Self::parse_input(text) {
+            ParseOutcome::Value(record) => record,
+            ParseOutcome::Invalid => return Some(Self::problem("unreadable")),
+            ParseOutcome::Unsupported => return None,
+        };
+        let malformed = || Self::problem("foreign or malformed");
+        let Some((digest, items)) = Self::report_fields(&record, run) else {
+            return Some(malformed());
+        };
+        let Ok(bound) = PendingPublicationReceipt::read(evidence, MAX_EVIDENCE)? else {
+            return Some(malformed());
+        };
+        if digest != format!("{:x}", Sha256::digest(bound)) {
+            return Some(malformed());
+        }
+        Some(json!({"record": {"items": items}, "problem": ""}))
+    }
+
+    fn report_fields<'a>(record: &'a PythonValue, run: &str) -> Option<(&'a str, Vec<Value>)> {
+        let PythonValue::Number(Number::Integer(version)) = record.get("schema_version")? else {
+            return None;
+        };
+        if !matches!(version.as_str(), "1" | "2")
+            || record.get("run_id")?.as_str()? != run
+            || record.get("base_head")?.as_str()?.is_empty()
+        {
+            return None;
+        }
+        let items = record
+            .get("items")?
+            .as_array()?
+            .iter()
+            .map(|item| {
+                let checkpoint = item.get("checkpoint")?.as_str()?;
+                let state = item.get("state")?.as_str()?;
+                (PendingPublicationReceipt::checkpoint(checkpoint)
+                    && matches!(state, "pending" | "observed"))
+                .then(|| json!({"checkpoint": checkpoint, "state": state}))
+            })
+            .collect::<Option<_>>()?;
+        Some((record.get("evidence_sha256")?.as_str()?, items))
+    }
+
+    pub(super) fn parse_input(text: &str) -> ParseOutcome {
+        // This is CPython's minimum enabled digit limit. Larger numbers can
+        // require the reference interpreter's exact integer conversion profile.
+        match PythonJson::parse_with_diagnostic(text, Some(640), None) {
+            Ok(Some(value)) => ParseOutcome::Value(value),
+            Err(InputDiagnostic::Syntax(_)) => ParseOutcome::Invalid,
+            _ => ParseOutcome::Unsupported,
+        }
+    }
+
+    fn problem(problem: &str) -> Value {
+        json!({"record": null, "problem": problem})
     }
 
     pub(super) fn outstanding(receipt: &Value, declared: &[&str]) -> Option<Vec<String>> {

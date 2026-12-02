@@ -124,8 +124,23 @@ fn latency(shared: &mut Json, key: &str, value: &Value) -> Option<()> {
     let Some(number) = number else {
         return Some(());
     };
-    let number = serde_json::Number::from_f64(number)?;
-    values.push(Json::Number(number));
+    let value = if let Some(finite) = serde_json::Number::from_f64(number) {
+        Json::Number(finite)
+    } else if number.is_infinite() {
+        // The report restores these markers before computing statistics.
+        // Actual transcript strings are converted to floats above.
+        Json::String(
+            if number.is_sign_negative() {
+                "-Infinity"
+            } else {
+                "Infinity"
+            }
+            .into(),
+        )
+    } else {
+        return None;
+    };
+    values.push(value);
     Some(())
 }
 

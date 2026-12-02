@@ -13,7 +13,19 @@ fn channel(value: &Value, default: f64) -> Option<f64> {
     match value {
         Value::Number(number) => number.as_float().filter(|n| n.is_finite()),
         Value::Bool(value) => Some(u8::from(*value) as f64),
-        Value::String(_) => None, // Python accepts additional numeric spellings.
+        Value::String(text) => {
+            let text =
+                text.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'));
+            // Keep Python-specific numeric spellings and nonfinite values on
+            // the compatibility path.
+            if !text
+                .bytes()
+                .all(|c| c.is_ascii_digit() || b".+-eE".contains(&c))
+            {
+                return None;
+            }
+            text.parse::<f64>().ok().filter(|n| n.is_finite())
+        }
         _ => Some(default),
     }
 }
@@ -46,7 +58,12 @@ fn items(value: &Value) -> Option<&[Value]> {
     if !PythonJson::truthy(value) {
         return Some(&[]);
     }
-    value.as_array().map(Vec::as_slice)
+    match value {
+        Value::Array(items) => Some(items),
+        // Python iterates mapping keys and string characters, then skips them.
+        Value::Object(_) | Value::String(_) => Some(&[]),
+        _ => None,
+    }
 }
 
 fn coordinate(handle: &Value, axis: &str) -> Option<f64> {

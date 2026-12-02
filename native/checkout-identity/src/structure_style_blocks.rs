@@ -57,9 +57,8 @@ impl StructureStyleBlocks {
         let bytes = text.as_bytes();
         let mut masked = bytes.to_vec();
         let mut index = 0;
-        // Failed matches are retried one byte later, as in Python's regex.
-        // Bound repeated lookahead and decline unusually expensive input.
-        let mut budget = bytes.len().saturating_mul(8);
+        let quotes = Self::quote_ends(bytes);
+        let mut missing_comment_end = false;
         while index < bytes.len() {
             let tail = &bytes[index..];
             let end = if tail.starts_with(b"//") {
@@ -70,15 +69,12 @@ impl StructureStyleBlocks {
                             .position(|byte| *byte == b'\n')
                             .unwrap_or(tail.len()),
                 )
-            } else if tail.starts_with(b"/*") {
-                let body = &tail[2..];
-                let length = body.windows(2).position(|pair| pair == b"*/");
-                budget = budget.checked_sub(length.unwrap_or(body.len()))?;
+            } else if !missing_comment_end && tail.starts_with(b"/*") {
+                let length = tail[2..].windows(2).position(|pair| pair == b"*/");
+                missing_comment_end = length.is_none();
                 length.map(|length| index + length + 4)
-            } else if matches!(bytes[index], b'\'' | b'"') {
-                Self::quote_end(bytes, index, &mut budget)?
             } else {
-                None
+                quotes[index]
             };
             if let Some(end) = end {
                 for byte in &mut masked[index..end] {
@@ -94,17 +90,30 @@ impl StructureStyleBlocks {
         String::from_utf8(masked).ok()
     }
 
-    fn quote_end(bytes: &[u8], start: usize, budget: &mut usize) -> Option<Option<usize>> {
-        let mut index = start + 1;
-        while index < bytes.len() {
-            *budget = budget.checked_sub(1)?;
-            match bytes[index] {
-                b'\n' => return Some(None),
-                b'\\' => index += 2,
-                byte if byte == bytes[start] => return Some(Some(index + 1)),
-                _ => index += 1,
-            }
+    // Each suffix records where a quote of either kind would close. A
+    // backslash consumes the next byte, including a newline. Only ASCII
+    // syntax matters, so UTF-8 continuation bytes are ordinary text here.
+    fn quote_ends(bytes: &[u8]) -> Vec<Option<usize>> {
+        let mut ends = vec![None; bytes.len()];
+        let mut next = [None; 2];
+        let mut after_next = next;
+        for (index, byte) in bytes.iter().enumerate().rev() {
+            let current = match byte {
+                b'\n' => [None; 2],
+                b'\\' => after_next,
+                b'\'' => {
+                    ends[index] = next[0];
+                    [Some(index + 1), next[1]]
+                }
+                b'"' => {
+                    ends[index] = next[1];
+                    [next[0], Some(index + 1)]
+                }
+                _ => next,
+            };
+            after_next = next;
+            next = current;
         }
-        Some(None)
+        ends
     }
 }

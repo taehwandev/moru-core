@@ -17,7 +17,7 @@ pub(super) enum Parsed<'a> {
 }
 
 const OPTIONS: [&str; 4] = ["--help", "--spec", "--test", "--root"];
-const PARTS: [&str; 4] = ["[-h]", "--spec SPEC", "--test TEST", "[--root ROOT]"];
+const PARTS: [&str; 6] = ["[-h]", "--spec", "SPEC", "--test", "TEST", "[--root ROOT]"];
 const PROG: &str = "mutation-check.py";
 
 impl<'a> Parsed<'a> {
@@ -35,7 +35,10 @@ impl<'a> Parsed<'a> {
                 extras.extend(args);
                 break;
             }
-            // Grouped short options and their diagnostics vary across argparse versions.
+            if token.starts_with("-hh") && token[1..].bytes().all(|byte| byte == b'h') {
+                return Some(Self::Help);
+            }
+            // Other grouped-option diagnostics vary across argparse versions.
             if token.starts_with("-h") && !matches!(token, "-h") {
                 return None;
             }
@@ -68,10 +71,12 @@ impl<'a> Parsed<'a> {
                 let Some(value) = args.next() else {
                     return Some(Self::missing_value(option));
                 };
-                if value.starts_with('-') && value != "-" {
+                if let Some(tail) = value.strip_prefix('-').filter(|tail| {
+                    !tail.is_empty() && !tail.bytes().all(|byte| byte.is_ascii_digit())
+                }) {
                     if value.contains(' ')
-                        || value[1..].starts_with('.')
-                        || value[1..].chars().next().is_some_and(PythonText::decimal)
+                        || tail.starts_with('.')
+                        || tail.chars().next().is_some_and(PythonText::decimal)
                     {
                         return None;
                     }
@@ -115,14 +120,40 @@ impl<'a> Parsed<'a> {
 
     pub(super) fn show_help() -> Option<i32> {
         let width = Self::diagnostic_width()?;
-        if width < 75 {
-            return None;
-        }
+        let description = Self::wrap(
+            "Judge a mutation by the test run's exit code, never by reading its output.",
+            width,
+            "",
+        );
+        let help = Self::wrap(
+            "show this help message and exit",
+            width - 15,
+            "               ",
+        );
         print!(
-            "{}\nJudge a mutation by the test run's exit code, never by reading its output.\n\n{}\n  -h, --help   show this help message and exit\n  --spec SPEC\n  --test TEST  unittest selector to run\n  --root ROOT\n",
+            "{}\n{description}\n\n{}\n  -h, --help   {help}\n  --spec SPEC\n  --test TEST  unittest selector to run\n  --root ROOT\n",
             ArgparseHelp::usage(PROG, &PARTS, width), env!("MORU_ARGPARSE_OPTIONS_TITLE")
         );
         Some(0)
+    }
+
+    fn wrap(text: &str, width: usize, indent: &str) -> String {
+        let mut output = String::new();
+        let mut line = 0;
+        for word in text.split_whitespace() {
+            if line != 0 && line + 1 + word.len() > width {
+                output.push('\n');
+                output.push_str(indent);
+                line = 0;
+            }
+            if line != 0 {
+                output.push(' ');
+                line += 1;
+            }
+            output.push_str(word);
+            line += word.len();
+        }
+        output
     }
 
     pub(super) fn show_error(message: String) -> Option<i32> {

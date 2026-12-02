@@ -24,11 +24,6 @@ impl NextAdvice {
         let contract: Value = serde_json::from_str(CONTRACT).ok()?;
         let p = preflight.as_object()?;
         let empty = crate::python_json::Object::new();
-        if p.get("route")
-            .is_some_and(|v| !matches!(v, PyValue::Null | PyValue::Object(_)))
-        {
-            return None;
-        }
         let route = match p.get("route").filter(|v| Py::truthy(v)) {
             Some(v) => v.as_object()?,
             None => &empty,

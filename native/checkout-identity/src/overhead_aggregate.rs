@@ -26,6 +26,12 @@ impl OverheadAggregate {
         "moru_injected_events",
     ];
     pub(super) fn analyze(payload: &Value) -> Option<Value> {
+        Self::analyze_groups(payload, false)
+    }
+    pub(super) fn analyze_report(payload: &Value) -> Option<Value> {
+        Self::analyze_groups(payload, true)
+    }
+    fn analyze_groups(payload: &Value, wide_tokens: bool) -> Option<Value> {
         let rows = payload["sessions"].as_array()?;
         let mut core = Vec::new();
         let mut other = Vec::new();
@@ -47,9 +53,15 @@ impl OverheadAggregate {
             );
         }
         let mut result = Object::new();
-        result.insert("all".into(), Self::aggregate(rows)?);
-        result.insert("moru_core".into(), Self::aggregate(&core)?);
-        result.insert("other_projects".into(), Self::aggregate(&other)?);
+        result.insert("all".into(), Self::aggregate_group(rows, wide_tokens)?);
+        result.insert(
+            "moru_core".into(),
+            Self::aggregate_group(&core, wide_tokens)?,
+        );
+        result.insert(
+            "other_projects".into(),
+            Self::aggregate_group(&other, wide_tokens)?,
+        );
         result.insert(
             "moru_hook_latency_ms_from_transcripts".into(),
             Value::Object(latency),
@@ -57,6 +69,9 @@ impl OverheadAggregate {
         Some(Value::Object(result))
     }
     pub(super) fn aggregate(rows: &[Value]) -> Option<Value> {
+        Self::aggregate_group(rows, false)
+    }
+    fn aggregate_group(rows: &[Value], wide_tokens: bool) -> Option<Value> {
         let mut result = Object::new();
         result.insert(
             "sessions".into(),
@@ -65,13 +80,17 @@ impl OverheadAggregate {
         for field in Self::NUMERIC {
             let values = rows
                 .iter()
-                .map(|row| {
-                    let value = row.get(field)?;
-                    OverheadStats::integer(value)?;
-                    Some(value.clone())
-                })
+                .map(|row| row.get(field).cloned())
                 .collect::<Option<Vec<_>>>()?;
-            result.insert(field.into(), OverheadStats::summarize(&values)?);
+            let summary = if wide_tokens && field.starts_with("tok_") {
+                Self::token_summary(&values)?
+            } else {
+                for value in &values {
+                    OverheadStats::integer(value)?;
+                }
+                OverheadStats::summarize(&values)?
+            };
+            result.insert(field.into(), summary);
         }
         let mut tools = Map::new();
         let mut lifecycle = Map::new();
@@ -112,14 +131,117 @@ impl OverheadAggregate {
             );
             result.insert(
                 "injected_tokens_vs_new_input_pct".into(),
-                Self::share(
-                    Self::total(rows, "moru_injected_tokens_est")?,
-                    Self::total(rows, "tok_input")?
-                        .checked_add(Self::total(rows, "tok_cache_create")?)?,
-                )?,
+                Self::input_share(rows, wide_tokens)?,
             );
         }
         Some(Value::Object(result))
+    }
+    fn token_summary(values: &[Value]) -> Option<Value> {
+        if values
+            .iter()
+            .all(|value| OverheadStats::integer(value).is_some())
+        {
+            if let Some(summary) = OverheadStats::summarize(values) {
+                return Some(summary);
+            }
+        }
+        let mut numbers = values.iter().map(Self::token).collect::<Option<Vec<_>>>()?;
+        numbers.sort_unstable();
+        let count = numbers.len() as i128;
+        let sum = numbers.iter().sum::<i128>();
+        let mean = if sum % count == 0 {
+            Self::exact_integer(sum / count)
+        } else {
+            OverheadStats::rounded(Self::integer_ratio(sum, count))?
+        };
+        let percentile = |quantile| {
+            let position = (numbers.len() - 1) as f64 * quantile;
+            let low = position as usize;
+            let high = (low + 1).min(numbers.len() - 1);
+            let delta = (numbers[high] - numbers[low]) as f64;
+            OverheadStats::rounded(numbers[low] as f64 + delta * (position - low as f64))
+        };
+        let mut summary = Object::new();
+        summary.insert("n".into(), Self::exact_integer(count));
+        summary.insert("median".into(), percentile(0.5)?);
+        summary.insert("p90".into(), percentile(0.9)?);
+        summary.insert("mean".into(), mean);
+        summary.insert("sum".into(), Self::exact_integer(sum));
+        Some(Value::Object(summary))
+    }
+    fn token(value: &Value) -> Option<i128> {
+        let Value::Number(Number::Integer(text)) = value else {
+            return None;
+        };
+        // Session collection produces i64 counts. The wider accumulator holds
+        // any sum of those counts in a vector, including mixed signs.
+        text.parse::<i64>().ok().map(i128::from)
+    }
+    fn exact_integer(value: i128) -> Value {
+        Value::Number(Number::Integer(value.to_string()))
+    }
+    fn input_share(rows: &[Value], wide_tokens: bool) -> Option<Value> {
+        let numerator = Self::total(rows, "moru_injected_tokens_est")?;
+        if !wide_tokens {
+            return Self::share(
+                numerator,
+                Self::total(rows, "tok_input")?
+                    .checked_add(Self::total(rows, "tok_cache_create")?)?,
+            );
+        }
+        let denominator = rows.iter().try_fold(0i128, |sum, row| {
+            Some(sum + Self::token(&row["tok_input"])? + Self::token(&row["tok_cache_create"])?)
+        })?;
+        if let Ok(denominator) = i64::try_from(denominator) {
+            if let Some(share) = Self::share(numerator, denominator) {
+                return Some(share);
+            }
+        }
+        OverheadStats::rounded(Self::integer_ratio(
+            i128::from(numerator) * 100,
+            if denominator == 0 { 1 } else { denominator },
+        ))
+    }
+    fn integer_ratio(numerator: i128, denominator: i128) -> f64 {
+        // Python's integer true division rounds the exact ratio to binary64
+        // before decimal rounding. Casting both operands can round twice.
+        let negative = (numerator < 0) != (denominator < 0);
+        let mut num = numerator.unsigned_abs();
+        let mut den = denominator.unsigned_abs();
+        let mut exponent = 0;
+        if num == 0 {
+            return if negative { -0.0 } else { 0.0 };
+        }
+        while num < den {
+            num *= 2;
+            exponent -= 1;
+        }
+        while num / 2 >= den {
+            den *= 2;
+            exponent += 1;
+        }
+        let mut significand = 1u64;
+        let mut remainder = num - den;
+        for _ in 0..52 {
+            significand <<= 1;
+            let complement = den - remainder;
+            if remainder >= complement {
+                remainder -= complement;
+                significand |= 1;
+            } else {
+                remainder *= 2;
+            }
+        }
+        let complement = den - remainder;
+        if remainder > complement || (remainder == complement && significand % 2 != 0) {
+            significand += 1;
+        }
+        let quotient = significand as f64 * 2.0_f64.powi(exponent - 52);
+        if negative {
+            -quotient
+        } else {
+            quotient
+        }
     }
     fn total(rows: &[Value], field: &str) -> Option<i64> {
         rows.iter().try_fold(0i64, |sum, row| {

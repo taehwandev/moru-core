@@ -68,7 +68,11 @@ impl MutationCheck {
                 return Some(2);
             }
         };
-        let root = root.canonicalize().ok()?;
+        let root = if plan.is_empty() {
+            root.to_owned()
+        } else {
+            root.canonicalize().ok()?
+        };
         let mutants = Self::prepare(&plan, &root)?;
         let mut command = Command::new(python);
         command

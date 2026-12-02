@@ -6,7 +6,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -215,6 +217,28 @@ def _remote_failures(repositories: dict[str, object]) -> list[str]:
     return failures
 
 
+def _exec_native_offline(argv: list[str]) -> None:
+    """Delegate only to the installed launcher bound to this script's checkout."""
+    if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in {"auto", "rust"}:
+        return
+    state = Path.home() / ".moru"
+    launcher = state / "bin/moru-hook"
+    native = launcher.with_name("moru-hook-native")
+    try:
+        bound_root = Path((state / "moru-root").read_text().strip())
+        if not bound_root.is_absolute() or bound_root.resolve() != ROOT:
+            return
+        if not native.is_file() or not os.access(native, os.X_OK):
+            return
+        os.execve(
+            native,
+            [str(native), str(launcher), "check-react-rn-skill-manifest", *argv],
+            {**os.environ, "MORU_HOME": str(ROOT), "MORU_HOOK_SOFT_FAIL": "0"},
+        )
+    except (OSError, RuntimeError, ValueError):
+        return
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
@@ -228,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+    if argv is None and not args.remote_check and _DIRECT_ENTRY:
+        _exec_native_offline(sys.argv[1:])
     payload = _load_manifest(args.manifest.resolve())
     failures = _manifest_failures(payload, ROOT)
     if args.source_root:
@@ -267,6 +293,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     return 0
 
+
+# The legacy launcher uses runpy with __main__. Its frame has a caller,
+# so a native decline reaching that launcher runs the reference once.
+_DIRECT_ENTRY = __name__ == "__main__" and sys._getframe().f_back is None
 
 if __name__ == "__main__":
     raise SystemExit(main())

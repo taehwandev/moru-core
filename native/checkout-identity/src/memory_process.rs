@@ -77,7 +77,10 @@ impl MemoryProcess {
                     MemoryConsolidation::evaluate(operation, &payload)
                 } else if matches!(
                     operation,
-                    "analysis-binding" | "analysis-candidates" | "analysis-recall"
+                    "analysis-binding"
+                        | "analysis-candidates"
+                        | "analysis-recall"
+                        | "analysis-output"
                 ) {
                     MemoryAnalysis::evaluate(operation, &payload)
                 } else if operation == "history" {
