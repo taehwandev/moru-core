@@ -44,20 +44,24 @@ def discover_projects(
     """Find the target project for a runtime bridge without editing anything."""
     cwd = safe_resolve(cwd.expanduser())
     registry = load_registry(registry_path)
-    return _discover_projects(request, cwd, registry, search_roots=search_roots,
-                              max_depth=max_depth, include_default_search_roots=include_default_search_roots)
+    result, _ = _discover_projects(request, cwd, registry, search_roots=search_roots,
+                                   max_depth=max_depth,
+                                   include_default_search_roots=include_default_search_roots)
+    return result
 
 
 def _discover_projects(
     request: str, cwd: Path, registry: dict[str, object], *,
     search_roots: Sequence[Path], max_depth: int, include_default_search_roots: bool,
-) -> DiscoveryResult:
+    entry_runtime: str | None = None,
+) -> tuple[DiscoveryResult, dict[str, object] | None]:
     """Use this invocation's normalized cwd and registry snapshot only."""
     native = native_discovery(request, cwd, search_roots=search_roots,
                               registry_snapshot=registry, max_depth=max_depth,
-                              include_default_search_roots=include_default_search_roots)
+                              include_default_search_roots=include_default_search_roots,
+                              entry_runtime=entry_runtime)
     if native is not None:
-        return native
+        return (native, None) if entry_runtime is None else native
     candidates: dict[Path, ProjectCandidate] = {}
 
     for path in explicit_request_paths(request, cwd):
@@ -103,10 +107,10 @@ def _discover_projects(
         key=lambda candidate: (-candidate.confidence, str(candidate.path)),
     )
     if not ranked:
-        return DiscoveryResult(status="not_found", candidates=[])
+        return DiscoveryResult(status="not_found", candidates=[]), None
     if len(ranked) == 1 or ranked[0].confidence - ranked[1].confidence >= 20:
-        return DiscoveryResult(status="selected", selected=ranked[0], candidates=ranked)
-    return DiscoveryResult(status="ambiguous", candidates=ranked)
+        return DiscoveryResult(status="selected", selected=ranked[0], candidates=ranked), None
+    return DiscoveryResult(status="ambiguous", candidates=ranked), None
 
 
 def build_entry_manifest(
@@ -122,19 +126,20 @@ def build_entry_manifest(
 ) -> dict[str, object]:
     registry = load_registry(registry_path)
     resolved_cwd = safe_resolve(cwd.expanduser())
-    result = _discover_projects(
+    result, projection = _discover_projects(
         request,
         resolved_cwd,
         registry,
         search_roots=search_roots,
         max_depth=max_depth,
         include_default_search_roots=include_default_search_roots,
+        entry_runtime=runtime,
     )
     manifest: dict[str, object] = {
         **result.to_dict(),
         "runtime": runtime,
         "cwd": str(resolved_cwd),
-        "moru": {
+        "moru": projection["moru"] if projection is not None else {
             "root": str(ROOT),
             "agent_instructions": str(ROOT / "AGENTS.md"),
             "index": str(ROOT / "index.md"),
@@ -159,7 +164,10 @@ def build_entry_manifest(
         workspace_scope = workspace_scope_manifest(registry, request.lower(), result.selected)
         if workspace_scope:
             manifest["workspace_scope"] = workspace_scope
-        manifest["runtime_launch"] = _runtime_launch_guidance(result.selected, runtime)
+        manifest["runtime_launch"] = (
+            projection["runtime_launch"] if projection is not None
+            else _runtime_launch_guidance(result.selected, runtime)
+        )
         manifest["next_steps"] = [
             "Open the selected project's runtime instruction files before project work.",
             "Treat the selected project as primary; stop for a workspace scope checkpoint before writing to a secondary repo.",

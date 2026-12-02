@@ -1,5 +1,5 @@
 //! Owner: generated project-discover CLI adapter and exact output rendering.
-//! Allowed: std, serde_json, existing source guard and discovery_search.
+//! Allowed: std, serde_json, source guard, discovery search and startup metadata.
 //! Forbidden: state writes, process discovery, authority changes or caches.
 //! Callers/tests: launcher_main; test_native_project_discovery, bundle smoke.
 use crate::{discovery_search::DiscoverySearch, pretool_guard::CallbackGuard};
@@ -10,6 +10,9 @@ use std::{
     io::{Read, Write},
     path::PathBuf,
 };
+
+#[path = "discovery_entry.rs"]
+mod entry;
 
 pub(crate) struct DiscoveryProcess;
 
@@ -53,6 +56,7 @@ fn discover(launcher: &OsString, args: &[OsString], probe: bool) -> Option<(Valu
     let mut no_defaults = false;
     let mut format = "text".to_owned();
     let mut registry_stdin = false;
+    let mut runtime = None;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         let word = word.to_str()?;
@@ -82,6 +86,16 @@ fn discover(launcher: &OsString, args: &[OsString], probe: bool) -> Option<(Valu
             "--include-default-search-roots" if attached.is_none() => defaults = true,
             "--no-default-search-roots" if attached.is_none() => no_defaults = true,
             "--registry-stdin" if probe && attached.is_none() => registry_stdin = true,
+            "--entry-runtime" if probe && runtime.is_none() => {
+                let name = value()?.to_str()?;
+                if !matches!(
+                    name,
+                    "codex" | "claude" | "antigravity" | "grok" | "generic"
+                ) {
+                    return None;
+                }
+                runtime = Some(name);
+            }
             "--format" => {
                 format = value()?.to_str()?.to_owned();
                 if !["text", "json"].contains(&format.as_str()) {
@@ -92,7 +106,10 @@ fn discover(launcher: &OsString, args: &[OsString], probe: bool) -> Option<(Valu
         }
     }
     let request = request?;
-    CallbackGuard::root(launcher, "project-discover")?;
+    if runtime.is_some() && (format != "json" || !registry_stdin || registry.is_some()) {
+        return None;
+    }
+    let root = CallbackGuard::root(launcher, "project-discover")?;
     let snapshot = if registry_stdin {
         let mut bytes = Vec::new();
         std::io::stdin()
@@ -106,18 +123,19 @@ fn discover(launcher: &OsString, args: &[OsString], probe: bool) -> Option<(Valu
     } else {
         None
     };
-    Some((
-        DiscoverySearch::find(
-            &request,
-            &cwd,
-            registry.as_deref(),
-            &roots,
-            depth,
-            defaults && !no_defaults,
-            snapshot.as_ref(),
-        )?,
-        format,
-    ))
+    let mut result = DiscoverySearch::find(
+        &request,
+        &cwd,
+        registry.as_deref(),
+        &roots,
+        depth,
+        defaults && !no_defaults,
+        snapshot.as_ref(),
+    )?;
+    if let Some(runtime) = runtime {
+        result["entry"] = entry::project(&result, &root, runtime)?;
+    }
+    Some((result, format))
 }
 
 fn discovery_path(value: &std::ffi::OsStr) -> &std::ffi::OsStr {

@@ -141,14 +141,31 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
             state = Path(self.env["MORU_STATE_HOME"])
             state.mkdir(parents=True, exist_ok=True)
             (state / "projects.json").write_text('{"projects": [{"path": "/different"}]}')
-            found = native_discovery("이어서 진행", self.project, registry_snapshot={},
-                search_roots=(), max_depth=2, include_default_search_roots=False)
+            found, projection = native_discovery("이어서 진행", self.project, registry_snapshot={},
+                search_roots=(), max_depth=2, include_default_search_roots=False, entry_runtime="codex")
             self.assertEqual(str(self.project), str(found.selected.path))
+            self.assertEqual(expected["runtime_launch"], projection["runtime_launch"])
+            self.assertEqual(expected["moru"], projection["moru"])
+            ordinary = native_discovery("이어서 진행", self.project, registry_snapshot={},
+                search_roots=(), max_depth=2, include_default_search_roots=False)
+            self.assertEqual(found.to_dict(), ordinary.to_dict())
             with patch("agent_project_discovery.load_registry", return_value={}) as load, \
                  patch("agent_project_discovery.find_project_root", side_effect=AssertionError("Python FS used")), \
-                 patch("agent_project_discovery._scan_roots", side_effect=AssertionError("Python scan used")):
+                 patch("agent_project_discovery._scan_roots", side_effect=AssertionError("Python scan used")), \
+                 patch("agent_project_discovery._runtime_launch_guidance",
+                       side_effect=AssertionError("Python launch projection used")):
                 self.assertEqual(expected, build_entry_manifest(**common))
                 load.assert_called_once()
+
+    def test_entry_metadata_requires_private_json_snapshot(self):
+        args = ["--request", "이어서 진행", "--cwd", str(self.project),
+                "--entry-runtime", "codex"]
+        for extras in (["--format", "json"], ["--registry-stdin"],
+                       ["--registry-stdin", "--format", "json", "--registry", "registry.json"]):
+            with self.subTest(extras=extras):
+                done = self.call("--native-probe", *args, *extras, PATH=str(self.empty))
+                self.assertEqual((125, b"", b""), result(done))
+        self.assertEqual(result(self.call(*args, backend="python")), result(self.call(*args)))
 
     def test_stale_source_and_nonstandard_environment_keep_python(self):
         root = copied_build_root(self.base / "copy")
