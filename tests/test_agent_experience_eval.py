@@ -216,6 +216,14 @@ class ExperienceEvaluationTests(unittest.TestCase):
                 native = invoke([flag], selected_path=empty, zone="UTC0", COLUMNS=columns)
                 self.assertEqual(0, native[0], native[2])
                 self.assertEqual(expected, native)
+        multilingual = project / "multilingual.json"
+        document = json.loads(evaluator.DEFAULT_FIXTURE.read_text(encoding="utf-8"))
+        document["cases"][0]["request"] += " café Über 中文 漢字"
+        multilingual.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+        multilingual_args = ["--fixture", multilingual.name]
+        reference = invoke(multilingual_args, selected_path=with_python, zone="UTC0", backend="python")
+        self.assertEqual(0, reference[0], reference[2])
+        self.assertEqual(reference, invoke(multilingual_args, selected_path=empty, zone="UTC0"))
         colored = {"FORCE_COLOR": "1"}
         self.assertEqual(
             invoke(["--help"], selected_path=with_python, zone="UTC0", backend="python", **colored),

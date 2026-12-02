@@ -196,12 +196,19 @@ fn plain_help() -> Option<String> {
 
 fn portable_text(value: &Value) -> bool {
     // The launcher cannot query the runtime interpreter's Unicode database.
-    // ASCII and modern Hangul syllables have stable term classification.
+    // These established Latin, CJK and Hangul code points have stable term,
+    // case and whitespace classifications across the supported interpreters.
     fn text(value: &str) -> bool {
         !unstable_dotted_component(value)
-            && value
-                .chars()
-                .all(|ch| ch.is_ascii() || ('\u{ac00}'..='\u{d7a3}').contains(&ch))
+            && value.chars().all(|ch| {
+                ch.is_ascii()
+                    || matches!(
+                        ch,
+                        '\u{00a0}'..='\u{00ff}'
+                            | '\u{4e00}'..='\u{9fa5}'
+                            | '\u{ac00}'..='\u{d7a3}'
+                    )
+            })
     }
     match value {
         Value::String(value) => text(value),

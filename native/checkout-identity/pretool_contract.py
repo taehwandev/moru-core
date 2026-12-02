@@ -268,6 +268,10 @@ def emit(output):
     # subprocess. Python 3.9 says "optional arguments", newer versions "options".
     title = argparse.ArgumentParser()._optionals.title
     print("cargo:rustc-env=MORU_ARGPARSE_OPTIONS_TITLE=" + title + ":")
+    behavior_layout = {"optional arguments": "legacy", "options": "modern"}.get(title, "")
+    if hasattr(argparse.HelpFormatter, "_get_actions_usage_parts"):
+        behavior_layout = "grouped" if behavior_layout == "modern" else ""
+    print("cargo:rustc-env=MORU_BEHAVIOR_HELP_LAYOUT=" + behavior_layout)
     integer_limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
     print("cargo:rustc-env=MORU_PYTHON_INT_MAX_STR_DIGITS=" + str(integer_limit))
     integer_error = ""

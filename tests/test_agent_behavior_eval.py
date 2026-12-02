@@ -643,6 +643,13 @@ finally:
             ]}), encoding="utf-8")
             compare_native(1)
 
+            for flag in ("-h", "--hel", "--help"):
+                reference = run([flag], MORU_LAUNCHER_BACKEND="python", COLUMNS="80")
+                actual = run([flag], PATH=str(empty), COLUMNS="80")
+                self.assertEqual(reference.returncode, 0, reference.stderr)
+                self.assertEqual((0, reference.stdout, b""),
+                                 (actual.returncode, actual.stdout, actual.stderr))
+
             for argv in ([], ["--traces", "unused.json"], ["--providers", "--cases=unused.json"]):
                 with self.subTest(argv=argv):
                     reference = run(argv, MORU_LAUNCHER_BACKEND="python")
@@ -669,7 +676,9 @@ finally:
             shim.chmod(0o700)
             cases.write_text(json.dumps(_single_case_doc(max_prompts=10**650)),
                              encoding="utf-8")
-            for argv, env, code in [(["--help"], {}, 0), (["--unknown", "--help"], {}, 0),
+            for argv, env, code in [(["--help"], {"FORCE_COLOR": "1"}, 0),
+                                    (["--help"], {"LC_MESSAGES": "C"}, 0),
+                                    (["--unknown", "--help"], {}, 0),
                                     (["--cases", "--help"], {}, 2), (args, {}, 0),
                                     (args, {"PYTHONIOENCODING": "utf-16-le"}, 0)]:
                 with self.subTest(argv=argv, env=env):
@@ -678,7 +687,7 @@ finally:
                     self.assertEqual(reference.returncode, code)
                     self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
                                      (code, reference.stdout, reference.stderr))
-            self.assertEqual(observed.read_text(encoding="utf-8"), "1\n" * 5)
+            self.assertEqual(observed.read_text(encoding="utf-8"), "1\n" * 6)
 
 
 if __name__ == "__main__":
