@@ -8,8 +8,8 @@ use super::{
     lesson_compaction_preview::LessonCompactionPreview,
 };
 use crate::{
-    argparse_help::ArgparseHelp, pretool_guard::CallbackGuard, python_encoding::PythonEncoding,
-    statusline::Renderer,
+    argparse_help::ArgparseHelp, callback_state::LocalState, pretool_guard::CallbackGuard,
+    python_encoding::PythonEncoding, statusline::Renderer, text::Text,
 };
 use serde_json::{json, Value};
 use std::{
@@ -186,13 +186,32 @@ impl LessonCompactionCli {
             let default = Renderer::strip(&default);
             if default.is_empty() {
                 PathBuf::from(env::var("HOME").ok()?).join(".moru")
+            } else if !apply && (default == "~" || default.starts_with("~/")) {
+                let home = env::var("HOME").ok()?;
+                if !Path::new(&home).is_absolute() {
+                    return None;
+                }
+                let expanded = format!(
+                    "{}{}",
+                    home.trim_end_matches('/'),
+                    default.strip_prefix('~')?
+                );
+                PathBuf::from(if expanded.is_empty() {
+                    "/".into()
+                } else {
+                    expanded
+                })
+            } else if default.starts_with('~') {
+                return None;
             } else {
                 PathBuf::from(default)
             }
         };
         let normalized: PathBuf = state.components().collect();
-        (state.is_absolute() && state.as_os_str() == normalized.as_os_str())
-            .then_some(Options::Run { state, apply })
+        if apply && (!state.is_absolute() || state.as_os_str() != normalized.as_os_str()) {
+            return None;
+        }
+        Some(Options::Run { state, apply })
     }
 
     fn help() -> Option<String> {
@@ -242,16 +261,21 @@ impl LessonCompactionCli {
         const EPOCH: i64 = 719163 * DAY;
         const STORE: &str = include_str!("../../../scripts/agent_lesson_store.py");
         const LESSONS: &str = include_str!("../../../scripts/agent_block_lessons.py");
-        let inbox = state.join("lessons/inbox");
-        let path = inbox.to_str()?;
-        let present = match fs::metadata(&inbox) {
+        let display = Text::join_path(state.to_str()?, "lessons/inbox");
+        let inbox = Path::new(&display);
+        let present = match fs::metadata(inbox) {
             Ok(meta) => meta.is_dir(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) if !apply && error.kind() == io::ErrorKind::NotADirectory => false,
             Err(_) => return None,
         };
         if !present {
+            // Keep unresolved relative state paths on the compatibility path.
+            if !state.is_absolute() {
+                return None;
+            }
             return Some(Run {
-                report: json!({"output": format!("no candidate inbox at {path}\n")}),
+                report: json!({"output": format!("no candidate inbox at {display}\n")}),
                 policy: Value::Null,
                 cutoff: 0,
                 micros: 0,
@@ -276,17 +300,35 @@ impl LessonCompactionCli {
         if keys == 0 || days < 0 || stale < 0 {
             return None;
         }
-        let report = LessonCompactionPreview::report_at(path, limit, keys, days, cutoff, apply)?;
+        let read_path = if apply {
+            inbox.to_owned()
+        } else {
+            Self::preview_path(inbox)?
+        };
+        let report = LessonCompactionPreview::report_at(
+            &read_path, &display, limit, keys, days, cutoff, apply,
+        )?;
         if apply && serde_json::to_vec(&report).ok()?.len() > 512 * 1024 {
             return None;
         }
-        let policy = json!({"inbox": path, "key_limit": keys, "recent_days": days + 1, "digit_limit": limit});
+        let policy = json!({"inbox": display, "key_limit": keys, "recent_days": days + 1, "digit_limit": limit});
         Some(Run {
             report,
             policy,
             cutoff,
             micros,
         })
+    }
+
+    fn preview_path(inbox: &Path) -> Option<PathBuf> {
+        let absolute = if inbox.is_absolute() {
+            inbox.to_owned()
+        } else {
+            env::current_dir().ok()?.join(inbox)
+        };
+        LocalState::safe_path(Path::new("/"), &absolute)?;
+        let resolved = absolute.canonicalize().ok()?;
+        (resolved.to_str()? == Text::lexical_clean(absolute.to_str()?)).then_some(resolved)
     }
 
     fn constant(source: &str, prefix: &str, suffix: &str) -> Option<i64> {

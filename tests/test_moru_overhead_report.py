@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import tempfile
 import unittest
@@ -63,6 +64,14 @@ class OverheadReportTests(unittest.TestCase):
         text = render_markdown(report)
         self.assertIn("| lifecycle (launcher) Bash calls | 1.0 |", text)
         self.assertIn("Sessions: all=1, moru-core=0, other=1", text)
+
+    def test_single_nan_timing_keeps_all_report_statistics(self) -> None:
+        timings = self.base / "nan.jsonl"
+        timings.write_text('{"hook":"start","timings":{"hook_total":"NaN"}}\n', encoding="utf-8")
+        report = self._report("--timings", str(timings))
+        stats = report["timings_jsonl"]["per_hook_ms"]["start"]
+        self.assertEqual(1, stats["n"])
+        self.assertTrue(all(math.isnan(stats[key]) for key in ("median", "p90", "mean", "sum")))
 
 
 if __name__ == "__main__":

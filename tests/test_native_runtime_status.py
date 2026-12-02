@@ -212,7 +212,7 @@ class NativeRuntimeStatusTests(unittest.TestCase):
                 path.write_bytes(original)
 
     def test_unsupported_cli_environment_and_changed_source_retain_python(self):
-        for args in (["--help"], ["--invalid"], ["--project", "--validate"], ["--month", "2026-11"]):
+        for args in (["--help"], ["--invalid"], ["--project", "--validate"]):
             with self.subTest(args=args):
                 if args == ["--help"]:
                     reference = invoke(self.entry, self.base, self.project, args, backend="python")
@@ -222,6 +222,7 @@ class NativeRuntimeStatusTests(unittest.TestCase):
                 else:
                     self.parity(args)
                 self.assertEqual(127, invoke(self.entry, self.base, self.project, args, PATH=str(self.empty)).returncode)
+        self.assertEqual(0, self.parity(["--month", "2026-11"], native_only=True).returncode)
         self.parity(PYTHONNOUSERSITE="1")
         self.assertEqual(127, invoke(self.entry, self.base, self.project,
                                     PYTHONNOUSERSITE="1", PATH=str(self.empty)).returncode)

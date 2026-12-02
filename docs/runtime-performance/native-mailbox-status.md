@@ -4,13 +4,13 @@ status: review
 type: ai-generated
 ---
 
-# Native mailbox status for empty inboxes
+# Native mailbox status
 
 The generated auto launcher now admits `agent-mailbox` to native ingress.
-Supported `status` calls with an explicit runtime prove that both canonical
-inboxes contain no JSON entries, then count existing acknowledgements without
-starting Python. This upgrades the existing mailbox CLI inventory unit 6 from
-an import optimization to a partial native path; it adds no inventory unit.
+Supported `status` calls with an explicit runtime count acknowledgements and
+classify ordinary valid repository-shared reference messages as pending or
+expired in Rust. The project-local legacy inbox must be empty. This is part
+of mailbox CLI inventory unit 6.
 
 ## Behavior and ownership
 
@@ -34,9 +34,11 @@ suffix-matching entries as Python: acknowledgement bodies are not parsed, and
 an entry named `directory.json` counts too. Unrelated suffixes, other runtimes,
 leases and historical rejection/task records do not affect this status path.
 
-Any inbox JSON entry delegates to Python before output, including valid,
-expired, malformed or directory-shaped entries. Python still owns packet
-validation, rejected/expired/pending classification, send, receive and delivery.
+Ordinary reference messages use the repository binding, runtime, message ID,
+body and UTC lifetime emitted by the reference writer. Malformed or unsupported
+reference messages and any legacy inbox JSON entry delegate to Python before
+output. Python handles rejected counts for those inputs, plus send, receive
+and delivery.
 Symlinks, scan limits, invalid runs, unavailable filesystem state, source drift
 and unusual environment inputs also replay Python. Do not turn uncertainty or
 an error into a successful empty status. Relative or tilde-prefixed state-home
@@ -50,6 +52,14 @@ remain with the existing launcher contract. No crate, service, daemon, model
 call or installer schema is added.
 
 ## Verification and delivery
+
+The populated-reference-inbox change has Python reference and static coverage.
+Its generated-launcher parity test compares text and JSON with the Python
+backend and repeats the native call with only Git on PATH. Running that test
+requires a separately authorized native build. The results below cover the
+earlier empty-inbox implementation.
+
+### Earlier empty-inbox evidence
 
 All 30 locked offline Rust tests pass. The focused status, stable-launcher,
 mailbox/store/reference and repository-identity suites cover 70 distinct Python

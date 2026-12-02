@@ -198,7 +198,7 @@ fn portable_text(value: &Value) -> bool {
     // The launcher cannot query the runtime interpreter's Unicode database.
     // ASCII and modern Hangul syllables have stable term classification.
     fn text(value: &str) -> bool {
-        !value.contains("..")
+        !unstable_dotted_component(value)
             && value
                 .chars()
                 .all(|ch| ch.is_ascii() || ('\u{ac00}'..='\u{d7a3}').contains(&ch))
@@ -211,6 +211,14 @@ fn portable_text(value: &Value) -> bool {
             .all(|(key, value)| text(key) && portable_text(value)),
         _ => true,
     }
+}
+
+// A component starting with two dots can have a version-dependent pathlib
+// stem, including before a trailing "/.". Interior dots are stable.
+fn unstable_dotted_component(value: &str) -> bool {
+    value
+        .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '-' | '.'))
+        .any(|component| component.starts_with(".."))
 }
 
 fn provenance(path: &Path) -> Option<Value> {

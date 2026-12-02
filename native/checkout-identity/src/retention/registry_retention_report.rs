@@ -102,7 +102,7 @@ impl RegistryRead {
             .duration_since(UNIX_EPOCH)
             .ok()?
             .as_secs_f64();
-        let plan = Self::retention_plan(&json!({"directory":directory,
+        let plan = Self::retention_preview_plan(&json!({"directory":directory,
             "registry_states":states, "registry_uncertain":uncertain,
             "protected":[], "cutoff":moment - options["abandoned_after_seconds"].as_u64()? as f64,
             "orphan_cutoff":moment - options["orphan_after_seconds"].as_u64()? as f64,
@@ -185,14 +185,11 @@ impl RegistryRead {
         Some(output)
     }
 
-    fn retention_report_bytes(directory: &Path, names: &[Value]) -> Option<String> {
+    fn retention_report_bytes(directory: &Path, names: &[Value]) -> Option<u128> {
         let paths = names
             .iter()
-            .map(|name| Some(json!(directory.join(name.as_str()?))))
-            .collect::<Option<Vec<_>>>()?;
-        Self::retention_bytes(&json!({"paths":paths}))?
-            .as_str()
-            .map(str::to_owned)
+            .map(|name| name.as_str().map(|name| directory.join(name)));
+        Self::retention_bytes_total(paths)
     }
 }
 

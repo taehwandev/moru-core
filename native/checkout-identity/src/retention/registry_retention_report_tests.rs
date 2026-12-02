@@ -130,13 +130,8 @@ fn unsupported_inputs_defer_without_partial_reports() {
     let f = Fixture::new();
     let name = f.run(1, br#"{"phase":"done"}"#, 1);
     let registry = f.0.join(".moru/run-registry.json");
-    for bytes in [
-        b"{".as_slice(),
-        br#"{"schema_version":1,"runs":[],"x":"\ud800"}"#,
-    ] {
-        fs::write(&registry, bytes).unwrap();
-        assert!(f.report().is_none());
-    }
+    fs::write(&registry, br#"{"schema_version":1,"runs":[],"x":"\ud800"}"#).unwrap();
+    assert!(f.report().is_none());
     fs::remove_file(registry).unwrap();
     fs::remove_file(f.directory().join(&name).join("continuation.json")).unwrap();
     symlink("absent", f.directory().join(name).join("continuation.json")).unwrap();

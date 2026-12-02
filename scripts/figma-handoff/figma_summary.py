@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 from typing import Any
 
 from figma_asset_analysis import AssetAnalysis, _native_asset_candidates
@@ -8,6 +9,7 @@ from figma_color_analysis import ColorAnalysis
 from figma_component_analysis import ComponentAnalysis
 from figma_interaction_analysis import summarize_flow_interactions
 from figma_layout_analysis import LayoutAnalysis
+from figma_native_probe import request as _probe
 from figma_style_parse import StyleParser
 from figma_util import iter_nodes, normalize_node_id, round_number
 from figma_variable_parse import parse_variables
@@ -43,16 +45,17 @@ def build_summary(
         for node in all_nodes
         if node.get("id")
     }
+    dimensions = _screen_dimensions(node_documents)
     screens = []
     for node_id, document in node_documents.items():
-        bounds = document.get("absoluteBoundingBox") or {}
+        width, height = dimensions[node_id]
         screens.append(
             {
                 "id": node_id,
                 "name": document.get("name", ""),
                 "type": document.get("type", ""),
-                "width": round_number(bounds.get("width")),
-                "height": round_number(bounds.get("height")),
+                "width": width,
+                "height": height,
                 "imagePath": image_paths.get(node_id),
             }
         )
@@ -134,6 +137,31 @@ def build_summary(
         "warnings": warnings,
     })
     return summary
+
+
+def _screen_dimensions(node_documents):
+    pairs = []
+    for document in node_documents.values():
+        bounds = document.get("absoluteBoundingBox") or {}
+        pairs.append([bounds.get("width"), bounds.get("height")])
+    if not pairs:
+        return {}
+    receipt = _probe("figma-screen-dimensions", pairs, __file__)
+    encoded = receipt.get("dimensions_json") if type(receipt) is dict else None
+    if type(encoded) is str:
+        try:
+            rows = json.loads(encoded)
+        except (ValueError, RecursionError):
+            rows = None
+        if (
+            type(rows) is list and len(rows) == len(pairs)
+            and all(type(row) is list and len(row) == 2
+                    and all(value is None or type(value) in (int, float) for value in row)
+                    for row in rows)
+        ):
+            return dict(zip(node_documents, rows))
+    return {key: (round_number(width), round_number(height))
+            for key, (width, height) in zip(node_documents, pairs)}
 
 
 def _asset_candidates_with_fallback(

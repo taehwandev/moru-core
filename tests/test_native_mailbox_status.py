@@ -146,7 +146,7 @@ class NativeMailboxStatusTests(unittest.TestCase):
         self.assertEqual(4, json.loads(expected.stdout)["acked"])
         self.assertEqual(result(expected), result(self.call(PATH=str(self.empty))))
 
-    def test_reference_packets_pending_expired_and_malformed_replay_without_changes(self):
+    def test_reference_packets_count_natively_and_malformed_replays_without_changes(self):
         from datetime import datetime, timezone
         for mode in ("pending", "expired", "malformed"):
             if mode == "expired": self.store._clock = lambda: datetime(2000, 1, 1, tzinfo=timezone.utc)
@@ -154,8 +154,11 @@ class NativeMailboxStatusTests(unittest.TestCase):
                 packet = self.store.enqueue(sender="codex", recipient="claude", kind="review", body="Synthetic fixture.", ttl_seconds=60)
             path = self.store.root / "inbox/claude" / (packet["message_id"] + ".json")
             if mode == "malformed": path.write_text("{broken")
-            value = json.loads(self.fallback().stdout)
-            self.assertEqual(1, value[mode if mode != "malformed" else "rejected"])
+            if mode == "malformed":
+                self.assertEqual(1, json.loads(self.fallback().stdout)["rejected"])
+            else:
+                self.assertEqual(1, self.parity()[mode])
+                self.parity(self.args(json_output=False))
             path.unlink()
 
     def test_legacy_inbox_any_json_replays_canonical_rejection(self):

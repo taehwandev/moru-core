@@ -91,6 +91,27 @@ impl RegistryRead {
     }
 
     pub(super) fn retention_plan(payload: &Value) -> Option<Value> {
+        let mut plan = Self::retention_preview_plan(payload)?;
+        let removable = plan["removable"].as_array()?;
+        if removable.len() > 256 {
+            return None;
+        }
+        let directory = Path::new(payload["directory"].as_str()?);
+        let mut remaining = 4096;
+        let identities = removable
+            .iter()
+            .map(|name| {
+                Some(json!([
+                    name,
+                    Self::identity_rows(&directory.join(name.as_str()?), &mut remaining)?
+                ]))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        plan["identities"] = json!(identities);
+        Some(plan)
+    }
+
+    pub(super) fn retention_preview_plan(payload: &Value) -> Option<Value> {
         let prepared = Prepared::read(payload)?;
         let mut entries = Vec::new();
         for entry in fs::read_dir(prepared.directory).ok()? {
@@ -123,24 +144,11 @@ impl RegistryRead {
             .chain(&classified.old_orphans)
             .cloned()
             .collect();
-        if removable.len() > 256 {
-            return None;
-        }
-        let mut remaining = 4096;
-        let identities = removable
-            .iter()
-            .map(|name| {
-                Some(json!([
-                    name,
-                    Self::identity_rows(&prepared.directory.join(name), &mut remaining)?
-                ]))
-            })
-            .collect::<Option<Vec<_>>>()?;
         Some(json!({
             "finished": finished, "unfinished": classified.unfinished,
             "abandoned": classified.abandoned, "orphaned": classified.orphaned,
             "unclassified": classified.unclassified, "kept": finished[..keep],
-            "removable": removable, "identities": identities,
+            "removable": removable,
         }))
     }
 }

@@ -33,18 +33,19 @@ impl LessonCompactionPreview {
             input.get("now")?.as_str()?,
             input.get("stale_days")?.as_i64()?,
         )?;
-        Self::report_at(inbox, limit, keys, days, cutoff, apply)
+        Self::report_at(Path::new(inbox), inbox, limit, keys, days, cutoff, apply)
     }
 
     pub(super) fn report_at(
-        inbox: &str,
+        inbox: &Path,
+        display: &str,
         limit: usize,
         keys: usize,
         days: i64,
         cutoff: i64,
         apply: bool,
     ) -> Option<Json> {
-        let mut snapshot = LessonCompactionInbox::read(Path::new(inbox), limit)?;
+        let mut snapshot = LessonCompactionInbox::read(inbox, limit, !apply)?;
         let lessons = snapshot.groups.len();
         let records: usize = snapshot.groups.iter().map(|(_, group)| group.len()).sum();
         let mut folds = Vec::new();
@@ -69,7 +70,7 @@ impl LessonCompactionPreview {
         }
         let removed: usize = folds.iter().map(|(_, names, _)| names.len() - 1).sum();
         let mut output = format!(
-            "inbox: {inbox}\nrecords: {records}  lessons: {lessons}\nlessons to fold: {}  files to remove: {removed}\nlessons to mark stale (unseen 14+ days): {}\n",
+            "inbox: {display}\nrecords: {records}  lessons: {lessons}\nlessons to fold: {}  files to remove: {removed}\nlessons to mark stale (unseen 14+ days): {}\n",
             folds.len(), stale.len()
         );
         if !snapshot.unreadable.is_empty() {

@@ -431,7 +431,25 @@ class CompactionTests(unittest.TestCase):
             self.assertEqual(merged["occurrence_keys"], keys[3:] + ["fresh"])
             self.assertEqual(merged["recent_occurrences"], {"2026-03-02": 5, "2026-03-15": 1})
 
+            wide = 2 ** 63
+            for name, count, bucket in (
+                ("a-legacy.json", wide, wide),
+                ("b-legacy.json", -(10 ** 40), 3),
+            ):
+                self._write(name, _candidate(
+                    "boundary", created, occurrence_count=count,
+                    recent_occurrences={"2026-03-02": bucket},
+                ))
+            with mock.patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+                expected = compact.plan(self.inbox, now)
+            merged = expected["folds"][0]["merged"]
+            self.assertEqual(merged["occurrence_count"], wide + 1)
+            self.assertEqual(merged["recent_occurrences"], {"2026-03-02": wide + 3})
+            with mock.patch.object(compact, "merge_group", side_effect=AssertionError("Python merged wide counts")):
+                self.assertEqual(compact.plan(self.inbox, now), expected)
+
             self._write("a-legacy.json", _candidate("boundary", created, occurrence_count=10 ** 40))
+            self._write("b-legacy.json", _candidate("boundary", created, occurrence_count=True))
             with mock.patch.object(compact, "merge_group", wraps=compact.merge_group) as fallback:
                 self.assertEqual(compact.plan(self.inbox, now)["folds"][0]["merged"]["occurrence_count"], 10 ** 40)
                 self.assertTrue(fallback.called)

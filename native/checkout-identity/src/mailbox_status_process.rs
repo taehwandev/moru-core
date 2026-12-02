@@ -1,4 +1,4 @@
-//! Owner: empty-inbox mailbox status CLI and exact text/JSON output.
+//! Owner: read-only mailbox status CLI and exact text/JSON output.
 //! Allowed: std and existing source, filesystem, repository and status readers.
 //! Forbidden: send/receive, packet interpretation, state writes and authority.
 //! Callers/tests: launcher_main; native mailbox-status and transported smoke.
@@ -71,10 +71,11 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
     let state = Fs::resolve(absolute.parent()?)?.join(absolute.file_name()?);
     let legacy = Status::legacy(&project, runtime)?;
     let repository = CardRepository::key(&project)?;
-    let acked = legacy + Status::reference(&state, &repository, runtime)?;
+    let (pending, expired, reference_acked) = Status::reference(&state, &repository, runtime)?;
+    let acked = legacy + reference_acked;
     Some(if json {
-        format!("{{\"acked\": {acked}, \"expired\": 0, \"pending\": 0, \"rejected\": 0, \"runtime\": \"{runtime}\"}}\n")
+        format!("{{\"acked\": {acked}, \"expired\": {expired}, \"pending\": {pending}, \"rejected\": 0, \"runtime\": \"{runtime}\"}}\n")
     } else {
-        format!("{runtime}: pending=0 expired=0 acked={acked} rejected=0\n")
+        format!("{runtime}: pending={pending} expired={expired} acked={acked} rejected=0\n")
     })
 }

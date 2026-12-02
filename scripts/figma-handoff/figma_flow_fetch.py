@@ -5,6 +5,7 @@ import urllib.parse
 from typing import Any
 
 from figma_api import API_BASE_URL, FigmaApi
+from figma_native_probe import extraction_rows
 from figma_util import iter_nodes, normalize_node_id
 
 
@@ -204,6 +205,9 @@ def _looks_like_node_id(value: str) -> bool:
 
 
 def _dedupe_edges(edges: list[dict[str, str]]) -> list[dict[str, str]]:
+    indices = extraction_rows("figma-flow-edges", edges, __file__)
+    if indices is not None and all(type(index) is int and 0 <= index < len(edges) for index in indices):
+        return [edges[index] for index in indices]
     seen: set[tuple[str, str]] = set()
     result: list[dict[str, str]] = []
     for edge in edges:

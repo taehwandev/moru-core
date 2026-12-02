@@ -94,6 +94,13 @@ class NativeOverheadCliTests(unittest.TestCase):
                            ("2000-02-28","-1"),("0001-01-01","0")):
             self.parity([*args,"--until",until,"--days",days])
 
+    def test_single_nan_timing_retains_report_without_python(self):
+        self.timings.write_text('{"hook":"start","timings":{"hook_total":"NaN"}}\n')
+        actual, _ = self.parity(self.args())
+        stats = actual["timings_jsonl"]["per_hook_ms"]["start"]
+        self.assertEqual(1, stats["n"])
+        self.assertTrue(all(math.isnan(stats[key]) for key in ("median", "p90", "mean", "sum")))
+
     def test_mtime_microsecond_boundaries_match_python(self):
         for epoch in (0,1791504000):
             stamp=dt.datetime.fromtimestamp(epoch,dt.timezone.utc).isoformat()
@@ -262,7 +269,10 @@ class NativeOverheadCliTests(unittest.TestCase):
         self.assertEqual(float("inf"),summary["percentile-overflow"]["p90"])
         self.assertEqual(float("inf"),summary["sum-overflow"]["sum"])
 
-        self.timings.write_text('{"hook":"start","timings":{"hook_total":NaN}}\n')
+        self.timings.write_text(
+            '{"hook":"start","timings":{"hook_total":NaN}}\n'
+            '{"hook":"start","timings":{"hook_total":1}}\n'
+        )
         fallback=self.invoke(self.args())
         self.assertEqual((127,b""),(fallback.returncode,fallback.stdout))
 

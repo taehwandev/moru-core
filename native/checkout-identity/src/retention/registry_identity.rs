@@ -35,10 +35,17 @@ impl RegistryRead {
         if object.len() != 1 || roots.len() > 256 {
             return None;
         }
+        let roots = roots.iter().map(|root| root.as_str().map(PathBuf::from));
+        Some(json!(Self::retention_bytes_total(roots)?.to_string()))
+    }
+
+    pub(super) fn retention_bytes_total(
+        roots: impl IntoIterator<Item = Option<PathBuf>>,
+    ) -> Option<u128> {
         let mut remaining = 4096;
         let mut total = 0u128;
         for root in roots {
-            for path in Self::metadata_paths(Path::new(root.as_str()?), &mut remaining)?
+            for path in Self::metadata_paths(&root?, &mut remaining)?
                 .into_iter()
                 .skip(1)
             {
@@ -64,7 +71,7 @@ impl RegistryRead {
                 }
             }
         }
-        Some(json!(total.to_string()))
+        Some(total)
     }
 
     fn metadata_paths(root: &Path, remaining: &mut usize) -> Option<Vec<PathBuf>> {

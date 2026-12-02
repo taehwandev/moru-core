@@ -1,0 +1,165 @@
+//! owner: offline Figma extraction rows; allowed imports: ordered JSON,
+//! paint, text and effect projections; forbidden: provider and file I/O;
+//! callers/tests: guarded Figma probe and Python extraction reference tests.
+use super::{effect_projection, paint::Paint, text_style};
+use crate::python_json::{PythonJson, Value};
+use serde_json::{json, Value as Json};
+use std::collections::{HashMap, HashSet};
+
+pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
+    if operation.starts_with("figma-named-") {
+        return styles(text, operation);
+    }
+    let input = serde_json::from_str(text).ok()?;
+    let rows = match operation {
+        "figma-render-group" => group(&input)?,
+        "figma-render-fallbacks" => fallbacks(&input)?,
+        "figma-render-propagate" => propagate(&input)?,
+        "figma-flow-edges" => edges(&input)?,
+        _ => return None,
+    };
+    serde_json::to_string(&rows).ok()
+}
+
+fn styles(text: &str, kind: &str) -> Option<String> {
+    let input = PythonJson::parse(text)?;
+    let mut rows = Vec::new();
+    for pair in input.as_array()? {
+        let pair = pair.as_array()?;
+        let mut row = pair.first()?.as_object()?.clone();
+        let source = pair.get(1)?;
+        match kind {
+            "figma-named-fill" => {
+                let mut colors = Vec::new();
+                let mut gradients = Vec::new();
+                for paint in source.as_array()? {
+                    if let Some(gradient) = Paint::gradient(paint)? {
+                        gradients.push(gradient);
+                    }
+                    if paint["type"].as_str() == Some("SOLID")
+                        && !matches!(&paint["visible"], Value::Bool(false))
+                    {
+                        let color = &paint["color"];
+                        if ["r", "g", "b"].iter().any(|key| {
+                            color.get(key).is_some_and(|channel| {
+                                !matches!(channel, Value::Number(_) | Value::Bool(_))
+                            })
+                        }) {
+                            return None;
+                        }
+                        if let Some(color) = Paint::solid(&paint["color"], &paint["opacity"])? {
+                            colors.push(Value::String(color));
+                        }
+                    }
+                }
+                row.insert("hexValues".into(), Value::Array(colors));
+                row.insert("gradientValues".into(), Value::Array(gradients));
+            }
+            "figma-named-text" => {
+                let projected = text_style::project(source.as_object()?, None)?;
+                for (key, value) in projected.iter() {
+                    row.insert(key.clone(), value.clone());
+                }
+            }
+            "figma-named-effect" => {
+                let mut effects = Vec::new();
+                for effect in source.as_array()? {
+                    if effect.is_object() && !matches!(&effect["visible"], Value::Bool(false)) {
+                        if ["r", "g", "b"].iter().any(|key| {
+                            effect["color"].get(key).is_some_and(|channel| {
+                                !matches!(channel, Value::Number(_) | Value::Bool(_))
+                            })
+                        }) {
+                            return None;
+                        }
+                        effects.push(Value::Object(effect_projection::project(effect)?));
+                    }
+                }
+                row.insert("effects".into(), Value::Array(effects));
+            }
+            _ => return None,
+        }
+        rows.push(Value::Object(row));
+    }
+    PythonJson::render(&Value::Array(rows), false, false)
+}
+
+fn group(input: &Json) -> Option<Json> {
+    let mut nodes = HashSet::new();
+    let mut positions = HashMap::new();
+    let mut groups: Vec<(usize, Vec<&str>)> = Vec::new();
+    for (index, row) in input.as_array()?.iter().enumerate() {
+        if row.is_null() {
+            continue;
+        }
+        let node = row.get(0)?.as_str()?;
+        let key = row.get(1)?.as_str()?;
+        if nodes.insert(node) {
+            let position = *positions.entry(key).or_insert(groups.len());
+            if position == groups.len() {
+                groups.push((index, Vec::new()));
+            }
+            groups[position].1.push(node);
+        }
+    }
+    Some(json!(groups))
+}
+
+fn fallbacks(input: &Json) -> Option<Json> {
+    let paths: HashMap<(&str, &str), &str> = input
+        .get(1)?
+        .as_array()?
+        .iter()
+        .map(|row| {
+            Some((
+                (row.get(0)?.as_str()?, row.get(1)?.as_str()?),
+                row.get(2)?.as_str()?,
+            ))
+        })
+        .collect::<Option<_>>()?;
+    let mut updates = Vec::new();
+    for row in input.get(0)?.as_array()? {
+        let format = row.get(1)?.as_str()?;
+        for ancestor in row.get(2)?.as_array()? {
+            if let Some(path) = paths.get(&(ancestor.as_str()?, format)) {
+                updates.push(json!([row.get(0)?, path]));
+                break;
+            }
+        }
+    }
+    Some(json!(updates))
+}
+
+fn propagate(input: &Json) -> Option<Json> {
+    let mut result = input.get(1)?.as_object()?.clone();
+    let mut updates = Vec::new();
+    for group in input.get(0)?.as_array()? {
+        let representative = group.get(0)?.as_str()?;
+        let Some(path) = result.get(representative).and_then(Json::as_str) else {
+            continue;
+        };
+        if !path.is_empty() {
+            let path = json!(path);
+            for node in group.get(1)?.as_array()? {
+                result.insert(node.as_str()?.to_owned(), path.clone());
+                updates.push(json!([node, path]));
+            }
+        }
+    }
+    Some(json!(updates))
+}
+
+fn edges(input: &Json) -> Option<Json> {
+    let mut seen = HashSet::new();
+    let mut indices = Vec::new();
+    for (index, edge) in input.as_array()?.iter().enumerate() {
+        let key = (
+            edge.get("fromNodeId")?.as_str()?,
+            edge.get("toNodeId")?.as_str()?,
+        );
+        if seen.insert(key) {
+            indices.push(index);
+        }
+    }
+    Some(json!(indices))
+}

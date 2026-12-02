@@ -22,7 +22,7 @@ impl LessonCompactionInbox {
     pub(super) fn probe(input: &Value) -> Option<Value> {
         let inbox = Path::new(input.get("inbox")?.as_str()?);
         let limit = input.get("digit_limit")?.as_u64()?.try_into().ok()?;
-        let snapshot = Self::read(inbox, limit)?;
+        let snapshot = Self::read(inbox, limit, false)?;
         let groups = snapshot
             .groups
             .into_iter()
@@ -38,7 +38,7 @@ impl LessonCompactionInbox {
         (serde_json::to_vec(&receipt).ok()?.len() < 1024 * 1024 - 128).then_some(receipt)
     }
 
-    pub(super) fn read(inbox: &Path, limit: usize) -> Option<Self> {
+    pub(super) fn read(inbox: &Path, limit: usize, report_directories: bool) -> Option<Self> {
         if !inbox.is_absolute() || inbox.canonicalize().ok()? != inbox {
             return None;
         }
@@ -59,7 +59,15 @@ impl LessonCompactionInbox {
         let mut unreadable = Vec::new();
         let mut bytes = 0;
         for name in names {
-            let raw = LocalState::read(&inbox.join(&name), 64 * 1024)?;
+            let path = inbox.join(&name);
+            let raw = match LocalState::read(&path, 64 * 1024) {
+                Some(raw) => raw,
+                None if report_directories && fs::symlink_metadata(&path).ok()?.is_dir() => {
+                    unreadable.push(name);
+                    continue;
+                }
+                None => return None,
+            };
             bytes += raw.len();
             if bytes > 768 * 1024 {
                 return None;

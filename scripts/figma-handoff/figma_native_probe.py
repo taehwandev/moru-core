@@ -94,8 +94,11 @@ def request(operation, value, source_file):
     if operation in ("figma-summary-schema", "figma-smoke-analysis", "figma-smoke-frames", "figma-smoke-verdict",
                      "figma-smoke-result", "figma-smoke-file-result", "figma-target", "figma-plan", "figma-bundle-manifest", "figma-bundle-prepare",
                      "figma-prototype-interactions", "figma-variables", "figma-component-catalog", "figma-asset-candidates", "figma-asset-inventory",
-                     "figma-layout-metrics", "figma-layout-nodes", "figma-visibility-inventory",
-                     "figma-text-styles", "figma-text-runs", "figma-paint-candidates"):
+                     "figma-screen-dimensions", "figma-layout-metrics", "figma-layout-nodes", "figma-visibility-inventory",
+                     "figma-text-styles", "figma-text-runs", "figma-paint-candidates",
+                     "figma-named-fill", "figma-named-text", "figma-named-effect",
+                     "figma-render-group", "figma-render-fallbacks", "figma-render-propagate",
+                     "figma-flow-edges"):
         text = _summary_text(value)
         if text is None:
             return None
@@ -108,6 +111,17 @@ def request(operation, value, source_file):
     payload.update(source_root=str(root),
                    python_profile=f"{sys.implementation.name}:{sys.hexversion}:{sys.getrecursionlimit()}:{digits}")
     return module.NativeProbe.request("--completion-probe", operation, payload)
+
+
+def extraction_rows(operation, value, source_file):
+    receipt = request(operation, value, source_file)
+    if type(receipt) is not dict or set(receipt) != {"result_json"} or type(receipt["result_json"]) is not str:
+        return None
+    try:
+        rows = json.loads(receipt["result_json"])
+    except (ValueError, RecursionError):
+        return None
+    return rows if type(rows) is list else None
 
 
 def request_text_rows(operation, nodes, source_file):

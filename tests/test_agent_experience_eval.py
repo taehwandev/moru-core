@@ -192,6 +192,24 @@ class ExperienceEvaluationTests(unittest.TestCase):
                 self.assertEqual(expected, native)
                 inputs = json.loads(native[1])["inputs"]
                 self.assertEqual(str(evaluator.DEFAULT_FIXTURE.resolve()), inputs["fixture"]["path"])
+        dotted = copy.deepcopy(self.fixture)
+        dotted["records"][0]["body"] = "Inspect src/codec..v2.py"
+        dotted["cases"][0]["request"] = "Review src/codec..v2.py"
+        self.load(dotted)
+        dotted_args = ["--fixture", str(self.path)]
+        expected = invoke(dotted_args, selected_path=with_python, zone="UTC0", backend="python")
+        native = invoke(dotted_args, selected_path=empty, zone="UTC0")
+        self.assertEqual(0, native[0], native[2])
+        self.assertEqual(expected, native)
+        self.assertEqual(["0000000000000001"], json.loads(native[1])["cases"][0]["rendered_ids"])
+
+        dotted["cases"][0]["request"] = "Review src/..codec"
+        self.load(dotted)
+        self.assertEqual(
+            invoke(dotted_args, selected_path=with_python, zone="UTC0", backend="python"),
+            invoke(dotted_args, selected_path=with_python, zone="UTC0"),
+        )
+
         for columns, flag in (("80", "--help"), ("48", "-h"), ("120", "--hel")):
             with self.subTest(columns=columns, flag=flag):
                 expected = invoke([flag], selected_path=with_python, zone="UTC0", backend="python", COLUMNS=columns)

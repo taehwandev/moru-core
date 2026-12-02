@@ -6,10 +6,10 @@
 use super::RegistryRead;
 use crate::{
     callback_state::LocalState,
-    python_json::{PythonJson, Value as Py},
+    python_json::{InputDiagnostic, PythonJson, Value as Py},
 };
 use serde_json::{json, Value};
-use std::{collections::HashSet, path::Path};
+use std::{collections::HashSet, fs, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 impl RegistryRead {
     pub(super) fn retention_states(payload: &Value) -> Option<Value> {
@@ -36,14 +36,20 @@ impl RegistryRead {
         LocalState::safe_path(Path::new("/"), directory)?;
         // Retention's report reads the atomically replaced registry without locks.
         // Ordinary registry readers have a different existing-lock contract.
-        let text = LocalState::read(&directory.join("run-registry.json"), 1024 * 1024)?;
-        Self::retention_rows(&text, &states)
+        let bytes = registry_bytes(&directory.join("run-registry.json"))?;
+        match std::str::from_utf8(&bytes) {
+            Ok(text) => Self::retention_rows(text, &states),
+            Err(_) => Some(Value::Null),
+        }
     }
 
     fn retention_rows(text: &str, states: &[&str]) -> Option<Value> {
-        // A parse decline preserves JSONDecodeError versus uncaught digit-limit
-        // ValueError and unsupported-surrogate behavior in the original reader.
-        let data = PythonJson::parse(text)?;
+        let data = match PythonJson::parse_with_diagnostic(text, None, None) {
+            Ok(Some(data)) => data,
+            Err(InputDiagnostic::Syntax(_)) => return Some(Value::Null),
+            // Integer-limit ValueError and unsupported reader profiles retain reference behavior.
+            _ => return None,
+        };
         let schema = match data.get("schema_version") {
             Some(Py::Bool(true)) => true,
             Some(Py::Number(number)) => number.equals_u64(1),
@@ -76,6 +82,21 @@ impl RegistryRead {
         }
         Some(Value::Array(result))
     }
+}
+
+fn registry_bytes(path: &Path) -> Option<Vec<u8>> {
+    const LIMIT: u64 = 1024 * 1024;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= LIMIT).then_some(bytes)
 }
 
 #[cfg(test)]
@@ -121,9 +142,12 @@ mod tests {
         );
     }
     #[test]
-    fn parse_or_surrogate_uncertainty_defers_to_original_errors() {
-        for text in ["{", r#"{"schema_version":1,"runs":[],"extra":"\ud800"}"#] {
-            assert!(RegistryRead::retention_rows(text, &["running"]).is_none());
-        }
+    fn syntax_is_unreadable_and_surrogate_uncertainty_defers() {
+        assert_eq!(
+            RegistryRead::retention_rows("{", &["running"]),
+            Some(Value::Null)
+        );
+        let surrogate = r#"{"schema_version":1,"runs":[],"extra":"\ud800"}"#;
+        assert!(RegistryRead::retention_rows(surrogate, &["running"]).is_none());
     }
 }

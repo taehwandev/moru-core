@@ -618,14 +618,31 @@ class OpenRouterDecisionTests(unittest.TestCase):
                 self.assertEqual("unscored", result["results"][0]["status"])
 
     def test_corrupt_cache_is_a_miss_without_paid_recovery_by_default(self):
-        with patch.object(adapter, "send_request", return_value=response()):
-            self.run_cli("--execute")
-        path = next(self.cache.glob("*.json"))
-        for contents in ("{", "[]", '{"schema":1}', '{"schema":2,"key":"wrong"}'):
-            path.write_text(contents)
-            with patch.object(adapter, "send_request", side_effect=AssertionError("paid recovery")):
-                _, result, _ = self.run_cli()
-            self.assertEqual(1, result["unscored"])
+        key = adapter.cache_key(adapter.request_for(self.payload["query"], self.payload["sources"][0], adapter.MODEL))
+        self.cache.mkdir()
+        path = self.cache / f"{key}.json"
+        malformed = (b"{", b"[]", b'{"schema":1}', b'{"schema":2,"key":"wrong"}', b"\xff")
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            for contents in (*malformed, None):
+                with self.subTest(contents=contents):
+                    if contents is None:
+                        path.unlink()
+                        path.mkdir()
+                    else:
+                        path.write_bytes(contents)
+                    status, result, errors = self.run_cli()
+                    self.assertEqual((0, ""), (status, errors))
+                    self.assertEqual((0, 0, 1), (result["network_calls"], result["cache_hits"], result["unscored"]))
+                    self.assertEqual("cache_miss", result["results"][0]["reason"])
+            path.rmdir()
+            if os.geteuid() != 0:
+                cached = {**adapter.validate_response(response()), "evaluated_at": time.time()}
+                adapter.save_cached(path, key, cached)
+                path.chmod(0)
+                status, result, errors = self.run_cli()
+                self.assertEqual((0, "", 0, "cache_miss"), (
+                    status, errors, result["network_calls"], result["results"][0]["reason"],
+                ))
 
     def test_limit_and_ranking_preserve_required_and_unscored_items(self):
         self.payload["sources"] = [source("low"), source("required", "Primary evidence."), source("unknown", "More.")]
@@ -876,6 +893,18 @@ class OpenRouterDecisionTests(unittest.TestCase):
             self.assertIsNone(adapter.read_cached(path, key, 100, 10))
             path.unlink()
             self.assertIsNone(adapter.read_cached(path, key, 100, 20))
+            for invalid in (b"{", b"[]", b"{}", b"\xff"):
+                with self.subTest(cache_bytes=invalid):
+                    path.write_bytes(invalid)
+                    self.assertIsNone(adapter.read_cached(path, key, 100, 20))
+            if os.geteuid() != 0:
+                path.write_text(content, encoding="utf-8")
+                path.chmod(0)
+                self.assertIsNone(adapter.read_cached(path, key, 100, 20))
+            path.unlink()
+            path.mkdir()
+            self.assertIsNone(adapter.read_cached(path, key, 100, 20))
+            path.rmdir()
 
         target = self.cache / "legacy-content.json"
         target.write_text(content, encoding="utf-8")

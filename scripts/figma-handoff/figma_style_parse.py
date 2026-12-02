@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from typing import Any, Iterator
+from figma_native_probe import extraction_rows
 
 from figma_util import (
     _color_dict_to_hex,
@@ -36,6 +37,9 @@ def _iter_named_styles(
 def _parse_named_color_styles(
     named_styles: dict[str, Any], style_node_details: dict[str, dict[str, Any]]
 ) -> list[dict[str, Any]]:
+    native = _native_named_styles("FILL", "fills", [], named_styles, style_node_details)
+    if native is not None:
+        return native
     result = []
     for base, document in _iter_named_styles(named_styles, style_node_details, "FILL"):
         gradients = [
@@ -55,6 +59,9 @@ def _parse_named_color_styles(
 def _parse_named_text_styles(
     named_styles: dict[str, Any], style_node_details: dict[str, dict[str, Any]]
 ) -> list[dict[str, Any]]:
+    native = _native_named_styles("TEXT", "style", {}, named_styles, style_node_details)
+    if native is not None:
+        return native
     return [
         {**base, **extract_text_style(document.get("style") or {})}
         for base, document in _iter_named_styles(named_styles, style_node_details, "TEXT")
@@ -83,6 +90,9 @@ def _parse_effect_entry(effect: dict[str, Any]) -> dict[str, Any]:
 def _parse_named_effect_styles(
     named_styles: dict[str, Any], style_node_details: dict[str, dict[str, Any]]
 ) -> list[dict[str, Any]]:
+    native = _native_named_styles("EFFECT", "effects", [], named_styles, style_node_details)
+    if native is not None:
+        return native
     result = []
     for base, document in _iter_named_styles(named_styles, style_node_details, "EFFECT"):
         effects = [
@@ -92,6 +102,15 @@ def _parse_named_effect_styles(
         ]
         result.append({**base, "effects": effects})
     return result
+
+
+def _native_named_styles(kind, field, empty, styles, documents):
+    rows = [(base, document.get(field) or empty)
+            for base, document in _iter_named_styles(styles, documents, kind)]
+    result = extraction_rows("figma-named-" + kind.lower(), [list(row) for row in rows], __file__)
+    if result is not None and len(result) == len(rows) and all(type(row) is dict for row in result):
+        return result
+    return None
 
 
 def _build_referenced_styles(

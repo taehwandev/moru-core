@@ -42,13 +42,14 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         self.assertEqual(blueprints[0]["usageCount"], 1)
 
     def test_summary_deduplicates_layout_components_and_blueprints(self) -> None:
+        self.frame["absoluteBoundingBox"] = {"width": 2.675, "height": 7.9998}
         summary = build_summary(
             file_key="FILE",
             start_node_id="1:1",
             source_url=None,
             node_documents=self.documents,
             flow_edges=[],
-            image_paths={},
+            image_paths={"2:1": "frames/screen.png"},
             named_styles={},
             style_node_details={},
             variables={},
@@ -56,6 +57,12 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
             warnings=[],
         )
         layout_ids = [node["id"] for node in summary["layoutNodes"]]
+        self.assertEqual([
+            {"id": "1:1", "name": "Flow", "type": "SECTION",
+             "width": None, "height": None, "imagePath": None},
+            {"id": "2:1", "name": "Screen", "type": "FRAME",
+             "width": 2.67, "height": 8, "imagePath": "frames/screen.png"},
+        ], summary["screens"])
         self.assertEqual(len(layout_ids), len(set(layout_ids)))
         self.assertEqual(summary["components"][0]["usageCount"], 1)
         self.assertEqual(summary["componentBlueprints"][0]["usageCount"], 1)

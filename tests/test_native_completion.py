@@ -3530,6 +3530,24 @@ class NativeCompletionTests(unittest.TestCase):
                         cache = oid if checkpoint == "publication.commit" else None
                         self.assertEqual(cache, expected["local_delivery"].get("reviewed_commit"))
 
+    def test_pending_publication_help_matches_python_without_python_on_path(self):
+        for flag, columns in (("-h", "80"), ("--help", "60"), ("--help", "110")):
+            with self.subTest(flag=flag, columns=columns):
+                args = [str(self.entry), "pending-publication", flag]
+                env = {**self.env, "LC_ALL": "C", "COLUMNS": columns, "NO_COLOR": "1"}
+                reference = subprocess.run(
+                    args, env={**env, "MORU_LAUNCHER_BACKEND": "python"},
+                    cwd=self.project, capture_output=True, timeout=10,
+                )
+                native = subprocess.run(
+                    args, env={**env, "MORU_LAUNCHER_BACKEND": "auto", "PATH": str(self.empty)},
+                    cwd=self.project, capture_output=True, timeout=10,
+                )
+                self.assertEqual((0, b""), (reference.returncode, reference.stderr))
+                self.assertIn(b"{settle,status}", reference.stdout)
+                self.assertEqual((0, reference.stdout, b""),
+                                 (native.returncode, native.stdout, native.stderr))
+
     def test_pending_publication_launcher_uses_native_status_without_losing_bound_debt(self):
         folder = self.base / "bound"
         folder.mkdir()

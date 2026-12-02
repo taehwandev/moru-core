@@ -21,6 +21,16 @@ impl OverheadStats {
         if numbers.is_empty() {
             return Some(Value::Object(summary));
         }
+        if let [Value::Number(Number::Float(value))] = numbers.as_slice() {
+            if value.is_nan() {
+                // A singleton has no unordered comparisons. Every statistic
+                // (including interpolation against itself) remains NaN.
+                for key in ["median", "p90", "mean", "sum"] {
+                    summary.insert(key.into(), Value::Number(Number::Float(*value)));
+                }
+                return Some(Value::Object(summary));
+            }
+        }
         let floats = numbers
             .iter()
             .map(|v| Self::float(v))

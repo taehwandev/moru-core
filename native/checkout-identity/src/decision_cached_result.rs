@@ -3,7 +3,11 @@
 //! forbidden imports: credentials, provider effects and unguarded filesystem operations.
 //! callers/tests: DecisionCachePlan and test_microsoft_decision.
 //! verification: schema, exact key, TTL edges and Python fallback.
-use crate::{atomic_sibling::AtomicSibling, decision_response::DecisionResponse};
+use crate::{
+    atomic_sibling::AtomicSibling,
+    decision_response::DecisionResponse,
+    python_json::{ParseOutcome, PythonJson},
+};
 use serde_json::{json, Value};
 use std::{
     ffi::CString,
@@ -29,22 +33,48 @@ impl DecisionCachedResult {
         let name = cache_name(key)?;
         let file = match AtomicSibling::open_relative_result(directory, &name, libc::O_RDONLY) {
             Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Some((json!({"hit": false}), 0.0))
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                return Some(Self::miss());
             }
             Err(_) => return None,
         };
-        if !file.metadata().ok()?.is_file() {
+        let metadata = file.metadata().ok()?;
+        if metadata.is_dir() {
+            return Some(Self::miss());
+        }
+        if !metadata.is_file() {
             return None;
         }
-        let mut content = String::new();
+        let mut content = Vec::new();
         file.take(MAX_CACHE_BYTES + 1)
-            .read_to_string(&mut content)
+            .read_to_end(&mut content)
             .ok()?;
         if content.len() as u64 > MAX_CACHE_BYTES {
             return None;
         }
-        let entry: Value = serde_json::from_str(&content).ok()?;
+        let Ok(content) = String::from_utf8(content) else {
+            return Some(Self::miss());
+        };
+        let entry: Value = match serde_json::from_str(&content) {
+            Ok(entry) => entry,
+            // Serde also rejects some Python-compatible values. Keep those
+            // on the compatibility path unless the shared parser proves a miss.
+            Err(_)
+                if matches!(PythonJson::parse_outcome(&content), ParseOutcome::Invalid)
+                    && !PythonJson::integer_conversion_failed(&content) =>
+            {
+                return Some(Self::miss());
+            }
+            Err(_) => return None,
+        };
+        if !entry.is_object() || !entry["result"].is_object() {
+            return Some(Self::miss());
+        }
         let result = &entry["result"];
         let relevance = result["answers"]["relevant"]["noul"].as_f64();
         let mut check = payload.as_object()?.clone();
@@ -65,6 +95,10 @@ impl DecisionCachedResult {
             return Some((verdict, relevance?));
         }
         Some((verdict, 0.0))
+    }
+
+    fn miss() -> (Value, f64) {
+        (json!({"hit": false}), 0.0)
     }
 
     pub(crate) fn replace(payload: &Value) -> Option<Value> {

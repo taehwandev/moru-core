@@ -68,7 +68,7 @@ impl LessonCompactionMerge {
         let mut records: Vec<_> = records.iter().collect();
         records.sort_by_cached_key(|record| Self::text(record, &["created_at"]));
         let mut merged = records.last()?.as_object()?.clone();
-        let mut count = 0i64;
+        let mut count = 0u128;
         let mut keys = Vec::new();
         let mut seen = HashSet::new();
         let mut recent = BTreeMap::new();
@@ -77,7 +77,7 @@ impl LessonCompactionMerge {
             record.as_object()?;
             let occurrences = match record.get("occurrence_count") {
                 None => 1,
-                Some(Value::Number(Number::Integer(value))) => value.parse::<i64>().ok()?.max(1),
+                Some(Value::Number(Number::Integer(value))) => Self::nonnegative(value)?.max(1),
                 _ => 0,
             };
             count = count.checked_add(occurrences)?;
@@ -98,9 +98,9 @@ impl LessonCompactionMerge {
                         continue;
                     };
                     if let Value::Number(Number::Integer(value)) = value {
-                        let count: i64 = value.parse().ok()?;
+                        let count = Self::nonnegative(value)?;
                         if count > 0 {
-                            let entry = recent.entry(day.clone()).or_insert((date.ticks(), 0i64));
+                            let entry = recent.entry(day.clone()).or_insert((date.ticks(), 0u128));
                             entry.1 = entry.1.checked_add(count)?;
                         }
                     }
@@ -149,7 +149,15 @@ impl LessonCompactionMerge {
             .unwrap_or_default()
     }
 
-    fn integer(value: i64) -> Value {
+    fn nonnegative(value: &str) -> Option<u128> {
+        // Python clamps negative lifetime counts to one and ignores negative buckets.
+        if value.starts_with('-') {
+            return Some(0);
+        }
+        value.parse().ok()
+    }
+
+    fn integer(value: u128) -> Value {
         Value::Number(Number::Integer(value.to_string()))
     }
 }

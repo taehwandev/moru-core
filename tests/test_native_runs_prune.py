@@ -130,12 +130,36 @@ class NativeRunsPruneTests(unittest.TestCase):
         self.same("--keep=5", "--keep", "-1", "--abandoned-after-seconds", "+0",
                   "--orphan-after-seconds=-1")
 
-    def test_unreadable_registry_declines_without_native_output(self):
+    def test_bad_json_or_encoding_keeps_runs_without_python(self):
         self.make_run(0)
-        (self.project / ".moru/run-registry.json").write_text("{")
-        self.same("--keep=0", native=False)
-        actual = self.run_cli("--keep=0", env=self.no_python)
-        self.assertEqual((127, b""), (actual.returncode, actual.stdout))
+        registry = self.project / ".moru/run-registry.json"
+        for raw in (b"{", b"\xff"):
+            with self.subTest(raw=raw):
+                registry.write_bytes(raw)
+                before = self.snapshot()
+                actual = self.same("--keep=0")
+                self.assertIn(b"finished: 0  unfinished: 1", actual.stdout)
+                self.assertTrue(actual.stdout.endswith(b"nothing to remove\n"))
+                self.assertEqual(before, self.snapshot())
+
+    def test_report_can_list_more_than_256_removable_runs_without_python(self):
+        for number in range(257):
+            self.make_run(number)
+        before = self.snapshot()
+        actual = self.same("--keep=0")
+        self.assertIn(b"keeping the newest 0 finished; removable: 257\n", actual.stdout)
+        self.assertIn(b"bytes to free:", actual.stdout)
+        self.assertEqual(before, self.snapshot())
+
+    def test_report_can_size_more_than_256_human_named_roots_without_python(self):
+        for number in range(257):
+            path = self.runs / f"notes-{number}"
+            path.mkdir(parents=True)
+            (path / "note").write_bytes(b"x")
+        before = self.snapshot()
+        actual = self.same()
+        self.assertIn(b"not named like a run id, never removed: 257 (257 bytes)\n", actual.stdout)
+        self.assertEqual(before, self.snapshot())
 
     def test_relative_preview_keeps_display_path_without_python(self):
         missing = self.same("--project=.")

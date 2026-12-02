@@ -39,6 +39,8 @@ mod asset_inventory;
 mod number;
 #[path = "figma_layout_metrics.rs"]
 mod layout_metrics;
+#[path = "figma_screen_dimensions.rs"]
+mod screen_dimensions;
 #[path = "figma_layout_nodes.rs"]
 mod layout_nodes;
 #[path = "figma_text_style.rs"]
@@ -55,8 +57,12 @@ mod color_candidates;
 mod gradient_candidates;
 #[path = "figma_effect_candidates.rs"]
 mod effect_candidates;
+#[path = "figma_effect_projection.rs"]
+mod effect_projection;
 #[path = "figma_visibility_inventory.rs"]
 mod visibility_inventory;
+#[path = "figma_extraction_rows.rs"]
+mod extraction_rows;
 #[path = "figma_plan.rs"]
 mod plan;
 mod direct_profile {
@@ -71,6 +77,14 @@ struct Outcome {
 
 pub(crate) struct FigmaProcess;
 impl FigmaProcess {
+    pub(crate) fn extraction(
+        operation: &str, request: &serde_json::Value, root: &Path,
+    ) -> Option<serde_json::Value> {
+        let text = Self::bound_input(request, root, "text")?;
+        let result = extraction_rows::compute(text, operation)?;
+        Self::receipt(serde_json::json!({"result_json": result}))
+    }
+
     pub(crate) fn bundle_prepare(
         request: &serde_json::Value,
         root: &Path,
@@ -121,6 +135,10 @@ impl FigmaProcess {
 
     pub(crate) fn layout_metrics(request: &serde_json::Value, root: &Path) -> Option<serde_json::Value> {
         Self::receipt(layout_metrics::summarize(Self::bound_input(request, root, "text")?)?)
+    }
+
+    pub(crate) fn screen_dimensions(request: &serde_json::Value, root: &Path) -> Option<serde_json::Value> {
+        Self::receipt(screen_dimensions::calculate(Self::bound_input(request, root, "text")?)?)
     }
 
     pub(crate) fn layout_nodes(request: &serde_json::Value, root: &Path) -> Option<serde_json::Value> {

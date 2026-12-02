@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from figma_api import API_BASE_URL, FigmaApi
+from figma_native_probe import extraction_rows
 from figma_util import normalize_node_id, slugify, write_json
 
 
@@ -211,6 +212,27 @@ def _dedupe_candidates(
     dict[str, str],
     dict[str, str],
 ]:
+    rows = []
+    for candidate in candidates:
+        node_id = normalize_node_id(str(candidate.get("id", "")))
+        rows.append([node_id, str(candidate.get("dedupKey") or node_id),
+                     str(candidate.get("name", node_id)),
+                     "png" if candidate.get("imageRefs") else "svg"]
+                    if _valid_node_id(node_id) else None)
+    native = extraction_rows("figma-render-group", rows, __file__)
+    if native is not None and all(
+        type(group) is list and len(group) == 2 and type(group[0]) is int
+        and 0 <= group[0] < len(rows) and rows[group[0]] is not None
+        and type(group[1]) is list and all(type(node) is str for node in group[1])
+        for group in native
+    ):
+        unique, representatives, members, names, formats = [], {}, {}, {}, {}
+        for index, group in native:
+            node_id, key, name, image_format = rows[index]
+            unique.append((node_id, candidates[index]))
+            representatives[key], members[key] = node_id, group
+            names[node_id], formats[node_id] = name, image_format
+        return unique, representatives, members, names, formats
     unique: list[tuple[str, dict[str, Any]]] = []
     seen_nodes: set[str] = set()
     representatives: dict[str, str] = {}
@@ -239,6 +261,14 @@ def _apply_fallbacks(
     fallback_result: dict[tuple[str, str], str],
     result: dict[str, str],
 ) -> None:
+    rows = [[node_id, formats[node_id],
+             [normalize_node_id(str(ancestor.get("id", "")))
+              for ancestor in candidate.get("renderFallbackIds", []) or []]]
+            for node_id, candidate in unique if node_id not in result]
+    paths = [[node_id, image_format, path]
+             for (node_id, image_format), path in fallback_result.items()]
+    if _apply_native_updates("figma-render-fallbacks", [rows, paths], result):
+        return
     for node_id, candidate in unique:
         if node_id in result:
             continue
@@ -255,10 +285,23 @@ def _propagate_dedup_results(
     members: dict[str, list[str]],
     result: dict[str, str],
 ) -> None:
+    groups = [[representatives[key], node_ids] for key, node_ids in members.items()]
+    if _apply_native_updates("figma-render-propagate", [groups, result], result):
+        return
     for key, node_ids in members.items():
         representative_path = result.get(representatives[key])
         if representative_path:
             result.update({node_id: representative_path for node_id in node_ids})
+
+
+def _apply_native_updates(operation, payload, result):
+    updates = extraction_rows(operation, payload, __file__)
+    if updates is None or any(type(pair) is not list or len(pair) != 2
+                              or any(type(value) is not str for value in pair)
+                              for pair in updates):
+        return False
+    result.update(updates)
+    return True
 
 
 def _valid_node_id(node_id: str) -> bool:

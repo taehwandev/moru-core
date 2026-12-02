@@ -27,12 +27,13 @@ Ordered ID/state pairs preserve the original map's insertion order. Invalid
 schema, rows, states or duplicate IDs return an explicit unreadable result;
 no row is dropped to make a malformed registry look valid.
 
-Unrepresentable inputs, parser uncertainty, file/encoding/profile limits and
-symlinks decline quietly with125. The original reader then preserves caught
-JSON/UTF-8/IO failures and uncaught integer-digit-limit errors. A parse decline
-is not silently converted into an empty or unreadable registry. Modified JSON
-decoders, file readers or schema settings keep reference behavior; custom
-ordinary state vocabularies are transported explicitly.
+Malformed JSON and invalid UTF-8 in a bounded regular file return the same
+unreadable result as invalid registry structure. An existing unreadable
+registry keeps runs classified as unfinished. Parser uncertainty, including
+integer-digit-limit errors and unsupported surrogate values, still declines
+quietly with 125, as do file limits, I/O uncertainty and symlinks. Modified
+JSON decoders, file readers or schema settings keep reference behavior.
+Custom ordinary state vocabularies are transported explicitly.
 
 The native owner cannot prune, initialize a registry, create lock files,
 claim a run or change retention policy. Python retains the typed removal
@@ -184,10 +185,11 @@ claim is made. No Python source is retired.
 ## Ordinary public report command
 
 The stable `runs-prune` alias runs ordinary reports without Python or Git on
-PATH. It reuses the registry, plan, identity, size and phase readers; the four
-existing retention helper/test files move together under `src/retention/`
-while their lexical Rust module identities remain unchanged. No dependency,
-separate public owner or alternate retention policy is introduced.
+PATH. It reuses the registry, classification, size and phase readers.
+The report can count more than 256 removable runs or human-named roots
+within the existing 4096-entry scan and per-total metadata bounds. The
+private planning probe still captures identities and caps removable roots
+at 256, and the standalone size probe retains its 256-root input cap.
 
 The existing static-contract generator derives defaults, state vocabularies,
 schema/run-ID profiles and simple directory suffixes from canonical Python
@@ -200,7 +202,7 @@ Ordinary canonical absolute projects, default cwd, split/equal/repeated flags
 and ASCII signed64-bit counts retain exact report bytes. Reports preserve
 finished ordering, active/settled/orphan/abandoned rules, unclassified bytes,
 the first-five unfinished display and removable size totals. Unsupported
-argparse forms, relative/symlink/noncanonical paths, parser/encoding/IO/bound
+argparse forms, unsupported path spellings, parser/IO/bound
 uncertainty and help keep the original Python command. The complete report is
 prepared before the first stdout write, so a decline prints no native prefix.
 

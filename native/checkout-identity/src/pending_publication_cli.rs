@@ -3,6 +3,7 @@
 //! Forbidden: Git mutations, remote/provider calls and granting authority.
 
 use crate::{
+    argparse_help::ArgparseHelp,
     completion_process::pending_publication_settlement::LocalSettlement,
     pending_publication_partition::PendingPublicationPartition,
     pending_publication_receipt::PendingPublicationReceipt,
@@ -31,6 +32,7 @@ impl PendingPublicationCli {
             crate::exec_python(launcher, args);
         }
         let response = match args.get(1).and_then(|value| value.to_str()) {
+            Some("-h" | "--help") if args.len() == 2 => Self::help().map(|text| (0, text)),
             Some("settle") => Self::settle(args),
             _ => Self::status(args).map(|text| (0, text)),
         };
@@ -46,6 +48,58 @@ impl PendingPublicationCli {
         } else {
             status
         }
+    }
+
+    fn help() -> Option<String> {
+        let enabled = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
+        if enabled("LANGUAGE")
+            || enabled("PYTHONIOENCODING")
+            || (env!("MORU_NEXT_ARGPARSE_COLOR") == "true"
+                && !enabled("NO_COLOR")
+                && (enabled("FORCE_COLOR") || unsafe { libc::isatty(1) == 1 }))
+        {
+            return None;
+        }
+        for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Some(locale) = env::var_os(name).filter(|value| !value.is_empty()) {
+                let language = locale.to_str()?.split(['.', '@']).next()?;
+                if !matches!(language, "C" | "POSIX" | "en_US" | "en_GB") {
+                    return None;
+                }
+                break;
+            }
+        }
+        let columns = match env::var_os("COLUMNS") {
+            Some(value) => value.to_str()?.trim().parse::<usize>().ok()?,
+            None => {
+                let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+                if unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut size) } == 0 {
+                    usize::from(size.ws_col)
+                } else {
+                    80
+                }
+            }
+        };
+        if !(60..=10000).contains(&columns) {
+            return None;
+        }
+        let usage = ArgparseHelp::usage(
+            "agent_pending_publication.py",
+            &[
+                "[-h]",
+                "[--run RUN]",
+                "[--project PROJECT]",
+                "[--evidence EVIDENCE]",
+                "[--checkpoint CHECKPOINT]",
+                "[--observation-file OBSERVATION_FILE]",
+                "{settle,status}",
+            ],
+            columns - 2,
+        );
+        let options_title = env!("MORU_ARGPARSE_OPTIONS_TITLE");
+        Some(format!(
+            "{usage}\npositional arguments:\n  {{settle,status}}\n\n{options_title}\n  -h, --help            show this help message and exit\n  --run RUN\n  --project PROJECT\n  --evidence EVIDENCE\n  --checkpoint CHECKPOINT\n  --observation-file OBSERVATION_FILE"
+        ))
     }
 
     fn settle(args: &[OsString]) -> Option<(i32, String)> {
