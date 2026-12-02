@@ -27,6 +27,8 @@ mod bundle_manifest;
 mod target;
 #[path = "figma_prototype_interactions.rs"]
 mod prototype_interactions;
+#[path = "figma_component_catalog.rs"]
+mod component_catalog;
 #[path = "figma_variables.rs"]
 mod variables;
 #[path = "figma_asset_candidates.rs"]
@@ -99,6 +101,10 @@ impl FigmaProcess {
         root: &Path,
     ) -> Option<serde_json::Value> {
         Self::receipt(prototype_interactions::summarize(Self::bound_input(request, root, "text")?)?)
+    }
+
+    pub(crate) fn component_catalog(request: &serde_json::Value, root: &Path) -> Option<serde_json::Value> {
+        Self::receipt(component_catalog::summarize(Self::bound_input(request, root, "text")?)?)
     }
 
     pub(crate) fn variables(request: &serde_json::Value, root: &Path) -> Option<serde_json::Value> {

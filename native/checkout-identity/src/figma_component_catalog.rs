@@ -1,0 +1,224 @@
+//! owner: component usage catalog; allowed imports: pure JSON, node IDs and
+//! collections; forbidden imports: I/O and providers; callers/tests: FigmaProcess
+//! and synthetic catalog fixtures; verification: ordering, overlap and filtering.
+use super::target::Target;
+use crate::python_json::{Number, Object, PythonJson, Value};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
+};
+
+#[derive(Default)]
+struct Usage<'a> {
+    count: usize,
+    screens: Vec<&'a str>,
+    instances: Vec<String>,
+    variants: Object,
+    name: String,
+}
+
+fn metadata(value: &Value) -> Option<HashMap<String, &Value>> {
+    if !PythonJson::truthy(value) {
+        return Some(HashMap::new());
+    }
+    value
+        .as_object()?
+        .iter()
+        .filter(|(_, entry)| entry.is_object())
+        .map(|(id, entry)| Some((Target::normalize(id)?, entry)))
+        .collect()
+}
+
+fn add_instance<'a>(
+    usage: &mut BTreeMap<String, Usage<'a>>,
+    screen: &'a str,
+    node: &Value,
+    id: String,
+) -> Option<()> {
+    if node["type"].as_str() != Some("INSTANCE") {
+        return Some(());
+    }
+    let Some(component) = node["componentId"].as_str().filter(|id| !id.is_empty()) else {
+        return Some(());
+    };
+    let entry = usage.entry(Target::normalize(component)?).or_default();
+    entry.count += 1;
+    if !id.is_empty() {
+        entry.instances.push(id);
+    }
+    if entry.screens.last().copied() != Some(screen) {
+        entry.screens.push(screen);
+    }
+    if entry.variants.is_empty() {
+        if let Some(props) = node["componentProperties"].as_object() {
+            for (name, prop) in props.iter() {
+                if prop["type"].as_str() == Some("VARIANT") {
+                    entry.variants.insert(name.clone(), prop["value"].clone());
+                }
+            }
+        }
+    }
+    if entry.name.is_empty() {
+        entry.name = node.get("name").map(PythonJson::string).unwrap_or_default();
+    }
+    Some(())
+}
+
+fn catalog_row(
+    id: String,
+    entry: Usage<'_>,
+    meta: &Value,
+    sets: &HashMap<String, &Value>,
+    remaining: usize,
+) -> Option<String> {
+    let string = |value: &str| Value::String(value.to_owned());
+    let mut row = Object::default();
+    row.insert("componentId".into(), Value::String(id));
+    row.insert(
+        "name".into(),
+        if PythonJson::truthy(&meta["name"]) {
+            meta["name"].clone()
+        } else {
+            Value::String(entry.name)
+        },
+    );
+    row.insert(
+        "usageCount".into(),
+        Value::Number(Number::Integer(entry.count.to_string())),
+    );
+    // Screen keys are shared by every instance in a document. Bound expansion
+    // before copying the keys into the encoded rows.
+    let screen_bytes: usize = entry.screens.iter().map(|screen| screen.len()).sum();
+    if screen_bytes > remaining {
+        return None;
+    }
+    row.insert(
+        "usedInScreens".into(),
+        Value::Array(entry.screens.into_iter().map(string).collect()),
+    );
+    row.insert(
+        "instanceNodeIds".into(),
+        Value::Array(entry.instances.into_iter().map(Value::String).collect()),
+    );
+    if let Some(raw_set) = meta["componentSetId"].as_str().filter(|id| !id.is_empty()) {
+        let set_id = Target::normalize(raw_set)?;
+        row.insert("componentSetId".into(), Value::String(set_id.clone()));
+        if let Some(set) = sets.get(&set_id) {
+            if PythonJson::truthy(&set["name"]) {
+                row.insert("componentSetName".into(), set["name"].clone());
+            }
+        }
+    }
+    if !entry.variants.is_empty() {
+        row.insert("variantProperties".into(), Value::Object(entry.variants));
+    }
+    if PythonJson::truthy(&meta["description"]) {
+        row.insert("description".into(), meta["description"].clone());
+    }
+    if let Value::Bool(remote) = meta["remote"] {
+        row.insert("remote".into(), Value::Bool(remote));
+    }
+    PythonJson::render(&Value::Object(row), false, false)
+}
+
+pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
+    let input = PythonJson::parse(text)?;
+    let index = &input["index"];
+    if PythonJson::truthy(index) {
+        index.as_object()?;
+    }
+    let components = metadata(&index["components"])?;
+    let sets = metadata(&index["componentSets"])?;
+    let included = match &input["included"] {
+        Value::Null => None,
+        value => Some(
+            value
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<HashSet<_>>>()?,
+        ),
+    };
+    let mut usage = BTreeMap::new();
+    let mut seen = HashSet::new();
+    for (screen, document) in input["documents"].as_object()?.iter() {
+        let mut pending = vec![document];
+        while let Some(node) = pending.pop() {
+            if !node.is_object() {
+                continue;
+            }
+            if PythonJson::truthy(&node["children"]) {
+                pending.extend(node["children"].as_array()?.iter().rev());
+            }
+            let raw_id = node.get("id").map(PythonJson::string).unwrap_or_default();
+            let id = Target::normalize(&raw_id)?;
+            if !id.is_empty() && !seen.insert(id.clone()) {
+                continue;
+            }
+            if included
+                .as_ref()
+                .is_none_or(|ids| ids.contains(id.as_str()))
+            {
+                add_instance(&mut usage, screen, node, id)?;
+            }
+        }
+    }
+    let mut entries: Vec<_> = usage.into_iter().collect();
+    entries.sort_by_key(|(_, entry)| Reverse(entry.count));
+    let mut remaining: usize = 1024 * 1024;
+    let mut rows = Vec::new();
+    for (id, entry) in entries {
+        let meta = components.get(&id).copied().unwrap_or(&Value::Null);
+        let row = catalog_row(id, entry, meta, &sets, remaining)?;
+        remaining = remaining.checked_sub(row.len() + 1)?;
+        rows.push(row);
+    }
+    Some(serde_json::json!({"rows_json": format!("[{}]", rows.join(","))}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summarize;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn component_catalog_deduplicates_and_orders_visible_usage() {
+        let instance = json!({"type":"INSTANCE","id":"3-1","componentId":"9-1","name":"Button",
+            "componentProperties":{"State":{"type":"VARIANT","value":"On"},"Label":{"type":"TEXT","value":"A"}}});
+        let input = json!({
+            "documents": {
+                "first":{"children":[instance, {"type":"INSTANCE","id":"3:2","componentId":"8:1","name":"Icon"}]},
+                "second":{"children":[{"type":"INSTANCE","id":"3:1","componentId":"9:1"},
+                    {"type":"INSTANCE","id":"3:3","componentId":"9:1"},
+                    {"type":"INSTANCE","id":"hidden","componentId":"7:1"}]}
+            },
+            "index":{"components":{"9-1":{"name":"Primary","componentSetId":"4-2","remote":false}},
+                     "componentSets":{"4:2":{"name":"Buttons"}}},
+            "included":["3:1","3:2","3:3"]
+        });
+        let result = summarize(&input.to_string()).unwrap();
+        let rows: Value = serde_json::from_str(result["rows_json"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            rows,
+            json!([
+                {"componentId":"9:1","name":"Primary","usageCount":2,"usedInScreens":["first","second"],
+                 "instanceNodeIds":["3:1","3:3"],"componentSetId":"4:2","componentSetName":"Buttons",
+                 "variantProperties":{"State":"On"},"remote":false},
+                {"componentId":"8:1","name":"Icon","usageCount":1,"usedInScreens":["first"],"instanceNodeIds":["3:2"]}
+            ])
+        );
+    }
+
+    #[test]
+    fn component_catalog_defers_non_ascii_ids_and_handles_empty_filter() {
+        let mut input = json!({"documents":{"screen":{"id":"١-٢","type":"INSTANCE","componentId":"3:4"}},
+                               "index":null,"included":null});
+        assert!(summarize(&input.to_string()).is_none());
+        input["documents"]["screen"]["id"] = json!("1:2");
+        input["included"] = json!([]);
+        assert_eq!(
+            summarize(&input.to_string()),
+            Some(json!({"rows_json":"[]"}))
+        );
+    }
+}
