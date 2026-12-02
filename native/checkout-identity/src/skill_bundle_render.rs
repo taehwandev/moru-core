@@ -1,12 +1,14 @@
 //! Owner: render skill bundle entrypoints and optional compatibility stubs.
-//! Allowed imports: Python text semantics and JSON for ordinary relative paths.
-//! Forbidden imports: filesystem access, link rewriting and migration effects.
+//! Allowed imports: Python text semantics, caller-provided preview text and bundle links.
+//! Forbidden imports: writes and migration admission.
 //! Callers/tests: completion probe and skill bundle migration fixtures.
-use crate::python_text::PythonText;
+use super::{skill_bundle_links, skill_bundle_target};
+use crate::{discovery_fs::DiscoveryFs, python_text::PythonText};
 use serde_json::{json, Value};
+use std::path::Path;
 
 fn path(raw: &str) -> Option<Vec<&str>> {
-    if !raw.is_ascii() || raw.bytes().any(|b| b.is_ascii_control()) {
+    if raw.bytes().any(|b| b.is_ascii_control()) {
         return None;
     }
     let parts: Vec<_> = raw.split('/').collect();
@@ -42,7 +44,7 @@ fn title(text: &str, source: &str) -> Option<String> {
         }
     }
     let stem = source.strip_suffix(".md")?;
-    if stem.chars().all(|ch| ch == '.') {
+    if !stem.is_ascii() || stem.chars().all(|ch| ch == '.') {
         return None;
     }
     let mut previous_cased = false;
@@ -64,6 +66,12 @@ fn title(text: &str, source: &str) -> Option<String> {
 }
 
 pub(super) fn render(request: &Value) -> Option<Value> {
+    match request.get("mode") {
+        Some(mode) if mode == "layout" => return layout(request),
+        Some(mode) if mode == "preview" => return preview(request),
+        Some(_) => return None,
+        None => {}
+    }
     let source = request.get("source")?.as_str()?;
     let skill = request.get("skill")?.as_str()?;
     let reference = request.get("reference")?.as_str()?;
@@ -71,16 +79,149 @@ pub(super) fn render(request: &Value) -> Option<Value> {
     let skill_parts = path(skill)?;
     let ref_parts = path(reference)?;
     let title = title(request.get("text")?.as_str()?, source_parts.last()?)?;
-    let skill_key = key(skill, "skill");
+    let skill_key = key(&DiscoveryFs::lower(skill)?, "skill");
     let rendered = format!("---\nkeyflow_id: {skill_key}\nstatus: review\ntype: ai-generated\n---\n\n# {title}\n\nUse when the active route selects this skill or its topic applies.\n\nRead `references/current-guidance.md` for applicable decision rules, stop\nconditions and verification before acting. Open related cards only for\nin-scope work, starting with their `SKILL.md`. Use this canonical bundle,\nnot legacy flat paths.\n\nWhen changing routing, confirm it selects this entrypoint. When changing\nguidance, validate the reference's links and frontmatter.\n");
     let stub = if request.get("keep_stub")?.as_bool()? {
         let base = &source_parts[..source_parts.len() - 1];
         let skill_link = relative(&skill_parts, base);
         let ref_link = relative(&ref_parts, base);
-        let stub_key = key(source, "compat");
+        let stub_key = key(&DiscoveryFs::lower(source)?, "compat");
         Some(format!("---\nkeyflow_id: {stub_key}\nstatus: review\ntype: compatibility-entrypoint\nmoru_skill_bundle_stub: true\n---\n\n# {title}\n\nThis compatibility path has moved to the Moru Core skill-bundle layout.\n\n## Read\n\n- `{skill_link}` for the canonical lightweight entrypoint.\n- `{ref_link}` for the full detailed guidance that previously lived here.\n\n## Verification\n\nRoutes should load `{skill}` instead of this compatibility stub.\n"))
     } else {
         None
     };
     Some(json!({"skill":rendered,"stub":stub}))
+}
+
+fn layout(request: &Value) -> Option<Value> {
+    let source = request.get("source")?.as_str()?;
+    path(source)?;
+    let (skill, reference) = skill_bundle_target::layout::bundle_paths(Path::new(source))?;
+    Some(json!({"skill": skill.to_str()?, "reference": reference.to_str()?}))
+}
+
+fn preview(request: &Value) -> Option<Value> {
+    let root = Path::new(request.get("root")?.as_str()?);
+    if !root.is_absolute() {
+        return None;
+    }
+    let source = request.get("source")?.as_str()?;
+    let keep_stub = request.get("keep_stub")?.as_bool()?;
+    let paths = layout(request)?;
+    let skill = paths["skill"].as_str()?;
+    let reference = paths["reference"].as_str()?;
+    let old_path = root.join(source);
+    let new_path = root.join(reference);
+    let current = request.get("text")?.as_str()?;
+    let preserved = current
+        .contains("moru_skill_bundle_stub: true")
+        .then(|| request.get("preserved")?.as_str())
+        .flatten();
+    let original = preserved.unwrap_or(current);
+    let reference_text = if preserved.is_some() {
+        Value::Null
+    } else {
+        skill_bundle_links::payload(&json!({
+            "root": root, "old_path": old_path, "new_path": new_path, "text": original,
+        }))?
+        .get("text")?
+        .clone()
+    };
+    let rendered = render(&json!({
+        "source": source, "skill": skill, "reference": reference,
+        "text": original, "keep_stub": keep_stub,
+    }))?;
+    Some(json!({
+        "source": source, "skill": skill, "reference": reference,
+        "skill_text": rendered["skill"], "stub_text": rendered["stub"],
+        "reference_text": reference_text,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn bundle_layout() {
+        let plan = render(&json!({"mode":"layout","source":"platforms/android/ui.md"})).unwrap();
+        assert_eq!(plan["skill"], "platforms/android/skills/ui/SKILL.md");
+        assert_eq!(
+            plan["reference"],
+            "platforms/android/skills/ui/references/current-guidance.md"
+        );
+        assert!(render(&json!({"mode":"layout","source":"workflows/README.md"})).is_none());
+    }
+
+    #[test]
+    fn bundle_fresh_preview() {
+        let root = std::env::temp_dir();
+        let plan = render(&json!({
+            "mode":"preview", "root":root, "source":"common/card.md",
+            "text":"# Card\n[section](#heading)", "keep_stub":false,
+        }))
+        .unwrap();
+        assert_eq!(plan["reference_text"], "# Card\n[section](#heading)");
+        assert!(plan["skill_text"].as_str().unwrap().contains("# Card\n"));
+        assert!(plan["stub_text"].is_null());
+    }
+
+    #[test]
+    fn bundle_existing_stub_preview() {
+        let root = std::env::temp_dir();
+        let plan = render(&json!({
+            "mode":"preview", "root":root, "source":"common/card.md",
+            "text":"moru_skill_bundle_stub: true\n# Old stub",
+            "preserved":"# Original heading\n", "keep_stub":true,
+        }))
+        .unwrap();
+        assert!(plan["reference_text"].is_null());
+        for field in ["skill_text", "stub_text"] {
+            assert!(plan[field]
+                .as_str()
+                .unwrap()
+                .contains("# Original heading\n"));
+        }
+    }
+
+    #[test]
+    fn bundle_unicode_heading_render() {
+        let plan = render(&json!({
+            "source":"common/한글.md", "skill":"common/skills/한글/SKILL.md",
+            "reference":"common/skills/한글/references/current-guidance.md",
+            "text":"# 한글 응답", "keep_stub":true,
+        }))
+        .unwrap();
+        let stub = plan["stub"].as_str().unwrap();
+        assert!(stub.contains("keyflow_id: sys_common_md_compat\n"));
+        assert!(stub.contains("skills/한글/SKILL.md"));
+        assert!(stub.contains("# 한글 응답\n"));
+    }
+
+    #[test]
+    fn bundle_local_link_variants() {
+        let path = std::env::temp_dir().join(format!("skill-bundle-link-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let root = path.canonicalize().unwrap();
+        fs::write(root.join("asset.txt"), "fixture").unwrap();
+        for (destination, raw) in [
+            (
+                root.join("unused/../preview/guide.md"),
+                "asset.txt".to_owned(),
+            ),
+            (
+                root.join("preview/guide.md"),
+                format!("/{}/asset.txt", root.display()),
+            ),
+        ] {
+            let result = skill_bundle_links::payload(&json!({
+                "root":root, "old_path":root.join("card.md"), "new_path":destination,
+                "text":format!("[asset]({raw}#part)"),
+            }))
+            .unwrap();
+            assert_eq!(result["text"], "[asset](../asset.txt#part)");
+        }
+        fs::remove_dir_all(path).unwrap();
+    }
 }

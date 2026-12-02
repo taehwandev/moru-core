@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import os
+import io
+import json
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +17,35 @@ from native_pretool_support import environment, prepare
 
 
 class SkillBundleMigrationTests(unittest.TestCase):
+    def test_dry_run_emits_plans_without_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "common/card.md"
+            reference = root / "common/skills/card/references/current-guidance.md"
+            reference.parent.mkdir(parents=True)
+            (root / "platforms").mkdir()
+            reference.write_text("# Preserved\n")
+            for text, options, heading in (
+                ("# Fresh\n", [], "# Fresh\n"),
+                (migration.STUB_MARKER, ["--keep-stubs"], "# Preserved\n"),
+            ):
+                source.write_text(text)
+                output = io.StringIO()
+                with (patch.object(migration, "ROOT", root),
+                      patch.object(sys, "argv", ["migrate_skill_bundles.py", "--dry-run", *options]),
+                      patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}),
+                      patch.object(migration, "migrate_doc", side_effect=AssertionError("apply reached")),
+                      redirect_stdout(output)):
+                    self.assertEqual(0, migration.main())
+                plan = json.loads(output.getvalue())
+                self.assertEqual("common/card.md", plan["source"])
+                self.assertIn(heading, plan["skill_text"])
+                self.assertEqual(None if options else text, plan["reference_text"])
+                self.assertEqual(bool(options), bool(plan["stub_text"]))
+                self.assertEqual(text, source.read_text())
+                self.assertEqual("# Preserved\n", reference.read_text())
+                self.assertFalse((root / plan["skill"]).exists())
+
     def test_native_discovery_and_rendering_match_reference_files(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory).resolve()

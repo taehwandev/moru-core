@@ -2,6 +2,9 @@
 //! Allowed imports: read-only path metadata, DiscoveryFs and PythonText.
 //! Forbidden imports: file contents, writes and process execution.
 //! Callers/tests: skill bundle link rewrite and migration layout parity.
+#[path = "skill_bundle_layout.rs"]
+pub(super) mod layout;
+
 use crate::{discovery_fs::DiscoveryFs, python_text::PythonText};
 use std::{
     fs,
@@ -17,37 +20,20 @@ fn has_scheme(target: &str) -> bool {
     })
 }
 
-fn migrated(root: &Path, path: &Path) -> Option<PathBuf> {
-    let Ok(relative) = path.strip_prefix(root) else {
-        return Some(path.to_owned());
-    };
-    let parts: Vec<_> = relative.iter().map(|p| p.to_str()).collect::<Option<_>>()?;
-    let name = match parts.as_slice() {
-        ["workflows", "README.md"] | [.., "SKILL.md"] => return Some(path.to_owned()),
-        ["common" | "workflows" | "product-patterns" | "docs", name] | ["platforms", _, name] => {
-            *name
-        }
-        _ => return Some(path.to_owned()),
-    };
-    let Some(stem) = name.strip_suffix(".md").filter(|stem| !stem.is_empty()) else {
-        return Some(path.to_owned());
-    };
-    if matches!(stem, "." | "..") {
-        return None;
-    }
-    Some(
-        path.parent()?
-            .join("skills")
-            .join(stem)
-            .join("references/current-guidance.md"),
-    )
-}
-
 fn relative(target: &Path, base: &Path) -> Option<String> {
     // os.path.relpath applies abspath to its base, without dereferencing symlinks.
-    let base_parts: Vec<_> = base.components().collect();
-    if !base.is_absolute() || base_parts.contains(&Component::ParentDir) {
+    if !base.is_absolute() || base.to_str()?.starts_with("//") {
         return None;
+    }
+    let mut base_parts = Vec::new();
+    for part in base.components() {
+        match part {
+            Component::ParentDir if base_parts.len() > 1 => {
+                base_parts.pop();
+            }
+            Component::ParentDir => {}
+            _ => base_parts.push(part),
+        }
     }
     let target_parts: Vec<_> = target.components().collect();
     let shared = target_parts
@@ -82,7 +68,7 @@ pub(super) fn rewrite(
         return Some(raw.to_owned());
     }
     let target = target.trim_matches(['<', '>']);
-    if target.starts_with("//") || !old_parent.is_absolute() || !root.is_absolute() {
+    if !old_parent.is_absolute() || !root.is_absolute() {
         return None;
     }
     let resolved = DiscoveryFs::resolve_allow_missing(&old_parent.join(target))?;
@@ -93,10 +79,14 @@ pub(super) fn rewrite(
         }
         Err(_) => return None,
     };
-    let path = if metadata.is_file() {
-        migrated(root, &resolved)?
-    } else {
-        resolved
+    let path = match resolved.strip_prefix(root) {
+        Ok(relative) if metadata.is_file() => {
+            if matches!(relative.file_stem()?.to_str()?, "." | "..") {
+                return None;
+            }
+            layout::bundle_paths(relative).map_or(resolved, |(_, reference)| root.join(reference))
+        }
+        _ => resolved,
     };
     let mut rewritten = relative(&path, new_parent)?;
     rewritten.push_str(rest);

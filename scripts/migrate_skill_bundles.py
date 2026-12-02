@@ -5,12 +5,15 @@ The migration is intentionally mechanical: each flat guidance card moves into a
 small SKILL.md entrypoint plus references/current-guidance.md. Flat source
 files are removed by default so agents do not retrieve duplicate guidance.
 Use --keep-stubs only for a named temporary downstream/runtime compatibility
-need.
+need. Use --dry-run to print JSON Lines with planned file contents. A null
+reference_text means preserve the existing reference, and a null stub_text
+means the flat source would be removed.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 from pathlib import Path
@@ -26,6 +29,10 @@ STUB_MARKER = "moru_skill_bundle_stub: true"
 
 def main() -> int:
     args = parse_args()
+    if args.dry_run:
+        for source in source_docs():
+            print(json.dumps(preview_doc(source, keep_stub=args.keep_stubs)))
+        return 0
     migrated = 0
     for source in source_docs():
         migrate_doc(source, keep_stub=args.keep_stubs)
@@ -42,6 +49,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="keep temporary flat compatibility stubs instead of deleting migrated source files",
     )
+    parser.add_argument("--dry-run", action="store_true", help="print one JSON plan per source without writing files")
     return parser.parse_args()
 
 
@@ -66,6 +74,43 @@ def _source_docs_reference() -> list[Path]:
             docs.extend(sorted(platform_dir.glob("*.md")))
     docs.extend(sorted((ROOT / "docs").glob("*.md")))
     return [path for path in docs if "/skills/" not in path.as_posix()]
+
+
+def bundle_paths(relative: str) -> tuple[str, str]:
+    result = NativeProbe.request("--completion-probe", "skill-bundle-render", {
+        "mode": "layout", "source": relative,
+    })
+    if result is not None and set(result) == {"skill", "reference"}:
+        prefix = Path(relative).parent / "skills" / Path(relative).stem
+        skill = (prefix / "SKILL.md").as_posix()
+        reference = (prefix / "references/current-guidance.md").as_posix()
+        if result["skill"] == skill and result["reference"] == reference:
+            return result["skill"], result["reference"]
+    return canonical_doc_path(relative), guidance_reference_path(relative)
+
+
+def preview_doc(source: Path, *, keep_stub: bool = False) -> dict:
+    relative = source.relative_to(ROOT).as_posix()
+    skill, reference = bundle_paths(relative)
+    current = source.read_text(encoding="utf-8")
+    target = ROOT / reference
+    preserved = target.read_text(encoding="utf-8") if STUB_MARKER in current and target.exists() else None
+    result = NativeProbe.request("--completion-probe", "skill-bundle-render", {
+        "mode": "preview", "root": str(ROOT), "source": relative,
+        "text": current, "preserved": preserved, "keep_stub": keep_stub,
+    })
+    identity = {"source": relative, "skill": skill, "reference": reference}
+    if (result is not None and all(result.get(key) == value for key, value in identity.items())
+            and type(result.get("skill_text")) is str
+            and "stub_text" in result and type(result["stub_text"]) is (str if keep_stub else type(None))
+            and "reference_text" in result and type(result["reference_text"]) is (str if preserved is None else type(None))):
+        return result
+    original = current if preserved is None else preserved
+    rendered = _render_reference(relative, skill, reference, original, keep_stub)
+    return {
+        **identity, "skill_text": rendered["skill"], "stub_text": rendered["stub"],
+        "reference_text": _rewrite_links_reference(current, source, target) if preserved is None else None,
+    }
 
 
 def migrate_doc(source: Path, *, keep_stub: bool = False) -> None:
