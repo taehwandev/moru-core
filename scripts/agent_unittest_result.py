@@ -4,10 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 
+
+def _report_command():
+    if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in {"auto", "rust"}:
+        return None
+    try:
+        launcher = Path.home() / ".moru/bin/moru-hook"
+        binary = launcher.with_name("moru-hook-native")
+        if binary.is_file():
+            return [str(binary), str(launcher), "--smoke-hook-suite", "--unittest-report"]
+    except (OSError, RuntimeError):
+        return None
+    return None
 
 
 class _ProofResult(unittest.TextTestResult):
@@ -22,9 +35,26 @@ class _ProofResult(unittest.TextTestResult):
         self.ids_complete = True
         self.selected_names = selected_names
         self.passed_selectors, self.failed_selectors = set(), set()
+        self.report_command = _report_command()
+        self.events = [] if self.report_command else None
 
     def _record_id(self, target, test):
         value = test.id()
+        if self.events is not None:
+            # A declined or oversized report can replay only the evidence;
+            # unittest itself must always execute exactly once.
+            if len(self.events) < 2048 and type(value) is str and len(value) <= 512:
+                self.events.append((target is self.passed_ids, value))
+                return
+            self._replay_events()
+        self._record_value(target, value)
+
+    def _replay_events(self):
+        for passed, value in self.events:
+            self._record_value(self.passed_ids if passed else self.failed_ids, value)
+        self.events = None
+
+    def _record_value(self, target, value):
         observed = self.passed_selectors if target is self.passed_ids else self.failed_selectors
         observed.update(name for name in self.selected_names if value == name or value.startswith(name + '.'))
         size = len(value.encode('utf-8'))
@@ -80,6 +110,38 @@ def _without_moru_scripts(entries: list[str]) -> list[str]:
     return [entry for entry in entries if Path(entry or ".").resolve() not in own]
 
 
+def _receipt_evidence(result):
+    if result.events is not None:
+        request = json.dumps({
+            "tests_run": result.testsRun, "successful": result.wasSuccessful(),
+            "skipped_methods": result.skipped_methods,
+            "expected_failures": len(result.expectedFailures),
+            "selectors": result.selected_names, "events": result.events,
+        }).encode("ascii")
+        if len(request) <= 256 * 1024:
+            try:
+                run = subprocess.run(
+                    result.report_command, input=request, capture_output=True, timeout=5,
+                    env={**os.environ, "MORU_HOME": str(Path(__file__).resolve().parents[1])},
+                )
+                if run.returncode == 0 and not run.stderr:
+                    report = json.loads(run.stdout)
+                    if isinstance(report, dict) and set(report) == {
+                        "successful", "passed_ids", "failed_ids", "passed_selectors",
+                        "failed_selectors", "ids_complete",
+                    }:
+                        return report
+            except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
+                pass
+        result._replay_events()
+    executed = result.testsRun - result.skipped_methods - len(result.expectedFailures)
+    return {"successful": result.wasSuccessful() and executed > 0,
+            "passed_ids": result.passed_ids, "failed_ids": result.failed_ids,
+            "passed_selectors": sorted(result.passed_selectors),
+            "failed_selectors": sorted(result.failed_selectors),
+            "ids_complete": result.ids_complete}
+
+
 def main() -> int:
     # A loop parent records this process group before releasing project code.
     # Parent death before admission closes the pipe and cannot start tests.
@@ -98,16 +160,10 @@ def main() -> int:
     selected = json.loads(pattern[len(UnittestSelection.PREFIX):]) if pattern.startswith(UnittestSelection.PREFIX) else []
     result = unittest.TextTestRunner(resultclass=lambda *a, **kw:
         _ProofResult(*a, selected_names=selected, **kw)).run(suite)
-    executed = result.testsRun - result.skipped_methods - len(result.expectedFailures)
+    report = _receipt_evidence(result)
     Path(receipt).write_text(
-        json.dumps({"tests_run": result.testsRun,
-                    "successful": result.wasSuccessful() and executed > 0,
-                    "passed_count": result.passed_count,
-                    "skip_events": len(result.skipped),
-                    "passed_ids": result.passed_ids, "failed_ids": result.failed_ids,
-                    "passed_selectors": sorted(result.passed_selectors),
-                    "failed_selectors": sorted(result.failed_selectors),
-                    "ids_complete": result.ids_complete}),
+        json.dumps({"tests_run": result.testsRun, **report,
+                    "passed_count": result.passed_count, "skip_events": len(result.skipped)}),
         encoding="utf-8",
     )
     return 0 if result.wasSuccessful() else 1

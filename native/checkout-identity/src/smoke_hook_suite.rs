@@ -54,10 +54,11 @@ impl SmokeHookSuite {
     fn path_python() -> Option<PathBuf> {
         use std::{ffi::CString, os::unix::ffi::OsStrExt};
         for directory in env::split_paths(&env::var_os("PATH")?) {
-            if !directory.is_absolute() {
-                return None;
-            }
-            let path = directory.join("python3");
+            let path = if directory.is_absolute() {
+                directory.join("python3")
+            } else {
+                env::current_dir().ok()?.join(directory).join("python3")
+            };
             let name = CString::new(path.as_os_str().as_bytes()).ok()?;
             if path.is_file() && unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0 {
                 return Some(path);
@@ -67,6 +68,9 @@ impl SmokeHookSuite {
     }
 
     pub(crate) fn run(launcher: &OsStr, args: &[OsString]) -> i32 {
+        if args.len() == 1 && args[0] == "--unittest-report" {
+            return smoke_unittest_report::run(launcher);
+        }
         #[cfg(unix)]
         if let [python] = args {
             return Self::cli(launcher, python);
@@ -90,6 +94,14 @@ impl SmokeHookSuite {
     #[cfg(unix)]
     fn cli(launcher: &OsStr, python: &OsStr) -> i32 {
         let temp = env::temp_dir();
+        let temp = if temp.is_absolute() {
+            temp
+        } else {
+            let Ok(path) = fs::canonicalize(temp) else {
+                return 125;
+            };
+            path
+        };
         let Some(root) = Self::source(launcher, python) else {
             return 125;
         };
@@ -336,3 +348,6 @@ impl SmokeHookSuite {
         ))
     }
 }
+
+#[path = "smoke_unittest_report.rs"]
+mod smoke_unittest_report;

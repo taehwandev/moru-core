@@ -176,7 +176,7 @@ def _native_suite() -> int | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if argv is None:
+    if not argv:
         native = _native_suite()
         if native is not None:
             return native if native >= 0 else 1
