@@ -2,7 +2,7 @@
 //! Allowed: std filesystem/process/thread primitives. Forbidden: network,
 //! snapshot installation, writes, Python execution or lifecycle authority.
 //! Callers/tests: native manifest ingress; unit vectors and process parity tests.
-use std::{collections::BTreeSet, fs, io::{self, Read}, path::Path,
+use std::{collections::BTreeSet, fs, io::{self, Read, Write}, path::Path,
     process::{Command, Stdio}, sync::mpsc, thread, time::{Duration, Instant}};
 
 const MANIFEST: &str = "platforms/android/skills/android-external-skill-source-coverage/references/current-guidance.md";
@@ -14,19 +14,21 @@ const SOURCES: &[(&str, &str)] = &[
 
 pub(crate) struct AndroidManifest;
 
+type Report = (i32, Vec<u8>, String);
+
 impl AndroidManifest {
-    pub(crate) fn evaluate(root: &Path) -> io::Result<(i32, String, String)> {
+    pub(crate) fn evaluate(root: &Path) -> io::Result<Report> {
         let sources: Vec<_> = SOURCES.iter().map(|(name, path)| (*name, Path::new(path))).collect();
         Self::evaluate_with_sources(root, &sources)
     }
 
-    fn evaluate_with_sources(root: &Path, sources: &[(&str, &Path)]) -> io::Result<(i32, String, String)> {
+    fn evaluate_with_sources(root: &Path, sources: &[(&str, &Path)]) -> io::Result<Report> {
         let manifest = root.join(MANIFEST);
         if snapshot_metadata(&manifest)?.is_none() {
-            return Ok((1, String::new(), format!("missing manifest: {}\n", manifest.display())));
+            return Ok((1, Vec::new(), format!("missing manifest: {}\n", manifest.display())));
         }
         let text = fs::read_to_string(manifest)?.replace("\r\n", "\n").replace('\r', "\n");
-        let mut out = String::new();
+        let mut out = Vec::new();
         let mut err = String::new();
         let mut failed = false;
         for (name, source) in sources {
@@ -38,16 +40,23 @@ impl AndroidManifest {
             let mut actual = BTreeSet::new();
             walk(source, source, &mut actual)?;
             let listed = listed(&text, source)?;
-            let missing: Vec<_> = actual.difference(&listed).collect();
+            let mut missing: Vec<_> = actual.difference(&listed).collect();
+            if missing.iter().any(|path| std::str::from_utf8(path).is_err()) {
+                missing.sort_by_cached_key(|path| surrogateescape_order(path));
+            }
             let stale: Vec<_> = listed.difference(&actual).collect();
             let head = head(source)?;
-            out.push_str(&format!("[{name}] commit={head} actual={} listed={} missing={} stale={}\n",
-                actual.len(), listed.len(), missing.len(), stale.len()));
+            writeln!(out, "[{name}] commit={head} actual={} listed={} missing={} stale={}",
+                actual.len(), listed.len(), missing.len(), stale.len())?;
             for (label, paths) in [("missing", missing), ("stale", stale)] {
                 if !paths.is_empty() {
                     failed = true;
-                    out.push_str(&format!("{label}:\n"));
-                    for path in paths { out.push_str(&format!("- {path}\n")); }
+                    writeln!(out, "{label}:")?;
+                    for path in paths {
+                        out.extend_from_slice(b"- ");
+                        out.extend_from_slice(path);
+                        out.push(b'\n');
+                    }
                 }
             }
         }
@@ -55,7 +64,7 @@ impl AndroidManifest {
     }
 }
 
-fn walk(root: &Path, directory: &Path, files: &mut BTreeSet<String>) -> io::Result<()> {
+fn walk(root: &Path, directory: &Path, files: &mut BTreeSet<Vec<u8>>) -> io::Result<()> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::NotADirectory) => return Ok(()),
@@ -66,8 +75,8 @@ fn walk(root: &Path, directory: &Path, files: &mut BTreeSet<String>) -> io::Resu
         let path = entry.path();
         if snapshot_file(&path)? {
             let relative = path.strip_prefix(root).map_err(io::Error::other)?;
-            if let Some(relative) = relevant_path(relative)? {
-                files.insert(relative.to_owned());
+            if relevant(&relative.to_string_lossy()) {
+                files.insert(relative.as_os_str().as_encoded_bytes().to_vec());
             }
         }
         // pathlib rglob does not descend through directory symlinks.
@@ -82,17 +91,15 @@ fn relevant(path: &str) -> bool {
         || path.contains("/references/") || path.starts_with("docs/")
 }
 
-fn relevant_path(path: &Path) -> io::Result<Option<&str>> {
-    // The coverage rules match only ASCII. A non-UTF-8 path needs compatibility
-    // formatting only if it will appear in the result.
-    match path.to_str() {
-        Some(path) => Ok(relevant(path).then_some(path)),
-        None if relevant(&path.to_string_lossy()) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "non-UTF-8 snapshot path",
-        )),
-        None => Ok(None),
+fn surrogateescape_order(path: &[u8]) -> Vec<u32> {
+    // Python compares decoded code points. Invalid UTF-8 bytes sort as
+    // U+DC80..U+DCFF, before supplementary characters such as emoji.
+    let mut key = Vec::with_capacity(path.len());
+    for chunk in path.utf8_chunks() {
+        key.extend(chunk.valid().chars().map(u32::from));
+        key.extend(chunk.invalid().iter().map(|byte| 0xdc00 + u32::from(*byte)));
     }
+    key
 }
 
 fn snapshot_file(path: &Path) -> io::Result<bool> {
@@ -128,11 +135,11 @@ fn doc_candidates(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-fn listed(text: &str, root: &Path) -> io::Result<BTreeSet<String>> {
+fn listed(text: &str, root: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
     let mut result = BTreeSet::new();
     for candidate in doc_candidates(text) {
         if !candidate.contains('\0') && snapshot_file(&root.join(candidate))? {
-            result.insert(candidate.to_owned());
+            result.insert(candidate.as_bytes().to_vec());
         }
     }
     Ok(result)
@@ -198,7 +205,7 @@ mod tests {
         let text = "``README.md` `./README.md` `directory//child.json` `line\nbreak.md` `absent.md` `/README.md`";
         let actual = listed(text, &fixture.0).unwrap();
         assert_eq!(actual, ["README.md", "./README.md", "directory//child.json", "line\nbreak.md"]
-            .into_iter().map(str::to_owned).collect());
+            .into_iter().map(|path| path.as_bytes().to_vec()).collect());
     }
     #[test]
     fn source_order_sorted_differences_and_unknown_git_are_preserved() {
@@ -212,7 +219,7 @@ mod tests {
         let (code, out, err) = AndroidManifest::evaluate_with_sources(&fixture.0,
             &[("missing-first", &absent), ("second", &source)]).unwrap();
         assert_eq!(code, 1);
-        assert_eq!(out, "[second] commit=unknown actual=3 listed=3 missing=2 stale=2\nmissing:\n- docs/a.md\n- docs/z.png\nstale:\n- ./README.md\n- notes.md\n");
+        assert_eq!(out.as_slice(), b"[second] commit=unknown actual=3 listed=3 missing=2 stale=2\nmissing:\n- docs/a.md\n- docs/z.png\nstale:\n- ./README.md\n- notes.md\n");
         assert_eq!(err, format!("[missing-first] missing source snapshot: {}\n", absent.display()));
         fixture.write(MANIFEST, "`README.md` `docs/a.md` `docs/z.png`");
         // Binary docs are relevant but cannot be listed by the .md/.json filter.
@@ -233,8 +240,9 @@ mod tests {
         symlink("absent", source.join("CLAUDE.md")).unwrap();
         let mut actual = BTreeSet::new();
         walk(&source, &source, &mut actual).unwrap();
-        assert_eq!(actual, ["README.md", "SKILL.md"].into_iter().map(str::to_owned).collect());
-        assert!(listed("`docs/INDEX.md`", &source).unwrap().contains("docs/INDEX.md"));
+        assert_eq!(actual, ["README.md", "SKILL.md"].into_iter()
+            .map(|path| path.as_bytes().to_vec()).collect());
+        assert!(listed("`docs/INDEX.md`", &source).unwrap().contains(b"docs/INDEX.md".as_slice()));
     }
     #[test]
     fn candidate_filter_preserves_delimiters_and_spelling() {
@@ -257,22 +265,50 @@ mod tests {
         let fixture = Fixture::new();
         fixture.write("README.md", "");
         let paths = listed("`README.md` `invalid\0name.md`", &fixture.0).unwrap();
-        assert_eq!(paths, BTreeSet::from(["README.md".to_owned()]));
+        assert_eq!(paths, BTreeSet::from([b"README.md".to_vec()]));
     }
 
-    #[cfg(unix)]
     #[test]
-    fn irrelevant_paths_with_non_utf8_names_are_ignored() {
+    fn surrogateescape_sort_preserves_python_codepoint_order() {
+        let mut paths: Vec<&[u8]> = vec![
+            "docs/😀.md".as_bytes(),
+            b"docs/\xff.md",
+            "docs/é.md".as_bytes(),
+            b"docs/\xf0\x9f.md",
+        ];
+        paths.sort_by_cached_key(|path| surrogateescape_order(path));
+        assert_eq!(
+            paths,
+            [
+                "docs/é.md".as_bytes(),
+                b"docs/\xf0\x9f.md",
+                b"docs/\xff.md",
+                "docs/😀.md".as_bytes(),
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn non_utf8_names_are_reported_as_bytes_only_when_relevant() {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
-        let irrelevant = Path::new(OsStr::from_bytes(b"image-\xff.png"));
-        assert_eq!(relevant_path(irrelevant).unwrap(), None);
-
-        let relevant = Path::new(OsStr::from_bytes(b"docs/image-\xff.png"));
-        assert_eq!(
-            relevant_path(relevant).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
+        let fixture = Fixture::new();
+        fixture.write(MANIFEST, "`README.md`");
+        fixture.write("snapshot/README.md", "");
+        fixture.write("snapshot/docs/😀.md", "");
+        let source = fixture.0.join("snapshot");
+        for path in [b"image-\xff.png".as_slice(), b"docs/\xff.md".as_slice()] {
+            fs::write(source.join(OsStr::from_bytes(path)), "").unwrap();
+        }
+        let (code, output, error) =
+            AndroidManifest::evaluate_with_sources(&fixture.0, &[("source", &source)]).unwrap();
+        assert_eq!(code, 1);
+        assert!(error.is_empty());
+        let mut expected =
+            b"[source] commit=unknown actual=3 listed=1 missing=2 stale=0\nmissing:\n- docs/\xff.md\n".to_vec();
+        expected.extend_from_slice("- docs/😀.md\n".as_bytes());
+        assert_eq!(output, expected);
     }
 
     #[cfg(unix)]

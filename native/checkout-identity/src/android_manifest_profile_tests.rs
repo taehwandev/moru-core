@@ -54,7 +54,7 @@ raise SystemExit(main())
             AndroidManifest::evaluate_with_sources(&fixture.0, &[("local", &source)]).unwrap();
         assert_eq!(old.status.code(), Some(expected), "{name}: {:?}", old.stderr);
         assert_eq!(code, expected, "{name}");
-        assert_eq!(out.as_bytes(), old.stdout, "{name}");
+        assert_eq!(out, old.stdout, "{name}");
         assert_eq!(err.as_bytes(), old.stderr, "{name}");
     }
 }

@@ -141,15 +141,20 @@ impl PythonInputFile {
         ) {
             return None;
         }
-        let path = path.to_str()?;
+        let path = match path.to_str() {
+            Some(path) => PythonText::repr(path),
+            None if std::env::var_os("PYTHONUTF8").is_some_and(|mode| mode == "1") => {
+                PythonText::repr_utf8_surrogateescape(path.as_encoded_bytes())
+            }
+            None => return None,
+        };
         let pointer = unsafe { libc::strerror(errno) };
         if pointer.is_null() {
             return None;
         }
         let message = unsafe { CStr::from_ptr(pointer) }.to_str().ok()?;
         Some(FileRead::Error(format!(
-            "[Errno {errno}] {message}: {}",
-            PythonText::repr(path)
+            "[Errno {errno}] {message}: {path}"
         )))
     }
 }
@@ -157,6 +162,21 @@ impl PythonInputFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn opaque_missing_path_matches_python_repr() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = OsStr::from_bytes(b"./missing-'quoted-\xff.json");
+        let result = PythonInputFile::read(path, 1024, false);
+        if std::env::var_os("PYTHONUTF8").is_some_and(|mode| mode == "1") {
+            let Some(FileRead::Error(message)) = result else {
+                panic!("missing native diagnostic");
+            };
+            assert!(message.starts_with("[Errno 2] "));
+            assert!(message.ends_with(r#": "./missing-'quoted-\udcff.json""#));
+        } else {
+            assert!(result.is_none());
+        }
+    }
     #[test]
     fn errors_use_original_unicode_repr_and_decline_unmodeled_errno() {
         let path = OsStr::new("./missing '한글'.json");

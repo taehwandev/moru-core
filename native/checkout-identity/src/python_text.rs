@@ -33,32 +33,48 @@ impl PythonText {
     }
 
     pub(crate) fn repr(value: &str) -> String {
-        let quote = if value.contains('\'') && !value.contains('"') {
+        Self::repr_codepoints(value.chars().map(u32::from), value.len())
+    }
+
+    pub(crate) fn repr_utf8_surrogateescape(value: &[u8]) -> String {
+        let points = value.utf8_chunks().flat_map(|chunk| {
+            chunk
+                .valid()
+                .chars()
+                .map(u32::from)
+                .chain(chunk.invalid().iter().map(|byte| 0xdc00 + u32::from(*byte)))
+        });
+        Self::repr_codepoints(points, value.len())
+    }
+
+    fn repr_codepoints(points: impl Iterator<Item = u32> + Clone, byte_len: usize) -> String {
+        let quote = if points.clone().any(|point| point == u32::from('\''))
+            && !points.clone().any(|point| point == u32::from('"'))
+        {
             '"'
         } else {
             '\''
         };
-        let mut output = String::with_capacity(value.len() + 2);
+        let mut output = String::with_capacity(byte_len + 2);
         output.push(quote);
-        for character in value.chars() {
-            match character {
-                '\\' => output.push_str("\\\\"),
-                '\t' => output.push_str("\\t"),
-                '\n' => output.push_str("\\n"),
-                '\r' => output.push_str("\\r"),
-                c if c == quote => {
+        for point in points {
+            match char::from_u32(point) {
+                Some('\\') => output.push_str("\\\\"),
+                Some('\t') => output.push_str("\\t"),
+                Some('\n') => output.push_str("\\n"),
+                Some('\r') => output.push_str("\\r"),
+                Some(c) if c == quote => {
                     output.push('\\');
                     output.push(c);
                 }
-                c if Self::printable(c) => output.push(c),
-                c => {
-                    let codepoint = c as u32;
-                    if codepoint <= 0xff {
-                        write!(output, "\\x{codepoint:02x}").unwrap();
-                    } else if codepoint <= 0xffff {
-                        write!(output, "\\u{codepoint:04x}").unwrap();
+                Some(c) if Self::printable(c) => output.push(c),
+                _ => {
+                    if point <= 0xff {
+                        write!(output, "\\x{point:02x}").unwrap();
+                    } else if point <= 0xffff {
+                        write!(output, "\\u{point:04x}").unwrap();
                     } else {
-                        write!(output, "\\U{codepoint:08x}").unwrap();
+                        write!(output, "\\U{point:08x}").unwrap();
                     }
                 }
             }

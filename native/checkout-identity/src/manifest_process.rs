@@ -16,11 +16,19 @@ impl ManifestProcess {
                 .unwrap_or_else(|| crate::exec_python(launcher, args));
         }
         // The original Android entry ignores argv entirely.
-        let (code, output, error) = match crate::android_manifest::AndroidManifest::evaluate(&root) {
+        let (code, output, error) = match crate::android_manifest::AndroidManifest::evaluate(&root)
+        {
             Ok(result) => result,
             Err(_) => crate::exec_python(launcher, args),
         };
-        if std::io::stdout().write_all(output.as_bytes()).is_err()
+        // An explicit stream override can replace UTF-8 mode's surrogateescape.
+        if std::str::from_utf8(&output).is_err()
+            && (!std::env::var_os("PYTHONUTF8").is_some_and(|mode| mode == "1")
+                || std::env::var_os("PYTHONIOENCODING").is_some_and(|value| !value.is_empty()))
+        {
+            crate::exec_python(launcher, args);
+        }
+        if std::io::stdout().write_all(&output).is_err()
             || std::io::stderr().write_all(error.as_bytes()).is_err()
         {
             return 1;
