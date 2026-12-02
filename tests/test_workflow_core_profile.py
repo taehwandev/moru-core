@@ -25,7 +25,10 @@ from agent_observed_tests import (  # noqa: E402
     promote_observed_test_evidence,
     record_observed_shell_result,
 )
-from agent_review_hook import record_review_input_evidence  # noqa: E402
+from agent_review_hook import (  # noqa: E402
+    record_review_input_evidence,
+    record_review_prerequisite_readiness,
+)
 from workflow_core_profile import (  # noqa: E402
     ADVANCED_LAYERS,
     CORE_TIERS,
@@ -34,7 +37,6 @@ from workflow_core_profile import (  # noqa: E402
     compact_hook_lines,
     compact_pretool_reason,
     core_automatic_gates,
-    core_review_defaults,
     core_tier_for_command,
     format_compact_verdict,
     is_compact_output,
@@ -45,6 +47,7 @@ from workflow_gate_policy import (  # noqa: E402
     RETROSPECTIVE_CHECK_GATE,
     automatic_gates,
 )
+from workflow_route import route_gates  # noqa: E402
 
 
 def _init_git_repo(root: Path) -> None:
@@ -72,25 +75,32 @@ class WorkflowCoreProfileTests(unittest.TestCase):
         self.assertIn("profiles", OPTIONAL_LAYERS)
 
     def test_core_profile_collapses_routes_into_three_tiers_without_ceremony(self) -> None:
-        for cmd in ("analysis", "triage", "review", "docs-review", "ambiguity"):
+        for cmd in ("analysis", "triage", "review", "docs-review"):
             self.assertEqual(core_tier_for_command(cmd), "lookup")
+            self.assertEqual(core_automatic_gates(cmd), [])
+        self.assertEqual(core_automatic_gates("ambiguity"), ["source docs"])
+        self.assertEqual(core_automatic_gates("cleanup"), ["source docs"])
+        self.assertEqual(core_automatic_gates("writing"), ["source docs"])
+        self.assertEqual(core_automatic_gates("editorial"), ["source docs"])
+        for cmd in ("docs", "prd", "spec"):
             self.assertEqual(core_automatic_gates(cmd), [])
         for cmd in ("commit", "git_commit", "release", "ship"):
             self.assertEqual(core_tier_for_command(cmd), "publish")
             self.assertEqual(core_automatic_gates(cmd), [])
-        for cmd in ("small-change", "bugfix", "feature", "build", "refactor", "code-simplify", "docs", "test"):
+        for cmd in ("small-change", "bugfix", "feature", "build", "refactor", "code-simplify", "test"):
             self.assertEqual(core_tier_for_command(cmd), "change")
             self.assertEqual(core_automatic_gates(cmd), ["tests"])
 
         with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "core"}, clear=False):
             self.assertEqual(automatic_gates("analysis"), [])
             self.assertEqual(automatic_gates("feature"), ["tests"])
-            self.assertNotIn(RETROSPECTIVE_CHECK_GATE, automatic_gates("small-change"))
+            self.assertEqual(route_gates("feature"), ["tests", "review hook"])
+            self.assertNotIn(RETROSPECTIVE_CHECK_GATE, route_gates("small-change"))
             self.assertEqual(automatic_gates("commit"), [])
 
         with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "standard"}, clear=False):
             self.assertIn(RETROSPECTIVE_CHECK_GATE, automatic_gates("small-change"))
-            self.assertIn(RETROSPECTIVE_CHECK_GATE, automatic_gates("feature"))
+            self.assertIn(RETROSPECTIVE_CHECK_GATE, route_gates("feature"))
 
     def test_compact_verdict_and_deterministic_next_action(self) -> None:
         passed = format_compact_verdict("pass", "DONE")
@@ -106,8 +116,8 @@ class WorkflowCoreProfileTests(unittest.TestCase):
         self.assertTrue(checklist.is_file())
         text = checklist.read_text(encoding="utf-8")
         self.assertLessEqual(len(text.splitlines()), 30)
-        self.assertLessEqual(len(text.encode("utf-8")), 1800)
-        for token in ("lookup", "change", "publish", "STATUS: BLOCK", "NEXT:"):
+        self.assertLessEqual(len(text.encode("utf-8")), 2200)
+        for token in ("lookup", "change", "publish", "git_write", "external_write", "STATUS: BLOCK", "NEXT:"):
             self.assertIn(token, text)
 
     def test_compact_hook_lines_keeps_essential_core_facts_and_strips_noise(self) -> None:
@@ -145,10 +155,7 @@ class WorkflowCoreProfileTests(unittest.TestCase):
         self.assertIn("VibeGuard overall: Ready", buf_core.getvalue())
         self.assertNotIn("Global lessons", buf_core.getvalue())
 
-    def test_core_review_defaults_reduce_prose_friction_without_ignoring_findings(self) -> None:
-        self.assertEqual(core_review_defaults("", "", "")[0], "pass")
-        self.assertEqual(core_review_defaults("findings", "", "")[0], "findings")
-
+    def test_core_profile_preserves_explicit_review_evidence_requirement(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
             evidence = project / "preflight.json"
@@ -163,24 +170,13 @@ class WorkflowCoreProfileTests(unittest.TestCase):
                 boundary_plan_evidence="",
                 side_effect_audit_evidence="",
             )
-            # Standard mode still requires explicit prose flags
-            std_failures: list[str] = []
-            with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "standard"}, clear=False):
-                record_review_input_evidence(base_args, {}, std_failures)
-            self.assertTrue(any("code review evidence" in f for f in std_failures))
-
-            # Core mode supplies safe defaults when omitted
-            core_failures: list[str] = []
-            with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "core"}, clear=False):
-                record_review_input_evidence(base_args, {}, core_failures)
-            self.assertEqual(core_failures, [])
-
-            # Negative control: explicit findings MUST still fail in core mode!
-            findings_args = SimpleNamespace(**{**base_args.__dict__, "review_outcome": "findings"})
-            findings_failures: list[str] = []
-            with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "core"}, clear=False):
-                record_review_input_evidence(findings_args, {}, findings_failures)
-            self.assertTrue(findings_failures)
+            # BOTH standard and core MUST require explicit review & docs evidence
+            for profile in ("standard", "core"):
+                failures: list[str] = []
+                with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": profile}, clear=False):
+                    record_review_input_evidence(base_args, {}, failures)
+                self.assertTrue(any("code review evidence" in f for f in failures), profile)
+                self.assertTrue(any("docs freshness evidence" in f for f in failures), profile)
 
     def test_compact_pretool_reason_preserves_guard_detail_with_status_next(self) -> None:
         denied = compact_pretool_reason("deny", "Start a Moru run before editing", "workflow_entry_missing")
@@ -208,21 +204,53 @@ class ObservedTestAutoPromotionTests(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def test_fresh_observed_pass_auto_promotes_without_manual_gate_batch(self) -> None:
+    def test_fresh_observed_pass_auto_promotes_only_in_core_for_review_and_finish(self) -> None:
         record_observed_shell_result(
             self.evidence, "python3 -m unittest tests/test_a.py", 0, project=self.project
         )
+        # Standard profile MUST NOT silently auto-promote without gate-batch
+        std_ev: dict[str, str] = {}
+        std_ledger: dict = {"sources": {}}
+        std_failures: list[str] = []
+        with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "standard"}, clear=False):
+            enforce_observed_test_execution(
+                route={"gates": ["tests", "review hook"]},
+                project=self.project,
+                evidence_path=self.evidence,
+                gate_evidence=std_ev,
+                gate_evidence_ledger=std_ledger,
+                failures=std_failures,
+            )
+        self.assertNotIn("tests", std_ev)
+
+        # Core profile auto-promotes in BOTH review prerequisites and finish
+        self.evidence.write_text(
+            f'{{"rules":"{REPO_ROOT}","route":{{"command":"small-change","gates":["tests","review hook"]}}}}',
+            encoding="utf-8",
+        )
+        review_args = SimpleNamespace(
+            project=self.project,
+            rules=REPO_ROOT,
+            evidence=self.evidence,
+            max_changed_paths=10,
+        )
+        review_failures: list[str] = []
+        with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "core"}, clear=False):
+            record_review_prerequisite_readiness(review_args, {}, review_failures)
+        self.assertEqual(review_failures, [])
+
         gate_evidence: dict[str, str] = {}
         ledger: dict = {"sources": {}}
         failures: list[str] = []
-        enforce_observed_test_execution(
-            route={"gates": ["tests", "review hook"]},
-            project=self.project,
-            evidence_path=self.evidence,
-            gate_evidence=gate_evidence,
-            gate_evidence_ledger=ledger,
-            failures=failures,
-        )
+        with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "core"}, clear=False):
+            enforce_observed_test_execution(
+                route={"gates": ["tests", "review hook"]},
+                project=self.project,
+                evidence_path=self.evidence,
+                gate_evidence=gate_evidence,
+                gate_evidence_ledger=ledger,
+                failures=failures,
+            )
         self.assertEqual(failures, [])
         self.assertIn("tests", gate_evidence)
         self.assertIn("exit 0", gate_evidence["tests"])

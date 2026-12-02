@@ -32,12 +32,12 @@ from agent_observed_tests import (  # noqa: E402
     record_observed_shell_result,
     validate_observed_test_execution,
 )
-from agent_review_hook import record_review_input_evidence  # noqa: E402
+from agent_review_hook import record_review_prerequisite_readiness  # noqa: E402
 from workflow_core_profile import (  # noqa: E402
     compact_hook_lines,
     compact_pretool_reason,
 )
-from workflow_gate_policy import automatic_gates  # noqa: E402
+from workflow_route import route_gates  # noqa: E402
 
 
 def _init_repo(root: Path) -> Path:
@@ -55,36 +55,49 @@ def _init_repo(root: Path) -> Path:
 
 def _eval_profile(profile: str) -> dict[str, Any]:
     with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": profile}, clear=False):
-        lookup_gates = automatic_gates("analysis")
-        change_gates = automatic_gates("feature")
-        publish_gates = automatic_gates("commit")
+        lookup_gates = route_gates("analysis")
+        change_gates = route_gates("feature")
+        publish_gates = route_gates("commit")
+
+        # Real workflow.py validate under this profile
+        val_env = {**os.environ, "MORU_WORKFLOW_PROFILE": profile}
+        validate_ok = (
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "workflow.py"), "validate"],
+                cwd=str(REPO_ROOT),
+                env=val_env,
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "repo"
             project.mkdir()
             evidence = _init_repo(project)
+            evidence.write_text(
+                json.dumps({"rules": str(REPO_ROOT), "route": {"command": "feature", "gates": change_gates}}),
+                encoding="utf-8",
+            )
 
-            # Scenario 2: local change -> observed test -> minimal review & finish (no gate-batch JSON)
+            # Scenario 2: local change -> observed test -> real review prereq + finish (no manual gate-batch)
             (project / "app.py").write_text("value = 2\n", encoding="utf-8")
             record_observed_shell_result(evidence, "pytest tests/test_app.py", 0, project=project)
             review_args = SimpleNamespace(
                 project=project,
+                rules=REPO_ROOT,
                 evidence=evidence,
-                review_outcome="",
-                code_review_evidence="",
-                docs_freshness_evidence="",
-                structure_review_evidence="",
-                boundary_plan_evidence="",
-                side_effect_audit_evidence="",
+                max_changed_paths=10,
             )
-            review_failures: list[str] = []
-            record_review_input_evidence(review_args, {}, review_failures)
+            review_prereq_failures: list[str] = []
+            record_review_prerequisite_readiness(review_args, {}, review_prereq_failures)
 
             gate_ev: dict[str, str] = {}
             ledger: dict[str, Any] = {"sources": {}}
             finish_failures: list[str] = []
             enforce_observed_test_execution(
-                route={"gates": [*change_gates, "review hook"]},
+                route={"gates": change_gates},
                 project=project,
                 evidence_path=evidence,
                 gate_evidence=gate_ev,
@@ -92,7 +105,8 @@ def _eval_profile(profile: str) -> dict[str, Any]:
                 failures=finish_failures,
             )
             first_pass_change_ok = (
-                not review_failures
+                validate_ok
+                and not review_prereq_failures
                 and not finish_failures
                 and "tests" in gate_ev
                 and "retrospective check" not in change_gates
@@ -130,11 +144,12 @@ def _eval_profile(profile: str) -> dict[str, Any]:
         rendered_start = compact_hook_lines("start", True, sample_start) if profile == "core" else sample_start
         return {
             "profile": profile,
+            "workflow_validate_ok": validate_ok,
             "lookup_ceremony_gates": len(lookup_gates),
             "change_ceremony_gates": len(change_gates),
             "publish_extra_gates": len(publish_gates),
             "first_pass_local_change_no_manual_ledger": first_pass_change_ok,
-            "review_prose_blockers_without_flags": len(review_failures),
+            "review_prereq_blockers_without_gate_batch": len(review_prereq_failures),
             "stale_test_blocked": stale_blocked,
             "deterministic_status_next": has_status_next,
             "guidance_bytes": checklist_bytes if profile == "core" else routing_bytes,

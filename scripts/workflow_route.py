@@ -1493,11 +1493,12 @@ def _select_within_budget(
 
 
 def route_gates(command: str) -> list[str]:
-    gates = (
-        [TEST_GATE, RETROSPECTIVE_CHECK_GATE]
-        if command in SCOPE_CHANGE_LIFECYCLE_COMMANDS
-        else add_automatic_gates(command, list(COMMANDS[command].gates))
-    )
+    from workflow_core_profile import is_core_profile
+
+    if command in SCOPE_CHANGE_LIFECYCLE_COMMANDS:
+        gates = [TEST_GATE] if is_core_profile() else [TEST_GATE, RETROSPECTIVE_CHECK_GATE]
+    else:
+        gates = add_automatic_gates(command, list(COMMANDS[command].gates))
     if command not in REVIEW_HOOK_REQUIRED_COMMANDS or "review hook" in gates:
         return gates
 

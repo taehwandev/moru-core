@@ -53,6 +53,9 @@ _SUBCOMMAND_RUNNERS: dict[str, frozenset[str]] = {
 _PKG_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
 _WRAPPER_PREFIXES = frozenset({"env", "time", "command", "exec"})
 _PYTHON_MOD_RUNNERS = frozenset({"unittest", "pytest", "mypy", "flake8"})
+_NON_EXECUTING_FLAGS = frozenset({
+    "--version", "-V", "--help", "-h", "--collect-only", "--co", "--list-tests", "--dry-run",
+})
 _NPM_SCRIPT_RE = re.compile(r"^(?:test|lint|build|typecheck|check)[\w:-]*$", re.IGNORECASE)
 _GRADLE_TASK_RE = re.compile(r"(?:test|check|compile|assemble|lint)", re.IGNORECASE)
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
@@ -71,17 +74,19 @@ def observed_tests_path(evidence_path: Path) -> Path:
 
 def _split_shell_segments(command: str) -> list[tuple[list[str], str]] | None:
     try:
-        tokens = list(shlex.shlex(command, posix=True, punctuation_chars=";&|"))
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
+        lexer.whitespace = " \t\r"
+        tokens = list(lexer)
     except ValueError:
         return None
     segments: list[tuple[list[str], str]] = []
     current: list[str] = []
     for tok in tokens:
-        if tok in {"&&", "||", ";", "|", "&"}:
+        if tok in {"&&", "||", ";", "|", "&", "\n"}:
             if tok == "&" and current and current[-1].endswith(">"):
                 current.append(tok)
                 continue
-            segments.append((current, tok))
+            segments.append((current, ";" if tok == "\n" else tok))
             current = []
         else:
             current.append(tok)
@@ -121,6 +126,8 @@ def _segment_is_test_command(tokens: list[str]) -> bool:
     if not core:
         return False
     exe, args = os.path.basename(core[0]).lower(), core[1:]
+    if any(a in _NON_EXECUTING_FLAGS for a in args):
+        return False
     if exe in _DIRECT_RUNNERS:
         return True
     if exe in _SUBCOMMAND_RUNNERS:
@@ -356,6 +363,10 @@ def enforce_observed_test_execution(
     if TEST_GATE not in (route.get("gates") or []):
         return
     if TEST_GATE not in gate_evidence:
+        from workflow_core_profile import is_core_profile
+
+        if not is_core_profile() or gate_evidence_ledger.get("has_observed_test_attempt"):
+            return
         promoted, promote_failures = promote_observed_test_evidence(evidence_path, project)
         if promoted:
             gate_evidence[TEST_GATE] = promoted

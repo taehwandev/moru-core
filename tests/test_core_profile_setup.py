@@ -57,6 +57,10 @@ class CoreProfileSetupTests(unittest.TestCase):
             self.assertIn(CHECKLIST_BEGIN, updated)
             self.assertNotIn("old verbose routing", updated)
             self.assertIn("# Repo Owned\nKeep this section.", updated)
+            # Preserving MANAGED MORU CORE ROUTING keeps worktree isolation active!
+            from claude_worktree_gate import adopts_moru_routing
+
+            self.assertTrue(adopts_moru_routing(project))
 
     def test_configure_claude_workflow_profile_sets_and_clears_safely(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

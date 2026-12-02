@@ -54,6 +54,7 @@ class AgentObservedTestsCase(unittest.TestCase):
     def test_command_classifier_distinguishes_tests_and_blocks_masking(self) -> None:
         for cmd in (
             "pytest tests/test_a.py",
+            "pytest -v tests/test_a.py",
             "PYTHONPATH=scripts python3 -m unittest discover -s tests",
             "cd macos && swift test --filter MoruHQ",
             "git diff --check",
@@ -71,6 +72,11 @@ class AgentObservedTestsCase(unittest.TestCase):
             "cat tsc.log",
             "pytest || true",
             "pytest; exit 0",
+            "pytest\necho ok",
+            "pytest --version",
+            "pytest -V",
+            "pytest --help",
+            "pytest --collect-only",
             "pytest | tail -n 20",
             "pytest &",
             "! pytest",

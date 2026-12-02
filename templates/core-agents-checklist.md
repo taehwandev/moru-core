@@ -9,9 +9,9 @@ type: ai-generated
 Follow these rules in order. One line is one rule.
 
 ## 1. Choose One Path
-1. **Read-only (`lookup`)**: Read files or run read-only commands, then answer directly. Do not run `start`, `review`, or `finish`.
-2. **Local change (`change`)**: Run `moru-hook start`, edit only the requested files, run the nearest test command, run `moru-hook review`, then run `moru-hook finish`.
-3. **Publish (`publish`)**: Only after explicit user approval, run `moru-hook start --command commit --approved-effect external_write`, `moru-hook review`, `moru-hook finish`, `vibeguard audit . --strict`, then commit or push.
+1. **Read-only (`lookup`)**: Read files or run read-only commands, then answer directly. Do not run `start`, `review`, or `finish` (explicit PR/change reviews still keep their review workflow).
+2. **Local change (`change`)**: Run `moru-hook start --command small-change --intent <slug> --target-summary "<scope>"`, edit only requested files, run the nearest test command, run `moru-hook review --review-outcome pass --code-review-evidence "<summary>" --docs-freshness-evidence "<decision>"`, then run `moru-hook finish`.
+3. **Publish (`publish`)**: Only after explicit user approval, run `moru-hook start --command commit --approved-effect git_write` (local commit) or `--approved-effect external_write` (push) with `--intent` and `--target-summary`, then `review`, `finish`, `vibeguard audit . --strict`, and commit/push.
 
 ## 2. Verification Rules
 4. Never claim tests passed unless you actually ran them after your last file edit.

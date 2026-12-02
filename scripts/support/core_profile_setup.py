@@ -20,11 +20,14 @@ from support.setup_config_files import (
 )
 
 
-CHECKLIST_BEGIN = "<!-- BEGIN MANAGED MORU CORE CHECKLIST -->"
-CHECKLIST_END = "<!-- END MANAGED MORU CORE CHECKLIST -->"
+# Preserve the canonical MANAGED MORU CORE ROUTING markers so linked-worktree
+# protection (`claude_worktree_gate.adopts_moru_routing`) stays active under Core.
+CHECKLIST_BEGIN = "<!-- BEGIN MANAGED MORU CORE ROUTING -->"
+CHECKLIST_END = "<!-- END MANAGED MORU CORE ROUTING -->"
+CORE_PROFILE_TAG = "<!-- moru-profile: core -->"
 _MANAGED_PAIRS = (
     (CHECKLIST_BEGIN, CHECKLIST_END),
-    ("<!-- BEGIN MANAGED MORU CORE ROUTING -->", "<!-- END MANAGED MORU CORE ROUTING -->"),
+    ("<!-- BEGIN MANAGED MORU CORE CHECKLIST -->", "<!-- END MANAGED MORU CORE CHECKLIST -->"),
 )
 PROFILE_ENV_KEY = "MORU_WORKFLOW_PROFILE"
 
@@ -43,7 +46,7 @@ def _render_core_checklist_block(root: Path) -> str:
     if not template_path.is_file():
         raise SetupConfigError(f"core checklist template is missing: {template_path}")
     body = _strip_frontmatter(template_path.read_text(encoding="utf-8"))
-    return f"{CHECKLIST_BEGIN}\n{body}\n{CHECKLIST_END}"
+    return f"{CHECKLIST_BEGIN}\n{CORE_PROFILE_TAG}\n{body}\n{CHECKLIST_END}"
 
 
 def install_core_checklist(project: Path, root: Path, *, dry_run: bool) -> dict:

@@ -20,13 +20,15 @@ class CoreProfileEvalTests(unittest.TestCase):
         std = report["standard"]
         core = report["core"]
 
-        # Safety invariant: BOTH standard and core MUST block stale tests
+        # Safety invariant: BOTH standard and core MUST block stale tests and pass workflow validate
         self.assertTrue(report["safety_invariants_preserved"])
+        self.assertTrue(std["workflow_validate_ok"])
+        self.assertTrue(core["workflow_validate_ok"])
         self.assertTrue(std["stale_test_blocked"])
         self.assertTrue(core["stale_test_blocked"])
 
         # Ceremony reduction for small models
-        self.assertEqual(core["lookup_ceremony_gates"], 0)
+        self.assertLess(core["lookup_ceremony_gates"], std["lookup_ceremony_gates"])
         self.assertLess(core["change_ceremony_gates"], std["change_ceremony_gates"])
         self.assertTrue(core["first_pass_local_change_no_manual_ledger"])
         self.assertFalse(std["first_pass_local_change_no_manual_ledger"])

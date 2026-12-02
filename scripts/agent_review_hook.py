@@ -845,12 +845,6 @@ def record_review_input_evidence(
     review_outcome = str(getattr(args, "review_outcome", "") or "").strip()
     review_evidence = (args.code_review_evidence or "").strip()
     docs_evidence = (args.docs_freshness_evidence or "").strip()
-    from workflow_core_profile import core_review_defaults, is_core_profile
-
-    if is_core_profile():
-        review_outcome, review_evidence, docs_evidence = core_review_defaults(
-            review_outcome, review_evidence, docs_evidence
-        )
     structure_evidence = (args.structure_review_evidence or "").strip()
     boundary_evidence = (args.boundary_plan_evidence or "").strip()
     side_effect_evidence = (args.side_effect_audit_evidence or "").strip()
@@ -931,6 +925,21 @@ def record_review_prerequisite_readiness(
         route=route,
         evidence_path=evidence_path,
     )
+    if (
+        "tests" in prerequisite_gates
+        and not gate_evidence.get("tests")
+        and not diagnostics.get("has_observed_test_attempt")
+    ):
+        from workflow_core_profile import is_core_profile
+
+        if is_core_profile():
+            from agent_observed_tests import promote_observed_test_evidence
+
+            promoted, promote_errors = promote_observed_test_evidence(evidence_path, Path(args.project))
+            if promoted:
+                gate_evidence["tests"] = promoted
+            elif promote_errors:
+                failures.extend(f"review prerequisites: {err}" for err in promote_errors)
     missing_gates = [gate for gate in prerequisite_gates if not gate_evidence.get(gate)]
     checks["review_prerequisite_gates"] = prerequisite_gates
     checks["review_prerequisite_missing"] = missing_gates

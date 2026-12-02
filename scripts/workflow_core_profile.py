@@ -38,7 +38,18 @@ PUBLISH_COMMANDS = frozenset({
     "release",
     "ship",
 })
+SOURCE_DOCS_CORE_COMMANDS = frozenset({"cleanup", "ambiguity", "writing", "editorial"})
+NON_TEST_CHANGE_COMMANDS = frozenset({
+    "docs",
+    "prd",
+    "spec",
+    "plan",
+    "planning",
+    "product",
+    "retrospective",
+})
 CORE_TEST_GATE = "tests"
+CORE_SOURCE_DOCS_GATE = "source docs"
 
 
 def active_workflow_profile(env: Mapping[str, str] | None = None) -> str:
@@ -73,11 +84,18 @@ def core_tier_for_command(command: str) -> str:
 def core_automatic_gates(command: str) -> list[str]:
     """Return minimal always-on gates for the Core profile.
 
-    - lookup: 0 ceremony gates (answer directly from read-only evidence)
-    - change: observed `tests` only (no mandatory retrospective or manual ledger)
+    - lookup: 0 ceremony gates (except ambiguity keeps source docs for valid phases)
+    - cleanup: source docs (preserves branch-deletion safety contract)
+    - prose/planning: 0 extra test gates (no bogus tests on writing/editorial)
+    - code change: observed `tests` only (no mandatory retrospective or manual ledger)
     - publish: 0 extra ceremony gates (review + commit readiness + strict audit)
     """
-    tier = core_tier_for_command(command)
+    name = command.strip().lower()
+    if name in SOURCE_DOCS_CORE_COMMANDS:
+        return [CORE_SOURCE_DOCS_GATE]
+    if name in NON_TEST_CHANGE_COMMANDS:
+        return []
+    tier = core_tier_for_command(name)
     if tier == "change":
         return [CORE_TEST_GATE]
     return []
@@ -139,6 +157,7 @@ _CORE_KEEP_PREFIXES = (
     "invocation detail:",
     "fail:",
     "warning:",
+    "for the user:",
 )
 
 
@@ -179,18 +198,6 @@ def compact_hook_lines(name: str, success: bool, details: list[str]) -> list[str
         _next_action_for_hook(name, success, details),
     )
     return [*kept, *verdict.splitlines()]
-
-
-def core_review_defaults(
-    review_outcome: str,
-    review_evidence: str,
-    docs_evidence: str,
-) -> tuple[str, str, str]:
-    """Supply non-empty prose defaults in core profile without weakening real checks."""
-    outcome = review_outcome or "pass"
-    code_ev = review_evidence or "core-profile scoped diff review"
-    docs_ev = docs_evidence or "unchanged: core-profile scoped review"
-    return outcome, code_ev, docs_ev
 
 
 def compact_pretool_reason(decision: str, reason: str, code: str = "") -> str:
