@@ -106,6 +106,12 @@ def _argument_parser() -> argparse.ArgumentParser:
         "--codex-auto-review", action="store_true",
         help="Opt in to Codex automatic approval review; preserve sandbox and approval policy.",
     )
+    parser.add_argument(
+        "--profile",
+        choices=("core", "standard", "advanced"),
+        default=None,
+        help="Set workflow profile (use 'core' for small-model 25-line checklist and compact hooks).",
+    )
     return parser
 
 
@@ -154,6 +160,16 @@ def _main() -> None:
             launcher_path=stable_launcher_path(),
             spill_available=spill_available,
         )
+        if args.profile:
+            from support.core_profile_setup import configure_claude_workflow_profile
+
+            results.append(
+                configure_claude_workflow_profile(
+                    Path.home() / ".claude" / "settings.json",
+                    args.profile,
+                    dry_run=dry_run,
+                )
+            )
 
     if configure_codex_runtime:
         results += configure_codex(dry_run, root=ROOT, enable_auto_review=args.codex_auto_review)
@@ -177,6 +193,10 @@ def _main() -> None:
         launcher_configured=launcher_configured,
         spill_available=spill_available,
     )
+    if args.profile == "core" and args.target:
+        from support.core_profile_setup import install_core_checklist
+
+        results.append(install_core_checklist(Path(args.target), ROOT, dry_run=dry_run))
 
     print_results(results, dry_run)
     fail_if_setup_incomplete(args, results)
