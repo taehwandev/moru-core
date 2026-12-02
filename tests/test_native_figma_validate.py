@@ -1236,6 +1236,15 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
                 self.assertEqual(2, expected.returncode, expected.stderr)
                 self.assertEqual(result(expected), result(self.call([path], PATH=str(self.empty_path))))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux filesystem byte names")
+    def test_non_utf8_missing_path_reports_original_spelling_without_python(self):
+        path = os.fsdecode(b"./both-\"\x80'.json")
+        expected = self.call([path], backend="python", PYTHONUTF8="1")
+        self.assertEqual(2, expected.returncode, expected.stderr)
+        self.assertIn(repr(path).encode(), expected.stderr)
+        actual = self.call([path], PATH=str(self.empty_path), PYTHONUTF8="1")
+        self.assertEqual(result(expected), result(actual))
+
     def test_no_token_no_python_locale_and_regular_symlink(self):
         self.summary.write_text(json.dumps(_valid_summary()))
         linked = self.base / "linked-summary"
