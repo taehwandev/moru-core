@@ -62,6 +62,26 @@ def _lines(text):
     return rows[:-1] if rows[-1] == "" else rows
 
 
+def _source_lines(*texts):
+    reply = NativeProbe.request("--review-packet-probe", "normalize-lines", {"texts": texts})
+    rows = reply.get("lines") if reply is not None else None
+    if (isinstance(rows, list) and len(rows) == len(texts)
+            and all(isinstance(group, list) and all(isinstance(line, str) for line in group) for group in rows)):
+        return rows
+    return [_lines(text) for text in texts]
+
+
+def _native_renderable(value, depth=0):
+    # Preserve Python's handling of custom containers, non-string keys and cycles.
+    if depth >= 64:
+        return False
+    if type(value) is dict:
+        return all(type(key) is str and _native_renderable(item, depth + 1) for key, item in value.items())
+    if type(value) in (list, tuple):
+        return all(_native_renderable(item, depth + 1) for item in value)
+    return value is None or type(value) in (str, int, bool)
+
+
 def _guard(root, label, rel):
     if not isinstance(rel, str) or not rel or len(rel) > _MAX_FIELD or not rel.isprintable():
         raise _PacketError(f"{label}: expected a printable repo-relative path")
@@ -224,9 +244,12 @@ class ReviewPacket:
         for rel in paths:
             entry, current, previous, reason = loaded[rel]
             files.append(dict(entry, role="selected"))
-            old, new = _lines(previous or ""), _lines(current or "")
-            if reason or old == new:
-                fixed.append(_omit("source" if reason else "diff", rel, reason or "no_changes"))
+            if reason:
+                fixed.append(_omit("source", rel, reason))
+                continue
+            old, new = _source_lines(previous or "", current or "")
+            if old == new:
+                fixed.append(_omit("diff", rel, "no_changes"))
                 continue
             diff = list(difflib.unified_diff(old, new, f"a/{rel}", f"b/{rel}", lineterm=""))
             diffs.append(("diffs", {"path": rel, "base": "HEAD", "lines": diff}, _omit("diff", rel, _TOO_BIG)))
@@ -253,7 +276,7 @@ class ReviewPacket:
                 fixed.append(_omit("context", rel, why, symbol))
             elif (rel, symbol) not in seen:
                 seen.add((rel, symbol))
-                section = _Context.section(rel, symbol, index[symbol], _lines(current), "context")
+                section = _Context.section(rel, symbol, index[symbol], _source_lines(current)[0], "context")
                 extra.append(("contexts", section, _omit("context", rel, _TOO_BIG, symbol)))
         contracts, gaps = _collect_contracts(root, head, loaded, files, selections)
         fixed += gaps
@@ -291,6 +314,10 @@ class ReviewPacket:
     def render(packet: dict) -> str:
         if not isinstance(packet, dict) or packet.get("schema_version") != _SCHEMA_VERSION:
             raise _PacketError("render expects a packet produced by ReviewPacket.build")
+        if NativeProbe.available() and _native_renderable(packet):
+            reply = NativeProbe.request("--review-packet-probe", "render-packet", packet)
+            if reply is not None and isinstance(reply.get("text"), str):
+                return reply["text"]
         return json.dumps(packet, ensure_ascii=False, sort_keys=True, indent=1, allow_nan=False) + "\n"
 
 
@@ -361,7 +388,11 @@ def _read_bounded_json(path_str: str):
     with open(path_str, encoding="utf-8") as handle:
         if os.fstat(handle.fileno()).st_size > 65536:
             raise _PacketError("input JSON file exceeds size limit")
-        return json.loads(handle.read(65537))
+        text = handle.read(65537)
+    reply = NativeProbe.request("--review-packet-probe", "parse-metadata", {"text": text})
+    if reply is not None and set(reply) == {"value"}:
+        return reply["value"]
+    return json.loads(text)
 
 
 def _write_output(path, text):

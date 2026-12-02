@@ -86,6 +86,72 @@ class ReviewPacketTest(unittest.TestCase):
     def write(self, rel, text):
         (self.root / rel).write_text(text, encoding="utf-8")
 
+    def native_packet_environment(self):
+        artifact = os.environ.get("MORU_REVIEW_PACKET_TEST_LAUNCHER")
+        if not artifact:
+            self.skipTest("set MORU_REVIEW_PACKET_TEST_LAUNCHER to a built native launcher")
+        home = self.base / "home"
+        bin_dir = home / ".moru/bin"
+        bin_dir.mkdir(parents=True)
+        root = Path(__file__).resolve().parents[1]
+        (bin_dir.parent / "moru-root").write_text(str(root), encoding="utf-8")
+        (bin_dir / "moru-hook-native").symlink_to(Path(artifact).resolve(strict=True))
+        return {"HOME": str(home), "PATH": os.defpath, "PYTHONUTF8": "1"}
+
+    def test_native_source_lines_match_python_on_mixed_endings(self):
+        env = self.native_packet_environment()
+        self.write("notes.txt", "first\r\n한글\r\r\nlast\u2028line\n\n")
+        with patch.dict(os.environ, {**env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
+            expected = ReviewPacket.build(self.root, ["notes.txt"], contexts=["fixtures.py:Fixture"])
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            packet_module, "_lines", side_effect=AssertionError("Python line normalization")
+        ):
+            actual = ReviewPacket.build(self.root, ["notes.txt"], contexts=["fixtures.py:Fixture"])
+            self.assertEqual(packet_module._source_lines("", "\r"), [[], [""]])
+        self.assertEqual(actual, expected)
+
+    def test_native_bounded_metadata_parsing_and_fallback(self):
+        env = self.native_packet_environment()
+        metadata = self.base / "metadata.json"
+        request = NativeProbe.request
+        with patch.dict(os.environ, env, clear=True), patch.object(NativeProbe, "request", wraps=request) as probe:
+            text = '{"z":null,"a":[true,2],"z":"한글"}'
+            metadata.write_text(text, encoding="utf-8")
+            actual = packet_module._read_bounded_json(str(metadata))
+            self.assertEqual(list(actual.items()), list(json.loads(text).items()))
+            self.assertEqual(probe.call_args.args[1], "parse-metadata")
+            self.assertEqual(request(*probe.call_args.args), {"value": actual})
+            for text in ('[18446744073709551616,1.25]', r'["\ud800"]'):
+                metadata.write_text(text, encoding="utf-8")
+                self.assertEqual(packet_module._read_bounded_json(str(metadata)), json.loads(text))
+                self.assertIsNone(request(*probe.call_args.args))
+            probe.reset_mock()
+            link = self.base / "link.json"
+            link.symlink_to(metadata)
+            with self.assertRaisesRegex(ValueError, "cannot be a symlink"):
+                packet_module._read_bounded_json(str(link))
+            metadata.write_text(" " * 65537, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "exceeds size limit"):
+                packet_module._read_bounded_json(str(metadata))
+            probe.assert_not_called()
+
+    def test_native_standalone_render_matches_python_bytes(self):
+        env = self.native_packet_environment()
+        packet = {"schema_version": 1, "z": ["한글\n", {"b": True, "a": 42}], "a": {}}
+        with patch.dict(os.environ, {**env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
+            expected = ReviewPacket.render(packet)
+        request = NativeProbe.request
+        with patch.dict(os.environ, env, clear=True), patch.object(NativeProbe, "request", wraps=request) as probe:
+            self.assertEqual(ReviewPacket.render(packet), expected)
+            probe.assert_called_once_with("--review-packet-probe", "render-packet", packet)
+            self.assertEqual(request(*probe.call_args.args), {"text": expected})
+            probe.reset_mock()
+            for value in ({1: "numeric"}, 1.25):
+                packet["a"] = value
+                self.assertEqual(ReviewPacket.render(packet), json.dumps(packet, ensure_ascii=False,
+                                                                        indent=1, sort_keys=True) + "\n")
+            probe.assert_not_called()
+
     def test_changed_method_with_called_helpers_and_text_diff(self):
         packet = ReviewPacket.build(self.root, ["app.py", "notes.txt"])
         found = {(item["symbol"], item["role"]) for item in packet["definitions"]}
@@ -255,7 +321,7 @@ class ReviewPacketTest(unittest.TestCase):
                     patch.object(NativeProbe, "request", side_effect=observe), \
                     patch.object(ReviewPacket, "render", side_effect=AssertionError("Python rendering")):
                 self.assertEqual(_main([*args, "--output", str(target)]), 0)
-                self.assertEqual([action for action, _ in actions], ["assemble", "output-support", "write-output"])
+                self.assertEqual([action for action, _ in actions], ["normalize-lines", "assemble", "output-support", "write-output"])
                 self.assertEqual(actions[-1][1], {"written": True})
                 with contextlib.redirect_stderr(io.StringIO()) as errors:
                     self.assertEqual(_main([*args, "--output", str(target)]), 2)
@@ -281,7 +347,7 @@ class ReviewPacketTest(unittest.TestCase):
         request = NativeProbe.request
 
         def old_protocol(protocol, action, payload):
-            if action == "output-support":
+            if action in {"normalize-lines", "render-packet", "output-support"}:
                 return None
             self.assertEqual(action, "assemble")
             reply = request(protocol, action, {key: value for key, value in payload.items() if key != "render_output"})

@@ -32,7 +32,16 @@ impl ReviewPacketAssembly {
         if args.len() != 2
             || !matches!(
                 args[1].to_str(),
-                Some("assemble" | "snapshot" | "snapshot-blob" | "output-support" | "write-output")
+                Some(
+                    "assemble"
+                        | "snapshot"
+                        | "snapshot-blob"
+                        | "output-support"
+                        | "write-output"
+                        | "normalize-lines"
+                        | "parse-metadata"
+                        | "render-packet"
+                )
             )
             || CallbackGuard::root(launcher, "review-packet").is_none()
         {
@@ -45,6 +54,12 @@ impl ReviewPacketAssembly {
             Some("write-output") => Self::read_json()
                 .as_ref()
                 .and_then(ReviewPacketOutput::create),
+            Some("normalize-lines") => Self::read_json().and_then(normalize_lines),
+            Some("parse-metadata") => Self::read_json().and_then(parse_metadata),
+            Some("render-packet") => Self::read_json()
+                .filter(integral_json)
+                .and_then(render)
+                .map(|text| json!({"text": text})),
             _ => Self::read_json()
                 .filter(integral_json)
                 .and_then(Self::build),
@@ -206,4 +221,30 @@ fn integral_json(value: &Value) -> bool {
         Value::Object(fields) => fields.values().all(integral_json),
         _ => true,
     }
+}
+
+fn normalize_lines(input: Value) -> Option<Value> {
+    let texts = input.get("texts")?.as_array()?;
+    let lines: Vec<_> = texts
+        .iter()
+        .map(|text| {
+            let normalized = text.as_str()?.replace("\r\n", "\n").replace('\r', "\n");
+            Some(
+                normalized
+                    .split_terminator('\n')
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Option<_>>()?;
+    Some(json!({"lines": lines}))
+}
+
+fn parse_metadata(input: Value) -> Option<Value> {
+    let text = input.get("text")?.as_str()?;
+    if text.len() > 65536 {
+        return None;
+    }
+    let value = serde_json::from_str(text).ok()?;
+    integral_json(&value).then(|| json!({"value": value}))
 }
