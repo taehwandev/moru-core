@@ -37,6 +37,36 @@ def git(project, *args):
 
 
 class SplitTests(unittest.TestCase):
+    def test_native_status_treats_empty_project_as_current_directory(self):
+        from native_launcher_support import NATIVE
+        from native_pretool_support import environment, prepare
+
+        if not NATIVE.is_file():
+            self.skipTest("source-bound native fixture unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            launcher, project = prepare(base)
+            evidence = project / ".moru/runs" / ("a" * 32) / "preflight.json"
+            evidence.parent.mkdir(parents=True)
+            evidence.write_text("{}", encoding="utf-8")
+            empty_path = base / "empty-path"
+            empty_path.mkdir()
+            argv = [str(launcher), "pending-publication", "status", "--project=",
+                    "--evidence", str(evidence)]
+            env = environment(base)
+            reference = subprocess.run(
+                argv, cwd=project, env={**env, "MORU_LAUNCHER_BACKEND": "python"},
+                capture_output=True, timeout=8,
+            )
+            native = subprocess.run(
+                argv, cwd=project, env={**env, "PATH": str(empty_path)},
+                capture_output=True, timeout=8,
+            )
+            self.assertEqual((0, b"no pending publication\n", b""),
+                             (reference.returncode, reference.stdout, reference.stderr))
+            self.assertEqual((reference.returncode, reference.stdout, reference.stderr),
+                             (native.returncode, native.stdout, native.stderr))
+
     def test_only_an_admitted_exact_commit_route_checkpoint_defers(self):
         commit, push, pr = (
             {"checkpoint": "publication.commit"}, {"checkpoint": "publication.push"},

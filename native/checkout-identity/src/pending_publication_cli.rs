@@ -212,6 +212,7 @@ impl PendingPublicationCli {
 
     fn status(args: &[OsString]) -> Option<String> {
         let (project, evidence) = Self::status_options(&args[1..])?;
+        let project = if project.is_empty() { "." } else { project };
         let project = Path::new(project).canonicalize().ok()?;
         let evidence = Path::new(evidence);
         let run_id = evidence.parent()?.file_name()?;
