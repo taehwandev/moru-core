@@ -1,9 +1,15 @@
 //! owner: Figma live smoke argument admission; allowed imports: callback guard,
-//! encoding, process environment and stdout; forbidden imports: network, extraction;
+//! encoding, smoke bundle inspection, process environment and stdout;
+//! forbidden imports: network and extraction;
 //! callers/tests: public launcher and native Figma smoke entry fixtures;
 //! verification: CLI skip bytes and pre-effect Python delegation.
-use crate::{pretool_guard::CallbackGuard, python_encoding::PythonEncoding};
-use std::{ffi::OsString, io::Write};
+use crate::{
+    pretool_guard::CallbackGuard, python_encoding::PythonEncoding, python_text::PythonText,
+};
+use std::{ffi::OsString, io, io::Write, path::Path};
+
+#[path = "figma_smoke_bundle.rs"]
+mod bundle;
 
 #[path = "figma_smoke_orchestration.rs"]
 mod orchestration;
@@ -65,14 +71,52 @@ fn options(args: &[OsString]) -> Option<Options<'_>> {
     Some(options)
 }
 
-pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-    let Some(options) = options(&args[1..]) else {
-        crate::exec_python(launcher, args)
+fn inspect_fixture(args: &[OsString]) -> Option<io::Result<()>> {
+    let [path, quick, scale] = args else {
+        return None;
     };
+    let path = Path::new(path);
+    if !path.is_absolute() || !(quick == "0" || quick == "1") {
+        return None;
+    }
+    let scale = scale.to_str()?.parse::<f64>().ok()?;
+    if !scale.is_finite() {
+        return None;
+    }
+    let receipt = match bundle::inspect_bundle(path, quick == "1", scale)? {
+        Ok(receipt) => receipt,
+        Err(error) => return Some(Err(error)),
+    };
+    let before = PythonText::json_ascii(receipt["stdout"].as_str()?)?;
+    let after = PythonText::json_ascii(receipt["after_cleanup"].as_str()?)?;
+    let code = receipt["code"].as_i64()?;
+    Some(writeln!(
+        io::stdout().lock(),
+        "{{\"stdout\": {before}, \"code\": {code}, \"after_cleanup\": {after}}}"
+    ))
+}
+
+pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
     let Some(root) = CallbackGuard::root(launcher, "git") else {
         crate::exec_python(launcher, args)
     };
-    if !PythonEncoding::utf8() || !options.scale.is_finite() {
+    if !PythonEncoding::utf8() {
+        crate::exec_python(launcher, args);
+    }
+    if args
+        .get(1)
+        .is_some_and(|arg| arg == "--moru-inspect-bundle")
+    {
+        return match inspect_fixture(&args[2..]) {
+            Some(Ok(())) => 0,
+            Some(Err(error)) => report_error(error),
+            None => crate::exec_python(launcher, args),
+        };
+    }
+    let Some(options) = options(&args[1..]) else {
+        crate::exec_python(launcher, args)
+    };
+    if !options.scale.is_finite() {
         crate::exec_python(launcher, args);
     }
     if !std::env::var_os(options.name).is_some_and(|value| !value.is_empty()) {
@@ -99,4 +143,9 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
         crate::exec_python(launcher, args)
     };
     code
+}
+
+fn report_error(error: io::Error) -> i32 {
+    let _ = writeln!(io::stderr().lock(), "figma-live-smoke: {error}");
+    1
 }

@@ -14,6 +14,9 @@ use std::{
     io::{self, Read, Write},
 };
 
+#[path = "workflow_query_offline.rs"]
+mod offline;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -23,7 +26,13 @@ impl WorkflowQueryProcess {
         if args.len() != 2
             || !matches!(
                 args[1].to_str(),
-                Some("render-text" | "rank-wikimap" | "score-offline" | "index-descriptions")
+                Some(
+                    "render-text"
+                        | "rank-wikimap"
+                        | "score-offline"
+                        | "index-descriptions"
+                        | "select-offline"
+                )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
         {
@@ -48,6 +57,9 @@ impl WorkflowQueryProcess {
                     }
                     "score-offline" => {
                         OfflineScore::batch(&payload).map(|scores| json!({"scores": scores}))
+                    }
+                    "select-offline" => {
+                        offline::select(payload).map(|selected| json!({"selected": selected}))
                     }
                     "index-descriptions" => payload
                         .get("text")?

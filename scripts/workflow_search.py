@@ -189,16 +189,43 @@ def _legacy_search_docs(
 ) -> List[Dict[str, object]]:
     """Preserve the previous in-process scorer as an offline recovery path."""
 
-    rows = _legacy_search_rows(root, matched_facets, doc_boosts)
-    results = [
-        item for item in _scored_offline_rows(rows, raw_terms, expanded_terms)
-        if item["score"] > 0
+    rows = _legacy_search_rows(root, doc_boosts)
+    scored = _scored_offline_rows(rows, raw_terms, expanded_terms)
+    facets = [(name, facet_docs(name).union(CONCERNS.get(name, ()))) for name in matched_facets]
+    if NativeProbe.available():
+        scored = list(scored)
+        selected = _native_offline_selection(scored, facets, max_results)
+        if selected is not None:
+            return [
+                {**scored[index], "matched_facets": names}
+                for index, names in selected
+            ]
+    results = [item for item in scored if item["score"] > 0]
+    results.sort(key=lambda item: (-int(item["score"]), str(item["path"])))
+    return [
+        {**item, "matched_facets": [name for name, paths in facets if item["path"] in paths]}
+        for item in results[:max_results]
     ]
-    results.sort(key=lambda x: (-int(x["score"]), str(x["path"])))
-    return results[:max_results]
 
 
-def _legacy_search_rows(root, matched_facets, doc_boosts):
+def _native_offline_selection(scored, facets, limit):
+    response = NativeProbe.request("--workflow-query-probe", "select-offline", {
+        "rows": [(item["path"], item["score"]) for item in scored],
+        "facets": [(name, sorted(paths)) for name, paths in facets],
+        "limit": limit,
+    })
+    selected = response.get("selected") if response is not None else None
+    if type(selected) is list and all(
+        type(row) is list and len(row) == 2
+        and type(row[0]) is int and 0 <= row[0] < len(scored)
+        and type(row[1]) is list and all(type(name) is str for name in row[1])
+        for row in selected
+    ):
+        return selected
+    return None
+
+
+def _legacy_search_rows(root, doc_boosts):
     descriptions = _parse_index_descriptions(root)
 
     for rel, path in _searchable_markdown_paths(root):
@@ -233,11 +260,6 @@ def _legacy_search_rows(root, matched_facets, doc_boosts):
             "title": title,
             "description": index_desc,
             "score": doc_boosts.get(rel, 0),
-            "matched_facets": [
-                facet
-                for facet in matched_facets
-                if rel in facet_docs(facet) or rel in CONCERNS.get(facet, ())
-            ],
         }
         fields = (index_desc.lower(), title.lower(), " ".join(headings).lower(),
                   " ".join(body_lines)[:2000].lower())

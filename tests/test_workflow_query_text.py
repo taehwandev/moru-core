@@ -2,15 +2,30 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import unittest
 
-from native_launcher_support import NATIVE, PROJECT, install
+from native_launcher_support import NATIVE as DEFAULT_NATIVE, PROJECT, install as install_fixture
 from native_pretool_support import environment
+
+
+TEST_BINARY = os.environ.get("MORU_WORKFLOW_QUERY_TEST_BINARY")
+NATIVE = Path(TEST_BINARY).resolve() if TEST_BINARY else DEFAULT_NATIVE
+
+
+def install(home, project):
+    if not TEST_BINARY:
+        return install_fixture(home, project)
+    state = home / ".moru"
+    (state / "bin").mkdir(parents=True)
+    (state / "moru-root").write_text(str(project) + "\n")
+    (state / "bin/moru-hook-native").symlink_to(NATIVE)
 
 
 class WorkflowQueryTextTests(unittest.TestCase):
@@ -262,3 +277,58 @@ class WorkflowQueryTextTests(unittest.TestCase):
             self.assertEqual(rows["invalid.md"], "bad")
             self.assertNotIn(".md", rows)
             self.assertNotIn("UP.MD", rows)
+
+    def test_offline_selection_matches_python_and_recovers_on_decline(self):
+        if not NATIVE.is_file():
+            self.skipTest("native test artifact unavailable")
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            install(base / "home", PROJECT)
+            corpus = base / "corpus"
+            corpus.mkdir()
+            for path in ("a.md", "z.md", "가.md", "zero.md", "negative.md"):
+                (corpus / path).write_text("# Document\n", encoding="utf-8")
+            process = dedent("""
+                import json, sys
+                from pathlib import Path
+                sys.path.insert(0, sys.argv[1])
+                import workflow_search as search
+
+                search._OFFLINE_BATCH_CHARS = 32
+                search.facet_docs = lambda name: {'z.md', 'a.md'} if name == 'facet' else set()
+                search.CONCERNS = {'concern': ('가.md', 'a.md'), 'facet': ('a.md',)}
+                probe = search.NativeProbe.request
+                def observe(*args, **kwargs):
+                    result = probe(*args, **kwargs)
+                    if args[1] == 'select-offline':
+                        print(bool(result), file=sys.stderr)
+                    return result
+                search.NativeProbe.request = observe
+                boosts = {'z.md': 9, '가.md': 6, 'a.md': 6, 'negative.md': -1}
+                rows = search._legacy_search_docs(Path(sys.argv[2]), [], [],
+                                                  ['concern', 'facet', 'facet'], boosts,
+                                                  int(sys.argv[3]))
+                print(json.dumps(rows))
+            """)
+            command = [sys.executable, "-c", process, str(PROJECT / "scripts"), str(corpus)]
+            env = environment(base, PROJECT)
+            cases = {
+                "positive scores and global score order": (8, ["z.md", "a.md", "가.md"], True),
+                "path tie break at limit": (2, ["z.md", "a.md"], True),
+                "zero limit": (0, [], True),
+                "negative limit": (-1, ["z.md", "a.md"], True),
+                "unsupported limit falls back": (1 << 100, ["z.md", "a.md", "가.md"], False),
+            }
+            facets = {"z.md": ["facet", "facet"], "a.md": ["concern", "facet", "facet"],
+                      "가.md": ["concern"]}
+            for case, (limit, paths, supported) in cases.items():
+                with self.subTest(case=case):
+                    args = [*command, str(limit)]
+                    expected = subprocess.run(args, env={**env, "MORU_LAUNCHER_BACKEND": "python"},
+                                              capture_output=True, timeout=10, check=True)
+                    actual = subprocess.run(args, env=env, capture_output=True, timeout=10, check=True)
+                    self.assertEqual(actual.stdout, expected.stdout)
+                    self.assertEqual(actual.stderr, f"{supported}\n".encode())
+                    self.assertEqual([(row["path"], row["matched_facets"])
+                                      for row in json.loads(actual.stdout)],
+                                     [(path, facets[path]) for path in paths])

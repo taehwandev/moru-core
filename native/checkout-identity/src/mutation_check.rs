@@ -107,9 +107,14 @@ impl MutationCheck {
         plan.iter()
             .map(|entry| {
                 let relative = Path::new(&entry.file);
+                let relative = if relative.is_absolute() {
+                    relative.strip_prefix(root).ok()?
+                } else {
+                    relative
+                };
                 if !relative
                     .components()
-                    .all(|part| matches!(part, Component::Normal(_)))
+                    .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
                 {
                     return None;
                 }
@@ -256,5 +261,51 @@ impl MutationCheck {
         file.rewind()?;
         file.write_all(text.as_bytes())?;
         file.set_len(text.len() as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutation_check_runs_dot_relative_and_in_root_absolute_targets() {
+        let directory =
+            std::env::temp_dir().join(format!("moru-mutation-target-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(directory.clone());
+        let root = directory.canonicalize().unwrap();
+        let target = root.join("subject.py");
+        let original = b"VALUE = 1\r\n";
+        fs::write(&target, original).unwrap();
+        let make_entry = |file: &str| spec::Entry {
+            file: file.to_owned(),
+            label: "target".to_owned(),
+            old: "VALUE = 1".to_owned(),
+            new: "VALUE = 2".to_owned(),
+        };
+
+        for file in ["./subject.py", target.to_str().unwrap()] {
+            let plan = [make_entry(file)];
+            let mutants = MutationCheck::prepare(&plan, &root).unwrap();
+            let mut command = Command::new("/bin/sh");
+            command
+                .current_dir(&root)
+                .args(["-c", "test \"$(cat subject.py)\" != 'VALUE = 2'"]);
+            assert_eq!(
+                MutationCheck::judge(&mutants[0], &mut command).unwrap(),
+                Some(true)
+            );
+            assert_eq!(fs::read(&target).unwrap(), original);
+        }
+        for file in ["../subject.py", "/outside/subject.py"] {
+            assert!(MutationCheck::prepare(&[make_entry(file)], &root).is_none());
+        }
     }
 }

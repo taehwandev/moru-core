@@ -3,10 +3,8 @@
 //! forbidden imports: HTTP clients, persistent storage and extractor retries;
 //! callers/tests: Figma live smoke alias and offline process fixtures;
 //! verification: ordered output, receipt fallback and temporary directory cleanup.
-use super::Options;
-use crate::{
-    figma_process::FigmaProcess, python_json::Number, smoke_workspace::SmokeWorkspace, text::Text,
-};
+use super::{bundle as smoke_bundle, report_error, Options};
+use crate::{python_json::Number, smoke_workspace::SmokeWorkspace, text::Text};
 use std::{
     env,
     io::{self, Write},
@@ -32,9 +30,8 @@ fn inspect(
     options: &Options<'_>,
     scale: &str,
 ) -> io::Result<serde_json::Value> {
-    if let Some(receipt) = FigmaProcess::inspect_smoke_bundle(bundle, options.quick, options.scale)
-    {
-        return Ok(receipt);
+    if let Some(result) = smoke_bundle::inspect_bundle(bundle, options.quick, options.scale) {
+        return result;
     }
     let result = Command::new("python3")
         .arg(root.join("scripts/figma-handoff/live_smoke.py"))
@@ -98,10 +95,9 @@ pub(super) fn run(root: &Path, options: &Options<'_>, url: &str) -> Option<i32> 
         .unwrap_or_else(|| "/tmp".into());
     let workspace = SmokeWorkspace::figma(&temp.canonicalize().ok()?).ok()?;
     // Allocation commits this invocation. Errors below never replay extraction.
-    Some(
-        extract(root, workspace, options, url).unwrap_or_else(|error| {
-            let _ = writeln!(io::stderr().lock(), "figma-live-smoke: {error}");
-            1
-        }),
-    )
+    Some(extract(root, workspace, options, url).unwrap_or_else(report_error))
 }
+
+#[cfg(test)]
+#[path = "figma_smoke_tests.rs"]
+mod tests;
