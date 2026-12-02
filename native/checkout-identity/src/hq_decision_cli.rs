@@ -3,13 +3,16 @@
 //! Forbidden imports: arbitrary write destinations, providers, Python and fallback after writes.
 //! Callers/tests: completion probe and HQ decision CLI fixtures.
 use super::{hq_report_assembly, hq_report_replace, hq_report_run_id::HqReportRunId};
-use crate::{discovery_fs::DiscoveryFs, text::Text};
+use crate::{discovery_fs::DiscoveryFs, python_text::PythonText, text::Text};
 use serde_json::{json, Value};
 use std::{
     env, io,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+#[path = "hq_decision_messages.rs"]
+mod messages;
 
 const DENIED: &str = "not an HQ-dispatched run (MORU_HQ_RUN_ID unset or invalid) or empty question; record the blocker in the Moru checkpoint and ask the user instead\n";
 
@@ -23,6 +26,28 @@ struct Args<'a> {
 }
 
 impl<'a> Args<'a> {
+    const FLAGS: [&'static str; 5] = [
+        "--project",
+        "--question",
+        "--evidence",
+        "--result",
+        "--option",
+    ];
+
+    fn value_token(value: &str) -> bool {
+        if !value.starts_with('-') || value == "-" {
+            return true;
+        }
+        let number = &value[1..];
+        let number = number.strip_suffix('\n').unwrap_or(number);
+        let digits = |part: &str| !part.is_empty() && part.chars().all(PythonText::decimal);
+        if let Some((whole, fraction)) = number.split_once('.') {
+            (whole.is_empty() || digits(whole)) && digits(fraction)
+        } else {
+            digits(number)
+        }
+    }
+
     fn parse(request: &'a Value) -> Option<Self> {
         let fields = request.as_object()?;
         if fields.len() != 1 {
@@ -39,12 +64,15 @@ impl<'a> Args<'a> {
                 Some(pair) => pair,
                 None => {
                     let value = args.next()??;
-                    if value.starts_with('-') {
+                    if !Self::value_token(value) {
                         return None;
                     }
                     (item, value)
                 }
             };
+            let flag = Self::FLAGS
+                .into_iter()
+                .find(|candidate| flag.len() > 2 && candidate.starts_with(flag))?;
             match flag {
                 "--project" => parsed.project = Some(value),
                 "--question" => parsed.question = Some(value),
@@ -70,9 +98,22 @@ fn variable(key: &str) -> Option<String> {
 }
 
 pub(super) fn run(request: &Value) -> Option<io::Result<Value>> {
+    let fields = request.as_object()?;
+    if fields.len() == 1 {
+        if let Some(response) =
+            messages::DecisionMessages::standalone(fields.get("argv")?.as_array()?)
+        {
+            return Some(Ok(response));
+        }
+    }
     let args = Args::parse(request)?;
-    let raw_project = args.project?;
-    let question = args.question?;
+    let (Some(raw_project), Some(question)) = (args.project, args.question) else {
+        return messages::DecisionMessages::missing(
+            args.project.is_none(),
+            args.question.is_none(),
+        )
+        .map(Ok);
+    };
     if raw_project.contains('\0') {
         return None;
     }
