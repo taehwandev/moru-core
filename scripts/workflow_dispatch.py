@@ -39,6 +39,7 @@ from workflow_request import (
     route_block_reason,
 )
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 from workflow_dispatch_retry import DEFAULT_MAX_RETRIES, WorkerOutcome
 
 
@@ -305,6 +306,26 @@ def _select_execution_context(
     parent_fields = (parent_model, parent_reasoning_effort, parent_sandbox_mode)
     if execution_phase not in {"reasoning", "mechanical"}:
         raise ValueError("Unsupported execution phase")
+    # The probe receives only profile metadata. Python still owns classification,
+    # capability checks, capsule admission and all worker effects.
+    if all(type(field) is str for field in parent_fields) and type(isolation_required) is bool:
+        result = NativeProbe.request("--dispatch-context-probe", "select", {
+            "phase": execution_phase,
+            "parent": parent_fields,
+            "target": [profile["codex_model"], profile["reasoning_effort"], sandbox_mode],
+            "isolated": isolation_required,
+        })
+        value = result.get("value") if result else None
+        if (type(value) is list and len(value) == 3
+                and type(value[0]) is str
+                and value[0] in ({"child"} if isolation_required else {"inline", "native"})
+                and type(value[1]) is bool and type(value[2]) is str):
+            mode, same, reason = value
+            if execution_phase == "mechanical":
+                profile = dict(profile, codex_model=parent_model, model_tier="inherited", reasoning_effort="low")
+            else:
+                reason = f"{selection_reason}; {reason}"
+            return selected_kind, profile, sandbox_mode, mode, same, reason
     if execution_phase == "mechanical":
         if not all(parent_fields):
             raise ValueError("Mechanical dispatch needs the current parent model, effort and sandbox; do not guess them.")

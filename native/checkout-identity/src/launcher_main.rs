@@ -62,6 +62,7 @@ mod doc_transcript_process;
 mod wikimap_search;
 #[path = "dispatch_guardian/mod.rs"]
 mod dispatch_guardian;
+mod dispatch_context;
 mod figma_coverage;
 mod figma_handoff_entry;
 mod figma_process;
@@ -225,6 +226,7 @@ fn native_checkout_identity(extra: &[OsString]) -> i32 {
 
 fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     Some(match args.first().and_then(|arg| arg.to_str())? {
+        "--dispatch-context-probe" => dispatch_context::DispatchContext::run(launcher, args),
         "--setup-probe" => codex_statusline::CodexStatusLine::run(launcher, args),
         "loop" => finish(loop_status::LoopStatus::run(launcher, &args[1..])?),
         "path-claims" => finish(path_claims_cli::PathClaimsCli::run(launcher, args)?),
