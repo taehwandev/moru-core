@@ -92,7 +92,7 @@ def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
     return str(task_id)
 
 
-def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None) -> str:
+def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None) -> str:
     if runtime not in RUNTIMES:
         raise WorkerError(f"--runtime takes one of {', '.join(RUNTIMES)}")
     if not prompt.strip():
@@ -102,6 +102,8 @@ def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None
             "--runtime", f"lab-{runtime}", "--prompt-file", "-", "--submit"]
     if folder:
         args += ["--folder", str(Path(folder).resolve())]
+    if model:
+        args += ["--model", model]
     result = _ade(context, args, stdin=prompt)
     run_id = ((result or {}).get("resolved") or {}).get("runId") if isinstance(result, dict) else None
     if not run_id:
@@ -172,6 +174,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     begin.add_argument("--runtime", required=True, choices=RUNTIMES)
     begin.add_argument("--prompt-file", required=True, help="a file, or - for stdin")
     begin.add_argument("--folder", help="a folder inside the Project for the Lab to work in")
+    begin.add_argument("--model", help="the Lab's model, e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon-high")
     follow = sub.add_parser("wait", help="print the Lab's answer once it ends a turn")
     follow.add_argument("--run", required=True)
     follow.add_argument("--timeout", type=float, default=3600.0)
@@ -185,7 +188,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         context = _context(dict(os.environ if environ is None else environ))
         if args.action == "start":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
-            print(json.dumps({"runId": start(context, args.runtime, prompt, args.folder), "runtime": args.runtime}))
+            print(json.dumps({"runId": start(context, args.runtime, prompt, args.folder, args.model), "runtime": args.runtime}))
         elif args.action == "send":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
             print(json.dumps({"runId": send(context, args.run, prompt), "sent": True}))
