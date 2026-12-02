@@ -65,7 +65,17 @@ impl WorkspaceGroups {
                     aliases.push(basename.to_owned());
                 }
                 Self::aliases(&mut aliases, member.get("aliases"));
-                let member_match = Self::matches(&aliases, request)?;
+                let specific_aliases: Vec<String> = aliases
+                    .iter()
+                    .filter(|a| {
+                        let low = a.trim().to_ascii_lowercase();
+                        !group_aliases
+                            .iter()
+                            .any(|g| g.trim().to_ascii_lowercase() == low)
+                    })
+                    .cloned()
+                    .collect();
+                let member_match = Self::matches(&specific_aliases, request)?;
                 if !group_match && !member_match {
                     continue;
                 }

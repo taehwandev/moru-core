@@ -36,7 +36,9 @@ def add_workspace_group_candidates(
 ) -> None:
     """Add candidates from local workspace groups without selecting a repo alone."""
     for group in workspace_groups(registry):
-        group_matched = matches_request(group_aliases(group), request_lc)
+        g_aliases = group_aliases(group)
+        group_alias_set = {alias.strip().lower() for alias in g_aliases if alias.strip()}
+        group_matched = matches_request(g_aliases, request_lc)
         for member in group_members(group):
             path = member_path(member)
             if not path or not path.exists():
@@ -45,7 +47,8 @@ def add_workspace_group_candidates(
             if not root:
                 continue
             aliases = member_aliases(member, root)
-            member_matched = matches_request(aliases, request_lc)
+            specific_aliases = [a for a in aliases if a.strip().lower() not in group_alias_set]
+            member_matched = matches_request(specific_aliases, request_lc)
             if not group_matched and not member_matched:
                 continue
 
@@ -56,7 +59,7 @@ def add_workspace_group_candidates(
                 else "workspace group alias matched request"
             )
             build_and_add_candidate(candidates, root, score, reason, "workspace_group",
-                                    aliases=unique([*group_aliases(group), *aliases]))
+                                    aliases=unique([*g_aliases, *aliases]))
 
 
 def workspace_scope_manifest(
@@ -79,9 +82,15 @@ def workspace_scope_manifest(
     elif selected_member:
         scope_mode = "single_repo"
 
+    lead_role_raw = group.get("lead_role")
+    lead_role = lead_role_raw.strip() if isinstance(lead_role_raw, str) and lead_role_raw.strip() else None
+    lead_member = next((m for m in members if lead_role and m.get("role") == lead_role), None)
+
     return {
         "scope_mode": scope_mode,
         "workspace_group": group_name(group),
+        "lead_role": lead_role,
+        "lead_repo": lead_member.get("path") if lead_member else None,
         "matched_by": matched_by,
         "primary_repo": selected_member.get("path") if selected_member else None,
         "primary_role": selected_member.get("role") if selected_member else None,
