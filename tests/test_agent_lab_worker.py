@@ -20,10 +20,20 @@ args = sys.argv[1:]
 log = json.load(open(state)) if os.path.exists(state) else {"calls": [], "polls": 0}
 log["calls"].append({"args": args, "stdin": sys.stdin.read() if "-" in args else None})
 full = os.environ.get("FAKE_ADE_FULL") == "1"
+idle_mode = os.environ.get("FAKE_ADE_IDLE") == "1"
 if "task" in args and "create" in args:
     print(json.dumps({"state": "succeeded", "resolved": {"taskId": "task-2"}}))
 elif "task" in args and "run" in args:
     print(json.dumps({"state": "succeeded", "resolved": {"runId": "run-7"}}))
+elif "session" in args and "list" in args and idle_mode:
+    sent = any("send" in c["args"] for c in log["calls"])
+    rows = [{"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude", "taskId": "task",
+             "taskTitle": "T", "state": "busy" if sent else "idle", "reply": "OLD"},
+            {"sessionId": "mine", "lab": True, "runId": "run-user", "agent": "claude", "taskId": "task",
+             "taskTitle": "T", "state": "idle", "reply": "x"}]
+    if full:
+        rows += [{"sessionId": f"s{i}", "taskId": "task", "taskTitle": "T"} for i in range(4)]
+    print(json.dumps(rows))
 elif "session" in args and "list" in args and full:
     print(json.dumps([{"sessionId": f"s{i}", "taskId": "task", "taskTitle": "배포 확인"} for i in range(6)]))
 elif "session" in args and "list" in args:
@@ -53,9 +63,13 @@ class LabWorkerTests(unittest.TestCase):
         self.env = {"MORU_ADE_BIN": str(self.ade), "MORU_ADE_CATALOG_PATH": "/cat.sqlite",
                     "MORU_PROJECT_ID": "proj", "MORU_TASK_ID": "task"}
         os.environ["FAKE_ADE_STATE"] = str(self.state)
+        os.environ["MORU_LAB_WORKER_HOME"] = str(root / "workers")
 
     def tearDown(self) -> None:
         os.environ.pop("FAKE_ADE_STATE", None)
+        os.environ.pop("MORU_LAB_WORKER_HOME", None)
+        os.environ.pop("FAKE_ADE_IDLE", None)
+        os.environ.pop("FAKE_ADE_FULL", None)
         self.tmp.cleanup()
 
     def calls(self) -> list[dict]:
@@ -120,6 +134,47 @@ class LabWorkerTests(unittest.TestCase):
             os.environ.pop("FAKE_ADE_STUCK", None)
         with self.assertRaises(worker.WorkerError):
             worker.send(context, "run-7", "  ")
+
+    def _remember(self, prompt: str, runtime: str = "claude", model: str | None = None) -> None:
+        context = worker._context(self.env)
+        with worker._Registry(worker._registry_path(context)) as registry:
+            registry.note("run-7", runtime, model, None, prompt)
+
+    def test_similar_work_goes_to_the_finished_lab_that_did_it(self) -> None:
+        os.environ["FAKE_ADE_IDLE"] = "1"
+        self._remember("모루 앱 성능 최적화 렌더 경로 분석")
+        context = worker._context(self.env)
+        run_id, reused = worker.start_or_reuse(context, "claude", "모루 앱 성능 최적화 상태 막대 수정", None)
+        self.assertEqual((run_id, reused), ("run-7", True))
+        sent = next(c for c in self.calls() if "send" in c["args"])
+        self.assertEqual(sent["args"][sent["args"].index("--session") + 1], "lab-1", "never the user's own Lab")
+        self.assertFalse(any("run" in c["args"] and "task" in c["args"] for c in self.calls()), "no new Lab")
+
+    def test_unrelated_work_opens_a_new_lab_while_the_task_has_room(self) -> None:
+        os.environ["FAKE_ADE_IDLE"] = "1"
+        self._remember("블로그 글 교정")
+        context = worker._context(self.env)
+        run_id, reused = worker.start_or_reuse(context, "claude", "디스크 용량 정리 스크립트 작성", None)
+        self.assertFalse(reused)
+        self.assertFalse(any("send" in c["args"] for c in self.calls()))
+
+    def test_a_full_task_reuses_an_idle_lab_before_a_continuation(self) -> None:
+        os.environ["FAKE_ADE_IDLE"] = "1"
+        os.environ["FAKE_ADE_FULL"] = "1"
+        self._remember("블로그 글 교정")
+        context = worker._context(self.env)
+        run_id, reused = worker.start_or_reuse(context, "claude", "디스크 용량 정리 스크립트 작성", None)
+        self.assertEqual((run_id, reused), ("run-7", True))
+        self.assertFalse(any("create" in c["args"] for c in self.calls()), "no continuation Task")
+
+    def test_another_runtime_or_model_or_fresh_is_not_reused(self) -> None:
+        os.environ["FAKE_ADE_IDLE"] = "1"
+        self._remember("모루 앱 성능 최적화", runtime="claude", model="claude-fable-5-2")
+        context = worker._context(self.env)
+        self.assertFalse(worker.start_or_reuse(context, "codex", "모루 앱 성능 최적화", None)[1])
+        self.assertFalse(worker.start_or_reuse(context, "claude", "모루 앱 성능 최적화", None)[1], "other model")
+        self.assertFalse(worker.start_or_reuse(context, "claude", "모루 앱 성능 최적화", None, "claude-fable-5-2",
+                                               fresh=True)[1])
 
     def test_refusals(self) -> None:
         with self.assertRaises(worker.WorkerError):

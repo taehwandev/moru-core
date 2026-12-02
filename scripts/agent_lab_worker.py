@@ -6,7 +6,9 @@ callers/tests: launcher alias `worker`, tests/test_agent_lab_worker.py;
 verification: python3 -m unittest tests.test_agent_lab_worker.
 
 `start` opens a Lab of the runtime (claude, codex or agy) in this session's Task through the app's own
-`moru-ade task run --runtime lab-<runtime>` and prints its runId; `wait` follows `moru-ade session list`
+`moru-ade task run --runtime lab-<runtime>` and prints its runId (it first reuses the finished Lab it opened for the
+most similar work, with the same runtime, model and folder, so that work keeps its context; `--fresh` opens a new
+one); `wait` follows `moru-ade session list`
 until that Lab ends a turn and prints its answer; `send` gives the same open Lab a follow-up (continuing a
 session costs less than a new one, so unfinished work stays in its Lab); `status` prints the Lab's row. Only a session the Moru
 app started (MORU_ADE_BIN, MORU_PROJECT_ID, MORU_TASK_ID) can use it.
@@ -15,6 +17,7 @@ app started (MORU_ADE_BIN, MORU_PROJECT_ID, MORU_TASK_ID) can use it.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -59,6 +62,14 @@ PANE_LIMIT = 6
 _NUMBERED = re.compile(r"^(.*?)\s*\((\d+)\)$")
 
 
+def task_is_full(context: dict[str, str], limit: int = PANE_LIMIT) -> bool:
+    """Whether this session's Task already shows `limit` sessions (looks only; creates nothing)."""
+
+    rows = _ade(context, ["session", "list", "--project", context["project"]])
+    rows = rows if isinstance(rows, list) else []
+    return sum(1 for row in rows if isinstance(row, dict) and row.get("taskId") == context["task"]) >= limit
+
+
 def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
     """This session's Task while it shows fewer than `limit` sessions, else its continuation "Title (n)" (reused while it
     has room, created otherwise): a Task with more panes is too small to read and slow to change."""
@@ -92,16 +103,110 @@ def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
     return str(task_id)
 
 
-def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None) -> str:
+SIMILAR_AT = 0.15
+_WORD = re.compile(r"\w{2,}", re.UNICODE)
+
+
+def _words(text: str) -> set[str]:
+    return {w.lower() for w in _WORD.findall(text)}
+
+
+def similarity(prompt: str, earlier: list[str]) -> float:
+    """Word overlap (Jaccard) between a new prompt and what a Lab was asked before."""
+
+    new, old = _words(prompt), _words(" ".join(earlier))
+    return len(new & old) / len(new | old) if new and old else 0.0
+
+
+def _registry_path(context: dict[str, str], environ: dict[str, str] | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    base = Path(env.get("MORU_LAB_WORKER_HOME") or Path.home() / ".moru" / "lab-workers")
+    return base / f"{re.sub(r'[^A-Za-z0-9._-]', '_', context['project'])}.json"
+
+
+class _Registry:
+    """The Labs this worker opened in a Project (never the user's own), with what each was asked; held under a lock."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def __enter__(self) -> "_Registry":
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = open(self.path.with_suffix(".lock"), "w")
+        fcntl.flock(self._lock, fcntl.LOCK_EX)
+        try:
+            self.labs: dict[str, dict] = json.loads(self.path.read_text(encoding="utf-8")).get("labs", {})
+        except (OSError, ValueError):
+            self.labs = {}
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"labs": self.labs}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, self.path)
+        fcntl.flock(self._lock, fcntl.LOCK_UN)
+        self._lock.close()
+
+    def note(self, run_id: str, runtime: str, model: str | None, folder: str | None, prompt: str) -> None:
+        lab = self.labs.setdefault(run_id, {"runtime": runtime, "model": model, "folder": folder, "prompts": []})
+        lab["prompts"] = (lab["prompts"] + [prompt[:4000]])[-5:]
+        lab["usedAt"] = time.time()
+
+
+def _reusable(context: dict[str, str], registry: _Registry, runtime: str, model: str | None,
+              folder: str | None) -> list[tuple[str, dict]]:
+    """Finished Labs this worker opened, still open, matching runtime, model and folder."""
+
+    rows = _ade(context, ["session", "list", "--project", context["project"]])
+    idle = {row.get("runId") for row in rows if isinstance(row, dict) and row.get("lab") and row.get("state") == "idle"
+            and not row.get("typing")} if isinstance(rows, list) else set()
+    open_ids = {row.get("runId") for row in rows if isinstance(row, dict)} if isinstance(rows, list) else set()
+    for gone in [run_id for run_id in registry.labs if run_id not in open_ids]:
+        del registry.labs[gone]
+    return [(run_id, lab) for run_id, lab in registry.labs.items() if run_id in idle and lab.get("runtime") == runtime
+            and lab.get("model") == model and lab.get("folder") == folder]
+
+
+def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
+          fresh: bool = False) -> str:
+    return start_or_reuse(context, runtime, prompt, folder, model, fresh)[0]
+
+
+def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
+                   fresh: bool = False) -> tuple[str, bool]:
+    """The Lab that takes `prompt`: the finished one asked the most similar work, else (when this Task is full) the
+    longest idle one, else a new Lab (in a continuation Task when this one is full). Answers (runId, reused)."""
+
     if runtime not in RUNTIMES:
         raise WorkerError(f"--runtime takes one of {', '.join(RUNTIMES)}")
     if not prompt.strip():
         raise WorkerError("The prompt is empty.")
+    place = str(Path(folder).resolve()) if folder else None
+    with _Registry(_registry_path(context)) as registry:
+        if not fresh:
+            candidates = _reusable(context, registry, runtime, model, place)
+            scored = sorted(((similarity(prompt, lab.get("prompts", [])), lab.get("usedAt", 0), run_id)
+                             for run_id, lab in candidates), reverse=True)
+            chosen = None
+            if scored and scored[0][0] >= SIMILAR_AT:
+                chosen = scored[0][2]
+            elif scored and task_is_full(context):
+                chosen = min(scored, key=lambda item: item[1])[2]
+            if chosen:
+                send(context, chosen, prompt)
+                registry.note(chosen, runtime, model, place, prompt)
+                return chosen, True
+        run_id = _open(context, runtime, prompt, place, model)
+        registry.note(run_id, runtime, model, place, prompt)
+        return run_id, False
+
+
+def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None) -> str:
     task = task_with_room(context)
     args = ["task", "run", "--project", context["project"], "--task", task,
             "--runtime", f"lab-{runtime}", "--prompt-file", "-", "--submit"]
     if folder:
-        args += ["--folder", str(Path(folder).resolve())]
+        args += ["--folder", folder]
     if model:
         args += ["--model", model]
     result = _ade(context, args, stdin=prompt)
@@ -175,6 +280,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     begin.add_argument("--prompt-file", required=True, help="a file, or - for stdin")
     begin.add_argument("--folder", help="a folder inside the Project for the Lab to work in")
     begin.add_argument("--model", help="the Lab's model, e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon-high")
+    begin.add_argument("--fresh", action="store_true", help="open a new Lab instead of reusing a finished one")
     follow = sub.add_parser("wait", help="print the Lab's answer once it ends a turn")
     follow.add_argument("--run", required=True)
     follow.add_argument("--timeout", type=float, default=3600.0)
@@ -188,10 +294,16 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         context = _context(dict(os.environ if environ is None else environ))
         if args.action == "start":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
-            print(json.dumps({"runId": start(context, args.runtime, prompt, args.folder, args.model), "runtime": args.runtime}))
+            run_id, reused = start_or_reuse(context, args.runtime, prompt, args.folder, args.model, args.fresh)
+            print(json.dumps({"runId": run_id, "runtime": args.runtime, "reused": reused}))
         elif args.action == "send":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
-            print(json.dumps({"runId": send(context, args.run, prompt), "sent": True}))
+            run_id = send(context, args.run, prompt)
+            with _Registry(_registry_path(context)) as registry:
+                if run_id in registry.labs:
+                    lab = registry.labs[run_id]
+                    registry.note(run_id, lab["runtime"], lab.get("model"), lab.get("folder"), prompt)
+            print(json.dumps({"runId": run_id, "sent": True}))
         elif args.action == "wait":
             print(wait(context, args.run, args.timeout))
         else:
