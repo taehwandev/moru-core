@@ -27,6 +27,7 @@ Code workflows minimize diff lines and touch only the failing span. Applying tho
 - **Calibrate to 2–3 real samples** (existing repo pages, previous posts, or the user's draft fragments):
   - **Korean register lock:** Once author samples or the draft establish plain declarative endings (`~다`, `~했다`, `~이다`), keep that register through the entire piece. Do not drift into honorific explanatory endings (`~합니다`, `~됩니다`, `~보입니다`) mid-article. Conversely, a spoken talk or presentation script keeps its spoken honorific register (`~합니다`) throughout.
   - **Honor author vocabulary and negative voice evidence:** When the author prefers specific wording (e.g., `분석` over `조사`, `나눠서 작업(하다)` over `나눠서 맡기다`, `스킬` over `프롬프트`) or rejects a phrase, metaphor, or framing, record it in the project/author voice file and remove both the exact phrase and its underlying pattern across the whole artifact.
+  - **Carry author corrections as patterns:** When the author flags a phrase, record the habit behind it (what kind of sentence it was and how the author would say it) in the voice file, with the flagged phrase as one example. Give those patterns to every later pass and reader; a list of single words only moves the habit to the next word.
   - **Series continuity:** When continuing a series, verify what the *published* predecessor actually covered rather than assuming unpublished local draft notes were seen by readers.
 
 ### 2. Draft-First with Concrete Scenes and Active Actors
@@ -36,6 +37,7 @@ Code workflows minimize diff lines and touch only the failing span. Applying tho
   - Start with a concrete work scene, lived frustration, or universal intuition paired with a clear pivot question (*"What actually happened when we checked?" / "직접 확인해 보면 어떨까?"*).
   - Sequence sections around the inquiry arc: **expectation → turn/surprise → concrete mechanism/cause → decision**.
   - Group methodology limits in one clean note instead of attaching defensive disclaimers to every paragraph, and include a cover thumbnail (`cover:`) plus inline diagrams when visual assets are in scope.
+  - **State AI data provenance in the body:** When a post reports numbers, counts, or failure analysis produced by an AI (e.g., a lead session reading execution logs), name who produced them right near the numbers—not only in a methodology or limits section at the end.
 - **Name visible actors and actions:** Replace abstract nominalizations ("layer ownership instability", "execution of deterministic validation") with who acts and what happens ("when two modules edit the same state, callers cannot tell which update wins").
 - **Escalate with the Evidence Ladder when prose alone is not enough:**
   1. **Direct prose** for one actor and one action (who calls, reads, or changes what, and the outcome).
@@ -76,13 +78,23 @@ Internal gate names, schema keys, validator slugs, and CLI flags belong in runti
 
 | Surface | Signals to cut or rewrite |
 | --- | --- |
-| **Korean prose** | Structural tells (not a closed blocklist): unnatural spoken phrasing (dramatic staccato hooks, forced symmetry/aphorisms), vague metaphors that blur the concrete action instead of clarifying a visual/mechanism, opaque nominalizations whose referent makes a reader ask "무슨 말이야?", translationese (`~을 통한`, `~에 있어서`), honorific drift (`~합니다` mixed into `~다`), stock connectives (`핵심은`, `중요한 점은`, `반대로`), and third-person self-reference drift in first-person posts. |
+| **Korean prose** | Structural tells (not a closed blocklist): unnatural spoken phrasing (dramatic staccato hooks, forced symmetry/aphorisms), vague metaphors that blur the concrete action instead of clarifying a visual/mechanism, physical action verbs used for abstract steps, opaque nominalizations whose referent makes a reader ask "무슨 말이야?", translationese (`~을 통한`, `~에 있어서`), honorific drift (`~합니다` mixed into `~다`), stock connectives (`핵심은`, `중요한 점은`, `반대로`), and third-person self-reference drift in first-person posts. |
 | **English prose** | Inflated significance (`pivotal`, `crucial`, `testament`), promotional verbs (`unlock`, `empower`, `streamline`), shallow `-ing` participial tails (`...ensuring seamless integration`), excessive em dashes, fake balance (`While X, Y`), and synonym cycling. |
 | **Documentation & UI** | Raw internal gate/flag/schema names in headings, "this guide explores" throat-clearing, diff-anchored narration, and uncalibrated tone. For UI/localized strings, also apply `common/skills/accessibility-i18n/SKILL.md`. |
 
+## Why Word Lists Fail, and What To Do Instead
+
+A model told to avoid `갈라` writes `쪼개`; told to avoid `헛바퀴`, it writes `제자리걸음`. The habit (dressing a plain step in a vivid physical verb, a reversal hook, a closing punchline) survives every ban. Fix the process that produces sentences:
+
+1. **Rewrite from facts.** For each suspect sentence, list the facts it carries (actor, action, result, number), then write it fresh as you would say it to a colleague. Do not edit the old wording word by word.
+2. **Reader pass by someone who did not write it.** A different model or session reads the draft as the target reader and marks sentences they would not say aloud or had to reread, quoting the sentence and saying why (sounds written, vague referent, punchline, claim without source). The writer rewrites only those sentences, from facts. Stop when a pass marks nothing new.
+3. **Calibrate on the author.** Give the writer and the reader the author's own paragraphs and the author's rewrites of earlier AI drafts. "Would the author write this sentence?" is the test, not "Is this word banned?"
+4. **Delegation brief.** Name the author voice file and this skill and require reading both in full. State verified facts and source pointers only; an assumption written as a fact (e.g., "the author checked") gets copied into the post as an author action.
+5. **Post-edit check.** Besides numbers, links, and tables, confirm no new claim, qualifier/superlative, or author action appeared without a source.
+
 ## Do Not / Stop If
 
-- **Do not** promise AI-detector bypass, invent lived anecdotes/sources/numbers, or rewrite direct quotes, legal/regulated text, or policy commitments without explicit authority.
+- **Do not** promise AI-detector bypass, invent lived anecdotes/sources/numbers, add unsupported qualifiers or unverified author actions, or rewrite direct quotes, legal/regulated text, or policy commitments without explicit authority.
 - **Do not** casualize institutional/legal documents or force personal-essay framing when the user only asked for plain declarative sentence endings (`~다`).
 - **Stop and ask** only if the user asks to misrepresent authorship/evade required disclosure, if required factual sources are missing, or if choosing between incompatible genres/theses would reshape the entire piece.
 
