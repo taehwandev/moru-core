@@ -150,13 +150,14 @@ class NativeFigmaValidate(unittest.TestCase):
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
 
         for args, variable, env in (([], "FIGMA_TOKEN", {}), (["--quick"], "FIGMA_TOKEN", {"FIGMA_TOKEN": ""}),
+                                    (["--scale", " １_２.５ "], "FIGMA_TOKEN", {}),
                                     (["--token-env", "MOCK_TOKEN"], "MOCK_TOKEN", {"FIGMA_TOKEN": "synthetic"})):
             with self.subTest(args=args):
                 expected = invoke(args, "python", **env)
                 self.assertEqual((0, f"SKIP: {variable} is not set — live smoke needs network + token.\n".encode(),
                                   b""), result(expected))
                 self.assertEqual(result(expected), result(invoke(args, PATH=str(self.empty_path), **env)))
-        for args, env in ((["--scale", "invalid"], {}), (["--unknown"], {}),
+        for args, env in ((["--scale", "invalid"], {}), (["--scale", "1__2"], {}), (["--unknown"], {}),
                           (["--token-env", "MOCK_TOKEN"], {"MOCK_TOKEN": "synthetic"})):
             with self.subTest(args=args):
                 expected = invoke(args, "python", **env)
@@ -969,6 +970,12 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
             for malformed in ({"failures": "wrong"}, {"failures": [False]}, {"failures": [], "extra": 7}):
                 with self.subTest(reply=malformed), patch.object(live_smoke, "_probe", return_value=malformed):
                     self.assertEqual(expected, live_smoke._frame_failures(summary, root, frames, 1.0))
+            for alternate_screens in (None, [{**screens[0], "width": True, "height": False}]):
+                with self.subTest(screens=alternate_screens):
+                    alternate = {"screens": alternate_screens}
+                    reference = live_smoke._frame_failures_reference(alternate, root, frames, 1.0)
+                    with patch.object(live_smoke, "_png_size", side_effect=AssertionError("Python read PNG")):
+                        self.assertEqual(reference, live_smoke._frame_failures(alternate, root, frames, 1.0))
             outside = self.base / "outside.png"
             outside.write_bytes(frames[0].read_bytes())
             (frames_dir / "link.png").symlink_to(outside)

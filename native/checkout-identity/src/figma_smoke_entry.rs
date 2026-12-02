@@ -4,7 +4,8 @@
 //! callers/tests: public launcher and native Figma smoke entry fixtures;
 //! verification: CLI skip bytes and pre-effect Python delegation.
 use crate::{
-    pretool_guard::CallbackGuard, python_encoding::PythonEncoding, python_text::PythonText,
+    pretool_guard::CallbackGuard, python_encoding::PythonEncoding, python_float::PythonFloat,
+    python_text::PythonText,
 };
 use std::{ffi::OsString, io, io::Write, path::Path};
 
@@ -58,13 +59,7 @@ fn options(args: &[OsString]) -> Option<Options<'_>> {
             {
                 options.name = value
             }
-            "--scale"
-                if value
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b)) =>
-            {
-                options.scale = value.parse::<f64>().ok()?
-            }
+            "--scale" => options.scale = PythonFloat::parse(value)?,
             _ => return None,
         }
     }
@@ -148,4 +143,16 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
 fn report_error(error: io::Error) -> i32 {
     let _ = writeln!(io::stderr().lock(), "figma-live-smoke: {error}");
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn figma_smoke_parses_python_scale_spelling() {
+        let args = [OsString::from("--scale"), OsString::from(" １_２.５ ")];
+        assert_eq!(options(&args).map(|options| options.scale), Some(12.5));
+        assert!(options(&[OsString::from("--scale=1__2")]).is_none());
+    }
 }

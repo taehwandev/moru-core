@@ -71,7 +71,10 @@ fn size(root: &File, raw: &str) -> Option<Option<(u32, u32)>> {
 }
 
 fn expected(value: &Value, scale: f64) -> Option<i64> {
-    let n = value.as_f64()?;
+    let n = match value {
+        Value::Bool(value) => f64::from(u8::from(*value)),
+        _ => value.as_f64()?,
+    };
     let product = n * scale;
     (n.abs() <= EXACT_LIMIT && product.abs() <= EXACT_LIMIT)
         .then(|| product.round_ties_even() as i64)
@@ -97,10 +100,8 @@ fn check_scale(
     };
     let w = &screen["width"];
     let h = &screen["height"];
-    if w.is_boolean() || h.is_boolean() {
-        return None;
-    }
-    if !w.is_number() || !h.is_number() {
+    let numeric = |value: &Value| matches!(value, Value::Number(_) | Value::Bool(_));
+    if !numeric(w) || !numeric(h) {
         failures.push(format!(
             "screen dimensions unavailable for scale check: {id}"
         ));
@@ -150,7 +151,11 @@ pub(super) fn analyze(data: &Value, include_sample: bool) -> Option<Value> {
             .map(|v| v.as_str().map(str::to_owned))
             .collect::<Option<_>>()?
     };
-    let screens = data.get("screens")?.as_array()?;
+    let screens = match data.get("screens")? {
+        Value::Null => &[][..],
+        Value::Array(screens) => screens.as_slice(),
+        _ => return None,
+    };
     let scale = data.get("scale")?.as_f64()?;
     if frames.len() + screens.len() > 4096 || !scale.is_finite() || scale.abs() > EXACT_LIMIT {
         return None;
@@ -195,4 +200,37 @@ pub(super) fn analyze(data: &Value, include_sample: bool) -> Option<Value> {
         return Some(discovered);
     }
     Some(json!({"failures":failures}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::smoke_workspace::SmokeWorkspace;
+
+    #[test]
+    fn figma_frames_handles_null_screens_and_boolean_dimensions() {
+        let scratch = SmokeWorkspace::figma(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = scratch.path();
+        std::fs::create_dir(root.join("frames")).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\0\0\0\0\0".to_vec();
+        png.extend(3_u32.to_be_bytes());
+        png.extend(2_u32.to_be_bytes());
+        std::fs::write(root.join("frames/screen.png"), png).unwrap();
+        let mut request = json!({
+            "bundle_root": root,
+            "frames": ["frames/screen.png"],
+            "screens": null,
+            "scale": 2.0,
+        });
+        assert_eq!(analyze(&request, false), Some(json!({"failures": []})));
+
+        request["screens"] = json!([
+            {"id": "screen", "imagePath": "frames/screen.png", "width": true, "height": false}
+        ]);
+        let mismatch = "frame scale mismatch for screen: actual=(3, 2) expected=(2, 0)";
+        assert_eq!(
+            analyze(&request, false),
+            Some(json!({"failures": [mismatch]}))
+        );
+    }
 }
