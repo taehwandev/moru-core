@@ -29,7 +29,9 @@ elif "session" in args and "list" in args and full:
 elif "session" in args and "list" in args:
     log["polls"] += 1
     row = {"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude"}
-    if log["polls"] == 1:
+    if os.environ.get("FAKE_ADE_STUCK") == "1":
+        row.update(state="idle", reply="OLD")
+    elif log["polls"] == 1:
         row.update(state="waiting", attention={"text": "Allow Bash?"})
     elif log["polls"] == 2:
         row.update(state="busy")
@@ -93,7 +95,7 @@ class LabWorkerTests(unittest.TestCase):
 
     def test_send_gives_the_same_open_lab_its_follow_up(self) -> None:
         context = worker._context(self.env)
-        self.assertEqual(worker.send(context, "run-7", "keep going"), "run-7")
+        self.assertEqual(worker.send(context, "run-7", "keep going", sleep=lambda _: None), "run-7")
         call = next(c for c in self.calls() if "send" in c["args"])
         self.assertEqual(call["args"][call["args"].index("--session") + 1], "lab-1", "the Lab's own session")
         self.assertIn("--submit", call["args"])
@@ -101,6 +103,14 @@ class LabWorkerTests(unittest.TestCase):
         self.assertFalse(any("run" in c["args"] and "task" in c["args"] for c in self.calls()), "no new Lab")
         with self.assertRaises(worker.WorkerError):
             worker.send(context, "run-gone", "x")
+        # An idle Lab still showing its previous answer has not taken the follow-up.
+        os.environ["FAKE_ADE_STUCK"] = "1"
+        try:
+            ticks = iter(range(100))
+            with self.assertRaises(worker.WorkerError):
+                worker.send(context, "run-7", "again", timeout=5, sleep=lambda _: None, clock=lambda: next(ticks))
+        finally:
+            os.environ.pop("FAKE_ADE_STUCK", None)
         with self.assertRaises(worker.WorkerError):
             worker.send(context, "run-7", "  ")
 

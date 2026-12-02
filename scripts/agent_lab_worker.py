@@ -117,8 +117,10 @@ def lab_row(context: dict[str, str], run_id: str) -> dict | None:
     return None
 
 
-def send(context: dict[str, str], run_id: str, prompt: str) -> str:
-    """Type a follow-up into the same open Lab and submit it; its earlier turns stay in context."""
+def send(context: dict[str, str], run_id: str, prompt: str, timeout: float = 30.0,
+         sleep=time.sleep, clock=time.monotonic) -> str:
+    """Type a follow-up into the same open Lab and submit it; its earlier turns stay in context. Returns once the
+    Lab shows the new turn (working, or a different answer), so a following `wait` never takes the previous answer."""
 
     if not prompt.strip():
         raise WorkerError("The prompt is empty.")
@@ -126,9 +128,16 @@ def send(context: dict[str, str], run_id: str, prompt: str) -> str:
     session = (row or {}).get("sessionId")
     if not session:
         raise WorkerError("That Lab is not open in this Project; start a new one.")
+    before = (row or {}).get("reply")
     _ade(context, ["session", "send", "--project", context["project"], "--session", str(session),
                    "--prompt-file", "-", "--submit", "--wait-seconds", "30"], stdin=prompt)
-    return str(run_id)
+    began = clock()
+    while clock() - began < timeout:
+        now = lab_row(context, run_id) or {}
+        if now.get("state") != "idle" or now.get("reply") != before:
+            return str(run_id)
+        sleep(1.0)
+    raise WorkerError("The follow-up was typed but the Lab shows no new turn; look at the Lab.")
 
 
 def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep, clock=time.monotonic) -> str:
