@@ -300,6 +300,11 @@ mod tests {
             assert!(!relevant(path), "{path}");
         }
     }
+
+    #[cfg(unix)]
+    mod local_profiles {
+        include!("android_manifest_profile_tests.rs");
+    }
     #[test]
     fn missing_manifest_keeps_diagnostic_and_exit() {
         let root = Path::new("/nonexistent-moru-manifest-unit-fixture");

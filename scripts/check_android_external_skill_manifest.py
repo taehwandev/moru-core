@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -17,6 +18,33 @@ SOURCES = {
     "compose": Path("/private/tmp/notmid-moru-source-compose-performance-skills"),
     "chrisbanes": Path("/private/tmp/notmid-moru-source-chrisbanes-skills"),
 }
+NATIVE_ATTEMPT = "_MORU_ANDROID_MANIFEST_NATIVE_ATTEMPT"
+
+
+def try_native() -> int | None:
+    """Reuse the installed alias only for the checkout that owns this script."""
+    if os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
+        return None
+    state = Path.home() / ".moru"
+    launcher = state / "bin/moru-hook"
+    native = launcher.with_name("moru-hook-native")
+    try:
+        pointer = (state / "moru-root").read_text(encoding="utf-8").strip()
+        if not pointer or Path(pointer).resolve() != ROOT or not native.is_file():
+            return None
+        result = subprocess.run(
+            [native, launcher, "check-android-skill-manifest", *sys.argv[1:]],
+            env={**os.environ, "MORU_HOME": str(ROOT), "MORU_HOOK_SOFT_FAIL": "0", NATIVE_ATTEMPT: "1"},
+            capture_output=True,
+            check=False,
+        )
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if result.returncode not in (0, 1):
+        return None
+    sys.stdout.buffer.write(result.stdout)
+    sys.stderr.buffer.write(result.stderr)
+    return result.returncode
 
 
 def main() -> int:
@@ -94,4 +122,8 @@ def git_head(source_root: Path) -> str:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if __package__ == "" and os.environ.get(NATIVE_ATTEMPT) == "1":
+        # The native alias declined and re-entered through the Python launcher.
+        raise SystemExit(125)
+    native_code = try_native() if __package__ is None else None
+    raise SystemExit(main() if native_code is None else native_code)

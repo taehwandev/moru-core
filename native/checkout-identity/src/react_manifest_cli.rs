@@ -177,17 +177,36 @@ impl ReactManifestCli {
         };
         Some(!numeric)
     }
-    fn width() -> Option<usize> {
-        let env = std::env::var("COLUMNS").ok();
-        if env
-            .as_ref()
-            .is_some_and(|v| !v.is_ascii() || v.contains('_'))
-        {
-            return None;
+    fn positive_columns(value: &str) -> Option<usize> {
+        // int() accepts Unicode decimal digits and single digit separators.
+        let value = value.trim_matches(|c| {
+            PythonText::whitespace(c) && !('\u{1c}'..='\u{1f}').contains(&c)
+        });
+        let digits = value.strip_prefix('+').unwrap_or(value);
+        let mut columns = 0;
+        for group in digits.split('_') {
+            if group.is_empty() {
+                return None;
+            }
+            for digit in group.chars() {
+                let digit = usize::from(PythonText::decimal_value(digit)?);
+                // Keep oversized values outside the renderer's supported range.
+                columns = (columns * 10 + digit).min(10001);
+            }
         }
+        (columns > 0).then_some(columns)
+    }
+
+    fn width() -> Option<usize> {
+        let env = match std::env::var("COLUMNS") {
+            Ok(value) if value.len() <= 640 => Some(value),
+            Ok(_) => return None,
+            Err(std::env::VarError::NotPresent) => None,
+            Err(std::env::VarError::NotUnicode(_)) => return None,
+        };
         let columns = env
-            .and_then(|v| v.trim().parse::<i64>().ok())
-            .filter(|n| *n > 0)
+            .as_deref()
+            .and_then(Self::positive_columns)
             .unwrap_or_else(|| {
                 #[cfg(unix)]
                 {
@@ -195,12 +214,12 @@ impl ReactManifestCli {
                     if unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut size) } == 0
                         && size.ws_col > 0
                     {
-                        return i64::from(size.ws_col);
+                        return usize::from(size.ws_col);
                     }
                 }
                 80
             });
-        (columns > 2 && columns <= 10000).then_some(columns as usize - 2)
+        (columns > 2 && columns <= 10000).then_some(columns.saturating_sub(2))
     }
     fn usage(width: usize) -> String {
         let parts = [
