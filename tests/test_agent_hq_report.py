@@ -73,6 +73,30 @@ class AgentHqReportTests(unittest.TestCase):
             self.assertEqual(expected.replace(str(before).encode(), str(after).encode()), observed)
             report.unlink()
 
+            for arguments, code in (
+                (["--help"], 0), (["decision", "-h"], 0), ([], 2),
+                (["decision"], 2), (["decision", "--project", str(project)], 2),
+            ):
+                with self.subTest(arguments=arguments):
+                    display = {"COLUMNS": "80", "NO_COLOR": "1"}
+                    reference = run(arguments, MORU_LAUNCHER_BACKEND="python", **display)
+                    actual = run(arguments, PATH=str(empty), **display)
+                    self.assertEqual(code, actual.returncode)
+                    self.assertEqual((reference.returncode, reference.stdout, reference.stderr),
+                                     (actual.returncode, actual.stdout, actual.stderr))
+                    self.assertEqual([], list(report.parent.iterdir()))
+
+            abbreviated = ["decision", "--p", str(project), "--q", "-", "--e", "-17",
+                           "--r=-literal", "--o", "-.5"]
+            resolved = run(abbreviated, PATH=str(empty))
+            self.assertEqual((0, b""), (resolved.returncode, resolved.stderr))
+            report_payload = json.loads(report.read_bytes())
+            self.assertEqual("-", report_payload["decisionNeeded"])
+            self.assertEqual("-17", report_payload["evidence"])
+            self.assertEqual("-literal", report_payload["result"])
+            self.assertEqual(["-.5"], report_payload["decisionOptions"])
+            report.unlink()
+
             with (source / "scripts/agent_hq_report.py").open("ab") as stream:
                 stream.write(b"\n# source no longer matches the launcher\n")
             stale = run(args, PATH=str(empty))
