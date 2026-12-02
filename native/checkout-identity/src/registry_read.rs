@@ -27,6 +27,8 @@ mod retention_args;
 mod retention_plan;
 #[path = "retention/registry_retention_report.rs"]
 mod retention_report;
+#[path = "retention/skill_summary.rs"]
+mod skill_summary;
 
 impl RegistryRead {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
@@ -65,6 +67,9 @@ impl RegistryRead {
     }
 
     pub(super) fn inspect(operation: &str, payload: &Value) -> Option<Value> {
+        if operation == "skill-retention-summary" {
+            return skill_summary::read(payload);
+        }
         if operation == "evidence-candidates" {
             return Self::evidence_candidates(payload);
         }

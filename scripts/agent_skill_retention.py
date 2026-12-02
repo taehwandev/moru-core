@@ -8,20 +8,33 @@ from typing import Any
 
 from agent_skill_state import observation_candidate_ids
 from agent_state_lock import state_lock
+from support.native_probe_transport import NativeProbe
 
 
 DEFAULT_REVIEW_THRESHOLD = 2
 MAX_OBSERVATIONS = 500
 MAX_COMPLETED = 200
+SUMMARY_FOLDERS = {
+    "observations": "observations",
+    "review_ready": "review-queue",
+    "staged": "staged",
+    "completed": "completed",
+    "drafts": "drafts",
+}
 
 
 def skill_learning_summary(root: Path) -> dict[str, int]:
+    directory = root / "skill-learning"
+    if directory.is_absolute():
+        result = NativeProbe.request("--registry-read-probe", "skill-retention-summary", {
+            "directory": str(directory),
+        })
+        counts = result.get("value") if type(result) is dict else None
+        if (type(counts) is dict and counts.keys() == SUMMARY_FOLDERS.keys()
+                and all(type(count) is int and count >= 0 for count in counts.values())):
+            return {key: counts[key] for key in SUMMARY_FOLDERS}
     return {
-        "observations": _json_count(root / "skill-learning" / "observations"),
-        "review_ready": _json_count(root / "skill-learning" / "review-queue"),
-        "staged": _json_count(root / "skill-learning" / "staged"),
-        "completed": _json_count(root / "skill-learning" / "completed"),
-        "drafts": _json_count(root / "skill-learning" / "drafts"),
+        key: _json_count(directory / folder) for key, folder in SUMMARY_FOLDERS.items()
     }
 
 
