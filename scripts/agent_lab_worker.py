@@ -61,48 +61,28 @@ def _ade(context: dict[str, str], args: list[str], stdin: str | None = None) -> 
 
 
 PANE_LIMIT = 6
-_NUMBERED = re.compile(r"^(.*?)\s*\((\d+)\)$")
+FULL_WAIT_NOTICE = "작업이 가득 차서 기다리는 중"
+
+
+def _list_rows(context: dict[str, str]) -> list[dict]:
+    rows = _ade(context, ["session", "list", "--project", context["project"]])
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _task_pane_count(rows: list[dict], task_id: str) -> int:
+    return sum(1 for row in rows if row.get("taskId") == task_id)
 
 
 def task_is_full(context: dict[str, str], limit: int = PANE_LIMIT) -> bool:
     """Whether this session's Task already shows `limit` sessions (looks only; creates nothing)."""
 
-    rows = _ade(context, ["session", "list", "--project", context["project"]])
-    rows = rows if isinstance(rows, list) else []
-    return sum(1 for row in rows if isinstance(row, dict) and row.get("taskId") == context["task"]) >= limit
+    return _task_pane_count(_list_rows(context), context["task"]) >= limit
 
 
 def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
-    """This session's Task while it shows fewer than `limit` sessions, else its continuation "Title (n)" (reused while it
-    has room, created otherwise): a Task with more panes is too small to read and slow to change."""
+    """Always returns this session's Task: continuation Tasks ("Title (2)") are no longer created."""
 
-    rows = _ade(context, ["session", "list", "--project", context["project"]])
-    rows = [row for row in rows if isinstance(row, dict) and row.get("taskId")] if isinstance(rows, list) else []
-    counts: dict[str, int] = {}
-    titles: dict[str, str] = {}
-    for row in rows:
-        counts[row["taskId"]] = counts.get(row["taskId"], 0) + 1
-        if row.get("taskTitle"):
-            titles[row["taskId"]] = str(row["taskTitle"])
-    if counts.get(context["task"], 0) < limit:
-        return context["task"]
-    own = titles.get(context["task"], "Task")
-    match = _NUMBERED.match(own)
-    base = (match.group(1) if match else own).strip() or "Task"
-    following = 2
-    for task_id, title in titles.items():
-        numbered = _NUMBERED.match(title)
-        if not numbered or numbered.group(1).strip() != base:
-            continue
-        if counts.get(task_id, 0) < limit:
-            return task_id
-        following = max(following, int(numbered.group(2)) + 1)
-    created = _ade(context, ["task", "create", "--project", context["project"], "--keep-selection",
-                             "--title", f"{base} ({following})"])
-    task_id = ((created or {}).get("resolved") or {}).get("taskId") if isinstance(created, dict) else None
-    if not task_id:
-        raise WorkerError("This Task is full and the app opened no continuation Task.")
-    return str(task_id)
+    return context["task"]
 
 
 SIMILAR_AT = 0.15
@@ -158,58 +138,97 @@ class _Registry:
             lab["once"] = True
 
 
-def _reusable(context: dict[str, str], registry: _Registry, runtime: str, model: str | None,
-              folder: str | None) -> list[tuple[str, dict]]:
-    """Finished Labs this worker opened, still open, matching runtime, model and folder; never a one-off Lab."""
+def _reusable_from_rows(rows: list[dict], task_id: str, registry: _Registry, runtime: str, model: str | None,
+                        folder: str | None, *, runtime_only: bool = False) -> list[tuple[str, dict]]:
+    """Finished Labs this worker opened in `task_id`, still open and idle (never user-opened Labs, terminals, or
+    one-off Labs). When `runtime_only` is False, matches runtime, model and folder; when True, matches runtime only."""
 
-    rows = _ade(context, ["session", "list", "--project", context["project"]])
-    idle = {row.get("runId") for row in rows if isinstance(row, dict) and row.get("lab") and row.get("state") == "idle"
-            and not row.get("typing")} if isinstance(rows, list) else set()
-    open_ids = {row.get("runId") for row in rows if isinstance(row, dict)} if isinstance(rows, list) else set()
+    open_ids = {row.get("runId") for row in rows if row.get("runId")}
     for gone in [run_id for run_id in registry.labs if run_id not in open_ids]:
         del registry.labs[gone]
-    return [(run_id, lab) for run_id, lab in registry.labs.items() if run_id in idle and lab.get("runtime") == runtime
-            and lab.get("model") == model and lab.get("folder") == folder and not lab.get("once")]
+    idle = {row.get("runId") for row in rows if row.get("taskId") == task_id and row.get("lab")
+            and row.get("state") == "idle" and not row.get("typing") and row.get("runId")}
+    matched: list[tuple[str, dict]] = []
+    for run_id, lab in registry.labs.items():
+        if run_id not in idle or lab.get("once") or lab.get("runtime") != runtime:
+            continue
+        if not runtime_only and (lab.get("model") != model or lab.get("folder") != folder):
+            continue
+        matched.append((run_id, lab))
+    return matched
+
+
+def _best_reusable(candidates: list[tuple[str, dict]], prompt: str) -> tuple[float, str] | None:
+    if not candidates:
+        return None
+    scored = sorted(
+        ((similarity(prompt, lab.get("prompts", [])), -float(lab.get("usedAt", 0)), run_id)
+         for run_id, lab in candidates),
+        reverse=True,
+    )
+    return scored[0][0], scored[0][2]
 
 
 def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
-          fresh: bool = False, once: bool = False) -> str:
-    return start_or_reuse(context, runtime, prompt, folder, model, fresh, once)[0]
+          fresh: bool = False, once: bool = False, sleep=time.sleep, clock=time.monotonic,
+          poll_seconds: float = POLL_SECONDS) -> str:
+    return start_or_reuse(context, runtime, prompt, folder, model, fresh, once,
+                          sleep=sleep, clock=clock, poll_seconds=poll_seconds)[0]
 
 
 def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
-                   fresh: bool = False, once: bool = False) -> tuple[str, bool]:
-    """The Lab that takes `prompt`: the finished one asked the most similar work, else (when this Task is full) the
-    longest idle one, else a new Lab (in a continuation Task when this one is full). Answers (runId, reused).
-    `once` always opens a new Lab, recorded as one-off: it is never reused and `wait` closes it after its answer."""
+                   fresh: bool = False, once: bool = False, limit: int = PANE_LIMIT,
+                   sleep=time.sleep, clock=time.monotonic, poll_seconds: float = POLL_SECONDS) -> tuple[str, bool]:
+    """The Lab that takes `prompt` in this session's Task (never creating a continuation Task).
+    - While the Task has room (< `limit`): reuses a similar finished delegated Lab (same runtime, model, folder),
+      otherwise opens a new Lab.
+    - When the Task is full (>= `limit`):
+      (1) reuses the most similar idle delegated Lab in this Task (same runtime+model+folder first, else same runtime);
+      (2) if none is idle, notifies stderr once and waits until a delegated Lab becomes idle or a pane closes.
+    User-opened Labs and terminals are never reused. `once` always opens a new Lab (waiting if full) and `wait`
+    closes it after its answer. Answers (runId, reused)."""
 
     if runtime not in RUNTIMES:
         raise WorkerError(f"--runtime takes one of {', '.join(RUNTIMES)}")
     if not prompt.strip():
         raise WorkerError("The prompt is empty.")
     place = str(Path(folder).resolve()) if folder else None
-    with _Registry(_registry_path(context)) as registry:
-        if not fresh and not once:
-            candidates = _reusable(context, registry, runtime, model, place)
-            scored = sorted(((similarity(prompt, lab.get("prompts", [])), lab.get("usedAt", 0), run_id)
-                             for run_id, lab in candidates), reverse=True)
-            chosen = None
-            if scored and scored[0][0] >= SIMILAR_AT:
-                chosen = scored[0][2]
-            elif scored and task_is_full(context):
-                chosen = min(scored, key=lambda item: item[1])[2]
-            if chosen:
-                send(context, chosen, prompt)
-                registry.note(chosen, runtime, model, place, prompt)
-                return chosen, True
-        run_id = _open(context, runtime, prompt, place, model)
-        registry.note(run_id, runtime, model, place, prompt, once=once)
-        return run_id, False
+    announced_wait = False
+    while True:
+        with _Registry(_registry_path(context)) as registry:
+            rows = _list_rows(context)
+            full = _task_pane_count(rows, context["task"]) >= limit
+            if not once:
+                exact = _reusable_from_rows(rows, context["task"], registry, runtime, model, place, runtime_only=False)
+                best_exact = _best_reusable(exact, prompt)
+                chosen = None
+                if not fresh and best_exact and best_exact[0] >= SIMILAR_AT:
+                    chosen = best_exact[1]
+                elif full and not fresh:
+                    if best_exact:
+                        chosen = best_exact[1]
+                    else:
+                        same_rt = _reusable_from_rows(rows, context["task"], registry, runtime, model, place,
+                                                      runtime_only=True)
+                        best_rt = _best_reusable(same_rt, prompt)
+                        if best_rt:
+                            chosen = best_rt[1]
+                if chosen:
+                    send(context, chosen, prompt, sleep=sleep, clock=clock)
+                    registry.note(chosen, runtime, model, place, prompt)
+                    return chosen, True
+            if not full:
+                run_id = _open(context, runtime, prompt, place, model)
+                registry.note(run_id, runtime, model, place, prompt, once=once)
+                return run_id, False
+        if not announced_wait:
+            print(FULL_WAIT_NOTICE, file=sys.stderr)
+            announced_wait = True
+        sleep(poll_seconds)
 
 
 def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None) -> str:
-    task = task_with_room(context)
-    args = ["task", "run", "--project", context["project"], "--task", task,
+    args = ["task", "run", "--project", context["project"], "--task", context["task"],
             "--runtime", f"lab-{runtime}", "--prompt-file", "-", "--submit"]
     if folder:
         args += ["--folder", folder]
