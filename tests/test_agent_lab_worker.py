@@ -19,8 +19,13 @@ state = os.environ["FAKE_ADE_STATE"]
 args = sys.argv[1:]
 log = json.load(open(state)) if os.path.exists(state) else {"calls": [], "polls": 0}
 log["calls"].append({"args": args, "stdin": sys.stdin.read() if "-" in args else None})
-if "task" in args and "run" in args:
+full = os.environ.get("FAKE_ADE_FULL") == "1"
+if "task" in args and "create" in args:
+    print(json.dumps({"state": "succeeded", "resolved": {"taskId": "task-2"}}))
+elif "task" in args and "run" in args:
     print(json.dumps({"state": "succeeded", "resolved": {"runId": "run-7"}}))
+elif "session" in args and "list" in args and full:
+    print(json.dumps([{"sessionId": f"s{i}", "taskId": "task", "taskTitle": "배포 확인"} for i in range(6)]))
 elif "session" in args and "list" in args:
     log["polls"] += 1
     row = {"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude"}
@@ -57,12 +62,26 @@ class LabWorkerTests(unittest.TestCase):
     def test_start_opens_a_lab_in_this_task_with_the_prompt(self) -> None:
         context = worker._context(self.env)
         self.assertEqual(worker.start(context, "agy", "do the thing", None), "run-7")
-        call = self.calls()[0]
+        call = next(c for c in self.calls() if "run" in c["args"])
         self.assertEqual(call["args"][:2], ["--catalog-path", "/cat.sqlite"])
+        self.assertFalse(any("create" in c["args"] for c in self.calls()), "a Task with room gets no continuation")
         self.assertIn("lab-agy", call["args"])
         self.assertEqual(call["args"][call["args"].index("--task") + 1], "task")
         self.assertIn("--submit", call["args"])
         self.assertEqual(call["stdin"], "do the thing")
+
+    def test_a_full_task_continues_in_a_new_task_named_after_it(self) -> None:
+        os.environ["FAKE_ADE_FULL"] = "1"
+        try:
+            context = worker._context(self.env)
+            self.assertEqual(worker.start(context, "claude", "brief", None), "run-7")
+        finally:
+            os.environ.pop("FAKE_ADE_FULL", None)
+        calls = self.calls()
+        create = next(c for c in calls if "create" in c["args"])
+        self.assertEqual(create["args"][create["args"].index("--title") + 1], "배포 확인 (2)")
+        run = next(c for c in calls if "run" in c["args"])
+        self.assertEqual(run["args"][run["args"].index("--task") + 1], "task-2", "the Lab opens in the continuation")
 
     def test_wait_reports_a_pending_question_once_then_returns_the_answer(self) -> None:
         context = worker._context(self.env)

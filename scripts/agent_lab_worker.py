@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -53,12 +54,50 @@ def _ade(context: dict[str, str], args: list[str], stdin: str | None = None) -> 
     return parsed
 
 
+PANE_LIMIT = 6
+_NUMBERED = re.compile(r"^(.*?)\s*\((\d+)\)$")
+
+
+def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
+    """This session's Task while it shows fewer than `limit` sessions, else its continuation "Title (n)" (reused while it
+    has room, created otherwise): a Task with more panes is too small to read and slow to change."""
+
+    rows = _ade(context, ["session", "list", "--project", context["project"]])
+    rows = [row for row in rows if isinstance(row, dict) and row.get("taskId")] if isinstance(rows, list) else []
+    counts: dict[str, int] = {}
+    titles: dict[str, str] = {}
+    for row in rows:
+        counts[row["taskId"]] = counts.get(row["taskId"], 0) + 1
+        if row.get("taskTitle"):
+            titles[row["taskId"]] = str(row["taskTitle"])
+    if counts.get(context["task"], 0) < limit:
+        return context["task"]
+    own = titles.get(context["task"], "Task")
+    match = _NUMBERED.match(own)
+    base = (match.group(1) if match else own).strip() or "Task"
+    following = 2
+    for task_id, title in titles.items():
+        numbered = _NUMBERED.match(title)
+        if not numbered or numbered.group(1).strip() != base:
+            continue
+        if counts.get(task_id, 0) < limit:
+            return task_id
+        following = max(following, int(numbered.group(2)) + 1)
+    created = _ade(context, ["task", "create", "--project", context["project"], "--keep-selection",
+                             "--title", f"{base} ({following})"])
+    task_id = ((created or {}).get("resolved") or {}).get("taskId") if isinstance(created, dict) else None
+    if not task_id:
+        raise WorkerError("This Task is full and the app opened no continuation Task.")
+    return str(task_id)
+
+
 def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None) -> str:
     if runtime not in RUNTIMES:
         raise WorkerError(f"--runtime takes one of {', '.join(RUNTIMES)}")
     if not prompt.strip():
         raise WorkerError("The prompt is empty.")
-    args = ["task", "run", "--project", context["project"], "--task", context["task"],
+    task = task_with_room(context)
+    args = ["task", "run", "--project", context["project"], "--task", task,
             "--runtime", f"lab-{runtime}", "--prompt-file", "-", "--submit"]
     if folder:
         args += ["--folder", str(Path(folder).resolve())]
