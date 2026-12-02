@@ -219,11 +219,41 @@ class NativeWorkCardTests(unittest.TestCase):
             connection.commit()
             self.assertEqual(result(self.call(backend="python")), result(self.call()))
             self.assertEqual(127, self.call(PATH=str(self.git_only)).returncode)
-        for args in (["--help"], ["list", "--unknown"], ["--project", str(self.base / "missing"), "list"]):
+        for args in (["--help"], ["list", "--unknown"]):
             self.assertEqual(result(self.call(args, backend="python")), result(self.call(args)))
             self.assertEqual(127, self.call(args, PATH=str(self.git_only)).returncode)
         # Prove dispatch defers without starting an interactive resume.
         self.assertEqual(127, self.call(["resume"], PATH=str(self.git_only)).returncode)
+
+    def test_missing_project_lists_by_path_but_declines_native_close(self):
+        missing = self.base / "missing"
+        args = ["--project", str(missing)]
+        with closing(self.store(wal=True)) as connection:
+            self.insert(connection, repo=self.key(missing))
+            connection.commit()
+            [row] = self.parity([*args, "list"])
+            self.assertEqual(f"{1:032x}", row["work_id"])
+            close = self.call([*args, "close", row["work_id"]], PATH=str(self.git_only))
+            self.assertEqual(127, close.returncode)
+            self.assertEqual(("active",), connection.execute("SELECT state FROM cards").fetchone())
+            self.assertFalse(missing.exists())
+
+    def test_public_close_declines_previously_migrated_store(self):
+        with closing(self.store(version=1, wal=True)) as connection:
+            self.insert(connection)
+            # Bootstrap preserves existing column order and appends missing fields.
+            connection.execute("ALTER TABLE cards ADD COLUMN runtime TEXT NOT NULL DEFAULT ''")
+            for name in ("run_id", "session_id"):
+                connection.execute(f"ALTER TABLE cards ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
+            connection.execute("PRAGMA user_version=3")
+            connection.commit()
+            args = ["--project", str(self.project), "close", f"{1:032x}"]
+            before = connection.execute("SELECT * FROM cards").fetchall()
+            self.assertEqual(127, self.call(args, PATH=str(self.git_only)).returncode)
+            self.assertEqual(before, connection.execute("SELECT * FROM cards").fetchall())
+            actual = self.call(args, backend="python")
+            self.assertEqual(0, actual.returncode, actual.stderr)
+            self.assertEqual(("done",), connection.execute("SELECT state FROM cards").fetchone())
 
     def test_source_drift_and_runtime_environment_keep_python(self):
         root = copied_build_root(self.base / "copy")

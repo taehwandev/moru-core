@@ -142,7 +142,9 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
         ["--project", path, "list", "--all"] => (PathBuf::from(path), true),
         _ => return None,
     };
-    let (project, state) = context(launcher, project)?;
+    CallbackGuard::root(launcher, "git")?;
+    let project = DiscoveryFs::resolve_allow_missing(&project)?;
+    let state = state_home()?;
     let Some(store) = CardStore::open(&state.join("work-cards/cards.sqlite3"))? else {
         return Some("[]\n".into());
     };
