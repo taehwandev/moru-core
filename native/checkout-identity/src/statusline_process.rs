@@ -12,7 +12,13 @@ pub(crate) struct StatuslineProcess;
 
 impl StatuslineProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-        let Some(chain) = Self::chain(&args[1..]) else {
+        let agy = args[0] == "agy-statusline";
+        let chain = if agy {
+            Self::agy_chain(&args[1..])
+        } else {
+            Self::chain(&args[1..])
+        };
+        let Some(chain) = chain else {
             crate::exec_python(launcher, args)
         };
         let Some(home) = Self::home() else {
@@ -21,7 +27,7 @@ impl StatuslineProcess {
         // A different root can supply a different Python implementation.
         // Select compatibility before consuming stdin; never override it.
         if !Self::same_root(launcher, &home)
-            || env::var_os("PYTHONIOENCODING").is_some()
+            || !Self::encoding_supported(agy, &chain, env::var_os("PYTHONIOENCODING").as_deref())
             || env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
         {
             crate::exec_python(launcher, args)
@@ -62,14 +68,29 @@ impl StatuslineProcess {
     }
 
     fn chain(args: &[OsString]) -> Option<String> {
-        match args {
-            [] => Some(String::new()),
-            [flag, value] if flag == "--chain" && !value.to_str()?.starts_with('-') => {
-                Some(value.to_str()?.to_owned())
+        let mut chain = "";
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let arg = arg.to_str()?;
+            let (flag, inline) = arg
+                .split_once('=')
+                .map_or((arg, None), |(flag, value)| (flag, Some(value)));
+            // Match argparse's unique long-option prefixes and last-value rule.
+            if flag.len() <= 2 || !"--chain".starts_with(flag) {
+                return None;
             }
-            [flag] => flag.to_str()?.strip_prefix("--chain=").map(str::to_owned),
-            _ => None,
+            chain = match inline {
+                Some(value) => value,
+                None => {
+                    let value = args.next()?.to_str()?;
+                    if value.starts_with('-') && value != "-" {
+                        return None;
+                    }
+                    value
+                }
+            };
         }
+        Some(chain.to_owned())
     }
 
     fn home() -> Option<String> {
@@ -82,6 +103,54 @@ impl StatuslineProcess {
             return None;
         }
         Some(home)
+    }
+
+    fn agy_chain(args: &[OsString]) -> Option<String> {
+        let mut chain = "";
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let arg = arg.to_str()?;
+            let (flag, inline) = arg
+                .split_once('=')
+                .map_or((arg, None), |(flag, value)| (flag, Some(value)));
+            // AGY argparse accepts unique long-option prefixes.
+            if flag.len() <= 2 || !"--chain".starts_with(flag) {
+                return None;
+            }
+            chain = match inline {
+                Some(value) => value,
+                None => {
+                    let value = args.next()?.to_str()?;
+                    if !Self::agy_value(value) {
+                        return None;
+                    }
+                    value
+                }
+            };
+        }
+        Some(chain.to_owned())
+    }
+
+    fn agy_value(value: &str) -> bool {
+        let Some(number) = value.strip_prefix('-') else {
+            return true;
+        };
+        let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+        match number.split_once('.') {
+            Some((whole, fraction)) => digits(whole) && !fraction.is_empty() && digits(fraction),
+            None => digits(number), // Includes the single dash.
+        }
+    }
+
+    fn encoding_supported(agy: bool, chain: &str, encoding: Option<&std::ffi::OsStr>) -> bool {
+        match encoding {
+            None => true,
+            // PYTHONIOENCODING controls parent streams, not subprocess encoding.
+            Some(value) => {
+                agy && Renderer::strip(chain).is_empty()
+                    && matches!(value.to_str(), Some("utf-8" | "utf-8:strict"))
+            }
+        }
     }
 
     fn same_root(launcher: &OsString, home: &str) -> bool {

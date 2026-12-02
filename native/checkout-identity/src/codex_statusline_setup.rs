@@ -26,7 +26,7 @@ impl CodexStatusLine {
         if CallbackGuard::root(launcher, "codex-statusline-setup").is_none() {
             return None;
         }
-        let target = Self::config_target()?;
+        let target = Self::config_target(false)?;
         let status = match Self::configure_file(&target, false)? {
             Ok(status) => status,
             Err(error) => {
@@ -39,10 +39,10 @@ impl CodexStatusLine {
     }
 
     pub(super) fn configure_default(dry_run: bool) -> Option<io::Result<&'static str>> {
-        Self::configure_file(&Self::config_target()?, dry_run)
+        Self::configure_file(&Self::config_target(dry_run)?, dry_run)
     }
 
-    fn config_target() -> Option<PathBuf> {
+    fn config_target(dry_run: bool) -> Option<PathBuf> {
         if !PythonEncoding::utf8() {
             return None;
         }
@@ -52,14 +52,16 @@ impl CodexStatusLine {
         }
         let home: PathBuf = Path::new(&home).components().collect();
         let directory = home.join(".codex");
-        if fs::symlink_metadata(&directory).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        if !dry_run
+            && fs::symlink_metadata(&directory).is_ok_and(|meta| meta.file_type().is_symlink())
+        {
             return None;
         }
         Some(directory.join("config.toml"))
     }
 
     fn configure_file(target: &Path, dry_run: bool) -> Option<io::Result<&'static str>> {
-        let (before, original) = Self::read_config(target)?;
+        let (before, original) = Self::read_config(target, dry_run)?;
         let (status, updated) = Self::merge(&original);
         if status != "changed" {
             return Some(Ok(status));
@@ -74,21 +76,28 @@ impl CodexStatusLine {
         )
     }
 
-    fn read_config(path: &Path) -> Option<(Option<fs::Metadata>, String)> {
+    fn read_config(path: &Path, dry_run: bool) -> Option<(Option<fs::Metadata>, String)> {
         const LIMIT: u64 = 1024 * 1024;
-        let before = match fs::symlink_metadata(path) {
+        // The Python planner follows aliases. Keep mutation's no-follow and
+        // single-link requirements for any path that could become a write.
+        let (metadata, flags) = if dry_run {
+            (fs::metadata(path), 0)
+        } else {
+            (fs::symlink_metadata(path), libc::O_NOFOLLOW)
+        };
+        let before = match metadata {
             Ok(meta) => meta,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Some((None, String::new()));
             }
             Err(_) => return None,
         };
-        if !before.is_file() || before.len() > LIMIT || before.nlink() != 1 {
+        if !before.is_file() || before.len() > LIMIT || (!dry_run && before.nlink() != 1) {
             return None;
         }
         let file = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .custom_flags(flags | libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(path)
             .ok()?;
         if !Self::same_config(&before, &file.metadata().ok()?) {
