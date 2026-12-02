@@ -38,6 +38,20 @@ elif "task" in args and "create" in args:
     print(json.dumps({"state": "succeeded", "resolved": {"taskId": "task-2"}}))
 elif "task" in args and "run" in args:
     print(json.dumps({"state": "succeeded", "resolved": {"runId": "run-7"}}))
+elif "session" in args and "list" in args and os.environ.get("FAKE_ADE_SCRIPT"):
+    script = json.loads(Path(os.environ["FAKE_ADE_SCRIPT"]).read_text()) if False else None
+    with open(os.environ["FAKE_ADE_SCRIPT"]) as fh:
+        steps = json.load(fh)
+    idx = min(log["polls"], len(steps) - 1)
+    log["polls"] += 1
+    sent = any("send" in c["args"] for c in log["calls"])
+    rows = steps[idx]
+    if sent:
+        for r in rows:
+            if r.get("runId") == os.environ.get("FAKE_ADE_SENT_RUN"):
+                r = dict(r, state="busy")
+        rows = [dict(r, state="busy") if r.get("runId") == os.environ.get("FAKE_ADE_SENT_RUN") else r for r in rows]
+    print(json.dumps(rows))
 elif "session" in args and "list" in args and idle_mode:
     sent = any("send" in c["args"] for c in log["calls"])
     rows = [{"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude", "taskId": "task",
@@ -83,7 +97,8 @@ class LabWorkerTests(unittest.TestCase):
         os.environ.pop("MORU_LAB_WORKER_HOME", None)
         os.environ.pop("FAKE_ADE_IDLE", None)
         os.environ.pop("FAKE_ADE_FULL", None)
-        for name in ("FAKE_ADE_OLD_APP", "FAKE_ADE_WHOLE", "FAKE_ADE_CUT", "FAKE_ADE_CLOSE_FAILS"):
+        for name in ("FAKE_ADE_OLD_APP", "FAKE_ADE_WHOLE", "FAKE_ADE_CUT", "FAKE_ADE_CLOSE_FAILS",
+                     "FAKE_ADE_SCRIPT", "FAKE_ADE_SENT_RUN"):
             os.environ.pop(name, None)
         self.tmp.cleanup()
 
@@ -108,18 +123,67 @@ class LabWorkerTests(unittest.TestCase):
         call = next(c for c in self.calls() if "run" in c["args"])
         self.assertEqual(call["args"][call["args"].index("--model") + 1], "gpt-6.2-astra")
 
-    def test_a_full_task_continues_in_a_new_task_named_after_it(self) -> None:
-        os.environ["FAKE_ADE_FULL"] = "1"
-        try:
-            context = worker._context(self.env)
-            self.assertEqual(worker.start(context, "claude", "brief", None), "run-7")
-        finally:
-            os.environ.pop("FAKE_ADE_FULL", None)
+    def test_a_full_task_never_creates_a_continuation_and_waits_for_a_free_slot(self) -> None:
+        # 6 panes all occupied by user Labs/terminals -> never reused; waits until one closes, then opens in same Task.
+        script = Path(self.tmp.name) / "script.json"
+        six_user = [{"sessionId": f"u{i}", "lab": True, "runId": f"user-{i}", "agent": "claude",
+                     "taskId": "task", "taskTitle": "배포 확인", "state": "idle", "reply": "x"} for i in range(5)]
+        six_user.append({"sessionId": "term-1", "lab": False, "taskId": "task", "taskTitle": "배포 확인", "state": "idle"})
+        five_user = six_user[:5]
+        script.write_text(json.dumps([six_user, six_user, five_user]), encoding="utf-8")
+        os.environ["FAKE_ADE_SCRIPT"] = str(script)
+        context = worker._context(self.env)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            run_id, reused = worker.start_or_reuse(context, "claude", "brief", None, sleep=lambda _: None)
+        self.assertEqual((run_id, reused), ("run-7", False))
         calls = self.calls()
-        create = next(c for c in calls if "create" in c["args"])
-        self.assertEqual(create["args"][create["args"].index("--title") + 1], "배포 확인 (2)")
+        self.assertFalse(any("create" in c["args"] for c in calls), "0 continuation Tasks created")
+        self.assertFalse(any("send" in c["args"] for c in calls), "user Labs and terminals are never reused")
         run = next(c for c in calls if "run" in c["args"])
-        self.assertEqual(run["args"][run["args"].index("--task") + 1], "task-2", "the Lab opens in the continuation")
+        self.assertEqual(run["args"][run["args"].index("--task") + 1], "task", "opens in the same Task")
+        self.assertEqual(err.getvalue().count(worker.FULL_WAIT_NOTICE), 1, "notifies stderr once while waiting")
+
+    def test_a_full_task_waits_until_a_busy_delegated_lab_becomes_idle_then_reuses_it(self) -> None:
+        self._remember("모루 앱 빌드 파이프라인 확인", runtime="claude", model="m1")
+        script = Path(self.tmp.name) / "script_busy.json"
+        busy_rows = [
+            {"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude", "taskId": "task", "state": "busy"},
+            *[{"sessionId": f"u{i}", "lab": True, "runId": f"user-{i}", "agent": "claude",
+               "taskId": "task", "state": "idle"} for i in range(5)],
+        ]
+        idle_rows = [
+            {"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude", "taskId": "task",
+             "state": "idle", "reply": "OLD"},
+            *busy_rows[1:],
+        ]
+        script.write_text(json.dumps([busy_rows, busy_rows, idle_rows, idle_rows]), encoding="utf-8")
+        os.environ["FAKE_ADE_SCRIPT"] = str(script)
+        os.environ["FAKE_ADE_SENT_RUN"] = "run-7"
+        context = worker._context(self.env)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            run_id, reused = worker.start_or_reuse(context, "claude", "모루 앱 빌드 결과 확인", None, "m1",
+                                                   sleep=lambda _: None)
+        self.assertEqual((run_id, reused), ("run-7", True))
+        calls = self.calls()
+        self.assertFalse(any("create" in c["args"] for c in calls), "0 continuation Tasks created")
+        self.assertFalse(any("run" in c["args"] and "task" in c["args"] for c in calls), "reused instead of opening new")
+        sent = next(c for c in calls if "send" in c["args"])
+        self.assertEqual(sent["args"][sent["args"].index("--session") + 1], "lab-1")
+        self.assertEqual(err.getvalue().count(worker.FULL_WAIT_NOTICE), 1)
+
+    def test_a_full_task_falls_back_to_same_runtime_idle_delegated_lab_when_model_differs(self) -> None:
+        self._remember("모루 앱 빌드 확인", runtime="claude", model="claude-other")
+        os.environ["FAKE_ADE_IDLE"] = "1"
+        os.environ["FAKE_ADE_FULL"] = "1"
+        context = worker._context(self.env)
+        run_id, reused = worker.start_or_reuse(context, "claude", "새 작업", None, "claude-fable-5-2",
+                                               sleep=lambda _: None)
+        self.assertEqual((run_id, reused), ("run-7", True))
+        self.assertFalse(any("create" in c["args"] for c in self.calls()), "0 continuation Tasks created")
+        sent = next(c for c in self.calls() if "send" in c["args"])
+        self.assertEqual(sent["args"][sent["args"].index("--session") + 1], "lab-1", "reused delegated Lab, not user Lab")
 
     def test_wait_reports_a_pending_question_once_then_returns_the_answer(self) -> None:
         context = worker._context(self.env)
