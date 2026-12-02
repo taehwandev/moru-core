@@ -128,6 +128,10 @@ RETROSPECTIVE_CHECK_COMMANDS = (
 
 
 def automatic_gates(command: str) -> list[str]:
+    from workflow_core_profile import core_automatic_gates, is_core_profile
+
+    if is_core_profile():
+        return core_automatic_gates(command)
     if command in SCOPE_CHANGE_LIFECYCLE_COMMANDS:
         return [TEST_GATE, RETROSPECTIVE_CHECK_GATE]
     gates: list[str] = []

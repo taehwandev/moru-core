@@ -234,8 +234,10 @@ def _report_finish_failures(
     preflight: dict[str, Any],
     pending_closeout: bool = False,
 ) -> int:
+    from workflow_core_profile import emit_finish_compact_verdict
+
     if not failures:
-        return 0
+        return emit_finish_compact_verdict(0, missed_gates, failures)
     try:
         policy_failed_gates = [
             gate
@@ -268,7 +270,7 @@ def _report_finish_failures(
         pass
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
-    return 3 if pending_closeout else 1
+    return emit_finish_compact_verdict(3 if pending_closeout else 1, missed_gates, failures)
 
 
 def process_skill_followup(

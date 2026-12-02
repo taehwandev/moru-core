@@ -315,6 +315,34 @@ def validate_observed_test_execution(
     return []
 
 
+def promote_observed_test_evidence(evidence_path: Path, project: Path) -> tuple[str | None, list[str]]:
+    """Auto-promote a fresh observed passing test so agents need no manual gate-batch."""
+    path = observed_tests_path(evidence_path)
+    if not path.is_file():
+        return None, []
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None, ["tests gate observed-tests record is unreadable or malformed; rerun tests before finish"]
+    entries = loaded.get("entries") if isinstance(loaded, dict) else None
+    if not isinstance(loaded, dict) or not isinstance(entries, list):
+        return None, ["tests gate observed-tests record is malformed; rerun tests before finish"]
+    test_entries = [i for i in entries if isinstance(i, dict) and i.get("is_test_command")]
+    if not test_entries:
+        return None, []
+    current_fp = worktree_fingerprint(project)
+    if not current_fp:
+        return None, []
+    current_entries = [i for i in test_entries if i.get("worktree_fingerprint") == current_fp]
+    if not current_entries:
+        return None, []
+    latest = current_entries[-1]
+    if latest.get("exit_code") != 0:
+        return None, []
+    cmd = str(latest.get("command") or "observed test").strip()
+    return f"{cmd}: exit 0 (observed on current worktree)", []
+
+
 def enforce_observed_test_execution(
     *,
     route: dict[str, Any],
@@ -324,8 +352,19 @@ def enforce_observed_test_execution(
     gate_evidence_ledger: dict[str, Any],
     failures: list[str],
 ) -> None:
-    """Reject self-reported tests success when observed shell records contradict it."""
-    if TEST_GATE not in (route.get("gates") or []) or TEST_GATE not in gate_evidence:
+    """Auto-promote fresh observed passes and reject contradictory self-reported tests."""
+    if TEST_GATE not in (route.get("gates") or []):
+        return
+    if TEST_GATE not in gate_evidence:
+        promoted, promote_failures = promote_observed_test_evidence(evidence_path, project)
+        if promoted:
+            gate_evidence[TEST_GATE] = promoted
+            gate_evidence_ledger.setdefault("sources", {})[TEST_GATE] = "observed"
+            gate_evidence_ledger["observed_tests"] = {"valid": True, "promoted": True, "failures": []}
+            return
+        if promote_failures:
+            gate_evidence_ledger["observed_tests"] = {"valid": False, "promoted": False, "failures": promote_failures}
+            failures.extend(promote_failures)
         return
     source = (gate_evidence_ledger.get("sources") or {}).get(TEST_GATE, "")
     observed_failures = validate_observed_test_execution(
