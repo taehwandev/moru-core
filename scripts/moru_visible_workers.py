@@ -52,7 +52,9 @@ def _message(what: str) -> str:
     return (
         f"{what} would run hidden from the Moru app. Open it as a visible Lab in this Task instead: "
         f"`{run} start --runtime <claude|codex|agy> --prompt-file <file|-> [--folder <dir>]` "
-        f"prints its runId; `{run} wait --run <runId>` returns its answer. "
+        f"prints its runId; `{run} wait --run <runId>` returns its answer; until the work is fully done, give the "
+        f"same Lab its follow-ups with `{run} send --run <runId> --prompt-file <file|->` (a continued session costs "
+        "less than a new one). "
         "Use MORU_ALLOW_BACKGROUND_AGENTS=1 only when the user asks for a hidden run."
     )
 

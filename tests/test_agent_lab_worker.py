@@ -91,6 +91,19 @@ class LabWorkerTests(unittest.TestCase):
         self.assertEqual(reply, "DONE")
         self.assertEqual(err.getvalue().count("Allow Bash?"), 1)
 
+    def test_send_gives_the_same_open_lab_its_follow_up(self) -> None:
+        context = worker._context(self.env)
+        self.assertEqual(worker.send(context, "run-7", "keep going"), "run-7")
+        call = next(c for c in self.calls() if "send" in c["args"])
+        self.assertEqual(call["args"][call["args"].index("--session") + 1], "lab-1", "the Lab's own session")
+        self.assertIn("--submit", call["args"])
+        self.assertEqual(call["stdin"], "keep going")
+        self.assertFalse(any("run" in c["args"] and "task" in c["args"] for c in self.calls()), "no new Lab")
+        with self.assertRaises(worker.WorkerError):
+            worker.send(context, "run-gone", "x")
+        with self.assertRaises(worker.WorkerError):
+            worker.send(context, "run-7", "  ")
+
     def test_refusals(self) -> None:
         with self.assertRaises(worker.WorkerError):
             worker._context({"MORU_ADE_BIN": "x"})

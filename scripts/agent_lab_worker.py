@@ -7,7 +7,8 @@ verification: python3 -m unittest tests.test_agent_lab_worker.
 
 `start` opens a Lab of the runtime (claude, codex or agy) in this session's Task through the app's own
 `moru-ade task run --runtime lab-<runtime>` and prints its runId; `wait` follows `moru-ade session list`
-until that Lab ends a turn and prints its answer; `status` prints the Lab's row. Only a session the Moru
+until that Lab ends a turn and prints its answer; `send` gives the same open Lab a follow-up (continuing a
+session costs less than a new one, so unfinished work stays in its Lab); `status` prints the Lab's row. Only a session the Moru
 app started (MORU_ADE_BIN, MORU_PROJECT_ID, MORU_TASK_ID) can use it.
 """
 
@@ -116,6 +117,20 @@ def lab_row(context: dict[str, str], run_id: str) -> dict | None:
     return None
 
 
+def send(context: dict[str, str], run_id: str, prompt: str) -> str:
+    """Type a follow-up into the same open Lab and submit it; its earlier turns stay in context."""
+
+    if not prompt.strip():
+        raise WorkerError("The prompt is empty.")
+    row = lab_row(context, run_id)
+    session = (row or {}).get("sessionId")
+    if not session:
+        raise WorkerError("That Lab is not open in this Project; start a new one.")
+    _ade(context, ["session", "send", "--project", context["project"], "--session", str(session),
+                   "--prompt-file", "-", "--submit", "--wait-seconds", "30"], stdin=prompt)
+    return str(run_id)
+
+
 def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep, clock=time.monotonic) -> str:
     """The Lab's answer once a turn ends; a pending question is reported once and waited out."""
 
@@ -151,6 +166,9 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     follow = sub.add_parser("wait", help="print the Lab's answer once it ends a turn")
     follow.add_argument("--run", required=True)
     follow.add_argument("--timeout", type=float, default=3600.0)
+    more = sub.add_parser("send", help="give the same open Lab a follow-up (cheaper than a new Lab)")
+    more.add_argument("--run", required=True)
+    more.add_argument("--prompt-file", required=True, help="a file, or - for stdin")
     look = sub.add_parser("status", help="print the Lab's session row")
     look.add_argument("--run", required=True)
     args = parser.parse_args(argv)
@@ -159,6 +177,9 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         if args.action == "start":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
             print(json.dumps({"runId": start(context, args.runtime, prompt, args.folder), "runtime": args.runtime}))
+        elif args.action == "send":
+            prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
+            print(json.dumps({"runId": send(context, args.run, prompt), "sent": True}))
         elif args.action == "wait":
             print(wait(context, args.run, args.timeout))
         else:
