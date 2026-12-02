@@ -175,27 +175,68 @@ class NativeManifestChecks(unittest.TestCase):
     def test_explicit_remote_check_uses_only_a_fake_git(self):
         fake = self.path / "git"
         fake.unlink()
-        fake.write_text("#!/bin/sh\nprintf 'called\\n' >> \"$FAKE_GIT_LOG\"\nprintf '%s\\tHEAD\\n' 1111111111111111111111111111111111111111\n")
+        fake.write_text(
+            "#!/bin/sh\n"
+            "[ \"$1\" = ls-remote ] || exit 90\n"
+            "[ \"$2\" != -- ] || shift\n"
+            "[ \"$3\" = HEAD ] || exit 91\n"
+            "printf '%s\\n' \"$2\" >> \"$FAKE_GIT_LOG\"\n"
+            "case \"$2\" in\n"
+            "  https://fixtures.invalid/current) sha=1111111111111111111111111111111111111111;;\n"
+            "  https://fixtures.invalid/moved) sha=2222222222222222222222222222222222222222;;\n"
+            "  *) exit 1;;\n"
+            "esac\n"
+            "printf '%s\\tHEAD\\n' \"$sha\"\n"
+        )
         fake.chmod(0o755)
-        # Remote checks decline before effects. Verify one reference execution,
-        # with fake Git only, and no effects at all when Python is unavailable.
         import os
         log = self.base / "git-calls"
+        source = PROJECT / "common/skills/react-rn-external-skill-source-coverage/references/source-manifest.json"
+        payload = json.loads(source.read_text())
+        for provider, verdict in (("vercel", "current"), ("expo", "moved"),
+                                  ("callstack", "unreachable"), ("software_mansion", "unpinned")):
+            record = payload["repositories"][provider]
+            record.update(url=f"https://fixtures.invalid/{verdict}", commit="1" * 40,
+                          provenance="content_verified")
+            if verdict == "unpinned":
+                record.update(commit="unknown", provenance="unpinned")
+        manifest = self.base / "remote.json"
+        manifest.write_text(json.dumps(payload))
+        args = ["--manifest", str(manifest), "--remote-check"]
         overrides = dict(PATH=str(self.path) + os.pathsep + os.environ.get("PATH", ""),
                          FAKE_GIT_LOG=str(log))
-        expected = self.call("check-react-rn-skill-manifest", ["--remote-check"], backend="python",
-                             **overrides)
+        expected = self.call("check-react-rn-skill-manifest", args, backend="python", **overrides)
         reference_calls = log.read_bytes()
-        self.assertTrue(reference_calls)
+        self.assertEqual(
+            b"https://fixtures.invalid/unreachable\nhttps://fixtures.invalid/moved\n"
+            b"https://fixtures.invalid/current\n", reference_calls)
         log.write_bytes(b"")
-        actual = self.call("check-react-rn-skill-manifest", ["--remote-check"], **overrides)
-        self.assertIn(expected.returncode, (0, 1), expected.stderr)
+        actual = self.call("check-react-rn-skill-manifest", args,
+                           PATH=str(self.path), FAKE_GIT_LOG=str(log))
+        self.assertEqual(1, expected.returncode, expected.stderr)
+        self.assertIn(b"CURRENT: vercel", actual.stdout)
+        self.assertIn(b"MOVED: expo", actual.stdout)
+        self.assertIn(b"remote check cannot prove software_mansion", actual.stdout)
         self.assertEqual(result(expected), result(actual))
         self.assertEqual(reference_calls, log.read_bytes())
+
+        payload["repositories"]["callstack"]["url"] = "file:///not-an-allowed-remote"
+        manifest.write_text(json.dumps(payload))
         log.write_bytes(b"")
-        absent = self.call("check-react-rn-skill-manifest", ["--remote-check"],
-                           PATH=str(self.path), FAKE_GIT_LOG=str(log))
-        self.assertEqual(127, absent.returncode)
+        refused = self.call("check-react-rn-skill-manifest", args,
+                            PATH=str(self.path), FAKE_GIT_LOG=str(log))
+        self.assertEqual(1, refused.returncode)
+        self.assertIn(b"repository callstack needs an https url", refused.stdout)
+        self.assertNotIn(b"file:", log.read_bytes())
+
+        log.write_bytes(b"")
+        denied = self.call("check-react-rn-skill-manifest", args, PATH=str(self.path),
+                           FAKE_GIT_LOG=str(log), GIT_ALLOW_PROTOCOL="")
+        self.assertEqual(1, denied.returncode)
+        self.assertIn(b"remote check could not reach vercel", denied.stdout)
+        self.assertEqual(b"", log.read_bytes())
+
+        self.call("check-react-rn-skill-manifest", args[:-1], PATH=str(self.path), FAKE_GIT_LOG=str(log))
         self.assertEqual(b"", log.read_bytes())
 
 
