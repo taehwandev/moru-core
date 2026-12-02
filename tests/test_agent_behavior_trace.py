@@ -88,6 +88,19 @@ class BehaviorTraceTests(unittest.TestCase):
             result = evaluate(cases, trace, Path(tmp), providers=('agy',))
         self.assertFalse(result['passed'], result)
 
+    @unittest.skipUnless(NATIVE, 'requires native test candidate')
+    def test_imported_export_uses_native_journal_ingress(self):
+        record = self.record()
+        request = dict(provider='agy', case_id='case', native_executable=NATIVE)
+        with patch.dict(os.environ, {'MORU_LAUNCHER_BACKEND': 'python'}):
+            expected = export_review(record, **request)
+        with patch.dict(os.environ, {'MORU_LAUNCHER_BACKEND': 'auto'}), \
+             patch('support.native_launcher_install.artifact_plan',
+                   return_value={'source': Path(NATIVE)}), \
+             patch('agent_behavior_trace._export_review_python',
+                   side_effect=AssertionError('Python read the journal')):
+            self.assertEqual(export_review(record, **request), expected)
+
 
 if __name__ == '__main__':
     unittest.main()

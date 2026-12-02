@@ -39,9 +39,6 @@ struct Arguments {
 
 impl BehaviorEvalCli {
     pub(crate) fn run(args: &[OsString]) -> i32 {
-        if let Some(code) = help::BehaviorEvalHelp::run(args) {
-            return code;
-        }
         let normalized;
         let args = if let Some(index) = args.iter().position(|arg| arg == "--public-args") {
             let public = match public_args::BehaviorEvalPublicArgs::normalize(&args[index + 1..]) {
@@ -49,6 +46,9 @@ impl BehaviorEvalCli {
                 Ok(None) => return DECLINED,
                 Err(error) => return Self::error(&error),
             };
+            if public == [OsString::from("--help")] {
+                return help::BehaviorEvalHelp::run(&args[..index]).unwrap_or(DECLINED);
+            }
             normalized = args[..index]
                 .iter()
                 .cloned()

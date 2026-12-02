@@ -1,6 +1,7 @@
 //! owner: offline grader artifact reads; allowed imports: std filesystem and libc.
 //! forbidden imports: writes, providers, subprocesses or workflow state.
 //! callers/tests: offline evaluator CLI; verification: path escapes, symlinks and bounded read parity.
+use crate::behavior_eval_input::BehaviorEvalError;
 use std::{
     ffi::CString,
     fs::{self, File, OpenOptions},
@@ -9,7 +10,7 @@ use std::{
         fs::OpenOptionsExt,
         io::{AsRawFd, FromRawFd},
     },
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 const MAX_BYTES: u64 = 65536;
@@ -24,13 +25,22 @@ const DIRECTORY_ACCESS: libc::c_int = libc::O_RDONLY;
 pub(crate) struct BehaviorEvalArtifacts(File);
 
 impl BehaviorEvalArtifacts {
-    pub(crate) fn open(root: &str) -> Result<Self, String> {
+    pub(crate) fn open(root: &str) -> Result<Self, BehaviorEvalError> {
         if root.is_empty() || root.contains('\0') {
             return Err("invalid artifact_root".into());
         }
-        let path = Path::new(root);
+        let mut components = Path::new(root).components();
+        let path = if root.starts_with("//") && !root.starts_with("///") {
+            components.next();
+            let mut path = PathBuf::from("//");
+            path.extend(components);
+            path
+        } else {
+            components.collect()
+        };
         let inaccessible = || format!("inaccessible artifact_root: {root}");
-        let metadata = fs::symlink_metadata(path).map_err(|_| inaccessible())?;
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|_| BehaviorEvalError::Stable(inaccessible()))?;
         if !metadata.is_dir() {
             return Err("artifact_root must be a non-symlink directory".into());
         }
@@ -39,8 +49,8 @@ impl BehaviorEvalArtifacts {
             .custom_flags(
                 DIRECTORY_ACCESS | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
             )
-            .open(path)
-            .map_err(|_| inaccessible())?;
+            .open(&path)
+            .map_err(|_| BehaviorEvalError::Reference(inaccessible()))?;
         Ok(Self(dir))
     }
 

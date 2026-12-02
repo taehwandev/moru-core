@@ -1,4 +1,4 @@
-"""Owner: observed-review trace ingress; allowed imports: stdlib only.
+"""Owner: observed-review trace ingress; allowed imports: stdlib and verified launcher selection.
 Forbidden: normalization rules, providers, workflow writes and model execution.
 Caller: explicit offline CLI; tests: test_agent_behavior_trace.
 Verification: real ACP journal -> Rust normalizer -> behavior evaluator.
@@ -14,6 +14,27 @@ MAX_BYTES = 4 * 1024 * 1024
 
 
 def export_review(record, *, provider, case_id, native_executable):
+    command = None
+    if all(type(value) is str and '\0' not in value for value in (provider, case_id)):
+        try:
+            args = argparse.Namespace(review_record=Path(record), provider=provider,
+                                      case_id=case_id, native_executable=Path(native_executable))
+            command = _native_export_command(args)
+        except TypeError:
+            pass
+    if command is not None:
+        try:
+            done = _run_native_export(command)
+            if done.returncode == 0 and not done.stderr and len(done.stdout) <= MAX_BYTES:
+                return json.loads(done.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    # The reference path owns detailed API errors and custom executable behavior.
+    return _export_review_python(record, provider=provider, case_id=case_id,
+                                 native_executable=native_executable)
+
+
+def _export_review_python(record, *, provider, case_id, native_executable):
     with Path(record).open('rb') as stream:
         raw = stream.read(MAX_BYTES + 1)
     if len(raw) > MAX_BYTES:
@@ -63,11 +84,15 @@ def _native_export_command(args):
         return None
 
 
+def _run_native_export(command):
+    return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+
+
 def _native_export(args):
     command = _native_export_command(args)
     if command is None:
         return False
-    done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    done = _run_native_export(command)
     if done.returncode == 78 and not done.stdout and not done.stderr:
         # Unsupported JSON encoding/depth/profile: read-only input may use the oracle.
         return False
@@ -88,8 +113,8 @@ def main():
     try:
         if _native_export(args):
             return
-        result = export_review(args.review_record, provider=args.provider, case_id=args.case_id,
-                               native_executable=args.native_executable)
+        result = _export_review_python(args.review_record, provider=args.provider, case_id=args.case_id,
+                                       native_executable=args.native_executable)
     except (OSError, ValueError, subprocess.TimeoutExpired):
         parser.exit(1, 'Observed trace export failed; inspect the local record and native candidate.\n')
     print(json.dumps(result))

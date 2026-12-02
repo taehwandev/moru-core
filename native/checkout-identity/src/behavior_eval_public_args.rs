@@ -2,10 +2,7 @@
 //! and argument strings; forbidden imports: file reads, subprocesses, runtime
 //! options; callers/tests: BehaviorEvalCli and public CLI differential tests.
 
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-};
+use std::ffi::OsString;
 
 pub(super) struct BehaviorEvalPublicArgs;
 
@@ -24,12 +21,33 @@ impl BehaviorEvalPublicArgs {
         let mut words = args.into_iter().peekable();
         let mut normalized = Vec::new();
         let mut seen = [false; Self::REQUIRED];
-        let value = |word: &&str| !word.starts_with('-');
+        let mut extra = Vec::new();
+        let value = |word: &&str| {
+            !word.starts_with('-')
+                || *word == "-"
+                || word.strip_prefix('-').is_some_and(|digits| {
+                    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        };
         while let Some(word) = words.next() {
+            if matches!(word, "-h" | "--h" | "--he" | "--hel" | "--help") {
+                return Ok(Some(vec![OsString::from("--help")]));
+            }
             let (option, inline) = word
                 .split_once('=')
                 .map_or((word, None), |(key, text)| (key, Some(text)));
             let Some(index) = Self::option_index(option) else {
+                // Attached help values have argparse-specific diagnostics.
+                if word.starts_with("--")
+                    && word.len() > 2
+                    && !"--help".starts_with(option)
+                    && word
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_=".contains(&byte))
+                {
+                    extra.push(word);
+                    continue;
+                }
                 return Ok(None);
             };
             let name = Self::OPTIONS[index];
@@ -60,24 +78,6 @@ impl BehaviorEvalPublicArgs {
                     first.to_owned()
                 }
             };
-            let argument = if name == "--artifact-root" {
-                // Match pathlib's lexical normalization before symlink checks.
-                // POSIX paths starting with two slashes retain Python handling.
-                if argument.is_empty() || argument.starts_with("//") {
-                    return Ok(None);
-                }
-                let Ok(path) = Path::new(&argument)
-                    .components()
-                    .collect::<PathBuf>()
-                    .into_os_string()
-                    .into_string()
-                else {
-                    return Ok(None);
-                };
-                path
-            } else {
-                argument
-            };
             normalized.push(OsString::from(format!("{name}={argument}")));
             if let Some(slot) = seen.get_mut(index) {
                 *slot = true;
@@ -88,13 +88,15 @@ impl BehaviorEvalPublicArgs {
             .zip(Self::OPTIONS)
             .filter_map(|(present, name)| (!present).then_some(name))
             .collect();
-        if missing.is_empty() {
-            Ok(Some(normalized))
-        } else {
+        if !missing.is_empty() {
             Err(format!(
                 "the following arguments are required: {}",
                 missing.join(", ")
             ))
+        } else if !extra.is_empty() {
+            Err(format!("unrecognized arguments: {}", extra.join(" ")))
+        } else {
+            Ok(Some(normalized))
         }
     }
 

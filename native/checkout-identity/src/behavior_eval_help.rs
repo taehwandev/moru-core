@@ -12,14 +12,9 @@ pub(super) struct BehaviorEvalHelp;
 
 impl BehaviorEvalHelp {
     pub(super) fn run(args: &[OsString]) -> Option<i32> {
-        let [profile, marker, help] = args else {
+        let [profile] = args else {
             return None;
         };
-        if marker != "--public-args"
-            || !matches!(help.to_str()?, "-h" | "--h" | "--he" | "--hel" | "--help")
-        {
-            return None;
-        }
         let (layout, width) = profile
             .to_str()?
             .strip_prefix("--help-layout=")?

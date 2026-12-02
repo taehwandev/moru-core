@@ -427,12 +427,18 @@ finally:
         for extra in (["--int-max-str-digits=0"], ["--public-args"], ["--"]):
             args[:] = [*original_args, *extra]
             reference = run("python", "0,0")
-            actual = run("auto", "1,0", parses=1)
+            actual = run("auto", "1,0", parses=int(extra == ["--"]))
             self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
                              (reference.returncode, reference.stdout, reference.stderr))
         args[:] = ["--help"]
         reference = run("python", "0,0")
         actual = run("auto", "1,0")
+        self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
+                         (reference.returncode, reference.stdout, reference.stderr))
+        args[:] = ["--unknown", "--help"]
+        reference = run("python", "0,0")
+        actual = run("auto", "1,0")
+        self.assertEqual(reference.returncode, 0)
         self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
                          (reference.returncode, reference.stdout, reference.stderr))
         args[:] = original_args
@@ -451,9 +457,19 @@ finally:
         # A dash-prefixed numeric value is a Python argparse value.
         args[:] = [*original_args, "--pro", "-1"]
         reference = run("python", "0,2")
-        actual = run("auto", "1,2")
+        actual = run("auto", "1,0")
         self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
                          (2, reference.stdout, reference.stderr))
+        args[:] = original_args
+        args[5] = "/" + str(self.root)
+        compare(0, "1,0")
+        for root in ("", str(self.root / "missing") + "/./"):
+            args[5] = root
+            reference = run("python", "0,2")
+            actual = run("auto", "1,0")
+            self.assertEqual(reference.returncode, 2)
+            self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
+                             (reference.returncode, reference.stdout, reference.stderr))
         args[:] = original_args
 
         valid_cases = cases.read_bytes()

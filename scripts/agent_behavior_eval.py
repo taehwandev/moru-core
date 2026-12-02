@@ -298,7 +298,7 @@ def _native_report(argv: Sequence[str]) -> tuple[int, str] | None:
     help_flags = ("-h", "--h", "--he", "--hel", "--help")
     help_layout = None
     if any(flag in help_flags for flag in argv):
-        if len(argv) != 1 or (help_layout := _native_help_layout()) is None:
+        if (help_layout := _native_help_layout()) is None:
             return None
 
     import subprocess
