@@ -37,7 +37,7 @@ from pathlib import Path
 
 from agent_continuation_outbound import assert_no_continuation_outbound
 from agent_execution_capsule_state import atomic_write_json
-from agent_publication_status import observe_pull_request, observe_upstream
+from agent_publication_status import observe_merged_pull_request, observe_pull_request, observe_upstream
 from workflow_intent_envelope import EFFECT_RANK
 from agent_local_delivery import LocalDeliveryProof, _is_root_commit, _is_unborn
 from support.native_probe_transport import NativeProbe
@@ -568,11 +568,32 @@ def settle(project: Path, evidence: Path, checkpoint: str, observation_path: Pat
     for item in record["items"]:
         if item["checkpoint"] == checkpoint and item["state"] == "pending":
             observation, refusal = _observe(project, record, item, observation_path)
+            if refusal and kind(checkpoint) == PULL_REQUEST and observation_path is not None:
+                observation, refusal = _reconcile_merged_pr(project, record, checkpoint, observation_path, refusal)
             if refusal:
                 return refusal
             record = _observed_record(record, item, observation, datetime.now(timezone.utc).isoformat())
             return _store_observation(evidence, record)
     return "that checkpoint is not pending"
+
+
+def _reconcile_merged_pr(project, record, checkpoint, observation_path, refusal):
+    """Use the immutable reviewed commit of a previously confirmed push."""
+    if record["schema_version"] != 1 or any(
+        kind(item["checkpoint"]) == "publication.commit" for item in record["items"]
+    ):
+        return "", refusal
+    remote, ref = _upstream_config(project)
+    branch, reviewed = record["source_branch"], record["base_head"]
+    if not remote or ref != f"refs/heads/{branch}" or not any(
+        item["checkpoint"] == PUSH and item["state"] == "observed"
+        and item.get("observation") == f"{remote} {ref} is {reviewed}"
+        for item in record["items"]
+    ):
+        return "", refusal
+    return observe_merged_pull_request(
+        project, remote, branch, reviewed, checkpoint.partition("/")[2], _git, observation_path, refusal,
+    )
 
 
 def main(argv: list[str]) -> int:

@@ -153,6 +153,43 @@ class PublicationObservationTests(unittest.TestCase):
         git(self.project, "push", "-q", "-u", "origin", self.branch)
         self.assertIn("not the reviewed", pending.settle(self.project, self.evidence, "publication.push"))
 
+    def test_merged_pr_can_settle_after_source_deletion_and_local_head_drift(self):
+        project = self.project
+        self.branch = "feature"
+        git(project, "branch", "-m", self.branch)
+        checkpoint = self.pr["checkpoint"]
+        observation = project / "pr-state.json"
+        reviewed = git(project, "rev-parse", "HEAD")
+        self.assertEqual("", pending.record_pending(project, self.evidence, [self.push, self.pr]))
+        git(project, "push", "-q", "-u", "origin", self.branch)
+        self.assertEqual("", pending.settle(project, self.evidence, "publication.push"))
+        git(project, "commit", "--allow-empty", "-qm", "PR source advanced")
+        source = git(project, "rev-parse", "HEAD")
+        git(project, "checkout", "-qb", "develop", reviewed)
+        git(project, "merge", "--no-ff", "-qm", "merge PR", source)
+        merged = git(project, "rev-parse", "HEAD")
+        git(project, "push", "-q", "origin", "develop")
+        git(project, "push", "-q", "origin", "--delete", self.branch)
+        git(project, "checkout", "-q", self.branch)
+        git(project, "commit", "--allow-empty", "-qm", "unpublished local change")
+
+        self.pr_state(state="OPEN", source_commit=source, merge_commit=merged)
+        self.assertTrue(pending.settle(project, self.evidence, checkpoint, observation))
+        self.pr_state(state="MERGED", source_commit=source, merge_commit=merged, target_branch="main")
+        self.assertTrue(pending.settle(project, self.evidence, checkpoint, observation))
+        self.pr_state(state="MERGED", source_commit=source, merge_commit=source)
+        self.assertIn("second parent", pending.settle(project, self.evidence, checkpoint, observation))
+        local = git(project, "rev-parse", "HEAD")
+        git(project, "checkout", "-qb", "different-target", merged)
+        git(project, "merge", "--no-ff", "-qm", "unpublished merge", local)
+        unpublished = git(project, "rev-parse", "HEAD")
+        git(project, "checkout", "-q", self.branch)
+        self.pr_state(state="MERGED", source_commit=local, merge_commit=unpublished)
+        self.assertIn("remote PR target does not contain", pending.settle(project, self.evidence, checkpoint, observation))
+        self.pr_state(state="MERGED", source_commit=source, merge_commit=merged)
+        self.assertEqual("", pending.settle(project, self.evidence, checkpoint, observation))
+        self.assertEqual([], pending.outstanding(project, self.evidence))
+
     def test_new_commit_case_with_declared_commit_push_and_pr(self):
         commit = {"checkpoint": "publication.commit"}
         pending.record_pending(self.project, self.evidence, [commit, self.push, self.pr])
