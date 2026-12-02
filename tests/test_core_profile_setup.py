@@ -96,6 +96,50 @@ class CoreProfileSetupTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             parser.parse_args(["--profile", "invalid"])
 
+    def test_target_profile_core_does_not_mutate_global_claude_settings(self) -> None:
+        from unittest.mock import patch
+
+        import support.setup_agent_hooks_impl as impl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "small-repo"
+            project.mkdir()
+            calls: list[tuple[Path, str]] = []
+
+            def _fake_global_profile(target: Path, profile: str, *, dry_run: bool) -> dict:
+                calls.append((target, profile))
+                return {"tool": "claude", "hook": f"env.{PROFILE_ENV_KEY}", "status": "ok", "path": str(target)}
+
+            with (
+                patch.object(sys, "argv", ["setup-agent-hooks", "--target", str(project), "--profile", "core", "--dry-run"]),
+                patch.object(impl, "_has_claude", return_value=True),
+                patch.object(impl, "_has_codex", return_value=False),
+                patch.object(impl, "_has_agy", return_value=False),
+                patch.object(impl, "_has_grok", return_value=False),
+                patch.object(impl, "ensure_stable_launcher", return_value=[]),
+                patch.object(impl, "configure_maintenance_scheduler", return_value=[]),
+                patch.object(impl, "configure_claude", return_value=[]),
+                patch.object(impl, "configure_target_projects", return_value=[]),
+                patch.object(impl, "print_results"),
+                patch("support.core_profile_setup.configure_claude_workflow_profile", side_effect=_fake_global_profile),
+            ):
+                impl._main()
+            self.assertEqual(calls, [])
+
+            # Without --target, global Claude profile IS updated
+            with (
+                patch.object(sys, "argv", ["setup-agent-hooks", "--runtime", "claude", "--profile", "core", "--dry-run"]),
+                patch.object(impl, "_has_claude", return_value=True),
+                patch.object(impl, "ensure_stable_launcher", return_value=[]),
+                patch.object(impl, "configure_claude", return_value=[]),
+                patch.object(impl, "configure_target_projects", return_value=[]),
+                patch.object(impl, "print_results"),
+                patch("support.core_profile_setup.configure_claude_workflow_profile", side_effect=_fake_global_profile),
+            ):
+                impl._main()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][1], "core")
+
 
 if __name__ == "__main__":
     unittest.main()

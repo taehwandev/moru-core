@@ -71,6 +71,34 @@ def edited_paths(payload: dict) -> list[Path]:
     return [Path(p) if Path(p).is_absolute() else cwd / p for p in paths if isinstance(p, str) and p]
 
 
+def _is_core_profile_for_evidence(evidence: Path, payload: dict) -> bool:
+    try:
+        from workflow_core_profile import is_core_profile
+    except ImportError:
+        return False
+    project: Path | None = None
+    try:
+        preflight = json.loads(evidence.read_text(encoding="utf-8"))
+        raw_project = preflight.get("project")
+        if isinstance(raw_project, str) and raw_project.strip():
+            project = Path(raw_project)
+    except (OSError, ValueError, TypeError):
+        project = None
+    if project is None:
+        raw_cwd = str(payload.get("cwd") or "").strip()
+        project = Path(raw_cwd) if raw_cwd else None
+    return is_core_profile(project=project)
+
+
+def _format_reused_takeaways(takeaways: list[str]) -> str:
+    cleaned = [str(item).strip() for item in takeaways if str(item).strip()]
+    if not cleaned:
+        return ""
+    lines = ["Moru reused doc takeaways (unchanged since earlier read in this session):"]
+    lines.extend(f"- {item}" for item in cleaned[:6])
+    return "\n".join(lines)
+
+
 def delivery_text(payload: dict, evidence_for, read_in_context=None, *,
                   closeout: bool = False, agy: bool = False) -> str:
     """The unread required docs to show with this edit, or "" (also on any failure).
@@ -87,6 +115,8 @@ def delivery_text(payload: dict, evidence_for, read_in_context=None, *,
     try:
         evidence = _session_run(payload, evidence_for)
         if evidence is None:
+            return ""
+        if _is_core_profile_for_evidence(evidence, payload):
             return ""
         if agy:
             from support.native_doc_transcript import agy_redelivery
@@ -145,22 +175,32 @@ def _deliver(payload: dict, evidence: Path, read_in_context, closeout: bool, *, 
         # A reuse proof carries no time; compaction may have evicted it.
         reuse = {} if plan["had_previous"] else required_doc_reuse(evidence)
         reused = set(reuse.get("reused") or [])
-        if agy:
+        takeaway_note = ""
+        compacted = bool(reused) and _compacted_before(transcript)
+        if compacted:
+            takeaways = list(reuse.get("takeaways") or [])
+            if takeaways:
+                # Replay compact recorded takeaways instead of re-dumping up to 9KB of full markdown.
+                takeaway_note = _format_reused_takeaways(takeaways)
+            else:
+                reused = set()
+        if agy and not takeaway_note:
             from support.native_doc_transcript import agy_prepared_delivery
 
             text = agy_prepared_delivery(evidence, transcript, rules, docs, plan,
                                          MAX_INLINE_DOC_BYTES, MAX_DELIVERY_BYTES, reused=reused)
             if text is not None:
                 return text
-        if reused and _compacted_before(transcript):
-            reused = set()
         docs = [doc for doc in docs if doc not in reused]
         texts = _read_docs(rules, docs)
         read = (read_in_context or _read_in_context)(transcript, rules, texts)
         pending = [doc for doc in docs if doc not in read]
         redeliveries = int(plan["redeliveries"]) + (1 if plan["had_previous"] and pending else 0)
         _write_marker(marker, pending, plan["offset"], redeliveries)
-        return _render(texts, pending, rules)
+        rendered = _render(texts, pending, rules)
+        if takeaway_note and rendered:
+            return f"{takeaway_note}\n\n{rendered}"
+        return rendered or takeaway_note
     except (OSError, ValueError, KeyError, TypeError):
         return ""
 

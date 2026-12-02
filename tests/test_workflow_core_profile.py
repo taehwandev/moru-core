@@ -38,6 +38,7 @@ from workflow_core_profile import (  # noqa: E402
     compact_pretool_reason,
     core_automatic_gates,
     core_tier_for_command,
+    detect_project_workflow_profile,
     format_compact_verdict,
     is_compact_output,
     is_core_profile,
@@ -282,6 +283,68 @@ class ObservedTestAutoPromotionTests(unittest.TestCase):
         self.assertIsNone(promoted)
         self.assertEqual(len(errs), 1)
         self.assertIn("malformed", errs[0])
+
+
+class ProjectMarkerAutoDetectionTests(unittest.TestCase):
+    def test_detects_managed_core_marker_for_repo_subdirs_and_cli_project(self) -> None:
+        from support.core_profile_setup import install_core_checklist
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "core-repo"
+            root.mkdir()
+            (root / ".git").mkdir()
+            install_core_checklist(root, REPO_ROOT, dry_run=False)
+            subdir = root / "src" / "pkg"
+            subdir.mkdir(parents=True)
+
+            self.assertEqual(detect_project_workflow_profile(root), "core")
+            self.assertEqual(detect_project_workflow_profile(subdir), "core")
+            self.assertEqual(active_workflow_profile({}, project=root), "core")
+            self.assertTrue(is_core_profile({}, project=subdir))
+            self.assertTrue(is_compact_output({}, project=root))
+
+            # Explicit env override always wins over repo marker
+            self.assertEqual(
+                active_workflow_profile({"MORU_WORKFLOW_PROFILE": "standard"}, project=root),
+                "standard",
+            )
+            self.assertFalse(is_core_profile({"MORU_WORKFLOW_PROFILE": "standard"}, project=root))
+
+            # Cross-cwd --project CLI flag activates core & compact output without global env
+            clean_env = {k: v for k, v in os.environ.items() if k not in {"MORU_WORKFLOW_PROFILE", "MORU_COMPACT_HOOKS"}}
+            with (
+                patch.dict(os.environ, clean_env, clear=True),
+                patch.object(sys, "argv", ["agent-hook.py", "start", "--project", str(root)]),
+            ):
+                self.assertEqual(active_workflow_profile(), "core")
+                self.assertTrue(is_core_profile())
+                self.assertTrue(is_compact_output())
+
+    def test_ignores_unmanaged_marker_and_stops_at_git_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp) / "parent"
+            parent.mkdir()
+            (parent / "AGENTS.md").write_text(
+                "<!-- BEGIN MANAGED MORU CORE ROUTING -->\n<!-- moru-profile: core -->\n<!-- END MANAGED MORU CORE ROUTING -->\n",
+                encoding="utf-8",
+            )
+            # Child repo with its own .git MUST NOT inherit parent's core marker
+            child = parent / "child-repo"
+            child.mkdir()
+            (child / ".git").mkdir()
+            self.assertIsNone(detect_project_workflow_profile(child))
+            self.assertEqual(active_workflow_profile({}, project=child), "standard")
+
+            # Prose mention outside managed markers MUST NOT trigger core
+            prose_repo = Path(tmp) / "prose-repo"
+            prose_repo.mkdir()
+            (prose_repo / ".git").mkdir()
+            (prose_repo / "AGENTS.md").write_text(
+                "# Notes\nExample marker: <!-- moru-profile: core -->\n",
+                encoding="utf-8",
+            )
+            self.assertIsNone(detect_project_workflow_profile(prose_repo))
+            self.assertEqual(active_workflow_profile({}, project=prose_repo), "standard")
 
 
 if __name__ == "__main__":

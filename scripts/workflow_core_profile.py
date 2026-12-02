@@ -12,11 +12,19 @@ tests/test_workflow_core_profile.py.
 from __future__ import annotations
 
 import os
+import re
+import sys
 from collections.abc import Mapping
+from pathlib import Path
 
 
 WORKFLOW_PROFILE_ENV = "MORU_WORKFLOW_PROFILE"
 COMPACT_HOOKS_ENV = "MORU_COMPACT_HOOKS"
+MANAGED_ROUTING_BEGIN = "<!-- BEGIN MANAGED MORU CORE ROUTING -->"
+MANAGED_ROUTING_END = "<!-- END MANAGED MORU CORE ROUTING -->"
+_PROFILE_MARKER_RE = re.compile(r"<!--\s*moru-profile:\s*(core|standard|advanced)\s*-->", re.IGNORECASE)
+_MAX_PARENT_HOPS = 6
+_MAX_AGENTS_READ_BYTES = 65536
 
 VALID_PROFILES = frozenset({"core", "standard", "advanced"})
 CORE_TIERS = ("lookup", "change", "publish")
@@ -52,21 +60,101 @@ CORE_TEST_GATE = "tests"
 CORE_SOURCE_DOCS_GATE = "source docs"
 
 
-def active_workflow_profile(env: Mapping[str, str] | None = None) -> str:
-    """Return active profile (`core`, `standard`, or `advanced`); default `standard`."""
+def _extract_managed_profile_marker(text: str) -> str | None:
+    """Read `<!-- moru-profile: ... -->` only inside the managed Moru routing block."""
+    start = text.find(MANAGED_ROUTING_BEGIN)
+    if start == -1:
+        return None
+    end = text.find(MANAGED_ROUTING_END, start + len(MANAGED_ROUTING_BEGIN))
+    if end == -1:
+        return None
+    match = _PROFILE_MARKER_RE.search(text[start:end])
+    if not match:
+        return None
+    candidate = match.group(1).strip().lower()
+    return candidate if candidate in VALID_PROFILES else None
+
+
+def detect_project_workflow_profile(project: Path | str | None = None) -> str | None:
+    """Detect repo-local profile marker from `<repo>/AGENTS.md` without escaping `.git`."""
+    try:
+        current = Path(project).expanduser().resolve() if project is not None else Path.cwd().resolve()
+    except OSError:
+        return None
+    if current.is_file():
+        current = current.parent
+    if not current.is_dir():
+        return None
+    for _ in range(_MAX_PARENT_HOPS):
+        agents_file = current / "AGENTS.md"
+        if agents_file.is_file():
+            try:
+                with agents_file.open("rb") as handle:
+                    raw = handle.read(_MAX_AGENTS_READ_BYTES).decode("utf-8", errors="ignore")
+            except OSError:
+                raw = ""
+            found = _extract_managed_profile_marker(raw)
+            if found:
+                return found
+        if (current / ".git").exists() or current.parent == current:
+            break
+        current = current.parent
+    return None
+
+
+def _infer_cli_project(argv: list[str] | None = None) -> str | None:
+    """Extract `--project <path>` from CLI argv for cross-cwd hook invocations."""
+    args = sys.argv[1:] if argv is None else argv
+    for index, token in enumerate(args):
+        if token == "--project" and index + 1 < len(args):
+            return args[index + 1]
+        if token.startswith("--project="):
+            value = token.split("=", 1)[1].strip()
+            if value:
+                return value
+    return None
+
+
+def active_workflow_profile(
+    env: Mapping[str, str] | None = None,
+    *,
+    project: Path | str | None = None,
+) -> str:
+    """Return active profile (`core`, `standard`, or `advanced`); default `standard`.
+
+    Precedence: explicit `MORU_WORKFLOW_PROFILE` env > repo `AGENTS.md` marker > `standard`.
+    """
     source = os.environ if env is None else env
     raw = str(source.get(WORKFLOW_PROFILE_ENV) or "").strip().lower()
-    return raw if raw in VALID_PROFILES else "standard"
+    if raw in VALID_PROFILES:
+        return raw
+    if project is not None:
+        detected = detect_project_workflow_profile(project)
+        if detected:
+            return detected
+    elif env is None:
+        detected = detect_project_workflow_profile(_infer_cli_project())
+        if detected:
+            return detected
+    return "standard"
 
 
-def is_core_profile(env: Mapping[str, str] | None = None) -> bool:
-    return active_workflow_profile(env) == "core"
+def is_core_profile(
+    env: Mapping[str, str] | None = None,
+    *,
+    project: Path | str | None = None,
+) -> bool:
+    return active_workflow_profile(env, project=project) == "core"
 
 
-def is_compact_output(env: Mapping[str, str] | None = None) -> bool:
-    source = os.environ if env is None else env
-    if is_core_profile(source):
+def is_compact_output(
+    env: Mapping[str, str] | None = None,
+    *,
+    project: Path | str | None = None,
+) -> bool:
+    if is_core_profile(env, project=project):
         return True
+    source = os.environ if env is None else env
     raw = str(source.get(COMPACT_HOOKS_ENV) or "").strip().lower()
     return raw in {"1", "true", "yes"}
 

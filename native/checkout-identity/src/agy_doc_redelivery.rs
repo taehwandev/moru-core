@@ -42,6 +42,9 @@ impl AgyDocDelivery {
         if evidence.file_name()?.to_str()? != "preflight.json" {
             return None;
         }
+        if is_core_profile_for_evidence(evidence, payload) {
+            return Some(json!({"text": ""}));
+        }
         let transcript = Path::new(payload.get("transcript")?.as_str()?);
         bounded_transcript(transcript)?;
         let marker = evidence.with_file_name(MARKER);
@@ -79,6 +82,9 @@ impl AgyDocDelivery {
         let evidence = Path::new(payload.get("evidence")?.as_str()?);
         if evidence.file_name()?.to_str()? != "preflight.json" {
             return None;
+        }
+        if is_core_profile_for_evidence(evidence, payload) {
+            return Some(json!({"text": ""}));
         }
         let plan = payload.get("plan")?;
         if plan.get("action")?.as_str()? != "deliver" {
@@ -120,6 +126,34 @@ impl AgyDocDelivery {
     }
 }
 
+fn is_core_profile_for_evidence(evidence: &Path, payload: &Value) -> bool {
+    let project = fs::read_to_string(evidence)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("project")?.as_str().map(PathBuf::from))
+        .or_else(|| payload.get("cwd").and_then(Value::as_str).map(PathBuf::from));
+    crate::workflow_core_profile::WorkflowCoreProfile::is_core_profile(None, project.as_deref())
+}
+
+fn format_reused_takeaways(payload: &Value) -> String {
+    let Some(items) = payload.get("reused_takeaways").and_then(Value::as_array) else {
+        return String::new();
+    };
+    let cleaned: Vec<&str> = items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(6)
+        .collect();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let mut lines = vec!["Moru reused doc takeaways (unchanged since earlier read in this session):".to_owned()];
+    lines.extend(cleaned.into_iter().map(|s| format!("- {s}")));
+    lines.join("\n")
+}
+
 fn delivery_docs(payload: &Value, transcript: &Path, plan: &Value) -> Option<Value> {
     let docs = payload.get("docs")?;
     let Some(reused) = payload.get("reused") else {
@@ -136,7 +170,7 @@ fn delivery_docs(payload: &Value, transcript: &Path, plan: &Value) -> Option<Val
         .iter()
         .map(Value::as_str)
         .collect::<Option<HashSet<_>>>()?;
-    if DocTranscript::compacted(transcript)? {
+    if DocTranscript::compacted(transcript)? && format_reused_takeaways(payload).is_empty() {
         return Some(docs.clone());
     }
     let docs = docs
@@ -204,11 +238,21 @@ fn prepare(
             render_docs.push(json!({"name": name, "text": text, "path": path.to_str()?}));
         }
     }
-    let text = DocDeliveryText::render(&json!({
+    let rendered = DocDeliveryText::render(&json!({
         "docs": render_docs,
         "inline_limit": payload.get("inline_limit")?,
         "total_limit": payload.get("total_limit")?,
     }))?;
+    let takeaway_note = if DocTranscript::compacted(transcript).unwrap_or(false) {
+        format_reused_takeaways(payload)
+    } else {
+        String::new()
+    };
+    let text = match (takeaway_note.is_empty(), rendered.is_empty()) {
+        (false, false) => format!("{takeaway_note}\n\n{rendered}"),
+        (false, true) => takeaway_note,
+        _ => rendered,
+    };
     let count = plan.get("redeliveries")?.as_i64()?.checked_add(i64::from(
         plan.get("had_previous")?.as_bool()? && !pending.is_empty(),
     ))?;

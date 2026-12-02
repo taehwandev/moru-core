@@ -1795,7 +1795,17 @@ def _isolated_checkout_verdict(
             "This is a publication command that a successful finish "
             f"authorized for this session{_admission.cross_checkout_note()}."
         )
-    sprawl_reason = sprawl_deny(tool, payload, root, cwd, session_id)
+    from claude_pretool_guard_layers import run_optional_denial, should_skip_optional_sprawl
+
+    sprawl_reason = (
+        None
+        if should_skip_optional_sprawl(root)
+        else run_optional_denial(
+            "file_sprawl_budget",
+            lambda: sprawl_deny(tool, payload, root, cwd, session_id),
+            on_error=_gate_internal_error,
+        )
+    )
     if sprawl_reason:
         return deny(sprawl_reason, "file_sprawl_budget")
     # A missing adapter module is a broken install, not a policy violation. This
@@ -3012,6 +3022,7 @@ def _scope_firewall_denial(payload: dict) -> tuple[str, str] | None:
 
 def _decide_with_scope_firewall(payload: dict) -> int:
     """Run existing gate checks first, then apply opt-in ScopeFirewall on non-denied calls."""
+    from claude_pretool_guard_layers import run_optional_denial
 
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
@@ -3021,7 +3032,11 @@ def _decide_with_scope_firewall(payload: dict) -> int:
         sys.stdout.write(raw_output)
         sys.stdout.flush()
         return verdict
-    denial = _scope_firewall_denial(payload)
+    denial = run_optional_denial(
+        "scope_firewall",
+        lambda: _scope_firewall_denial(payload),
+        on_error=_gate_internal_error,
+    )
     if denial is not None:
         reason, code = denial
         return deny(reason, code=code)
@@ -3032,12 +3047,13 @@ def _decide_with_scope_firewall(payload: dict) -> int:
 
 
 def decide(payload: dict) -> int:
-    """Answer one tool call; the gate's own failure allows, visibly.
+    """Answer one tool call; hard safety guards never fail-open on optional-layer crashes.
 
-    A bug in the gate is not a policy violation, so it never blocks work. It
-    used to allow silently, which hid every crash; now the agent is told, the
-    user sees it, and one content-free lesson is recorded for repair.
+    Optional/advisory layers (`hidden_worker`, `unread_required_docs`,
+    `scope_firewall`) are fault-isolated via `claude_pretool_guard_layers` so
+    an exception in them skips only that optional layer and still runs `_decide`.
     """
+    from claude_pretool_guard_layers import run_optional_advisory, run_optional_denial
 
     _PENDING_WARNINGS.clear()
     _PENDING_CONTEXT.clear()
@@ -3047,10 +3063,18 @@ def decide(payload: dict) -> int:
         _AUTO_START["note"] = ""
     try:
         payload = _with_codex_exec_workdir(payload)
-        hidden = _hidden_worker_denial(payload)
+        hidden = run_optional_denial(
+            "hidden_worker",
+            lambda: _hidden_worker_denial(payload),
+            on_error=_gate_internal_error,
+        )
         if hidden:
             return deny(hidden, code="moru_hidden_worker")
-        _queue_unread_required_docs(payload)
+        run_optional_advisory(
+            "unread_required_docs",
+            lambda: _queue_unread_required_docs(payload),
+            on_error=_gate_internal_error,
+        )
         if os.environ.get("MORU_SCOPE_FIREWALL") == "1":
             return _decide_with_scope_firewall(payload)
         return _decide(payload)

@@ -621,15 +621,7 @@ def _hook_summary_from_preflight(path: Path) -> list[str]:
             lines.append(f"Required knowledge ({len(reuse['unread'])} required docs; "
                          "no matching history proof, not proof of unread context):")
             lines.extend(f"  {doc}" for doc in reuse["unread"])
-        lines.append(
-            "Reading boundary: reference docs are on demand, not a recursive reading queue; "
-            "reuse complete readings while unchanged and available in context; "
-            "missing history proof does not require another read. "
-            "Expand only for an unresolved in-scope question; bound output, recover truncated "
-            "ranges, locate uncertain paths with rg --files."
-        )
-        lines.append(f"Checkpoint input: objective max {MAX_TEXT} Unicode characters; "
-                     "checkpoint --work-template prints minimal JSON.")
+        lines.extend(_reading_boundary_lines(bool(reuse["unread"]), guidance_reused))
     lines.extend(_project_route_doc_lines(path, payload, shown_takeaways))
     lines.extend(_doc_takeaway_prompt_lines(route))
     if route.get("command") == "analysis":
@@ -676,26 +668,46 @@ def _hook_summary_from_preflight(path: Path) -> list[str]:
             "the exact publication inputs with --strict before push; never disable the hook."
         )
     lines.extend(_common_guidance_lines(route, path, payload, required, guidance_reused))
-    if conditional:
+    if conditional and not guidance_reused:
         lines.append(f"Conditional hooks: {conditional}")
     gates = [gate for gate in (route.get("gates") or []) if isinstance(gate, str)]
     if "review" in required or "review hook" in gates:
         flags = required_review_evidence_flags(gates)
         lines.extend(_review_prerequisite_lines(gates))
-        lines.append(review_shape_line(flags))
+        if not guidance_reused:
+            lines.append(review_shape_line(flags))
         lines.extend(_closeout_reuse_lines(guidance_reused))
-    elif "review" in conditional:
+    elif "review" in conditional and not guidance_reused:
         lines.append(
             "Conditional review: review only if a diff is created or a commit is requested "
             "(fields: review --help); none for no-diff cleanup."
         )
-    lines.extend(_closeout_gate_lines(gates))
+    lines.extend(_closeout_gate_lines(gates, reused=guidance_reused))
     lines.extend(_gate_batch_guidance_lines(gates, guidance_reused))
-    lines.extend(_structured_gate_field_lines(gates, route))
+    lines.extend(_structured_gate_field_lines(gates, route, reused=guidance_reused))
     if "retrospective check" in gates:
         from agent_block_lessons import retrospective_guidance_line
         lines.extend(filter(None, [retrospective_guidance_line(payload.get("global_lessons") or {})]))
     return lines
+
+
+def _reading_boundary_lines(has_unread: bool, guidance_reused: bool) -> list[str]:
+    """Emit static reading/checkpoint guidance only when not already reused in this session."""
+    result: list[str] = []
+    if has_unread or not guidance_reused:
+        result.append(
+            "Reading boundary: reference docs are on demand, not a recursive reading queue; "
+            "reuse complete readings while unchanged and available in context; "
+            "missing history proof does not require another read. "
+            "Expand only for an unresolved in-scope question; bound output, recover truncated "
+            "ranges, locate uncertain paths with rg --files."
+        )
+    if not guidance_reused:
+        result.append(
+            f"Checkpoint input: objective max {MAX_TEXT} Unicode characters; "
+            "checkpoint --work-template prints minimal JSON."
+        )
+    return result
 
 
 def _common_guidance_lines(route, path, payload, required, reused):
@@ -866,7 +878,7 @@ def _closeout_record_gates(gates: list[str]) -> list[str]:
     return [gate for gate in tail if gate not in _NON_RECORDED_CLOSEOUT_GATES]
 
 
-def _closeout_gate_lines(gates: list[str]) -> list[str]:
+def _closeout_gate_lines(gates: list[str], *, reused: bool = False) -> list[str]:
     """Advertise closeout gates that otherwise look like post-finish work."""
 
     lines = []
@@ -875,10 +887,13 @@ def _closeout_gate_lines(gates: list[str]) -> list[str]:
                      "review when reviewed bytes are unchanged; record no separate gate.")
     closeout = [gate for gate in _closeout_record_gates(gates) if gate != "retrospective check"]
     if "retrospective check" in gates:
-        lines.append("Retrospective: explicitly record the existing `retrospective check` (finish --retrospective-record accepts its fields after review) even on "
-                     "success. Compare agreed requirements/Q&A, ticket/plan, execution, checks and "
-                     "delivered result using current evidence; explain the first divergence and "
-                     "why later checks missed it, or why the chain held. Missing is not no gap.")
+        if reused:
+            lines.append("Retrospective: record `retrospective check` via `finish --retrospective-record`.")
+        else:
+            lines.append("Retrospective: explicitly record the existing `retrospective check` (finish --retrospective-record accepts its fields after review) even on "
+                         "success. Compare agreed requirements/Q&A, ticket/plan, execution, checks and "
+                         "delivered result using current evidence; explain the first divergence and "
+                         "why later checks missed it, or why the chain held. Missing is not no gap.")
     if closeout:
         when = "after the review hook passes" if "review hook" in gates else "before finish"
         handoff = (
@@ -926,7 +941,9 @@ def _plain_gate_record_lines(gates: list[str]) -> list[str]:
     ]
 
 
-def _structured_gate_field_lines(gates: list[str], route: dict | None = None) -> list[str]:
+def _structured_gate_field_lines(
+    gates: list[str], route: dict | None = None, *, reused: bool = False
+) -> list[str]:
     """State which gates need named fields, and which fields.
 
     Recording a gate looked like writing a sentence, but several gates reject
@@ -943,6 +960,9 @@ def _structured_gate_field_lines(gates: list[str], route: dict | None = None) ->
     ]
     if not required:
         return []
+    if reused:
+        summary = "; ".join(f"{gate}({', '.join(fields)})" for gate, fields in required)
+        return [f"Gate fields (reused; gate-batch --template for full shape): {summary}"]
     lines = [
         "Gates requiring named fields (--field name=value). "
         'gate-batch --gate-record shape: [{"gate":"<active gate>",'

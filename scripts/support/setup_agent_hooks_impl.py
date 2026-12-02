@@ -160,7 +160,7 @@ def _main() -> None:
             launcher_path=stable_launcher_path(),
             spill_available=spill_available,
         )
-        if args.profile:
+        if args.profile and not args.target:
             from support.core_profile_setup import configure_claude_workflow_profile
 
             results.append(

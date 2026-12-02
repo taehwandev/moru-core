@@ -49,6 +49,7 @@ mod completion_progress;
 mod completion_quality;
 mod completion_requirements;
 mod codex_statusline;
+mod core_profile_cli;
 mod discovery_candidates;
 mod discovery_fs;
 mod discovery_groups;
@@ -78,6 +79,9 @@ mod local_delivery_observation;
 mod local_delivery_prepare;
 mod local_delivery_search;
 mod mailbox_process;
+mod observed_tests;
+mod pretool_guard_layers;
+mod workflow_core_profile;
 mod mailbox_state;
 mod mailbox_status_process;
 mod mailbox_status_state;
@@ -289,6 +293,7 @@ fn main() {
     }
     behavior_trace_process::BehaviorTraceProcess::dispatch(&args);
     worker_completion_process::WorkerCompletionProcess::dispatch(&args);
+    core_profile_cli::CoreProfileCli::dispatch(&args);
 
     if let Some(code) = direct_dispatch(&launcher, &args) {
         exit(code);
