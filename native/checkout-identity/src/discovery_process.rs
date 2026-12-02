@@ -55,17 +55,35 @@ fn discover(launcher: &OsString, args: &[OsString], probe: bool) -> Option<(Valu
     let mut registry_stdin = false;
     let mut words = args.iter();
     while let Some(word) = words.next() {
-        match word.to_str()? {
-            "--request" if request.is_none() => request = Some(words.next()?.to_str()?.to_owned()),
-            "--cwd" => cwd = PathBuf::from(words.next()?),
-            "--registry" => registry = Some(PathBuf::from(words.next()?)),
-            "--search-root" => roots.push(PathBuf::from(words.next()?)),
-            "--max-depth" => depth = words.next()?.to_str()?.parse::<i32>().ok()?.max(0) as usize,
-            "--include-default-search-roots" => defaults = true,
-            "--no-default-search-roots" => no_defaults = true,
-            "--registry-stdin" if probe => registry_stdin = true,
+        let word = word.to_str()?;
+        let (flag, attached) = match word.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (word, None),
+        };
+        let mut value = || {
+            attached.map(std::ffi::OsStr::new).or_else(|| {
+                let next = words.next()?;
+                // Leave option-like values to argparse unless explicitly attached.
+                // A separate negative integer is valid for --max-depth.
+                let text = next.to_str()?;
+                (text == "-" || !text.starts_with('-') || text.parse::<i32>().is_ok())
+                    .then_some(next.as_os_str())
+            })
+        };
+        match flag {
+            "--request" => request = Some(value()?.to_str()?.to_owned()),
+            "--cwd" => cwd = PathBuf::from(discovery_path(value()?)),
+            "--registry" => {
+                let path = value()?;
+                registry = (!path.is_empty()).then(|| PathBuf::from(path));
+            }
+            "--search-root" => roots.push(PathBuf::from(discovery_path(value()?))),
+            "--max-depth" => depth = value()?.to_str()?.parse::<i32>().ok()?.max(0) as usize,
+            "--include-default-search-roots" if attached.is_none() => defaults = true,
+            "--no-default-search-roots" if attached.is_none() => no_defaults = true,
+            "--registry-stdin" if probe && attached.is_none() => registry_stdin = true,
             "--format" => {
-                format = words.next()?.to_str()?.to_owned();
+                format = value()?.to_str()?.to_owned();
                 if !["text", "json"].contains(&format.as_str()) {
                     return None;
                 }
@@ -100,6 +118,14 @@ fn discover(launcher: &OsString, args: &[OsString], probe: bool) -> Option<(Valu
         )?,
         format,
     ))
+}
+
+fn discovery_path(value: &std::ffi::OsStr) -> &std::ffi::OsStr {
+    if value.is_empty() {
+        std::ffi::OsStr::new(".")
+    } else {
+        value
+    }
 }
 
 fn ordered(value: Value) -> Value {
