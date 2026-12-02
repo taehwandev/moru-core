@@ -177,7 +177,7 @@ class WorkflowQueryTextTests(unittest.TestCase):
             corpus.mkdir()
             files = {
                 "index.md": "- `positive.md` Repeat\n",
-                "positive.md": "# REPEAT\n## Repeat\n한 repeat repeat\n",
+                "positive.md": "---\r\nignored\r\n---\r\n# REPEAT\r\n## Repeat\r\n한 repeat repeat\r\n",
                 "cutoff.md": "가" * 1999 + "한",
                 "beyond.md": "가" * 2000 + "한",
                 "negative.md": "# Repeat\n",
@@ -192,6 +192,9 @@ class WorkflowQueryTextTests(unittest.TestCase):
                 "probe=search.NativeProbe.request\n"
                 "def observe(*args, **kwargs):\n"
                 "    result=probe(*args, **kwargs)\n"
+                "    if args[1] == 'extract-offline':\n"
+                "        print(args[1], bool(result), file=sys.stderr)\n"
+                "        return {'fields': []} if os.environ.get('REJECT_EXTRACTION') else result\n"
                 "    if args[1] != 'score-offline': return result\n"
                 "    body=args[2]['rows']\n"
                 "    if os.environ.get('REJECT_BATCH') and any('한' in row[1][3] for row in body):\n"
@@ -209,15 +212,17 @@ class WorkflowQueryTextTests(unittest.TestCase):
                                       capture_output=True, timeout=10, check=True)
             rows = {row["path"]: row["score"] for row in json.loads(expected.stdout)}
             self.assertEqual(rows, {"positive.md": 39, "index.md": 3, "cutoff.md": 2})
-            for override in ({}, {"REJECT_BATCH": "1"}):
+            for override in ({}, {"REJECT_BATCH": "1"}, {"REJECT_EXTRACTION": "1"}):
                 actual = subprocess.run(command, env={**env, **override},
                                         capture_output=True, timeout=10, check=True)
                 self.assertEqual(actual.stdout, expected.stdout)
                 batches = [line.split() for line in actual.stderr.decode().splitlines()]
+                self.assertIn(["extract-offline", "True"], batches)
+                batches = [row for row in batches if row[0] != "extract-offline"]
                 self.assertGreater(len(batches), 1)
                 self.assertTrue(all(operation == "score-offline" for operation, _, _ in batches))
                 self.assertTrue(any(count == scored for _, count, scored in batches))
-                self.assertEqual(any(scored == "0" for _, _, scored in batches), bool(override))
+                self.assertEqual(any(scored == "0" for _, _, scored in batches), "REJECT_BATCH" in override)
 
     def test_index_parser_preserves_regex_and_cached_file_read_behavior(self):
         if not NATIVE.is_file():

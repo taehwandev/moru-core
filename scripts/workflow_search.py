@@ -28,6 +28,7 @@ EXPANDED_TERM_WEIGHT = 1
 POLICY_FACET_BASE_SCORE = 1_000
 WIKIMAP_RANK_BASE_SCORE = 500
 _OFFLINE_BATCH_CHARS = 256 * 1024
+_OFFLINE_EXTRACT_CHARS = 32 * 1024
 _SEARCH_PRUNED_DIRECTORIES = frozenset({
     *PRUNED_DIRECTORIES,
     ".wikimap",
@@ -228,32 +229,7 @@ def _native_offline_selection(scored, facets, limit):
 def _legacy_search_rows(root, doc_boosts):
     descriptions = _parse_index_descriptions(root)
 
-    for rel, path in _searchable_markdown_paths(root):
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-
-        title = ""
-        headings: List[str] = []
-        body_lines: List[str] = []
-        in_frontmatter = False
-
-        for i, line in enumerate(text.split("\n")):
-            if i == 0 and line.strip() == "---":
-                in_frontmatter = True
-                continue
-            if in_frontmatter:
-                if line.strip() == "---":
-                    in_frontmatter = False
-                continue
-            if line.startswith("# ") and not title:
-                title = line[2:].strip()
-            elif line.startswith("## ") or line.startswith("### "):
-                headings.append(line.lstrip("#").strip())
-            else:
-                body_lines.append(line)
-
+    for rel, (title, headings, body) in _offline_fields(root):
         index_desc = descriptions.get(rel, "")
         item = {
             "path": rel,
@@ -261,9 +237,62 @@ def _legacy_search_rows(root, doc_boosts):
             "description": index_desc,
             "score": doc_boosts.get(rel, 0),
         }
-        fields = (index_desc.lower(), title.lower(), " ".join(headings).lower(),
-                  " ".join(body_lines)[:2000].lower())
-        yield item, fields
+        yield item, (index_desc.lower(), title.lower(), headings.lower(), body.lower())
+
+
+def _offline_fields(root):
+    native = NativeProbe.available()
+    batch = []
+    size = 0
+    for rel, path in _searchable_markdown_paths(root):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+
+        if batch and size + len(text) + 4 > _OFFLINE_EXTRACT_CHARS:
+            yield from _extract_offline_batch(batch)
+            batch = []
+            size = 0
+        if native and len(text) <= _OFFLINE_EXTRACT_CHARS:
+            batch.append((rel, text))
+            size += len(text) + 4
+        else:
+            yield rel, _python_offline_fields(text)
+    if batch:
+        yield from _extract_offline_batch(batch)
+
+
+def _extract_offline_batch(batch):
+    native = NativeProbe.request("--workflow-query-probe", "extract-offline", {
+        "texts": [text for _, text in batch],
+    })
+    fields = native.get("fields") if native is not None else None
+    if (isinstance(fields, list) and len(fields) == len(batch)
+            and all(isinstance(row, list) and len(row) == 3
+                    and all(isinstance(field, str) for field in row) for row in fields)):
+        yield from ((rel, row) for (rel, _), row in zip(batch, fields))
+        return
+    yield from ((rel, _python_offline_fields(text)) for rel, text in batch)
+
+
+def _python_offline_fields(text):
+    title = ""
+    headings: List[str] = []
+    body_lines: List[str] = []
+    in_frontmatter = False
+    for i, line in enumerate(text.split("\n")):
+        if i == 0 and line.strip() == "---":
+            in_frontmatter = True
+        elif in_frontmatter:
+            in_frontmatter = line.strip() != "---"
+        elif line.startswith("# ") and not title:
+            title = line[2:].strip()
+        elif line.startswith("## ") or line.startswith("### "):
+            headings.append(line.lstrip("#").strip())
+        else:
+            body_lines.append(line)
+    return title, " ".join(headings), " ".join(body_lines)[:2000]
 
 
 def _scored_offline_rows(rows, raw_terms, expanded_terms):
