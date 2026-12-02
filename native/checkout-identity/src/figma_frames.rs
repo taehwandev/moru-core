@@ -5,6 +5,7 @@
 use crate::{atomic_sibling::AtomicSibling, python_input_file::PythonInputFile};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     ffi::CString,
     fs::File,
     io::Read,
@@ -87,16 +88,20 @@ fn check_scale(
     failures: &mut Vec<String>,
 ) -> Option<()> {
     let fields = screen.as_object()?;
-    let path = match fields.get("imagePath") {
-        None | Some(Value::Null) => return Some(()),
-        Some(value) => value.as_str()?,
+    // Non-string JSON values never end with `.png` when formatted by Python.
+    let Some(path) = fields.get("imagePath").and_then(Value::as_str) else {
+        return Some(());
     };
     if !path.ends_with(".png") {
         return Some(());
     }
     let id = match fields.get("id") {
-        None | Some(Value::Null) => "None",
-        Some(id) => id.as_str()?,
+        None | Some(Value::Null) => Cow::Borrowed("None"),
+        Some(Value::String(id)) => Cow::Borrowed(id.as_str()),
+        Some(Value::Bool(true)) => Cow::Borrowed("True"),
+        Some(Value::Bool(false)) => Cow::Borrowed("False"),
+        Some(Value::Number(id)) if id.is_i64() || id.is_u64() => Cow::Owned(id.to_string()),
+        _ => return None,
     };
     let w = &screen["width"];
     let h = &screen["height"];
@@ -152,7 +157,10 @@ pub(super) fn analyze(data: &Value, include_sample: bool) -> Option<Value> {
             .collect::<Option<_>>()?
     };
     let screens = match data.get("screens")? {
-        Value::Null => &[][..],
+        Value::Null | Value::Bool(false) => &[][..],
+        Value::String(screens) if screens.is_empty() => &[],
+        Value::Object(screens) if screens.is_empty() => &[],
+        Value::Number(screens) if screens.as_f64() == Some(0.0) => &[],
         Value::Array(screens) => screens.as_slice(),
         _ => return None,
     };
@@ -206,6 +214,38 @@ pub(super) fn analyze(data: &Value, include_sample: bool) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::smoke_workspace::SmokeWorkspace;
+
+    #[test]
+    fn figma_frames_preserves_legacy_json_validation() {
+        let scratch = SmokeWorkspace::figma(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let mut request = json!({"bundle_root": scratch.path(), "frames": [], "scale": 1.0});
+        let no_frames = "no frame PNG downloaded";
+        let expected = Some(json!({"failures": [no_frames]}));
+        for screens in [json!(false), json!(""), json!({}), json!(-0.0)] {
+            request["screens"] = screens;
+            assert_eq!(analyze(&request, false), expected);
+        }
+
+        request["screens"] = json!([
+            {"imagePath": 42}, {"imagePath": true}, {"imagePath": ["frame.png"]},
+            {"imagePath": {"path": "frame.png"}}
+        ]);
+        assert_eq!(analyze(&request, false), expected);
+
+        request["screens"] = json!([
+            {"id": 42, "imagePath": "frames/number.png"},
+            {"id": false, "imagePath": "frames/bool.png"}
+        ]);
+        let numeric_id = "screen dimensions unavailable for scale check: 42";
+        let boolean_id = "screen dimensions unavailable for scale check: False";
+        assert_eq!(
+            analyze(&request, false),
+            Some(json!({"failures": [no_frames, numeric_id, boolean_id]}))
+        );
+
+        request["screens"] = json!(true);
+        assert_eq!(analyze(&request, false), None);
+    }
 
     #[test]
     fn figma_frames_handles_null_screens_and_boolean_dimensions() {
