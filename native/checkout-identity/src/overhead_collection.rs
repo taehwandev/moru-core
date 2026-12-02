@@ -11,6 +11,7 @@ mod glob;
 use glob::OverheadGlob;
 use std::{
     fs,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
 
@@ -82,7 +83,7 @@ impl OverheadCollection {
         for entry in entries {
             let entry = entry.ok()?;
             let name = entry.file_name();
-            if name.to_str()?.starts_with('.') {
+            if name.as_bytes().starts_with(b".") {
                 continue;
             }
             if !directories || entry.path().is_dir() {

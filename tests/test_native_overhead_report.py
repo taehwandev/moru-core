@@ -158,6 +158,19 @@ class NativeOverheadReportTests(unittest.TestCase):
             self.assertEqual(125,done.returncode)
             self.assertEqual(1,os.lseek(handle.fileno(),0,os.SEEK_CUR))
 
+    def test_cli_ignores_hidden_opaque_names_during_project_glob(self):
+        projects = self.base / "projects"
+        projects.mkdir()
+        (projects / "visible").mkdir()
+        try:
+            os.mkdir(os.fsencode(projects) + b"/.\xff")
+        except OSError as error:
+            self.skipTest(f"fixture filesystem rejects non-UTF-8 names: {error}")
+        argv = [str(self.entry), "overhead-report", "--projects-dir", f"{projects}/*"]
+        done = subprocess.run(argv, env=self.env, cwd=self.project, capture_output=True, timeout=8)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(0, json.loads(done.stdout)["sources"]["transcript_files_in_window"])
+
     def test_unsupported_numeric_inputs_and_environment_decline_atomically(self):
         for rows,hooks in (([self.row(10**30)],{}),([self.row(True)],{}),
                 ([self.row(1<<53)],{}),([],{"x":[math.inf]}),([],{"x":[10**100]})):

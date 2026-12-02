@@ -1,7 +1,7 @@
 //! owner: OverheadGlob; allowed imports: std directory enumeration and path matching;
 //! forbidden imports: writes, subprocesses, recursion through **; callers/tests:
 //! OverheadCollection and report CLI; verification: native/Python project discovery parity.
-use std::{collections::VecDeque, fs, path::PathBuf};
+use std::{collections::VecDeque, fs, os::unix::ffi::OsStrExt, path::PathBuf};
 
 pub(super) struct OverheadGlob;
 impl OverheadGlob {
@@ -33,12 +33,12 @@ impl OverheadGlob {
                         break;
                     };
                     let path = entry.path();
-                    if path.is_dir() {
-                        let name = entry.file_name();
-                        let name = name.to_str()?;
-                        if (include_hidden || !name.starts_with('.')) && pattern.matches(name) {
-                            children.push(path);
-                        }
+                    let name = entry.file_name();
+                    if path.is_dir()
+                        && (include_hidden || !name.as_bytes().starts_with(b"."))
+                        && pattern.matches(name.to_str()?)
+                    {
+                        children.push(path);
                     }
                 }
             }
