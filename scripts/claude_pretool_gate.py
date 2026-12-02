@@ -567,7 +567,10 @@ def deny(reason: str, code: str = "workflow_entry_missing") -> int:
 
     if _AUTO_START["probing"] and not _AUTO_START["code"]:
         _AUTO_START["code"] = code
-    _emit({"permissionDecision": "deny", "permissionDecisionReason": reason})
+    from workflow_core_profile import compact_pretool_reason, is_compact_output
+
+    rendered = compact_pretool_reason("deny", reason, code) if is_compact_output() else reason
+    _emit({"permissionDecision": "deny", "permissionDecisionReason": rendered})
     _learn_block(code)
     return 0
 
@@ -615,7 +618,10 @@ def ask(reason: str, tokens: list[str] | None = None) -> int:
     # sandbox/approval decisions with the runtime; it grants no permission.
     if runtime_name() == "codex" or (tokens and _is_git_deletion(tokens)):
         return allow()
-    return _emit({"permissionDecision": "ask", "permissionDecisionReason": reason})
+    from workflow_core_profile import compact_pretool_reason, is_compact_output
+
+    rendered = compact_pretool_reason("ask", reason) if is_compact_output() else reason
+    return _emit({"permissionDecision": "ask", "permissionDecisionReason": rendered})
 
 
 # Denials the operator decides instead of the gate. A ticketless branch cannot

@@ -43,9 +43,12 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 def print_status(name: str, success: bool, details: list[str]) -> None:
+    from workflow_core_profile import compact_hook_lines, is_compact_output
+
     print(f"{'SUCCESS' if success else 'FAIL'} {name}")
-    for detail in details:
-        print(f"- {detail}")
+    lines = compact_hook_lines(name, success, details) if is_compact_output() else details
+    for detail in lines:
+        print(f"- {detail}" if not detail.startswith(("STATUS:", "NEXT:", "DETAIL:")) else detail)
 
 
 # Installed dependencies are never reviewable work. A new project without a .gitignore would

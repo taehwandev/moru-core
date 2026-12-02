@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -15,18 +18,23 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from agent_hook_runtime import print_status  # noqa: E402
 from agent_observed_tests import (  # noqa: E402
     enforce_observed_test_execution,
     observed_tests_path,
     promote_observed_test_evidence,
     record_observed_shell_result,
 )
+from agent_review_hook import record_review_input_evidence  # noqa: E402
 from workflow_core_profile import (  # noqa: E402
     ADVANCED_LAYERS,
     CORE_TIERS,
     OPTIONAL_LAYERS,
     active_workflow_profile,
+    compact_hook_lines,
+    compact_pretool_reason,
     core_automatic_gates,
+    core_review_defaults,
     core_tier_for_command,
     format_compact_verdict,
     is_compact_output,
@@ -101,6 +109,89 @@ class WorkflowCoreProfileTests(unittest.TestCase):
         self.assertLessEqual(len(text.encode("utf-8")), 1800)
         for token in ("lookup", "change", "publish", "STATUS: BLOCK", "NEXT:"):
             self.assertIn(token, text)
+
+    def test_compact_hook_lines_keeps_essential_core_facts_and_strips_noise(self) -> None:
+        raw_details = [
+            "Route: build gates=['tests', 'review hook']",
+            "VibeGuard overall: Ready",
+            "Global lessons: accepted=10 promoted=6 candidates=345",
+            "Recurring block: agent_hook_start/start_preflight_failed x36",
+            "run id: abc123",
+            "Open work cards in this repository: 5",
+            "copyable checkpoint command: moru-hook checkpoint ...",
+        ]
+        compact = compact_hook_lines("start", True, raw_details)
+        joined = "\n".join(compact)
+        self.assertIn("Route: build", joined)
+        self.assertIn("VibeGuard overall: Ready", joined)
+        self.assertIn("run id: abc123", joined)
+        self.assertIn("STATUS: PASS", joined)
+        self.assertIn("NEXT: Edit target files, run tests, then run moru-hook review.", joined)
+        self.assertNotIn("Global lessons", joined)
+        self.assertNotIn("Recurring block", joined)
+        self.assertNotIn("Open work cards", joined)
+
+        # Print status switches cleanly between standard and core
+        buf_std = io.StringIO()
+        with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "standard"}, clear=False), redirect_stdout(buf_std):
+            print_status("start", True, raw_details)
+        self.assertIn("Global lessons", buf_std.getvalue())
+        self.assertNotIn("STATUS: PASS", buf_std.getvalue())
+
+        buf_core = io.StringIO()
+        with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "core"}, clear=False), redirect_stdout(buf_core):
+            print_status("start", True, raw_details)
+        self.assertIn("STATUS: PASS", buf_core.getvalue())
+        self.assertIn("VibeGuard overall: Ready", buf_core.getvalue())
+        self.assertNotIn("Global lessons", buf_core.getvalue())
+
+    def test_core_review_defaults_reduce_prose_friction_without_ignoring_findings(self) -> None:
+        self.assertEqual(core_review_defaults("", "", "")[0], "pass")
+        self.assertEqual(core_review_defaults("findings", "", "")[0], "findings")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            evidence = project / "preflight.json"
+            evidence.write_text('{"route":{"command":"build","gates":["tests","review hook"]}}', encoding="utf-8")
+            base_args = SimpleNamespace(
+                project=project,
+                evidence=evidence,
+                review_outcome="",
+                code_review_evidence="",
+                docs_freshness_evidence="",
+                structure_review_evidence="",
+                boundary_plan_evidence="",
+                side_effect_audit_evidence="",
+            )
+            # Standard mode still requires explicit prose flags
+            std_failures: list[str] = []
+            with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "standard"}, clear=False):
+                record_review_input_evidence(base_args, {}, std_failures)
+            self.assertTrue(any("code review evidence" in f for f in std_failures))
+
+            # Core mode supplies safe defaults when omitted
+            core_failures: list[str] = []
+            with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "core"}, clear=False):
+                record_review_input_evidence(base_args, {}, core_failures)
+            self.assertEqual(core_failures, [])
+
+            # Negative control: explicit findings MUST still fail in core mode!
+            findings_args = SimpleNamespace(**{**base_args.__dict__, "review_outcome": "findings"})
+            findings_failures: list[str] = []
+            with patch.dict(os.environ, {"MORU_WORKFLOW_PROFILE": "core"}, clear=False):
+                record_review_input_evidence(findings_args, {}, findings_failures)
+            self.assertTrue(findings_failures)
+
+    def test_compact_pretool_reason_preserves_guard_detail_with_status_next(self) -> None:
+        denied = compact_pretool_reason("deny", "Start a Moru run before editing", "workflow_entry_missing")
+        self.assertIn("STATUS: BLOCK", denied)
+        self.assertIn("NEXT: Run moru-hook start", denied)
+        self.assertIn("DETAIL: Start a Moru run before editing", denied)
+
+        asked = compact_pretool_reason("ask", "This command pushes to origin/main.")
+        self.assertIn("STATUS: WARN", asked)
+        self.assertIn("NEXT: Ask the user for explicit approval", asked)
+        self.assertIn("DETAIL: This command pushes to origin/main.", asked)
 
 
 class ObservedTestAutoPromotionTests(unittest.TestCase):

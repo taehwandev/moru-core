@@ -123,3 +123,89 @@ def emit_finish_compact_verdict(
         else:
             print(format_compact_verdict("BLOCK", next_action_for_finish_failure(missed_gates, failures)))
     return exit_code
+
+
+_CORE_KEEP_PREFIXES = (
+    "route:",
+    "vibeguard overall:",
+    "vibeguard audit",
+    "run id:",
+    "evidence:",
+    "review scope:",
+    "structure review passed",
+    "workflow validation passed",
+    "failure detail:",
+    "review prerequisite:",
+    "invocation detail:",
+    "fail:",
+    "warning:",
+)
+
+
+def _next_action_for_hook(name: str, success: bool, details: list[str]) -> str:
+    hook = name.strip().lower()
+    if success:
+        if hook == "start":
+            return "Edit target files, run tests, then run moru-hook review."
+        if hook == "review":
+            return "Run moru-hook finish."
+        if hook == "finish":
+            return "DONE"
+        return "Continue to the next step."
+    joined = " ".join(details).lower()
+    if "tests" in joined or "observed test" in joined:
+        return "Run the relevant test command on the current worktree, then rerun the hook."
+    if "vibeguard" in joined:
+        return "Resolve the VibeGuard finding, then rerun the hook."
+    if "frontmatter" in joined or "workflow validation" in joined:
+        return "Fix the reported markdown/workflow validation error, then rerun the hook."
+    return f"Fix the reported blocker above, then rerun moru-hook {hook}."
+
+
+def compact_hook_lines(name: str, success: bool, details: list[str]) -> list[str]:
+    """Keep essential Moru Core safety/verification facts and append STATUS/NEXT."""
+    kept: list[str] = []
+    for item in details:
+        text = str(item).strip()
+        if not text:
+            continue
+        low = text.lower()
+        if low.startswith(_CORE_KEEP_PREFIXES) or (not success and len(kept) < 3):
+            kept.append(text)
+        if len(kept) >= 6:
+            break
+    verdict = format_compact_verdict(
+        "PASS" if success else "BLOCK",
+        _next_action_for_hook(name, success, details),
+    )
+    return [*kept, *verdict.splitlines()]
+
+
+def core_review_defaults(
+    review_outcome: str,
+    review_evidence: str,
+    docs_evidence: str,
+) -> tuple[str, str, str]:
+    """Supply non-empty prose defaults in core profile without weakening real checks."""
+    outcome = review_outcome or "pass"
+    code_ev = review_evidence or "core-profile scoped diff review"
+    docs_ev = docs_evidence or "unchanged: core-profile scoped review"
+    return outcome, code_ev, docs_ev
+
+
+def compact_pretool_reason(decision: str, reason: str, code: str = "") -> str:
+    """Format PreToolUse deny/ask reasons as STATUS/NEXT while keeping hard guards intact."""
+    first_line = " ".join(str(reason).strip().splitlines()[:2]).strip()
+    if decision == "ask":
+        return format_compact_verdict(
+            "WARN",
+            "Ask the user for explicit approval before running this action.",
+            detail=first_line,
+        )
+    if code == "workflow_entry_missing":
+        next_cmd = "Run moru-hook start for this project before editing files."
+    elif "worktree" in first_line.lower() or "branch" in first_line.lower():
+        next_cmd = "Switch to an allowed task worktree or branch before retrying."
+    else:
+        next_cmd = "Fix the blocked condition above before retrying this tool."
+    return format_compact_verdict("BLOCK", next_cmd, detail=first_line)

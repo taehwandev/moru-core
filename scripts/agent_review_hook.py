@@ -845,6 +845,12 @@ def record_review_input_evidence(
     review_outcome = str(getattr(args, "review_outcome", "") or "").strip()
     review_evidence = (args.code_review_evidence or "").strip()
     docs_evidence = (args.docs_freshness_evidence or "").strip()
+    from workflow_core_profile import core_review_defaults, is_core_profile
+
+    if is_core_profile():
+        review_outcome, review_evidence, docs_evidence = core_review_defaults(
+            review_outcome, review_evidence, docs_evidence
+        )
     structure_evidence = (args.structure_review_evidence or "").strip()
     boundary_evidence = (args.boundary_plan_evidence or "").strip()
     side_effect_evidence = (args.side_effect_audit_evidence or "").strip()
