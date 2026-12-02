@@ -53,20 +53,12 @@ local files. Without execution capability, do not pretend a link alone
 produced an extraction — follow the bundle-consumption path in
 [AI execution modes](ai-execution-modes.md).
 
-## 2. Resolve Only The In-Repo Tool
+## 2. Use The Moru Core Launcher
 
-Find the skill and CLI inside this repository. Do not look for external
-checkouts, sibling repositories, global installs, or environment-variable
-fallback paths.
-
-```bash
-SKILL_DIR="<directory containing this reference>"
-REPO_ROOT=$(git -C "$SKILL_DIR" rev-parse --show-toplevel)
-HANDOFF_CLI="$REPO_ROOT/scripts/figma-handoff/figma-handoff.py"
-```
-
-If `HANDOFF_CLI` does not exist, report the incomplete checkout instead of
-attempting an install.
+Use the installed Moru Core launcher. Its native `figma-handoff` command
+installs the pinned standalone extractor on the first real extraction and
+reuses it thereafter. See the [tool contract](../../../../scripts/figma-handoff/README.md)
+for cache behavior and direct Python use.
 
 ## 3. Confirm The Target And Platform
 
@@ -86,19 +78,17 @@ Prefer a URL containing a `node-id`. Before any real call, validate parsing
 and output locations without a token:
 
 ```bash
-python3 -B "$HANDOFF_CLI" \
+python3 -B "<MORU_ROOT>/scripts/figma-handoff/figma-handoff.py" \
   --url "<FIGMA_URL>" \
   --name "<bundle-name>" \
   --out "<workspace-controlled-output>" \
   --dry-run
 ```
 
-Use `-B` for the canonical CLI and validator so imports do not write bytecode
-into the tool checkout. The tool path and input URL are read operands; real
-bundle writes belong to `--out` or the documented cwd default. Run from the
-target task directory with an explicit output location. Executing the tool
-does not require authoring its repository; unknown scripts/options and actual
-protected output paths retain their normal permission and isolation checks.
+This read-only command leaves the add-on cache untouched. Real bundle writes belong to
+`--out` or the documented cwd default. Run from the target task directory
+with an explicit output location. Unknown options and protected output
+paths retain their normal permission and isolation checks.
 
 A real call requires a token in an environment variable. Never accept a token
 value in chat or command arguments; if absent, guide the user to the [CLI token
@@ -125,7 +115,7 @@ requested change requires them. This bounds collection without relaxing the
 implementation and visual-verification requirements below.
 
 ```bash
-python3 -B "$HANDOFF_CLI" \
+<MORU_LAUNCHER> figma-handoff \
   --url "<FIGMA_URL>" \
   --name "<bundle-name>" \
   --out "<workspace-controlled-output>" \
@@ -298,7 +288,8 @@ Include in the completion report:
 
 ## Completion Conditions
 
-- Executable code, validator, schema, and procedure all use in-repo sources.
+- Extraction uses the Core-pinned release or the documented direct Python
+  command. Validation and schema use the Core sources.
 - No token appears in documents, outputs, or logs, and signed render URLs are
   not repeated into logs. An `--include-image-fills` URL map is sensitive
   short-lived `raw/` output.

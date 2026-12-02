@@ -1,15 +1,16 @@
-//! owner: read-only Figma handoff CLI dry-run ingress; allowed imports: source
-//! guard, UTF-8 profile and pure plan renderer; forbidden imports: extraction,
-//! credential lookup, network and filesystem writes; callers/tests: native alias
-//! and offline dry-run fixtures; verification: argparse-compatible plan output.
+//! owner: Figma handoff CLI ingress; allowed imports: source guard, UTF-8
+//! profile, pure plan renderer and add-on dispatch; forbidden imports:
+//! credential lookup and direct extraction; callers/tests: native alias and
+//! offline dry-run fixtures; verification: plan output and add-on exit status.
 use crate::{
-    figma_process::FigmaProcess, pretool_guard::CallbackGuard, python_encoding::PythonEncoding,
-    text::Text,
+    figma_addon, figma_process::FigmaProcess, pretool_guard::CallbackGuard,
+    python_encoding::PythonEncoding, text::Text,
 };
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
     io::{self, Write},
+    os::unix::process::ExitStatusExt,
 };
 
 struct Plan {
@@ -132,22 +133,54 @@ fn negative_argument(value: &str) -> bool {
 }
 
 pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-    let Some(receipt) = Plan::parse(&args[1..]).and_then(|plan| {
-        CallbackGuard::root(launcher, "git")?;
-        PythonEncoding::utf8().then_some(())?;
-        plan.receipt()
-    }) else {
+    if CallbackGuard::root(launcher, "git").is_none() {
         crate::exec_python(launcher, args)
-    };
-    if let Some(message) = receipt["error"].as_str() {
-        return if writeln!(io::stderr().lock(), "ERROR: {message}").is_ok() {
-            2
-        } else {
-            1
-        };
     }
-    let Some(stdout) = receipt["stdout"].as_str() else {
-        crate::exec_python(launcher, args)
-    };
-    i32::from(io::stdout().lock().write_all(stdout.as_bytes()).is_err())
+    let extra = &args[1..];
+    let receipt = PythonEncoding::utf8()
+        .then(|| Plan::parse(extra).and_then(Plan::receipt))
+        .flatten();
+    if let Some(code) = receipt.as_ref().and_then(write_plan) {
+        return code;
+    }
+    if extra.iter().any(|arg| {
+        arg.to_str().is_some_and(|arg| {
+            arg == "-h"
+                || (arg.len() > 2
+                    && ["--dry-run", "--help"]
+                        .iter()
+                        .any(|flag| flag.starts_with(arg)))
+        })
+    }) {
+        crate::exec_python(launcher, args);
+    }
+    run_addon(extra)
+}
+
+fn write_plan(receipt: &Value) -> Option<i32> {
+    if let Some(message) = receipt["error"].as_str() {
+        return Some(
+            if writeln!(io::stderr().lock(), "ERROR: {message}").is_ok() {
+                2
+            } else {
+                1
+            },
+        );
+    }
+    let stdout = receipt["stdout"].as_str()?;
+    Some(i32::from(
+        io::stdout().lock().write_all(stdout.as_bytes()).is_err(),
+    ))
+}
+
+fn run_addon(args: &[OsString]) -> i32 {
+    match figma_addon::command().and_then(|mut command| command.args(args).status()) {
+        Ok(status) => status
+            .code()
+            .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
+        Err(error) => {
+            eprintln!("figma-handoff: {error}");
+            1
+        }
+    }
 }

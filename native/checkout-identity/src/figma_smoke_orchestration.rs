@@ -1,10 +1,10 @@
 //! owner: invoke the guarded Figma extractor once and inspect its scratch bundle;
-//! allowed imports: scratch workspace, fixed subprocesses, offline Figma inspector;
+//! allowed imports: scratch workspace, pinned add-on dispatch, offline Figma inspector;
 //! forbidden imports: HTTP clients, persistent storage and extractor retries;
 //! callers/tests: Figma live smoke alias and offline process fixtures;
 //! verification: ordered output, receipt fallback and temporary directory cleanup.
 use super::{bundle as smoke_bundle, report_error, Options};
-use crate::{python_json::Number, smoke_workspace::SmokeWorkspace, text::Text};
+use crate::{figma_addon, python_json::Number, smoke_workspace::SmokeWorkspace, text::Text};
 use std::{
     env,
     io::{self, Write},
@@ -54,9 +54,8 @@ fn extract(
     url: &str,
 ) -> io::Result<i32> {
     let scale = Number::float(options.scale);
-    let mut command = Command::new("python3");
+    let mut command = figma_addon::command()?;
     command
-        .arg(root.join("scripts/figma-handoff/figma-handoff.py"))
         .args(["--url", url, "--name", "smoke", "--out"])
         .arg(workspace.path())
         .args(["--scale", &scale, "--token-env", options.name]);

@@ -63,6 +63,7 @@ mod wikimap_search;
 #[path = "dispatch_guardian/mod.rs"]
 mod dispatch_guardian;
 mod dispatch_context;
+mod figma_addon;
 mod figma_coverage;
 mod figma_handoff_entry;
 mod figma_process;

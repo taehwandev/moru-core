@@ -13,6 +13,18 @@ installed skill, or specific AI runtime: Python standard library only, and one
 Moru Core checkout carries both the executable code and its verification
 material.
 
+With the native Moru Core launcher installed, run
+`moru-hook figma-handoff` with the same extraction arguments. The first real
+extraction downloads the pinned [standalone release](https://github.com/getmoru/moru-figma-handoff/releases/tag/v0.1.0),
+verifies the SHA-256 recorded in Core, and installs it under
+`~/.moru/addons/figma-handoff/`. Later calls reuse the installed version. The
+first install uses `curl` and `tar`, and the extractor still requires Python 3.
+Help, dry runs, and `moru-hook figma-validate` do not download the add-on.
+The release defines the standalone `extract` command and archive layout. Core
+owns the release pin, launcher dispatch, smoke checks, and validation schema.
+The direct Python command below remains available for development and
+Python-only Core installations.
+
 The CLI does not generate code. `common/skills/figma-handoff/SKILL.md` owns the
 procedure that selects the target repository and platform and applies the
 handoff this tool produces to a real implementation.

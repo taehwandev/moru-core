@@ -32,6 +32,16 @@ class NativeFigmaValidate(unittest.TestCase):
         self.empty_path.mkdir()
         self.summary = self.base / "summary 한글.json"
 
+    def cache_extractor(self, script):
+        entry = (Path(self.env["HOME"]) / ".moru/addons/figma-handoff"
+                 / "moru-figma-handoff-v0.1.0/moru-figma-handoff")
+        scripts = entry.parent / "scripts"
+        scripts.mkdir(parents=True)
+        (scripts / "figma-handoff.py").write_text(script)
+        entry.write_text('#!/bin/sh\nexec "${0%/*}/scripts/figma-handoff.py" "$@"\n')
+        (scripts / "figma-handoff.py").chmod(0o700)
+        entry.chmod(0o700)
+
     def call(self, args, backend="auto", **overrides):
         env = {**self.env, "MORU_LAUNCHER_BACKEND": backend, **overrides}
         env = {k: v for k, v in env.items() if v is not None}
@@ -132,14 +142,30 @@ class NativeFigmaValidate(unittest.TestCase):
                 expected = invoke(args, "python")
                 self.assertEqual(0, expected.returncode, expected.stderr)
                 self.assertEqual(result(expected), result(invoke(args, PATH=str(self.empty_path))))
-        for args in ([*target, "--dry-run", "--scale", "invalid"], [*target, "--dry-run", "--unexpected"],
-                     [*target, "--token-env", "SYNTHETIC_ABSENT_TOKEN"]):
+        for args in ([*target, "--dry-run", "--scale", "invalid"], [*target, "--dry-run", "--unexpected"]):
             with self.subTest(args=args):
                 expected = invoke(args, "python")
                 self.assertEqual(2, expected.returncode)
                 self.assertEqual(result(expected), result(invoke(args)))
                 self.assertEqual(127, invoke(args, PATH=str(self.empty_path)).returncode)
+        abbreviated = [*target, "--dry"]
+        expected = invoke(abbreviated, "python")
+        self.assertEqual(0, expected.returncode, expected.stderr)
+        self.assertEqual(result(expected), result(invoke(abbreviated)))
+        self.assertFalse((Path(self.env["HOME"]) / ".moru/addons").exists())
         self.assertFalse((self.project / "결과 dir").exists())
+
+    def test_public_handoff_uses_cached_addon_and_preserves_arguments(self):
+        self.cache_extractor("#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 19\n")
+        fake_git = self.empty_path / "git"
+        fake_git.write_text("#!/bin/sh\nexit 97\n")
+        fake_git.chmod(0o700)
+        args = ["--file-key", "FILE", "--node-id", "1-2", "--name", "한글 A / B"]
+        observed = subprocess.run([str(self.entry), "figma-handoff", *args], cwd=self.project,
+                                  env={**self.env, "PATH": str(self.empty_path)},
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
+        self.assertEqual((19, "".join(f"{arg}\n" for arg in ["extract", *args]).encode(), b""),
+                         result(observed))
 
     def test_public_live_smoke_alias_handles_offline_dispatch(self):
         clean = {k: v for k, v in self.env.items() if k not in ("FIGMA_TOKEN", "FIGMA_SMOKE_URL", "MOCK_TOKEN")}
@@ -184,7 +210,7 @@ with Path(os.environ["TEST_LOG"]).open("a") as records:
     print(json.dumps(args), file=records)
 if len(args) == 5 and Path(args[0]).name == "live_smoke.py" and args[1] == "--moru-inspect-bundle":
     os.execv(sys.executable, [sys.executable, *args])
-if not args or Path(args[0]).name != "figma-handoff.py":
+if not args or Path(args[0]).name not in ("figma-handoff.py", "extract"):
     sys.exit(94)
 root = Path(args[args.index("--out") + 1])
 assert root.is_dir()
@@ -197,6 +223,7 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
     (root / "smoke/frames/link.png").symlink_to("1.png")
 ''')
         stub.chmod(0o700)
+        self.cache_extractor(stub.read_text())
         url = "https://example.invalid/synthetic"
         for quick, status in ((False, "success"), (True, "success"), (False, "fail"), (True, "compat")):
             args = ["--token-env", "MOCK_TOKEN", "--scale", "1.25", "--url", url] + (["--quick"] if quick else [])
@@ -217,7 +244,7 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
             self.assertEqual(2 if status == "compat" else 1, len(records))
             child = records[0]
             out = Path(child[child.index("--out") + 1])
-            self.assertEqual([str(live_smoke.TOOL), "--url", url, "--name", "smoke", "--out", str(out),
+            self.assertEqual(["extract", "--url", url, "--name", "smoke", "--out", str(out),
                               "--scale", "1.25", "--token-env", "MOCK_TOKEN"] +
                              ([] if quick else ["--export-assets"]), child)
             self.assertFalse(out.exists())
