@@ -109,6 +109,15 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
         self.parity(["--request", "mixedcase", "--cwd", str(self.workspace), "--format", "json"],
                     MORU_STATE_HOME="\x1c" + str(state) + "\x1f")
 
+    def test_equals_arguments_use_discovery_without_python(self):
+        project = self.project_at("alpha")
+        registry = self.base / "registry.json"
+        registry.write_text("{\"projects\":[]}")
+        done = self.parity(["--request=alpha", f"--cwd={self.workspace}",
+                            f"--registry={registry}", f"--search-root={self.workspace}",
+                            "--max-depth=1", "--format=json"])
+        self.assertEqual(str(project), json.loads(done.stdout)["selected_project"]["path"])
+
     def test_unsupported_request_registry_case_and_cli_preserve_python(self):
         registry = self.base / "registry.json"
         registry.write_text(json.dumps({"projects": [{"path": str(self.project), "aliases": ["target"]}]}))
