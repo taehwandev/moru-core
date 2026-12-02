@@ -8,10 +8,12 @@ verification: python3 -m unittest tests.test_agent_lab_worker.
 `start` opens a Lab of the runtime (claude, codex or agy) in this session's Task through the app's own
 `moru-ade task run --runtime lab-<runtime>` and prints its runId (it first reuses the finished Lab it opened for the
 most similar work, with the same runtime, model and folder, so that work keeps its context; `--fresh` opens a new
-one); `wait` follows `moru-ade session list`
-until that Lab ends a turn and prints its answer; `send` gives the same open Lab a follow-up (continuing a
-session costs less than a new one, so unfinished work stays in its Lab); `status` prints the Lab's row. Only a session the Moru
-app started (MORU_ADE_BIN, MORU_PROJECT_ID, MORU_TASK_ID) can use it.
+one; `--once` opens a new one for a one-off check that is never reused); `wait` follows `moru-ade session list`
+until that Lab ends a turn and prints its whole answer (`moru-ade session read`; the list's `reply` is cut at about
+12,000 characters and is only the fallback for an app without that command), then closes a `--once` Lab with
+`moru-ade task close-run` so finished one-off Labs do not fill the Task; `send` gives the same open Lab a follow-up
+(continuing a session costs less than a new one, so unfinished work stays in its Lab); `status` prints the Lab's row.
+Only a session the Moru app started (MORU_ADE_BIN, MORU_PROJECT_ID, MORU_TASK_ID) can use it.
 """
 
 from __future__ import annotations
@@ -147,15 +149,18 @@ class _Registry:
         fcntl.flock(self._lock, fcntl.LOCK_UN)
         self._lock.close()
 
-    def note(self, run_id: str, runtime: str, model: str | None, folder: str | None, prompt: str) -> None:
+    def note(self, run_id: str, runtime: str, model: str | None, folder: str | None, prompt: str,
+             once: bool = False) -> None:
         lab = self.labs.setdefault(run_id, {"runtime": runtime, "model": model, "folder": folder, "prompts": []})
         lab["prompts"] = (lab["prompts"] + [prompt[:4000]])[-5:]
         lab["usedAt"] = time.time()
+        if once:
+            lab["once"] = True
 
 
 def _reusable(context: dict[str, str], registry: _Registry, runtime: str, model: str | None,
               folder: str | None) -> list[tuple[str, dict]]:
-    """Finished Labs this worker opened, still open, matching runtime, model and folder."""
+    """Finished Labs this worker opened, still open, matching runtime, model and folder; never a one-off Lab."""
 
     rows = _ade(context, ["session", "list", "--project", context["project"]])
     idle = {row.get("runId") for row in rows if isinstance(row, dict) and row.get("lab") and row.get("state") == "idle"
@@ -164,18 +169,19 @@ def _reusable(context: dict[str, str], registry: _Registry, runtime: str, model:
     for gone in [run_id for run_id in registry.labs if run_id not in open_ids]:
         del registry.labs[gone]
     return [(run_id, lab) for run_id, lab in registry.labs.items() if run_id in idle and lab.get("runtime") == runtime
-            and lab.get("model") == model and lab.get("folder") == folder]
+            and lab.get("model") == model and lab.get("folder") == folder and not lab.get("once")]
 
 
 def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
-          fresh: bool = False) -> str:
-    return start_or_reuse(context, runtime, prompt, folder, model, fresh)[0]
+          fresh: bool = False, once: bool = False) -> str:
+    return start_or_reuse(context, runtime, prompt, folder, model, fresh, once)[0]
 
 
 def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
-                   fresh: bool = False) -> tuple[str, bool]:
+                   fresh: bool = False, once: bool = False) -> tuple[str, bool]:
     """The Lab that takes `prompt`: the finished one asked the most similar work, else (when this Task is full) the
-    longest idle one, else a new Lab (in a continuation Task when this one is full). Answers (runId, reused)."""
+    longest idle one, else a new Lab (in a continuation Task when this one is full). Answers (runId, reused).
+    `once` always opens a new Lab, recorded as one-off: it is never reused and `wait` closes it after its answer."""
 
     if runtime not in RUNTIMES:
         raise WorkerError(f"--runtime takes one of {', '.join(RUNTIMES)}")
@@ -183,7 +189,7 @@ def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: s
         raise WorkerError("The prompt is empty.")
     place = str(Path(folder).resolve()) if folder else None
     with _Registry(_registry_path(context)) as registry:
-        if not fresh:
+        if not fresh and not once:
             candidates = _reusable(context, registry, runtime, model, place)
             scored = sorted(((similarity(prompt, lab.get("prompts", [])), lab.get("usedAt", 0), run_id)
                              for run_id, lab in candidates), reverse=True)
@@ -197,7 +203,7 @@ def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: s
                 registry.note(chosen, runtime, model, place, prompt)
                 return chosen, True
         run_id = _open(context, runtime, prompt, place, model)
-        registry.note(run_id, runtime, model, place, prompt)
+        registry.note(run_id, runtime, model, place, prompt, once=once)
         return run_id, False
 
 
@@ -247,8 +253,48 @@ def send(context: dict[str, str], run_id: str, prompt: str, timeout: float = 30.
     raise WorkerError("The follow-up was typed but the Lab shows no new turn; look at the Lab.")
 
 
+def full_reply(context: dict[str, str], row: dict) -> str:
+    """The Lab's whole last answer through `session read`; the row's own `reply` (cut by the list at about 12,000
+    characters) when the app has no such command yet or the read gives nothing."""
+
+    listed = str(row.get("reply") or "")
+    session = row.get("sessionId")
+    if not session:
+        return listed
+    try:
+        read = _ade(context, ["session", "read", "--project", context["project"], "--session", str(session)])
+    except (WorkerError, OSError, subprocess.SubprocessError):
+        return listed
+    whole = read.get("reply") if isinstance(read, dict) else None
+    if not isinstance(whole, str) or not whole.strip():
+        return listed
+    if read.get("replyTruncated"):
+        print("The Lab's answer is longer than the app returns; its end is cut (read the rest in the Lab).",
+              file=sys.stderr)
+    return whole
+
+
+def close_if_once(context: dict[str, str], run_id: str, row: dict) -> bool:
+    """Closes the Lab when `start --once` opened it, now that its answer is in hand. A failed close is only reported:
+    the answer is still returned and the Lab stays open (and marked one-off) for the next `wait` or the user."""
+
+    try:
+        with _Registry(_registry_path(context)) as registry:
+            if not (registry.labs.get(run_id) or {}).get("once"):
+                return False
+        _ade(context, ["task", "close-run", "--project", context["project"],
+                       "--task", str(row.get("taskId") or context["task"]), "--run", run_id])
+        with _Registry(_registry_path(context)) as registry:
+            registry.labs.pop(run_id, None)
+        return True
+    except (WorkerError, OSError, subprocess.SubprocessError) as error:
+        print(f"The one-off Lab stays open (close it in the app): {error}", file=sys.stderr)
+        return False
+
+
 def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep, clock=time.monotonic) -> str:
-    """The Lab's answer once a turn ends; a pending question is reported once and waited out."""
+    """The Lab's whole answer once a turn ends; a pending question is reported once and waited out. A one-off Lab
+    (`start --once`) is closed right after its answer is read."""
 
     began = clock()
     missing_since: float | None = None
@@ -262,7 +308,9 @@ def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep,
         else:
             missing_since = None
             if row.get("state") == "idle" and row.get("reply"):
-                return str(row["reply"])
+                reply = full_reply(context, row)
+                close_if_once(context, run_id, row)
+                return reply
             attention = (row.get("attention") or {}).get("text") if row.get("state") == "waiting" else ""
             if attention and attention != told:
                 print(f"The Lab waits for an answer (answer it in the Lab or the CEO Room): {attention}",
@@ -281,6 +329,9 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     begin.add_argument("--folder", help="a folder inside the Project for the Lab to work in")
     begin.add_argument("--model", help="the Lab's model, e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon-high")
     begin.add_argument("--fresh", action="store_true", help="open a new Lab instead of reusing a finished one")
+    begin.add_argument("--once", action="store_true",
+                       help="a one-off Lab (a check, an analysis): always new, never reused, closed once wait returns "
+                            "its answer")
     follow = sub.add_parser("wait", help="print the Lab's answer once it ends a turn")
     follow.add_argument("--run", required=True)
     follow.add_argument("--timeout", type=float, default=3600.0)
@@ -294,8 +345,9 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         context = _context(dict(os.environ if environ is None else environ))
         if args.action == "start":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
-            run_id, reused = start_or_reuse(context, args.runtime, prompt, args.folder, args.model, args.fresh)
-            print(json.dumps({"runId": run_id, "runtime": args.runtime, "reused": reused}))
+            run_id, reused = start_or_reuse(context, args.runtime, prompt, args.folder, args.model, args.fresh,
+                                            args.once)
+            print(json.dumps({"runId": run_id, "runtime": args.runtime, "reused": reused, "once": args.once}))
         elif args.action == "send":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
             run_id = send(context, args.run, prompt)

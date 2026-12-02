@@ -21,7 +21,20 @@ log = json.load(open(state)) if os.path.exists(state) else {"calls": [], "polls"
 log["calls"].append({"args": args, "stdin": sys.stdin.read() if "-" in args else None})
 full = os.environ.get("FAKE_ADE_FULL") == "1"
 idle_mode = os.environ.get("FAKE_ADE_IDLE") == "1"
-if "task" in args and "create" in args:
+if "session" in args and "read" in args:
+    if os.environ.get("FAKE_ADE_OLD_APP") == "1":
+        json.dump(log, open(state, "w"))
+        sys.stderr.write("usage: moru-ade ...\n")
+        sys.exit(2)
+    print(json.dumps({"state": "succeeded", "reply": os.environ.get("FAKE_ADE_WHOLE", "DONE"),
+                      "replyTruncated": os.environ.get("FAKE_ADE_CUT") == "1"}))
+elif "task" in args and "close-run" in args:
+    if os.environ.get("FAKE_ADE_CLOSE_FAILS") == "1":
+        print(json.dumps({"state": "failed", "message": "cleanup incomplete"}))
+        json.dump(log, open(state, "w"))
+        sys.exit(1)
+    print(json.dumps({"state": "succeeded", "effect": "closed"}))
+elif "task" in args and "create" in args:
     print(json.dumps({"state": "succeeded", "resolved": {"taskId": "task-2"}}))
 elif "task" in args and "run" in args:
     print(json.dumps({"state": "succeeded", "resolved": {"runId": "run-7"}}))
@@ -38,7 +51,7 @@ elif "session" in args and "list" in args and full:
     print(json.dumps([{"sessionId": f"s{i}", "taskId": "task", "taskTitle": "배포 확인"} for i in range(6)]))
 elif "session" in args and "list" in args:
     log["polls"] += 1
-    row = {"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude"}
+    row = {"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude", "taskId": "task-9"}
     if os.environ.get("FAKE_ADE_STUCK") == "1":
         row.update(state="idle", reply="OLD")
     elif log["polls"] == 1:
@@ -70,6 +83,8 @@ class LabWorkerTests(unittest.TestCase):
         os.environ.pop("MORU_LAB_WORKER_HOME", None)
         os.environ.pop("FAKE_ADE_IDLE", None)
         os.environ.pop("FAKE_ADE_FULL", None)
+        for name in ("FAKE_ADE_OLD_APP", "FAKE_ADE_WHOLE", "FAKE_ADE_CUT", "FAKE_ADE_CLOSE_FAILS"):
+            os.environ.pop(name, None)
         self.tmp.cleanup()
 
     def calls(self) -> list[dict]:
@@ -113,6 +128,89 @@ class LabWorkerTests(unittest.TestCase):
             reply = worker.wait(context, "run-7", timeout=60, sleep=lambda _: None)
         self.assertEqual(reply, "DONE")
         self.assertEqual(err.getvalue().count("Allow Bash?"), 1)
+
+    def test_wait_returns_the_whole_answer_not_the_cut_list_reply(self) -> None:
+        whole = "DONE" + "보고서 " * 6000
+        os.environ["FAKE_ADE_WHOLE"] = whole
+        context = worker._context(self.env)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            reply = worker.wait(context, "run-7", timeout=60, sleep=lambda _: None)
+        self.assertEqual(reply, whole, "the list row only carries a cut copy")
+        read = next(c for c in self.calls() if "read" in c["args"])
+        self.assertEqual(read["args"][read["args"].index("--session") + 1], "lab-1")
+        self.assertEqual(read["args"][read["args"].index("--project") + 1], "proj")
+        self.assertNotIn("cut", err.getvalue())
+        self.assertFalse(any("close-run" in c["args"] for c in self.calls()), "a Lab to continue stays open")
+
+    def test_wait_says_when_the_app_cut_the_answer(self) -> None:
+        os.environ["FAKE_ADE_CUT"] = "1"
+        context = worker._context(self.env)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(worker.wait(context, "run-7", timeout=60, sleep=lambda _: None), "DONE")
+        self.assertIn("cut", err.getvalue())
+
+    def test_wait_falls_back_to_the_list_reply_on_an_app_without_session_read(self) -> None:
+        os.environ["FAKE_ADE_OLD_APP"] = "1"
+        os.environ["FAKE_ADE_WHOLE"] = "never read"
+        context = worker._context(self.env)
+        with redirect_stderr(io.StringIO()):
+            reply = worker.wait(context, "run-7", timeout=60, sleep=lambda _: None)
+        self.assertEqual(reply, "DONE")
+        self.assertTrue(any("read" in c["args"] for c in self.calls()), "it tried the whole answer first")
+
+    def _registry(self) -> dict:
+        context = worker._context(self.env)
+        with worker._Registry(worker._registry_path(context)) as registry:
+            return dict(registry.labs)
+
+    def test_a_one_off_lab_is_new_recorded_once_and_closed_after_its_answer(self) -> None:
+        os.environ["FAKE_ADE_IDLE"] = "1"
+        self._remember("모루 앱 성능 최적화 렌더 경로 분석")
+        context = worker._context(self.env)
+        run_id, reused = worker.start_or_reuse(context, "claude", "모루 앱 성능 최적화 렌더 경로 분석", None, once=True)
+        self.assertEqual((run_id, reused), ("run-7", False), "a one-off never takes a Lab kept for follow-ups")
+        self.assertFalse(any("send" in c["args"] for c in self.calls()))
+        self.assertTrue(self._registry()["run-7"]["once"])
+        # A later similar start does not reuse the one-off Lab, idle as it is.
+        again, reused = worker.start_or_reuse(context, "claude", "모루 앱 성능 최적화 렌더 경로 분석", None)
+        self.assertFalse(reused)
+        self.assertFalse(any("send" in c["args"] for c in self.calls()))
+        os.environ.pop("FAKE_ADE_IDLE")
+        self.assertEqual(worker.wait(context, "run-7", timeout=60, sleep=lambda _: None), "DONE")
+        close = next(c for c in self.calls() if "close-run" in c["args"])
+        self.assertEqual(close["args"][close["args"].index("--run") + 1], "run-7")
+        self.assertEqual(close["args"][close["args"].index("--task") + 1], "task-9", "the Task the Lab is in")
+        self.assertEqual(close["args"][close["args"].index("--project") + 1], "proj")
+        order = [("read" in c["args"], "close-run" in c["args"]) for c in self.calls()]
+        self.assertLess(order.index((True, False)), order.index((False, True)), "the answer is read before the close")
+        self.assertNotIn("run-7", self._registry(), "a closed Lab is forgotten")
+
+    def test_a_failed_close_still_returns_the_answer(self) -> None:
+        os.environ["FAKE_ADE_CLOSE_FAILS"] = "1"
+        context = worker._context(self.env)
+        self.assertEqual(worker.start(context, "codex", "one-off check", None, once=True), "run-7")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            reply = worker.wait(context, "run-7", timeout=60, sleep=lambda _: None)
+        self.assertEqual(reply, "DONE")
+        self.assertIn("stays open", err.getvalue())
+        self.assertTrue(self._registry()["run-7"]["once"], "still one-off: never reused, closed by the next wait")
+
+    def test_the_command_line_marks_and_closes_a_one_off_lab(self) -> None:
+        prompt = Path(self.tmp.name) / "prompt.txt"
+        prompt.write_text("verify the build", encoding="utf-8")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = worker.main(["start", "--runtime", "agy", "--prompt-file", str(prompt), "--once"], environ=self.env)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue()), {"runId": "run-7", "runtime": "agy", "reused": False, "once": True})
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = worker.main(["wait", "--run", "run-7", "--timeout", "60"], environ=self.env)
+        self.assertEqual((code, out.getvalue()), (0, "DONE\n"))
+        self.assertTrue(any("close-run" in c["args"] for c in self.calls()))
 
     def test_send_gives_the_same_open_lab_its_follow_up(self) -> None:
         context = worker._context(self.env)
