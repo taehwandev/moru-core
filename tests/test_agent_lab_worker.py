@@ -71,6 +71,13 @@ class LabWorkerTests(unittest.TestCase):
         self.assertEqual(call["args"][call["args"].index("--task") + 1], "task")
         self.assertIn("--submit", call["args"])
         self.assertEqual(call["stdin"], "do the thing")
+        self.assertNotIn("--model", call["args"], "the CLI's own model unless asked")
+
+    def test_start_passes_the_chosen_model(self) -> None:
+        context = worker._context(self.env)
+        worker.start(context, "codex", "look", None, "gpt-6.2-astra")
+        call = next(c for c in self.calls() if "run" in c["args"])
+        self.assertEqual(call["args"][call["args"].index("--model") + 1], "gpt-6.2-astra")
 
     def test_a_full_task_continues_in_a_new_task_named_after_it(self) -> None:
         os.environ["FAKE_ADE_FULL"] = "1"
