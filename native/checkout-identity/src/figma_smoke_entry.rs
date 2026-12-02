@@ -126,18 +126,32 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
                 .is_err(),
         );
     }
-    let fallback = std::env::var("FIGMA_SMOKE_URL").ok();
+    let fallback = match std::env::var("FIGMA_SMOKE_URL") {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => crate::exec_python(launcher, args),
+    };
     let Some(url) = options
         .url
         .or(fallback.as_deref())
         .filter(|s| !s.is_empty())
     else {
-        crate::exec_python(launcher, args)
+        return missing_url();
     };
     let Some(code) = orchestration::run(&root, &options, url) else {
         crate::exec_python(launcher, args)
     };
     code
+}
+
+fn missing_url() -> i32 {
+    let usage = concat!(
+        "usage: live_smoke.py [-h] [--url URL] [--scale SCALE] [--token-env TOKEN_ENV]\n",
+        "                     [--quick]\n",
+        "live_smoke.py: error: --url or FIGMA_SMOKE_URL is required when a token is available\n",
+    );
+    let _ = io::stderr().lock().write_all(usage.as_bytes());
+    2
 }
 
 fn report_error(error: io::Error) -> i32 {

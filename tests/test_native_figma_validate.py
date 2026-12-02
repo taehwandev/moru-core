@@ -183,13 +183,24 @@ class NativeFigmaValidate(unittest.TestCase):
                 self.assertEqual((0, f"SKIP: {variable} is not set — live smoke needs network + token.\n".encode(),
                                   b""), result(expected))
                 self.assertEqual(result(expected), result(invoke(args, PATH=str(self.empty_path), **env)))
-        for args, env in ((["--scale", "invalid"], {}), (["--scale", "1__2"], {}), (["--unknown"], {}),
-                          (["--token-env", "MOCK_TOKEN"], {"MOCK_TOKEN": "synthetic"})):
+        for args, env in ((["--scale", "invalid"], {}), (["--scale", "1__2"], {}), (["--unknown"], {})):
             with self.subTest(args=args):
                 expected = invoke(args, "python", **env)
                 self.assertEqual(2, expected.returncode)
                 self.assertEqual(result(expected), result(invoke(args, **env)))
                 self.assertEqual(127, invoke(args, PATH=str(self.empty_path), **env).returncode)
+
+        for args, url_env in (([], {}), ([], {"FIGMA_SMOKE_URL": ""}),
+                              (["--url="], {"FIGMA_SMOKE_URL": "unused"})):
+            with self.subTest(args=args, url_env=url_env):
+                env = {"FIGMA_TOKEN": "synthetic", **url_env}
+                expected = invoke(args, "python", **env)
+                self.assertEqual(2, expected.returncode, expected.stderr)
+                self.assertEqual(result(expected), result(invoke(args, PATH=str(self.empty_path), **env)))
+        if os.name == "posix":
+            actual = invoke([], PATH=str(self.empty_path), FIGMA_TOKEN="synthetic",
+                            FIGMA_SMOKE_URL=b"\xff")
+            self.assertEqual(127, actual.returncode, actual.stderr)
 
     def test_public_live_smoke_runs_synthetic_extractor_once_and_cleans_up(self):
         import live_smoke
