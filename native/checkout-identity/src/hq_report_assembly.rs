@@ -31,6 +31,22 @@ fn first(values: &[&Value], default: &str) -> Option<String> {
     Some(default.to_owned())
 }
 
+fn gate_label(value: &Value) -> Option<String> {
+    match value.as_i64() {
+        Some(0) => Some(String::new()),
+        Some(gate) => Some(gate.to_string()),
+        None => line(value),
+    }
+}
+
+fn decision_text(value: &Value, default: &str) -> Option<String> {
+    match value.as_bool() {
+        Some(true) => Some("True".into()),
+        Some(false) => Some(default.into()),
+        None => first(&[value], default),
+    }
+}
+
 fn finish(request: &Value, pre: &Value, env: &Value, payload: &mut Value) -> Option<()> {
     let mut result = first(
         &[
@@ -53,7 +69,7 @@ fn finish(request: &Value, pre: &Value, env: &Value, payload: &mut Value) -> Opt
         let mut seen = HashSet::new();
         let mut gates = Vec::new();
         for gate in request.get("gates")?.as_array()? {
-            let gate = line(gate)?;
+            let gate = gate_label(gate)?;
             if !gate.is_empty() && seen.insert(gate.clone()) {
                 gates.push(gate);
             }
@@ -87,11 +103,14 @@ fn decision_body(request: &Value, payload: &mut Value) -> Option<()> {
         }
     }
     payload["status"] = json!("decision_needed");
-    payload["result"] = json!(first(
-        &[request.get("result")?],
+    payload["result"] = json!(decision_text(
+        request.get("result")?,
         "stopped before building on a contradiction"
     )?);
-    payload["evidence"] = json!(first(&[request.get("evidence")?], "contradiction found")?);
+    payload["evidence"] = json!(decision_text(
+        request.get("evidence")?,
+        "contradiction found"
+    )?);
     payload["decisionNeeded"] = json!(question);
     payload["decisionOptions"] = json!(choices);
     Some(())
@@ -133,5 +152,41 @@ pub(super) fn assemble(request: &Value, decision: bool) -> Option<Value> {
         if payload["decisionOptions"].as_array_mut()?.pop().is_none() {
             return Some(json!({"skipped":true}));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(fields: Value, decision: bool) -> Value {
+        let mut request = json!({
+            "run_id": "run", "project_name": "project", "env": {}, "finished_at": 1
+        });
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let output = assemble(&request, decision).unwrap();
+        serde_json::from_str(output["encoded"].as_str().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn finish_deduplicates_integer_gates_after_normalization() {
+        let output = report(json!({"preflight": {}, "gates": [7, " 7 ", 0, -2]}), false);
+        assert_eq!(output["evidence"], "7, -2");
+    }
+
+    #[test]
+    fn decision_formats_true_and_uses_the_field_default_for_false() {
+        let output = report(
+            json!({"question": "Which?", "options": ["yes"], "evidence": true, "result": false}),
+            true,
+        );
+        assert_eq!(output["evidence"], "True");
+        assert_eq!(
+            output["result"],
+            "stopped before building on a contradiction"
+        );
     }
 }

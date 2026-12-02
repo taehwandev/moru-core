@@ -268,9 +268,13 @@ def _native_assembly(operation, request):
     return encoded
 
 
+def _native_gate(gate):
+    return type(gate) is str or (type(gate) is int and -(2**63) <= gate < 2**63)
+
+
 def _finish_projection(preflight, environ, gates):
     if (type(preflight) is not dict or (type(environ) is not dict and environ is not os.environ)
-            or type(gates) is not list or any(type(gate) is not str for gate in gates)):
+            or type(gates) is not list or not all(_native_gate(gate) for gate in gates)):
         return None
     fields = _selected_text(preflight, _HQ_FINISH_FIELDS)
     env = _selected_text(environ, _HQ_FINISH_ENV)
@@ -379,7 +383,7 @@ def emit_hq_decision_report(
     encoded = project_name = finished_at = None
     if (NativeProbe.available() and (environ is os.environ or type(environ) is dict)
             and type(options) is list and all(type(item) is str for item in options)
-            and type(evidence) is str and type(result) is str):
+            and type(evidence) in (str, bool) and type(result) in (str, bool)):
         selected = _selected_text(environ, _HQ_CONTEXT_ENV)
         if selected is not None:
             project_name = "" if _one_line(selected.get("MORU_HQ_PROJECT_ID")) else project.resolve().name
