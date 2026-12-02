@@ -18,6 +18,9 @@ use std::{
 pub(crate) struct OverheadProcess;
 impl OverheadProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
+        if args.get(1).is_some_and(|operation| operation == "stdout") {
+            return crate::overhead_command::OverheadCommand::stdout_probe(launcher, &args[2..]);
+        }
         if args.len() != 2
             || !matches!(
                 args[1].to_str(),

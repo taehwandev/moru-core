@@ -2,7 +2,8 @@
 """Report Moru workflow overhead across local Claude Code sessions.
 
 Owner: the before/after overhead measurement for maintenance audit H10.
-Allowed imports: the standard library and claude_transcript_overhead.
+Allowed imports: the standard library, claude_transcript_overhead and the
+source-bound native overhead adapters.
 Forbidden: Moru state, gate records, provider calls and writes other than the
 requested --out/--md files. Callers/tests: docs/maintenance-audit.md,
 tests/test_moru_overhead_report.py.
@@ -17,6 +18,7 @@ It reads only local transcripts and timing records and prints aggregates. Only
 transcript entries inside the window count, so a session that spans a change is
 split at the window edge. Rerun with the same window flags after a change to
 compare before and after; timings.jsonl is summarized whole.
+The isolated CLI uses the matching Rust launcher for supported stdout reports.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import glob
 import json
 import os
 import statistics
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -230,6 +233,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _native_stdout(argv: list[str]) -> int | None:
+    if (not sys.flags.isolated or sys.stdout.encoding != "utf-8"
+            or os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in ("auto", "rust")):
+        return None
+    entry = Path.home() / ".moru/bin/moru-hook"
+    root = Path(__file__).resolve().parents[1]
+    try:
+        done = subprocess.run(
+            [entry.with_name("moru-hook-native"), entry, "--overhead-probe", "stdout", *argv],
+            env={**os.environ, "MORU_HOME": str(root)},
+        )
+    except OSError:
+        return None
+    # A clean decline precedes output. A native output failure is final.
+    if done.returncode == 125:
+        return None
+    return done.returncode if done.returncode >= 0 else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     report = build_report(args, dt.datetime.now(dt.timezone.utc))
@@ -246,4 +268,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    native_code = _native_stdout(sys.argv[1:]) if __loader__ is not None else None
+    sys.exit(main() if native_code is None else native_code)

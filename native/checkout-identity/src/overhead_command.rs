@@ -15,46 +15,47 @@ use std::{
 pub(crate) struct OverheadCommand;
 impl OverheadCommand {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-        let Some(root) = CallbackGuard::root(launcher, "overhead-report") else {
+        let Some(code) = Self::report(launcher, &args[1..], false) else {
             crate::exec_python(launcher, args);
         };
-        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-            crate::exec_python(launcher, args);
-        };
+        code
+    }
+    pub(crate) fn stdout_probe(launcher: &OsString, args: &[OsString]) -> i32 {
+        Self::report(launcher, args, true).unwrap_or(125)
+    }
+    fn report(launcher: &OsString, args: &[OsString], stdout_only: bool) -> Option<i32> {
+        let root = CallbackGuard::root(launcher, "overhead-report")?;
+        let home = std::env::var_os("HOME").map(PathBuf::from)?;
         if home.to_str().is_none_or(|s| s.starts_with("//")) {
-            crate::exec_python(launcher, args);
+            return None;
         }
         let home = home.components().collect::<PathBuf>();
         let root = Self::default_root(&root);
-        let Some(parsed) = OverheadCli::parse(&root, &home, &args[1..]) else {
-            crate::exec_python(launcher, args);
-        };
+        let parsed = OverheadCli::parse(&root, &home, args)?;
         if let Some(code) = parsed.exit {
-            return code;
+            return Some(code);
         }
-        let Some(clock) = OverheadClock::for_report(
+        if stdout_only && (parsed.out.is_some() || parsed.md.is_some()) {
+            return None;
+        }
+        let clock = OverheadClock::for_report(
             parsed.since.as_deref(),
             parsed.until.as_deref(),
             parsed.days,
-        ) else {
-            crate::exec_python(launcher, args);
-        };
+        )?;
         let Some(clock) = clock else {
             eprintln!("--since/--until must be ISO timestamps");
-            return 1;
+            return Some(1);
         };
-        let Some(report) = OverheadReport::build(&parsed, &clock) else {
-            crate::exec_python(launcher, args);
-        };
-        let Some(mut output) = OverheadReportText::json_value(&report) else {
-            crate::exec_python(launcher, args);
-        };
+        let report = OverheadReport::build(&parsed, &clock)?;
+        Self::output(&parsed, &report)
+    }
+    fn output(parsed: &OverheadCli, report: &crate::python_json::Value) -> Option<i32> {
+        let mut output = OverheadReportText::json_value(report)?;
         output.push('\n');
         let markdown = parsed.md.as_deref().filter(|path| !path.is_empty());
         let markdown = if let Some(path) = markdown {
-            let Some(text) = OverheadReportText::markdown_value(&report) else {
-                crate::exec_python(launcher, args);
-            };
+            let text = OverheadReportText::markdown_value(report)?;
             Some((path, text))
         } else {
             None
@@ -66,12 +67,12 @@ impl OverheadCommand {
             None => io::stdout().write_all(output.as_bytes()).is_ok(),
         };
         if !written {
-            return 1;
+            return Some(1);
         }
-        match markdown {
+        Some(match markdown {
             Some((path, text)) if !Self::write_file(path, &text) => 1,
             _ => 0,
-        }
+        })
     }
     fn write_file(path: &str, text: &str) -> bool {
         // Match pathlib on Unix, including literal tildes, preserved "..", a
