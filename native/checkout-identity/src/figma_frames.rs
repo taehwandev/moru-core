@@ -20,11 +20,15 @@ const EXACT_LIMIT: f64 = (1_u64 << 52) as f64;
 mod directory;
 
 fn size(root: &File, raw: &str) -> Option<Option<(u32, u32)>> {
-    if !raw.ends_with(".png") {
+    if raw.starts_with('/') || !raw.ends_with(".png") {
         return None;
     }
-    let parts: Vec<_> = raw.split('/').collect();
-    if parts.len() > 32 || parts.iter().any(|p| matches!(*p, "" | "." | "..")) {
+    let parts: Vec<_> = raw
+        .split('/')
+        .filter(|part| !matches!(*part, "" | "."))
+        .take(33)
+        .collect();
+    if parts.len() > 32 || parts.contains(&"..") {
         return None;
     }
     let (leaf, parents) = parts.split_last()?;
@@ -173,10 +177,7 @@ pub(super) fn analyze(data: &Value, include_sample: bool) -> Option<Value> {
         failures.push("no frame PNG downloaded".into());
     }
     for path in &frames {
-        let name = path.strip_prefix("frames/")?;
-        if name.contains('/') {
-            return None;
-        }
+        let name = path.strip_prefix("frames/")?.rsplit('/').next()?;
         match size(&bundle, path)? {
             None => failures.push(format!("invalid PNG: {name}")),
             Some((w, h)) if w == 0 || h == 0 => {
@@ -214,6 +215,58 @@ pub(super) fn analyze(data: &Value, include_sample: bool) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::smoke_workspace::SmokeWorkspace;
+
+    #[test]
+    fn figma_frames_checks_nested_and_normalized_relative_paths() {
+        let scratch = SmokeWorkspace::figma(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = scratch.path();
+        let nested = root.join("frames/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\0\0\0\0\0".to_vec();
+        png.extend(4_u32.to_be_bytes());
+        png.extend(3_u32.to_be_bytes());
+        std::fs::write(nested.join("screen.png"), png).unwrap();
+        std::fs::write(nested.join("bad.png"), b"invalid").unwrap();
+        let mut request = json!({
+            "bundle_root": root,
+            "frames": ["frames/nested/screen.png", "frames/nested/bad.png"],
+            "screens": [{"id": "nested", "imagePath": "./frames//nested/./screen.png",
+                         "width": 1, "height": 1}],
+            "scale": 1.0,
+        });
+        let mismatch = "frame scale mismatch for nested: actual=(4, 3) expected=(1, 1)";
+        assert_eq!(
+            analyze(&request, false),
+            Some(json!({"failures": ["invalid PNG: bad.png", mismatch]}))
+        );
+
+        std::os::unix::fs::symlink(&nested, root.join("frames/link")).unwrap();
+        for bad in [
+            "/frames/nested/screen.png",
+            "frames/nested/../nested/screen.png",
+            "frames/link/screen.png",
+        ] {
+            request["screens"][0]["imagePath"] = json!(bad);
+            assert_eq!(analyze(&request, false), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn figma_frames_discovery_treats_regular_file_containers_as_empty() {
+        let scratch = SmokeWorkspace::figma(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let root = scratch.path();
+        for name in ["frames", "assets"] {
+            std::fs::write(root.join(name), b"not a directory").unwrap();
+        }
+        let request = json!({"bundle_root": root, "discover": true, "screens": [], "scale": 1.0});
+        assert_eq!(
+            analyze(&request, false),
+            Some(
+                json!({"frames": [], "failures": ["no frame PNG downloaded"],
+                        "svg_count": 0, "png_count": 0})
+            )
+        );
+    }
 
     #[test]
     fn figma_frames_preserves_legacy_json_validation() {
