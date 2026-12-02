@@ -18,7 +18,7 @@ fn set(value: &mut Value, key: &str, json: &str) {
 }
 
 #[test]
-fn valid_summary_float_schema_and_unhashable_membership() {
+fn valid_summary_and_float_schema() {
     let mut summary = base();
     assert_eq!(FigmaValidation::validate(&summary), Some(Vec::new()));
     set(&mut summary, "schemaVersion", "4.0");
@@ -26,12 +26,25 @@ fn valid_summary_float_schema_and_unhashable_membership() {
         FigmaValidation::validate(&summary),
         Some(vec!["schemaVersion invalid: 4.0".into()])
     );
-    set(&mut summary, "assetCandidates", r#"[{"id":[]}]"#);
-    assert!(FigmaValidation::validate(&summary).is_none());
-    assert!(
-        FigmaValidation::validate(&Py::parse(r#"{"flowEdges":[{"fromNodeId":{}}]}"#).unwrap())
-            .is_none()
-    );
+}
+
+#[test]
+fn malformed_worklist_ids_return_native_diagnostics() {
+    for (collection, field) in [
+        ("assetCandidates", "id"),
+        ("flowEdges", "fromNodeId"),
+        ("flowInteractions", "fromNodeId"),
+    ] {
+        for id in ["[1]", r#"{"id":"1"}"#] {
+            let mut summary = base();
+            set(&mut summary, collection, &format!(r#"[{{"{field}":{id}}}]"#));
+            assert_eq!(
+                FigmaValidation::validate(&summary),
+                Some(vec![format!("{collection}[0].{field} is not a string id")])
+            );
+            println!("{collection}.{field} = {id}: native diagnostic verified");
+        }
+    }
 }
 
 #[test]

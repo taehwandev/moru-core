@@ -1292,7 +1292,10 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
             actual = subprocess.run(invocation, cwd=project, env=env, capture_output=True, timeout=20)
             self.assertEqual(expected_code, actual.returncode, actual.stderr)
             self.assertEqual(result(reference), result(actual))
-            self.assertEqual([f"figma-validate-cli {probe_status}"], log.read_text().splitlines())
+            probes = [f"figma-validate-cli {probe_status}"]
+            if probe_status == 125:
+                probes.append("figma-smoke-analysis 125")
+            self.assertEqual(probes, log.read_text().splitlines())
             self.assertEqual(original_input, self.summary.read_bytes())
 
         for raw, code in ((self.summary.read_bytes(), 0), (b"null", 1), (b"{", 2)):

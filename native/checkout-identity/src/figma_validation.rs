@@ -141,7 +141,7 @@ impl FigmaValidation {
             strict,
             &ids,
         );
-        Self::leaks(&mut errors, summary, &excluded)?;
+        Self::leaks(&mut errors, summary, &excluded);
         inventory::components(&mut errors, summary, strict, &excluded);
         require(
             &mut errors,
@@ -213,19 +213,20 @@ impl FigmaValidation {
         }
     }
 
-    fn leaks(errors: &mut Vec<String>, summary: &Value, excluded: &BTreeSet<String>) -> Option<()> {
+    fn leaks(errors: &mut Vec<String>, summary: &Value, excluded: &BTreeSet<String>) {
         for (collection, field) in [
             ("assetCandidates", "id"),
             ("flowEdges", "fromNodeId"),
             ("flowInteractions", "fromNodeId"),
         ] {
-            for item in sequence(&summary[collection]) {
+            for (i, item) in sequence(&summary[collection]).iter().enumerate() {
                 if !item.is_object() {
                     continue;
                 }
                 let id = &item[field];
                 if matches!(id, Value::Array(_) | Value::Object(_)) {
-                    return None;
+                    errors.push(format!("{collection}[{i}].{field} is not a string id"));
+                    continue;
                 }
                 if id.as_str().is_some_and(|id| excluded.contains(id)) {
                     let kind = if collection == "assetCandidates" {
@@ -240,7 +241,6 @@ impl FigmaValidation {
                 }
             }
         }
-        Some(())
     }
 }
 

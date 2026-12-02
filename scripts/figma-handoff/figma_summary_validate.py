@@ -211,15 +211,19 @@ def _validate_excluded_worklist_leaks(
     summary: dict[str, Any],
     excluded_ids: set[str],
 ) -> None:
-    for asset in _sequence(summary.get("assetCandidates")):
-        if isinstance(asset, dict) and asset.get("id") in excluded_ids:
-            problems.append(f"assetCandidates includes excluded node id: {asset['id']}")
-    for collection_name in ("flowEdges", "flowInteractions"):
-        for item in _sequence(summary.get(collection_name)):
-            if isinstance(item, dict) and item.get("fromNodeId") in excluded_ids:
-                problems.append(
-                    f"{collection_name} includes excluded source node id: {item['fromNodeId']}"
-                )
+    for collection, field, kind in (
+        ("assetCandidates", "id", "node"),
+        ("flowEdges", "fromNodeId", "source node"),
+        ("flowInteractions", "fromNodeId", "source node"),
+    ):
+        for i, item in enumerate(_sequence(summary.get(collection))):
+            if not isinstance(item, dict):
+                continue
+            node_id = item.get(field)
+            if isinstance(node_id, (list, dict)):
+                problems.append(f"{collection}[{i}].{field} is not a string id")
+            elif node_id in excluded_ids:
+                problems.append(f"{collection} includes excluded {kind} id: {node_id}")
 
 
 def _validate_components_and_text(
