@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -144,6 +145,56 @@ class SkillBacklogTests(unittest.TestCase):
             "candidate_id": "0" * 16, "queued_at": ago(-5)
         })
         self.assertEqual(0, skill_backlog_summary(self.root)["oldest_age_days"])
+
+    def test_native_probe_summary_is_used_when_valid(self) -> None:
+        expected = {
+            "observed": 2,
+            "queued": 1,
+            "staged": 0,
+            "waiting": 1,
+            "oldest_age_days": 7,
+            "oldest_candidate": "a" * 16,
+        }
+        with patch("agent_skill_backlog.NativeProbe.available", return_value=True), \
+             patch("agent_skill_backlog.NativeProbe.request", return_value=expected) as probe, \
+             patch("agent_skill_backlog.read_json", side_effect=AssertionError("unexpected read")):
+            self.assertEqual(expected, skill_backlog_summary(self.root))
+        probe.assert_called_once_with(
+            "--completion-probe",
+            "skill-backlog-summary",
+            {"state_root": os.path.abspath(self.root)},
+        )
+
+    def test_malformed_native_probe_summary_falls_back_to_reference(self) -> None:
+        good = "e" * 16
+        self.write("review-queue", good, {"candidate_id": good, "queued_at": ago(5)})
+        bad_payloads = [
+            None,
+            {"observed": 0},
+            {
+                "observed": 0,
+                "queued": 1,
+                "staged": 0,
+                "waiting": 2,
+                "oldest_age_days": 5,
+                "oldest_candidate": good,
+            },
+            {
+                "observed": 0,
+                "queued": 1,
+                "staged": 0,
+                "waiting": 1,
+                "oldest_age_days": 5,
+                "oldest_candidate": "../escape",
+            },
+        ]
+        for payload in bad_payloads:
+            with patch("agent_skill_backlog.NativeProbe.available", return_value=True), \
+                 patch("agent_skill_backlog.NativeProbe.request", return_value=payload):
+                summary = skill_backlog_summary(self.root)
+            self.assertEqual(1, summary["queued"])
+            self.assertEqual(5, summary["oldest_age_days"])
+            self.assertEqual(good, summary["oldest_candidate"])
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ printed by a hook that is forbidden to read task content.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from agent_skill_state import (
     observation_dir,
     read_json,
 )
+from support.native_probe_transport import NativeProbe
 
 
 __all__ = ["skill_backlog_summary", "format_skill_backlog"]
@@ -33,6 +35,9 @@ __all__ = ["skill_backlog_summary", "format_skill_backlog"]
 # bounded instead of unbounded: a backlog this size is already the problem being
 # reported, and the exact count past the cap does not change what to do about it.
 MAX_SCANNED = 200
+_SUMMARY_KEYS = frozenset(
+    {"observed", "queued", "staged", "waiting", "oldest_age_days", "oldest_candidate"}
+)
 
 
 def skill_backlog_summary(state_root: Path) -> dict[str, Any]:
@@ -45,6 +50,46 @@ def skill_backlog_summary(state_root: Path) -> dict[str, Any]:
     waiting, oldest twenty-five days" prompt different actions.
     """
 
+    native = _native_backlog_summary(state_root)
+    if native is not None:
+        return native
+    return _skill_backlog_summary_reference(state_root)
+
+
+def _native_backlog_summary(state_root: Path) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    result = NativeProbe.request(
+        "--completion-probe",
+        "skill-backlog-summary",
+        {"state_root": os.path.abspath(state_root)},
+    )
+    if result is None or set(result) != _SUMMARY_KEYS:
+        return None
+    observed = result["observed"]
+    queued = result["queued"]
+    staged = result["staged"]
+    waiting = result["waiting"]
+    age = result["oldest_age_days"]
+    candidate = result["oldest_candidate"]
+    if not (
+        type(observed) is int
+        and observed >= 0
+        and type(queued) is int
+        and queued >= 0
+        and type(staged) is int
+        and staged >= 0
+        and type(waiting) is int
+        and waiting == queued + staged
+        and (age is None or (type(age) is int and age >= 0))
+        and type(candidate) is str
+        and (candidate == "" or bool(CANDIDATE_ID_RE.fullmatch(candidate)))
+    ):
+        return None
+    return result
+
+
+def _skill_backlog_summary_reference(state_root: Path) -> dict[str, Any]:
     observed = _count_files(state_root / observation_dir())
     queued, queued_oldest = _scan_stage(state_root, "review-queue")
     staged, staged_oldest = _scan_stage(state_root, "staged")
