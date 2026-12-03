@@ -1,0 +1,76 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+from agent_goal_usage import goal_usage
+
+
+def event(ordinal, kind, **fields):
+    return json.dumps({"type": "event_msg", "ordinal": ordinal, "payload": {"type": kind, **fields}})
+
+
+def start(ordinal, turn, trigger):
+    return event(ordinal, "task_started", turn_id=turn, turn_attribution={"turn_id": turn, "turn_trigger": trigger})
+
+
+def usage(ordinal, total, input_tokens=10, cached=8, output=2):
+    return event(ordinal, "token_count", info={
+        "last_token_usage": {
+            "input_tokens": input_tokens, "cached_input_tokens": cached,
+            "output_tokens": output, "cache_write_input_tokens": 1, "reasoning_output_tokens": 1,
+        },
+        "total_token_usage": {"total_tokens": total},
+    })
+
+
+class GoalUsageTests(unittest.TestCase):
+    def test_counts_goal_usage_only_and_reports_uncertain_coverage(self):
+        rows = [
+            usage(1, 12),
+            start(2, "private-user-turn", "user"),
+            usage(3, 24),
+            start(4, "private-goal-turn", "goal"),
+            event(5, "task_complete", turn_id="private-user-turn"),
+            usage(6, 36), usage(6, 36), usage(7, 36),
+            usage(8, 48), usage(None, 60),
+            event(9, "task_complete", turn_id="private-goal-turn", last_agent_message="/private/command"),
+            start(10, "another-goal", "goal"),
+            event(11, "task_complete", turn_id="another-goal"),
+            start(12, "unknown", "guardian_review"), usage(13, 60),
+        ]
+        report = goal_usage(rows, work_type="fix")
+        self.assertEqual(report, goal_usage(rows, work_type="fix"))
+        self.assertEqual({
+            "turns": 2, "zeroUsageRecordTurns": 1, "usageRecords": 2,
+            "freshInput": 4, "cachedInput": 16, "cacheWriteInput": 2, "output": 4,
+            "freshInputPlusOutputMedian": 4, "freshInputPlusOutputP90": 8,
+            "usageRecordsMedian": 1, "usageRecordsP90": 2, "topDecileTokenShare": 1,
+        }, report["goal"])
+        self.assertEqual({
+            "invalidLines": 0, "duplicateRecords": 2, "orphanUsageRecords": 1, "unkeyedUsageRecords": 1,
+            "usageWithoutTotals": 0, "supersededTurns": 1, "openTurns": 1,
+            "manualTurns": 1, "manualUsageRecords": 1, "unknownTurns": 1, "unknownUsageRecords": 1,
+        }, report["coverage"])
+        self.assertNotIn("private", json.dumps(report))
+
+    def test_corrupt_boundary_loses_attribution_until_next_start(self):
+        report = goal_usage([start(1, "goal", "goal"), "{partial", usage(2, 12)])
+        self.assertEqual(1, report["coverage"]["invalidLines"])
+        self.assertEqual(1, report["coverage"]["orphanUsageRecords"])
+        self.assertEqual(0, report["goal"]["usageRecords"])
+
+    def test_status_cli_reads_rollout_without_emitting_content(self):
+        with tempfile.TemporaryDirectory() as folder:
+            rollout = Path(folder) / "private-rollout.jsonl"
+            rollout.write_text("\n".join([start(1, "goal", "goal"), usage(2, 12)]), encoding="utf-8")
+            result = subprocess.run([sys.executable, str(SCRIPTS / "agent-os-status.py"), "--goal-usage",
+                                     str(rollout), "--work-type", "validation"], capture_output=True, check=True, text=True)
+        report = json.loads(result.stdout)
+        self.assertEqual("validation", report["workType"])
+        self.assertEqual(1, report["goal"]["usageRecords"])
+        self.assertNotIn("private", result.stdout)

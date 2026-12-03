@@ -164,28 +164,35 @@ TERMINAL_STATES = ("done", "failed", "stopped", "decision_needed")
 MAX_CHAIN = 20
 
 
-def run_chain(project: Path, run_id: str) -> list[str]:
-    """The run and the runs that continued it (`continuedBy`, written when the CEO answered a permission request),
-    oldest first."""
+def _read_run_chain(project: Path, run_id: str) -> tuple[list[str], dict[str, Any] | None]:
     chain = [run_id]
-    while len(chain) < MAX_CHAIN:
-        status = _read(_hq(project) / "runs" / chain[-1] / "status.json") or {}
-        following = _id_or_none(status.get("continuedBy"))
-        if not following or following in chain:
-            break
+    folder = _hq(project) / "runs"
+    while True:
+        status = _read(folder / chain[-1] / "status.json")
+        following = _id_or_none((status or {}).get("continuedBy"))
+        if not following or following in chain or len(chain) == MAX_CHAIN:
+            return chain, status
         chain.append(following)
-    return chain
+
+
+def run_chain(project: Path, run_id: str) -> list[str]:
+    """The run and its permission continuations, oldest first."""
+    return _read_run_chain(project, run_id)[0]
+
+
+def _status_record(project: Path, run_id: str) -> tuple[list[str], dict[str, Any]]:
+    if not _id_or_none(run_id):
+        raise ValueError("invalid run id")
+    chain, status = _read_run_chain(project, run_id)
+    if status is None and len(chain) == 1:
+        raise ValueError("no such run in this project")
+    return chain, status or {}
 
 
 def run_status(project: Path, run_id: str) -> dict[str, Any]:
     """The run's state, followed through its continuations: a run that waited for the CEO's permission answer is
     reported as the run that went on after it."""
-    if not _id_or_none(run_id):
-        raise ValueError("invalid run id")
-    if _read(_hq(project) / "runs" / run_id / "status.json") is None:
-        raise ValueError("no such run in this project")
-    chain = run_chain(project, run_id)
-    status = _read(_hq(project) / "runs" / chain[-1] / "status.json") or {}
+    chain, status = _status_record(project, run_id)
     result = {key: status.get(key) for key in ("runId", "runtime", "state", "lastStep", "summary", "sessionId",
                                                "origin", "parentSessionId", "permissionBypass")}
     if len(chain) > 1:
@@ -407,6 +414,7 @@ def main(argv: list[str] | None = None) -> int:
     wait = sub.add_parser("wait", help="wait for every sub run and handed session of a request; one compact result")
     wait.add_argument("--for", dest="inbox_id", required=True)
     wait.add_argument("--timeout", type=float, default=540.0)
+    wait.add_argument("--poll-metrics", action="store_true", help="include aggregate observation counts")
     stop = sub.add_parser("stop", help="stop one sub run")
     stop.add_argument("--run-id", required=True)
     inbox = sub.add_parser("inbox", help="open requests the secretary handed to this lead")
@@ -438,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
                 result = handoff.report(project, args.inbox_id, handoff.read_text(args.summary_file),
                                         session=args.session)
             else:
-                result = handoff.wait_for(project, args.inbox_id, timeout=args.timeout)
+                result = handoff.wait_for(project, args.inbox_id, timeout=args.timeout, poll_metrics=args.poll_metrics)
         elif args.action == "land":
             result = land_run(project, args.run_id, remove=not args.keep_worktree)
         elif args.action == "stop":

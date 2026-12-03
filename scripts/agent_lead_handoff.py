@@ -83,8 +83,7 @@ def report(project: Path, item_id: str, summary: str, *, session: str | None = N
     return {"id": item_id, "reported": True, "session": session}
 
 
-def _changed_files(project: Path, run_id: str) -> list[str]:
-    status = sub._read(sub._hq(project) / "runs" / run_id / "status.json") or {}
+def _changed_files(status: dict[str, Any]) -> list[str]:
     work = Path(str(status.get("workDir") or ""))
     if not status.get("workDir") or not work.is_dir():
         return []
@@ -101,26 +100,46 @@ def _clip(text: Any) -> str:
 
 
 def snapshot(project: Path, item_id: str) -> dict[str, Any]:
+    state, _, finished_runs = _observe(project, item_id)
+    _attach_files(finished_runs)
+    return state
+
+
+def _attach_files(finished_runs: list[tuple[dict, dict]]) -> None:
+    for row, status in finished_runs:
+        row["files"] = _changed_files(status)
+
+
+def _observe(project: Path, item_id: str, *, poll_metrics: bool = False) -> tuple[dict, dict, list[tuple[dict, dict]]]:
     runs = []
+    live = {}
+    finished_runs = []
     for run_id in sub._sub_runs_for(project, item_id):
         if not run_id.startswith("hqrun-"):
             runs.append({"reqId": run_id, "state": "pending"})
             continue
-        status = sub.run_status(project, run_id)
-        latest = status.get("runId") or run_id
-        asking = (sub._read(sub._hq(project) / "runs" / latest / "permission.json") or {}).get("state") == "waiting"
-        runs.append({"runId": run_id, "state": status.get("state"), "summary": _clip(status.get("summary")),
-                     **({"waitingFor": "CEO"} if status.get("state") == "permission_needed" or asking else {}),
-                     **({"files": _changed_files(project, latest)} if status.get("state") == "done" else {})})
+        chain, status = sub._status_record(project, run_id)
+        folder = sub._hq(project) / "runs" / chain[-1]
+        permission = sub._read(folder / "permission.json") or {}
+        asking = permission.get("state") == "waiting"
+        row = {"runId": run_id, "state": status.get("state"), "summary": _clip(status.get("summary"))}
+        if row["state"] == "permission_needed" or asking:
+            row["waitingFor"] = "CEO"
+        if row["state"] == "done":
+            finished_runs.append((row, status))
+        if poll_metrics and (row["state"] in ("running", "permission_needed") or asking):
+            verdict = sub._read(folder / "verdict.json") if asking else None
+            live[run_id] = (chain, status, permission, verdict)
+        runs.append(row)
     sessions = [{"sessionId": hand["sessionId"], "reported": "report" in hand,
                  **({"report": _clip(hand["report"])} if "report" in hand else {})}
                 for hand in sub.handoffs(project, item_id)]
     finished = (all(run.get("state") in sub.TERMINAL_STATES for run in runs)
                 and all(session["reported"] for session in sessions))
-    return {"id": item_id, "finished": finished, "runs": runs, "sessions": sessions}
+    return {"id": item_id, "finished": finished, "runs": runs, "sessions": sessions}, live, finished_runs
 
 
-def wait_for(project: Path, item_id: str, *, timeout: float = 540.0, poll: float = 5.0,
+def wait_for(project: Path, item_id: str, *, timeout: float = 540.0, poll: float = 5.0, poll_metrics: bool = False,
              sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     """Wait until every sub run for the request ended and every handed session reported; one compact result.
 
@@ -130,12 +149,22 @@ def wait_for(project: Path, item_id: str, *, timeout: float = 540.0, poll: float
     if not sub._id_or_none(item_id) or not (sub._hq(project) / "lead-inbox" / f"{item_id}.json").is_file():
         raise ValueError("no such lead inbox item")
     deadline = clock() + max(0.0, timeout)
+    previous: dict = {}
+    metrics = {"polls": 0, "unchangedLiveObservations": 0, "deferredCompletedFileListings": 0}
     while True:
-        state = snapshot(project, item_id)
+        state, live, finished_runs = _observe(project, item_id, poll_metrics=poll_metrics)
+        if poll_metrics:
+            metrics["polls"] += 1
+            metrics["unchangedLiveObservations"] += sum(previous.get(key) == value for key, value in live.items())
+            previous = live
+            state["pollMetrics"] = metrics
         if not state["runs"] and not state["sessions"]:
             return {**state, "finished": False, "note": "nothing was handed out for this request yet"}
         if state["finished"] or clock() >= deadline:
+            _attach_files(finished_runs)
             return state if state["finished"] else {**state, "timedOut": True}
+        if poll_metrics:
+            metrics["deferredCompletedFileListings"] += len(finished_runs)
         sleep(poll)
 
 

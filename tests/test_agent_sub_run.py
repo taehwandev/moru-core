@@ -324,6 +324,41 @@ class SubRunTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0, inbox_id="../x")
 
+    def test_wait_reads_each_status_once_and_lists_files_only_on_return(self):
+        import agent_lead_handoff as handoff
+        self.inbox_item()
+        folder = self.hq / "sub-requests"
+        folder.mkdir(parents=True)
+        for name, state in (("done", "done"), ("live", "running")):
+            run_id = f"hqrun-{name}"
+            (folder / f"subreq-{name}.processed.json").write_text(
+                json.dumps({"inboxId": "leadreq-h", "runId": run_id}))
+            path = self.hq / "runs" / run_id / "status.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"runId": run_id, "state": state, "workDir": str(self.project)}))
+        live = self.hq / "runs" / "hqrun-live"
+        waiting = {"id": "permission-1", "state": "waiting", "input": "private command"}
+        (live / "permission.json").write_text(json.dumps(waiting))
+        ticks = []
+
+        def sleep(_):
+            ticks.append(1)
+            if len(ticks) == 2:
+                (live / "verdict.json").write_text(json.dumps({"id": waiting["id"], "allow": False}))
+
+        with patch.object(sub, "_read", wraps=sub._read) as read, patch.object(sub, "_git", return_value=b" M latest.txt\n") as git:
+            state = handoff.wait_for(self.project, "leadreq-h", timeout=3, poll=1, sleep=sleep,
+                                     clock=lambda: len(ticks), poll_metrics=True)
+        self.assertTrue(state["timedOut"])
+        self.assertFalse(state["finished"])
+        self.assertEqual(["M latest.txt"], state["runs"][0]["files"])
+        self.assertEqual("CEO", state["runs"][1]["waitingFor"])
+        self.assertEqual({"polls": 4, "unchangedLiveObservations": 2, "deferredCompletedFileListings": 3},
+                         state["pollMetrics"])
+        self.assertEqual(8, sum(call.args[0].name == "status.json" for call in read.call_args_list))
+        git.assert_called_once()
+        self.assertNotIn("private command", json.dumps(state))
+
     def test_isolation_is_recorded_and_defaults_to_worktree(self):
         default = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0)
         chosen = sub.request_sub_run(self.project, "codex", "x", environ={}, wait_seconds=0, isolation="readonly")

@@ -12,13 +12,27 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Show Moru Core runtime status")
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--validate", action="store_true", help="validate the external status contract")
-    parser.add_argument("--efficiency-trends", action="store_true", help="report content-free run efficiency and cohort trends")
+    reports = parser.add_mutually_exclusive_group()
+    reports.add_argument("--efficiency-trends", action="store_true", help="report content-free run efficiency and cohort trends")
+    reports.add_argument("--goal-usage", type=Path, metavar="ROLLOUT", help="report aggregate Codex Goal turn usage from one local rollout")
+    parser.add_argument("--work-type", choices=("unknown", "fix", "feature", "refactor", "review", "validation"), default="unknown",
+                        help="operator-supplied cohort for --goal-usage")
     parser.add_argument("--all-projects", action="store_true", help="aggregate across governed projects under --workspace-root")
     parser.add_argument("--workspace-root", type=Path, default=Path.home() / "git", help="workspace root for --all-projects")
     parser.add_argument("--month", default="", help="optional YYYY-MM prefix filter for efficiency trends")
     parser.add_argument("--spill-db", type=Path, default=None, help="override Spill events.sqlite3 path")
     parser.add_argument("--codex-db", type=Path, default=None, help="override Codex state_5.sqlite path")
     args = parser.parse_args()
+    if args.goal_usage is not None:
+        from agent_goal_usage import goal_usage
+
+        try:
+            with args.goal_usage.open(encoding="utf-8", errors="replace") as rollout:
+                report = goal_usage(rollout, work_type=args.work_type)
+        except OSError:
+            parser.exit(1, "Could not read the Codex rollout.\n")
+        print(json.dumps(report, sort_keys=True))
+        return 0
     from agent_observability import discover_governed_projects, efficiency_trend_snapshot, status_snapshot
 
     if args.efficiency_trends:

@@ -86,6 +86,16 @@ You can inspect your own monthly and weekly efficiency trends anytime (no prompt
 python3 scripts/agent-os-status.py --efficiency-trends --all-projects --month 2026-11
 ```
 
+For one local Codex Goal rollout, use `python3 scripts/agent-os-status.py
+--goal-usage rollout.jsonl --work-type validation`. Use a rollout from a single
+work type or leave its type unknown. The report groups recorded Goal turns and
+shows usage coverage separately. Reported calls count usage records, which
+have rollout ordinals rather than provider response IDs.
+
+For a CEO request, `python3 scripts/agent_sub_run.py wait --for <id>
+--poll-metrics` adds counts of unchanged live observations and deferred
+completed-run file listings to the wait result. The counts cover that wait call.
+
 Historical 5-month background report: <https://getmoru.com/report>.
 
 > **⚡ Powered by [Wikimap](https://github.com/dhha22/wikimap) — Zero-LLM Knowledge Index for Markdown**
