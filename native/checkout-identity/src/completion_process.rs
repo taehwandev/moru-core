@@ -437,8 +437,14 @@ impl CompletionProcess {
                 | "page-verify-timeline-text"
                 | "page-verify-code-citation-flags"
                 | "page-verify-checklist-items"
-                | "page-verify-observer-error"),
+                | "page-verify-observer-error"
+                | "page-verify-failure-lines"
+                | "page-verify-menu-coverage"
+                | "page-verify-pointer-occlusion"),
             ) => crate::page_verify_offline::probe(operation, &payload),
+            Some(
+                operation @ ("grok-session-totals" | "grok-cached-windows" | "grok-limit-marker"),
+            ) => crate::grok_offline_decisions::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
@@ -487,6 +493,7 @@ impl CompletionProcess {
             Some("figma-visibility-inventory") => crate::figma_process::FigmaProcess::visibility_inventory(&payload, &root),
             Some(operation @ ("figma-named-fill" | "figma-named-text" | "figma-named-effect"
                 | "figma-render-group" | "figma-render-fallbacks" | "figma-render-propagate"
+                | "figma-nodes-partition" | "figma-render-cap"
                 | "figma-flow-edges" | "figma-bundle-projection")) => crate::figma_process::FigmaProcess::extraction(operation, &payload, &root),
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),

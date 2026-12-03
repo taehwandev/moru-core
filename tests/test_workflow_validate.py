@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import workflow_validate
+import workflow_spill
 
 
 class ReadingBudgetTests(unittest.TestCase):
@@ -34,6 +35,40 @@ class ReadingBudgetTests(unittest.TestCase):
 
 
 class DocValidationTransportTests(unittest.TestCase):
+    def test_retrospective_policy_keeps_strict_flags_and_diagnostic_order(self):
+        route = {"skill_feedback": {
+            "enabled": 1, "evaluation_required": True, "evaluation_gate": "wrong",
+            "blocking": True, "blocking_scope": "reusable_gap_same_closeout",
+            "threshold_followup_required": False,
+        }}
+        hooks = {
+            "skill-feedback": False, "skill-curate": 0,
+            "skill-review": False, "skill-maintenance": True,
+        }
+        self.check_probe(
+            lambda: workflow_validate._retrospective_policy_failures("refactor", route, hooks),
+            "retrospective-policy", {
+                "optional_hooks": [False, 0, False, True],
+                "feedback": [1, True, "wrong", True, "reusable_gap_same_closeout", False],
+                "evaluation_gate": "retrospective check", "blocking_scope": "reusable_gap_same_closeout",
+            },
+            {"invalid": [1, 3, 4, 6, 9]}, {"invalid": [9, 1]},
+        )
+
+    def test_static_spill_coverage_preserves_diagnostics_and_slug_checks(self):
+        with patch.object(workflow_spill, "SPILL_ROUTE_LABELS", {"stale": ("BAD", "verify")}), patch.object(
+            workflow_spill, "SPILL_ACTION_LABELS", {"list": ("analysis", "classify")},
+        ), patch.object(workflow_spill, "REQUIRED_SPILL_ACTION_LABELS", {"list", "query"}):
+            self.check_probe(
+                lambda: workflow_spill.validate_spill_label_contracts({"active"}),
+                "static-spill-label-coverage", {
+                    "commands": ["active"], "routes": ["stale"], "actions": ["list"],
+                    "required_actions": ["list", "query"],
+                },
+                {"missing_route": ["active"], "extra_route": ["stale"], "missing_action": ["query"]},
+                {"missing_route": ["unknown"], "extra_route": [], "missing_action": []},
+            )
+
     def test_route_contract_batch_preserves_gate_hook_and_ledger_diagnostics(self):
         original = workflow_validate.resolve_docs
 

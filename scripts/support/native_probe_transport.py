@@ -45,6 +45,7 @@ def _process_environment(protocol, operation):
     hq_decision_cli = (protocol, operation) == ("--completion-probe", "hq-decision-cli")
     isolated_completion = protocol == "--completion-probe" and operation in {
         "app-worker-available", "skill-backlog-summary",
+        "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
         "dispatch-verification-classify", "dispatch-verification-spec",
         "parallel-plan-validate", "runtime-adapter-validate",
         "finish-ambiguity-evidence", "finish-alignment-evidence",
@@ -54,6 +55,7 @@ def _process_environment(protocol, operation):
         "page-verify-screenshot-sample",
         "page-verify-timeline-text", "page-verify-code-citation-flags",
         "page-verify-checklist-items", "page-verify-observer-error",
+        "page-verify-failure-lines", "page-verify-menu-coverage", "page-verify-pointer-occlusion",
         "loop-enrollment-config", "loop-unittest-observation",
         "loop-verify-scope", "loop-verify-restored",
         "loop-verify-candidate", "loop-frozen-verifier-selection",
@@ -69,6 +71,7 @@ def _process_environment(protocol, operation):
         "figma-text-styles", "figma-text-runs",
         "figma-paint-candidates",
         "figma-named-fill", "figma-named-text", "figma-named-effect",
+        "figma-nodes-partition", "figma-render-cap",
         "figma-render-group", "figma-render-fallbacks", "figma-render-propagate",
         "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
     }

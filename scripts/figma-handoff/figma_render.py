@@ -64,6 +64,11 @@ class FigmaRenderer:
                 f"Asset cap reached: rendered {max_assets} of {len(unique)} unique assets "
                 f"(--max-assets={max_assets}); {len(unique) - max_assets} skipped."
             )
+        native = extraction_rows("figma-render-cap", [len(unique), max_assets], __file__)
+        if (native is not None and len(native) == 1 and type(native[0]) is int
+                and 0 <= native[0] <= len(unique)):
+            unique = unique[:native[0]]
+        elif max_assets is not None and len(unique) > max_assets:
             unique = unique[:max_assets]
 
         discard: list[str] = []

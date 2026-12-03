@@ -313,34 +313,42 @@ def _retrospective_policy_failures(
     hook_required: dict[Any, Any],
 ) -> list[str]:
     """Check the retrospective hooks and the skill follow-up contract."""
-    failures: list[str] = []
-    for hook_name in (
+    optional_hooks = (
         SKILL_FEEDBACK_HOOK,
         SKILL_CURATE_HOOK,
         SKILL_REVIEW_HOOK,
         SKILL_MAINTENANCE_HOOK,
-    ):
-        if hook_required.get(hook_name) is not False:
-            failures.append(f"{command}: {hook_name} hook must be optional")
+    )
     feedback_policy = route.get("skill_feedback") or {}
-    if feedback_policy.get("enabled") is not True:
-        failures.append(f"{command}: retrospective skill feedback must be enabled")
-    if feedback_policy.get("evaluation_required") is not True:
-        failures.append(f"{command}: retrospective evaluation must be required")
-    if feedback_policy.get("evaluation_gate") != RETROSPECTIVE_CHECK_GATE:
-        failures.append(f"{command}: retrospective evaluation gate is invalid")
-    if feedback_policy.get("blocking") is not True:
-        failures.append(
-            f"{command}: reusable-gap skill-document follow-up must block finish"
-        )
-    if feedback_policy.get("blocking_scope") != "reusable_gap_same_closeout":
-        failures.append(
-            f"{command}: skill follow-up blocking scope must be reusable_gap_same_closeout"
-        )
-    if feedback_policy.get("threshold_followup_required") is not True:
-        failures.append(
-            f"{command}: current threshold candidate must require explicit follow-up"
-        )
+    flags = [hook_required.get(name) for name in optional_hooks]
+    keys = ("enabled", "evaluation_required", "evaluation_gate", "blocking", "blocking_scope",
+            "threshold_followup_required")
+    values = [feedback_policy.get(key) for key in keys]
+    reply = NativeProbe.request("--workflow-query-probe", "retrospective-policy", {
+        "optional_hooks": flags, "feedback": values,
+        "evaluation_gate": RETROSPECTIVE_CHECK_GATE, "blocking_scope": "reusable_gap_same_closeout",
+    })
+    invalid = reply.get("invalid") if reply is not None and set(reply) == {"invalid"} else None
+    if not (
+        isinstance(invalid, list)
+        and all(type(i) is int and 0 <= i < 10 for i in invalid)
+        and invalid == sorted(set(invalid))
+    ):
+        passed = [flag is False for flag in flags] + [
+            values[0] is True, values[1] is True, values[2] == RETROSPECTIVE_CHECK_GATE,
+            values[3] is True, values[4] == "reusable_gap_same_closeout", values[5] is True,
+        ]
+        invalid = [i for i, valid in enumerate(passed) if not valid]
+    messages = [
+        *(f"{name} hook must be optional" for name in optional_hooks),
+        "retrospective skill feedback must be enabled",
+        "retrospective evaluation must be required",
+        "retrospective evaluation gate is invalid",
+        "reusable-gap skill-document follow-up must block finish",
+        "skill follow-up blocking scope must be reusable_gap_same_closeout",
+        "current threshold candidate must require explicit follow-up",
+    ]
+    failures = [f"{command}: {messages[i]}" for i in invalid]
     failures.extend(_threshold_followup_contradictions(command, route, feedback_policy))
     return failures
 

@@ -74,6 +74,7 @@ mod figma_validation;
 mod figma_validation_report;
 #[allow(dead_code)] // Shared source; this crate only uses the status adapter.
 mod gitrun;
+mod grok_offline_decisions;
 mod launcher_backend;
 mod literal_args;
 mod live_web_check_lookup;

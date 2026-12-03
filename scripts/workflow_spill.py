@@ -11,6 +11,7 @@ from typing import Any
 
 from agent_runtime_identity import detect_runtime
 from workflow_catalog import SPILL_ACTION_LABELS, SPILL_ROUTE_LABELS
+from support.native_probe_transport import NativeProbe
 
 
 DEFAULT_SPILL_SETUP_HELPER = (
@@ -96,14 +97,17 @@ def spill_label_for_args(args: Any) -> tuple[str, str]:
 def validate_spill_label_contracts(command_names: set[str]) -> list[str]:
     failures: list[str] = []
     route_label_names = set(SPILL_ROUTE_LABELS)
+    action_label_names = set(SPILL_ACTION_LABELS)
+    missing_route, extra_route, missing_action = _label_coverage(
+        command_names, route_label_names, action_label_names,
+    )
 
-    for command in sorted(command_names - route_label_names):
+    for command in missing_route:
         failures.append(f"{command}: missing Spill workflow route label")
-    for command in sorted(route_label_names - command_names):
+    for command in extra_route:
         failures.append(f"{command}: Spill workflow route label has no matching command")
 
-    action_label_names = set(SPILL_ACTION_LABELS)
-    for action in sorted(REQUIRED_SPILL_ACTION_LABELS - action_label_names):
+    for action in missing_action:
         failures.append(f"{action}: missing Spill workflow action label")
 
     for name, labels in sorted({**SPILL_ACTION_LABELS, **SPILL_ROUTE_LABELS}.items()):
@@ -117,3 +121,27 @@ def validate_spill_label_contracts(command_names: set[str]) -> list[str]:
             failures.append(f"{name}: invalid Spill stage label `{stage}`")
 
     return failures
+
+
+def _label_coverage(commands, routes, actions):
+    groups = (
+        ("missing_route", commands), ("extra_route", routes),
+        ("missing_action", REQUIRED_SPILL_ACTION_LABELS),
+    )
+    reply = None
+    if max(map(len, (commands, routes, actions, REQUIRED_SPILL_ACTION_LABELS))) <= 256:
+        reply = NativeProbe.request("--workflow-query-probe", "static-spill-label-coverage", {
+            "commands": sorted(commands), "routes": sorted(routes), "actions": sorted(actions),
+            "required_actions": sorted(REQUIRED_SPILL_ACTION_LABELS),
+        })
+    if reply is not None and set(reply) == {key for key, _ in groups} and all(
+        isinstance(reply[key], list)
+        and all(type(name) is str and name in allowed for name in reply[key])
+        and reply[key] == sorted(set(reply[key]))
+        for key, allowed in groups
+    ):
+        return tuple(reply[key] for key, _ in groups)
+    return (
+        sorted(commands - routes), sorted(routes - commands),
+        sorted(REQUIRED_SPILL_ACTION_LABELS - actions),
+    )
