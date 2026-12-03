@@ -217,6 +217,10 @@ mod loop_budget;
 mod loop_enrollment_config;
 #[path = "loop_input_verification.rs"]
 mod loop_input_verification;
+#[path = "loop_candidate_acceptance.rs"]
+mod loop_candidate_acceptance;
+#[path = "loop_frozen_selection.rs"]
+mod loop_frozen_selection;
 #[path = "loop_unittest_observation.rs"]
 mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
@@ -482,6 +486,8 @@ impl CompletionProcess {
             Some("loop-unittest-observation") => loop_unittest_observation::verify(&payload),
             Some("loop-verify-scope") => loop_input_verification::verify(&payload, false),
             Some("loop-verify-restored") => loop_input_verification::verify(&payload, true),
+            Some("loop-verify-candidate") => loop_candidate_acceptance::verify(&payload),
+            Some("loop-frozen-verifier-selection") => loop_frozen_selection::select(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
             Some("maintenance-retention") => maintenance_retention::MaintenanceRetention::plan(&payload),

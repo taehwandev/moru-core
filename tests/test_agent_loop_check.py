@@ -93,6 +93,25 @@ class LoopCheckTests(unittest.TestCase):
         self.assertEqual(result["before"], result["after"])
         self.assertIsNone(result["value"])
 
+    def test_frozen_run_selection_uses_native_counts_and_keeps_python_refusal(self):
+        self.config["goal_pattern"] = self.config["regression_pattern"] = "test_*.py"
+        self.write_test("test_shadow.py")
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"regression": 0, "goal": 0}) as probe,
+              patch("agent_loop_check.execute_unittest") as runner):
+            result = self.run_check(timeout=30)
+            self.assertEqual(result["goal"], {"exit": 0, "tests": 0, "passed": False})
+            probe.assert_called_once_with("--completion-probe", "loop-frozen-verifier-selection", {
+                "project": str(self.project), "directory": "tests",
+                "regression_pattern": "test_*.py", "goal_pattern": "test_*.py",
+                "verifiers": ("tests/test_goal.py", "tests/test_regression.py"),
+            })
+            for decline in (None, {"regression": True, "goal": 0}, {"regression": 3, "goal": 0}):
+                probe.return_value = decline
+                with self.assertRaisesRegex(ValueError, "not a frozen verifier: tests/test_shadow.py"):
+                    self.run_check(timeout=30)
+            runner.assert_not_called()
+
     def test_validate_rejects_missing_or_nonfrozen_files_before_enrollment(self):
         inputs = LoopInputs(self.project, ["candidate.py"],
                             ["tests/test_goal.py", "tests/test_regression.py"])

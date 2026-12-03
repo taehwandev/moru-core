@@ -48,7 +48,7 @@ class LoopCheck:
         deadline = monotonic() + timeout
         before = inputs.capture()
         commands = self._commands(timeout)
-        selected = self._validate_selection(inputs)
+        selected = _verification_selection(self, inputs, deadline)
         measurement, descriptor = (_measurement_path(self.project, self.artifacts_dir)
                                    if self.config.get("metric") is not None else (None, None))
         try:
@@ -66,7 +66,7 @@ class LoopCheck:
                         pass
                     except OSError as error:
                         raise ValueError("invalid current loop measurement artifact") from error
-                selected = self._validate_selection(inputs)
+                selected = _verification_selection(self, inputs, deadline)
                 goal = self._execute(commands["goal"], deadline, environment, selected["goal"])
             after = inputs.capture()
             value = _measurement_value(measurement, descriptor) if measurement else None
@@ -137,6 +137,20 @@ class LoopCheck:
         if not typed or count < 0:
             raise ValueError("invalid observed unittest result")
         return {"exit": code, "tests": count, "passed": code == 0 and passed and count > 0}
+
+
+def _verification_selection(checker: LoopCheck, inputs: LoopInputs, deadline: float) -> dict:
+    # The default probe timeout must fit inside the shared check deadline.
+    if inputs.project == checker.project and deadline - monotonic() > 10 and NativeProbe.available():
+        result = NativeProbe.request("--completion-probe", "loop-frozen-verifier-selection", {
+            "project": str(checker.project), "directory": checker.config["directory"],
+            "regression_pattern": checker.config["regression_pattern"],
+            "goal_pattern": checker.config["goal_pattern"], "verifiers": inputs.verifiers,
+        })
+        if (result is not None and set(result) == {"regression", "goal"}
+                and all(type(count) is int and 0 <= count <= len(inputs.verifiers) for count in result.values())):
+            return result
+    return checker._validate_selection(inputs)
 
 
 def _measurement_path(project: Path, artifacts_dir: Path) -> tuple[Path, int]:
