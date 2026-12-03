@@ -26,3 +26,19 @@ class FigmaExtractionRoutesTests(unittest.TestCase):
                     self.assertIn(f'"{operation}" =>', (ROOT / shared[3]).read_text())
                     source = (ROOT / "scripts/figma-handoff" / caller).read_text()
                     self.assertIn("extraction_rows(", source)
+
+    def test_bundle_projection_uses_the_source_bound_completion_route(self):
+        for path in (
+            "scripts/figma-handoff/figma_native_probe.py",
+            "scripts/support/native_probe_transport.py",
+            "native/checkout-identity/src/completion_process.rs",
+            "native/checkout-identity/src/figma_extraction_rows.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertIn('"figma-bundle-projection"', (ROOT / path).read_text())
+        rust = (ROOT / "native/checkout-identity/src/figma_bundle_projection.rs").read_text()
+        for kind in (
+            "unique-nodes", "visible-nodes", "screen-rows", "interaction-destinations",
+            "visible-flow-edges", "component-labels", "blueprint-asset-keys", "referenced-style-order",
+        ):
+            self.assertIn(f'"{kind}" =>', rust)

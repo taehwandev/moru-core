@@ -9,7 +9,7 @@ from figma_color_analysis import ColorAnalysis
 from figma_component_analysis import ComponentAnalysis
 from figma_interaction_analysis import summarize_flow_interactions
 from figma_layout_analysis import LayoutAnalysis
-from figma_native_probe import request as _probe
+from figma_native_probe import bundle_projection, request as _probe
 from figma_style_parse import StyleParser
 from figma_util import iter_nodes, normalize_node_id, round_number
 from figma_variable_parse import parse_variables
@@ -31,67 +31,33 @@ def build_summary(
     warnings: list[str],
     component_index: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    seen_node_ids: set[str] = set()
-    all_nodes: list[dict[str, Any]] = []
-    for document in node_documents.values():
-        for node in iter_nodes(document):
-            node_id = normalize_node_id(str(node.get("id", "")))
-            if node_id and node_id not in seen_node_ids:
-                seen_node_ids.add(node_id)
-                all_nodes.append(node)
-
+    all_nodes = _unique_nodes(node_documents)
     node_names = {
         normalize_node_id(str(node.get("id", ""))): str(node.get("name", ""))
         for node in all_nodes
         if node.get("id")
     }
     dimensions = _screen_dimensions(node_documents)
-    screens = []
-    for node_id, document in node_documents.items():
-        width, height = dimensions[node_id]
-        screens.append(
-            {
-                "id": node_id,
-                "name": document.get("name", ""),
-                "type": document.get("type", ""),
-                "width": width,
-                "height": height,
-                "imagePath": image_paths.get(node_id),
-            }
-        )
+    screens = _screen_rows(node_documents, dimensions, image_paths)
 
     parsed_variables = parse_variables(variables)
     layout_nodes = LayoutAnalysis.summarize_layout_nodes(list(node_documents.values()))
     implementation_inventory = LayoutAnalysis.build_implementation_inventory(layout_nodes)
     rendered_node_ids = set(implementation_inventory["renderedNodeIds"])
-    implementation_nodes = [
-        node
-        for node in all_nodes
-        if normalize_node_id(str(node.get("id", ""))) in rendered_node_ids
-    ]
-    interactions = [
-        {**interaction, "toName": node_names.get(interaction.get("toNodeId", ""), "")}
-        for interaction in summarize_flow_interactions(implementation_nodes)
-    ]
+    implementation_nodes = _visible_nodes(all_nodes, rendered_node_ids)
+    interactions = _interaction_destinations(summarize_flow_interactions(implementation_nodes), node_names)
     components = ComponentAnalysis.summarize_components(
         node_documents,
         component_index,
         rendered_node_ids,
     )
-    component_labels = {
-        component["componentId"]: component.get("componentSetName") or component.get("name") or ""
-        for component in components
-    }
+    component_labels = _component_labels(components)
     asset_candidates = _asset_candidates_with_fallback(
         implementation_nodes,
         node_documents,
         component_labels,
     )
-    asset_keys = {
-        candidate["id"]: candidate["dedupKey"]
-        for candidate in asset_candidates
-        if candidate.get("id") and candidate.get("dedupKey")
-    }
+    asset_keys = _blueprint_asset_keys(asset_candidates)
     summary = {
         "schemaVersion": 4,
         "meta": {
@@ -101,11 +67,7 @@ def build_summary(
             "sourceUrl": source_url,
         },
         "screens": screens,
-        "flowEdges": [
-            {**edge, "toName": node_names.get(edge["toNodeId"], "")}
-            for edge in flow_edges
-            if normalize_node_id(str(edge.get("fromNodeId", ""))) in rendered_node_ids
-        ],
+        "flowEdges": _visible_flow_edges(flow_edges, node_names, rendered_node_ids),
         "flowInteractions": interactions,
         "designTokens": {
             "colorStyles": StyleParser.parse_named_color_styles(named_styles, style_node_details),
@@ -137,6 +99,90 @@ def build_summary(
         "warnings": warnings,
     })
     return summary
+
+
+def _unique_nodes(node_documents):
+    nodes = [node for document in node_documents.values() for node in iter_nodes(document)]
+    indices = bundle_projection(
+        "unique-nodes", [[node.get("id", "") for node in nodes], []], __file__, indices=len(nodes),
+    )
+    if indices is not None:
+        return [nodes[i] for i in indices]
+    unique = {}
+    for node in nodes:
+        node_id = normalize_node_id(str(node.get("id", "")))
+        if node_id:
+            unique.setdefault(node_id, node)
+    return list(unique.values())
+
+
+def _screen_rows(documents, dimensions, image_paths):
+    fields = ("id", "name", "type", "width", "height", "imagePath")
+    metadata = {
+        node_id: {key: document[key] for key in ("name", "type") if key in document}
+        for node_id, document in documents.items()
+    }
+    native = bundle_projection(
+        "screen-rows", [metadata, {key: list(value) for key, value in dimensions.items()}, image_paths], __file__,
+    )
+    if (native is not None and len(native) == len(documents)
+            and all(type(row) is dict and tuple(row) == fields and row["id"] == node_id
+                    for row, node_id in zip(native, documents))):
+        return native
+    return [
+        dict(zip(fields, (node_id, document.get("name", ""), document.get("type", ""),
+                          *dimensions[node_id], image_paths.get(node_id))))
+        for node_id, document in documents.items()
+    ]
+
+
+def _visible_nodes(nodes, rendered):
+    indices = bundle_projection(
+        "visible-nodes", [[node.get("id", "") for node in nodes], list(rendered)], __file__, indices=len(nodes),
+    )
+    if indices is not None:
+        return [nodes[i] for i in indices]
+    return [node for node in nodes if normalize_node_id(str(node.get("id", ""))) in rendered]
+
+
+def _interaction_destinations(interactions, names):
+    native = bundle_projection("interaction-destinations", [interactions, names, []], __file__)
+    if (native is not None and len(native) == len(interactions)
+            and all(type(row) is dict and type(row.get("toName")) is str for row in native)):
+        return native
+    return [{**row, "toName": names.get(row.get("toNodeId", ""), "")} for row in interactions]
+
+
+def _visible_flow_edges(edges, names, rendered):
+    native = bundle_projection("visible-flow-edges", [edges, names, list(rendered)], __file__)
+    if (native is not None and len(native) <= len(edges)
+            and all(type(row) is dict and type(row.get("toName")) is str for row in native)):
+        return native
+    return [
+        {**edge, "toName": names.get(edge["toNodeId"], "")}
+        for edge in edges
+        if normalize_node_id(str(edge.get("fromNodeId", ""))) in rendered
+    ]
+
+
+def _component_labels(components):
+    pairs = bundle_projection("component-labels", components, __file__)
+    if _string_pairs(pairs) and len(pairs) == len(components):
+        return dict(pairs)
+    return {row["componentId"]: row.get("componentSetName") or row.get("name") or "" for row in components}
+
+
+def _blueprint_asset_keys(assets):
+    pairs = bundle_projection("blueprint-asset-keys", assets, __file__)
+    if _string_pairs(pairs) and len(pairs) <= len(assets):
+        return dict(pairs)
+    return {row["id"]: row["dedupKey"] for row in assets if row.get("id") and row.get("dedupKey")}
+
+
+def _string_pairs(rows):
+    return rows is not None and all(
+        type(row) is list and len(row) == 2 and all(type(value) is str for value in row) for row in rows
+    )
 
 
 def _screen_dimensions(node_documents):

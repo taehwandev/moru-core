@@ -98,7 +98,7 @@ def request(operation, value, source_file):
                      "figma-text-styles", "figma-text-runs", "figma-paint-candidates",
                      "figma-named-fill", "figma-named-text", "figma-named-effect",
                      "figma-render-group", "figma-render-fallbacks", "figma-render-propagate",
-                     "figma-flow-edges"):
+                     "figma-flow-edges", "figma-bundle-projection"):
         text = _summary_text(value)
         if text is None:
             return None
@@ -122,6 +122,18 @@ def extraction_rows(operation, value, source_file):
     except (ValueError, RecursionError):
         return None
     return rows if type(rows) is list else None
+
+
+def bundle_projection(kind, payload, source_file, *, indices=None):
+    rows = extraction_rows("figma-bundle-projection", [kind, payload], source_file)
+    if rows is None:
+        return None
+    if indices is not None and (
+        any(type(i) is not int or not 0 <= i < indices for i in rows)
+        or len(set(rows)) != len(rows)
+    ):
+        return None
+    return rows
 
 
 def request_text_rows(operation, nodes, source_file):

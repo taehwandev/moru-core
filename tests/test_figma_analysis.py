@@ -79,6 +79,62 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         self.assertFalse(by_id["2:2"]["effectiveVisible"])
         self.assertEqual(by_id["2:2"]["visibilityReasons"], ["ancestor:1:1.visible=false"])
 
+    def test_bundle_summary_uses_projection_receipts_in_the_artifact(self) -> None:
+        self.section["children"].append({"id": "3:1", "type": "FRAME", "visible": False})
+        self.instance["children"].append({"id": "2:4", "type": "VECTOR", "name": "Icon"})
+        self.instance["transitionNodeID"] = "2:1"
+        inputs = dict(
+            file_key="FILE", start_node_id="1:1", source_url=None, node_documents=self.documents,
+            flow_edges=[{"fromNodeId": "2-2", "toNodeId": "2:1"},
+                        {"fromNodeId": "3:1", "toNodeId": "2:1"}],
+            image_paths={"2:1": "frames/screen.png"}, named_styles={}, style_node_details={},
+            variables={}, file_styles={"5:1": {"name": "Brand", "styleType": "FILL"}},
+            warnings=[],
+        )
+        seen = []
+
+        def receipt(operation, request, source):
+            self.assertEqual(operation, "figma-bundle-projection")
+            kind, payload = request
+            seen.append(kind)
+            if kind == "unique-nodes":
+                self.assertEqual(payload[0], ["1:1", "2:1", "2:2", "2:3", "2:4", "3:1", "2:1", "2:2", "2:3", "2:4"])
+                return [0, 1, 2, 3, 4, 5]
+            if kind == "visible-nodes":
+                self.assertNotIn("3:1", payload[1])
+                return [0, 1, 2, 3, 4]
+            if kind == "screen-rows":
+                return [
+                    {"id": "1:1", "name": "Flow", "type": "SECTION",
+                     "width": None, "height": None, "imagePath": None},
+                    {"id": "2:1", "name": "Screen", "type": "FRAME",
+                     "width": 375, "height": 812, "imagePath": "frames/screen.png"},
+                ]
+            if kind == "interaction-destinations":
+                self.assertEqual(len(payload[0]), 1)
+                return [{**payload[0][0], "toName": "Screen"}]
+            if kind == "visible-flow-edges":
+                return [{"fromNodeId": "2-2", "toNodeId": "2:1", "toName": "Screen"}]
+            if kind == "component-labels":
+                return [["10:1", "Card"]]
+            if kind == "blueprint-asset-keys":
+                self.assertEqual([row["id"] for row in payload], ["2:4"])
+                return [["2:4", payload[0]["dedupKey"]]]
+            if kind == "referenced-style-order":
+                return [0]
+            self.fail(f"unexpected projection: {kind}")
+
+        with patch("figma_native_probe.extraction_rows", return_value=None):
+            reference = build_summary(**inputs)
+        with patch("figma_native_probe.extraction_rows", side_effect=receipt):
+            projected = build_summary(**inputs)
+        del reference["meta"]["generatedAt"], projected["meta"]["generatedAt"]
+        self.assertEqual(projected, reference)
+        self.assertEqual(seen, [
+            "unique-nodes", "screen-rows", "visible-nodes", "interaction-destinations",
+            "component-labels", "blueprint-asset-keys", "visible-flow-edges", "referenced-style-order",
+        ])
+
 
 class EffectCandidateTests(unittest.TestCase):
     SHADOW = {"type": "DROP_SHADOW", "color": {"r": 0, "g": 0, "b": 0, "a": 0.25},

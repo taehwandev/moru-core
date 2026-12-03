@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from typing import Any, Iterator
-from figma_native_probe import extraction_rows
+from figma_native_probe import bundle_projection, extraction_rows
 
 from figma_util import (
     _color_dict_to_hex,
@@ -148,24 +148,10 @@ def _build_referenced_styles(
                         style_samples[style_id] = {"effects": effects}
 
     catalogs: dict[str, list[dict[str, Any]]] = {"colorStyles": [], "textStyles": [], "effectStyles": []}
-    seen_keys: set[str] = set()
-    seen_names: dict[str, set[str]] = defaultdict(set)
-    sorted_items = sorted(
-        file_styles.items(),
-        key=lambda item: (item[1].get("name", ""), 0 if normalize_node_id(item[0]) in style_samples else 1),
-    )
-    for raw_id, metadata in sorted_items:
+    for raw_id, metadata in _catalog_items(file_styles, style_samples):
         style_key = metadata.get("key", "")
-        if style_key and style_key in seen_keys:
-            continue
-        if style_key:
-            seen_keys.add(style_key)
         style_type = metadata.get("styleType", "")
         style_name = metadata.get("name", "")
-        if style_name and style_name in seen_names[style_type]:
-            continue
-        if style_name:
-            seen_names[style_type].add(style_name)
         style_id = normalize_node_id(raw_id)
         base = {
             "nodeId": style_id,
@@ -191,6 +177,34 @@ def _build_referenced_styles(
         elif style_type == "EFFECT":
             catalogs["effectStyles"].append({**base, "effects": sample.get("effects", [])})
     return catalogs
+
+
+def _catalog_items(file_styles, style_samples):
+    indices = bundle_projection(
+        "referenced-style-order", [file_styles, list(style_samples)], __file__, indices=len(file_styles),
+    )
+    if indices is not None:
+        items = list(file_styles.items())
+        yield from (items[i] for i in indices)
+        return
+    seen_keys: set[str] = set()
+    seen_names: dict[str, set[str]] = defaultdict(set)
+    for raw_id, metadata in sorted(
+        file_styles.items(),
+        key=lambda item: (item[1].get("name", ""), 0 if normalize_node_id(item[0]) in style_samples else 1),
+    ):
+        key = metadata.get("key", "")
+        if key and key in seen_keys:
+            continue
+        if key:
+            seen_keys.add(key)
+        kind = metadata.get("styleType", "")
+        name = metadata.get("name", "")
+        if name and name in seen_names[kind]:
+            continue
+        if name:
+            seen_names[kind].add(name)
+        yield raw_id, metadata
 
 
 def _collect_paint_style_sample(node: dict[str, Any], style_field_name: str) -> dict[str, Any]:

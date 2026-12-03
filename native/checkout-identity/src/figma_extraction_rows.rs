@@ -6,7 +6,13 @@ use crate::python_json::{PythonJson, Value};
 use serde_json::{json, Value as Json};
 use std::collections::{HashMap, HashSet};
 
+#[path = "figma_bundle_projection.rs"]
+mod bundle_projection;
+
 pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
+    if operation == "figma-bundle-projection" {
+        return bundle_projection::compute(text);
+    }
     if operation.starts_with("figma-named-") {
         return styles(text, operation);
     }

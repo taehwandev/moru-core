@@ -1,0 +1,242 @@
+//! owner: offline bundle summary rows and catalog selection; allowed imports:
+//! ordered Python JSON and Figma ID normalization; forbidden imports: I/O,
+//! network and writes; callers/tests: bundle projection probe and offline fixtures;
+//! verification: ordering, visibility, name lookup and first-wins selection.
+use super::super::target::Target;
+use crate::python_json::{Number, Object, PythonJson as Py, Value};
+use std::collections::HashSet;
+
+pub(super) fn compute(text: &str) -> Option<String> {
+    let input = Py::parse(text)?;
+    let [kind, data] = input.as_array()?.as_slice() else {
+        return None;
+    };
+    let rows = match kind.as_str()? {
+        "unique-nodes" => node_indices(data, false)?,
+        "visible-nodes" => node_indices(data, true)?,
+        "screen-rows" => screens(data)?,
+        "interaction-destinations" => destinations(data, false)?,
+        "visible-flow-edges" => destinations(data, true)?,
+        "component-labels" => component_labels(data)?,
+        "blueprint-asset-keys" => asset_keys(data)?,
+        "referenced-style-order" => referenced_styles(data)?,
+        _ => return None,
+    };
+    Py::render(&Value::Array(rows), false, false)
+}
+
+fn string(value: &str) -> Value {
+    Value::String(value.to_owned())
+}
+
+fn index(value: usize) -> Value {
+    Value::Number(Number::Integer(value.to_string()))
+}
+
+fn string_set(value: &Value) -> Option<HashSet<&str>> {
+    value.as_array()?.iter().map(Value::as_str).collect()
+}
+
+fn node_indices(data: &Value, filter_visible: bool) -> Option<Vec<Value>> {
+    let [ids, visible] = data.as_array()?.as_slice() else {
+        return None;
+    };
+    let visible = string_set(visible)?;
+    let mut seen = HashSet::new();
+    let mut selected = Vec::new();
+    for (position, id) in ids.as_array()?.iter().enumerate() {
+        let node = Target::normalize(id.as_str()?)?;
+        let include = if filter_visible {
+            visible.contains(node.as_str())
+        } else {
+            !node.is_empty() && seen.insert(node)
+        };
+        if include {
+            selected.push(index(position));
+        }
+    }
+    Some(selected)
+}
+
+fn screens(data: &Value) -> Option<Vec<Value>> {
+    let [documents, dimensions, images] = data.as_array()?.as_slice() else {
+        return None;
+    };
+    let dimensions = dimensions.as_object()?;
+    let images = images.as_object()?;
+    documents
+        .as_object()?
+        .iter()
+        .map(|(id, document)| {
+            let [width, height] = dimensions.get(id)?.as_array()?.as_slice() else {
+                return None;
+            };
+            let field = |key| document.get(key).cloned().unwrap_or_else(|| string(""));
+            let mut result = Object::new();
+            for (key, value) in [
+                ("id", string(id)),
+                ("name", field("name")),
+                ("type", field("type")),
+                ("width", width.clone()),
+                ("height", height.clone()),
+                ("imagePath", images.get(id).cloned().unwrap_or(Value::Null)),
+            ] {
+                result.insert(key.into(), value);
+            }
+            Some(Value::Object(result))
+        })
+        .collect()
+}
+
+fn destinations(data: &Value, filter_visible: bool) -> Option<Vec<Value>> {
+    let [rows, names, visible] = data.as_array()?.as_slice() else {
+        return None;
+    };
+    let names = names.as_object()?;
+    let visible = string_set(visible)?;
+    let mut selected = Vec::new();
+    for row in rows.as_array()? {
+        let row = row.as_object()?;
+        if filter_visible {
+            let source = row.get("fromNodeId").map_or(Some(""), Value::as_str)?;
+            if !visible.contains(Target::normalize(source)?.as_str()) {
+                continue;
+            }
+        }
+        let label = match row.get("toNodeId") {
+            None if filter_visible => return None,
+            None => names.get(""),
+            Some(Value::Null) => None,
+            Some(target) => names.get(target.as_str()?),
+        };
+        let mut result = row.clone();
+        result.insert(
+            "toName".into(),
+            label.cloned().unwrap_or_else(|| string("")),
+        );
+        selected.push(Value::Object(result));
+    }
+    Some(selected)
+}
+
+fn component_labels(data: &Value) -> Option<Vec<Value>> {
+    data.as_array()?
+        .iter()
+        .map(|row| {
+            let id = row.get("componentId")?.as_str()?;
+            let label = ["componentSetName", "name"]
+                .iter()
+                .filter_map(|key| row.get(key))
+                .find(|value| Py::truthy(value));
+            Some(pair(id, label.map_or(Some(""), Value::as_str)?))
+        })
+        .collect()
+}
+
+fn asset_keys(data: &Value) -> Option<Vec<Value>> {
+    let mut keys = Vec::new();
+    for row in data.as_array()? {
+        row.as_object()?;
+        if Py::truthy(&row["id"]) && Py::truthy(&row["dedupKey"]) {
+            keys.push(pair(row["id"].as_str()?, row["dedupKey"].as_str()?));
+        }
+    }
+    Some(keys)
+}
+
+fn pair(id: &str, value: &str) -> Value {
+    Value::Array(vec![string(id), string(value)])
+}
+
+fn referenced_styles(data: &Value) -> Option<Vec<Value>> {
+    let [styles, sampled] = data.as_array()?.as_slice() else {
+        return None;
+    };
+    let sampled = string_set(sampled)?;
+    let mut rows = Vec::new();
+    for (position, (raw_id, metadata)) in styles.as_object()?.iter().enumerate() {
+        let metadata = metadata.as_object()?;
+        let field = |key| metadata.get(key).map_or(Some(""), Value::as_str);
+        let unobserved = !sampled.contains(Target::normalize(raw_id)?.as_str());
+        rows.push((
+            field("name")?,
+            unobserved,
+            position,
+            field("key")?,
+            field("styleType")?,
+        ));
+    }
+    rows.sort_by_key(|row| (row.0, row.1, row.2));
+    let mut keys = HashSet::new();
+    let mut names = HashSet::new();
+    let mut selected = Vec::new();
+    for (name, _, position, key, kind) in rows {
+        if !key.is_empty() && !keys.insert(key) {
+            continue;
+        }
+        if name.is_empty() || names.insert((kind, name)) {
+            selected.push(index(position));
+        }
+    }
+    Some(selected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute;
+    use serde_json::Value;
+
+    #[test]
+    fn offline_bundle_projections_preserve_winners_and_order() {
+        for (kind, data, expected) in [
+            ("unique-nodes", r#"[["1-2","1%3A2","","2:3"],[]]"#, "[0,3]"),
+            (
+                "visible-nodes",
+                r#"[["2:3","1-2","1:3"],["1:2","1:3"]]"#,
+                "[1,2]",
+            ),
+            (
+                "screen-rows",
+                r#"[{"b":{"type":"FRAME"},"a":{"name":null}},{"b":[2.67,8],"a":[null,null]},{"b":"frames/b.png"}]"#,
+                r#"[{"id":"b","name":"","type":"FRAME","width":2.67,"height":8,"imagePath":"frames/b.png"},
+                    {"id":"a","name":null,"type":"","width":null,"height":null,"imagePath":null}]"#,
+            ),
+            (
+                "interaction-destinations",
+                r#"[[{"toNodeId":"1:2","triggerType":"CLICK"},{"toNodeId":null}],{"1:2":"Card"},[]]"#,
+                r#"[{"toNodeId":"1:2","triggerType":"CLICK","toName":"Card"},{"toNodeId":null,"toName":""}]"#,
+            ),
+            (
+                "visible-flow-edges",
+                r#"[[{"fromNodeId":"1-1","toNodeId":"1:2"},{"fromNodeId":"2:1"}],{"1:2":"Card"},["1:1"]]"#,
+                r#"[{"fromNodeId":"1-1","toNodeId":"1:2","toName":"Card"}]"#,
+            ),
+            (
+                "component-labels",
+                r#"[{"componentId":"c","componentSetName":"Set","name":"Variant"},{"componentId":"d","name":"Icon"}]"#,
+                r#"[["c","Set"],["d","Icon"]]"#,
+            ),
+            (
+                "blueprint-asset-keys",
+                r#"[{"id":"a","dedupKey":"old"},{"id":"b"},{"id":"a","dedupKey":"new"}]"#,
+                r#"[["a","old"],["a","new"]]"#,
+            ),
+            (
+                "referenced-style-order",
+                r#"[{"1:1":{"name":"A","key":"other","styleType":"FILL"},
+                     "1-2":{"name":"A","key":"sample","styleType":"FILL"},
+                     "2:1":{"name":"B","key":"other","styleType":"TEXT"},
+                     "2:2":{"name":"C","key":"available","styleType":"TEXT"}},["1:2"]]"#,
+                "[1,3]",
+            ),
+        ] {
+            let output = compute(&format!(r#"["{kind}",{data}]"#))
+                .unwrap_or_else(|| panic!("{kind} declined"));
+            assert_eq!(
+                serde_json::from_str::<Value>(&output).unwrap(),
+                serde_json::from_str::<Value>(expected).unwrap(),
+                "{kind}"
+            );
+        }
+    }
+}
