@@ -38,6 +38,12 @@ mod markdown_frontmatter;
 #[path = "workflow_strict_card_headings.rs"]
 mod strict_card_headings;
 
+#[path = "workflow_threshold_prose.rs"]
+mod threshold_prose;
+
+#[path = "workflow_markdown_local_targets.rs"]
+mod markdown_local_targets;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -60,6 +66,8 @@ impl WorkflowQueryProcess {
                         | "guidance-node-cycles"
                         | "markdown-frontmatter"
                         | "strict-card-headings"
+                        | "threshold-followup-prose"
+                        | "markdown-local-targets"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -93,6 +101,8 @@ impl WorkflowQueryProcess {
                     "guidance-node-cycles" => doc_node_cycles::validate(&payload),
                     "markdown-frontmatter" => markdown_frontmatter::validate(&payload),
                     "strict-card-headings" => strict_card_headings::validate(&payload),
+                    "threshold-followup-prose" => threshold_prose::validate(&payload),
+                    "markdown-local-targets" => markdown_local_targets::validate(&payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }
