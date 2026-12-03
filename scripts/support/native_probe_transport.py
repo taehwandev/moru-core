@@ -47,6 +47,7 @@ def _process_environment(protocol, operation):
         "app-worker-available", "skill-backlog-summary",
         "dispatch-verification-classify", "dispatch-verification-spec",
         "parallel-plan-validate", "runtime-adapter-validate",
+        "finish-ambiguity-evidence", "finish-alignment-evidence",
         "page-verify-basic-results", "page-verify-floor-results", "page-verify-normalize-verdicts",
         "page-verify-settle-input-items", "page-verify-combine-verdicts",
         "page-verify-citation-flags", "page-verify-blocking-flags",

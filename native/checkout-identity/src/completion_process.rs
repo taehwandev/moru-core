@@ -35,6 +35,8 @@ mod dispatch_verification_spec;
 mod parallel_plan_validation;
 #[path = "runtime_adapter_validation.rs"]
 mod runtime_adapter_validation;
+#[path = "finish_evidence_phrases.rs"]
+mod finish_evidence_phrases;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -415,6 +417,8 @@ impl CompletionProcess {
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
             Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),
             Some("runtime-adapter-validate") => runtime_adapter_validation::validate(&payload),
+            Some("finish-ambiguity-evidence") => finish_evidence_phrases::missing(&payload, 1),
+            Some("finish-alignment-evidence") => finish_evidence_phrases::missing(&payload, 4),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
