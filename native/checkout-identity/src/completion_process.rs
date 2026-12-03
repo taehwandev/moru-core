@@ -27,6 +27,10 @@ use std::{
 mod pending_publication_packet;
 #[path = "app_worker_availability.rs"]
 mod app_worker_availability;
+#[path = "dispatch_verification_probe.rs"]
+mod dispatch_verification_probe;
+#[path = "dispatch_verification_spec.rs"]
+mod dispatch_verification_spec;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -399,6 +403,8 @@ impl CompletionProcess {
                 | "page-verify-normalize-verdicts"),
             ) => crate::page_verify_offline::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
+            Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
+            Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
