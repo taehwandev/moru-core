@@ -2,6 +2,7 @@
 //! and argument strings; forbidden imports: file reads, subprocesses, runtime
 //! options; callers/tests: BehaviorEvalCli and public CLI differential tests.
 
+use crate::python_text::PythonText;
 use std::ffi::OsString;
 
 pub(super) struct BehaviorEvalPublicArgs;
@@ -22,13 +23,7 @@ impl BehaviorEvalPublicArgs {
         let mut normalized = Vec::new();
         let mut seen = [false; Self::REQUIRED];
         let mut extra = Vec::new();
-        let value = |word: &&str| {
-            !word.starts_with('-')
-                || *word == "-"
-                || word.strip_prefix('-').is_some_and(|digits| {
-                    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
-                })
-        };
+        let value = |word: &&str| PythonText::ordinary_option_value(word);
         while let Some(word) = words.next() {
             if matches!(word, "-h" | "--h" | "--he" | "--hel" | "--help") {
                 return Ok(Some(vec![OsString::from("--help")]));

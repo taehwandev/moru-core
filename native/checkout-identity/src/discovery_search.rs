@@ -51,7 +51,8 @@ impl DiscoverySearch {
                 .map(|p| home.join(p)),
             );
         }
-        let cwd = Fs::resolve(&Fs::expand(cwd)?)?;
+        // A not-yet-created directory may already sit inside a project.
+        let cwd = Fs::resolve_allow_missing(&Fs::expand(cwd)?)?;
         let mut candidates = Candidates::new();
         RequestPaths::add(original_request, &cwd, &mut candidates)?;
         Registry::add_projects(&registered, &request, &mut candidates)?;
@@ -68,7 +69,7 @@ fn collect(
     depth: usize,
     candidates: &mut Candidates,
 ) -> Option<()> {
-    if let Some(root) = Fs::root(cwd)? {
+    if let Some(root) = Fs::root_from_resolved(cwd)? {
         if !Candidates::has_slug(request)
             || Candidates::matches(
                 root.file_name().and_then(|s| s.to_str()).unwrap_or(""),

@@ -7,7 +7,7 @@ use crate::{
     memory_terms::MemoryTerms,
     python_input_file::{FileRead, PythonInputFile},
     python_json::{InputDiagnostic, Number as PythonNumber, PythonJson, Value as PythonValue},
-    python_text::PythonText,
+    python_text::{PythonText, PythonUtf8},
     text::Text,
 };
 use serde_json::{json, Map, Value};
@@ -70,7 +70,12 @@ impl ExperienceFixture {
             }
             _ => return None,
         };
-        let text = Text::universal_newlines(std::str::from_utf8(&bytes).ok()?);
+        let decoded = match PythonUtf8::decode(&bytes) {
+            Ok(text) => text,
+            Err(error) if diagnostics => return Some(Err(error)),
+            Err(_) => return None,
+        };
+        let text = Text::universal_newlines(decoded);
         let digit_limit = Some(digit_limit);
         match PythonJson::parse_with_diagnostic(&text, digit_limit, Some(false)) {
             Ok(Some(decoded)) => wire_value(&decoded).map(Ok),

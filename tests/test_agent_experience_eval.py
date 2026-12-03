@@ -254,6 +254,11 @@ class ExperienceEvaluationTests(unittest.TestCase):
         trailing.write_text('{"schema_version":1,}', encoding="utf-8")
         malformed = project / "invalid-utf8.json"
         malformed.write_bytes(b'{"name":"\xff"}')
+        invalid_utf8_args = ["--fixture", malformed.name]
+        invalid_utf8 = invoke(invalid_utf8_args, selected_path=empty, zone="UTC0")
+        self.assertEqual(2, invalid_utf8[0], invalid_utf8[2])
+        self.assertEqual(invoke(invalid_utf8_args, selected_path=with_python, zone="UTC0", backend="python"),
+                         invalid_utf8)
         historic = project / "historical"
         historic.mkdir()
         (historic / "agent_project_memory.py").write_text(

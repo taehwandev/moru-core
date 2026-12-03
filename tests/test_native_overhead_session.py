@@ -130,6 +130,18 @@ class NativeOverheadSessionTests(unittest.TestCase):
         row, _ = self.parity()
         self.assertEqual(1, row["user_prompts"])
 
+    def test_malformed_assistant_shapes_keep_prior_counts_without_python(self):
+        self.write([
+            {"type": "assistant", "message": [1]},
+            assistant("bad-usage", usage=5),
+            assistant("bad-content", content=True),
+            assistant("bad-usage", content=[{"type": "tool_use", "id": "t1", "name": "Read"}]),
+            assistant("good"),
+        ])
+        row, _ = self.parity()
+        self.assertEqual((3, 10, 14, 1),
+                         (row["assistant_turns"], row["tok_input"], row["tok_output"], row["tool_calls"]))
+
     def test_builder_integer_string_digit_limit_replays_partial_entry(self):
         limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
         if not limit:

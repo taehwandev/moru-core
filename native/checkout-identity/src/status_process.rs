@@ -28,7 +28,13 @@ impl StatusProcess {
     }
 
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-        let Some(text) = snapshot(launcher, &args[1..]) else {
+        let args_only = &args[1..];
+        let text = if matches!(args_only, [flag] if flag == "--help" || flag == "-h") {
+            StatusOptions::help(launcher)
+        } else {
+            snapshot(launcher, args_only)
+        };
+        let Some(text) = text else {
             crate::exec_python(launcher, args);
         };
         if std::io::stdout().write_all(text.as_bytes()).is_ok() {

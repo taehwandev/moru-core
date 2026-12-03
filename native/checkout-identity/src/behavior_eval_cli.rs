@@ -271,8 +271,15 @@ impl BehaviorEvalCli {
             Ok(value) => Ok(value),
             Err(diagnostic) => match diagnostic {
                 InputDiagnostic::Syntax(detail) => {
+                    let stable = args.modern_trailing_comma.is_some()
+                        || [false, true].into_iter().all(|modern| {
+                            matches!(
+                                PythonJson::parse_with_diagnostic(raw, args.digit_limit, Some(modern)),
+                                Err(InputDiagnostic::Syntax(message)) if message == detail
+                            )
+                        });
                     let error = format!("invalid JSON input {path}: {detail}");
-                    Err(if args.modern_trailing_comma.is_some() {
+                    Err(if stable {
                         BehaviorEvalError::Stable(error)
                     } else {
                         BehaviorEvalError::Reference(error)

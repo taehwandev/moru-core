@@ -110,6 +110,19 @@ class NativeRuntimeStatusTests(unittest.TestCase):
         result = json.loads(done.stdout)
         self.assertEqual((1, "2026-11"), (result["project_count"], result["month_filter"]))
 
+    def test_help_works_without_python_or_state_reads(self):
+        before = state_hashes(self.project)
+        overrides = {"LC_ALL": "C", "COLUMNS": "80", "FORCE_COLOR": "", "LANGUAGE": ""}
+        for flag in ("-h", "--help"):
+            reference = invoke(self.entry, self.base, self.project, [flag], backend="python",
+                               **overrides)
+            actual = invoke(self.entry, self.base, self.project, [flag], PATH=str(self.empty),
+                            **overrides)
+            self.assertEqual(0, reference.returncode, reference.stderr)
+            self.assertEqual((reference.returncode, reference.stdout, reference.stderr),
+                             (actual.returncode, actual.stdout, actual.stderr))
+        self.assertEqual(before, state_hashes(self.project))
+
     def test_unicode_controls_unknown_counts_and_nonlist_collections(self):
         (self.local / "scheduler.json").write_text(json.dumps({"tasks": [
             {"state": "한글"}, {"state": 'quote"\n'}, {"state": ""}, {}, {"state": None}]}))
@@ -139,6 +152,11 @@ class NativeRuntimeStatusTests(unittest.TestCase):
                 self.assertTrue(lock.is_file())
                 reference = invoke(self.entry, self.base, self.project, backend="python")
                 self.assertEqual(comparable(reference), comparable(actual))
+
+    def test_negative_numeric_project_name_does_not_need_python(self):
+        alias = self.project / "-7"
+        alias.symlink_to(self.project, target_is_directory=True)
+        self.assertEqual(0, self.parity(["--project", alias.name], native_only=True).returncode)
 
     def test_typed_labels_and_hashable_nonstring_run_states_stay_native(self):
         (self.local / "scheduler.json").write_text(
@@ -212,15 +230,9 @@ class NativeRuntimeStatusTests(unittest.TestCase):
                 path.write_bytes(original)
 
     def test_unsupported_cli_environment_and_changed_source_retain_python(self):
-        for args in (["--help"], ["--invalid"], ["--project", "--validate"]):
+        for args in (["--invalid"], ["--project", "--validate"]):
             with self.subTest(args=args):
-                if args == ["--help"]:
-                    reference = invoke(self.entry, self.base, self.project, args, backend="python")
-                    actual = invoke(self.entry, self.base, self.project, args)
-                    self.assertEqual((reference.returncode, reference.stdout, reference.stderr),
-                                     (actual.returncode, actual.stdout, actual.stderr))
-                else:
-                    self.parity(args)
+                self.parity(args)
                 self.assertEqual(127, invoke(self.entry, self.base, self.project, args, PATH=str(self.empty)).returncode)
         self.assertEqual(0, self.parity(["--month", "2026-11"], native_only=True).returncode)
         self.parity(PYTHONNOUSERSITE="1")

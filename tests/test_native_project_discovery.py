@@ -122,8 +122,7 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
         registry = self.base / "registry.json"
         registry.write_text(json.dumps({"projects": [{"path": str(self.project), "aliases": ["target"]}]}))
         self.parity(["--request", str(self.project)])
-        cases = [["--request", "진행", "--cwd", str(self.base / "missing")],
-                 ["--help"], ["--request", "진행", "--format", "unknown"],
+        cases = [["--help"], ["--request", "진행", "--format", "unknown"],
                  ["--request", "진행", "--max-depth", "2147483648"]]
         self.project_at("ΟΣ")
         cases.append(["--request", "진행", "--search-root", str(self.workspace)])
@@ -138,6 +137,23 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
     def test_quoted_request_selects_project_with_spaces(self):
         root = self.project_at("project with spaces")
         self.parity(["--request", f'work on "{root}"', "--cwd", str(self.workspace)])
+
+    def test_missing_working_directory_still_discovers_an_existing_parent(self):
+        missing = self.project / "new" / "not-created"
+        done = self.parity(["--request", "진행", "--cwd", str(missing), "--format", "json"])
+        self.assertEqual(str(self.project), json.loads(done.stdout)["selected_project"]["path"])
+        self.assertFalse(missing.exists())
+
+    def test_corrupt_or_unreadable_registry_keeps_workspace_discovery_native(self):
+        registry = self.base / "registry.json"
+        registry.write_text("{")
+        directory = self.base / "registry-directory"
+        directory.mkdir()
+        for unusable in (registry, directory):
+            with self.subTest(unusable=unusable):
+                done = self.parity(["--request", "진행", "--cwd", str(self.project),
+                                    "--registry", str(unusable), "--format", "json"])
+                self.assertEqual(str(self.project), json.loads(done.stdout)["selected_project"]["path"])
 
     def test_entry_manifest_reuses_native_with_one_registry_snapshot(self):
         from agent_project_discovery import build_entry_manifest

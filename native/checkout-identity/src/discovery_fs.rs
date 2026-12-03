@@ -166,11 +166,11 @@ impl DiscoveryFs {
 
     pub(crate) fn root(start: &Path) -> Option<Option<PathBuf>> {
         let path = Self::resolve(start)?;
-        let start = if path.is_file() {
-            path.parent()?
-        } else {
-            &path
-        };
+        Self::root_from_resolved(&path)
+    }
+
+    pub(crate) fn root_from_resolved(path: &Path) -> Option<Option<PathBuf>> {
+        let start = if path.is_file() { path.parent()? } else { path };
         for candidate in start.ancestors() {
             let (files, markers) = Self::facts(candidate)?;
             if !files.is_empty() || !markers.is_empty() {

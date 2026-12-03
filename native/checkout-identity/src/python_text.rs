@@ -9,6 +9,20 @@ include!(concat!(env!("OUT_DIR"), "/python_text_contract.rs"));
 
 pub(crate) struct PythonText;
 impl PythonText {
+    /// Values accepted by both supported argparse negative-number grammars.
+    pub(crate) fn ordinary_option_value(value: &str) -> bool {
+        if !value.starts_with('-') || value == "-" {
+            return true;
+        }
+        let number = &value[1..];
+        let number = number.strip_suffix('\n').unwrap_or(number);
+        let digits = |part: &str| !part.is_empty() && part.chars().all(Self::decimal);
+        match number.split_once('.') {
+            Some((whole, fraction)) => (whole.is_empty() || digits(whole)) && digits(fraction),
+            None => digits(number),
+        }
+    }
+
     pub(crate) fn json_ascii(text: &str) -> Option<String> {
         let escaped = serde_json::to_string(text).ok()?;
         Some(Self::escape_json_unicode(&escaped))

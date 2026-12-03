@@ -13,6 +13,8 @@ pub(crate) mod session;
 use crate::{
     next_verification::{StdinGuard, Verification, VerificationSelectors},
     pretool_guard::CallbackGuard,
+    python_json::{InputDiagnostic, PythonJson},
+    text::Text,
 };
 use std::{env, ffi::OsString, io::Write, path::Path};
 pub(crate) struct NextProcess;
@@ -108,7 +110,18 @@ fn selected(
             error,
         ));
     }
-    let preflight = crate::python_json::PythonJson::parse(source)?;
+    let preflight = match PythonJson::parse(source) {
+        Some(value) => value,
+        None => {
+            let error = stable_syntax_error(source)?;
+            return Some(render_unreadable(
+                project.to_str()?,
+                evidence.to_str()?,
+                format,
+                &error,
+            ));
+        }
+    };
     // Active large selections still need Python's execution receipt reconciliation.
     if !verification.remaining_selectors.is_empty() {
         return None;
@@ -125,6 +138,21 @@ fn selected(
         &recorded,
         Some(core),
     )
+}
+
+fn stable_syntax_error(source: &str) -> Option<String> {
+    let source = Text::universal_newlines(source);
+    let Err(InputDiagnostic::Syntax(legacy)) =
+        PythonJson::parse_with_diagnostic(&source, None, Some(false))
+    else {
+        return None;
+    };
+    let Err(InputDiagnostic::Syntax(modern)) =
+        PythonJson::parse_with_diagnostic(&source, None, Some(true))
+    else {
+        return None;
+    };
+    (legacy == modern).then_some(legacy)
 }
 
 fn unreadable_json(source: &str) -> Option<&'static str> {

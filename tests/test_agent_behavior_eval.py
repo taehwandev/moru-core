@@ -638,6 +638,18 @@ finally:
                                  (expected, reference.stdout, reference.stderr))
 
             compare_native(0)
+            dash_cases = project / "-123"
+            dash_cases.symlink_to(cases)
+            dashed = [args[0], dash_cases.name, *args[2:]]
+            reference = run(dashed, MORU_LAUNCHER_BACKEND="python")
+            native = run(dashed, PATH=str(empty))
+            self.assertEqual((0, reference.stdout, reference.stderr),
+                             (native.returncode, native.stdout, native.stderr))
+
+            original = cases.read_bytes()
+            cases.write_bytes(b'{"schema_version" 1}')
+            compare_native(2)
+            cases.write_bytes(original)
             traces.write_text(json.dumps({"schema_version": 1, "runs": [
                 {"provider": "agy", "case_id": "c1", "events": _ev()}
             ]}), encoding="utf-8")

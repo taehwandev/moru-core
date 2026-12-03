@@ -185,7 +185,10 @@ impl Tally<'_> {
         } else {
             &empty
         };
-        message.as_object()?;
+        // The reference discards this entry's AttributeError and proceeds.
+        if !message.is_object() {
+            return Some(());
+        }
         let id = if PythonJson::truthy(&message["id"]) {
             &message["id"]
         } else {
@@ -198,7 +201,10 @@ impl Tally<'_> {
             } else {
                 &empty
             };
-            usage.as_object()?;
+            // The message id and turn are already counted before usage.get().
+            if !usage.is_object() {
+                return Some(());
+            }
             for (field, counter) in [
                 ("input_tokens", "tok_input"),
                 ("cache_read_input_tokens", "tok_cache_read"),
@@ -212,7 +218,7 @@ impl Tally<'_> {
             Value::Array(blocks) => blocks.as_slice(),
             Value::String(_) | Value::Object(_) => &[],
             value if !PythonJson::truthy(value) => &[],
-            _ => return None,
+            _ => return Some(()),
         };
         for block in blocks {
             if !block.is_object() || block["type"].as_str() != Some("tool_use") {

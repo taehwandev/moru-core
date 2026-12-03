@@ -80,11 +80,25 @@ class NativeNextActiveTests(unittest.TestCase):
             self.assertEqual(result(reference), result(self.call(output, no_python=True)))
 
     def test_invalid_preflight_does_not_invent_finish_advice(self):
-        for content in ("{", "[]", "null", '{"route":{"gates":{}}}'):
+        for content in ("[]", "null", '{"route":{"gates":{}}}'):
             with self.subTest(content=content):
                 self.evidence.write_text(content)
                 self.assertEqual(result(self.call(backend="python")), result(self.call()))
                 self.assertEqual(127, self.call(no_python=True).returncode)
+
+    def test_invalid_json_preflight_explains_failure_without_python(self):
+        for content in (b"{", b'{\r\n  "x": }'):
+            self.evidence.write_bytes(content)
+            before = self.snapshot()
+            for output in ("json", "markdown"):
+                with self.subTest(content=content, output=output):
+                    reference = self.call(output, backend="python")
+                    self.assertEqual(0, reference.returncode, reference.stderr)
+                    actual = self.call(output, no_python=True)
+                    self.assertEqual(result(reference), result(actual))
+                    if output == "json":
+                        self.assertEqual("unreadable_preflight", json.loads(actual.stdout)["status"])
+            self.assertEqual(before, self.snapshot())
 
     def test_dash_prefixed_separate_argument_keeps_argparse_error(self):
         (self.project / "-preflight.json").write_bytes(self.evidence.read_bytes())

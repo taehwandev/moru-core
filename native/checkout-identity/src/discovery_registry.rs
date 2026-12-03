@@ -1,8 +1,12 @@
 //! Owner: read-only project registry paths and registered candidate projection.
-//! Allowed: std, serde_json, discovery_fs/candidates, existing whitespace renderer.
+//! Allowed: std, JSON decoders, discovery_fs/candidates, whitespace rendering.
 //! Forbidden: state writes, launch authority, services or caches.
 //! Callers/tests: discovery_search; test_native_project_registry and bundle smoke.
-use crate::{discovery_candidates::Candidates, discovery_fs::DiscoveryFs as Fs};
+use crate::{
+    discovery_candidates::Candidates,
+    discovery_fs::DiscoveryFs as Fs,
+    python_json::{InputDiagnostic, PythonJson},
+};
 use serde_json::{json, Value};
 use std::{
     env, fs,
@@ -30,10 +34,29 @@ impl Registry {
                 }
             },
         };
-        if Fs::exists(&path)? {
-            serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
-        } else {
-            Some(json!({}))
+        if !Fs::exists(&path)? {
+            return Some(json!({}));
+        }
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            // Python's lookup catches OSError, while an invalid UTF-8 document
+            // raises UnicodeDecodeError and retains its compatibility path.
+            Err(error) if error.kind() == std::io::ErrorKind::InvalidData => return None,
+            Err(_) => return Some(json!({})),
+        };
+        match serde_json::from_str(&text) {
+            Ok(value) => Some(value),
+            Err(_)
+                if matches!(
+                    PythonJson::parse_with_diagnostic(&text, None, None),
+                    Err(InputDiagnostic::Syntax(_))
+                ) =>
+            {
+                Some(json!({}))
+            }
+            // serde_json also refuses some inputs accepted by Python's JSON
+            // decoder. Only recognized Python syntax failures are empty.
+            Err(_) => None,
         }
     }
 

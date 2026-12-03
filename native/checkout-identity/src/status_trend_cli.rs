@@ -2,6 +2,7 @@
 //! discovery, source guard, Python JSON/text and status clock. Forbidden: writes and subprocesses.
 //! Callers/tests: status process dispatch and native status command tests.
 use crate::{
+    argparse_help::ArgparseHelp,
     completion_process::{status_trend_pipeline, status_trend_projects},
     discovery_fs::DiscoveryFs,
     pretool_guard::CallbackGuard,
@@ -13,8 +14,78 @@ use serde_json::{json, Value};
 use std::{
     env,
     ffi::OsStr,
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
 };
+
+impl StatusOptions<'_> {
+    pub(crate) fn help(launcher: &OsStr) -> Option<String> {
+        CallbackGuard::root(launcher, "agent-os-status")?;
+        if io::stdout().is_terminal()
+            || env::var_os("FORCE_COLOR").is_some_and(|setting| !setting.is_empty())
+            || env::var_os("LANGUAGE").is_some_and(|setting| !setting.is_empty())
+        {
+            return None;
+        }
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Some(locale) = env::var_os(key) {
+                if !matches!(
+                    locale.to_str()?,
+                    "" | "C" | "POSIX" | "C.UTF-8" | "en_US.UTF-8"
+                ) {
+                    return None;
+                }
+            }
+        }
+        let columns = match env::var_os("COLUMNS") {
+            Some(value) => value.to_str()?.parse::<usize>().ok()?,
+            None => 80,
+        };
+        if !(72..=512).contains(&columns) {
+            return None;
+        }
+        Some(ArgparseHelp::help(
+            "agent-os-status.py",
+            &[
+                "[-h]",
+                "[--project PROJECT]",
+                "[--validate]",
+                "[--efficiency-trends]",
+                "[--all-projects]",
+                "[--workspace-root WORKSPACE_ROOT]",
+                "[--month MONTH]",
+                "[--spill-db SPILL_DB]",
+                "[--codex-db CODEX_DB]",
+            ],
+            "Show Moru Core runtime status",
+            env!("MORU_ARGPARSE_OPTIONS_TITLE"),
+            &[
+                ("-h, --help", "show this help message and exit"),
+                ("--project PROJECT", ""),
+                ("--validate", "validate the external status contract"),
+                (
+                    "--efficiency-trends",
+                    "report content-free run efficiency and cohort trends",
+                ),
+                (
+                    "--all-projects",
+                    "aggregate across governed projects under --workspace-root",
+                ),
+                (
+                    "--workspace-root WORKSPACE_ROOT",
+                    "workspace root for --all-projects",
+                ),
+                (
+                    "--month MONTH",
+                    "optional YYYY-MM prefix filter for efficiency trends",
+                ),
+                ("--spill-db SPILL_DB", "override Spill events.sqlite3 path"),
+                ("--codex-db CODEX_DB", "override Codex state_5.sqlite path"),
+            ],
+            columns - 2,
+        ))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct StatusOptions<'a> {
@@ -75,7 +146,7 @@ impl<'a> StatusOptions<'a> {
                 Some(value) => value,
                 None => iter
                     .next()
-                    .filter(|value| !value.starts_with('-') || *value == "-")?,
+                    .filter(|value| PythonText::ordinary_option_value(value))?,
             };
             match key {
                 "--project" => options.project = Some(value),
