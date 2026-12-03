@@ -1,7 +1,7 @@
 """A project lead hands a request's part to another open session, hears back from it, and waits for all its parts.
 
 Owner: the lead-side handoff and wait records for one lead inbox request (`hand`, `report`, `wait` of
-agent_sub_run.py). Allowed imports: standard library, agent_sub_run (its file contract and helpers).
+agent_sub_run.py). Allowed imports: standard library, agent_sub_run, read-only native probe.
 Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never starts an agent. Sending into the session
 goes through the Moru app's own `moru-ade session send`.
 Callers/tests: agent_sub_run.main; tests/test_agent_sub_run.py.
@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import agent_sub_run as sub
+from support.native_probe_transport import NativeProbe
 
 REPORT_CHARS = 4000
 WAIT_SUMMARY_CHARS = 400
@@ -110,6 +111,19 @@ def _attach_files(finished_runs: list[tuple[dict, dict]]) -> None:
         row["files"] = _changed_files(status)
 
 
+def _observe_permission(project: Path, folder: Path, summary: Any) -> tuple[dict, str]:
+    response = NativeProbe.request("--completion-probe", "hq-lead-wait-observe", {
+        "project": str(project),
+        "tail": folder.name,
+        "summary": str(summary or ""),
+    })
+    if response is not None:
+        permission, clipped = response.get("permission"), response.get("summary")
+        if isinstance(permission, dict) and isinstance(clipped, str) and len(clipped) <= WAIT_SUMMARY_CHARS:
+            return permission, clipped
+    return sub._read(folder / "permission.json") or {}, _clip(summary)
+
+
 def _observe(project: Path, item_id: str, *, poll_metrics: bool = False) -> tuple[dict, dict, list[tuple[dict, dict]]]:
     runs = []
     live = {}
@@ -120,9 +134,9 @@ def _observe(project: Path, item_id: str, *, poll_metrics: bool = False) -> tupl
             continue
         chain, status = sub._status_record(project, run_id)
         folder = sub._hq(project) / "runs" / chain[-1]
-        permission = sub._read(folder / "permission.json") or {}
+        permission, summary = _observe_permission(project, folder, status.get("summary"))
         asking = permission.get("state") == "waiting"
-        row = {"runId": run_id, "state": status.get("state"), "summary": _clip(status.get("summary"))}
+        row = {"runId": run_id, "state": status.get("state"), "summary": summary}
         if row["state"] == "permission_needed" or asking:
             row["waitingFor"] = "CEO"
         if row["state"] == "done":

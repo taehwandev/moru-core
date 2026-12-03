@@ -343,6 +343,30 @@ class SubRunTests(unittest.TestCase):
         done = json.loads((self.hq / "lead-inbox" / "leadreq-h.done.json").read_text())
         self.assertEqual({"runs": [], "sessions": ["WIN-2", "WIN-4"]}, done["delegation"])
 
+    def test_wait_consumes_native_observation_and_falls_back_on_invalid_shape(self):
+        import agent_lead_handoff as handoff
+        self.inbox_item()
+        folder = self.hq / "sub-requests"
+        folder.mkdir()
+        (folder / "subreq-p.processed.json").write_text(json.dumps({
+            "inboxId": "leadreq-h", "runId": "hqrun-a",
+        }))
+        run = self.hq / "runs" / "hqrun-a"
+        run.mkdir(parents=True)
+        (run / "status.json").write_text(json.dumps({"state": "running", "summary": " hi\n there "}))
+        (run / "permission.json").write_text('{"state":"waiting"}')
+        expected = handoff.wait_for(self.project, "leadreq-h", timeout=0)
+        with patch.object(NativeProbe, "request", return_value={
+            "permission": {"state": "waiting"}, "summary": "hi there",
+        }) as probe, patch.object(sub, "_read", wraps=sub._read) as read:
+            self.assertEqual(expected, handoff.wait_for(self.project, "leadreq-h", timeout=0))
+            self.assertFalse(any(call.args[0].name == "permission.json" for call in read.call_args_list))
+        probe.assert_called_once_with("--completion-probe", "hq-lead-wait-observe", {
+            "project": str(self.project), "tail": "hqrun-a", "summary": " hi\n there ",
+        })
+        with patch.object(NativeProbe, "request", return_value={"permission": []}):
+            self.assertEqual(expected, handoff.wait_for(self.project, "leadreq-h", timeout=0))
+
     def test_wait_follows_a_run_through_the_ceos_permission_answer_and_returns_one_compact_result(self):
         import agent_lead_handoff as handoff
         self.inbox_item()

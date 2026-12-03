@@ -31,6 +31,8 @@ pub(crate) mod hq_decision_ingress;
 mod hq_decision_cli;
 #[path = "hq_report_replace.rs"]
 mod hq_report_replace;
+#[path = "hq_lead_wait_observe.rs"]
+mod hq_lead_wait_observe;
 #[path = "hq_report_run_id.rs"]
 mod hq_report_run_id;
 #[path = "hq_report_assembly.rs"]
@@ -377,6 +379,7 @@ impl CompletionProcess {
             return Self::write_encoded(PendingPublicationReceipt::encode(payload));
         }
         let result = match args[1].to_str() {
+            Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("hq-sub-run-status" | "hq-sub-run-inbox")) => {
                 hq_sub_run_read::read(operation, &payload)
             }
