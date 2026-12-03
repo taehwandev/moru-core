@@ -69,6 +69,7 @@ def _process_environment(protocol, operation):
         "figma-text-styles", "figma-text-runs",
         "figma-paint-candidates",
         "figma-named-fill", "figma-named-text", "figma-named-effect",
+        "figma-nodes-partition", "figma-render-cap",
         "figma-render-group", "figma-render-fallbacks", "figma-render-propagate",
         "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
     }
