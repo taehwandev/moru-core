@@ -50,6 +50,33 @@ def initialize_repository(project: Path) -> None:
 
 
 class ReviewAttestationTests(unittest.TestCase):
+    def test_binding_probe_fallback_and_live_checks(self) -> None:
+        record = self._record_real_review()
+        fields = ReviewAttestation.ledger_fields(record)
+
+        def failures(binding, source="review"):
+            return ReviewAttestation.failures(
+                project=self.project, rules=self.project, evidence_path=self.evidence_path,
+                route=self.route, ledger_fields=binding, ledger_source=source,
+            )
+
+        with patch("agent_review_attestation.NativeProbe") as native:
+            native.available.return_value = True
+            for response in (None, {"mismatches": True}, {"mismatches": 128}):
+                with self.subTest(response=response):
+                    native.request.return_value = response
+                    self.assertEqual([], failures(fields))
+                    self.assertEqual("review-attestation-binding", native.request.call_args.args[1])
+                    self.assertIn("review hook ledger source is not the review hook",
+                                  failures(fields, "foreign"))
+                    self.assertIn("review hook attestation review_attestation does not match the ledger",
+                                  failures({}))
+            native.request.return_value = {"mismatches": 1}
+            self.assertEqual(["review hook attestation integrity does not match"], failures(fields))
+            native.request.return_value = {"mismatches": 0}
+            self.evidence_path.write_text(self.evidence_path.read_text() + " ")
+            self.assertIn("review hook attestation preflight binding is stale or foreign", failures(fields))
+
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary_directory.cleanup)

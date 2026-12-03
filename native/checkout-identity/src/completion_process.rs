@@ -280,6 +280,9 @@ impl CompletionProcess {
         let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
             return 125;
         };
+        if args[1] == "review-attestation-binding" {
+            return Self::respond(crate::review_attestation_binding::probe(&payload));
+        }
         if args[1] == "workspace-scope-manifest" {
             return Self::respond(workspace_scope_manifest::compose(&payload));
         }

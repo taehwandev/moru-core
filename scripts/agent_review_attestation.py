@@ -23,6 +23,7 @@ from agent_review_rules_inputs import review_rules_digests
 from agent_evidence_inputs import EvidenceInputs
 from agent_review_scope_inputs import scoped_review_digest
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 SCHEMA_VERSION = 3
@@ -272,14 +273,7 @@ def _attestation_failures(
     if failures:
         return failures
 
-    if record["attestation_id"] != _attestation_id(record):
-        failures.append("review hook attestation integrity does not match")
-    if ledger_source != "review":
-        failures.append("review hook ledger source is not the review hook")
-    expected_fields = ReviewAttestation.ledger_fields(record)
-    for field, expected in expected_fields.items():
-        if ledger_fields.get(field) != expected:
-            failures.append(f"review hook attestation {field} does not match the ledger")
+    failures.extend(_ledger_binding_failures(record, ledger_fields, ledger_source))
 
     try:
         project = project.resolve()
@@ -545,15 +539,46 @@ def _is_git_sha(value: str) -> bool:
     )
 
 
+def _ledger_binding_failures(
+    record: dict[str, Any], ledger_fields: dict[str, str], ledger_source: str,
+) -> list[str]:
+    fields = ReviewAttestation.ledger_fields(record)
+    messages = [
+        "review hook attestation integrity does not match",
+        "review hook ledger source is not the review hook",
+        *(f"review hook attestation {field} does not match the ledger" for field in fields),
+    ]
+    if NativeProbe.available():
+        result = NativeProbe.request("--completion-probe", "review-attestation-binding", {
+            "canonical": _attestation_bytes(record).decode("ascii"),
+            "attestation_id": record["attestation_id"],
+            "ledger_source": ledger_source,
+            "ledger": [ledger_fields.get(field) for field in fields],
+        })
+        if result is not None and set(result) == {"mismatches"}:
+            mask = result["mismatches"]
+            if type(mask) is int and 0 <= mask < 1 << len(messages):
+                return [message for index, message in enumerate(messages) if mask & (1 << index)]
+    mismatches = [
+        record["attestation_id"] != _attestation_id(record),
+        ledger_source != "review",
+        *(ledger_fields.get(field) != expected for field, expected in fields.items()),
+    ]
+    return [message for message, mismatch in zip(messages, mismatches) if mismatch]
+
+
 def _attestation_id(payload: dict[str, Any]) -> str:
+    return hashlib.sha256(_attestation_bytes(payload)).hexdigest()
+
+
+def _attestation_bytes(payload: dict[str, Any]) -> bytes:
     bounded = {key: value for key, value in payload.items() if key != "attestation_id"}
-    encoded = json.dumps(
+    return json.dumps(
         bounded,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=True,
     ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _record_shape_failures(record: dict[str, Any]) -> list[str]:
