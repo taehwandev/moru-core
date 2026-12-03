@@ -61,6 +61,11 @@ READ_ONLY_GIT_SUBCOMMANDS = frozenset(
         "ls-tree",
         "merge-base",
         "name-rev",
+        # Hashes a patch read from stdin and prints ids; nothing is stored.
+        "patch-id",
+        # Compares two ranges and prints; diff-running options such as
+        # --ext-diff and --output stay refused by UNSAFE_GIT_OPTIONS.
+        "range-diff",
         "rev-list",
         "rev-parse",
         "shortlog",

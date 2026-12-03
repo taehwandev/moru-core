@@ -24,6 +24,7 @@ from claude_git_artifact import git_diff_artifact_output, git_index_patch
 from claude_bash_http import curl_read_only
 from claude_bash_inspection import inspection_command_kind
 from claude_bash_local_tools import lookup_command_kind, node_test_kind
+from claude_bash_plain_readers import plain_reader_kind
 from claude_discovery_command import discovery_command_kind
 from claude_project_bootstrap import project_directory_bootstrap
 from claude_local_context_commands import guarded_label_tokens, live_context_kind, local_context_kind, spill_label_kind, moru_backup_removal
@@ -146,6 +147,8 @@ READ_ONLY_COMMANDS = frozenset(
         "egrep",
         "fgrep",
         "file",
+        # Rewraps lines to stdout; it has no option that names an output.
+        "fold",
         "grep",
         "head",
         "jq",
@@ -1582,7 +1585,7 @@ def strip_env_wrapper(tokens: list[str]) -> list[str] | None:
     return None
 
 
-INSTALLED_EXECUTABLE_ROOTS = (Path("/bin"), Path("/usr/bin"),
+INSTALLED_EXECUTABLE_ROOTS = (Path("/bin"), Path("/usr/bin"), Path("/usr/libexec"),
                               Path("/usr/local"), Path("/opt/homebrew"))
 
 
@@ -1652,6 +1655,9 @@ def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
         if executable == "rg" and any(arg == "--pre" or arg.startswith("--pre=") for arg in command[1:]):
             return "mutating"
         return "read_only"
+    plain_kind = plain_reader_kind(executable, command[1:])
+    if plain_kind is not None:
+        return plain_kind
     if executable == "sed":
         # The file operand is optional: a sed reading stdin at the end of a
         # pipe writes nothing either.
