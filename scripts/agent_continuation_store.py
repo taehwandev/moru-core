@@ -29,6 +29,7 @@ from agent_workspace_policy import is_non_git_workspace
 from support.bounded_git import run_git
 from support.git_read_scope import stable_read
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 RUNS_DIR = "runs"
@@ -109,7 +110,9 @@ def write_continuation_packet(project: Path, payload: dict[str, Any]) -> Path:
     return path
 
 
-def read_continuation_packet(project: Path, path: Path) -> dict[str, Any]:
+def read_continuation_packet(
+    project: Path, path: Path, *, native_read: bool = False,
+) -> dict[str, Any]:
     """Return a packet only after its boundary, file, and schema all check out.
 
     Every refusal is reported by opaque run id and stable rule id. An invalid
@@ -126,7 +129,8 @@ def read_continuation_packet(project: Path, path: Path) -> dict[str, Any]:
     boundary = boundary_failures(project, path)
     if boundary:
         return _refused(result, "local_boundary_failed", boundary)
-    file_failures, encoded = _guarded_read(path)
+    encoded = _native_packet_bytes(path) if native_read else None
+    file_failures, encoded = _guarded_read(path) if encoded is None else ([], encoded)
     if file_failures:
         status = {
             "missing_packet": "not_found",
@@ -144,6 +148,19 @@ def read_continuation_packet(project: Path, path: Path) -> dict[str, Any]:
         return _refused(result, "invalid_packet", [failure("run_binding_mismatch", "/run_id")])
     result["packet"] = payload
     return result
+
+
+def _native_packet_bytes(path: Path) -> Optional[bytes]:
+    result = NativeProbe.request("--completion-probe", "pending-publication-packet-read", {
+        "path": str(path.absolute()),
+    })
+    if result is None or set(result) != {"text"} or type(result["text"]) is not str:
+        return None
+    try:
+        encoded = result["text"].encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return encoded if len(encoded) <= MAX_PACKET_BYTES else None
 
 
 def _guarded_parents(path: Path) -> tuple[Path, ...]:

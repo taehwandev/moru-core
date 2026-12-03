@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import agent_pending_publication as pending
+import agent_continuation_store as continuation_store
 import claude_stop_gate
 import codex_stop_gate
 from agent_continuation_checkpoint import write_continuation_checkpoint
@@ -418,6 +419,58 @@ class ReceiptTests(unittest.TestCase):
         self.evidence.write_text(self.evidence.read_text() + " ")  # run changed after finish
         self.assertEqual(["receipt (foreign or malformed)"], pending.outstanding(self.project, self.evidence))
         self.assertTrue(pending.pending_reason(self.project, self.evidence))
+
+    def test_status_fallback_keeps_a_declared_checkpoint_absent_from_receipt(self):
+        self.assertEqual("", pending.record_pending(self.project, self.evidence, self.deferred[:1]))
+        receipt = self.evidence.with_name("pending-publication.json")
+        record = json.loads(receipt.read_text())
+        record["items"][0]["state"] = "observed"
+        receipt.write_text(json.dumps(record))
+        with patch.object(pending.NativeProbe, "request", return_value=None):
+            self.assertEqual(["publication.push"],
+                             pending.outstanding(self.project, self.evidence, self.deferred))
+            record["run_id"] = "foreign"
+            receipt.write_text(json.dumps(record))
+            self.assertEqual(["publication.commit", "publication.push"],
+                             pending.outstanding(self.project, self.evidence, self.deferred))
+
+    def test_status_reads_bound_packet_through_native_probe_with_exact_fallback(self):
+        write_continuation_checkpoint(
+            project=self.project, rules=self.project, run_id=self.evidence.parent.name,
+            binding_path=self.evidence, kind="initial", phase="acting",
+            work={"objective": "Deliver verified work", "remaining_work": self.deferred},
+        )
+        packet_path = self.evidence.with_name("continuation.json").resolve()
+        packet_text = packet_path.read_text(encoding="utf-8")
+        packet_operation = "pending-publication-packet-read"
+
+        def packet_probe(text):
+            return patch.object(pending.NativeProbe, "request", side_effect=lambda _, operation, payload:
+                                {"text": text} if operation == packet_operation else None)
+
+        with (patch.object(pending.NativeProbe, "request", return_value=None) as probe,
+              patch.object(continuation_store, "_guarded_read",
+                           wraps=continuation_store._guarded_read) as fallback):
+            expected = pending.pending_reason(self.project, self.evidence)
+            fallback.assert_called_once_with(packet_path)
+            probe.assert_any_call("--completion-probe", packet_operation, {"path": str(packet_path)})
+        self.assertIn("(publication.commit, publication.push)", expected)
+
+        with (packet_probe(packet_text) as probe,
+              patch.object(continuation_store, "_guarded_read") as fallback):
+            self.assertEqual(expected, pending.pending_reason(self.project, self.evidence))
+            fallback.assert_not_called()
+            probe.assert_any_call("--completion-probe", "pending-publication-status", {
+                "evidence": str(self.evidence), "declared": ["publication.commit", "publication.push"],
+            })
+
+        self.evidence.write_text(self.evidence.read_text() + " ")
+        for text in (packet_text, "{invalid JSON"):
+            with (self.subTest(text_is_valid_json=text == packet_text),
+                  packet_probe(text),
+                  patch.object(continuation_store, "_guarded_read") as fallback):
+                self.assertEqual("", pending.pending_reason(self.project, self.evidence))
+                fallback.assert_not_called()
 
     def test_text_is_not_proof_and_commit_is_observed_in_git(self):
         self.assertEqual("", self.record())

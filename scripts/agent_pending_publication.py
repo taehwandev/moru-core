@@ -325,7 +325,7 @@ def declared_deferrable(project: Path, evidence: Path) -> list:
         from agent_work_completion import bound_work_packet
         from agent_execution_capsule_state import read_json_object
 
-        packet = bound_work_packet(project, evidence) or {}
+        packet = bound_work_packet(project, evidence, native_read=True) or {}
         preflight = read_json_object(evidence)
         return split_remaining(preflight, (packet.get("work") or {}).get("remaining_work") or [], project)[1]
     except (OSError, ValueError, RuntimeError, TypeError, KeyError):

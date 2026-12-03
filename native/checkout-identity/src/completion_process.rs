@@ -23,6 +23,9 @@ use std::{
     os::fd::AsFd,
 };
 
+#[path = "pending_publication_packet.rs"]
+mod pending_publication_packet;
+
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
 #[path = "hq_decision_ingress.rs"]
@@ -535,6 +538,9 @@ impl CompletionProcess {
             Some("pending-publication-read") => PendingPublicationReceipt::probe(&payload),
             Some("pending-publication-replace") => PendingPublicationReceipt::replace(&payload),
             Some("pending-publication-status") => PendingPublicationStatus::probe(&payload),
+            Some("pending-publication-packet-read") => {
+                pending_publication_packet::PendingPublicationPacket::read(&payload)
+            }
             Some("pending-publication-partition") => PendingPublicationPartition::probe(&payload),
             Some("pending-publication-prepare") => PendingPublicationTransition::prepare(&payload),
             Some("pending-publication-observe") => PendingPublicationTransition::observe(&payload),

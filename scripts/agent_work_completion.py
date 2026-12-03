@@ -18,7 +18,7 @@ from agent_execution_capsule_state import read_json_object
 from workflow_effect_policy import route_minimum_effect
 
 
-def bound_work_packet(project: Path, evidence: Path) -> dict | None:
+def bound_work_packet(project: Path, evidence: Path, *, native_read: bool = False) -> dict | None:
     """Read a valid packet for these exact admitted inputs, never older work."""
     preflight = read_json_object(evidence)
     if Path(str(preflight.get("project") or "")).resolve() != project.resolve():
@@ -26,7 +26,9 @@ def bound_work_packet(project: Path, evidence: Path) -> dict | None:
     version = (preflight.get("route") or {}).get("lifecycle_version")
     if type(version) is not int or version != 2:
         return None
-    result = read_continuation_packet(project, continuation_path(project, evidence.parent.name))
+    path = continuation_path(project, evidence.parent.name)
+    result = (read_continuation_packet(project, path, native_read=True) if native_read
+              else read_continuation_packet(project, path))
     packet = result.get("packet") or {}
     if (result.get("status") != "ok" or packet.get("run_id") != evidence.parent.name
             or packet.get("binding") != binding_record(evidence, preflight)):
