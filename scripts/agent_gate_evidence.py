@@ -38,6 +38,7 @@ from agent_run_registry import (
     registry_path,
 )
 from agent_state_lock import state_lock
+from support.native_probe_transport import NativeProbe
 
 
 GATE_EVIDENCE_FILENAME = "gate-evidence.json"
@@ -463,6 +464,22 @@ def _ledger_mutation_transaction(
         yield path
 
 
+def _admitted_fold_entries(entries: Any, required_gates: set[str]) -> Any:
+    if type(entries) is not list or not 2 <= len(entries) <= 512:
+        return entries
+    result = NativeProbe.request("--completion-probe", "admitted-gate-fold", {
+        "entries": entries, "gates": sorted(required_gates),
+    })
+    indexes = result.get("indexes") if result is not None else None
+    if (
+        type(indexes) is list
+        and all(type(i) is int and 0 <= i < len(entries) for i in indexes)
+        and indexes == sorted(set(indexes))
+    ):
+        return [entries[i] for i in indexes]
+    return entries
+
+
 def merge_gate_evidence_from_ledger(
     *,
     route: dict[str, Any],
@@ -493,7 +510,7 @@ def merge_gate_evidence_from_ledger(
 
     merged: dict[str, str] = {}
     required_gates = {str(gate) for gate in (route.get("gates") or [])}
-    for entry in ledger.get("entries", []):
+    for entry in _admitted_fold_entries(ledger.get("entries", []), required_gates):
         if not isinstance(entry, dict):
             continue
         gate = str(entry.get("gate") or "")

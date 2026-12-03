@@ -10,6 +10,8 @@ from agent_execution_capsule import (
     read_execution_capsule,
     validate_execution_capsule,
 )
+from agent_execution_capsule_state import native_capsule_probe
+from agent_route_state import route_fingerprint
 from agent_worker_evidence import isolated_worker_evidence
 
 
@@ -40,7 +42,12 @@ def execution_capsule_state(
         return state
 
     try:
-        capsule = read_execution_capsule(capsule_path)
+        observed = native_capsule_probe("dispatch-ready-capsule", {
+            "path": str(capsule_path),
+            "route_fingerprint": route_fingerprint(dict(route)),
+        })
+        candidate = observed.get("record") if observed is not None else None
+        capsule = candidate if type(candidate) is dict else read_execution_capsule(capsule_path)
         reasons = validate_execution_capsule(
             capsule,
             project=project,

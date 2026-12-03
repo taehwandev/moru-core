@@ -51,6 +51,8 @@ mod skill_bundle_target;
 mod skill_bundle_render;
 #[path = "skill_bundle_sources.rs"]
 mod skill_bundle_sources;
+#[path = "admitted_gate_fold.rs"]
+mod admitted_gate_fold;
 #[path = "capsule_artifact.rs"]
 mod capsule_artifact;
 #[path = "capsule_binding.rs"]
@@ -500,6 +502,10 @@ impl CompletionProcess {
             Some("capsule-refresh") => capsule_artifact::CapsuleArtifact::refresh(&payload),
             Some("capsule-check") => capsule_check_cli::CapsuleCheck::probe(launcher, &payload),
             Some("capsule-read") => capsule_artifact::CapsuleArtifact::read(&payload),
+            Some("dispatch-ready-capsule") => {
+                capsule_artifact::CapsuleArtifact::observe_dispatch_ready(&payload)
+            }
+            Some("admitted-gate-fold") => admitted_gate_fold::fold(&payload),
             Some("capsule-doc-drift") => capsule_doc_drift::CapsuleDocDrift::compare(&payload),
             Some("capsule-directory") => capsule_directory::CapsuleDirectory::capture(&payload),
             Some("capsule-worktree-signature") => {

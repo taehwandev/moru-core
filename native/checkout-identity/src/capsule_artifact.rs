@@ -61,6 +61,15 @@ impl CapsuleArtifact {
         PendingPublicationReceipt::lossless(&record).then_some(json!({"record": record}))
     }
 
+    pub(super) fn observe_dispatch_ready(payload: &Value) -> Option<Value> {
+        let observed = Self::read(payload)?;
+        let record = observed.get("record")?;
+        let route = payload.get("route_fingerprint")?.as_str()?;
+        (record.get("phase")?.as_str()? == "ready"
+            && record.get("route_fingerprint")?.as_str()? == route)
+            .then_some(observed)
+    }
+
     pub(super) fn replace(payload: &Value) -> Option<Value> {
         let text = payload.get("path")?.as_str()?;
         let temporary = payload.get("temporary")?.as_str()?;
