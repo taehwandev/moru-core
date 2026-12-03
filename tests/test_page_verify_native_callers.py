@@ -8,6 +8,44 @@ from test_page_verify import verify, verify_evidence
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_judge_prompt_uses_timeline_projection_with_exact_fallback(self):
+        evidence = {"timeline": [
+            {"t": 0, "text": None}, {"t": 0.5, "text": "🧪" * 161},
+            {"t": 1, "text": "🧪" * 161}, {"t": 1.5, "text": "ready"},
+        ]}
+        expected = "- 0.5s: " + "🧪" * 160 + "\n- 1.5s: ready"
+        for reply in ({"text": expected}, None, {"text": []}, {"text": expected, "extra": True}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                def ask(_model, content, **_kwargs):
+                    self.assertEqual(expected + "\n", content[0]["text"].partition("\nTIMELINE:\n")[2])
+                    return "[]"
+
+                self.assertEqual([], verify.judge_loaded([], evidence, {}, ask=ask))
+                request.assert_called_once_with("--completion-probe", "page-verify-timeline-text", {
+                    "samples": [{"seconds": str(row["t"]), "text": row["text"]}
+                                for row in evidence["timeline"]],
+                })
+
+    def test_code_judge_qualifies_only_failure_citations_and_falls_back(self):
+        items = [{"id": key, "claim": key, "evidence": ["code"]} for key in ("line", "bare", "pass")]
+        answers = [{"id": "line", "verdict": "fail", "evidence": "src/app.test-file.ts:22 counter"},
+                   {"id": "bare", "verdict": "fail", "evidence": "counter expression"},
+                   {"id": "pass", "verdict": "pass", "evidence": ""}]
+        for reply in ({"flags": [True, False]}, None, {"flags": [True, 0]}, {"flags": [True]}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                result = verify.judge_code(items, "fixture source", ask=lambda *a, **k: json.dumps(answers))
+                self.assertEqual(["fail", "unobserved", "pass"], [row["verdict"] for row in result.values()])
+                request.assert_called_once_with("--completion-probe", "page-verify-code-citation-flags", {
+                    "citations": [answers[0]["evidence"], answers[1]["evidence"]],
+                })
+        unicode_answer = {**answers[0], "evidence": "화면.ts:٢ code"}
+        with patch.object(verify_evidence.NativeProbe, "request", return_value=None):
+            self.assertEqual("fail", verify.judge_code(
+                items[:1], "fixture source", ask=lambda *a, **k: json.dumps([unicode_answer]))["line"]["verdict"])
+
     def test_sample_indices_select_original_frames_and_preserve_late_sampling_fallback(self):
         steps = [{"label": "initial"}, {"label": "control-menu"}]
         steps += [{"label": f"late-{index}", "text": str(index)} for index in range(7)]
