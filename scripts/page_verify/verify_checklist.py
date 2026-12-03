@@ -7,7 +7,7 @@ import os
 import re
 
 from verify_backend import chat
-from verify_evidence import native_rows
+from verify_evidence import native_flags, native_rows
 
 DERIVE_MODEL = os.environ.get("MORU_VERIFY_DERIVE_MODEL", "openai/gpt-5.4")
 GENERIC_ITEMS = [
@@ -111,9 +111,16 @@ def ensure_menu_items(request: str, items: list[dict]) -> list[dict]:
     """
 
     have = " ".join(f"{i['id']} {i['claim']}" for i in items).lower()
-    extra = [{k: m[k] for k in ("id", "claim", "phase", "evidence", "source")} for m in MENU_ITEMS
-             if re.search(m["applies"], request, re.I) and not re.search(m["covered"], have)
-             and not (m.get("excludes") and re.search(m["excludes"], request, re.I))]
+    flags = native_flags("page-verify-menu-coverage", {
+        "request": request, "observed": have,
+        "rules": [[row["applies"], row["covered"], row.get("excludes", "")] for row in MENU_ITEMS],
+    }, len(MENU_ITEMS)) if type(request) is str else None
+    if flags is None:
+        flags = [bool(re.search(m["applies"], request, re.I) and not re.search(m["covered"], have)
+                      and not (m.get("excludes") and re.search(m["excludes"], request, re.I)))
+                 for m in MENU_ITEMS]
+    extra = [{k: m[k] for k in ("id", "claim", "phase", "evidence", "source")}
+             for m, include in zip(MENU_ITEMS, flags) if include]
     return [*items, *extra]
 
 

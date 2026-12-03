@@ -45,6 +45,7 @@ def _process_environment(protocol, operation):
     hq_decision_cli = (protocol, operation) == ("--completion-probe", "hq-decision-cli")
     isolated_completion = protocol == "--completion-probe" and operation in {
         "app-worker-available", "skill-backlog-summary",
+        "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
         "dispatch-verification-classify", "dispatch-verification-spec",
         "parallel-plan-validate", "runtime-adapter-validate",
         "finish-ambiguity-evidence", "finish-alignment-evidence",
@@ -54,12 +55,14 @@ def _process_environment(protocol, operation):
         "page-verify-screenshot-sample",
         "page-verify-timeline-text", "page-verify-code-citation-flags",
         "page-verify-checklist-items", "page-verify-observer-error",
+        "page-verify-failure-lines", "page-verify-menu-coverage", "page-verify-pointer-occlusion",
         "loop-enrollment-config", "loop-unittest-observation",
         "loop-verify-scope", "loop-verify-restored",
         "loop-verify-candidate", "loop-frozen-verifier-selection",
         "unittest-discovery-validate", "unittest-named-validate",
         "loop-double-scan-consistency", "repair-command-eligibility",
         "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
+        "repair-target-owner", "active-verify-batch",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
         "hq-decision-cli", "figma-summary-schema", "figma-target", "figma-plan", "figma-bundle-manifest", "figma-bundle-prepare", "figma-smoke-analysis", "figma-smoke-frames", "figma-smoke-verdict", "figma-smoke-result", "figma-smoke-file-result",
         "figma-prototype-interactions", "figma-variables", "figma-component-catalog",

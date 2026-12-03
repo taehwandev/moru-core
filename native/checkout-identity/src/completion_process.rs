@@ -233,6 +233,10 @@ mod repair_command_eligibility;
 mod observed_test_history;
 #[path = "observed_test_shell_chain.rs"]
 mod observed_test_shell_chain;
+#[path = "repair_target_owner.rs"]
+mod repair_target_owner;
+#[path = "active_verify_batch.rs"]
+mod active_verify_batch;
 #[path = "loop_unittest_observation.rs"]
 mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
@@ -437,8 +441,14 @@ impl CompletionProcess {
                 | "page-verify-timeline-text"
                 | "page-verify-code-citation-flags"
                 | "page-verify-checklist-items"
-                | "page-verify-observer-error"),
+                | "page-verify-observer-error"
+                | "page-verify-failure-lines"
+                | "page-verify-menu-coverage"
+                | "page-verify-pointer-occlusion"),
             ) => crate::page_verify_offline::probe(operation, &payload),
+            Some(
+                operation @ ("grok-session-totals" | "grok-cached-windows" | "grok-limit-marker"),
+            ) => crate::grok_offline_decisions::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
@@ -512,6 +522,8 @@ impl CompletionProcess {
             Some("observed-test-shell-chain") => observed_test_shell_chain::classify(&payload),
             Some("observed-test-diagnostic") => observed_test_history::decide(&payload, false),
             Some("observed-test-promotion") => observed_test_history::decide(&payload, true),
+            Some("repair-target-owner") => repair_target_owner::select(&payload),
+            Some("active-verify-batch") => active_verify_batch::plan(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
             Some("maintenance-retention") => maintenance_retention::MaintenanceRetention::plan(&payload),

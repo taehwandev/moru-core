@@ -1,6 +1,6 @@
 """Read-only changed-file test target discovery and bounded verify advice.
 
-Owner: NextVerification; allowed imports: stdlib (pathlib, shlex, typing);
+Owner: NextVerification; allowed imports: stdlib (pathlib, shlex, typing) and local native probes;
 forbidden imports: subprocess execution, lifecycle/ledger writes, test imports;
 callers/tests: agent_next_action; test_agent_next_verification, test_agent_next_action;
 verification: directory-relative selectors, quoting, 64-selector batching, omissions.
@@ -11,6 +11,8 @@ from __future__ import annotations
 import shlex
 from pathlib import Path
 from typing import Any
+
+from support.native_probe_transport import NativeProbe
 
 RUNNER_SELECTOR_LIMIT = 64
 COMPILE_TARGET_LIMIT = 64
@@ -207,18 +209,36 @@ def reconcile_verify_batches(verification, *, project, rules, evidence_path):
                for fact in reader.history(evidence_path, live=False)):
         return False  # Existing manually recorded checks retain their own scope.
     covered = covered_executions(reader.history(evidence_path), selectors, tests_dir)
-    pending = [sel for sel in selectors if sel not in covered]
+    next_batch, remaining = _pending_batches(selectors, covered)
     verification['verified_test_selectors'] = sorted(covered)
-    verification['next_verify_batch'] = pending[:RUNNER_SELECTOR_LIMIT]
-    verification['remaining_test_selectors'] = pending[RUNNER_SELECTOR_LIMIT:]
-    verification['observed_selection_complete'] = not pending
+    verification['next_verify_batch'] = next_batch
+    verification['remaining_test_selectors'] = remaining
+    verification['observed_selection_complete'] = not next_batch and not remaining
     verification['omissions'] = [item for item in verification['omissions'] if item['kind'] != 'batch_limit']
-    if len(pending) > RUNNER_SELECTOR_LIMIT:
+    if remaining:
         verification['omissions'].append({'kind': 'batch_limit', 'path': '',
-            'reason': 'exceeds_runner_64_selector_limit', 'count': len(pending) - RUNNER_SELECTOR_LIMIT})
+            'reason': 'exceeds_runner_64_selector_limit', 'count': len(remaining)})
     verification['suggested_commands'] = [cmd for cmd in verification['suggested_commands']
         if not cmd.startswith('PYTHONPATH=tests:scripts python3 -B -m unittest ')]
     return True
+
+
+def _pending_batches(selectors, covered):
+    if type(selectors) is list and all(type(selector) is str for selector in selectors):
+        result = NativeProbe.request("--completion-probe", "active-verify-batch", {
+            "selectors": selectors, "covered": list(covered),
+        })
+        if result is not None and set(result) == {"next", "remaining"}:
+            next_batch, remaining = result["next"], result["remaining"]
+            # Count is anchored to observed coverage before accepting a native reply.
+            pending_count = len(selectors) - len(covered)
+            if (isinstance(next_batch, list) and isinstance(remaining, list)
+                    and len(next_batch) == min(RUNNER_SELECTOR_LIMIT, pending_count)
+                    and len(next_batch) + len(remaining) == pending_count
+                    and all(isinstance(item, str) for batch in (next_batch, remaining) for item in batch)):
+                return next_batch, remaining
+    pending = [selector for selector in selectors if selector not in covered]
+    return pending[:RUNNER_SELECTOR_LIMIT], pending[RUNNER_SELECTOR_LIMIT:]
 
 
 def apply_active_verify_advice(
