@@ -65,7 +65,8 @@ def work_completion_failures(project: Path, evidence: Path) -> list[str]:
     # stays owed in the pending-publication record; any other item still blocks.
     from agent_pending_publication import split_remaining
     if split_remaining(preflight, work.get("remaining_work") or [], project)[0]:
-        failures.append("requested work remains unfinished; complete or explicitly resolve every declared outcome before finish")
+        failures.append("requested work remains unfinished; continue the remaining authorized items now "
+                        "(do not checkpoint and ask), or explicitly resolve every declared outcome before finish")
     if work.get("blockers") or packet.get("phase") == "blocked":
         failures.append("requested work has unresolved blockers; report partial progress without a completion receipt")
     if packet.get("phase") == "reconcile_required" or (packet.get("checkpoint") or {}).get("mutation_pending"):

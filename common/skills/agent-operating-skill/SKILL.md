@@ -28,10 +28,11 @@ type: ai-generated
    says `triage`); when bounded inspection leaves outcome shape, UX flow or incompatible prose genre open—or requires unapproved
    sibling-page expansion—align pre-`start` with findings, a concrete sketch or
    2–3-line sample, full scope and focused questions. Change only the authorized
-   outcome; incidental findings grant no cleanup authority. Verified Moru Core
+   outcome; incidental findings grant no cleanup authority. "All"/"to the end"
+   covers same-feature siblings and remaining items: do them unasked. Verified Moru Core
    defect fixes may commit and push to `main` unasked (AGENTS.md Failure And
    Recovery). Unchanged pointers need no edit.
-5. Stop after outcome/checks; extra checks need evidence.
+5. Stop after the full outcome/checks, not a done subset; extra checks need evidence.
 
 ## Live Session Continuity
 
