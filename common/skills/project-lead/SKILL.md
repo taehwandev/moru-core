@@ -31,6 +31,15 @@ $CLI inbox [--session <SESSION_ID>]
 Later requests arrive as a single wake line (`HQ 새 요청 <id>: ... inbox ...`);
 re-read `inbox` to pick them up.
 
+When the user asks for work directly in this session instead of through HQ,
+record it first and use the printed id as `<REQUEST_ID>` below; never borrow
+another request's id. Its result is not relayed to the CEO Room, so report it
+in this session:
+
+```text
+$CLI intake --request-file -
+```
+
 ## 2. Delegate Work
 
 Choose the right target for each unit of work. Pass every brief on stdin with
