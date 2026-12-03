@@ -61,7 +61,6 @@ def _ade(context: dict[str, str], args: list[str], stdin: str | None = None) -> 
 
 
 PANE_LIMIT = 6
-FULL_WAIT_NOTICE = "작업이 가득 차서 기다리는 중"
 
 
 def _list_rows(context: dict[str, str]) -> list[dict]:
@@ -79,10 +78,41 @@ def task_is_full(context: dict[str, str], limit: int = PANE_LIMIT) -> bool:
     return _task_pane_count(_list_rows(context), context["task"]) >= limit
 
 
-def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
-    """Always returns this session's Task: continuation Tasks ("Title (2)") are no longer created."""
+_NUMBERED = re.compile(r"^(.*?)\s*\((\d+)\)$")
 
-    return context["task"]
+
+def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
+    """This session's Task while it holds fewer than `limit` sessions; else its continuation "Title (n)" that still has
+    room, and only when none has room a new one. Read from `task list`, which also shows empty Tasks, so a
+    continuation just created is reused instead of piling up more."""
+
+    listed = _ade(context, ["task", "list", "--project", context["project"]])
+    tasks = [t for t in listed if isinstance(t, dict)] if isinstance(listed, list) else []
+
+    def count(task: dict) -> int:
+        value = task.get("sessionCount")
+        return value if isinstance(value, int) else 0
+
+    own = next((t for t in tasks if str(t.get("id") or t.get("taskId")) == context["task"]), None)
+    if own is None or count(own) < limit:
+        return context["task"]
+    title = str(own.get("title") or "Task")
+    match = _NUMBERED.match(title)
+    base = (match.group(1) if match else title).strip() or "Task"
+    following = 2
+    for task in sorted(tasks, key=lambda t: str(t.get("title") or "")):
+        numbered = _NUMBERED.match(str(task.get("title") or ""))
+        if not numbered or numbered.group(1).strip() != base:
+            continue
+        if count(task) < limit:
+            return str(task.get("id") or task.get("taskId"))
+        following = max(following, int(numbered.group(2)) + 1)
+    created = _ade(context, ["task", "create", "--project", context["project"], "--keep-selection",
+                             "--title", f"{base} ({following})"])
+    task_id = ((created or {}).get("resolved") or {}).get("taskId") if isinstance(created, dict) else None
+    if not task_id:
+        raise WorkerError("This Task is full and the app opened no continuation Task.")
+    return str(task_id)
 
 
 SIMILAR_AT = 0.15
@@ -179,13 +209,14 @@ def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None
 def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
                    fresh: bool = False, once: bool = False, limit: int = PANE_LIMIT,
                    sleep=time.sleep, clock=time.monotonic, poll_seconds: float = POLL_SECONDS) -> tuple[str, bool]:
-    """The Lab that takes `prompt` in this session's Task (never creating a continuation Task).
+    """The Lab that takes `prompt`: in this session's Task, or its continuation Task once this one is full.
     - While the Task has room (< `limit`): reuses a similar finished delegated Lab (same runtime, model, folder),
       otherwise opens a new Lab.
     - When the Task is full (>= `limit`):
       (1) reuses the most similar idle delegated Lab in this Task (same runtime+model+folder first, else same runtime);
-      (2) if none is idle, notifies stderr once and waits until a delegated Lab becomes idle or a pane closes.
-    User-opened Labs and terminals are never reused. `once` always opens a new Lab (waiting if full) and `wait`
+      (2) if none is idle, opens the Lab in the Task's continuation "Title (n)" that has room (`task_with_room`),
+          creating one only when none has room.
+    User-opened Labs and terminals are never reused. `once` always opens a new Lab (in a continuation Task if full) and `wait`
     closes it after its answer. Answers (runId, reused)."""
 
     if runtime not in RUNTIMES:
@@ -193,42 +224,38 @@ def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: s
     if not prompt.strip():
         raise WorkerError("The prompt is empty.")
     place = str(Path(folder).resolve()) if folder else None
-    announced_wait = False
-    while True:
-        with _Registry(_registry_path(context)) as registry:
-            rows = _list_rows(context)
-            full = _task_pane_count(rows, context["task"]) >= limit
-            if not once:
-                exact = _reusable_from_rows(rows, context["task"], registry, runtime, model, place, runtime_only=False)
-                best_exact = _best_reusable(exact, prompt)
-                chosen = None
-                if not fresh and best_exact and best_exact[0] >= SIMILAR_AT:
+    with _Registry(_registry_path(context)) as registry:
+        rows = _list_rows(context)
+        full = _task_pane_count(rows, context["task"]) >= limit
+        if not once:
+            exact = _reusable_from_rows(rows, context["task"], registry, runtime, model, place, runtime_only=False)
+            best_exact = _best_reusable(exact, prompt)
+            chosen = None
+            if not fresh and best_exact and best_exact[0] >= SIMILAR_AT:
+                chosen = best_exact[1]
+            elif full and not fresh:
+                if best_exact:
                     chosen = best_exact[1]
-                elif full and not fresh:
-                    if best_exact:
-                        chosen = best_exact[1]
-                    else:
-                        same_rt = _reusable_from_rows(rows, context["task"], registry, runtime, model, place,
-                                                      runtime_only=True)
-                        best_rt = _best_reusable(same_rt, prompt)
-                        if best_rt:
-                            chosen = best_rt[1]
-                if chosen:
-                    send(context, chosen, prompt, sleep=sleep, clock=clock)
-                    registry.note(chosen, runtime, model, place, prompt)
-                    return chosen, True
-            if not full:
-                run_id = _open(context, runtime, prompt, place, model)
-                registry.note(run_id, runtime, model, place, prompt, once=once)
-                return run_id, False
-        if not announced_wait:
-            print(FULL_WAIT_NOTICE, file=sys.stderr)
-            announced_wait = True
-        sleep(poll_seconds)
+                else:
+                    same_rt = _reusable_from_rows(rows, context["task"], registry, runtime, model, place,
+                                                  runtime_only=True)
+                    best_rt = _best_reusable(same_rt, prompt)
+                    if best_rt:
+                        chosen = best_rt[1]
+            if chosen:
+                send(context, chosen, prompt, sleep=sleep, clock=clock)
+                registry.note(chosen, runtime, model, place, prompt)
+                return chosen, True
+        # A full Task with no idle delegated Lab to reuse: open in its continuation Task that has room, creating one
+        # only when none does, instead of waiting for a pane to free up.
+        task = task_with_room(context, limit) if full else context["task"]
+        run_id = _open(context, runtime, prompt, place, model, task=task)
+        registry.note(run_id, runtime, model, place, prompt, once=once)
+        return run_id, False
 
-
-def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None) -> str:
-    args = ["task", "run", "--project", context["project"], "--task", context["task"],
+def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None,
+          task: str | None = None) -> str:
+    args = ["task", "run", "--project", context["project"], "--task", task or context["task"],
             "--runtime", f"lab-{runtime}", "--prompt-file", "-", "--submit"]
     if folder:
         args += ["--folder", folder]
