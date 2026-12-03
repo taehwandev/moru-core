@@ -55,6 +55,49 @@ class GrokStatuslineTests(unittest.TestCase):
         self.assertEqual("", grok_statusline.render("not json"))
         self.assertEqual("/w", grok_statusline.render(json.dumps({"workspace": {"current_dir": "/w"}})))
 
+    def test_launcher_renders_ordinary_status_without_python(self):
+        from native_launcher_support import NATIVE
+        from native_pretool_support import invoke, prepare, result
+
+        if not NATIVE.is_file():
+            self.skipTest("source-bound native test fixture unavailable")
+        base = self.home.resolve()
+        launcher, project = prepare(base)
+        empty = base / "empty-path"
+        empty.mkdir()
+        payloads = [
+            self.payload(transcript_path=str(base / "updates.jsonl")),
+            self.payload(workspace={"project_dir": str(base / "home" / "checkout")},
+                         context_window={"used_percentage": 92.5, "auto_compact_threshold_percent": 91,
+                                         "session_input_tokens": 1_000_000, "session_output_tokens": 250_000},
+                         cost={"total_cost_usd": 0.005}),
+            self.payload(cost={}, context_window={"session_input_tokens": 2_500}),
+            "not json",
+        ]
+        for payload in payloads:
+            for color in ("1", ""):
+                with self.subTest(payload=payload, no_color=color):
+                    expected = invoke(launcher, base, project, "grok-statusline", payload.encode(),
+                                      backend="python", NO_COLOR=color)
+                    observed = invoke(launcher, base, project, "grok-statusline", payload.encode(),
+                                      PATH=str(empty), NO_COLOR=color)
+                    self.assertEqual(0, expected.returncode, expected.stderr)
+                    self.assertEqual(result(expected), result(observed))
+
+        # Cases needing state or side effects must retain the Python entrypoint.
+        for payload in (self.payload(trigger="refresh_interval"),
+                        self.payload(cost={}, transcript_path=str(base / "updates.jsonl"))):
+            observed = invoke(launcher, base, project, "grok-statusline", payload.encode(), PATH=str(empty))
+            self.assertEqual(127, observed.returncode)
+            self.assertEqual(b"", observed.stdout)
+
+        overlay = base / "home" / ".moru/grok-statusline/plan-usage.json"
+        overlay.parent.mkdir(parents=True)
+        overlay.write_text("{}")
+        observed = invoke(launcher, base, project, "grok-statusline", self.payload().encode(), PATH=str(empty))
+        self.assertEqual(127, observed.returncode)
+        self.assertEqual(b"", observed.stdout)
+
     def test_refresh_run_fetches_and_state_runs_read_the_cache(self):
         usage = {"limits": [{"name": "five_hour", "used_percent": 40}, {"window_minutes": 10080, "utilization": 90}]}
         with patch.object(grok_plan_usage, "fetch_plan_usage", return_value=usage) as fetch:

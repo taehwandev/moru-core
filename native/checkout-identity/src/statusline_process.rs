@@ -1,6 +1,6 @@
 //! One-shot statusline adapter. Owner: input/selection/output; no policy reads.
 //! Imports: std, pure Renderer, Chain. Callers/tests: launcher, native statusline.
-use crate::statusline::Renderer;
+use crate::statusline::{GrokStatusline, Renderer};
 use crate::statusline_chain::Chain;
 use std::env;
 use std::ffi::OsString;
@@ -13,7 +13,10 @@ pub(crate) struct StatuslineProcess;
 impl StatuslineProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
         let agy = args[0] == "agy-statusline";
-        let chain = if agy {
+        let grok = args[0] == "grok-statusline";
+        let chain = if grok {
+            (args.len() == 1).then(String::new)
+        } else if agy {
             Self::agy_chain(&args[1..])
         } else {
             Self::chain(&args[1..])
@@ -29,6 +32,7 @@ impl StatuslineProcess {
         if !Self::same_root(launcher, &home)
             || !Self::encoding_supported(agy, &chain, env::var_os("PYTHONIOENCODING").as_deref())
             || env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
+            || (grok && !Self::grok_overlays_absent(&home))
         {
             crate::exec_python(launcher, args)
         }
@@ -45,18 +49,26 @@ impl StatuslineProcess {
             return Self::python_input(launcher, args, &raw);
         };
         let text = Self::newlines(text);
-        let Some(mine) = Renderer::render(&text, &home, color) else {
+        let mine = if grok {
+            GrokStatusline::render(&text, &home, color)
+        } else {
+            Renderer::render(&text, &home, color)
+        };
+        let Some(mine) = mine else {
             return Self::python_input(launcher, args, &raw);
         };
         let chained = match Chain::run(&chain, text) {
             Ok(value) => value,
             Err(()) => return 1, // Do not replay a chain after a decode failure.
         };
-        let line = [mine.as_str(), Renderer::strip(&chained)]
+        let mut line = [mine.as_str(), Renderer::strip(&chained)]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("  ");
+        if grok && !line.is_empty() {
+            line.push('\n');
+        }
         match io::stdout()
             .lock()
             .write_all(line.as_bytes())
@@ -65,6 +77,18 @@ impl StatuslineProcess {
             Ok(()) => 0,
             Err(_) => 1,
         }
+    }
+
+    fn grok_overlays_absent(home: &str) -> bool {
+        [
+            "grok-hook/rate-limit.json",
+            "grok-statusline/plan-usage.json",
+        ]
+        .iter()
+        .all(|relative| {
+            std::fs::symlink_metadata(Path::new(home).join(".moru").join(relative))
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        })
     }
 
     fn chain(args: &[OsString]) -> Option<String> {

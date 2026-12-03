@@ -962,10 +962,12 @@
       "id": "scripts/grok_statusline.py",
       "inventory_id": 68,
       "kind": "primary",
-      "status": "planned",
+      "status": "partial_native",
       "entry_aliases": "grok-statusline; direct Python status line",
-      "remaining": "Port session, context, quota and rate-limit rendering. Preserve the timer-only refresh boundary and short-line fallback.",
-      "verification": {}
+      "remaining": "The generated launcher renders ordinary payload-only Grok status lines in Rust, including model, location, context, session cost and token totals. Python retains transcript-adjacent session usage, plan cache and rate-limit overlays, timer refresh and exceptional inputs. Installed and cross-host verification remain pending.",
+      "verification": {
+        "local": "Synthetic Grok statusline fixtures match the Python entrypoint with an empty PATH, including color and short-line output. Refresh, session-file lookup and local overlay fixtures confirm compatibility fallback."
+      }
     },
     {
       "id": "scripts/agent_context_bundle.py",

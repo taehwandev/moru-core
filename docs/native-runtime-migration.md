@@ -198,7 +198,7 @@ and compatibility remain Python; these helpers add no inventory unit.
 | 30 | `scripts/workflow_dispatch_launch.py` | workflow-dispatch-launch | Partial native admitted worker guardian | Existing spooler/result and authority flow; native lifetime/receipt execution; CLI/orchestration remain Python |
 | 31 | `scripts/agy_hook_adapter.py` | agy-hook | Partial native shared doc transcript scans | Both adapter boundaries, PreInvocation read/render/evidence/marker flow and gate/Stop/verifier state |
 | 67 | `scripts/grok_hook_adapter.py` | grok-hook | Python retained | Translate Grok events and shared gate results, preserving advisory and strict modes. |
-| 68 | `scripts/grok_statusline.py` | grok-statusline | Python retained | Render Grok session data, cached quota and rate-limit status. |
+| 68 | `scripts/grok_statusline.py` | grok-statusline | Partial native | Ordinary payload-only model, location, context, cost and token rendering runs in Rust. File-backed session usage, plan usage, rate-limit markers and refresh remain in Python. |
 
 ## Ancillary direct CLI coverage
 

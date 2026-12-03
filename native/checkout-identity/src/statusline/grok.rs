@@ -1,0 +1,99 @@
+//! Owner: ordinary Grok statusline rendering for payload-only session data.
+//! Allowed imports: Python JSON and existing pure model/location formatters.
+//! Forbidden imports: filesystem, subprocesses, cache refresh and state writes.
+//! Callers/tests: statusline process and offline Grok launcher parity.
+use super::{Location, ModelName};
+use crate::python_json::{Object as Map, ParseOutcome, PythonJson, Value};
+
+pub(crate) struct GrokStatusline;
+
+impl GrokStatusline {
+    pub(crate) fn render(text: &str, home: &str, color: bool) -> Option<String> {
+        if text.len() > 128 * 1024 {
+            return None;
+        }
+        let root = match PythonJson::parse_outcome(text) {
+            ParseOutcome::Value(Value::Object(root)) => root,
+            ParseOutcome::Unsupported => return None,
+            _ => return Some(String::new()),
+        };
+        if matches!(root.get("trigger"), Some(Value::String(value)) if value == "refresh_interval")
+        {
+            return None;
+        }
+        let parts = [
+            ModelName::resolve(&root)?,
+            Location::resolve(&root, home, color)?,
+            Self::context(&root, color)?,
+            Self::session(&root)?,
+        ];
+        Some(
+            parts
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
+    }
+
+    fn context(root: &Map, color: bool) -> Option<String> {
+        let window = root.get("context_window");
+        let Some(used) = Self::number(window, "used_percentage")? else {
+            return Some(String::new());
+        };
+        let threshold = Self::number(window, "auto_compact_threshold_percent")?
+            .filter(|value| *value != 0.0)
+            .unwrap_or(80.0);
+        let text = format!("ctx {}%", Self::rounded(used)?);
+        Some(if color && used >= threshold {
+            format!("\x1b[33m{text}\x1b[0m")
+        } else {
+            text
+        })
+    }
+
+    fn session(root: &Map) -> Option<String> {
+        let window = root.get("context_window");
+        let tokens = Self::number(window, "session_input_tokens")?.unwrap_or(0.0)
+            + Self::number(window, "session_output_tokens")?.unwrap_or(0.0);
+        let cost = Self::number(root.get("cost"), "total_cost_usd")?;
+        if (cost.is_none() || tokens == 0.0)
+            && root.get("transcript_path").is_some_and(PythonJson::truthy)
+        {
+            // The Python path may have to read usage.json beside the transcript.
+            return None;
+        }
+        if !tokens.is_finite() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if let Some(cost) = cost.filter(|value| *value >= 0.005) {
+            parts.push(format!("${cost:.2}"));
+        }
+        if tokens != 0.0 {
+            let amount = if tokens >= 1_000_000.0 {
+                format!("{:.1}M", tokens / 1_000_000.0)
+            } else if tokens >= 1_000.0 {
+                format!("{}k", Self::rounded(tokens / 1_000.0)?)
+            } else {
+                Self::rounded(tokens)?.to_string()
+            };
+            parts.push(format!("{amount} tok"));
+        }
+        Some(parts.join(" "))
+    }
+
+    fn number(container: Option<&Value>, key: &str) -> Option<Option<f64>> {
+        let Some(Value::Object(container)) = container else {
+            return Some(None);
+        };
+        match container.get(key) {
+            Some(Value::Number(value)) => Some(Some(value.as_float().filter(|n| n.is_finite())?)),
+            _ => Some(None),
+        }
+    }
+
+    fn rounded(value: f64) -> Option<i64> {
+        (value.abs() <= (1_u64 << 52) as f64).then(|| value.round_ties_even() as i64)
+    }
+}

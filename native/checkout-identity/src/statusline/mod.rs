@@ -1,4 +1,5 @@
 mod gauge;
+mod grok;
 mod location;
 mod model;
 mod py;
@@ -8,6 +9,8 @@ mod quota;
 mod tests;
 
 use crate::python_json::{Object as Map, ParseOutcome, PythonJson, Value};
+
+pub(crate) use grok::GrokStatusline;
 
 use location::Location;
 use model::ModelName;

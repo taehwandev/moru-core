@@ -398,10 +398,9 @@ fn main() {
 
     dispatch_callback(&launcher, &args);
 
-    if args
-        .first()
-        .map_or(false, |a| a == "claude-statusline" || a == "agy-statusline")
-    {
+    if args.first().is_some_and(|a| {
+        a == "claude-statusline" || a == "agy-statusline" || a == "grok-statusline"
+    }) {
         finish(statusline_process::StatuslineProcess::run(&launcher, &args));
     }
 
