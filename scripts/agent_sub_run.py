@@ -360,22 +360,33 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     reason = " ".join((direct or "").split())[:300]
     runs = _sub_runs_for(project, item_id)
     handed = handoffs(project, item_id)
+    import agent_lead_delegate as delegate
+    delegated = delegate.delegations(project, item_id)
     silent = [hand["sessionId"] for hand in handed if "report" not in hand]
     if state == "done" and silent:
         raise ValueError(f"sessions you handed this request to have not reported yet: {', '.join(silent)}; wait with "
                          f"`wait --for {item_id}`, or close it with --state failed")
+    unfinished_projects = [str(d.get("serviceId") or d.get("to") or d["delId"])
+                           for d in delegated if d.get("state") not in TERMINAL_STATES]
+    if state == "done" and unfinished_projects:
+        raise ValueError(f"delegated projects have not finished yet: {', '.join(unfinished_projects)}; wait with "
+                         f"`wait --for {item_id}`, or close it with --state failed")
     sessions += [hand["sessionId"] for hand in handed if hand["sessionId"] not in sessions]
-    if state == "done" and not runs and not sessions and not reason:
+    projects = [str(d["serviceId"]) for d in delegated if d.get("serviceId")]
+    if state == "done" and not runs and not sessions and not projects and not reason:
         raise ValueError(
-            "this request was not handed out: start a sub run for it (`start --for <id> ...`) or pass the other "
-            "open sessions you sent it to (`--handed-to <session id>`); if you really did it yourself, say why "
-            "with `--direct \"<reason>\"`")
+            "this request was not handed out: start a sub run for it (`start --for <id> ...`), delegate to a member "
+            "project (`delegate --for <id> --to <project> ...`), or pass the other open sessions you sent it to "
+            "(`--handed-to <session id>`); if you really did it yourself, say why with `--direct \"<reason>\"`")
     # Kept exactly as written (line breaks included); only an over-long summary is cut, at its end.
     if len(summary) > MAX_SUMMARY_CHARS:
         summary = summary[:MAX_SUMMARY_CHARS - 1] + "\u2026"
     record: dict[str, Any] = {"schema": 1, "id": item_id, "state": state, "summary": summary, "doneAt": _now()}
-    if runs or sessions:
-        record["delegation"] = {"runs": runs, "sessions": sessions}
+    if runs or sessions or projects:
+        delegation_record: dict[str, Any] = {"runs": runs, "sessions": sessions}
+        if projects:
+            delegation_record["projects"] = projects
+        record["delegation"] = delegation_record
     if reason:
         record["direct"] = reason
     _write_atomic(_hq(project) / "lead-inbox" / f"{item_id}.done.json", record)
@@ -420,6 +431,11 @@ def main(argv: list[str] | None = None) -> int:
     hand.add_argument("--for", dest="inbox_id", required=True)
     hand.add_argument("--session", required=True)
     hand.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
+    deleg = sub.add_parser("delegate", help="hand a part of a request to a member project's leader")
+    deleg.add_argument("--for", dest="inbox_id", required=True)
+    deleg.add_argument("--to", required=True, help="member service id or role")
+    deleg.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
+    deleg.add_argument("--wait", type=float, default=10.0)
     rep = sub.add_parser("report", help="from a session a part was handed to: its result for the lead")
     rep.add_argument("--for", dest="inbox_id", required=True)
     rep.add_argument("--session", help="this session's id (default MORU_SESSION_ID)")
@@ -453,6 +469,10 @@ def main(argv: list[str] | None = None) -> int:
             result = _native_read(project, "hq-sub-run-status", dict, kind=kind, key=key)
             if result is None:
                 result = run_status(project, key) if kind == "run" else request_status(project, key)
+        elif args.action == "delegate":
+            brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
+            import agent_lead_delegate as delegate
+            result = delegate.delegate_project(project, args.inbox_id, args.to, brief, wait_seconds=max(0.0, args.wait))
         elif args.action in ("hand", "report", "wait"):
             import agent_lead_handoff as handoff
             if args.action == "hand":

@@ -503,6 +503,66 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertIn("cannot start an agy sub run", err.getvalue())
 
+    def test_delegate_writes_request_waits_for_project_and_records_projects_on_inbox_done(self):
+        import agent_lead_handoff as handoff
+        self.inbox_item("leadreq-parent")
+        del_dir = self.hq / "delegations"
+
+        def control_accepts_delegation():
+            for _ in range(200):
+                reqs = [p for p in del_dir.glob("delreq-*.json")
+                        if not p.name.endswith((".processed.json", ".failed.json", ".done.json"))] if del_dir.is_dir() else []
+                if reqs:
+                    req = reqs[0]
+                    stem = req.name[:-len(".json")]
+                    data = json.loads(req.read_text(encoding="utf-8"))
+                    (del_dir / f"{stem}.processed.json").write_text(json.dumps({
+                        "schema": 1, "delId": stem, "parentInboxId": data["parentInboxId"],
+                        "targetServiceId": "Moru", "childInboxId": "leadreq-child-1",
+                    }))
+                    req.unlink()
+                    return
+                time.sleep(0.02)
+
+        thread = threading.Thread(target=control_accepts_delegation)
+        thread.start()
+        self.addCleanup(thread.join)
+
+        out = io.StringIO()
+        with patch("sys.stdin", io.StringIO("앱 UI 수정해줘")), redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = sub.main(["--project", str(self.project), "delegate", "--for", "leadreq-parent",
+                             "--to", "desktop", "--brief-file", "-", "--wait", "3"])
+        self.assertEqual(0, code)
+        accepted = json.loads(out.getvalue())
+        self.assertEqual(("accepted", "Moru", "leadreq-child-1"),
+                         (accepted["state"], accepted["serviceId"], accepted["childInboxId"]))
+
+        # Cannot close parent as done while delegated project is still running
+        with self.assertRaisesRegex(ValueError, "delegated projects have not finished yet"):
+            sub.mark_inbox_done(self.project, "leadreq-parent", summary="끝")
+
+        # wait_for observes running -> done when Moru Control writes <delId>.done.json
+        del_id = accepted["delId"]
+
+        def finish_child(_):
+            (del_dir / f"{del_id}.done.json").write_text(json.dumps({
+                "schema": 1, "delId": del_id, "parentInboxId": "leadreq-parent",
+                "serviceId": "Moru", "childInboxId": "leadreq-child-1",
+                "state": "done", "summary": "앱 UI 수정 완료",
+            }))
+
+        waited = handoff.wait_for(self.project, "leadreq-parent", timeout=60, poll=0, sleep=finish_child)
+        self.assertTrue(waited["finished"])
+        self.assertEqual("Moru", waited["projects"][0]["serviceId"])
+        self.assertEqual("done", waited["projects"][0]["state"])
+        self.assertEqual("앱 UI 수정 완료", waited["projects"][0]["summary"])
+
+        # Now parent can close as done and delegation.projects is recorded
+        closed = sub.mark_inbox_done(self.project, "leadreq-parent", summary="전체 완료")
+        self.assertEqual(["Moru"], closed["delegation"]["projects"])
+        done_doc = json.loads((self.hq / "lead-inbox" / "leadreq-parent.done.json").read_text(encoding="utf-8"))
+        self.assertEqual({"runs": [], "sessions": [], "projects": ["Moru"]}, done_doc["delegation"])
+
 
 if __name__ == "__main__":
     unittest.main()

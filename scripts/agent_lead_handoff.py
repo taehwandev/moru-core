@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+import agent_lead_delegate as delegate
 import agent_sub_run as sub
 from support.native_probe_transport import NativeProbe
 
@@ -148,9 +149,20 @@ def _observe(project: Path, item_id: str, *, poll_metrics: bool = False) -> tupl
     sessions = [{"sessionId": hand["sessionId"], "reported": "report" in hand,
                  **({"report": _clip(hand["report"])} if "report" in hand else {})}
                 for hand in sub.handoffs(project, item_id)]
+    projects = [
+        {
+            "delId": d["delId"],
+            **({"serviceId": d["serviceId"]} if d.get("serviceId") else {"to": d.get("to")}),
+            **({"childInboxId": d["childInboxId"]} if d.get("childInboxId") else {}),
+            "state": d.get("state"),
+            **({"summary": _clip(d["summary"])} if "summary" in d else {}),
+        }
+        for d in delegate.delegations(project, item_id)
+    ]
     finished = (all(run.get("state") in sub.TERMINAL_STATES for run in runs)
-                and all(session["reported"] for session in sessions))
-    return {"id": item_id, "finished": finished, "runs": runs, "sessions": sessions}, live, finished_runs
+                and all(session["reported"] for session in sessions)
+                and all(proj.get("state") in sub.TERMINAL_STATES for proj in projects))
+    return {"id": item_id, "finished": finished, "runs": runs, "sessions": sessions, "projects": projects}, live, finished_runs
 
 
 def wait_for(project: Path, item_id: str, *, timeout: float = 540.0, poll: float = 5.0, poll_metrics: bool = False,
@@ -172,7 +184,7 @@ def wait_for(project: Path, item_id: str, *, timeout: float = 540.0, poll: float
             metrics["unchangedLiveObservations"] += sum(previous.get(key) == value for key, value in live.items())
             previous = live
             state["pollMetrics"] = metrics
-        if not state["runs"] and not state["sessions"]:
+        if not state["runs"] and not state["sessions"] and not state.get("projects"):
             return {**state, "finished": False, "note": "nothing was handed out for this request yet"}
         if state["finished"] or clock() >= deadline:
             _attach_files(finished_runs)
