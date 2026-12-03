@@ -2,7 +2,7 @@
 """Grok Build's entry point to the Moru status line.
 
 Owner: Grok status-line composition. Allowed imports: support.statusline,
-support.runtime_quota, support.grok_plan_usage and grok_hook_state (limit marker). Forbidden imports: lifecycle,
+support.runtime_quota, support.native_probe_transport, support.grok_plan_usage and grok_hook_state (limit marker). Forbidden imports: lifecycle,
 registry and setup modules. Callers/tests: `[ui.status_line] command` written by
 support.grok_setup (`moru-hook grok-statusline`); tests/test_grok_statusline.py.
 Verification: python3 -m unittest tests.test_grok_statusline.
@@ -18,6 +18,7 @@ so the plan segment is usually absent. Every read degrades to a shorter line, ne
 from __future__ import annotations
 
 import json
+import math
 import sys
 import time
 from datetime import datetime
@@ -28,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from grok_hook_state import rate_limit_marker  # noqa: E402
 from support import grok_plan_usage  # noqa: E402
+from support.native_probe_transport import NativeProbe  # noqa: E402
 from support.runtime_quota import (  # noqa: E402
     BLUE, LOW_REMAINING_PERCENT, SEPARATOR, YELLOW, gauge, level_color, paint,
 )
@@ -40,6 +42,10 @@ def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
+
+
+def _finite_number(value: Any) -> bool:
+    return type(value) is float and math.isfinite(value)
 
 
 def context_segment(payload: dict, *, color: bool = False) -> str:
@@ -94,10 +100,19 @@ def session_segment(payload: dict) -> str:
     if total is None or not tokens:
         usage = session_usage_file(payload)
         ticks = _number(usage.get("costUsdTicks"))
-        if total is None and ticks is not None:
-            total = ticks / 1e10
-        if not tokens:
-            tokens = _number(usage.get("totalTokens")) or 0.0
+        file_tokens = None if tokens else _number(usage.get("totalTokens"))
+        result = NativeProbe.request("--completion-probe", "grok-session-totals", {
+            "total": total, "tokens": tokens, "ticks": ticks, "file_tokens": file_tokens,
+        }) if usage else None
+        if (result is not None and set(result) == {"total", "tokens"}
+                and (result["total"] is None or _finite_number(result["total"]))
+                and _finite_number(result["tokens"])):
+            total, tokens = result["total"], result["tokens"]
+        else:
+            if total is None and ticks is not None:
+                total = ticks / 1e10
+            if not tokens:
+                tokens = file_tokens or 0.0
     parts = []
     if total is not None and total >= 0.005:
         parts.append(f"${total:.2f}")

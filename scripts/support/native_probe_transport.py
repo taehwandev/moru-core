@@ -45,6 +45,7 @@ def _process_environment(protocol, operation):
     hq_decision_cli = (protocol, operation) == ("--completion-probe", "hq-decision-cli")
     isolated_completion = protocol == "--completion-probe" and operation in {
         "app-worker-available", "skill-backlog-summary",
+        "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
         "dispatch-verification-classify", "dispatch-verification-spec",
         "parallel-plan-validate", "runtime-adapter-validate",
         "finish-ambiguity-evidence", "finish-alignment-evidence",

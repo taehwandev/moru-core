@@ -1,6 +1,6 @@
 """Grok plan-usage windows for the status line, fetched rarely and read from a cache.
 
-Owner: Grok plan-usage cache and tolerant parsing. Allowed imports: stdlib only.
+Owner: Grok plan-usage cache and tolerant parsing. Allowed imports: stdlib and the private native probe transport.
 Forbidden imports: status-line rendering, setup and lifecycle modules.
 Callers/tests: scripts/grok_statusline.py; tests/test_grok_statusline.py.
 Verification: python3 -m unittest tests.test_grok_statusline.
@@ -16,12 +16,15 @@ and returns nothing for a shape it cannot read: no plan segment beats a wrong on
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
+
+from support.native_probe_transport import NativeProbe
 
 # The status line itself is killed at 10 seconds; leave room for the render.
 FETCH_TIMEOUT_SECONDS = 4.0
@@ -92,9 +95,22 @@ def cached_windows(now: float | None = None, max_age: float = MAX_AGE_SECONDS) -
         fetched = float(record.get("fetched_at") or 0)
     except (OSError, ValueError, TypeError, AttributeError):
         return []
-    if (time.time() if now is None else now) - fetched > max_age:
+    current = time.time() if now is None else now
+    data = record.get("data")
+    result = NativeProbe.request("--completion-probe", "grok-cached-windows", {
+        "now": current, "max_age": max_age, "fetched": fetched, "data": data,
+    })
+    windows = result.get("windows") if result is not None and set(result) == {"windows"} else None
+    if (isinstance(windows, list) and len(windows) <= MAX_WINDOWS
+            and all(isinstance(row, list) and len(row) == 2
+                    and isinstance(row[0], str) and 0 < len(row[0]) <= 8
+                    and type(row[1]) is float and math.isfinite(row[1])
+                    and 0 <= row[1] <= 100 for row in windows)
+            and len({row[0] for row in windows}) == len(windows)):
+        return [(label, used) for label, used in windows]
+    if current - fetched > max_age:
         return []
-    return plan_windows(record.get("data"))
+    return plan_windows(data)
 
 
 def plan_windows(data: Any) -> list[tuple[str, float]]:
