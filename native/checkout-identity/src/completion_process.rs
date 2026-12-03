@@ -477,6 +477,7 @@ impl CompletionProcess {
             Some("capsule-binding") => capsule_binding::CapsuleBinding::fingerprint(&payload),
             Some("capsule-replace") => capsule_artifact::CapsuleArtifact::replace(&payload),
             Some("capsule-refresh") => capsule_artifact::CapsuleArtifact::refresh(&payload),
+            Some("capsule-check") => capsule_check_cli::CapsuleCheck::probe(launcher, &payload),
             Some("capsule-read") => capsule_artifact::CapsuleArtifact::read(&payload),
             Some("capsule-doc-drift") => capsule_doc_drift::CapsuleDocDrift::compare(&payload),
             Some("capsule-directory") => capsule_directory::CapsuleDirectory::capture(&payload),

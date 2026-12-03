@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,59 @@ from agent_repair_ledger import record_failure_checkpoints
 from agent_repair_verification import create_repair_receipt
 from agent_worktree_fingerprint import worktree_fingerprint
 from agent_worker_evidence import reserve_isolated_worker_evidence
+
+
+class DirectCapsuleCheckTests(unittest.TestCase):
+    def test_native_probe_and_legacy_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            native = home / ".moru/bin/moru-hook-native"
+            native.parent.mkdir(parents=True)
+            native.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "if sys.argv[2:] != ['--completion-probe', 'capsule-check']:\n"
+                "    sys.exit(125)\n"
+                "with open(os.environ['PROBE_LOG'], 'w') as log:\n"
+                "    json.dump(json.load(sys.stdin), log)\n"
+                "if os.environ['PROBE_MODE'] == 'old':\n"
+                "    sys.exit(125)\n"
+                "print(json.dumps({'schema_version': 1, 'result': "
+                "{'capsule': '/stub/capsule.json', 'reasons': [], 'reusable': True}}))\n",
+                encoding="utf-8",
+            )
+            native.chmod(0o755)
+            evidence = home / "missing.json"
+            command = [
+                sys.executable, str(ROOT / "scripts/agent_execution_capsule.py"),
+                "check", "--proj", str(home), "--rules", str(home),
+                "--evidence", str(evidence),
+            ]
+            log = home / "probe.json"
+            for backend, mode, code, called in (
+                ("auto", "accept", 0, True),
+                ("auto", "old", 1, True),
+                ("python", "accept", 1, False),
+            ):
+                with self.subTest(backend=backend, mode=mode):
+                    log.unlink(missing_ok=True)
+                    result = subprocess.run(
+                        command, capture_output=True, text=True, timeout=15,
+                        env={**os.environ, "HOME": str(home), "PROBE_LOG": str(log),
+                             "PROBE_MODE": mode, "MORU_LAUNCHER_BACKEND": backend},
+                    )
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    payload = json.loads(result.stdout)
+                    self.assertEqual(payload["reusable"], code == 0)
+                    if code == 0:
+                        self.assertEqual(payload["capsule"], "/stub/capsule.json")
+                    else:
+                        self.assertIn(str(evidence), payload["reasons"][0])
+                    self.assertEqual(log.exists(), called)
+                    if called:
+                        self.assertEqual(json.loads(log.read_text()), {"options": [
+                            f"--project={home}", f"--rules={home}", f"--evidence={evidence}",
+                        ]})
 
 
 class ExecutionCapsuleTests(unittest.TestCase):

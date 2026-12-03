@@ -213,6 +213,19 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.action == "check":
+            options = [
+                f"--project={args.project}", f"--rules={args.rules}",
+                f"--evidence={args.evidence}",
+            ]
+            if args.capsule is not None:
+                options.append(f"--capsule={args.capsule}")
+            native = native_capsule_probe("capsule-check", {"options": options})
+            if (native is not None and set(native) == {"capsule", "reasons", "reusable"}
+                    and type(native["capsule"]) is str and native["reasons"] == []
+                    and native["reusable"] is True):
+                print(json.dumps(native, sort_keys=True))
+                return 0
         evidence = args.evidence.resolve()
         route = _load_route(evidence)
         if args.action == "refresh":

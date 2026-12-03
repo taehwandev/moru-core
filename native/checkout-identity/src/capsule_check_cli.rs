@@ -26,6 +26,26 @@ pub(crate) struct CapsuleCheck;
 
 impl CapsuleCheck {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> Option<i32> {
+        let output = Self::checked_path(launcher, args)?;
+        let path_json = PythonText::json_ascii(&output)?;
+        let line = format!("{{\"capsule\": {path_json}, \"reasons\": [], \"reusable\": true}}\n");
+        Some(i32::from(io::stdout().write_all(line.as_bytes()).is_err()))
+    }
+
+    pub(super) fn probe(launcher: &OsString, payload: &Value) -> Option<Value> {
+        let fields = payload.as_object()?;
+        if fields.len() != 1 {
+            return None;
+        }
+        let mut args = vec![OsString::from("execution-capsule"), OsString::from("check")];
+        for argument in fields.get("options")?.as_array()? {
+            args.push(OsString::from(argument.as_str()?));
+        }
+        let output = Self::checked_path(launcher, &args)?;
+        Some(json!({"capsule": output, "reasons": [], "reusable": true}))
+    }
+
+    fn checked_path(launcher: &OsString, args: &[OsString]) -> Option<String> {
         let CapsuleArgs {
             project,
             rules,
@@ -48,9 +68,7 @@ impl CapsuleCheck {
         }
         let dir = AtomicSibling::open_directory(evidence.parent()?)?;
         Self::validate(&dir, &project, &rules, &evidence, capsule)?;
-        let path_json = PythonText::json_ascii(output_text)?;
-        let line = format!("{{\"capsule\": {path_json}, \"reasons\": [], \"reusable\": true}}\n");
-        Some(i32::from(io::stdout().write_all(line.as_bytes()).is_err()))
+        Some(output_text.to_owned())
     }
 
     fn validate(
