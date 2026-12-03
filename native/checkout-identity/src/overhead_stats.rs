@@ -21,20 +21,24 @@ impl OverheadStats {
         if numbers.is_empty() {
             return Some(Value::Object(summary));
         }
-        if let [Value::Number(Number::Float(value))] = numbers.as_slice() {
-            if value.is_nan() {
-                // A singleton has no unordered comparisons. Every statistic
-                // (including interpolation against itself) remains NaN.
-                for key in ["median", "p90", "mean", "sum"] {
-                    summary.insert(key.into(), Value::Number(Number::Float(*value)));
-                }
-                return Some(Value::Object(summary));
-            }
-        }
         let floats = numbers
             .iter()
             .map(|v| Self::float(v))
             .collect::<Option<Vec<_>>>()?;
+        if floats.iter().any(|value| value.is_nan()) {
+            // Python's sort leaves this ascending run intact, treating each
+            // comparison with NaN as false. A descending finite subsequence
+            // may depend on the interpreter's sorting implementation.
+            if !floats.iter().filter(|v| !v.is_nan()).is_sorted() {
+                return None;
+            }
+            summary.insert("median".into(), Self::percentile(&numbers, 0.5)?);
+            summary.insert("p90".into(), Self::percentile(&numbers, 0.9)?);
+            for key in ["mean", "sum"] {
+                summary.insert(key.into(), Value::Number(Number::Float(f64::NAN)));
+            }
+            return Some(Value::Object(summary));
+        }
         let integer = numbers
             .iter()
             .all(|v| matches!(v, Value::Number(Number::Integer(_))));
@@ -91,9 +95,7 @@ impl OverheadStats {
     pub(super) fn float(value: &Value) -> Option<f64> {
         match value {
             Value::Number(Number::Integer(_)) => Self::integer(value).map(|v| v as f64),
-            // NaN comparisons are unordered; Python's sort can depend on the
-            // input run structure. Keep raw NaN samples on the reference path.
-            Value::Number(Number::Float(v)) if !v.is_nan() => Some(*v),
+            Value::Number(Number::Float(v)) => Some(*v),
             _ => None,
         }
     }

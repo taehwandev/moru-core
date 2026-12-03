@@ -538,7 +538,7 @@ finally:
             ({"ordered": [True, None, 2**80, float("inf")]}, "1,0", True),
             ({"한😀\u1c89": ["printable", "\u200b"]}, "1,0", False),
             ({"한😀\u1c89": ["printable", "\u200b"]}, "1,2", True),
-            ({"nested": [{"float": -0.0}]}, "1,2", False),
+            ({"nested": [{"float": -0.0}]}, "1,0", False),
         ]:
             with self.subTest(value=value, other_unicode=other_unicode):
                 cases.write_text(json.dumps({"schema_version": 1, "cases": [

@@ -5,10 +5,11 @@
 //! privacy, byte output, invalid records and relocated empty-PATH checks.
 use crate::{
     behavior_trace::BehaviorTrace,
-    python_json::{ParseOutcome, PythonJson, Value},
+    python_json::{PythonJson, Value},
 };
 use serde_json::json;
 use std::{
+    borrow::Cow,
     ffi::OsString,
     fs::File,
     io::{self, Read, Write},
@@ -50,9 +51,11 @@ impl BehaviorReview {
         if args.len() != 5 {
             return Err(Failure::Invalid);
         }
-        if args[4] != option_env!("MORU_PYTHON_INT_MAX_STR_DIGITS").unwrap_or("0") {
-            return Err(Failure::Unsupported);
-        }
+        let digit_limit = args[4]
+            .to_str()
+            .and_then(|text| text.parse::<usize>().ok())
+            .filter(|limit| *limit == 0 || (640..=i32::MAX as usize).contains(limit))
+            .ok_or(Failure::Unsupported)?;
         let mut raw = Vec::new();
         File::open(&args[1])
             .map_err(|_| Failure::Invalid)?
@@ -62,16 +65,13 @@ impl BehaviorReview {
         if raw.len() as u64 > MAX_BYTES {
             return Err(Failure::Invalid);
         }
-        let text = std::str::from_utf8(&raw).map_err(|_| Failure::Unsupported)?;
-        // Python json.loads(bytes) accepts a UTF8 BOM and detects UTF16/32.
-        if text.contains('\0') {
-            return Err(Failure::Unsupported);
-        }
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        let journal = match PythonJson::parse_outcome(text) {
-            ParseOutcome::Value(value) => value,
-            ParseOutcome::Unsupported => return Err(Failure::Unsupported),
-            ParseOutcome::Invalid => return Err(Failure::Invalid),
+        let text = json_bytes(&raw).ok_or(Failure::Unsupported)?;
+        let journal = match PythonJson::parse_with_diagnostic(&text, Some(digit_limit), None) {
+            Ok(Some(value)) => value,
+            Ok(None) => return Err(Failure::Unsupported),
+            // The CLI emits one fixed diagnostic for malformed JSON, including
+            // integers rejected by the caller's own digit limit.
+            Err(_) => return Err(Failure::Invalid),
         };
         let provider = args[2].to_str().ok_or(Failure::Invalid)?;
         let case_id = args[3].to_str().ok_or(Failure::Invalid)?;
@@ -129,6 +129,52 @@ impl BehaviorReview {
         BehaviorTrace::normalize(&json!({"schema_version": 1, "provider": provider,
             "case_id": case_id, "events": output}))
         .map_err(|_| Failure::Invalid)
+    }
+}
+
+// Match json.loads(bytes) encoding detection. Ill-formed code units keep the
+// reference path, including surrogatepass for ignored journal metadata.
+fn json_bytes(raw: &[u8]) -> Option<Cow<'_, str>> {
+    let (bytes, width, little) = match raw {
+        [0xff, 0xfe, 0, 0, tail @ ..] => (tail, 4, true),
+        [0, 0, 0xfe, 0xff, tail @ ..] => (tail, 4, false),
+        [0xff, 0xfe, tail @ ..] => (tail, 2, true),
+        [0xfe, 0xff, tail @ ..] => (tail, 2, false),
+        [0xef, 0xbb, 0xbf, tail @ ..] => (tail, 1, false),
+        [0, 0, _, _, ..] => (raw, 4, false),
+        [0, _, _, _, ..] | [0, _] => (raw, 2, false),
+        [_, 0, 0, 0, ..] => (raw, 4, true),
+        [_, 0, _, _, ..] | [_, 0] => (raw, 2, true),
+        _ => (raw, 1, false),
+    };
+    if bytes.len() % width != 0 {
+        return None;
+    }
+    match width {
+        1 => std::str::from_utf8(bytes).ok().map(Cow::Borrowed),
+        2 => char::decode_utf16(bytes.chunks_exact(2).map(|chunk| {
+            let pair = [chunk[0], chunk[1]];
+            if little {
+                u16::from_le_bytes(pair)
+            } else {
+                u16::from_be_bytes(pair)
+            }
+        }))
+        .collect::<Result<String, _>>()
+        .ok()
+        .map(Cow::Owned),
+        _ => bytes
+            .chunks_exact(4)
+            .map(|chunk| {
+                let word = [chunk[0], chunk[1], chunk[2], chunk[3]];
+                char::from_u32(if little {
+                    u32::from_le_bytes(word)
+                } else {
+                    u32::from_be_bytes(word)
+                })
+            })
+            .collect::<Option<String>>()
+            .map(Cow::Owned),
     }
 }
 

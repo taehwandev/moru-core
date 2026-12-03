@@ -3,7 +3,7 @@
 //! and CLI; verification: public diagnostic and Python fallback parity.
 
 use crate::{
-    python_json::{Number, PythonJson, Value},
+    python_json::{PythonJson, Value},
     python_text::PythonText,
 };
 
@@ -25,26 +25,23 @@ impl BehaviorEvalError {
 
     pub(crate) fn value(prefix: &str, value: &Value) -> Self {
         let detail = format!("{prefix}{}", PythonJson::repr(value));
-        match Self::requires_unicode(value) {
-            Some(false) => Self::Stable(detail),
-            Some(true) => Self::Unicode(detail),
-            None => Self::Reference(detail),
+        if Self::requires_unicode(value) {
+            Self::Unicode(detail)
+        } else {
+            Self::Stable(detail)
         }
     }
 
-    /// Finite float repr depends on the interpreter's formatting contract.
-    /// Return None if any nested value has that dependency.
-    fn requires_unicode(value: &Value) -> Option<bool> {
+    // PythonJson already uses the shared Python decimal representation for
+    // finite floats. Only Unicode printability still needs a caller profile.
+    fn requires_unicode(value: &Value) -> bool {
         match value {
-            Value::Number(Number::Float(value)) if value.is_finite() => None,
-            Value::String(value) => Some(!value.is_ascii()),
-            Value::Array(values) => values.iter().try_fold(false, |unicode, value| {
-                Some(Self::requires_unicode(value)? || unicode)
-            }),
-            Value::Object(values) => values.iter().try_fold(false, |unicode, (key, value)| {
-                Some(Self::requires_unicode(value)? || !key.is_ascii() || unicode)
-            }),
-            _ => Some(false),
+            Value::String(value) => !value.is_ascii(),
+            Value::Array(values) => values.iter().any(Self::requires_unicode),
+            Value::Object(values) => values
+                .iter()
+                .any(|(key, value)| !key.is_ascii() || Self::requires_unicode(value)),
+            _ => false,
         }
     }
 }

@@ -38,7 +38,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from claude_transcript_overhead import measure_session, new_shared_counters, parse_timestamp  # noqa: E402
-from support.native_overhead_report import NativeOverheadReport  # noqa: E402
+from support.native_overhead_report import NativeOverheadReport, native_report_leaders  # noqa: E402
 
 NUMERIC = (
     "assistant_turns", "user_prompts", "tool_calls", "lifecycle_total", "policy_notes",
@@ -163,6 +163,13 @@ def build_report(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any]:
             "moru_hook_latency_ms_from_transcripts": {
                 key: summarize(values) for key, values in sorted(shared["hook_latency"].items())},
         }
+    timings = read_timings(args.timings)
+    leaders = native_report_leaders(shared["notes"], shared["denials"])
+    if leaders is None:
+        leaders = {
+            "top_policy_notes": [{"count": c, "message": m} for m, c in shared["notes"].most_common(5)],
+            "top_hook_denials": [{"count": c, "message": m} for m, c in shared["denials"].most_common(5)],
+        }
     return {
         "generated_at": now.isoformat(),
         "window": {"since": since.isoformat(), "until": until.isoformat()},
@@ -171,9 +178,8 @@ def build_report(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any]:
                  "moru_injected_tokens_est is chars/4 of Moru hook context, plain-text hook stdout and "
                  "Moru PreToolUse denial reasons, an approximation rather than a tokenizer count.",
         **analysis,
-        "timings_jsonl": read_timings(args.timings),
-        "top_policy_notes": [{"count": c, "message": m} for m, c in shared["notes"].most_common(5)],
-        "top_hook_denials": [{"count": c, "message": m} for m, c in shared["denials"].most_common(5)],
+        "timings_jsonl": timings,
+        **leaders,
     }
 
 

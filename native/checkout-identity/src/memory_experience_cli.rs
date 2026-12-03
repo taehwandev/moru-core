@@ -112,6 +112,18 @@ impl ExperienceCli {
         output.push('\n');
         Some(output)
     }
+
+    pub(super) fn input_provenance(payload: &Value) -> Option<Value> {
+        let engine = Path::new(payload.get("engine")?.as_str()?);
+        let fixture = Path::new(payload.get("fixture")?.as_str()?);
+        Some(json!({"engine": provenance(engine)?, "fixture": provenance(fixture)?}))
+    }
+
+    pub(super) fn report_text(payload: &Value) -> Option<Value> {
+        let report = payload.get("report")?;
+        report.as_object()?;
+        Some(json!({"text": OverheadReportText::json(report)?}))
+    }
 }
 
 fn fixture_path(root: &Path, args: &[OsString]) -> Option<Result<PathBuf, String>> {

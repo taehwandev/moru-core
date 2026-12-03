@@ -150,16 +150,15 @@ class NativeBehaviorReviewTests(unittest.TestCase):
         self.assertEqual(observed[0][2], '--behavior-review-export')
         self.assertEqual(output.getvalue().encode(), self.oracle().stdout)
 
-    def test_unsupported_encoding_and_depth_use_exact_read_only_oracle(self):
+    def test_wide_encodings_export_and_unproven_profiles_use_read_only_oracle(self):
         data = record()
         for encoding in ('utf-16', 'utf-32', 'utf-16-le', 'utf-32-be'):
             with self.subTest(encoding=encoding):
                 self.path.write_bytes(json.dumps(data).encode(encoding))
-                done = self.native()
-                self.assertEqual((done.returncode, done.stdout, done.stderr), (78, b'', b''))
-                with contextlib.redirect_stdout(io.StringIO()):
-                    self.assertFalse(trace._native_export(self.args))
-                self.assertEqual(self.oracle().returncode, 0)
+                self.assertEqual(self.parity().returncode, 0)
+        self.path.write_bytes(b"\xff\xfe{")
+        self.assertEqual(self.native().returncode, 78)
+        self.assertEqual(self.oracle().returncode, 1)
         data['private_nested'] = []
         raw = json.dumps(data).replace('"private_nested": []', '"private_nested":' + '[' * 150 + '0' + ']' * 150)
         self.path.write_text(raw, encoding='utf-8')
@@ -190,11 +189,20 @@ class NativeBehaviorReviewTests(unittest.TestCase):
                          (expected.returncode, expected.stdout, expected.stderr))
         self.assertEqual(actual.stdout, b'{"custom": true}\n')
 
-    def test_integer_limit_profile_declines_before_opening_record(self):
-        done = subprocess.run([str(NATIVE), 'offline', '--behavior-review-export',
-            str(self.directory / 'absent'), 'agy', 'case', str(int(DIGITS) + 1)],
-            capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (78, b'', b''))
+    def test_caller_integer_limit_covers_ignored_metadata_and_rejects_invalid_profile(self):
+        self.path.write_text(json.dumps(record()).replace(
+            '"private response"', '7' * 641), encoding='utf-8')
+        for limit, code in (('0', 0), ('640', 1), ('-1', 78)):
+            with self.subTest(limit=limit):
+                done = subprocess.run([str(NATIVE), 'offline', '--behavior-review-export',
+                    str(self.path), 'agy', 'case-1', limit],
+                    capture_output=True, stdin=subprocess.DEVNULL, timeout=15)
+                self.assertEqual(done.returncode, code)
+                if code == 0:
+                    self.assertIn(b'"case_id": "case-1"', done.stdout)
+                else:
+                    self.assertEqual(done.stdout, b'')
+                    self.assertNotIn(b'777', done.stderr)
 
     def test_loaded_python_startup_customizers_keep_reference_before_artifact_probe(self):
         for name in ('sitecustomize', 'usercustomize'):

@@ -51,14 +51,11 @@ impl OverheadReport {
             Err(_) => OverheadTimings::read("")?,
         };
         result.insert("timings_jsonl".into(), timings);
-        result.insert(
-            "top_policy_notes".into(),
-            PythonJson::parse(&Self::common(&collection.shared["notes"])?.to_string())?,
-        );
-        result.insert(
-            "top_hook_denials".into(),
-            PythonJson::parse(&Self::common(&collection.shared["denials"])?.to_string())?,
-        );
+        let leaders = Self::leaders(&collection.shared);
+        let leaders = PythonJson::parse(&leaders?.to_string())?;
+        for (key, value) in leaders.as_object()?.iter() {
+            result.insert(key.clone(), value.clone());
+        }
         Some(ReportValue::Object(result))
     }
     fn hook_latency(hooks: &Value) -> Option<ReportValue> {
@@ -80,8 +77,18 @@ impl OverheadReport {
         }
         Some(ReportValue::Object(latency))
     }
+    pub(crate) fn leaders(shared: &Value) -> Option<Value> {
+        Some(json!({
+            "top_policy_notes": Self::common(shared.get("notes")?)?,
+            "top_hook_denials": Self::common(shared.get("denials")?)?,
+        }))
+    }
+
     fn common(counter: &Value) -> Option<Value> {
         let mut items: Vec<_> = counter.as_object()?.iter().collect();
+        if items.iter().any(|(_, count)| !count.is_i64()) {
+            return None;
+        }
         items.sort_by(|a, b| b.1.as_i64().cmp(&a.1.as_i64()));
         Some(Value::Array(
             items

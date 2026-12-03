@@ -27,9 +27,11 @@ def check_behavior_review(native, entry, base, project, env):
     path.write_text(json.dumps(data), encoding='utf-8')
     done = invoke()
     assert done.returncode == 1 and not done.stdout and b'private' not in done.stderr, done
-    done = invoke(str(int(digits) + 1))
-    assert (done.returncode, done.stdout, done.stderr) == (78, b'', b''), done
+    del data['events'][0]['content']
+    path.write_text(json.dumps(data), encoding='utf-8')
+    done = invoke('640' if digits != '640' else '0')
+    assert (done.returncode, done.stdout, done.stderr) == (0, (json.dumps(expected)+'\n').encode(), b''), done
     path.write_bytes(json.dumps(data).encode('utf-16'))
     done = invoke()
-    assert (done.returncode, done.stdout, done.stderr) == (78, b'', b''), done
+    assert (done.returncode, done.stdout, done.stderr) == (0, (json.dumps(expected)+'\n').encode(), b''), done
     return 4

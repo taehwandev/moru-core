@@ -151,3 +151,26 @@ class NativeOverheadReport:
                 or sum(v["n"] for v in result["per_hook_ms"].values()) != result["records"]):
             return None
         return result
+
+
+def native_report_leaders(notes, denials):
+    if not (notes or denials) or not all(map(NativeOverheadReport._counter, (notes, denials))):
+        return None
+    result = NativeProbe.request("--overhead-probe", "leaders", {
+        "notes": dict(notes), "denials": dict(denials),
+    })
+    fields = {"top_policy_notes": notes, "top_hook_denials": denials}
+    if type(result) is not dict or result.keys() != fields.keys():
+        return None
+    for key, counts in fields.items():
+        rows = result[key]
+        if type(rows) is not list or len(rows) != min(5, len(counts)):
+            return None
+        seen = set()
+        for row in rows:
+            if (type(row) is not dict or set(row) != {"count", "message"}
+                    or type(row["message"]) is not str or row["message"] in seen
+                    or type(row["count"]) is not int or counts.get(row["message"]) != row["count"]):
+                return None
+            seen.add(row["message"])
+    return result

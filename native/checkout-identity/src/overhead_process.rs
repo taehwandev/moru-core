@@ -24,7 +24,7 @@ impl OverheadProcess {
         if args.len() != 2
             || !matches!(
                 args[1].to_str(),
-                Some("session" | "aggregate" | "analyze" | "timings" | "format")
+                Some("session" | "aggregate" | "analyze" | "timings" | "format" | "leaders")
             )
             || CallbackGuard::root(launcher, "overhead-probe").is_none()
         {
@@ -58,6 +58,8 @@ impl OverheadProcess {
             serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
                 if args[1] == "session" {
                     Self::measure(&v)
+                } else if args[1] == "leaders" {
+                    crate::overhead_report::OverheadReport::leaders(&v)
                 } else {
                     Self::timings(&v)
                 }

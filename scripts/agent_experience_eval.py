@@ -264,6 +264,32 @@ def evaluate(engine: ModuleType, fixture: dict[str, Any], project: Path, *, nati
             **metrics}
 
 
+def _input_provenance(engine: Path, fixture: Path) -> dict:
+    from support.native_probe_transport import NativeProbe
+
+    inputs = {"engine": engine, "fixture": fixture}
+    native = NativeProbe.request("--memory-probe", "experience-input-provenance",
+                                 {name: str(path) for name, path in inputs.items()})
+    if type(native) is dict and native.keys() == inputs.keys() and all(
+        type(row) is dict and set(row) == {"path", "sha256"}
+        and type(row["path"]) is str and Path(row["path"]).is_absolute()
+        and type(row["sha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", row["sha256"])
+        for row in native.values()
+    ):
+        return native
+    return {name: {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            for name, path in inputs.items()}
+
+
+def _report_text(report: dict) -> str:
+    from support.native_probe_transport import NativeProbe
+
+    native = NativeProbe.request("--memory-probe", "experience-report-text", {"report": report})
+    if type(native) is dict and set(native) == {"text"} and type(native["text"]) is str:
+        return native["text"]
+    return json.dumps(report, ensure_ascii=False, indent=2)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", type=Path, default=SCRIPTS)
@@ -273,11 +299,8 @@ def main(argv: list[str] | None = None) -> int:
         fixture = load_fixture(args.fixture, native=args.engine_root == SCRIPTS)
         engine = load_engine(args.engine_root)
         report = evaluate(engine, fixture, SCRIPTS.parent, native=args.engine_root.resolve() == SCRIPTS)
-        report["inputs"] = {name: {"path": str(path.resolve()),
-                                    "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-                            for name, path in (("engine", args.engine_root / "agent_project_memory.py"),
-                                               ("fixture", args.fixture))}
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        report["inputs"] = _input_provenance(args.engine_root / "agent_project_memory.py", args.fixture)
+        print(_report_text(report))
     except (OSError, ValueError, ImportError, AttributeError) as exc:
         parser.error(str(exc))
     return 0
