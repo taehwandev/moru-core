@@ -78,6 +78,48 @@ class AppWorkerTests(unittest.TestCase):
         self.assertEqual(3, code)
         self.assertIn("use the runtime's own worker", err)
 
+    @patch.dict(os.environ, clear=True)
+    def test_availability_probe_and_compatibility_paths_never_launch_the_helper(self):
+        launcher = self.root / ".moru/bin/moru-hook-native"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text(
+            """#!/bin/sh
+[ "$2" = "--completion-probe" ] && [ "$3" = "app-worker-available" ] || exit 125
+[ -z "${LOG+x}" ] && [ -z "${MORU_ADE_BIN+x}" ] || exit 126
+/bin/cat > "$HOME/probe-input"
+[ -f "$HOME/probe-reply" ] || exit 125
+/bin/cat "$HOME/probe-reply"
+"""
+        )
+        launcher.chmod(0o755)
+        self.env.update(HOME=str(self.root), MORU_LAUNCHER_BACKEND="auto")
+        payload = self.root / "probe-input"
+        reply = self.root / "probe-reply"
+
+        for result, expected in (({"available": True}, 0), ({"available": False}, 3),
+                                 ({"available": "false"}, 0), ({"available": False, "extra": True}, 0),
+                                 (None, 0)):
+            with self.subTest(result=result):
+                if result is None:
+                    reply.unlink()
+                else:
+                    reply.write_text(json.dumps({"schema_version": 1, "result": result}))
+                code, out, err = self.run_cli(["available"])
+                self.assertEqual(expected, code)
+                if code == 0:
+                    self.assertEqual((json.loads(out), err), ({"available": True}, ""))
+                else:
+                    self.assertEqual(out, "")
+                    self.assertIn("use the runtime's own worker", err)
+                self.assertEqual(json.loads(payload.read_text())["candidates"],
+                                 [str(self.binary), str(worker.APP_HELPER)])
+
+        payload.unlink()
+        self.env.update(MORU_LAUNCHER_BACKEND="python")
+        self.assertEqual(0, self.run_cli(["available"])[0])
+        self.assertFalse(payload.exists())
+        self.assertFalse(self.log.exists())
+
     def test_bad_input_starts_nothing(self):
         code, _, _ = self.run_cli(["start", "--project", str(self.project), "--brief-file", "-"], stdin="   ")
         self.assertEqual(1, code)

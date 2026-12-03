@@ -1,7 +1,7 @@
 """Start and stop delegated workers as visible sessions inside the Moru app.
 
 Owner: lead-side launcher for app-hosted worker sessions through `moru-ade`.
-Allowed imports: standard library only.
+Allowed imports: standard library and the read-only native probe transport.
 Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never
 records gates or grants authority, it only opens and stops app sessions.
 Callers/tests: the lead agent per
@@ -25,6 +25,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+from support.native_probe_transport import NativeProbe
 
 APP_HELPER = Path("/Applications/Moru.app/Contents/Helpers/moru-ade")
 RUNTIMES = ("claude", "codex", "agy", "terminal")
@@ -106,14 +108,24 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("--project-id", "--task-id", "--run-id"):
         stop.add_argument(name, required=True)
     args = parser.parse_args(argv)
-    binary = resolve_binary()
+    if args.action == "available":
+        override = os.environ.get("MORU_ADE_BIN")
+        candidates = [str(Path(override)), str(APP_HELPER)] if override else [str(APP_HELPER)]
+        result = NativeProbe.request("--completion-probe", "app-worker-available",
+                                     {"candidates": candidates})
+        available = result["available"] if result is not None and set(result) == {"available"} else None
+        if type(available) is not bool:
+            available = resolve_binary() is not None
+        if available:
+            print(json.dumps({"available": True}))
+            return 0
+
+    binary = resolve_binary() if args.action != "available" else None
     if binary is None:
         print("Moru app launcher unavailable; use the runtime's own worker instead.", file=sys.stderr)
         return 3
     try:
-        if args.action == "available":
-            result: dict[str, Any] = {"available": True}
-        elif args.action == "start":
+        if args.action == "start":
             project = args.project.resolve()
             if not project.is_dir():
                 raise ValueError("--project must be an existing directory")

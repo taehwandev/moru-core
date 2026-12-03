@@ -25,6 +25,8 @@ use std::{
 
 #[path = "pending_publication_packet.rs"]
 mod pending_publication_packet;
+#[path = "app_worker_availability.rs"]
+mod app_worker_availability;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -391,6 +393,7 @@ impl CompletionProcess {
             return Self::write_encoded(PendingPublicationReceipt::encode(payload));
         }
         let result = match args[1].to_str() {
+            Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
