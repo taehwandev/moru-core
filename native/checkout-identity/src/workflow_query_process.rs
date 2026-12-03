@@ -20,6 +20,12 @@ mod offline;
 #[path = "workflow_offline_fields.rs"]
 mod offline_fields;
 
+#[path = "workflow_doc_reading_budget.rs"]
+mod doc_reading_budget;
+
+#[path = "workflow_doc_removed_option.rs"]
+mod doc_removed_option;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -36,6 +42,8 @@ impl WorkflowQueryProcess {
                         | "index-descriptions"
                         | "select-offline"
                         | "extract-offline"
+                        | "doc-reading-budget"
+                        | "removed-doc-cli-option"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -63,6 +71,8 @@ impl WorkflowQueryProcess {
                         OfflineScore::batch(&payload).map(|scores| json!({"scores": scores}))
                     }
                     "extract-offline" => offline_fields::batch(&payload),
+                    "doc-reading-budget" => doc_reading_budget::reading_budget(&payload),
+                    "removed-doc-cli-option" => doc_removed_option::removed_cli_option(&payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }

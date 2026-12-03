@@ -1,6 +1,8 @@
 """Required reading growth must fail the validator used by review, not just tests."""
 
 from pathlib import Path
+import json
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -26,6 +28,49 @@ class ReadingBudgetTests(unittest.TestCase):
                 self.assertEqual(rejected, bool(failures))
                 if rejected:
                     self.assertIn("card.md", failures[0])
+
+
+class DocValidationTransportTests(unittest.TestCase):
+    def test_reading_budget_transport_preserves_boundary_and_order(self):
+        for sizes, result in (
+            ([99_999], {"total": 99_999, "order": []}),
+            ([25_000, 50_000, 25_000], {"total": 100_000, "order": [1, 0, 2]}),
+        ):
+            documents = {f"card-{i}.md": size for i, size in enumerate(sizes)}
+            self.check_probe(
+                lambda: workflow_validate.reading_budget_failures(documents),
+                "doc-reading-budget", {"sizes": sizes}, result,
+                {"total": 100_000, "order": [0] * len(sizes)} if len(sizes) > 1
+                else {"total": True, "order": []},
+            )
+
+    def test_removed_cli_option_transport_preserves_splitlines_and_boundaries(self):
+        text = "--gate-batch\r\n--gate_name\r--gate.\v--gate9\x1c--gate"
+        self.check_probe(
+            lambda: workflow_validate.removed_cli_option_failures(Path("guide.md"), text),
+            "removed-doc-cli-option", {"text": text}, {"lines": [3, 5]},
+            {"lines": [6]},
+        )
+        with patch.object(workflow_validate.NativeProbe, "request") as request:
+            self.assertEqual(workflow_validate.removed_cli_option_failures(
+                Path("guide.md"), "--gateé\n--gate"
+            ), ["guide.md:2: removed CLI option --gate; use gate or gate-batch"])
+            request.assert_not_called()
+
+    def check_probe(self, invoke, operation, payload, result, malformed):
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = invoke()
+        for status, reply in ((0, result), (125, None), (0, {"invalid": True}), (0, malformed)):
+            with self.subTest(operation=operation, status=status, reply=reply):
+                response = json.dumps({"schema_version": 1, "result": reply}).encode()
+                with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}), patch.object(
+                    workflow_validate.NativeProbe, "available", return_value=True,
+                ), patch("support.native_probe_transport.subprocess.run", return_value=
+                         subprocess.CompletedProcess([], status, response, b"")) as transport:
+                    self.assertEqual(invoke(), expected)
+                    transport.assert_called_once()
+                    self.assertEqual(transport.call_args.args[0][-2:], ["--workflow-query-probe", operation])
+                    self.assertEqual(json.loads(transport.call_args.kwargs["input"]), payload)
 
 
 if __name__ == "__main__":
