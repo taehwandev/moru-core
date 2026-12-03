@@ -483,6 +483,7 @@ impl CompletionProcess {
             Some("figma-visibility-inventory") => crate::figma_process::FigmaProcess::visibility_inventory(&payload, &root),
             Some(operation @ ("figma-named-fill" | "figma-named-text" | "figma-named-effect"
                 | "figma-render-group" | "figma-render-fallbacks" | "figma-render-propagate"
+                | "figma-nodes-partition" | "figma-render-cap"
                 | "figma-flow-edges" | "figma-bundle-projection")) => crate::figma_process::FigmaProcess::extraction(operation, &payload, &root),
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
