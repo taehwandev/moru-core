@@ -4,11 +4,8 @@ import urllib.parse
 from typing import Any
 
 from figma_api import API_BASE_URL, FigmaApi
+from figma_nodes_batch import chunk_node_ids as _chunk_node_ids
 from figma_util import normalize_node_id
-
-
-_NODES_API_BATCH_SIZE = 100
-_NODES_API_MAX_QUERY_CHARS = 7000
 
 
 class FigmaMetadataFetcher:
@@ -104,22 +101,3 @@ class FigmaMetadataFetcher:
 def _nodes_url(file_key: str, node_ids: list[str]) -> str:
     query = urllib.parse.urlencode({"ids": ",".join(node_ids)})
     return f"{API_BASE_URL}/files/{file_key}/nodes?{query}"
-
-
-def _chunk_node_ids(node_ids: list[str]) -> list[list[str]]:
-    chunks: list[list[str]] = []
-    current: list[str] = []
-    for node_id in node_ids:
-        candidate = [*current, node_id]
-        encoded_length = len(urllib.parse.urlencode({"ids": ",".join(candidate)}))
-        if current and (
-            len(candidate) > _NODES_API_BATCH_SIZE
-            or encoded_length > _NODES_API_MAX_QUERY_CHARS
-        ):
-            chunks.append(current)
-            current = [node_id]
-        else:
-            current = candidate
-    if current:
-        chunks.append(current)
-    return chunks

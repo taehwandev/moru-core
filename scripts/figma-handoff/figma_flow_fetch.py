@@ -8,12 +8,11 @@ from typing import Any
 from figma_api import API_BASE_URL, FigmaApi
 import figma_native_probe
 from figma_native_probe import extraction_rows
+from figma_nodes_batch import chunk_node_ids as _chunk_node_ids
 from figma_util import iter_nodes, normalize_node_id
 
 
 _TRANSITION_KEYS = {"transitionnodeid", "destinationid", "destinationnodeid"}
-_NODES_API_BATCH_SIZE = 100
-_NODES_API_MAX_QUERY_CHARS = 7000
 
 
 class FigmaFlowFetcher:
@@ -138,26 +137,6 @@ def _merge_mapping(target: dict[str, Any], value: Any, normalize_keys: bool = Fa
 def _nodes_url(file_key: str, node_ids: list[str]) -> str:
     query = urllib.parse.urlencode({"ids": ",".join(node_ids)})
     return f"{API_BASE_URL}/files/{file_key}/nodes?{query}"
-
-
-def _chunk_node_ids(
-    node_ids: list[str],
-    max_batch_size: int = _NODES_API_BATCH_SIZE,
-    max_query_chars: int = _NODES_API_MAX_QUERY_CHARS,
-) -> list[list[str]]:
-    chunks: list[list[str]] = []
-    current: list[str] = []
-    for node_id in node_ids:
-        candidate = [*current, node_id]
-        encoded_length = len(urllib.parse.urlencode({"ids": ",".join(candidate)}))
-        if current and (len(candidate) > max_batch_size or encoded_length > max_query_chars):
-            chunks.append(current)
-            current = [node_id]
-        else:
-            current = candidate
-    if current:
-        chunks.append(current)
-    return chunks
 
 
 def _native_flow_edges(root: dict[str, Any]) -> list[dict[str, str]] | None:

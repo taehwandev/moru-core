@@ -8,6 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "figma_bundle_projection.rs"]
 mod bundle_projection;
+#[path = "figma_nodes_partition.rs"]
+mod nodes_partition;
+#[path = "figma_render_cap.rs"]
+mod render_cap;
 
 pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
     if operation == "figma-bundle-projection" {
@@ -21,6 +25,8 @@ pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
         "figma-render-group" => group(&input)?,
         "figma-render-fallbacks" => fallbacks(&input)?,
         "figma-render-propagate" => propagate(&input)?,
+        "figma-nodes-partition" => nodes_partition::partition(&input)?,
+        "figma-render-cap" => render_cap::retained_prefix(&input)?,
         "figma-flow-edges" => edges(&input)?,
         _ => return None,
     };
