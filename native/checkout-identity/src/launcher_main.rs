@@ -227,6 +227,26 @@ fn native_checkout_identity(extra: &[OsString]) -> i32 {
     }
 }
 
+fn finish_status_native_only(launcher: &OsString, args: &[OsString]) -> i32 {
+    if env::var_os("MORU_LAUNCHER_BACKEND").is_some_and(|mode| mode != "auto" && mode != "rust")
+        || pretool_guard::CallbackGuard::root(launcher, "agent-finish-status").is_none()
+    {
+        return 125;
+    }
+    let Some(output) = finish_status::render(args) else {
+        return 125;
+    };
+    let mut stdout = io::stdout().lock();
+    if writeln!(stdout, "{output}")
+        .and_then(|_| stdout.flush())
+        .is_ok()
+    {
+        0
+    } else {
+        1
+    }
+}
+
 fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     Some(match args.first().and_then(|arg| arg.to_str())? {
         "--dispatch-context-probe" => dispatch_context::DispatchContext::run(launcher, args),
@@ -243,6 +263,9 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
         "--cards-probe" => cards_process::CardsProcess::probe(launcher, args),
         "--overhead-probe" => overhead_process::OverheadProcess::run(launcher, args),
         "--registry-read-probe" => registry_read::RegistryRead::run(launcher, args),
+        "--completion-probe" if args.get(1).is_some_and(|op| op == "finish-status-cli") => {
+            finish_status_native_only(launcher, &args[2..])
+        }
         "--completion-probe" => completion_process::CompletionProcess::run(launcher, args),
         "--smoke-hook-suite" => smoke_hook_suite::SmokeHookSuite::run(launcher, &args[1..]),
         "--workflow-query-probe" => workflow_query_process::WorkflowQueryProcess::run(launcher, args),

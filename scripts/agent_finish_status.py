@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -147,5 +149,26 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _native_exit(argv: list[str]) -> int | None:
+    if (sys.stdout.encoding != "utf-8"
+            or os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in ("auto", "rust")):
+        return None
+    try:
+        entry = Path.home() / ".moru/bin/moru-hook"
+        root = Path(__file__).resolve().parents[1]
+        done = subprocess.run(
+            [entry.with_name("moru-hook-native"), entry, "--completion-probe", "finish-status-cli", *argv],
+            env={**os.environ, "MORU_HOME": str(root)},
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, RuntimeError):
+        return None
+    if done.returncode == 125:
+        return None
+    return done.returncode if done.returncode >= 0 else 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    # The installed Python alias uses runpy and has already selected its backend.
+    native_code = _native_exit(sys.argv[1:]) if __loader__ is not None else None
+    sys.exit(main() if native_code is None else native_code)

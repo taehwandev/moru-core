@@ -4,11 +4,49 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.agent_finish_status import FinishStatusReader
+
+
+class TestDirectFinishStatusCli(unittest.TestCase):
+    def test_native_bridge_and_exact_python_fallback(self) -> None:
+        script = Path(__file__).resolve().parents[1] / "scripts/agent_finish_status.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            launcher = home / ".moru/bin/moru-hook-native"
+            launcher.parent.mkdir(parents=True)
+            launcher.write_text(
+                '#!/bin/sh\n'
+                'test "$MORU_HOME" = "$EXPECTED_ROOT" || exit 90\n'
+                'test "$2:$3" = "--completion-probe:finish-status-cli" || exit 91\n'
+                'case "$4" in\n'
+                '  --help) exit 125 ;;\n'
+                '  --project) printf "native result\\n"; exit 0 ;;\n'
+                'esac\nexit 92\n',
+                encoding="utf-8",
+            )
+            launcher.chmod(0o755)
+
+            def run(backend, *args):
+                return subprocess.run(
+                    [sys.executable, "-X", "utf8", str(script), *args],
+                    env={**os.environ, "HOME": tmp, "EXPECTED_ROOT": str(script.parents[1]),
+                         "MORU_LAUNCHER_BACKEND": backend},
+                    capture_output=True, check=True,
+                )
+
+            self.assertEqual(run("auto", "--project", tmp).stdout, b"native result\n")
+            self.assertEqual(run("auto", "--help").stdout, run("python", "--help").stdout)
+            fallback = run("python", "--project", tmp)
+            self.assertEqual(json.loads(fallback.stdout)["finish_status"], "unverified")
+            launcher.unlink()
+            self.assertEqual(run("auto", "--project", tmp).stdout, fallback.stdout)
 
 
 class TestAgentFinishStatus(unittest.TestCase):
