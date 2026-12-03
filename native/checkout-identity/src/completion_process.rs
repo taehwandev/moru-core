@@ -473,6 +473,8 @@ impl CompletionProcess {
             Some("doctor-permission-markers") => doctor_project::DoctorProject::permission_markers(&payload),
             Some("doctor-permission-count") => doctor_permission_count::DoctorPermissionCount::inspect(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
+            Some("verification-receipt-fact") => verification_coverage::VerificationCoverage::project_fact(&payload),
+            Some("verification-receipt-timeline") => verification_coverage::VerificationCoverage::pair_timeline(&payload),
             Some("verification-coverage") => verification_coverage::VerificationCoverage::collect(&payload),
             Some("capsule-binding") => capsule_binding::CapsuleBinding::fingerprint(&payload),
             Some("capsule-replace") => capsule_artifact::CapsuleArtifact::replace(&payload),

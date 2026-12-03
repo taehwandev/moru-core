@@ -1,13 +1,54 @@
-//! owner: selector coverage over validated verification history.
+//! owner: projection, pairing and selector coverage of admitted verification evidence.
 //! allowed imports: JSON and standard-library collections.
 //! forbidden imports: filesystem, authority checks and process execution.
 //! callers/tests: completion probe and verification receipt selection fixtures.
 //! verification: ordered coverage, interrupted runs and later failure overlap.
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
 pub(super) struct VerificationCoverage;
 
 impl VerificationCoverage {
+    pub(super) fn project_fact(payload: &Value) -> Option<Value> {
+        let mut fact = payload.as_object()?.clone();
+        let data = fact.remove("data")?;
+        let snapshot = fact.remove("snapshot_json")?;
+        let digest = Sha256::digest(snapshot.as_str()?.as_bytes());
+        fact.insert("id".into(), json!(data["id"].as_str()?));
+        fact.insert("exit_code".into(), data["exit_code"].clone());
+        fact.insert(
+            "tests_run".into(),
+            data.get("tests_run").cloned().unwrap_or_else(|| json!(0)),
+        );
+        fact.insert("inputs_sha256".into(), json!(format!("{digest:x}")));
+        Some(Value::Object(fact))
+    }
+
+    pub(super) fn pair_timeline(payload: &Value) -> Option<Value> {
+        let mut completed = HashSet::new();
+        let mut positions = Vec::new();
+        // Python admits rows in reverse ledger order. A null is an invalidation.
+        for (position, fact) in payload["facts"].as_array()?.iter().enumerate() {
+            if !fact.is_null() {
+                let key = (
+                    fact["id"].as_str()?,
+                    fact["inputs_sha256"].as_str()?,
+                    fact["test_directory"].as_str()?,
+                    fact["pattern"].as_str()?,
+                );
+                if !fact["pending"].as_bool()? {
+                    completed.insert(key);
+                } else if completed.contains(&key) {
+                    continue;
+                }
+            }
+            positions.push(position);
+        }
+        positions.reverse();
+        Some(json!({"positions": positions}))
+    }
+
     pub(super) fn collect(payload: &Value) -> Option<Value> {
         let selectors = strings(&payload["selectors"])?;
         let directory = payload["test_directory"].as_str()?;

@@ -134,12 +134,28 @@ def _fact(row, preflight, reuse, *, live, timeline=False):
             raise _ReceiptError('invalid_observed_selectors')
     if successful and not passed and not passed_labels:
         raise _ReceiptError('missing_executed_test_ids')
-    return {'id': data['id'], 'successful': successful, 'exit_code': data.get('exit_code'),
-            'tests_run': data.get('tests_run', 0), 'passed_ids': passed, 'failed_ids': failed,
-            'passed_selectors': passed_labels, 'failed_selectors': failed_labels,
-            'selectors': selectors, 'pattern': pattern, 'test_directory': argv[4], 'pending': pending,
-            'ids_complete': data.get('ids_complete') is True,
-            'inputs_sha256': hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()}
+    return _project_fact(data, snapshot, {
+        'successful': successful, 'pending': pending, 'pattern': pattern,
+        'passed_ids': passed, 'failed_ids': failed, 'passed_selectors': passed_labels,
+        'failed_selectors': failed_labels, 'selectors': selectors, 'test_directory': argv[4],
+        'ids_complete': data.get('ids_complete') is True,
+    }, native=not timeline)
+
+
+def _project_fact(data, snapshot, fields, *, native):
+    snapshot_json = json.dumps(snapshot, sort_keys=True)
+    observed = {'id': data['id'], 'exit_code': data.get('exit_code'),
+                'tests_run': data.get('tests_run', 0)}
+    # Timeline admission projects rows locally to avoid one subprocess per row.
+    if native and NativeProbe.available():
+        projected = NativeProbe.request('--completion-probe', 'verification-receipt-fact',
+                                        {**fields, 'data': observed, 'snapshot_json': snapshot_json})
+        if isinstance(projected, dict):
+            digest = projected.get('inputs_sha256')
+            if (isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
+                    and projected == {**fields, **observed, 'inputs_sha256': digest}):
+                return projected
+    return {**fields, **observed, 'inputs_sha256': hashlib.sha256(snapshot_json.encode()).hexdigest()}
 
 
 def _covers(ids, selectors):
@@ -194,7 +210,6 @@ def _row_id(row):
 def _timeline(rows, preflight, reuse, *, live):
     """Pair a start with its terminal result, retaining interrupted attempts."""
     facts = []
-    completed = set()
     for index in range(len(rows) - 1, -1, -1):
         row = rows[index]
         if row.get('gate') != 'tests' or row.get('source') != 'execution':
@@ -220,13 +235,35 @@ def _timeline(rows, preflight, reuse, *, live):
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             facts.append((index, None))
             continue
+        facts.append((index, fact))
+    if facts and NativeProbe.available():
+        result = NativeProbe.request('--completion-probe', 'verification-receipt-timeline',
+                                     {'facts': [fact for _, fact in facts]})
+        positions = result.get('positions') if isinstance(result, dict) else None
+        if (isinstance(positions, list)
+                and all(type(pos) is int and 0 <= pos < len(facts) for pos in positions)
+                and positions == sorted(set(positions), reverse=True)):
+            retained = set(positions)
+            if all(pos in retained or (fact is not None and fact['pending'])
+                   for pos, (_, fact) in enumerate(facts)):
+                return (facts[pos] for pos in positions)
+    return _pair_timeline(facts)
+
+
+def _pair_timeline(facts):
+    completed = set()
+    paired = []
+    for index, fact in facts:
+        if fact is None:
+            paired.append((index, None))
+            continue
         key = (fact['id'], fact['inputs_sha256'], fact['test_directory'], fact['pattern'])
         if not fact['pending']:
             completed.add(key)
         elif key in completed:
             continue
-        facts.append((index, fact))
-    return reversed(facts)
+        paired.append((index, fact))
+    return reversed(paired)
 
 
 def _review_fact(reader, evidence, file_path):

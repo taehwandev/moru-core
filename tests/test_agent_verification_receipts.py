@@ -85,6 +85,44 @@ class ExecutionReceiptTests(unittest.TestCase):
         self.assertEqual(['test_sample.Case.test_ok'], result['passed_ids'])
         self.assertEqual(1, result['tests_run'])
 
+    def test_native_receipt_and_timeline_use_admitted_evidence_with_fallback(self):
+        f = self.fixture()
+        self.assertEqual(0, f.run())
+        earlier = f.execution()['id']
+        with patch.object(verify, 'execute_unittest', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                f.run()
+        from agent_verification_receipts import NativeProbe
+        reader = ExecutionReceipts(f.project)
+        with patch.object(NativeProbe, 'available', return_value=False):
+            expected = reader.history(f.path)
+        self.assertEqual([False, True], [fact['pending'] for fact in expected])
+
+        positions = [2, 0]
+
+        def probe(protocol, operation, payload):
+            self.assertEqual('--completion-probe', protocol)
+            if operation == 'verification-receipt-fact':
+                self.assertEqual(f.preflight['runtime_session'],
+                                 json.loads(payload['snapshot_json'])['session'])
+                return next(fact for fact in expected if fact['id'] == payload['data']['id'])
+            self.assertEqual('verification-receipt-timeline', operation)
+            if len(payload['facts']) == 1:
+                self.assertTrue(payload['facts'][0]['pending'])
+                return {'positions': [0]}
+            self.assertEqual([True, False, True], [fact['pending'] for fact in payload['facts']])
+            return {'positions': positions}
+
+        with patch.object(NativeProbe, 'available', return_value=True), \
+                patch.object(NativeProbe, 'request', side_effect=probe) as request:
+            self.assertEqual(expected, reader.history(f.path))
+            # An incomplete reply that drops the terminal row must fall back.
+            positions[:] = [0]
+            self.assertEqual(expected, reader.history(f.path))
+            self.assertEqual('later_matching_verification_failed',
+                             reader.inspect(f.path, execution_id=earlier)['reason'])
+            self.assertIn('verification-receipt-fact', [call.args[1] for call in request.call_args_list])
+
     def test_a_skipped_target_is_not_proven_by_another_passing_target(self):
         f = self.fixture()
         self.assertEqual(0, f.run(['test_sample']))
