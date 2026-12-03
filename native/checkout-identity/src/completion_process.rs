@@ -389,7 +389,12 @@ impl CompletionProcess {
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
-            Some(operation @ ("hq-sub-run-status" | "hq-sub-run-inbox")) => {
+            Some(
+                operation @ ("hq-sub-run-status"
+                | "hq-sub-run-inbox"
+                | "hq-sub-run-handoffs"
+                | "hq-sub-run-runs-for"),
+            ) => {
                 hq_sub_run_read::read(operation, &payload)
             }
             Some(operation @ ("checkout-common-dir" | "checkout-current-branch")) => {

@@ -294,6 +294,13 @@ def open_inbox(project: Path, *, session: str | None = None) -> list[dict[str, A
 
 def handoffs(project: Path, item_id: str) -> list[dict[str, Any]]:
     """Open sessions this request was handed to with `hand`, each with its `report` once the session sent one."""
+    native = _native_read(project, "hq-sub-run-handoffs", list, itemId=item_id)
+    if native is not None and all(
+        isinstance(row, dict) and isinstance(row.get("sessionId"), str)
+        and ("report" not in row or isinstance(row.get("report"), str))
+        for row in native
+    ):
+        return native
     folder = _hq(project) / "lead-inbox"
     found = []
     if not folder.is_dir() or folder.is_symlink():
@@ -313,6 +320,9 @@ def handoffs(project: Path, item_id: str) -> list[dict[str, Any]]:
 def _sub_runs_for(project: Path, item_id: str) -> list[str]:
     """Sub requests made for this inbox request: named with `start --for`, or started by the session it was handed to
     after it arrived. Returns their run ids (or request ids while Moru Control has not taken them)."""
+    native = _native_read(project, "hq-sub-run-runs-for", list, itemId=item_id)
+    if native is not None and all(isinstance(row, str) for row in native):
+        return native
     folder = _hq(project) / "sub-requests"
     item = _read(_hq(project) / "lead-inbox" / f"{item_id}.json") or {}
     session = (_assigned_session(_hq(project) / "lead-inbox", item_id)

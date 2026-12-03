@@ -1,12 +1,12 @@
-//! owner: HQ status and inbox reads; allowed imports: bounded file reader, Python text, JSON, std;
+//! owner: HQ status, inbox, handoff, and sub-run discovery reads; allowed imports: bounded file reader, Python text, JSON, std;
 //! forbidden imports: state writes, process control, network and authorization policy;
-//! callers/tests: completion probe and agent_sub_run; verification: HQ CLI fixtures.
+//! callers/tests: completion probe and agent_sub_run; verification: HQ CLI and Rust unit fixtures.
 use crate::{
     python_input_file::{FileRead, PythonInputFile},
     python_text::PythonText,
 };
 use serde_json::{json, Map, Value};
-use std::{fs, io::ErrorKind, path::Path};
+use std::{collections::BTreeSet, fs, io::ErrorKind, path::Path};
 
 const MAX_BYTES: u64 = 256 * 1024;
 const MAX_CHAIN: usize = 20;
@@ -182,6 +182,161 @@ fn inbox(hq: &Path, session: Option<&str>) -> Option<Value> {
     Some(json!(items))
 }
 
+fn strict_id(text: &str) -> Option<&str> {
+    id(text).filter(|&clean| clean == text)
+}
+
+fn is_falsy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null | Value::Bool(false)) => true,
+        Some(Value::String(text)) => text.is_empty(),
+        Some(Value::Array(items)) => items.is_empty(),
+        Some(Value::Object(fields)) => fields.is_empty(),
+        Some(Value::Number(number)) => number.as_i64() == Some(0) || number.as_u64() == Some(0),
+        _ => false,
+    }
+}
+
+fn string_or_empty(value: Option<&Value>) -> Option<&str> {
+    match value {
+        value if is_falsy(value) => Some(""),
+        Some(Value::String(text)) => Some(text.as_str()),
+        _ => None,
+    }
+}
+
+fn handoffs(hq: &Path, item_id: &str) -> Option<Value> {
+    let item_id = strict_id(item_id)?;
+    let folder = hq.join("lead-inbox");
+    match fs::symlink_metadata(&folder) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Some(json!([])),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Some(json!([])),
+        Err(_) => return None,
+    }
+    let prefix = format!(".{item_id}.hand-");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(&folder).ok()? {
+        let name = entry.ok()?.file_name();
+        let name = name.to_str()?;
+        if name
+            .strip_prefix(&prefix)
+            .is_some_and(|rest| rest.ends_with(".json"))
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort_unstable();
+    let mut found = Vec::new();
+    for name in names {
+        let Some(hand) = record(&folder.join(&name))? else {
+            continue;
+        };
+        let Some(session) = field_id(hand.get("sessionId"))? else {
+            continue;
+        };
+        let mut entry = Map::new();
+        entry.insert("sessionId".into(), json!(session));
+        entry.insert(
+            "handedAt".into(),
+            hand.get("handedAt").cloned().unwrap_or(Value::Null),
+        );
+        if let Some(report) = record(&folder.join(format!(".{item_id}.report-{session}.json")))?
+            .filter(|fields| !fields.is_empty())
+        {
+            let summary = string_or_empty(report.get("summary"))?;
+            entry.insert("report".into(), json!(summary));
+            entry.insert(
+                "reportedAt".into(),
+                report.get("reportedAt").cloned().unwrap_or(Value::Null),
+            );
+        }
+        found.push(Value::Object(entry));
+    }
+    Some(Value::Array(found))
+}
+
+fn lead_session(hq: &Path, inbox_dir: &Path, item_id: &str) -> Option<Option<String>> {
+    let assigned = record(&inbox_dir.join(format!(".{item_id}.hq.json")))?;
+    if let Some(session) = field_id(assigned.as_ref().and_then(|meta| meta.get("sessionId")))? {
+        return Some(Some(session.to_owned()));
+    }
+    let lead = record(&hq.join("lead.json"))?;
+    Some(field_id(lead.as_ref().and_then(|meta| meta.get("sessionId")))?.map(str::to_owned))
+}
+
+fn sub_request_stems(folder: &Path) -> Option<BTreeSet<String>> {
+    let mut stems = BTreeSet::new();
+    for entry in fs::read_dir(folder).ok()? {
+        let name = entry.ok()?.file_name();
+        let name = name.to_str()?;
+        if name
+            .strip_prefix("subreq-")
+            .is_some_and(|rest| rest.ends_with(".json"))
+        {
+            stems.insert(name.split('.').next()?.to_owned());
+        }
+    }
+    Some(stems)
+}
+
+fn sub_runs_for(hq: &Path, item_id: &str) -> Option<Value> {
+    let item_id = strict_id(item_id)?;
+    let folder = hq.join("sub-requests");
+    match fs::symlink_metadata(&folder) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Some(json!([])),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Some(json!([])),
+        Err(_) => return None,
+    }
+    let inbox_dir = hq.join("lead-inbox");
+    let item = record(&inbox_dir.join(format!("{item_id}.json")))?.unwrap_or_default();
+    let session = lead_session(hq, &inbox_dir, item_id)?;
+    let since: String = string_or_empty(item.get("createdAt"))?
+        .chars()
+        .take(19)
+        .collect();
+    let mut found = Vec::new();
+    for stem in sub_request_stems(&folder)? {
+        if folder
+            .join(format!("{stem}.failed.json"))
+            .try_exists()
+            .ok()?
+        {
+            continue;
+        }
+        let accepted = record(&folder.join(format!("{stem}.processed.json")))?;
+        let raw_request =
+            record(&folder.join(format!("{stem}.json")))?.filter(|fields| !fields.is_empty());
+        let request = raw_request.as_ref().or(accepted.as_ref());
+        let named = request
+            .and_then(|fields| fields.get("inboxId"))
+            .and_then(Value::as_str)
+            == Some(item_id);
+        let by_session = if named {
+            false
+        } else if let Some(session) = session.as_deref() {
+            request
+                .and_then(|fields| fields.get("parentSessionId"))
+                .and_then(Value::as_str)
+                == Some(session)
+                && is_falsy(request.and_then(|fields| fields.get("inboxId")))
+                && string_or_empty(request.and_then(|fields| fields.get("requestedAt")))?
+                    .chars()
+                    .take(19)
+                    .collect::<String>()
+                    >= since
+        } else {
+            false
+        };
+        if named || by_session {
+            let run_id = field_id(accepted.as_ref().and_then(|fields| fields.get("runId")))?;
+            found.push(Value::String(run_id.unwrap_or(stem.as_str()).to_owned()));
+        }
+    }
+    Some(Value::Array(found))
+}
+
 pub(super) fn read(operation: &str, payload: &Value) -> Option<Value> {
     let project = Path::new(payload.get("project")?.as_str()?);
     if !project.is_absolute() || !project.is_dir() {
@@ -195,7 +350,13 @@ pub(super) fn read(operation: &str, payload: &Value) -> Option<Value> {
             payload.get("key")?.as_str()?,
         )?,
         "hq-sub-run-inbox" => inbox(&hq, payload.get("session").and_then(Value::as_str))?,
+        "hq-sub-run-handoffs" => handoffs(&hq, payload.get("itemId")?.as_str()?)?,
+        "hq-sub-run-runs-for" => sub_runs_for(&hq, payload.get("itemId")?.as_str()?)?,
         _ => return None,
     };
     Some(json!({"value": value}))
 }
+
+#[cfg(test)]
+#[path = "hq_sub_run_read_tests.rs"]
+mod tests;

@@ -361,11 +361,55 @@ class SubRunTests(unittest.TestCase):
         }) as probe, patch.object(sub, "_read", wraps=sub._read) as read:
             self.assertEqual(expected, handoff.wait_for(self.project, "leadreq-h", timeout=0))
             self.assertFalse(any(call.args[0].name == "permission.json" for call in read.call_args_list))
-        probe.assert_called_once_with("--completion-probe", "hq-lead-wait-observe", {
-            "project": str(self.project), "tail": "hqrun-a", "summary": " hi\n there ",
-        })
+        observe_calls = [call for call in probe.call_args_list if call.args[:2] == ("--completion-probe", "hq-lead-wait-observe")]
+        self.assertEqual(1, len(observe_calls))
+        self.assertEqual(
+            ("--completion-probe", "hq-lead-wait-observe", {
+                "project": str(self.project), "tail": "hqrun-a", "summary": " hi\n there ",
+            }),
+            observe_calls[0].args,
+        )
         with patch.object(NativeProbe, "request", return_value={"permission": []}):
             self.assertEqual(expected, handoff.wait_for(self.project, "leadreq-h", timeout=0))
+
+    def test_handoffs_uses_native_read_and_falls_back_on_invalid_shape(self):
+        inbox = self.inbox_item()
+        (inbox / ".leadreq-h.hand-WIN-2.json").write_text(json.dumps({"sessionId": "WIN-2", "handedAt": "2026-12-03T01:00:00Z"}))
+        (inbox / ".leadreq-h.report-WIN-2.json").write_text(json.dumps({
+            "sessionId": "WIN-2", "summary": "done", "reportedAt": "2026-12-03T01:05:00Z",
+        }))
+        expected = sub.handoffs(self.project, "leadreq-h")
+        native_rows = [{"sessionId": "WIN-2", "handedAt": "2026-12-03T01:00:00Z",
+                        "report": "done", "reportedAt": "2026-12-03T01:05:00Z"}]
+        with patch.object(NativeProbe, "request", return_value={"value": native_rows}) as probe, \
+             patch.object(sub, "_read", side_effect=AssertionError("Python handoffs read ran")):
+            self.assertEqual(expected, sub.handoffs(self.project, "leadreq-h"))
+        probe.assert_called_once_with("--completion-probe", "hq-sub-run-handoffs",
+                                      {"project": str(self.project), "itemId": "leadreq-h"})
+        for bad in (None, {"value": "bad"}, {"value": [{"sessionId": 1}]},
+                    {"value": [{"sessionId": "WIN-2", "report": 99}]}):
+            with self.subTest(bad=bad), patch.object(NativeProbe, "request", return_value=bad):
+                self.assertEqual(expected, sub.handoffs(self.project, "leadreq-h"))
+
+    def test_sub_runs_for_uses_native_read_and_falls_back_on_invalid_shape(self):
+        self.inbox_item("leadreq-a", rep="REP-1")
+        folder = self.hq / "sub-requests"
+        folder.mkdir(parents=True)
+        (folder / "subreq-1.processed.json").write_text(json.dumps({
+            "inboxId": "leadreq-a", "requestedAt": "2026-11-29T00:00:00Z", "runId": "hqrun-1",
+        }))
+        (folder / "subreq-2.json").write_text(json.dumps({
+            "parentSessionId": "REP-1", "requestedAt": "2026-11-30T02:30:00Z",
+        }))
+        expected = sub._sub_runs_for(self.project, "leadreq-a")
+        with patch.object(NativeProbe, "request", return_value={"value": ["hqrun-1", "subreq-2"]}) as probe, \
+             patch.object(sub, "_read", side_effect=AssertionError("Python sub_runs_for read ran")):
+            self.assertEqual(expected, sub._sub_runs_for(self.project, "leadreq-a"))
+        probe.assert_called_once_with("--completion-probe", "hq-sub-run-runs-for",
+                                      {"project": str(self.project), "itemId": "leadreq-a"})
+        for bad in (None, {"value": {}}, {"value": [123]}):
+            with self.subTest(bad=bad), patch.object(NativeProbe, "request", return_value=bad):
+                self.assertEqual(expected, sub._sub_runs_for(self.project, "leadreq-a"))
 
     def test_wait_follows_a_run_through_the_ceos_permission_answer_and_returns_one_compact_result(self):
         import agent_lead_handoff as handoff
