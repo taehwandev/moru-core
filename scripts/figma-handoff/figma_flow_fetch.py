@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 import re
 import urllib.parse
 from typing import Any
 
 from figma_api import API_BASE_URL, FigmaApi
+import figma_native_probe
 from figma_native_probe import extraction_rows
 from figma_util import iter_nodes, normalize_node_id
 
@@ -158,7 +160,40 @@ def _chunk_node_ids(
     return chunks
 
 
+def _native_flow_edges(root: dict[str, Any]) -> list[dict[str, str]] | None:
+    if type(root) is not dict:
+        return None
+    receipt = figma_native_probe.request("figma-flow-tree", root, __file__)
+    if type(receipt) is not dict or set(receipt) != {"edges_json"} or type(receipt["edges_json"]) is not str:
+        return None
+    try:
+        edges = json.loads(receipt["edges_json"])
+    except (ValueError, RecursionError):
+        return None
+    if (
+        type(edges) is list
+        and all(
+            type(edge) is dict
+            and set(edge) == {"fromNodeId", "fromName", "toNodeId"}
+            and all(type(value) is str for value in edge.values())
+            and bool(edge["fromNodeId"])
+            and bool(edge["toNodeId"])
+            and edge["fromNodeId"] != edge["toNodeId"]
+            for edge in edges
+        )
+    ):
+        return edges
+    return None
+
+
 def _collect_flow_edges(root: dict[str, Any]) -> list[dict[str, str]]:
+    native = _native_flow_edges(root)
+    if native is not None:
+        return native
+    return _collect_flow_edges_python(root)
+
+
+def _collect_flow_edges_python(root: dict[str, Any]) -> list[dict[str, str]]:
     edges: list[dict[str, str]] = []
     for node in iter_nodes(root):
         node_id = normalize_node_id(str(node.get("id", "")))

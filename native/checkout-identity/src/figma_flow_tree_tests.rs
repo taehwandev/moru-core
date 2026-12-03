@@ -1,0 +1,86 @@
+use super::collect;
+use serde_json::{json, Value};
+
+#[test]
+fn flow_tree_discovers_nested_transitions_in_preorder_with_normalization() {
+    let document = json!({
+        "id": "1-1",
+        "name": "홈 화면",
+        "type": "FRAME",
+        "transitionNodeID": "1:1",
+        "reactions": [
+            {
+                "actions": [
+                    {"destinationId": "2-1"},
+                    {"destinationId": "2:1"},
+                    {"customDestinationNodeId": "I3-4;5-6"},
+                    {"destinationId": "not-a-node"}
+                ]
+            },
+            {
+                "action": {
+                    "nested": {"destinationNodeID": "2:2"}
+                }
+            }
+        ],
+        "children": [
+            {
+                "id": "",
+                "name": "Unnamed Wrapper",
+                "transitionNodeID": "9:9",
+                "children": [
+                    {
+                        "id": "1:2",
+                        "name": "CTA",
+                        "reactions": [
+                            {"action": {"destinationId": "4-1"}}
+                        ]
+                    }
+                ]
+            },
+            "ignored-non-object",
+            {
+                "id": "1:3",
+                "reactions": [
+                    {"action": {"destinationId": {"destinationId": "4:2"}}}
+                ]
+            }
+        ]
+    });
+
+    let result = collect(&document.to_string()).unwrap();
+    let edges: Value = serde_json::from_str(result["edges_json"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        edges,
+        json!([
+            {"fromNodeId": "1:1", "fromName": "홈 화면", "toNodeId": "2:1"},
+            {"fromNodeId": "1:1", "fromName": "홈 화면", "toNodeId": "I3:4;5:6"},
+            {"fromNodeId": "1:1", "fromName": "홈 화면", "toNodeId": "2:2"},
+            {"fromNodeId": "1:2", "fromName": "CTA", "toNodeId": "4:1"},
+            {"fromNodeId": "1:3", "fromName": "", "toNodeId": "4:2"}
+        ])
+    );
+}
+
+#[test]
+fn flow_tree_defers_non_ascii_ids_keys_and_malformed_containers() {
+    let non_ascii_id = json!({
+        "id": "1:1",
+        "reactions": [{"action": {"destinationId": "١-٢"}}]
+    });
+    assert!(collect(&non_ascii_id.to_string()).is_none());
+
+    let non_ascii_key = json!({
+        "id": "1:1",
+        "목적지": "2:1"
+    });
+    assert!(collect(&non_ascii_key.to_string()).is_none());
+
+    let bad_children = json!({
+        "id": "1:1",
+        "children": {"id": "1:2"}
+    });
+    assert!(collect(&bad_children.to_string()).is_none());
+
+    assert!(collect("[]").is_none());
+}

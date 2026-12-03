@@ -55,7 +55,7 @@ def _process_environment(protocol, operation):
         "figma-paint-candidates",
         "figma-named-fill", "figma-named-text", "figma-named-effect",
         "figma-render-group", "figma-render-fallbacks", "figma-render-propagate",
-        "figma-flow-edges", "figma-bundle-projection",
+        "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
     }
     if isolated_completion or protocol == "--review-packet-probe" or (protocol, operation) == ("--decision-cache-probe", "encode-request"):
         # Keep source and environment guard inputs but omit ambient credentials.

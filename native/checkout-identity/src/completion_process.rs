@@ -420,6 +420,7 @@ impl CompletionProcess {
             Some(operation @ ("figma-named-fill" | "figma-named-text" | "figma-named-effect"
                 | "figma-render-group" | "figma-render-fallbacks" | "figma-render-propagate"
                 | "figma-flow-edges" | "figma-bundle-projection")) => crate::figma_process::FigmaProcess::extraction(operation, &payload, &root),
+            Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
             Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),
             Some("hq-finish-assemble") => hq_report_assembly::assemble(&payload, false),

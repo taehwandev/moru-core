@@ -25,6 +25,8 @@ mod frames;
 mod bundle_manifest;
 #[path = "figma_target.rs"]
 mod target;
+#[path = "figma_flow_tree.rs"]
+mod flow_tree;
 #[path = "figma_prototype_interactions.rs"]
 mod prototype_interactions;
 #[path = "figma_component_catalog.rs"]
@@ -188,6 +190,10 @@ impl FigmaProcess {
 
     pub(crate) fn visibility_inventory(request: &serde_json::Value, root: &Path) -> Option<serde_json::Value> {
         Self::receipt(visibility_inventory::build(Self::bound_input(request, root, "text")?)?)
+    }
+
+    pub(crate) fn flow_tree(request: &serde_json::Value, root: &Path) -> Option<serde_json::Value> {
+        Self::receipt(flow_tree::collect(Self::bound_input(request, root, "text")?)?)
     }
 
     fn bound_input<'a>(
