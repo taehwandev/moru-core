@@ -31,6 +31,10 @@ mod app_worker_availability;
 mod dispatch_verification_probe;
 #[path = "dispatch_verification_spec.rs"]
 mod dispatch_verification_spec;
+#[path = "parallel_plan_validation.rs"]
+mod parallel_plan_validation;
+#[path = "runtime_adapter_validation.rs"]
+mod runtime_adapter_validation;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -409,6 +413,8 @@ impl CompletionProcess {
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
+            Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),
+            Some("runtime-adapter-validate") => runtime_adapter_validation::validate(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
