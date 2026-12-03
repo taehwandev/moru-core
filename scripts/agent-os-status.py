@@ -36,6 +36,29 @@ def _native_cli(argv: list[str]) -> int | None:
     return done.returncode
 
 
+def _native_goal_report(rollout: Path, work_type: str) -> dict | None:
+    if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in {"auto", "rust"}:
+        return None
+    launcher = Path.home() / ".moru/bin/moru-hook"
+    binary = launcher.with_name("moru-hook-native")
+    if not binary.is_file():
+        return None
+    env = {**os.environ, "MORU_HOME": str(Path(__file__).resolve().parents[1]),
+           "MORU_HOOK_SOFT_FAIL": "0"}
+    try:
+        result = subprocess.run(
+            [binary, launcher, "--goal-rollout-usage-probe", rollout, work_type],
+            env=env, capture_output=True, timeout=10,
+        )
+        if result.returncode == 0 and not result.stderr:
+            report = json.loads(result.stdout)
+            if isinstance(report, dict) and report.get("schemaVersion") == 1:
+                return report
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Show Moru Core runtime status")
     parser.add_argument("--project", type=Path, default=Path.cwd())
@@ -54,11 +77,13 @@ def main() -> int:
     if args.goal_usage is not None:
         from agent_goal_usage import goal_usage
 
-        try:
-            with args.goal_usage.open(encoding="utf-8", errors="replace") as rollout:
-                report = goal_usage(rollout, work_type=args.work_type)
-        except OSError:
-            parser.exit(1, "Could not read the Codex rollout.\n")
+        report = _native_goal_report(args.goal_usage, args.work_type)
+        if report is None:
+            try:
+                with args.goal_usage.open(encoding="utf-8", errors="replace") as rollout:
+                    report = goal_usage(rollout, work_type=args.work_type)
+            except OSError:
+                parser.exit(1, "Could not read the Codex rollout.\n")
         print(json.dumps(report, sort_keys=True))
         return 0
     if not args.efficiency_trends or args.all_projects:

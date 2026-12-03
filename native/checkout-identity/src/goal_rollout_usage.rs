@@ -1,0 +1,259 @@
+//! Owner: Goal rollout usage; allowed imports: std and serde_json.
+//! Forbidden imports: providers, Spill, lifecycle writes.
+//! Callers/tests: agent-os-status.py and test_agent_goal_usage.py.
+//! Verification: local JSONL fixtures and rustfmt.
+
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs::File,
+    io::{self, BufRead, BufReader},
+    path::Path,
+};
+
+#[derive(Default)]
+struct Counts {
+    records: u128,
+    fresh: u128,
+    cached: u128,
+    cache_write: u128,
+    output: u128,
+}
+
+#[derive(PartialEq)]
+enum Cohort {
+    Goal,
+    Manual,
+    Unknown,
+}
+
+#[derive(Default)]
+struct Rollout {
+    turns: BTreeMap<String, (Cohort, Counts)>,
+    active: Option<String>,
+    ordinals: HashSet<i128>,
+    cumulative: u64,
+    invalid: u64,
+    duplicate: u64,
+    orphan: u64,
+    unkeyed: u64,
+    without_totals: u64,
+    superseded: u64,
+}
+
+pub(crate) fn read(path: &Path, work_type: &str) -> io::Result<Option<Value>> {
+    let mut rollout = Rollout::default();
+    for line in BufReader::new(File::open(path)?).split(b'\n') {
+        let line = line?;
+        let line = line.strip_suffix(b"\r").unwrap_or(&line);
+        if line.contains(&b'\r') || !rollout.record(&String::from_utf8_lossy(line)) {
+            return Ok(None);
+        }
+    }
+    Ok(rollout.report(work_type))
+}
+
+impl Rollout {
+    fn record(&mut self, line: &str) -> bool {
+        let entry = match serde_json::from_str::<Value>(line) {
+            Ok(value) => value,
+            Err(error) => {
+                let reason = error.to_string();
+                if [
+                    "recursion limit",
+                    "surrogate",
+                    "unicode",
+                    "number out of range",
+                ]
+                .iter()
+                .any(|part| reason.contains(part))
+                    || line.contains("NaN")
+                    || line.contains("Infinity")
+                {
+                    return false;
+                }
+                self.invalid += 1;
+                self.active = None;
+                return true;
+            }
+        };
+        if entry["type"] != "event_msg" {
+            return true;
+        }
+        let event = &entry["payload"];
+        let kind = event["type"].as_str().unwrap_or_default();
+        let ordinal = &entry["ordinal"];
+        let info = &event["info"];
+        let last = &info["last_token_usage"];
+        if [
+            ordinal,
+            &last["input_tokens"],
+            &last["output_tokens"],
+            &last["cached_input_tokens"],
+            &last["cache_write_input_tokens"],
+            &info["total_token_usage"]["total_tokens"],
+        ]
+        .into_iter()
+        .any(|value| {
+            value
+                .as_f64()
+                .is_some_and(|n| value.is_f64() && n.abs() >= u64::MAX as f64)
+        }) {
+            return false;
+        }
+        let ordinal = ordinal
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| ordinal.as_u64().map(i128::from));
+        if ordinal.is_some_and(|key| !self.ordinals.insert(key)) {
+            self.duplicate += u64::from(kind == "token_count");
+            return true;
+        }
+        let turn_id = event["turn_id"].as_str();
+        match kind {
+            "task_started" => {
+                if let Some(id) = turn_id.filter(|id| !id.is_empty()) {
+                    self.start_turn(id, &event["turn_attribution"]);
+                }
+            }
+            "task_complete" | "turn_aborted"
+                if turn_id.is_some() && turn_id == self.active.as_deref() =>
+            {
+                self.active = None;
+            }
+            "token_count" => self.usage(&event["info"], ordinal.is_some()),
+            _ => {}
+        }
+        true
+    }
+
+    fn start_turn(&mut self, id: &str, attribution: &Value) {
+        if self.turns.contains_key(id) {
+            return;
+        }
+        let cohort = match (
+            attribution["turn_id"].as_str() == Some(id),
+            attribution["turn_trigger"].as_str(),
+        ) {
+            (true, Some("goal")) => Cohort::Goal,
+            (true, Some("user")) => Cohort::Manual,
+            _ => Cohort::Unknown,
+        };
+        self.superseded += u64::from(self.active.is_some());
+        self.active = Some(id.to_owned());
+        self.turns
+            .insert(id.to_owned(), (cohort, Counts::default()));
+    }
+
+    fn usage(&mut self, info: &Value, keyed: bool) {
+        let last = &info["last_token_usage"];
+        let input = last["input_tokens"].as_u64().unwrap_or_default();
+        let output = last["output_tokens"].as_u64().unwrap_or_default();
+        if input == 0 && output == 0 {
+            return;
+        }
+        if !keyed {
+            self.unkeyed += 1;
+            return;
+        }
+        let total = info["total_token_usage"]["total_tokens"]
+            .as_u64()
+            .unwrap_or_default();
+        if total != 0 && total == self.cumulative {
+            self.duplicate += 1;
+            return;
+        }
+        if total == 0 {
+            self.without_totals += 1;
+        } else {
+            self.cumulative = total;
+        }
+        let Some((_, counts)) = self.active.as_ref().and_then(|id| self.turns.get_mut(id)) else {
+            self.orphan += 1;
+            return;
+        };
+        let cached = input.min(last["cached_input_tokens"].as_u64().unwrap_or_default());
+        counts.records += 1;
+        counts.fresh += u128::from(input - cached);
+        counts.cached += u128::from(cached);
+        counts.cache_write += u128::from(
+            last["cache_write_input_tokens"]
+                .as_u64()
+                .unwrap_or_default(),
+        );
+        counts.output += u128::from(output);
+    }
+
+    fn report(&self, work_type: &str) -> Option<Value> {
+        let total = self
+            .turns
+            .values()
+            .map(|(_, c)| c.records + c.fresh + c.cached + c.cache_write + c.output)
+            .sum::<u128>();
+        if total > u128::from(u64::MAX) {
+            return None;
+        }
+        let cohort = |name| {
+            self.turns
+                .values()
+                .filter_map(move |(kind, counts)| (*kind == name).then_some(counts))
+        };
+        let goal: Vec<_> = cohort(Cohort::Goal).collect();
+        Some(json!({
+            "schemaVersion": 1,
+            "workType": work_type,
+            "goal": summarize(&goal),
+            "coverage": {
+                "invalidLines": self.invalid,
+                "duplicateRecords": self.duplicate,
+                "orphanUsageRecords": self.orphan,
+                "unkeyedUsageRecords": self.unkeyed,
+                "usageWithoutTotals": self.without_totals,
+                "supersededTurns": self.superseded,
+                "openTurns": u8::from(self.active.is_some()),
+                "manualTurns": cohort(Cohort::Manual).count(),
+                "manualUsageRecords": cohort(Cohort::Manual).map(|c| c.records).sum::<u128>(),
+                "unknownTurns": cohort(Cohort::Unknown).count(),
+                "unknownUsageRecords": cohort(Cohort::Unknown).map(|c| c.records).sum::<u128>(),
+            },
+        }))
+    }
+}
+
+fn summarize(turns: &[&Counts]) -> Value {
+    let mut cost: Vec<_> = turns.iter().map(|c| c.fresh + c.output).collect();
+    let mut calls: Vec<_> = turns.iter().map(|c| c.records).collect();
+    cost.sort_unstable();
+    calls.sort_unstable();
+    let top = cost.len().div_ceil(10);
+    let total: u128 = cost.iter().sum();
+    json!({
+        "turns": turns.len(),
+        "zeroUsageRecordTurns": calls.iter().take_while(|&&n| n == 0).count(),
+        "usageRecords": calls.iter().sum::<u128>(),
+        "freshInput": turns.iter().map(|c| c.fresh).sum::<u128>(),
+        "cachedInput": turns.iter().map(|c| c.cached).sum::<u128>(),
+        "cacheWriteInput": turns.iter().map(|c| c.cache_write).sum::<u128>(),
+        "output": turns.iter().map(|c| c.output).sum::<u128>(),
+        "freshInputPlusOutputMedian": median(&cost),
+        "freshInputPlusOutputP90": p90(&cost),
+        "usageRecordsMedian": median(&calls),
+        "usageRecordsP90": p90(&calls),
+        "topDecileTokenShare": (total != 0).then(|| {
+            cost.iter().rev().take(top).sum::<u128>() as f64 / total as f64
+        }),
+    })
+}
+
+fn median(sorted: &[u128]) -> Value {
+    let mid = sorted.len() / 2;
+    match sorted.get(mid) {
+        None => Value::Null,
+        Some(&value) if sorted.len() % 2 == 0 => json!((sorted[mid - 1] + value) as f64 / 2.0),
+        Some(&value) => json!(value),
+    }
+}
+
+fn p90(sorted: &[u128]) -> Option<u128> {
+    (!sorted.is_empty()).then(|| sorted[(sorted.len() as f64 * 0.9).ceil() as usize - 1])
+}

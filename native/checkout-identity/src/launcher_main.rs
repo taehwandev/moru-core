@@ -6,6 +6,8 @@ use std::process::{exit, Command};
 
 use moru_checkout_identity::CheckoutIdentity;
 
+mod finish_context_usage;
+mod goal_rollout_usage;
 mod agy_hook_process;
 mod agy_skill_read;
 mod android_manifest;
@@ -247,8 +249,44 @@ fn finish_status_native_only(launcher: &OsString, args: &[OsString]) -> i32 {
     }
 }
 
+fn local_usage_probe(launcher: &OsString, args: &[OsString]) -> Option<i32> {
+    if env::var_os("MORU_LAUNCHER_BACKEND").is_some_and(|mode| mode != "auto" && mode != "rust") {
+        return None;
+    }
+    let output = match args {
+        [op, path, work_type] if op == "--goal-rollout-usage-probe" => {
+            pretool_guard::CallbackGuard::root(launcher, "agent-os-status")?;
+            let work_type = work_type.to_str()?;
+            if !matches!(
+                work_type,
+                "unknown" | "fix" | "feature" | "refactor" | "review" | "validation"
+            ) {
+                return None;
+            }
+            goal_rollout_usage::read(std::path::Path::new(path), work_type)
+                .ok()??
+                .to_string()
+        }
+        [op, path] if op == "--finish-context-usage-probe" => {
+            pretool_guard::CallbackGuard::root(launcher, "agent-finish-status")?;
+            finish_context_usage::read(std::path::Path::new(path))
+                .ok()?
+                .map_or_else(|| "null".to_owned(), |tokens| tokens.to_string())
+        }
+        _ => return None,
+    };
+    Some(if writeln!(io::stdout().lock(), "{output}").is_ok() {
+        0
+    } else {
+        1
+    })
+}
+
 fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     Some(match args.first().and_then(|arg| arg.to_str())? {
+        "--goal-rollout-usage-probe" | "--finish-context-usage-probe" => {
+            local_usage_probe(launcher, args).unwrap_or(125)
+        }
         "--dispatch-context-probe" => dispatch_context::DispatchContext::run(launcher, args),
         "--setup-probe" => codex_statusline::CodexStatusLine::run(launcher, args),
         "loop" => finish(loop_status::LoopStatus::run(launcher, &args[1..])?),

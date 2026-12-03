@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 DEFAULT_THRESHOLD = 200_000
@@ -50,6 +51,27 @@ def _latest_context_tokens(transcript: Path) -> int | None:
     return None
 
 
+def _read_context_tokens(transcript: Path) -> int | None:
+    if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") in {"auto", "rust"}:
+        launcher = Path.home() / ".moru/bin/moru-hook"
+        binary = launcher.with_name("moru-hook-native")
+        if binary.is_file():
+            env = {**os.environ, "MORU_HOME": str(Path(__file__).resolve().parents[1]),
+                   "MORU_HOOK_SOFT_FAIL": "0"}
+            try:
+                result = subprocess.run(
+                    [binary, launcher, "--finish-context-usage-probe", transcript],
+                    env=env, capture_output=True, timeout=10,
+                )
+                if result.returncode == 0 and not result.stderr:
+                    tokens = json.loads(result.stdout)
+                    if tokens is None or (type(tokens) is int and tokens >= 0):
+                        return tokens
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+    return _latest_context_tokens(transcript)
+
+
 def context_nudge(session: dict[str, str], run_id: str, *, threshold: int = DEFAULT_THRESHOLD) -> str:
     """Fail quietly when runtime, exact session transcript or usage is unknown."""
     if session.get("runtime") != "claude":  # Codex already compacts automatically.
@@ -62,7 +84,7 @@ def context_nudge(session: dict[str, str], run_id: str, *, threshold: int = DEFA
         transcripts = list((config / "projects").glob(f"*/{session_id}.jsonl"))
         if len(transcripts) != 1:
             return ""
-        tokens = _latest_context_tokens(transcripts[0])
+        tokens = _read_context_tokens(transcripts[0])
     except (OSError, ValueError):
         return ""
     if tokens is None or tokens < threshold:
