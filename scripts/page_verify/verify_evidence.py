@@ -162,17 +162,45 @@ def floor_results(items: list[dict], evidence: dict) -> list[dict]:
 def invisible_blockers(evidence: dict) -> list[str]:
     """Where pointer input lands on something invisible (transparent or hidden) instead of the control or scene."""
 
-    found = []
+    groups = []
     for viewport, probes in (("desktop", evidence.get("inputProbes") or {}),
                              ("mobile", evidence.get("mobileInputProbes") or {})):
         for name in ("primary", "canvasInitial", "canvasRunning"):
             entries = probes.get(name) or []
-            for point in [entries] if isinstance(entries, dict) else entries:
-                if not point.get("reaches", True) and point.get("invisible"):
-                    target = "the main action" if name == "primary" else "the scene"
-                    found.append(f"{viewport} {name}: input at ({point['x']},{point['y']}) for {target} lands on "
-                                 f"invisible <{point.get('by')}> {point.get('text', '')!r}")
+            groups.append((viewport, name, [entries] if isinstance(entries, dict) else entries))
+    native = _native_occluded_indices(groups)
+    found = []
+    for index, (viewport, name, entries) in enumerate(groups):
+        if native is None:
+            points = (point for point in entries if not point.get("reaches", True) and point.get("invisible"))
+        else:
+            points = (entries[i] for i in native[index])
+        target = "the main action" if name == "primary" else "the scene"
+        for point in points:
+            found.append(f"{viewport} {name}: input at ({point['x']},{point['y']}) for {target} lands on "
+                         f"invisible <{point.get('by')}> {point.get('text', '')!r}")
     return found
+
+
+def _native_occluded_indices(groups) -> list[list[int]] | None:
+    if not NativeProbe.available() or not any(entries for _, _, entries in groups) or not all(
+        type(entries) is list and all(type(point) is dict for point in entries) for _, _, entries in groups
+    ):
+        return None
+    native = NativeProbe.request("--completion-probe", "page-verify-pointer-occlusion", {
+        "groups": [[{"reaches": point.get("reaches", True), "invisible": point.get("invisible")}
+                    for point in entries] for _, _, entries in groups],
+    })
+    if not isinstance(native, dict) or set(native) != {"indices"}:
+        return None
+    indices = native["indices"]
+    if type(indices) is not list or len(indices) != len(groups):
+        return None
+    for found, (_, _, entries) in zip(indices, groups):
+        if (type(found) is not list or not all(type(index) is int and 0 <= index < len(entries) for index in found)
+                or found != sorted(set(found))):
+            return None
+    return indices
 
 
 def settle_input_items(results: list[dict], evidence: dict) -> list[dict]:

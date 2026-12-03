@@ -1,0 +1,125 @@
+//! owner: standard UX coverage selection; allowed imports: typed JSON and ASCII matching;
+//! forbidden imports: prompt generation, provider calls, filesystem and browser access;
+//! callers/tests: derive_checklist through ensure_menu_items and offline caller fixtures;
+//! verification: exact rule signatures, boundaries, optional character gaps and exclusions.
+
+use super::Row;
+use serde_json::{json, Value};
+
+// Only these known Python rules are accepted by the dependency-free ASCII
+// matcher. Changed rules and Unicode inputs keep the original regex semantics.
+const LEVEL_RULE: [&str; 3] = [
+    r"take.?off|landing|\bland\b|lift.?off|hover|ascen|descen|vtol|\bfl(?:y|ies|ight)\b|aircraft|spaceship|drone",
+    "level|pitch|nose|attitude|tail",
+    r"\brockets?\b|booster|launch vehicle|capsule|saturn|falcon|artemis|starship",
+];
+const POINTER_RULE: [&str; 3] = [
+    r"orbit|zoom|\bdrag\b|rotate|\bpan\b|camera control|touch|swipe|mouse",
+    "drag|wheel|pointer|swipe",
+    "",
+];
+
+pub(super) fn flags(input: &Row) -> Option<Value> {
+    if input.len() != 3 {
+        return None;
+    }
+    let request = input.get("request")?.as_str()?;
+    let observed = input.get("observed")?.as_str()?;
+    let rules = input.get("rules")?.as_array()?;
+    if !request.is_ascii()
+        || !observed.is_ascii()
+        || rules.len() != 2
+        || !matches_rule(&rules[0], LEVEL_RULE)
+        || !matches_rule(&rules[1], POINTER_RULE)
+    {
+        return None;
+    }
+    let request = request.to_ascii_lowercase();
+    let level_added = level_applies(&request)
+        && !contains_any(observed, &["level", "pitch", "nose", "attitude", "tail"])
+        && !contains_any(
+            &request,
+            &[
+                "booster",
+                "launch vehicle",
+                "capsule",
+                "saturn",
+                "falcon",
+                "artemis",
+                "starship",
+            ],
+        )
+        && !words(&request, &["rocket", "rockets"]);
+    let pointer_added = (contains_any(
+        &request,
+        &[
+            "orbit",
+            "zoom",
+            "rotate",
+            "camera control",
+            "touch",
+            "swipe",
+            "mouse",
+        ],
+    ) || words(&request, &["drag", "pan"]))
+        && !contains_any(observed, &["drag", "wheel", "pointer", "swipe"]);
+    Some(json!({"flags": [level_added, pointer_added]}))
+}
+
+fn matches_rule(value: &Value, expected: [&str; 3]) -> bool {
+    value.as_array().is_some_and(|terms| {
+        terms.len() == expected.len()
+            && terms
+                .iter()
+                .zip(expected)
+                .all(|(term, expected)| term.as_str() == Some(expected))
+    })
+}
+
+fn level_applies(request: &str) -> bool {
+    contains_any(
+        request,
+        &[
+            "landing",
+            "hover",
+            "ascen",
+            "descen",
+            "vtol",
+            "aircraft",
+            "spaceship",
+            "drone",
+        ],
+    ) || words(request, &["land", "fly", "flies", "flight"])
+        || optional_gap(request, "take", "off")
+        || optional_gap(request, "lift", "off")
+}
+
+fn contains_any(text: &str, terms: &[&str]) -> bool {
+    terms.iter().any(|term| text.contains(*term))
+}
+
+fn words(text: &str, terms: &[&str]) -> bool {
+    let bytes = text.as_bytes();
+    terms.iter().any(|term| {
+        text.match_indices(*term).any(|(offset, matched)| {
+            (offset == 0 || !word_byte(bytes[offset - 1]))
+                && !bytes
+                    .get(offset + matched.len())
+                    .copied()
+                    .is_some_and(word_byte)
+        })
+    })
+}
+
+fn word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn optional_gap(text: &str, prefix: &str, suffix: &str) -> bool {
+    text.match_indices(prefix).any(|(offset, matched)| {
+        let tail = &text[offset + matched.len()..];
+        tail.starts_with(suffix)
+            || (tail.as_bytes().first().is_some_and(|byte| *byte != b'\n')
+                && tail.get(1..).is_some_and(|rest| rest.starts_with(suffix)))
+    })
+}
