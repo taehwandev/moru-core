@@ -11,6 +11,7 @@ from pathlib import Path
 
 from verify_backend import chat
 from verify_checklist import parse_array
+from verify_evidence import native_rows
 
 JUDGE_MODEL = os.environ.get("MORU_VERIFY_JUDGE_MODEL", "openai/gpt-5.4")
 VERDICTS = {"pass", "fail", "unobserved"}
@@ -212,6 +213,10 @@ def judge_code(items: list[dict], source: str, *, ask=chat) -> dict[str, dict]:
 def combine(results: list[dict], code: dict[str, dict]) -> list[dict]:
     """Merge screenshot-based and code-based verdicts: a cited fail from either wins."""
 
+    if results and type(code) is dict and code and all(type(key) is str for key in code):
+        native = native_rows("page-verify-combine-verdicts", {"results": results, "code": code})
+        if native is not None:
+            return native
     merged = []
     for result in results:
         verdict_code = code.get(result["id"])

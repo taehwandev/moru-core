@@ -168,6 +168,12 @@ def settle_input_items(results: list[dict], evidence: dict) -> list[dict]:
 
     blockers = invisible_blockers(evidence)
     probed = bool(evidence.get("inputProbes"))
+    if results:
+        native = native_rows("page-verify-settle-input-items", {
+            "results": results, "invisible_blockers": blockers, "probed": probed,
+        })
+        if native is not None:
+            return native
     settled = []
     for result in results:
         if result["id"] == "input-reaches-controls":

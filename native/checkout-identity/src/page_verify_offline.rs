@@ -8,7 +8,9 @@
 
 use serde_json::{json, Map, Value};
 pub(crate) mod basic;
+mod combine;
 pub(crate) mod floor;
+mod input_reach;
 pub(crate) mod normalize;
 
 type Row = Map<String, Value>;
@@ -23,12 +25,7 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             &read_rows(input.get("failures")?)?,
         )?,
         "page-verify-floor-results" if input.len() == 6 => {
-            let blockers = input
-                .get("invisible_blockers")?
-                .as_array()?
-                .iter()
-                .map(|value| value.as_str().map(str::to_owned))
-                .collect::<Option<Vec<_>>>()?;
+            let blockers = read_strings(input.get("invisible_blockers")?)?;
             floor::FloorEvidence {
                 steps: &read_rows(input.get("steps")?)?,
                 first_console_error: optional_text(input.get("first_console_error")?)?,
@@ -41,6 +38,15 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         "page-verify-normalize-verdicts" if input.len() == 1 => {
             normalize::normalize_verdicts(&read_rows(input.get("settled")?)?)?
         }
+        "page-verify-settle-input-items" if input.len() == 3 => input_reach::settle(
+            &read_rows(input.get("results")?)?,
+            &read_strings(input.get("invisible_blockers")?)?,
+            input.get("probed")?.as_bool()?,
+        )?,
+        "page-verify-combine-verdicts" if input.len() == 2 => combine::merge(
+            &read_rows(input.get("results")?)?,
+            input.get("code")?.as_object()?,
+        )?,
         _ => return None,
     };
     Some(json!({"rows": rows}))
@@ -51,6 +57,14 @@ fn read_rows(value: &Value) -> Option<Vec<Row>> {
         .as_array()?
         .iter()
         .map(|row| row.as_object().cloned())
+        .collect()
+}
+
+fn read_strings(value: &Value) -> Option<Vec<String>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
         .collect()
 }
 

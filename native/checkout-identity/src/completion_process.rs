@@ -396,7 +396,9 @@ impl CompletionProcess {
             Some(
                 operation @ ("page-verify-basic-results"
                 | "page-verify-floor-results"
-                | "page-verify-normalize-verdicts"),
+                | "page-verify-normalize-verdicts"
+                | "page-verify-settle-input-items"
+                | "page-verify-combine-verdicts"),
             ) => crate::page_verify_offline::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
