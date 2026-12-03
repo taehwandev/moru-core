@@ -429,7 +429,10 @@ impl CompletionProcess {
                 | "page-verify-timeline-text"
                 | "page-verify-code-citation-flags"
                 | "page-verify-checklist-items"
-                | "page-verify-observer-error"),
+                | "page-verify-observer-error"
+                | "page-verify-failure-lines"
+                | "page-verify-menu-coverage"
+                | "page-verify-pointer-occlusion"),
             ) => crate::page_verify_offline::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),

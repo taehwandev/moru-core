@@ -13,10 +13,13 @@ mod checklist;
 mod citation;
 mod code_citation;
 mod combine;
+mod feedback;
 pub(crate) mod floor;
 mod input_reach;
+mod menu_coverage;
 pub(crate) mod normalize;
 mod observer_error;
+mod pointer_occlusion;
 mod screenshot_sample;
 mod timeline;
 
@@ -26,6 +29,13 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let input = payload.as_object()?;
     let rows = match operation {
         "page-verify-screenshot-sample" => return screenshot_sample::sample(input),
+        "page-verify-failure-lines" if input.len() == 1 => {
+            return feedback::lines(input.get("results")?.as_array()?);
+        }
+        "page-verify-menu-coverage" => return menu_coverage::flags(input),
+        "page-verify-pointer-occlusion" if input.len() == 1 => {
+            return pointer_occlusion::indices(input.get("groups")?.as_array()?);
+        }
         "page-verify-timeline-text" if input.len() == 1 => {
             return timeline::render(input.get("samples")?.as_array()?);
         }
