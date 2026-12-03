@@ -22,7 +22,11 @@ WORK_SCOPE_GUIDANCE = (
     "findings, a 2-3 line sample or sketch, and focused Grill-Me questions. "
     "Expand reading, samples or edits only for an unresolved in-scope decision "
     "or an applicable requirement; incidental findings do not authorize extra "
-    "work. Stop when the requested outcome and required checks are satisfied. "
+    "work. A request for all, every or to-the-end work covers the same "
+    "feature's sibling surfaces, entry points and remaining items; they are "
+    "in scope, not expansion. Stop only when the full requested outcome and "
+    "required checks are satisfied; a finished subset, commit-sized budget or "
+    "passing gate is no stopping point. "
     "Preserve mandatory instructions; add no planning or approval ritual once "
     "choices are settled."
 )
