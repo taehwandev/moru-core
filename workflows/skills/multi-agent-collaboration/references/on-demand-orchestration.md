@@ -42,7 +42,7 @@ is needed merely to name a persona.
    `agy` always bypasses permissions; use `claude` or `codex` there. Read the requests the HQ secretary handed over
    with `python3 <MORU_ROOT>/scripts/agent_sub_run.py inbox`. The lead
    directs and does not do the work itself: hand each part to a sub run with
-   `start --for <id> --runtime <claude|codex|agy> --brief-file -
+   `start --for <id> --runtime <claude|codex|agy|grok> --brief-file -
    [--isolation worktree|readonly|shared]` (default `worktree`; Moru Control
    creates it; use the runtime the operator names) or to another open session
    with `hand --for <id> --session <session id> --brief-file -` (that session

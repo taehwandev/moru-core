@@ -26,6 +26,8 @@ class VisibleWorkerRuleTests(unittest.TestCase):
             ("Bash", bash("nohup agy -p \"$(cat brief.md)\" --dangerously-skip-permissions > out.json 2>&1 &")),
             ("Bash", bash("(agy -p 'do it' &)")),
             ("Bash", bash("codex exec 'fix the test' > log 2>&1 &")),
+            ("Bash", bash("timeout 2700 grok -m grok-4.7 --always-approve -p \"$P\" > log &")),
+            ("Bash", bash("grok --prompt-file brief.md", background=True)),
             ("Bash", bash("setsid claude -p 'summarize' > /tmp/x")),
             ("Bash", bash("claude --print 'summarize'", background=True)),
             ("Bash", bash("bash -c \"nohup agy -p 'x' > o &\"")),
@@ -41,6 +43,7 @@ class VisibleWorkerRuleTests(unittest.TestCase):
         for tool, tool_input in [
             ("Bash", bash("agy -p 'one quick answer' --output-format json")),
             ("Bash", bash("codex exec 'check'")),
+            ("Bash", bash("grok --version &")),
             ("Bash", bash("npm test &")),
             ("Bash", bash("git log --oneline && echo done")),
             ("Bash", bash("swift test", background=True)),

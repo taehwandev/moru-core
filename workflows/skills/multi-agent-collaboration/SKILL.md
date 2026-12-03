@@ -35,7 +35,7 @@ concrete serial reason. Map the selected execution primitive to the active runti
 Codex native workers, Claude Agent/Task workers, or the available
 Gemini/Antigravity/AGY agent runner. Inside a Moru app session (`MORU_SESSION_ID`
 and `MORU_ADE_BIN` set) every delegated agent opens as a visible Lab in the
-session's Task: `<MORU_LAUNCHER> worker start --runtime <claude|codex|agy>
+session's Task: `<MORU_LAUNCHER> worker start --runtime <claude|codex|agy|grok>
 --prompt-file <file|-> [--once]` then `worker wait --run <runId>` (`--once` marks a one-off
 check or analysis: its Lab closes once `wait` returns the answer; or `python3
 <MORU_ROOT>/scripts/agent_lab_worker.py …` where the launcher predates it); the pre-tool gate

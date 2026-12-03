@@ -21,9 +21,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
-# An agent CLI asked for a non-interactive turn: `agy|claude|gemini … -p/--print` or `codex exec`.
+# An agent CLI asked for a non-interactive turn: `agy|claude|gemini … -p/--print`, `grok … -p/--single/--prompt-file`
+# or `codex exec`.
 _AGENT_TURN = re.compile(
     r"(?:^|[\s;(&|/`])(?:agy|claude|gemini)\b[^;&|\n]*?\s(?:-p|--print)\b"
+    r"|(?:^|[\s;(&|/`])grok\b[^;&|\n]*?\s(?:-p|--single|--prompt-file|--prompt-json)\b"
     r"|(?:^|[\s;(&|/`])codex\s+exec\b"
 )
 # Sent to the background: nohup/setsid/disown, or a single `&` (not `&&`) ending a command.
@@ -82,7 +84,7 @@ def _message(what: str) -> str:
     run = _worker()
     return (
         f"{what} would run hidden from the Moru app. Open it as a visible Lab in this Task instead: "
-        f"`{run} start --runtime <claude|codex|agy> --prompt-file <file|-> [--folder <dir>] [--once]` "
+        f"`{run} start --runtime <claude|codex|agy|grok> --prompt-file <file|-> [--folder <dir>] [--once]` "
         f"prints its runId; `{run} wait --run <runId>` returns its whole answer (and closes a `--once` Lab: use "
         "`--once` for a one-off check or analysis that gets no follow-up); until the work is fully done, give the "
         f"same Lab its follow-ups with `{run} send --run <runId> --prompt-file <file|->` (a continued session costs "

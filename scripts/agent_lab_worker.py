@@ -5,7 +5,7 @@ owner: LabWorker; allowed imports: Python stdlib only; forbidden imports: workfl
 callers/tests: launcher alias `worker`, tests/test_agent_lab_worker.py;
 verification: python3 -m unittest tests.test_agent_lab_worker.
 
-`start` opens a Lab of the runtime (claude, codex or agy) in this session's Task through the app's own
+`start` opens a Lab of the runtime (claude, codex, agy or grok) in this session's Task through the app's own
 `moru-ade task run --runtime lab-<runtime>` and prints its runId (it first reuses the finished Lab it opened for the
 most similar work, with the same runtime, model and folder, so that work keeps its context; `--fresh` opens a new
 one; `--once` opens a new one for a one-off check that is never reused); `wait` follows `moru-ade session list`
@@ -28,7 +28,7 @@ import sys
 import time
 from pathlib import Path
 
-RUNTIMES = ("claude", "codex", "agy")
+RUNTIMES = ("claude", "codex", "agy", "grok")
 POLL_SECONDS = 5.0
 GONE_AFTER_SECONDS = 60.0
 

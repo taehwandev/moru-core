@@ -54,7 +54,7 @@ than three models available, record the gap and have the lead do the review.
 
 ## Running Labs
 
-`<MORU_LAUNCHER> worker start --runtime <claude|codex|agy> --model <id>
+`<MORU_LAUNCHER> worker start --runtime <claude|codex|agy|grok> --model <id>
 --folder <folder> --prompt-file <file|->`, then `worker wait --run <runId>`,
 `worker send --run <runId> --prompt-file <file|->` and `worker status`
 (`python3 <MORU_ROOT>/scripts/agent_lab_worker.py …` where the launcher

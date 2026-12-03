@@ -105,6 +105,12 @@ class LabWorkerTests(unittest.TestCase):
     def calls(self) -> list[dict]:
         return json.loads(self.state.read_text())["calls"]
 
+    def test_grok_opens_as_a_lab_runtime(self) -> None:
+        context = worker._context(self.env)
+        self.assertEqual(worker.start(context, "grok", "compare it", None, fresh=True), "run-7")
+        call = next(c for c in self.calls() if "run" in c["args"])
+        self.assertIn("lab-grok", call["args"])
+
     def test_start_opens_a_lab_in_this_task_with_the_prompt(self) -> None:
         context = worker._context(self.env)
         self.assertEqual(worker.start(context, "agy", "do the thing", None), "run-7")
