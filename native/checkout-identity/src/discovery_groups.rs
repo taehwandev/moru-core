@@ -31,6 +31,10 @@ impl WorkspaceGroups {
             let mut group_aliases = vec![name.to_owned()];
             Self::aliases(&mut group_aliases, group.get("aliases"));
             let group_match = Self::matches(&group_aliases, request)?;
+            let group_lowered = group_aliases
+                .iter()
+                .map(|alias| Fs::lower(crate::statusline::Renderer::strip(alias)))
+                .collect::<Option<Vec<_>>>()?;
             for member in group
                 .get("members")
                 .and_then(Value::as_array)
@@ -65,16 +69,13 @@ impl WorkspaceGroups {
                     aliases.push(basename.to_owned());
                 }
                 Self::aliases(&mut aliases, member.get("aliases"));
-                let specific_aliases: Vec<String> = aliases
-                    .iter()
-                    .filter(|a| {
-                        let low = a.trim().to_ascii_lowercase();
-                        !group_aliases
-                            .iter()
-                            .any(|g| g.trim().to_ascii_lowercase() == low)
-                    })
-                    .cloned()
-                    .collect();
+                let mut specific_aliases = Vec::new();
+                for alias in &aliases {
+                    let lowered = Fs::lower(crate::statusline::Renderer::strip(alias))?;
+                    if !group_lowered.contains(&lowered) {
+                        specific_aliases.push(alias.clone());
+                    }
+                }
                 let member_match = Self::matches(&specific_aliases, request)?;
                 if !group_match && !member_match {
                     continue;

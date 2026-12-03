@@ -138,6 +138,30 @@ class NativeProjectDiscoveryTests(unittest.TestCase):
         root = self.project_at("project with spaces")
         self.parity(["--request", f'work on "{root}"', "--cwd", str(self.workspace)])
 
+    def test_literal_dollar_path_selects_without_variable_expansion(self):
+        root = self.project_at("team-$AREA")
+        done = self.parity(["--request", f'work on "{root}"', "--cwd", str(self.workspace),
+                            "--format", "json"], AREA="expanded")
+        self.assertEqual(str(root), json.loads(done.stdout)["selected_project"]["path"])
+
+    def test_latin_uppercase_project_is_ranked_in_configured_scan(self):
+        root = self.project_at("MØRU")
+        self.project_at("other")
+        done = self.parity(["--request", "work on møru", "--cwd", str(self.workspace),
+                            "--search-root", str(self.workspace), "--format", "json"])
+        self.assertEqual(str(root), json.loads(done.stdout)["selected_project"]["path"])
+
+    def test_ordered_alias_mapping_selects_registered_project(self):
+        root = self.project_at("local")
+        aliases = {"zulu": True, "sync-target": {}, "alpha": False}
+        registry = self.base / "registry.json"
+        registry.write_text(json.dumps({"projects": [{"root": str(root), "aliases": aliases}]}))
+        done = self.parity(["--request", "sync-target", "--cwd", str(self.workspace),
+                            "--registry", str(registry), "--format", "json"])
+        selected = json.loads(done.stdout)["selected_project"]
+        self.assertEqual(str(root), selected["path"])
+        self.assertEqual(list(aliases), selected["aliases"])
+
     def test_missing_working_directory_still_discovers_an_existing_parent(self):
         missing = self.project / "new" / "not-created"
         done = self.parity(["--request", "진행", "--cwd", str(missing), "--format", "json"])

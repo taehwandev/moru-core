@@ -47,15 +47,25 @@ pub(crate) struct DiscoveryFs;
 
 impl DiscoveryFs {
     pub(crate) fn lower(text: &str) -> Option<String> {
-        // Python 3.9 and Rust use different Unicode versions. Defer non-ASCII
-        // case transformations, including Python's contextual final sigma.
-        if text
-            .chars()
-            .any(|c| !c.is_ascii() && c.to_lowercase().to_string() != c.to_string())
-        {
-            return None;
+        if text.is_ascii() {
+            return Some(text.to_ascii_lowercase());
         }
-        Some(text.to_ascii_lowercase())
+        // Latin-1 uppercase letters have stable single-character mappings.
+        // Defer other non-ASCII changes, including contextual final sigma.
+        let mut lowered = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if ch.is_ascii() {
+                lowered.push(ch.to_ascii_lowercase());
+            } else if matches!(ch, 'À'..='Ö' | 'Ø'..='Þ') {
+                lowered.extend(ch.to_lowercase());
+            } else {
+                if !ch.to_lowercase().eq([ch]) {
+                    return None;
+                }
+                lowered.push(ch);
+            }
+        }
+        Some(lowered)
     }
 
     pub(crate) fn expand(path: &Path) -> Option<PathBuf> {
@@ -235,7 +245,8 @@ mod tests {
     #[test]
     fn case_contract_is_conservative() {
         assert_eq!(DiscoveryFs::lower("AbC 한글 ß"), Some("abc 한글 ß".into()));
-        for name in ["Σ", "ΟΣ", "İ", "É"] {
+        assert_eq!(DiscoveryFs::lower("CAFÉ Ø"), Some("café ø".into()));
+        for name in ["Σ", "ΟΣ", "İ"] {
             assert!(DiscoveryFs::lower(name).is_none());
         }
     }

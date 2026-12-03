@@ -15,7 +15,12 @@ impl RequestPaths {
             if cleaned.is_empty() || !cleaned.starts_with(['/', '~', '.']) {
                 continue;
             }
-            let path = Fs::expand(Path::new(cleaned))?;
+            // Request paths use expanduser, never expandvars.
+            let path = if cleaned.starts_with('~') {
+                Fs::expand(Path::new(cleaned))?
+            } else {
+                Path::new(cleaned).to_owned()
+            };
             let path = if path.is_absolute() {
                 path
             } else {

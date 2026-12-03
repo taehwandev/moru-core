@@ -103,6 +103,8 @@ impl Registry {
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
                     .collect(),
+                // Python iterates the keys of legacy mapping-shaped aliases.
+                Some(Value::Object(items)) => items.keys().cloned().collect(),
                 _ => return None, // Preserve Python's uncommon iterable/error semantics.
             };
             let mut matched = false;
