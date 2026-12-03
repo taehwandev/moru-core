@@ -8,6 +8,25 @@ from test_page_verify import verify, verify_evidence
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_sample_indices_select_original_frames_and_preserve_late_sampling_fallback(self):
+        steps = [{"label": "initial"}, {"label": "control-menu"}]
+        steps += [{"label": f"late-{index}", "text": str(index)} for index in range(7)]
+        steps.insert(3, {"label": "late-repeated", "text": "0"})
+        indices = [0, 2, 5, 6, 7, 9]
+        expected = [steps[index] for index in indices]
+        for reply in ({"indices": indices}, None, {"indices": [True]}, {"indices": [0, 0]},
+                      {"indices": [len(steps)]}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                selected = verify.select_steps(steps, 6)
+                self.assertEqual(expected, selected)
+                self.assertIs(expected[-1], selected[-1])
+                request.assert_called_once_with("--completion-probe", "page-verify-screenshot-sample", {
+                    "steps": [{"label": step["label"], "text": step.get("text")} for step in steps],
+                    "limit": 6, "late_limit": 5,
+                })
+
     def test_citation_flags_validate_only_failure_citations_and_keep_python_fallback(self):
         items = [{"id": key, "claim": key, "phase": "initial", "evidence": ["text"]}
                  for key in ("captured", "invented", "passed")]

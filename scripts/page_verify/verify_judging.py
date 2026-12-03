@@ -9,6 +9,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
 from verify_backend import chat
 from verify_checklist import parse_array
 from verify_evidence import native_flags, native_rows
@@ -72,6 +73,11 @@ def select_steps(steps: list[dict], limit: int = MAX_IMAGES) -> list[dict]:
 
     if len(steps) <= limit:
         return steps
+    indices = _native_sample_indices(steps, limit)
+    if indices is not None:
+        chosen = [steps[index] for index in indices]
+        # Keep the reference's original order and whole-row equality.
+        return [step for step in steps if step in chosen][:limit]
     keep = [s for s in steps
             if s["label"] == "initial" or s["label"].startswith(("default-view", "pointer-", "mobile-"))]
     controls = [s for s in steps if s["label"].startswith("control-")]
@@ -83,6 +89,22 @@ def select_steps(steps: list[dict], limit: int = MAX_IMAGES) -> list[dict]:
     chosen = keep + controls[: max(0, limit - len(keep) - LATE_IMAGES)] + spread(late, LATE_IMAGES)
     chosen = [s for s in steps if s in chosen]
     return chosen[:limit] if len(chosen) > limit else chosen
+
+
+def _native_sample_indices(steps: list[dict], limit: int) -> list[int] | None:
+    if not NativeProbe.available() or type(limit) is not int or not 1 <= limit <= 1024 or len(steps) > 1024:
+        return None
+    result = NativeProbe.request("--completion-probe", "page-verify-screenshot-sample", {
+        "steps": [{"label": step["label"], "text": step.get("text")} for step in steps],
+        "limit": limit, "late_limit": LATE_IMAGES,
+    })
+    if not isinstance(result, dict) or set(result) != {"indices"}:
+        return None
+    indices = result["indices"]
+    if (isinstance(indices, list) and all(type(i) is int and 0 <= i < len(steps) for i in indices)
+            and len(set(indices)) == len(indices)):
+        return indices
+    return None
 
 
 def timeline_text(evidence: dict) -> str:
