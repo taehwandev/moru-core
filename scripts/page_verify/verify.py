@@ -29,14 +29,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+from support.native_probe_transport import NativeProbe  # noqa: E402
+
 # The names below are re-exported: the stop-time hook, the judge service and the tests reach them through `verify`.
 from verify_backend import (  # noqa: E402,F401
     api_key, backend, can_judge, chat, codex_available, judge_configured, judge_settings, paid_calls_allowed,
     require_backend, require_paid_calls)
 from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ensure_menu_items  # noqa: E402,F401
 from verify_evidence import (  # noqa: E402,F401
-    can_observe, find_dist, floor_results, invisible_blockers, native_rows, observe, observe_mobile, observe_with_mobile,
-    project_fingerprint, settle_input_items)
+    can_observe, find_dist, floor_results, invisible_blockers, native_flags, native_rows, observe,
+    observe_mobile, observe_with_mobile, project_fingerprint, settle_input_items)
 from verify_judging import (  # noqa: E402,F401
     CODE_JUDGE_PROMPT, collect_source, combine, judge, judge_code, judge_loaded, load_images, select_steps,
     timeline_text)
@@ -78,6 +80,12 @@ def judge_any(items: list[dict], evidence_dir: Path, source: str = "") -> list[d
 def blocking_failures(results: list[dict]) -> list[dict]:
     """Failures contradicted by observed evidence (excludes unverified/unchecked items)."""
 
+    if results and NativeProbe.available():
+        flags = native_flags("page-verify-blocking-flags", {
+            "results": [{"verdict": row.get("verdict"), "basis": row.get("basis")} for row in results],
+        }, len(results))
+        if flags is not None:
+            return [row for row, blocking in zip(results, flags) if blocking]
     return [
         r for r in results
         if r.get("verdict") == "fail" and r.get("basis") not in {"unverified", "unchecked"}

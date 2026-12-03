@@ -8,6 +8,8 @@
 
 use serde_json::{json, Map, Value};
 pub(crate) mod basic;
+mod blocking;
+mod citation;
 mod combine;
 pub(crate) mod floor;
 mod input_reach;
@@ -47,6 +49,16 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             &read_rows(input.get("results")?)?,
             input.get("code")?.as_object()?,
         )?,
+        "page-verify-citation-flags" if input.len() == 3 => {
+            return Some(json!({"flags": citation::flags(
+                &read_strings(input.get("labels")?)?,
+                input.get("has_timeline")?.as_bool()?,
+                input.get("citations")?.as_array()?,
+            )?}));
+        }
+        "page-verify-blocking-flags" if input.len() == 1 => {
+            return Some(json!({"flags": blocking::flags(input.get("results")?.as_array()?)?}));
+        }
         _ => return None,
     };
     Some(json!({"rows": rows}))

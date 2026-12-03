@@ -1,5 +1,6 @@
 """Exercise offline verifier callers with a stub native transport."""
 
+import json
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +8,47 @@ from test_page_verify import verify, verify_evidence
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_citation_flags_validate_only_failure_citations_and_keep_python_fallback(self):
+        items = [{"id": key, "claim": key, "phase": "initial", "evidence": ["text"]}
+                 for key in ("captured", "invented", "passed")]
+        evidence = {"steps": [{"label": "initial", "seconds": 0}]}
+        answers = [
+            {"id": "captured", "verdict": "fail", "reason": "observed", "contradicting_step": "initial"},
+            {"id": "invented", "verdict": "fail", "reason": "asserted", "contradicting_step": "never captured"},
+            {"id": "passed", "verdict": "pass", "reason": "visible"},
+        ]
+        expected = [
+            {**items[0], "verdict": "fail", "reason": "observed"},
+            {**items[1], "verdict": "unobserved",
+             "reason": "downgraded: a fail needs a contradicting step; judge said: asserted"},
+            {**items[2], "verdict": "pass", "reason": "visible"},
+        ]
+        for reply in ({"flags": [True, False, True]}, None, {"flags": [True]}, {"flags": [True, 0, True]}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                self.assertEqual(expected, verify.judge_loaded(
+                    items, evidence, {}, ask=lambda *args, **kwargs: json.dumps(answers)))
+                request.assert_called_once_with("--completion-probe", "page-verify-citation-flags", {
+                    "labels": ["initial"], "has_timeline": False, "citations": ["initial", "never captured", None],
+                })
+
+    def test_blocking_flags_keep_original_rows_and_ignore_unverified_checks(self):
+        rows = [{"id": "visible", "verdict": "fail"},
+                {"id": "not observed", "verdict": "fail", "basis": "unverified"},
+                {"id": "not checked", "verdict": "fail", "basis": "unchecked"},
+                {"id": "pass", "verdict": "pass"}]
+        for reply in ({"flags": [True, False, False, False]}, None, {"flags": []},
+                      {"flags": [1, False, False, False]}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                selected = verify.blocking_failures(rows)
+                self.assertEqual([rows[0]], selected)
+                self.assertIs(rows[0], selected[0])
+                request.assert_called_once_with("--completion-probe", "page-verify-blocking-flags", {
+                    "results": [{"verdict": row["verdict"], "basis": row.get("basis")} for row in rows],
+                })
+
     def assert_probe(self, operation, payload, call, fallback):
         rows = [{"id": "stub", "verdict": "pass"}]
         reply = {"rows": rows}

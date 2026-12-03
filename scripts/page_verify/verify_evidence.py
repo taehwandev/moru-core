@@ -103,6 +103,18 @@ def native_rows(operation: str, payload: dict) -> list[dict] | None:
     return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
 
 
+def native_flags(operation: str, payload: dict, count: int) -> list[bool] | None:
+    """Accept only a complete boolean decision for each supplied item."""
+
+    result = NativeProbe.request("--completion-probe", operation, payload)
+    if not isinstance(result, dict) or set(result) != {"flags"}:
+        return None
+    flags = result["flags"]
+    if isinstance(flags, list) and len(flags) == count and all(type(flag) is bool for flag in flags):
+        return flags
+    return None
+
+
 def floor_results(items: list[dict], evidence: dict) -> list[dict]:
     """Verdicts for the basic checks that need no model: errors on load and an unresponsive main action.
 

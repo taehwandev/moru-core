@@ -402,7 +402,9 @@ impl CompletionProcess {
                 | "page-verify-floor-results"
                 | "page-verify-normalize-verdicts"
                 | "page-verify-settle-input-items"
-                | "page-verify-combine-verdicts"),
+                | "page-verify-combine-verdicts"
+                | "page-verify-citation-flags"
+                | "page-verify-blocking-flags"),
             ) => crate::page_verify_offline::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),

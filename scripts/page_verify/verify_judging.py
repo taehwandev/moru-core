@@ -11,7 +11,7 @@ from pathlib import Path
 
 from verify_backend import chat
 from verify_checklist import parse_array
-from verify_evidence import native_rows
+from verify_evidence import native_flags, native_rows
 
 JUDGE_MODEL = os.environ.get("MORU_VERIFY_JUDGE_MODEL", "openai/gpt-5.4")
 VERDICTS = {"pass", "fail", "unobserved"}
@@ -112,20 +112,32 @@ def judge_loaded(items: list[dict], evidence: dict, images: dict[str, str], *, a
             content.append({"type": "text", "text": f"Screenshot: {step['label']}"})
             content.append(image_part(images[step["screenshot"]]))
     answers = {a.get("id"): a for a in parse_array(ask(JUDGE_MODEL, content, max_tokens=4000)) if isinstance(a, dict)}
-    known = {step["label"] for step in steps}
+    labels = [step["label"] for step in steps]
+    known = set(labels)
     has_timeline = bool(evidence.get("timeline"))
     results = []
+    citations = []
     for item in items:
         answer = answers.get(item["id"], {})
         verdict = answer.get("verdict") if answer.get("verdict") in VERDICTS else "unobserved"
         reason = str(answer.get("reason") or "the judge gave no answer for this item")[:400]
         cited = str(answer.get("contradicting_step") or "")
-        if verdict == "fail" and not (cited in known or (has_timeline and cited.startswith("timeline"))):
-            verdict = "unobserved"
-            reason = f"downgraded: a fail needs a contradicting step; judge said: {reason}"[:400]
-        if evidence.get("observerError"):
-            verdict, reason = "unobserved", f"observer failed: {evidence['observerError']}"
         results.append({**item, "verdict": verdict, "reason": reason})
+        citations.append(cited if verdict == "fail" else None)
+    flags = None
+    if any(cited is not None for cited in citations):
+        flags = native_flags("page-verify-citation-flags", {
+            "labels": labels, "has_timeline": has_timeline, "citations": citations,
+        }, len(results))
+    for index, (result, cited) in enumerate(zip(results, citations)):
+        if cited is not None:
+            grounded = flags[index] if flags is not None else cited in known or (
+                has_timeline and cited.startswith("timeline"))
+            if not grounded:
+                result["verdict"] = "unobserved"
+                result["reason"] = f"downgraded: a fail needs a contradicting step; judge said: {result['reason']}"[:400]
+        if evidence.get("observerError"):
+            result.update(verdict="unobserved", reason=f"observer failed: {evidence['observerError']}")
     return results
 
 
