@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Iterable
+from support.native_probe_transport import NativeProbe
 
 from support.project_tree import git_ignored
 from workflow_doc_graph_refs import (
@@ -87,16 +88,30 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
 def _node_contract_failures(root: Path, doc: str, text: str, docs: set[str]) -> list[str]:
     failures: list[str] = []
     header, body = _split_frontmatter(text)
+    anatomy = None
+    if text.isascii() and len(text) <= 65536:
+        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-anatomy", {
+            "header": header, "body": body,
+        })
+        if (
+            reply is not None and set(reply) == {"use_when", "skip_when", "body_lines", "verification"}
+            and all(type(reply[key]) is bool for key in (*NODE_TRIGGER_KEYS, "verification"))
+            and type(reply["body_lines"]) is int and 0 <= reply["body_lines"] <= len(body)
+        ):
+            anatomy = reply
+    if anatomy is None:
+        anatomy = {key: bool(re.search(rf"^{key}:\s*(\S.*)$", header, re.M)) for key in NODE_TRIGGER_KEYS}
+        anatomy["body_lines"] = len(body.splitlines())
+        anatomy["verification"] = bool(re.search(rf"^{re.escape(NODE_VERIFICATION_HEADING)}\s*$", body, re.M))
     for key in NODE_TRIGGER_KEYS:
-        match = re.search(rf"^{key}:\s*(\S.*)$", header, re.M)
-        if not match:
+        if not anatomy[key]:
             failures.append(f"{doc}: node frontmatter needs a non-empty `{key}`")
-    body_lines = len(body.splitlines())
+    body_lines = anatomy["body_lines"]
     if body_lines > NODE_MAX_BODY_LINES:
         failures.append(
             f"{doc}: node body has {body_lines} lines; split it below {NODE_MAX_BODY_LINES}"
         )
-    if not re.search(rf"^{re.escape(NODE_VERIFICATION_HEADING)}\s*$", body, re.M):
+    if not anatomy["verification"]:
         failures.append(f"{doc}: node needs a `{NODE_VERIFICATION_HEADING}` section")
     for raw in INLINE_DOC_RE.findall(body):
         if "<" in raw or "*" in raw:
@@ -108,6 +123,19 @@ def _node_contract_failures(root: Path, doc: str, text: str, docs: set[str]) -> 
 
 def _cycle_failures(edges: dict[str, list[str]]) -> list[str]:
     """Report each `requires`/`refines` cycle once, by its smallest member."""
+
+    if 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
+        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-cycles", {"edges": edges})
+        if reply is not None and set(reply) == {"cycles"}:
+            cycles = reply["cycles"]
+            if isinstance(cycles, list) and len(cycles) <= 4096 and all(
+                isinstance(cycle, list) and 1 <= len(cycle) <= len(edges)
+                and all(type(node) is str and node in edges for node in cycle)
+                and len(set(cycle)) == len(cycle) and cycle[0] == min(cycle)
+                and all(target in edges[node] for node, target in zip(cycle, cycle[1:] + cycle[:1]))
+                for cycle in cycles
+            ):
+                return ["frontmatter dependency cycle: " + " -> ".join(cycle + cycle[:1]) for cycle in cycles]
 
     failures: list[str] = []
     reported: set[frozenset[str]] = set()

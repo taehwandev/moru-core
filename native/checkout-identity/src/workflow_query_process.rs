@@ -26,6 +26,12 @@ mod doc_reading_budget;
 #[path = "workflow_doc_removed_option.rs"]
 mod doc_removed_option;
 
+#[path = "workflow_doc_node_anatomy.rs"]
+mod doc_node_anatomy;
+
+#[path = "workflow_doc_node_cycles.rs"]
+mod doc_node_cycles;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -44,6 +50,8 @@ impl WorkflowQueryProcess {
                         | "extract-offline"
                         | "doc-reading-budget"
                         | "removed-doc-cli-option"
+                        | "guidance-node-anatomy"
+                        | "guidance-node-cycles"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -73,6 +81,8 @@ impl WorkflowQueryProcess {
                     "extract-offline" => offline_fields::batch(&payload),
                     "doc-reading-budget" => doc_reading_budget::reading_budget(&payload),
                     "removed-doc-cli-option" => doc_removed_option::removed_cli_option(&payload),
+                    "guidance-node-anatomy" => doc_node_anatomy::validate(&payload),
+                    "guidance-node-cycles" => doc_node_cycles::validate(&payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }
