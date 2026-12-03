@@ -86,15 +86,28 @@ class TestAgentContextBundle(unittest.TestCase):
                 expected = ContextBundleCompiler.compile(root, worker_id="build")
             self.assertEqual("m1", expected["project_memory"][0]["id"])
             with patch("support.native_probe_transport.NativeProbe.request", side_effect=[
-                {"worker": expected["worker_slice"]}, {"items": expected["project_memory"]},
+                None, {"worker": expected["worker_slice"]}, {"items": expected["project_memory"]},
             ]) as request, patch.object(ContextBundleCompiler, "_load_json", side_effect=AssertionError):
                 actual = ContextBundleCompiler.compile(root, worker_id="build")
             self.assertEqual(expected, actual)
-            worker, memory = [call.args for call in request.call_args_list]
+            compile_bundle, worker, memory = [call.args for call in request.call_args_list]
+            self.assertEqual(("--memory-probe", "bundle-compile"), compile_bundle[:2])
             self.assertEqual(("--memory-probe", "bundle-worker"), worker[:2])
             self.assertEqual({"path": str(moru / "agent-delegation-plan.json"), "id": "build"}, worker[2])
             self.assertEqual(("--memory-probe", "bundle-memory"), memory[:2])
             self.assertEqual(["src/auth"], memory[2]["terms"])
+
+    def test_full_reply_skips_individual_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            with patch("support.native_probe_transport.NativeProbe.request", return_value=None):
+                expected = ContextBundleCompiler.compile(root, route="feature", required_docs=["AGENTS.md"])
+            with patch("support.native_probe_transport.NativeProbe.request",
+                       return_value={"bundle": expected}) as request:
+                actual = ContextBundleCompiler.compile(root, route="feature", required_docs=["AGENTS.md"])
+            self.assertEqual(expected, actual)
+            request.assert_called_once()
+            self.assertEqual(("--memory-probe", "bundle-compile"), request.call_args.args[:2])
 
     def test_moru_hook_context_bundle_subcommand_passes_arguments_to_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

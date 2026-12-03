@@ -27,6 +27,7 @@ from agent_workspace_registry import (
     workspace_groups,
 )
 from workflow_common import unique
+from support.native_probe_transport import NativeProbe
 
 
 def add_workspace_group_candidates(
@@ -69,12 +70,32 @@ def workspace_scope_manifest(
 ) -> dict[str, object] | None:
     """Describe primary/secondary repo scope guidance for entry manifests."""
     group, matched_by = _select_workspace_group(registry, request_lc, selected)
+    members = _member_manifests(group, selected) if group else []
+    raw_role = group.get("lead_role") if group else None
+    lead_role = (raw_role.strip() or None) if isinstance(raw_role, str) else None
+    name = group_name(group) if group else None
+    if group or selected:
+        try:
+            reply = NativeProbe.request("--completion-probe", "workspace-scope-manifest", {
+                "group": name, "matched_by": matched_by, "lead_role": lead_role,
+                "selected_path": str(selected.path) if selected else None, "members": members,
+                "available_modes": list(SCOPE_MODES), "scope_checkpoint": _scope_checkpoint(),
+            })
+        except (OSError, ValueError, RuntimeError):
+            reply = None
+        keys = {"scope_mode", "workspace_group", "matched_by", "primary_repo", "primary_role",
+                "primary_candidates", "members", "available_modes", "scope_checkpoint"}
+        if group:
+            keys.update(("lead_role", "lead_repo"))
+        if type(reply) is dict and set(reply) == {"manifest"}:
+            manifest = reply["manifest"]
+            if type(manifest) is dict and set(manifest) == keys:
+                return manifest
     if not group:
         if not selected:
             return None
         return _single_repo_scope(selected)
 
-    members = _member_manifests(group, selected)
     selected_member = next((member for member in members if member.get("selected")), None)
     scope_mode = "needs_target_decision"
     if selected_member and len(members) > 1:
@@ -82,13 +103,11 @@ def workspace_scope_manifest(
     elif selected_member:
         scope_mode = "single_repo"
 
-    lead_role_raw = group.get("lead_role")
-    lead_role = lead_role_raw.strip() if isinstance(lead_role_raw, str) and lead_role_raw.strip() else None
     lead_member = next((m for m in members if lead_role and m.get("role") == lead_role), None)
 
     return {
         "scope_mode": scope_mode,
-        "workspace_group": group_name(group),
+        "workspace_group": name,
         "lead_role": lead_role,
         "lead_repo": lead_member.get("path") if lead_member else None,
         "matched_by": matched_by,

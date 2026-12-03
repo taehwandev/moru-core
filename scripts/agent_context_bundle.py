@@ -57,6 +57,27 @@ def _worker_reply(reply: Any, worker_id: str) -> bool:
             and all(type(worker[key]) is list for key in sequences))
 
 
+def _native_bundle(root, route, required_docs, query, worker_id):
+    if (type(root) is type(Path())
+            and type(route) is str and type(query) is str
+            and (worker_id is None or type(worker_id) is str)
+            and (required_docs is None or (type(required_docs) is list
+                 and all(type(doc) is str for doc in required_docs)))):
+        reply = _native_read("bundle-compile", root, route=route, query=query,
+                             worker_id=worker_id, required_docs=required_docs or [],
+                             today=date.today().isoformat())
+        if (type(reply) is dict and set(reply) == {"bundle"}
+                and type(reply["bundle"]) is dict):
+            bundle = reply["bundle"]
+            if (set(bundle) == {"schema_version", "stage", "project", "route", "required_docs",
+                                "project_memory", "memory_limits", "worker_slice"}
+                    and bundle["schema_version"] == 1
+                    and _memory_reply({"items": bundle["project_memory"]})
+                    and _worker_reply({"worker": bundle["worker_slice"]}, worker_id)):
+                return bundle
+    return None
+
+
 class ContextBundleCompiler:
     """Assembles a bounded, read-only JSON context bundle for lead or worker runs."""
 
@@ -151,15 +172,15 @@ class ContextBundleCompiler:
 
     @classmethod
     def compile(
-        cls,
-        project_root: Path,
-        *,
-        route: str = "small-change",
-        required_docs: list[str] | None = None,
-        query: str = "",
-        worker_id: str | None = None,
+        cls, project_root: Path, *,
+        route: str = "small-change", required_docs: list[str] | None = None,
+        query: str = "", worker_id: str | None = None,
     ) -> dict[str, Any]:
         root = project_root.resolve()
+        if cls is ContextBundleCompiler:
+            native = _native_bundle(root, route, required_docs, query, worker_id)
+            if native is not None:
+                return native
         terms = [tok for tok in query.split() if len(tok) >= 2]
         worker_slice = cls._select_worker_slice(root, worker_id)
         if worker_slice and not terms:

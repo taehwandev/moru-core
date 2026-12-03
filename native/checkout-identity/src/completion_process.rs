@@ -66,6 +66,9 @@ mod capsule_shape;
 #[path = "capsule_worktree_signature.rs"]
 mod capsule_worktree_signature;
 
+#[path = "workspace_scope_manifest.rs"]
+mod workspace_scope_manifest;
+
 pub(crate) struct CompletionProcess;
 
 #[path = "doctor_launcher.rs"]
@@ -269,6 +272,9 @@ impl CompletionProcess {
         let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
             return 125;
         };
+        if args[1] == "workspace-scope-manifest" {
+            return Self::respond(workspace_scope_manifest::compose(&payload));
+        }
         if args[1] == "hq-decision-cli" {
             return match hq_decision_cli::run(&payload) {
                 Some(Ok(result)) => Self::respond(Some(result)),
