@@ -182,6 +182,28 @@ class SubRunTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sub.mark_inbox_done(self.project, "leadreq-zzz")
 
+    def test_intake_records_a_direct_request_that_can_be_delegated_and_closed(self):
+        out = io.StringIO()
+        with patch("sys.stdin", io.StringIO("키플로우 웹 이메일 암호화를 GCM으로\n자세한 조건은 아래")), \
+                redirect_stdout(out), redirect_stderr(io.StringIO()):
+            code = sub.main(["--project", str(self.project), "intake", "--request-file", "-"])
+        self.assertEqual(0, code)
+        taken = json.loads(out.getvalue())
+        self.assertEqual(("키플로우 웹 이메일 암호화를 GCM으로", "direct"), (taken["title"], taken["source"]))
+        inbox = self.hq / "lead-inbox"
+        item = json.loads((inbox / f"{taken['id']}.json").read_text(encoding="utf-8"))
+        self.assertTrue(item["request"].endswith("자세한 조건은 아래"))
+        # No HQ bookkeeping: Moru Control relays only items with `.hq.json` to the CEO Room.
+        self.assertFalse((inbox / f".{taken['id']}.hq.json").exists())
+        self.assertEqual([taken["id"]], [i["id"] for i in sub.open_inbox(self.project)])
+        # The id works wherever --for is needed, e.g. a delegation request.
+        import agent_lead_delegate as delegate
+        pending = delegate.delegate_project(self.project, taken["id"], "keyflow", "작업", wait_seconds=0)
+        self.assertEqual("pending", pending["state"])
+        with self.assertRaises(ValueError):
+            sub.intake(self.project, "   ")
+        self.assertEqual(80, len(sub.intake(self.project, "가" * 200)["title"]))
+
     def test_inbox_done_records_summary_and_state(self):
         inbox = self.hq / "lead-inbox"
         inbox.mkdir(parents=True)

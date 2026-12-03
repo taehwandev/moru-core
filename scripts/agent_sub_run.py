@@ -15,7 +15,11 @@ Files (contract shared with Moru Control and the Moru app), under
 <project>/.moru/hq/: sub-requests/<reqId>.json (written here) ->
 <reqId>.processed.json {runId} or <reqId>.failed.json {error};
 runs/<runId>/status.json and control.json; lead.json; lead-inbox/<id>.json
-with <id>.done.json markers.
+with <id>.done.json markers. Moru Control writes the inbox items it hands out
+(with a `.<id>.hq.json` beside them); `intake` writes one for a request the
+user gave the lead directly in its session, with `"source": "direct"` and no
+`.hq.json`, so it can be delegated, waited on and closed like any other while
+Moru Control does not relay its result to the CEO Room.
 
 A request records where the requester runs: MORU_PROJECT_ID and MORU_TASK_ID
 (set by the Moru app for each Task session) become moruProjectId/moruTaskId so
@@ -273,6 +277,28 @@ def _assigned_session(folder: Path, item_id: str) -> str | None:
     return _id_or_none(meta.get("sessionId")) if meta else None
 
 
+MAX_TITLE_CHARS = 80
+
+
+def intake(project: Path, request: str, *, title: str | None = None) -> dict[str, Any]:
+    """Record a request the user gave this lead directly (not through HQ) as a lead inbox item.
+
+    `start --for`, `hand`, `delegate`, `wait` and `inbox-done` all need an inbox item; without this a lead could only
+    hand out work HQ sent it, or borrow an unrelated request's id. The item has no `.hq.json`, so Moru Control never
+    reports it to the CEO Room: the user hears the result in the session they asked in.
+    """
+    text = request.strip()
+    if not text or len(text) > MAX_PROMPT_CHARS or "\x00" in text:
+        raise ValueError(f"request must be non-empty and at most {MAX_PROMPT_CHARS} characters")
+    line = " ".join((title or text.splitlines()[0]).split())
+    if len(line) > MAX_TITLE_CHARS:
+        line = line[:MAX_TITLE_CHARS - 1] + "\u2026"
+    item = {"schema": 1, "id": f"leadreq-{uuid.uuid4()}", "title": line, "request": text,
+            "createdAt": _now(), "source": "direct"}
+    _write_atomic(_hq(project) / "lead-inbox" / f"{item['id']}.json", item)
+    return {key: item[key] for key in ("id", "title", "createdAt", "source")}
+
+
 def open_inbox(project: Path, *, session: str | None = None) -> list[dict[str, Any]]:
     """Open requests; with `session`, only those HQ handed to that session (or to nobody in particular), so two open
     sessions of one project never both work on the same request."""
@@ -456,6 +482,10 @@ def main(argv: list[str] | None = None) -> int:
     wait.add_argument("--poll-metrics", action="store_true", help="include aggregate observation counts")
     stop = sub.add_parser("stop", help="stop one sub run")
     stop.add_argument("--run-id", required=True)
+    take = sub.add_parser("intake", help="record a request the user gave this lead directly, so it can be handed "
+                                         "out with --for like one HQ sent")
+    take.add_argument("--request-file", required=True, help="the request text file, or - for stdin")
+    take.add_argument("--title", help="short title (default: the request's first line)")
     inbox = sub.add_parser("inbox", help="open requests the secretary handed to this lead")
     inbox.add_argument("--session", help="only requests handed to this open session (its id from the HQ line)")
     done = sub.add_parser("inbox-done", help="mark a lead inbox request handled")
@@ -497,6 +527,9 @@ def main(argv: list[str] | None = None) -> int:
             result = land_run(project, args.run_id, remove=not args.keep_worktree)
         elif args.action == "stop":
             result = stop_run(project, args.run_id)
+        elif args.action == "intake":
+            text = sys.stdin.read() if args.request_file == "-" else Path(args.request_file).read_text(encoding="utf-8")
+            result = intake(project, text, title=args.title)
         elif args.action == "inbox":
             session = _id_or_none(args.session)
             result = _native_read(project, "hq-sub-run-inbox", list, session=session)
