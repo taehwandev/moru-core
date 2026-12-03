@@ -10,12 +10,14 @@ These checks make those failures visible in workflow validation.
 from __future__ import annotations
 
 import re
+from itertools import islice
 from pathlib import Path
 from typing import Iterable
 from support.native_probe_transport import NativeProbe
 
 from support.project_tree import git_ignored
 from workflow_doc_graph_refs import (
+    FRONTMATTER_KEYS,
     INLINE_DOC_RE,
     PROMOTING_RELATIONS,
     VERIFICATION_RELATION,
@@ -53,8 +55,12 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
     promoting: dict[str, list[str]] = {}
     referenced: set[str] = set(entry_docs)
 
+    native_refs = _probe_raw_document_refs(texts)
     for doc, text in texts.items():
-        for relation, raw in frontmatter_relation_raw_refs(text):
+        prepared = native_refs.get(doc)
+        relations = prepared["relations"] if prepared is not None else frontmatter_relation_raw_refs(text)
+        inline = prepared["inline"] if prepared is not None else INLINE_DOC_RE.findall(text)
+        for relation, raw in relations:
             target = resolve_doc_ref(root, doc, raw, doc_set)
             if relation not in _CHECKED_RELATIONS:
                 if target:
@@ -66,7 +72,7 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
             referenced.add(target)
             if relation in PROMOTING_RELATIONS:
                 promoting.setdefault(doc, []).append(target)
-        for raw in INLINE_DOC_RE.findall(text):
+        for raw in inline:
             target = resolve_doc_ref(root, doc, raw, doc_set)
             if target:
                 referenced.add(target)
@@ -84,6 +90,35 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
 
     failures.extend(_cycle_failures(promoting))
     return failures
+
+
+def _probe_raw_document_refs(texts):
+    admitted = iter((doc, text) for doc, text in texts.items() if 0 < len(text) <= 8192)
+    found = {}
+    known_relations = set(FRONTMATTER_KEYS.values())
+    while batch := list(islice(admitted, 16)):
+        reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
+            "texts": [text for _, text in batch],
+        })
+        if reply is None or set(reply) != {"rows"}:
+            continue
+        rows = reply["rows"]
+        if not isinstance(rows, list) or len(rows) != len(batch):
+            continue
+        for (doc, _), row in zip(batch, rows):
+            if (
+                isinstance(row, dict) and set(row) == {"relations", "inline"}
+                and isinstance(row["relations"], list) and isinstance(row["inline"], list)
+                and all(
+                    isinstance(pair, list) and len(pair) == 2
+                    and type(pair[0]) is str and pair[0] in known_relations
+                    and type(pair[1]) is str and pair[1].endswith(".md")
+                    for pair in row["relations"]
+                )
+                and all(type(path) is str and path.endswith(".md") for path in row["inline"])
+            ):
+                found[doc] = row
+    return found
 
 
 def _orphan_nodes(nodes, referenced):

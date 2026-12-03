@@ -59,6 +59,9 @@ mod retrospective_policy;
 #[path = "workflow_spill_label_coverage.rs"]
 mod spill_label_coverage;
 
+#[path = "workflow_raw_document_refs.rs"]
+mod raw_document_refs;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -88,6 +91,7 @@ impl WorkflowQueryProcess {
                         | "route-initial-contracts"
                         | "retrospective-policy"
                         | "static-spill-label-coverage"
+                        | "raw-document-refs"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -128,6 +132,7 @@ impl WorkflowQueryProcess {
                     "route-initial-contracts" => route_initial_contracts::validate(payload),
                     "retrospective-policy" => retrospective_policy::validate(&payload),
                     "static-spill-label-coverage" => spill_label_coverage::validate(&payload),
+                    "raw-document-refs" => raw_document_refs::extract(&payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }

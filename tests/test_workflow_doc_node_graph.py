@@ -153,7 +153,7 @@ class NodeValidationTest(unittest.TestCase):
                 calls = []
 
                 def invoke(protocol, operation, payload, *_args, **_kwargs):
-                    if operation == "guidance-node-orphans":
+                    if operation in {"guidance-node-orphans", "raw-document-refs"}:
                         return None
                     self.assertEqual("--workflow-query-probe", protocol)
                     calls.append(operation)
@@ -177,6 +177,42 @@ class NodeValidationTest(unittest.TestCase):
                 with patch("workflow_doc_node_rules.NativeProbe._invoke", side_effect=invoke):
                     self.assertEqual(expected, self._failures(files, (a,)))
                 self.assertEqual(["guidance-node-anatomy"] * 2 + ["guidance-node-cycles"], calls)
+
+    def test_raw_document_refs_batch_preserves_dangling_and_reachability_diagnostics(self):
+        a, b = "kmp/nodes/a.md", "kmp/nodes/b.md"
+        files = {
+            a: _node(requires="gone.mdmore.md", body="# Node\n\n## Verification\n\n`bad``b.md`\n"),
+            b: _node(),
+        }
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = self._failures(files, (a,))
+        self.assertEqual([
+            f"{a}: requires target does not exist: gone.md",
+            f"{a}: requires target does not exist: more.md",
+        ], expected)
+        rows = [{
+            "relations": [["frontmatter:requires", "gone.md"], ["frontmatter:requires", "more.md"]],
+            "inline": ["b.md"],
+        }, {"relations": [], "inline": []}]
+        for mode in ("accepted", "deferred", "malformed"):
+            with self.subTest(mode=mode):
+                calls = []
+
+                def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    if operation != "raw-document-refs":
+                        return None
+                    calls.append((protocol, payload))
+                    if mode == "deferred":
+                        return None
+                    results = rows if mode == "accepted" else [
+                        {"relations": [["bad-relation", "gone.md"]], "inline": []}, rows[1],
+                    ]
+                    response = json.dumps({"schema_version": 1, "result": {"rows": results}}).encode()
+                    return subprocess.CompletedProcess([], 0, response, b"")
+
+                with patch("workflow_doc_node_rules.NativeProbe._invoke", side_effect=invoke):
+                    self.assertEqual(expected, self._failures(files, (a,)))
+                self.assertEqual([("--workflow-query-probe", {"texts": [files[a], files[b]]})], calls)
 
     def test_reachable_well_formed_node_passes(self) -> None:
         failures = self._failures(
