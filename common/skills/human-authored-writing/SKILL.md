@@ -40,7 +40,7 @@ Banning words does not work: a model that is told to avoid one word picks the ne
 - **Spoken version first.** Before keeping a paragraph, say what happened in plain speech without looking at the draft. Any phrase in the draft that is not in the spoken version must add a fact the spoken version lacks; otherwise use the spoken version.
 - **Separate reader pass.** The writer cannot hear its own habits. After drafting, a different model or session that did not write the text reads it as the target reader and marks every sentence they would not say aloud or had to reread, with the reason. The writer rewrites each marked sentence from facts (above). Repeat until a pass marks nothing new.
 - **Learn from the author's edits as patterns.** Before editing, read the author's own paragraphs and any author rewrites of earlier AI drafts. When the author flags a word, record the pattern behind it (e.g., "a physical action verb used for an abstract step"), not only the word, and give that pattern to every later pass and reader.
-- **Delegation brief.** When handing prose to another model, require reading the author voice file and this skill in full, give the author's own samples, and state verified facts only—never phrase the lead's assumptions as facts the editor can copy into the post.
+- **Delegation brief.** When handing prose to another model, require reading the author voice file and this skill in full, give the author's own samples, and state verified facts only—never phrase the lead's assumptions as facts the editor can copy into the post. Do not ask for a section or ending ("close with what you will try next") that the supplied facts cannot fill; the editor will invent its content.
 
 ## Read
 
