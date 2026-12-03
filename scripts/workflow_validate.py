@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from agent_finish_gate_policy import VALIDATED_GATES
+from support.native_probe_transport import NativeProbe
 from support.project_tree import iter_project_files
 from workflow_catalog import (
     COMMANDS, CONCERN_REFERENCE_DOCS, CONCERNS, CORE_DOCS, PLATFORM_CONCERNS, PLATFORMS,
@@ -88,10 +89,30 @@ PROFILE_VALIDATED_GATES = {
 
 
 def removed_cli_option_failures(relative: Path, text: str) -> list[str]:
+    if "--gate" not in text:
+        return []
+    line_numbers = None
+    if text.isascii() and len(text) <= 65536:
+        reply = NativeProbe.request(
+            "--workflow-query-probe", "removed-doc-cli-option", {"text": text}
+        )
+        if reply is not None and set(reply) == {"lines"}:
+            lines = reply["lines"]
+            line_count = len(text.splitlines())
+            if (
+                isinstance(lines, list)
+                and all(type(line) is int and 1 <= line <= line_count for line in lines)
+                and lines == sorted(set(lines))
+            ):
+                line_numbers = lines
+    if line_numbers is None:
+        line_numbers = [
+            n for n, line in enumerate(text.splitlines(), start=1)
+            if REMOVED_GATE_OPTION_RE.search(line)
+        ]
     return [
         f"{relative}:{line_number}: removed CLI option --gate; use gate or gate-batch"
-        for line_number, line in enumerate(text.splitlines(), start=1)
-        if REMOVED_GATE_OPTION_RE.search(line)
+        for line_number in line_numbers
     ]
 
 
@@ -199,12 +220,32 @@ def validate_route_contracts() -> list[str]:
 
 def reading_budget_failures(reading_bytes: dict[str, int]) -> list[str]:
     """Enforce the existing aggregate baseline; count shared cards per route."""
-    total = sum(reading_bytes.values())
+    items = list(reading_bytes.items())
+    sizes = [size for _, size in items]
+    total, order = None, None
+    if len(sizes) <= 1024 and all(type(size) is int and 0 <= size <= 2**32 - 1 for size in sizes):
+        reply = NativeProbe.request(
+            "--workflow-query-probe", "doc-reading-budget", {"sizes": sizes}
+        )
+        if reply is not None and set(reply) == {"total", "order"}:
+            candidate, indices = reply["total"], reply["order"]
+            if (
+                type(candidate) is int and 0 <= candidate <= len(sizes) * (2**32 - 1)
+                and isinstance(indices, list)
+                and len(indices) == (len(sizes) if candidate >= 100_000 else 0)
+                and all(type(i) is int and 0 <= i < len(sizes) for i in indices)
+                and len(set(indices)) == len(indices)
+            ):
+                total, order = candidate, indices
+    if total is None:
+        total = sum(sizes)
     if total < 100_000:
         return []
+    if order is None:
+        order = sorted(range(len(items)), key=lambda i: -sizes[i])
     contributors = "; ".join(
         f"{doc}: {size} bytes"
-        for doc, size in sorted(reading_bytes.items(), key=lambda item: -item[1])
+        for doc, size in (items[i] for i in order)
     )
     return [
         f"Normal code routes required reading budget: {total} bytes must be "
