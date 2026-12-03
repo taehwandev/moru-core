@@ -2,7 +2,7 @@
 
 Owner: lead-side request writer for sub runs and the lead inbox. With the Moru
 app, Moru Control shows each sub run as a visible terminal beside the owner.
-Allowed imports: standard library only.
+Allowed imports: standard library and the read-only native probe transport.
 Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never
 spawns an agent itself. Moru Control owns the process (it also recovers
 orphans), so a sub run survives the lead session closing.
@@ -384,6 +384,19 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
             **({"direct": reason} if reason else {})}
 
 
+def _native_read(project: Path, operation: str, expected: type, **arguments: Any) -> Any:
+    try:
+        from support.native_probe_transport import NativeProbe
+    except ModuleNotFoundError as error:
+        if error.name not in ("support", "support.native_probe_transport"):
+            raise
+        return None
+    response = NativeProbe.request("--completion-probe", operation, {"project": str(project), **arguments})
+    if response is not None and response.keys() == {"value"} and type(response["value"]) is expected:
+        return response["value"]
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sub runs and inbox for a Moru project lead.")
     parser.add_argument("--project", type=Path)
@@ -436,7 +449,10 @@ def main(argv: list[str] | None = None) -> int:
             result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=max(0.0, args.wait),
                                           isolation=args.isolation, inbox_id=args.inbox_id)
         elif args.action == "status":
-            result = run_status(project, args.run_id) if args.run_id else request_status(project, args.req_id)
+            kind, key = ("run", args.run_id) if args.run_id else ("request", args.req_id)
+            result = _native_read(project, "hq-sub-run-status", dict, kind=kind, key=key)
+            if result is None:
+                result = run_status(project, key) if kind == "run" else request_status(project, key)
         elif args.action in ("hand", "report", "wait"):
             import agent_lead_handoff as handoff
             if args.action == "hand":
@@ -452,7 +468,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "stop":
             result = stop_run(project, args.run_id)
         elif args.action == "inbox":
-            result = open_inbox(project, session=_id_or_none(args.session))
+            session = _id_or_none(args.session)
+            result = _native_read(project, "hq-sub-run-inbox", list, session=session)
+            if result is None:
+                result = open_inbox(project, session=session)
         else:
             if args.summary_file:
                 text = sys.stdin.read() if args.summary_file == "-" else Path(args.summary_file).read_text(encoding="utf-8")

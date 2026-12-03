@@ -23,6 +23,8 @@ use std::{
     os::fd::AsFd,
 };
 
+#[path = "hq_sub_run_read.rs"]
+mod hq_sub_run_read;
 #[path = "hq_decision_ingress.rs"]
 pub(crate) mod hq_decision_ingress;
 #[path = "hq_decision_cli.rs"]
@@ -369,6 +371,9 @@ impl CompletionProcess {
             return Self::write_encoded(PendingPublicationReceipt::encode(payload));
         }
         let result = match args[1].to_str() {
+            Some(operation @ ("hq-sub-run-status" | "hq-sub-run-inbox")) => {
+                hq_sub_run_read::read(operation, &payload)
+            }
             Some(operation @ ("checkout-common-dir" | "checkout-current-branch")) => {
                 Self::checkout_field(operation, &payload)
             }

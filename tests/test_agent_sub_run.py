@@ -16,6 +16,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import agent_sub_run as sub  # noqa: E402
+from support.native_probe_transport import NativeProbe  # noqa: E402
+from native_pretool_support import environment  # noqa: E402
 
 
 class SubRunTests(unittest.TestCase):
@@ -24,6 +26,69 @@ class SubRunTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.project = Path(temp.name).resolve()
         self.hq = self.project / ".moru" / "hq"
+
+    def test_cli_uses_native_answers_for_both_read_operations(self):
+        cases = [
+            (["status", "--req-id", "req-1"], "hq-sub-run-status",
+             {"kind": "request", "key": "req-1"}, {"reqId": "req-1", "state": "pending"}),
+            (["status", "--run-id", "run-1"], "hq-sub-run-status",
+             {"kind": "run", "key": "run-1"}, {"runId": "run-1", "state": "done"}),
+            (["inbox", "--session", " lead-1 "], "hq-sub-run-inbox",
+             {"session": "lead-1"}, []),
+        ]
+        for args, operation, payload, value in cases:
+            with self.subTest(args=args), redirect_stdout(io.StringIO()) as output:
+                with patch.object(NativeProbe, "request", return_value={"value": value}) as probe:
+                    with patch.object(sub, "open_inbox", side_effect=AssertionError("Python inbox ran")), \
+                         patch.object(sub, "run_status", side_effect=AssertionError("Python run status ran")), \
+                         patch.object(sub, "request_status", side_effect=AssertionError("Python request status ran")):
+                        self.assertEqual(0, sub.main(["--project", str(self.project), *args]))
+                probe.assert_called_once_with("--completion-probe", operation,
+                                              {"project": str(self.project), **payload})
+                self.assertEqual(value, json.loads(output.getvalue()))
+
+    @unittest.skipUnless(os.environ.get("MORU_TEST_NATIVE_LAUNCHER"), "requires a native launcher candidate")
+    def test_native_cli_matches_python_read_fixtures(self):
+        root = Path(__file__).resolve().parents[1]
+        home = self.project / "home"
+        launcher = home / ".moru/bin/moru-hook-native"
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(Path(os.environ["MORU_TEST_NATIVE_LAUNCHER"]).resolve())
+        (home / ".moru/moru-root").write_text(str(root))
+
+        def write(relative, value):
+            path = self.hq / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(value), encoding="utf-8")
+
+        for index in range(21):
+            write(f"runs/r{index}/status.json", {"runId": f"r{index}", "state": "permission_needed",
+                                                "continuedBy": f"r{index + 1}"})
+        write("sub-requests/accepted.processed.json", {"runId": "r0"})
+        write("sub-requests/accepted.failed.json", {"error": "ignored"})
+        write("sub-requests/refused.failed.json", {"error": "한" * 400})
+        for item in ("z", "a", "other", "closed"):
+            write(f"lead-inbox/{item}.json", {"id": item, "title": item})
+        write("lead-inbox/.other.hq.json", {"sessionId": "another-lead"})
+        write("lead-inbox/closed.done.json", {})
+        (self.hq / "lead-inbox/link.json").symlink_to(self.hq / "lead-inbox/a.json")
+        write("lead-inbox/oversize.json", {"id": "oversize", "request": "x" * sub.MAX_JSON_BYTES})
+
+        fixtures = [
+            (["status", "--run-id", "r0"], sub.run_status(self.project, "r0")),
+            *[(["status", "--req-id", key], sub.request_status(self.project, key))
+              for key in ("accepted", "refused", "pending")],
+            (["inbox", "--session", "lead"], sub.open_inbox(self.project, session="lead")),
+            (["inbox"], sub.open_inbox(self.project)),
+        ]
+        with patch.dict(os.environ, environment(self.project, root), clear=True):
+            for args, reference in fixtures:
+                with self.subTest(args=args), redirect_stdout(io.StringIO()) as output:
+                    with patch.object(sub, "open_inbox", side_effect=AssertionError("Python inbox ran")), \
+                         patch.object(sub, "run_status", side_effect=AssertionError("Python run status ran")), \
+                         patch.object(sub, "request_status", side_effect=AssertionError("Python request status ran")):
+                        self.assertEqual(0, sub.main(["--project", str(self.project), *args]))
+                    self.assertEqual(json.dumps(reference, ensure_ascii=False) + "\n", output.getvalue())
 
     def control_accepts(self, run_id="hqrun-1", refuse=None):
         """Stand in for Moru Control: accept the first request it sees."""
