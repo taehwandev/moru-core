@@ -5,7 +5,7 @@
 //! verification: exact bytes, whole sections and omissions in priority order.
 use crate::{
     doc_reference_summary, pretool_guard::CallbackGuard, review_commit_range_paths,
-    review_packet_diff, review_packet_output::ReviewPacketOutput,
+    review_finding_context, review_packet_diff, review_packet_output::ReviewPacketOutput,
     review_packet_snapshot::ReviewPacketSnapshot, route_advisory_markdown, scoped_review_digest,
 };
 use serde_json::{json, Value};
@@ -47,6 +47,7 @@ impl ReviewPacketAssembly {
                         | "scoped-input-digest"
                         | "commit-range-paths"
                         | "unified-diff"
+                        | "finding-context"
                 )
             )
             || CallbackGuard::root(launcher, "review-packet").is_none()
@@ -75,6 +76,9 @@ impl ReviewPacketAssembly {
             Some("unified-diff") => Self::read_json()
                 .as_ref()
                 .and_then(review_packet_diff::render),
+            Some("finding-context") => Self::read_json()
+                .as_ref()
+                .and_then(review_finding_context::project),
             Some("render-packet") => Self::read_json()
                 .filter(integral_json)
                 .and_then(render)

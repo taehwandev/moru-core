@@ -176,6 +176,7 @@ mod review_attestation_binding;
 mod review_commit_range_paths;
 mod review_packet_assembly;
 mod review_packet_diff;
+mod review_finding_context;
 mod route_advisory_markdown;
 mod review_packet_output;
 mod review_packet_snapshot;

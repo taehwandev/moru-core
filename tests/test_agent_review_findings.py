@@ -91,5 +91,35 @@ class ReviewFindingsTests(unittest.TestCase):
         self.assertEqual(['app.py'], summary['changed_paths'])
 
 
+class PacketProjectionTests(unittest.TestCase):
+    def test_projection_and_invalid_reply_fallback(self):
+        from unittest.mock import patch
+        from agent_review_findings import NativeProbe, collect_packet_findings
+
+        raw = [
+            {'id': 'F-1', 'file': 'app.py', 'claim': 'first'},
+            {'id': 'F-2', 'file': 'app.py', 'claim': 'second', 'state': 'resolved'},
+        ]
+        args = ('.', raw, lambda _file: {})
+        options = {'changed_repo_paths': {'app.py'}}
+        valid = {'counts': [1, 1, 0, 0], 'unresolved_ids': [0, 1],
+                 'reopened_ids': [1], 'stale_ids': [], 'changed_paths': [0]}
+        with patch.object(NativeProbe, 'request', return_value=None):
+            expected = collect_packet_findings(*args, **options)
+        with patch.object(NativeProbe, 'request', return_value=valid), patch(
+                'agent_review_findings.build_re_review_summary', side_effect=AssertionError):
+            self.assertEqual(expected, collect_packet_findings(*args, **options))
+        for reply in ({**valid, 'unresolved_ids': [0]},
+                      {**valid, 'reopened_ids': [True]},
+                      {**valid, 'stale_ids': [2]},
+                      {**valid, 'changed_paths': [0, 1]},
+                      {**valid, 'counts': [0, 0, 0, 2]}):
+            with self.subTest(reply=reply), patch.object(NativeProbe, 'request', return_value=reply) as probe:
+                self.assertEqual(expected, collect_packet_findings(*args, **options))
+                probe.assert_called_once_with('--review-packet-probe', 'finding-context', {
+                    'rows': [['open', False, 0], ['reopened', False, 0]],
+                })
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -12,6 +12,8 @@ import json
 import re
 from collections.abc import Mapping
 
+from support.native_probe_transport import NativeProbe
+
 MAX_FINDINGS = 50
 _CLOSED = frozenset({'closed', 'resolved', 'fixed', 'wontfix', 'false_positive'})
 _LOW = frozenset({'low', 'info', 'nit', 'style'})
@@ -190,6 +192,57 @@ def build_re_review_summary(findings, *, provenance, changed_repo_paths=None):
             'stale_ids': stale, 'changed_paths': list(dict.fromkeys(paths))}
 
 
+def _project_packet_context(findings, changed_repo_paths):
+    provenance = 'registered_observations_and_caller_claims'
+    # Group repeated paths by their first row index. Keep actual paths local.
+    if len(findings) <= MAX_FINDINGS:
+        rows = []
+        path_groups = {}
+        for index, entry in enumerate(findings):
+            state, file = entry['state'], entry['file']
+            changed = entry['source_binding']['status'] in ('changed', 'missing_source')
+            include_path = state != 'resolved' and bool(file) and (
+                changed or file in (changed_repo_paths or set()))
+            path_group = path_groups.setdefault(file, index) if include_path else None
+            rows.append([state, changed, path_group])
+        reply = NativeProbe.request("--review-packet-probe", "finding-context", {"rows": rows})
+        if reply is not None:
+            summary = _decode_context(findings, provenance, reply)
+            if summary is not None:
+                return summary
+    return build_re_review_summary(findings, provenance=provenance, changed_repo_paths=changed_repo_paths)
+
+
+def _decode_context(findings, provenance, reply):
+    counts = reply.get('counts')
+    states = ('open', 'reopened', 'stale', 'resolved')
+    groups = ('unresolved_ids', 'reopened_ids', 'stale_ids', 'changed_paths')
+    if (not isinstance(counts, list) or len(counts) != len(states)
+            or any(type(n) is not int or n < 0 for n in counts) or sum(counts) != len(findings)):
+        return None
+    summary = {'provenance': provenance, 'total': len(findings), 'counts': dict(zip(states, counts))}
+    if set(reply) != {'counts', *groups}:
+        return None
+    for group in groups:
+        indices = reply.get(group)
+        if (not isinstance(indices, list)
+                or any(type(i) is not int or not 0 <= i < len(findings) for i in indices)
+                or indices != sorted(set(indices))):
+            return None
+        field = 'file' if group == 'changed_paths' else 'id'
+        values = [findings[i][field] for i in indices]
+        if len(values) != len(set(values)) or (group == 'changed_paths' and '' in values):
+            return None
+        summary[group] = values
+    unresolved = set(summary['unresolved_ids'])
+    if (len(unresolved) != len(findings) - counts[3]
+            or len(summary['reopened_ids']) != counts[1]
+            or not unresolved.issuperset(summary['reopened_ids'] + summary['stale_ids'])
+            or len(summary['stale_ids']) < counts[2]):
+        return None
+    return summary
+
+
 def _observe(reader, project, entry, ref, *, before=False):
     from support.global_state import project_state_dir_target
     run_id = ref.get('receipt_ref', '')
@@ -229,6 +282,5 @@ def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_f
         observations[entry['id']] = observation
     normalized = normalize_findings(raw, claim_bytes=claim_bytes, max_findings=max_findings,
                                    source_snapshots=snapshots, observations=observations)
-    summary = build_re_review_summary(normalized, provenance='registered_observations_and_caller_claims',
-                                     changed_repo_paths=changed_repo_paths)
+    summary = _project_packet_context(normalized, changed_repo_paths)
     return normalized, summary

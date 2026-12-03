@@ -110,6 +110,36 @@ class ReviewPacketTest(unittest.TestCase):
             self.assertEqual(packet_module._source_lines("", "\r"), [[], [""]])
         self.assertEqual(actual, expected)
 
+    def test_finding_context_transport_preserves_packet(self):
+        findings = [{"id": "review-1", "file": "notes.txt", "claim": "Check the second line",
+                     "state": "failed"}]
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
+        result = {"counts": [1, 0, 0, 0], "unresolved_ids": [0],
+                  "reopened_ids": [], "stale_ids": [], "changed_paths": [0]}
+        for mode in ("accepted", "deferred", "malformed"):
+            with self.subTest(mode=mode):
+                calls = []
+
+                def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    if operation != "finding-context":
+                        return None
+                    calls.append((protocol, payload))
+                    if mode == "deferred":
+                        return subprocess.CompletedProcess([], 125, b"", b"")
+                    reply = result if mode == "accepted" else {"counts": [0, 0, 0, 1]}
+                    raw = json.dumps({"schema_version": 1, "result": reply}).encode()
+                    return subprocess.CompletedProcess([], 0, raw, b"")
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(NativeProbe, "_invoke", side_effect=invoke))
+                    if mode == "accepted":
+                        stack.enter_context(patch("agent_review_findings.build_re_review_summary",
+                                                  side_effect=AssertionError("unexpected fallback")))
+                    actual = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
+                self.assertEqual(actual, expected)
+                self.assertEqual(calls, [("--review-packet-probe", {"rows": [["open", False, 0]]})])
+
     def test_diff_adapter_preserve_packet_bytes(self):
         findings = [{"id": "review-1", "file": "notes.txt", "claim": "Check the second line"}]
         with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
