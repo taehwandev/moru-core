@@ -38,6 +38,7 @@ from agy_hook_state import (
 )
 from agy_hook_verify import unverified_reminder, verify_in_session
 import agy_required_docs_hook
+from moru_visible_workers import denial as hidden_worker_denial
 
 SCRIPTS = Path(__file__).resolve().parent
 RUNTIME = "antigravity"
@@ -308,7 +309,14 @@ def pre_tool(payload: dict) -> dict:
         note = partial_read_note(args, session_id(payload))
         return {"decision": "allow", "reason": note} if note else {"decision": "allow"}
     if name == "run_command":
-        tool, tool_input = "Bash", {"command": str(args.get("CommandLine") or "")}
+        # IsDaemon is agy's background run, the same as Claude's run_in_background.
+        background = {"run_in_background": True} if args.get("IsDaemon") is True else {}
+        tool, tool_input = "Bash", {"command": str(args.get("CommandLine") or ""), **background}
+        # Inside the Moru app a delegated agent opens as a visible Lab; this rule is enforced even when the
+        # rest of the workflow gate only advises (MORU_AGY_GATE not strict).
+        hidden = hidden_worker_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None)
+        if hidden:
+            return {"decision": "deny", "reason": hidden}
     elif name in EDIT_TOOLS:
         path = args.get("Path") or args.get("TargetFile") or ""
         tool, tool_input = EDIT_TOOLS[name], {"file_path": str(path)}

@@ -71,6 +71,33 @@ class PreToolTranslationTests(unittest.TestCase):
             self.assertEqual({"decision": "deny", "reason": "start first"}, strict)
 
 
+class VisibleLabRuleTests(unittest.TestCase):
+    MORU = {"MORU_SESSION_ID": "S1", "MORU_ADE_BIN": "/Apps/Moru.app/Contents/Helpers/moru-ade",
+            "MORU_ALLOW_BACKGROUND_AGENTS": "", "MORU_AGY_GATE": ""}
+
+    def call(self, command: str, daemon: bool | None = None) -> dict:
+        args = {"CommandLine": command, **({} if daemon is None else {"IsDaemon": daemon})}
+        return {"conversationId": "c1", "workspacePaths": ["/w"], "toolCall": {"name": "run_command", "args": args}}
+
+    def test_a_background_agent_run_is_refused_even_without_strict_mode(self):
+        with patch.object(adapter, "run_script", side_effect=AssertionError("refused before the gate")), \
+                patch.dict(os.environ, self.MORU):
+            verdict = adapter.pre_tool(self.call("codex exec 'fix the test'", daemon=True))
+        self.assertEqual("deny", verdict["decision"])
+        self.assertIn("visible Lab", verdict["reason"])
+
+    def test_foreground_runs_and_sessions_outside_moru_reach_the_gate_as_before(self):
+        seen = []
+        with patch.object(adapter, "run_script", lambda *a, **k: seen.append(a[2]) or ""):
+            with patch.dict(os.environ, self.MORU):
+                self.assertEqual("allow", adapter.pre_tool(self.call("codex exec 'check'", daemon=False))["decision"])
+                self.assertEqual("allow", adapter.pre_tool(self.call("npm run dev", daemon=True))["decision"])
+            with patch.dict(os.environ, {**self.MORU, "MORU_SESSION_ID": ""}):
+                self.assertEqual("allow", adapter.pre_tool(self.call("codex exec 'x'", daemon=True))["decision"])
+        self.assertEqual(3, len(seen))
+        self.assertTrue(seen[1]["tool_input"]["run_in_background"], "IsDaemon reaches the gate as a background run")
+
+
 class StopTranslationTests(unittest.TestCase):
     def test_a_block_becomes_continue_once(self):
         captured = []
