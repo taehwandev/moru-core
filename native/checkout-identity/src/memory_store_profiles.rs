@@ -17,7 +17,11 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
             return None;
         }
         let file = MemoryFiles::evaluate("record", &file_packet)?;
-        let record = file.get("record")?.as_object()?;
+        let record = file.get("record")?;
+        if record.is_null() {
+            return Some(json!({"missing":true}));
+        }
+        let record = record.as_object()?;
         return Some(json!({"text":MemoryJson::command_output(&Value::Object(record.clone()))?}));
     }
     let mut scan = MemoryFiles::evaluate("scan", &file_packet)?;

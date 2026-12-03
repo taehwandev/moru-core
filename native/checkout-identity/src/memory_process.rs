@@ -13,6 +13,8 @@ use std::{
     ffi::OsString,
     io::{Read, Write},
 };
+#[path = "context_bundle_reads.rs"]
+mod context_bundle_reads;
 #[path = "memory_experience.rs"]
 mod experience;
 #[path = "memory_experience_cli.rs"]
@@ -48,6 +50,8 @@ impl MemoryProcess {
             .and_then(|payload| {
                 if operation == "capture-inputs" {
                     MemoryRecord::capture_inputs(&payload)
+                } else if matches!(operation, "bundle-worker" | "bundle-memory") {
+                    context_bundle_reads::evaluate(operation, &payload)
                 } else if operation.starts_with("store-") {
                     store_profiles::evaluate(operation, payload)
                 } else if operation == "experience-metrics" {

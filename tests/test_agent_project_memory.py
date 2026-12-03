@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
@@ -196,6 +196,22 @@ class ProjectMemoryTests(unittest.TestCase):
             self.assertEqual(0, main(["--project", str(self.project), "approve", record["id"],
                                       "--digest", record["digest"]]))
         self.assertEqual(before, self._path(record).read_bytes())
+
+    def test_approve_missing_probe_preserves_cli_error_without_a_second_lookup(self) -> None:
+        args = ["--project", str(self.project), "approve", "0123456789abcdef"]
+        reference, native = io.StringIO(), io.StringIO()
+        with redirect_stderr(reference), self.assertRaises(SystemExit) as baseline:
+            main(args)
+        with mock.patch("support.native_probe_transport.NativeProbe.request", return_value={"missing": True}) as request:
+            with mock.patch.object(agent_project_memory, "_existing", side_effect=AssertionError):
+                with redirect_stderr(native), self.assertRaises(SystemExit) as projected:
+                    main(args)
+        self.assertEqual(2, baseline.exception.code)
+        self.assertEqual(baseline.exception.code, projected.exception.code)
+        self.assertEqual("project memory: memory record is missing or invalid\n", native.getvalue())
+        self.assertEqual(reference.getvalue(), native.getvalue())
+        self.assertEqual(("--memory-probe", "store-approve"), request.call_args.args[:2])
+        request.assert_called_once()
 
     def test_consolidate_is_read_only(self) -> None:
         old = self.candidate("Old advice")

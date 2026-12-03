@@ -100,6 +100,20 @@ class NativeNextActiveTests(unittest.TestCase):
                         self.assertEqual("unreadable_preflight", json.loads(actual.stdout)["status"])
             self.assertEqual(before, self.snapshot())
 
+    def test_preflight_decoding_error_preserves_byte_offsets_without_python(self):
+        content = b'{"x":\r\n"\xe2\x82A"}'
+        self.evidence.write_bytes(content)
+        for output in ("json", "markdown"):
+            with self.subTest(output=output):
+                reference = self.call(output, backend="python")
+                actual = self.call(output, no_python=True)
+                self.assertEqual(0, reference.returncode, reference.stderr)
+                self.assertEqual(result(reference), result(actual))
+                if output == "json":
+                    with self.assertRaises(UnicodeDecodeError) as error:
+                        content.decode("utf-8")
+                    self.assertEqual(str(error.exception), json.loads(actual.stdout)["error"])
+
     def test_dash_prefixed_separate_argument_keeps_argparse_error(self):
         (self.project / "-preflight.json").write_bytes(self.evidence.read_bytes())
         args = ["--project", str(self.project), "--evidence", "-preflight.json", "--format", "json"]

@@ -1,0 +1,194 @@
+//! owner: Context bundle local reads; allowed imports: JSON, bounded file and text readers;
+//! forbidden imports: workflow mutations, worker dispatch, network;
+//! callers/tests: private memory probe and test_agent_context_bundle;
+//! verification: real-file context-bundle tests and Python compatibility fallback.
+use crate::{
+    memory_json::MemoryJson,
+    python_input_file::{FileRead, PythonInputFile},
+    python_text::PythonText,
+};
+use serde_json::{json, Value};
+use std::{cmp::Reverse, path::Path};
+
+pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
+    let path = Path::new(payload.get("path")?.as_str()?);
+    let document = match PythonInputFile::read(path.as_os_str(), 1024 * 1024, false)? {
+        FileRead::Bytes(bytes) => {
+            // Python propagates decoding errors, but treats invalid JSON as absent.
+            std::str::from_utf8(&bytes).ok()?;
+            MemoryJson::decode(&bytes)?.unwrap_or(Value::Null)
+        }
+        FileRead::Error(_) => Value::Null,
+        FileRead::TooLarge => return None,
+    };
+    match operation {
+        "bundle-worker" => Some(json!({"worker":worker(&document, payload["id"].as_str()?)?})),
+        "bundle-memory" => Some(json!({"items":memory(
+            &document, payload["terms"].as_array()?, payload["today"].as_str()?
+        )?})),
+        _ => None,
+    }
+}
+
+fn worker(document: &Value, id: &str) -> Option<Value> {
+    let Some(row) = document["workers"]
+        .as_array()
+        .and_then(|workers| workers.iter().find(|row| row["id"].as_str() == Some(id)))
+    else {
+        return Some(Value::Null);
+    };
+    let sequence = |field: &str| match &row[field] {
+        Value::Null => Some(json!([])),
+        values @ Value::Array(_) => Some(values.clone()),
+        _ => None, // Retain Python list() semantics for other iterables.
+    };
+    Some(json!({
+        "id": row["id"], "role": row["role"],
+        "owned_scope": sequence("owned_scope")?, "forbidden_scope": sequence("forbidden_scope")?,
+        "isolation": row["isolation"], "contract": row["contract"],
+        "acceptance": sequence("acceptance")?, "verification": sequence("verification")?
+    }))
+}
+
+fn memory(document: &Value, terms: &[Value], today: &str) -> Option<Vec<Value>> {
+    let terms = terms
+        .iter()
+        .map(|term| ascii_lower(term.as_str()?))
+        .collect::<Option<Vec<_>>>()?;
+    let rows = document
+        .as_array()
+        .or_else(|| document["records"].as_array());
+    let mut ranked = Vec::new();
+    for row in rows.into_iter().flatten() {
+        if !row.is_object() || row["status"] == "archived" {
+            continue;
+        }
+        if let Some(review) = row["review_on"].as_str() {
+            let prefix = review.chars().take(10).collect::<String>();
+            if prefix.chars().count() == 10 && prefix.as_str() < today {
+                continue;
+            }
+        }
+        let body = body(row)?.trim_matches(PythonText::whitespace);
+        if body.is_empty() {
+            continue;
+        }
+        let score = if terms.is_empty() {
+            1
+        } else {
+            let applies = row.get("applies_when").map_or(Some(""), Value::as_str)?;
+            let source = row.get("source_path").map_or(Some(""), Value::as_str)?;
+            let haystack = ascii_lower(&format!("{body} {applies} {source}"))?;
+            terms
+                .iter()
+                .filter(|term| haystack.contains(term.as_str()))
+                .count()
+        };
+        if score > 0 {
+            ranked.push((score, row, body));
+        }
+    }
+    ranked.sort_by_key(|(score, _, _)| Reverse(*score));
+    let mut items = Vec::new();
+    let mut remaining = 1200;
+    for (_, row, body) in ranked.into_iter().take(3) {
+        let count = body.chars().count();
+        let summary = if count <= remaining {
+            remaining -= count;
+            body.to_owned()
+        } else if remaining >= 40 {
+            let shortened: String = body.chars().take(remaining - 3).collect();
+            remaining = 0;
+            shortened + "..."
+        } else {
+            break;
+        };
+        items.push(json!({
+            "id":row["id"], "review_on":row["review_on"], "source_path":row["source_path"],
+            "summary":summary
+        }));
+    }
+    Some(items)
+}
+
+fn body(row: &Value) -> Option<&str> {
+    for field in ["summary", "lesson", "content"] {
+        match &row[field] {
+            Value::Null => {}
+            Value::String(text) if text.is_empty() => {}
+            Value::String(text) => return Some(text),
+            _ => return None, // Python truthiness and string conversion remain on fallback.
+        }
+    }
+    Some("")
+}
+
+fn ascii_lower(text: &str) -> Option<String> {
+    text.is_ascii().then(|| text.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_slice_uses_first_match_and_keeps_cli_field_order() {
+        let plan = json!({"workers":[
+            {"id":"build","owned_scope":["src/"],"role":"builder"},
+            {"id":"build","owned_scope":["other/"]}
+        ]});
+        let slice = worker(&plan, "build").unwrap();
+        assert_eq!(slice["owned_scope"], json!(["src/"]));
+        assert_eq!(slice["forbidden_scope"], json!([]));
+        assert_eq!(
+            slice
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "id",
+                "role",
+                "owned_scope",
+                "forbidden_scope",
+                "isolation",
+                "contract",
+                "acceptance",
+                "verification"
+            ]
+        );
+        assert!(worker(
+            &json!({"workers":[{"id":"build","owned_scope":"src/"}]}),
+            "build"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn memory_ranking_filters_stale_entries_and_truncates_stable_ties() {
+        let records = json!({"records":[
+            {"id":"archive","status":"archived","summary":"AUTH CACHE"},
+            {"id":"old","review_on":"2026-01-01T00:00:00","summary":"AUTH CACHE"},
+            {"id":"cache","summary":"cache"},
+            {"id":"first","summary":"auth cache ".to_owned()+&"x".repeat(670)},
+            {"id":"second","lesson":"auth cache ".to_owned()+&"x".repeat(670)}
+        ]});
+        let items = memory(&records, &[json!("Auth"), json!("cache")], "2026-12-03").unwrap();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item["id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item["summary"].as_str().unwrap().chars().count())
+                .sum::<usize>(),
+            1200
+        );
+        assert!(items[1]["summary"].as_str().unwrap().ends_with("..."));
+    }
+}

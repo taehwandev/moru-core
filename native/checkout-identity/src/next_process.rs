@@ -14,6 +14,7 @@ use crate::{
     next_verification::{StdinGuard, Verification, VerificationSelectors},
     pretool_guard::CallbackGuard,
     python_json::{InputDiagnostic, PythonJson},
+    python_text::PythonUtf8,
     text::Text,
 };
 use std::{env, ffi::OsString, io::Write, path::Path};
@@ -101,7 +102,17 @@ fn selected(
     core: &Path,
 ) -> Option<String> {
     let preflight_bytes = std::fs::read(&evidence).ok()?;
-    let source = std::str::from_utf8(&preflight_bytes).ok()?;
+    let source = match PythonUtf8::decode(&preflight_bytes) {
+        Ok(source) => source,
+        Err(error) => {
+            return Some(render_unreadable(
+                project.to_str()?,
+                evidence.to_str()?,
+                format,
+                &error,
+            ));
+        }
+    };
     if let Some(error) = unreadable_json(source) {
         return Some(render_unreadable(
             project.to_str()?,

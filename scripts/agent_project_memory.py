@@ -823,6 +823,8 @@ def _main(argv: list[str] | None = None) -> int:
             if type(native) is dict and set(native) == {"text"} and type(native["text"]) is str:
                 print(native["text"])
                 return 0
+            if type(native) is dict and set(native) == {"missing"} and native["missing"] is True:
+                raise ValueError("memory record is missing or invalid")
             result = _existing(project, args.id)[1]
         elif args.command == "retire":
             result = _retire(project, args.id)

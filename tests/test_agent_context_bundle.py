@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -69,6 +70,31 @@ class TestAgentContextBundle(unittest.TestCase):
             self.assertIsNotNone(bundle["worker_slice"])
             self.assertEqual(bundle["worker_slice"]["owned_scope"], ["src/auth/*.py"])
             self.assertEqual(bundle["worker_slice"]["forbidden_scope"], ["src/billing/*.py"])
+
+    def test_worker_and_memory_replies_replace_their_respective_python_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            moru = root / ".moru"
+            moru.mkdir()
+            (moru / "agent-delegation-plan.json").write_text(json.dumps({"workers": [
+                {"id": "build", "owned_scope": ["src/auth"], "role": "builder"},
+            ]}))
+            (moru / "project-memory.json").write_text(json.dumps({"records": [
+                {"id": "m1", "summary": "Use src/auth for the integration."},
+            ]}))
+            with patch("support.native_probe_transport.NativeProbe.request", return_value=None):
+                expected = ContextBundleCompiler.compile(root, worker_id="build")
+            self.assertEqual("m1", expected["project_memory"][0]["id"])
+            with patch("support.native_probe_transport.NativeProbe.request", side_effect=[
+                {"worker": expected["worker_slice"]}, {"items": expected["project_memory"]},
+            ]) as request, patch.object(ContextBundleCompiler, "_load_json", side_effect=AssertionError):
+                actual = ContextBundleCompiler.compile(root, worker_id="build")
+            self.assertEqual(expected, actual)
+            worker, memory = [call.args for call in request.call_args_list]
+            self.assertEqual(("--memory-probe", "bundle-worker"), worker[:2])
+            self.assertEqual({"path": str(moru / "agent-delegation-plan.json"), "id": "build"}, worker[2])
+            self.assertEqual(("--memory-probe", "bundle-memory"), memory[:2])
+            self.assertEqual(["src/auth"], memory[2]["terms"])
 
     def test_moru_hook_context_bundle_subcommand_passes_arguments_to_main(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

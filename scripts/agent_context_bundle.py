@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read-only Context Bundle compiler for pre-execution and subagent slice compilation.
 
-owner: ContextBundleCompiler; allowed imports: Python stdlib only;
-forbidden imports: workflow mutators, subprocess execution, network;
+owner: ContextBundleCompiler; allowed imports: standard library and NativeProbe;
+forbidden imports: workflow mutators, direct subprocess execution, network;
 callers/tests: CLI, tests/test_agent_context_bundle.py;
 verification: python3 -m unittest tests/test_agent_context_bundle.py.
 """
@@ -18,6 +18,43 @@ from typing import Any
 
 MAX_MEMORY_ITEMS = 3
 MAX_MEMORY_CHARS = 1200
+
+
+def _native_read(operation: str, path: Path, **fields: Any) -> dict | None:
+    if type(path) is not type(Path()):
+        return None
+    from support.native_probe_transport import NativeProbe
+
+    try:
+        return NativeProbe.request("--memory-probe", operation, {"path": str(path), **fields})
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _memory_reply(reply: Any) -> bool:
+    return (type(reply) is dict and set(reply) == {"items"} and type(reply["items"]) is list
+            and all(type(item) is dict and set(item) == {"id", "review_on", "source_path", "summary"}
+                    and type(item["summary"]) is str for item in reply["items"]))
+
+
+def _native_memory(path: Path, terms: list[str], today: str | None) -> dict | None:
+    if (type(terms) is not list or any(type(term) is not str for term in terms)
+            or (today is not None and type(today) is not str)):
+        return None
+    return _native_read("bundle-memory", path, terms=[term for term in terms if term.strip()],
+                        today=today or date.today().isoformat())
+
+
+def _worker_reply(reply: Any, worker_id: str) -> bool:
+    if type(reply) is not dict or set(reply) != {"worker"}:
+        return False
+    worker = reply["worker"]
+    if worker is None:
+        return True
+    sequences = ("owned_scope", "forbidden_scope", "acceptance", "verification")
+    return (type(worker) is dict and worker.get("id") == worker_id
+            and set(worker) == {"id", "role", "isolation", "contract", *sequences}
+            and all(type(worker[key]) is list for key in sequences))
 
 
 class ContextBundleCompiler:
@@ -40,6 +77,9 @@ class ContextBundleCompiler:
         today_iso: str | None = None,
     ) -> list[dict[str, Any]]:
         mem_path = memory_file if memory_file is not None else (project_root / ".moru" / "project-memory.json")
+        native = _native_memory(mem_path, query_terms, today_iso) if cls is ContextBundleCompiler else None
+        if _memory_reply(native):
+            return native["items"]
         raw = cls._load_json(mem_path)
         records = raw.get("records") if isinstance(raw, dict) else raw
         if not isinstance(records, list):
@@ -88,6 +128,10 @@ class ContextBundleCompiler:
         if not worker_id:
             return None
         plan_path = project_root / ".moru" / "agent-delegation-plan.json"
+        if cls is ContextBundleCompiler and type(worker_id) is str:
+            native = _native_read("bundle-worker", plan_path, id=worker_id)
+            if _worker_reply(native, worker_id):
+                return native["worker"]
         plan = cls._load_json(plan_path)
         if not isinstance(plan, dict) or not isinstance(plan.get("workers"), list):
             return None
