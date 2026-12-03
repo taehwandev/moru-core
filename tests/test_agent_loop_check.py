@@ -12,6 +12,7 @@ from unittest.mock import patch
 from _moru_test_support import TemplateRepository
 from agent_loop_check import LoopCheck
 from agent_loop_inputs import LoopInputs
+from support.native_probe_transport import NativeProbe
 
 
 def _build_fixture(project):
@@ -56,6 +57,32 @@ class LoopCheckTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return LoopCheck(self.project, self.config, self.artifacts,
                              process_admission=process_admission).run(inputs, timeout)
+
+    def test_stubbed_unittest_observation_uses_native_or_exact_python_decision(self):
+        self.config["goal_pattern"] = self.config["regression_pattern"]
+        for observation, passed in (((0, 2, True), True), ((0, 0, True), False),
+                                    ((3, 2, True), False), ((0, 2, False), False)):
+            for reply in ({"passed": passed}, None, {"passed": 1}, {"passed": True, "extra": False}):
+                with (self.subTest(observation=observation, reply=reply),
+                      patch("agent_loop_check.execute_unittest", return_value=observation) as runner,
+                      patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", return_value=reply) as request):
+                    result = self.run_check()
+                    code, count, reported = observation
+                    expected = {"exit": code, "tests": count, "passed": passed}
+                    self.assertEqual(expected, result["regression"])
+                    self.assertEqual(expected, result["goal"])
+                    runner.assert_called_once()
+                    request.assert_called_once_with("--completion-probe", "loop-unittest-observation", {
+                        "exit": code, "tests": count, "passed": reported,
+                    })
+
+    def test_stubbed_invalid_observation_keeps_the_reference_error(self):
+        with (patch("agent_loop_check.execute_unittest", return_value=(0, -1, True)),
+              patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value=None)):
+            with self.assertRaisesRegex(ValueError, "invalid observed unittest result"):
+                self.run_check()
 
     def test_real_success_has_exact_fields_and_stable_inputs(self):
         result = self.run_check()

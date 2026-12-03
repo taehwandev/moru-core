@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from agent_verification_hook import execute_unittest, unittest_command
+from support.native_probe_transport import NativeProbe
 
 if TYPE_CHECKING:
     from agent_loop_inputs import LoopInputs
@@ -125,8 +126,15 @@ class LoopCheck:
         code, count, passed = execute_unittest(
             command, self.project, remaining, extra_env=environment,
             process_admission=self.process_admission)
-        valid = type(code) is int and type(count) is int and count >= 0 and type(passed) is bool
-        if not valid:
+        typed = type(code) is int and type(count) is int and type(passed) is bool
+        native = None
+        if typed and NativeProbe.available():
+            native = NativeProbe.request("--completion-probe", "loop-unittest-observation", {
+                "exit": code, "tests": count, "passed": passed,
+            })
+        if isinstance(native, dict) and set(native) == {"passed"} and type(native["passed"]) is bool:
+            return {"exit": code, "tests": count, "passed": native["passed"]}
+        if not typed or count < 0:
             raise ValueError("invalid observed unittest result")
         return {"exit": code, "tests": count, "passed": code == 0 and passed and count > 0}
 

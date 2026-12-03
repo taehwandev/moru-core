@@ -215,6 +215,8 @@ mod project_relative_path;
 mod loop_budget;
 #[path = "loop_enrollment_config.rs"]
 mod loop_enrollment_config;
+#[path = "loop_unittest_observation.rs"]
+mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
 mod loop_verdict;
 #[path = "maintenance_projects.rs"]
@@ -475,6 +477,7 @@ impl CompletionProcess {
             Some("hq-report-encode") => hq_report_encoding::encode(&payload),
             Some("loop-budget") => loop_budget::LoopBudget::decide(&payload),
             Some("loop-enrollment-config") => loop_enrollment_config::validate(&payload),
+            Some("loop-unittest-observation") => loop_unittest_observation::verify(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
             Some("maintenance-retention") => maintenance_retention::MaintenanceRetention::plan(&payload),
