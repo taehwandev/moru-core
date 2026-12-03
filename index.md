@@ -142,6 +142,7 @@ catalog itself only when that is the task.
 - Android/iOS Live (saves sent into the running app): starting it from your worktree when armed, opening the changed screen, what not to run while it is on, reading save results, handing it back: `common/skills/live-device/SKILL.md`
 - Explicit bounded goal loops: frozen checks, attempt budgets, measured accept/reject and safe resume: `common/skills/bounded-loop/SKILL.md`
 - Multi-stage, multi-viewpoint requests (optimization, redesign, large analysis) split across Labs on different models: evidence, split read-only analysis, cross-review, disjoint implementation, lead integration and re-measurement: `common/skills/delegated-lab-workflow/SKILL.md`
+- HQ project leader playbook (directing requests via `inbox`, `start`, `hand`, `delegate`, `wait`, `land`, `inbox-done`): `common/skills/project-lead/SKILL.md`
 - Server architecture: `platforms/server/skills/server-architecture/SKILL.md`
 - Server API implementation: `platforms/server/skills/server-api-implementation/SKILL.md`
 - Server data/jobs: `platforms/server/skills/server-data-jobs/SKILL.md`

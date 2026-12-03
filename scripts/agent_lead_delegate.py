@@ -1,0 +1,103 @@
+"""A project lead hands a part of a request to a member project's leader in its workspace group (`delegate`), and
+reads those delegations back for `inbox-done` and `wait`.
+
+Owner: cross-project delegation files under `<project>/.moru/hq/delegations/` (delreq-*.json written here; Moru Control
+writes .processed/.failed/.done). Allowed imports: standard library, agent_sub_run (its file contract and helpers).
+Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never starts an agent.
+Callers/tests: agent_sub_run.py (delegate, inbox-done), agent_lead_handoff.py (wait); tests/test_agent_sub_run.py.
+Verification: python3 -m pytest tests/test_agent_sub_run.py.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+import agent_sub_run as sub
+
+
+def delegations(project: Path, item_id: str) -> list[dict[str, Any]]:
+    """Cross-project delegations made for this lead inbox request (`delegate --for`), with outcomes once closed."""
+    folder = sub._hq(project) / "delegations"
+    found: list[dict[str, Any]] = []
+    if not folder.is_dir() or folder.is_symlink():
+        return found
+    stems = sorted({path.name.split(".")[0] for path in folder.glob("delreq-*.json")})
+    for stem in stems:
+        if (folder / f"{stem}.failed.json").exists():
+            continue
+        done = sub._read(folder / f"{stem}.done.json")
+        processed = sub._read(folder / f"{stem}.processed.json")
+        request = sub._read(folder / f"{stem}.json")
+        source = done or processed or request or {}
+        if source.get("parentInboxId") != item_id:
+            continue
+        if done:
+            found.append({
+                "delId": stem,
+                "serviceId": done.get("serviceId") or (processed or {}).get("targetServiceId"),
+                "childInboxId": done.get("childInboxId") or (processed or {}).get("childInboxId"),
+                "state": done.get("state") or "done",
+                "summary": str(done.get("summary") or ""),
+                "doneAt": done.get("doneAt"),
+            })
+        elif processed:
+            found.append({
+                "delId": stem,
+                "serviceId": processed.get("targetServiceId"),
+                "childInboxId": processed.get("childInboxId"),
+                "state": "running",
+            })
+        else:
+            found.append({
+                "delId": stem,
+                "to": (request or {}).get("to"),
+                "state": "pending",
+            })
+    return found
+
+
+def delegate_project(project: Path, item_id: str, to: str, brief: str, *,
+                     wait_seconds: float = 10.0, poll: float = 0.2) -> dict[str, Any]:
+    """Delegate a part of a lead inbox request to a member project's leader via Moru Control."""
+    if not sub._id_or_none(item_id) or not (sub._hq(project) / "lead-inbox" / f"{item_id}.json").is_file():
+        raise ValueError("no such lead inbox item")
+    target = (to or "").strip()
+    if not target or len(target) > 128 or "\x00" in target:
+        raise ValueError("--to must be a non-empty member service id or role")
+    if not brief.strip() or len(brief) > sub.MAX_PROMPT_CHARS or "\x00" in brief:
+        raise ValueError("brief must be non-empty and at most 20000 characters")
+    del_id = f"delreq-{uuid.uuid4()}"
+    payload = {
+        "schema": 1,
+        "delId": del_id,
+        "parentInboxId": item_id,
+        "parentRepo": str(project),
+        "to": target,
+        "brief": brief,
+        "requestedAt": sub._now(),
+    }
+    folder = sub._safe_dir(sub._hq(project) / "delegations")
+    sub._write_atomic(folder / f"{del_id}.json", payload)
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        done = sub._read(folder / f"{del_id}.processed.json")
+        if done and sub._id_or_none(done.get("childInboxId")):
+            return {
+                "delId": del_id,
+                "serviceId": done.get("targetServiceId"),
+                "childInboxId": done["childInboxId"],
+                "state": "accepted",
+            }
+        failed = sub._read(folder / f"{del_id}.failed.json")
+        if failed:
+            raise RuntimeError(f"Moru Control refused the delegation: {str(failed.get('error') or 'unknown')[:300]}")
+        time.sleep(poll)
+    return {
+        "delId": del_id,
+        "to": target,
+        "state": "pending",
+        "note": "Moru Control has not picked it up yet; wait with `wait --for` or confirm the HQ dispatcher is running.",
+    }

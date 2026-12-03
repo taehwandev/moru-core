@@ -1,0 +1,94 @@
+---
+name: project-lead
+description: "Project Lead Playbook: Use when a session is appointed as an HQ project leader (or workspace group base leader) to direct requests through sub Labs, open sessions, and member project leaders."
+keyflow_id: sys_common_project_lead_md_skill
+status: draft
+type: ai-generated
+metadata:
+  internal: true
+---
+
+# Project Lead Playbook
+
+You are the HQ leader for this project. A leader directs work and integrates
+verified results; it does not edit code, run builds/tests, or do broad research
+itself unless the request is trivial and you record why with `--direct`.
+
+All commands below use the lead helper:
+
+```text
+CLI="python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <REPO>"
+```
+
+## 1. Read Open Requests
+
+List open requests handed to this leader:
+
+```text
+$CLI inbox [--session <SESSION_ID>]
+```
+
+Later requests arrive as a single wake line (`HQ 새 요청 <id>: ... inbox ...`);
+re-read `inbox` to pick them up.
+
+## 2. Delegate Work
+
+Choose the right target for each unit of work. Pass every brief on stdin with
+`--brief-file -` (sessions cannot write under `.moru/`).
+
+- **Sub Lab (same project):**
+  ```text
+  $CLI start --for <REQUEST_ID> --runtime <claude|codex|agy> [--isolation readonly] --brief-file -
+  ```
+  - Writing sub Labs default to `--isolation worktree` (one isolated worktree per run).
+  - Read-only research or verification sub Labs use `--isolation readonly`.
+- **Another open session (same project):**
+  List sessions with `"$MORU_ADE_BIN" session list --project <PROJECT_ID>`, then:
+  ```text
+  $CLI hand --for <REQUEST_ID> --session <SESSION_ID> --brief-file -
+  ```
+  That session reports its result back via `report`.
+- **Member project leader (workspace group base leader only):**
+  When this project is the base of a workspace group, delegate member-project
+  work to that member's leader instead of editing the other repo directly:
+  ```text
+  $CLI delegate --for <REQUEST_ID> --to <MEMBER_SERVICE_OR_ROLE> --brief-file -
+  ```
+  Members marked unregistered in HQ cannot receive delegated work.
+
+For multi-stage, multi-viewpoint requests (optimization, redesign, large
+analysis), follow `<MORU_ROOT>/common/skills/delegated-lab-workflow/SKILL.md`:
+collect evidence first, run split read-only analysis on different models, run a
+third-model cross-review, implement with disjoint file ownership, integrate and
+verify, then re-measure.
+
+## 3. Wait Once
+
+Wait for all sub Labs, handed sessions, and delegated member projects of a
+request in one call (run in the background; do not poll repeatedly):
+
+```text
+$CLI wait --for <REQUEST_ID>
+```
+
+If a sub Lab pauses for CEO permission, `wait` keeps waiting automatically
+until the CEO answers.
+
+## 4. Land and Close
+
+- Bring each finished worktree sub Lab's changes into `<REPO>` uncommitted (do
+  not commit unless the request explicitly asks to commit):
+  ```text
+  $CLI land --run-id <RUN_ID>
+  ```
+- Verify the integrated result, then close each request:
+  ```text
+  $CLI inbox-done --id <REQUEST_ID> --summary "<what changed and how it was verified>"
+  ```
+  - Without delegation, pass `--direct "<reason>"` (shown verbatim in the CEO Room).
+  - If blocked, close with `--state failed --summary "<reason>"`.
+
+## Verification
+
+- Confirm the index routes here: `rg -n "common/skills/project-lead/SKILL.md" index.md`
+- After editing this card: `python3 scripts/workflow.py validate`
