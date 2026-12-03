@@ -52,6 +52,12 @@ mod hq_lead_wait_observe;
 mod skill_backlog;
 #[path = "skill_catalog.rs"]
 mod skill_catalog;
+#[path = "skill_curator_latest_gaps.rs"]
+mod skill_curator_latest_gaps;
+#[path = "skill_curator_recurrence.rs"]
+mod skill_curator_recurrence;
+#[path = "skill_curator_probe.rs"]
+mod skill_curator_probe;
 #[path = "hq_report_run_id.rs"]
 mod hq_report_run_id;
 #[path = "hq_report_assembly.rs"]
@@ -457,6 +463,9 @@ impl CompletionProcess {
             Some("finish-ambiguity-evidence") => finish_evidence_phrases::missing(&payload, 1),
             Some("finish-alignment-evidence") => finish_evidence_phrases::missing(&payload, 4),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
+            Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
+                skill_curator_probe::project(operation, &payload)
+            }
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),

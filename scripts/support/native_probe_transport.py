@@ -64,6 +64,7 @@ def _process_environment(protocol, operation):
         "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
         "repair-target-owner", "active-verify-batch",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
+        "skill-curator-latest-gaps", "skill-curator-recurrence",
         "hq-decision-cli", "figma-summary-schema", "figma-target", "figma-plan", "figma-bundle-manifest", "figma-bundle-prepare", "figma-smoke-analysis", "figma-smoke-frames", "figma-smoke-verdict", "figma-smoke-result", "figma-smoke-file-result",
         "figma-prototype-interactions", "figma-variables", "figma-component-catalog",
         "figma-component-blueprints", "figma-referenced-styles",
