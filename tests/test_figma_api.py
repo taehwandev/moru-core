@@ -169,6 +169,37 @@ class FigmaApiSecurityTests(unittest.TestCase):
                         ).download("https://cdn.example/asset", target, image_format)
                 self.assertFalse(target.exists())
 
+    def test_prepared_retry_dto(self) -> None:
+        import datetime as dt
+
+        with mock.patch("figma_api.extraction_rows", return_value=[4.25]) as probe:
+            self.assertEqual(_retry_delay_seconds("4.25", 1), 4.25)
+            self.assertEqual(probe.call_args.args[:2], ("figma-retry-delay", [4.25, 1, 8.0]))
+            with mock.patch("figma_api.dt.datetime", wraps=dt.datetime) as clock:
+                clock.now.return_value = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
+                self.assertEqual(_retry_delay_seconds("Wed, 01 Jan 2020 00:00:05 GMT", 1), 4.25)
+            self.assertEqual(probe.call_args.args[:2], ("figma-retry-delay", [5.0, 1, 8.0]))
+            probe.reset_mock()
+            self.assertEqual(_retry_delay_seconds("nan", 1), 0.0)
+            self.assertEqual(_retry_delay_seconds("inf", 1), 8.0)
+            probe.assert_not_called()
+            probe.return_value = [True]
+            self.assertEqual(_retry_delay_seconds("bad date", 3), 6.0)
+
+    def test_prepared_signature_dto(self) -> None:
+        from figma_api import _matches_signature
+
+        prefix = b"\xbf\x00 <?XML x?><SvG"
+        with mock.patch("figma_api.extraction_rows", return_value=[False]) as probe:
+            self.assertFalse(_matches_signature(prefix, "svg"))
+            self.assertEqual(probe.call_args.args[:2], ("figma-asset-signature", [list(prefix), "svg"]))
+            probe.return_value = [0]
+            self.assertTrue(_matches_signature(prefix, "svg"))
+            self.assertFalse(_matches_signature(b"\x0b<svg", "svg"))
+            probe.reset_mock()
+            self.assertTrue(_matches_signature(b"<svg" + b" " * 512, "svg"))
+            probe.assert_not_called()
+
     def test_retry_after_is_capped(self) -> None:
         self.assertEqual(_retry_delay_seconds("999999", 0), 8.0)
         self.assertLessEqual(_retry_delay_seconds("Fri, 31 Dec 9999 23:59:59 GMT", 0), 8.0)

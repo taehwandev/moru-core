@@ -196,6 +196,17 @@ impl FigmaProcess {
         Self::receipt(flow_tree::collect(Self::bound_input(request, root, "text")?)?)
     }
 
+    pub(crate) fn prepared_input(
+        operation: &str,
+        request: &serde_json::Value,
+        root: &Path,
+    ) -> Option<serde_json::Value> {
+        let text = Self::bound_input(request, root, "text")?;
+        let input = serde_json::from_str(text).ok()?;
+        let result = crate::figma_prepared_input::evaluate(operation, &input)?;
+        Self::receipt(serde_json::json!({"result_json": serde_json::to_string(&result).ok()?}))
+    }
+
     fn bound_input<'a>(
         request: &'a serde_json::Value,
         root: &std::path::Path,

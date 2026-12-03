@@ -9,12 +9,17 @@
 use serde_json::{json, Map, Value};
 pub(crate) mod basic;
 mod blocking;
+mod checklist;
 mod citation;
 mod code_citation;
 mod combine;
+mod feedback;
 pub(crate) mod floor;
 mod input_reach;
+mod menu_coverage;
 pub(crate) mod normalize;
+mod observer_error;
+mod pointer_occlusion;
 mod screenshot_sample;
 mod timeline;
 
@@ -24,12 +29,27 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let input = payload.as_object()?;
     let rows = match operation {
         "page-verify-screenshot-sample" => return screenshot_sample::sample(input),
+        "page-verify-failure-lines" if input.len() == 1 => {
+            return feedback::lines(input.get("results")?.as_array()?);
+        }
+        "page-verify-menu-coverage" => return menu_coverage::flags(input),
+        "page-verify-pointer-occlusion" if input.len() == 1 => {
+            return pointer_occlusion::indices(input.get("groups")?.as_array()?);
+        }
         "page-verify-timeline-text" if input.len() == 1 => {
             return timeline::render(input.get("samples")?.as_array()?);
         }
         "page-verify-code-citation-flags" if input.len() == 1 => {
             return Some(
                 json!({"flags": code_citation::flags(input.get("citations")?.as_array()?)?}),
+            );
+        }
+        "page-verify-checklist-items" if input.len() == 1 => {
+            checklist::clean(input.get("items")?.as_array()?)?
+        }
+        "page-verify-observer-error" if input.len() == 1 => {
+            return Some(
+                json!({"reason": observer_error::reason(input.get("results")?.as_array()?)?}),
             );
         }
         "page-verify-basic-results" if input.len() == 4 => basic::basic_results(

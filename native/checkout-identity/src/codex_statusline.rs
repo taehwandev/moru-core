@@ -8,6 +8,9 @@ mod render;
 mod setup;
 #[path = "codex_statusline_syntax.rs"]
 mod syntax;
+#[path = "setup_verification.rs"]
+mod verification;
+use self::verification::SetupVerification;
 use crate::pretool_guard::CallbackGuard;
 use serde_json::{json, Value};
 use std::{
@@ -24,7 +27,12 @@ impl CodexStatusLine {
         if args.len() != 2
             || !matches!(
                 operation,
-                "codex-status-line" | "codex-status-line-plan" | "codex-status-line-apply"
+                "codex-status-line"
+                    | "codex-status-line-plan"
+                    | "codex-status-line-apply"
+                    | "managed-marker-decision"
+                    | "workflow-profile-diff"
+                    | "scheduler-health"
             )
             || CallbackGuard::root(launcher, "setup-probe").is_none()
         {
@@ -55,7 +63,10 @@ impl CodexStatusLine {
             };
             let (status, text) = Self::merge(text);
             json!({"status":status, "text":text})
-        } else {
+        } else if matches!(
+            operation,
+            "codex-status-line-plan" | "codex-status-line-apply"
+        ) {
             if !object.is_empty() {
                 return 125;
             }
@@ -67,6 +78,11 @@ impl CodexStatusLine {
                 }
                 None => return 125,
             }
+        } else {
+            let Some(decision) = Self::prepared_decision(operation, object) else {
+                return 125;
+            };
+            json!({"decision":decision})
         };
         let Ok(mut output) = serde_json::to_vec(&json!({"schema_version":1, "result":result}))
         else {
@@ -77,6 +93,31 @@ impl CodexStatusLine {
             0
         } else {
             1
+        }
+    }
+
+    fn prepared_decision(
+        operation: &str,
+        object: &serde_json::Map<String, Value>,
+    ) -> Option<&'static str> {
+        let flag = |key: &str| object.get(key)?.as_bool();
+        let count = |key: &str| usize::try_from(object.get(key)?.as_u64()?).ok();
+        match (operation, object.len()) {
+            ("managed-marker-decision", 3) => Some(SetupVerification::marker_decision(
+                count("begin_count")?,
+                count("end_count")?,
+                flag("reversed_order")?,
+            )),
+            ("workflow-profile-diff", 2) => Some(SetupVerification::profile_diff(
+                flag("matches")?,
+                flag("clear")?,
+            )),
+            ("scheduler-health", 3) => Some(SetupVerification::scheduler_health(
+                flag("matches")?,
+                flag("loaded")?,
+                flag("isolated_home")?,
+            )),
+            _ => None,
         }
     }
 

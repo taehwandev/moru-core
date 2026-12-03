@@ -104,6 +104,12 @@ def unverified_items(results: list[dict]) -> list[dict]:
 def observer_error_reason(results: list[dict]) -> str:
     """Return the observer failure detail if items were unverified due to an observer error."""
 
+    if results and NativeProbe.available():
+        native = NativeProbe.request("--completion-probe", "page-verify-observer-error", {
+            "results": [{key: row.get(key) for key in ("verdict", "basis", "reason")} for row in results],
+        })
+        if isinstance(native, dict) and set(native) == {"reason"} and type(native["reason"]) is str:
+            return native["reason"]
     for r in results:
         if r.get("verdict") == "fail" and r.get("basis") == "unverified":
             reason = str(r.get("reason") or "")
@@ -132,6 +138,13 @@ def reported_unverified_text(results: list[dict]) -> str:
 def failing_lines(results: list[dict]) -> tuple[list[str], list[str]]:
     """Failing items as fix lines, and the ids that were never checked because a basic check failed."""
 
+    if results and NativeProbe.available():
+        native = NativeProbe.request("--completion-probe", "page-verify-failure-lines", {"results": results})
+        if isinstance(native, dict) and set(native) == {"lines", "unchecked"} and all(
+            type(values) is list and all(type(line) is str for line in values)
+            for values in native.values()
+        ):
+            return native["lines"], native["unchecked"]
     lines, unchecked = [], []
     for r in results:
         if r["verdict"] != "fail":

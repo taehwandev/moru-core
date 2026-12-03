@@ -14,6 +14,23 @@ LAUNCH_AGENT_LABEL = "com.taehwandev.moru-core.maintenance"
 MAINTENANCE_INTERVAL_SECONDS = 24 * 60 * 60
 
 
+def _scheduler_health(matches: bool, loaded: bool, isolated_home: bool) -> str:
+    from support.native_probe_transport import NativeProbe
+
+    result = NativeProbe.request("--setup-probe", "scheduler-health", {
+        "matches": matches,
+        "loaded": loaded,
+        "isolated_home": isolated_home,
+    })
+    if result is not None and set(result) == {"decision"}:
+        decision = result["decision"]
+        if decision in ("ok", "missing", "skipped_isolated_home"):
+            return decision
+    if isolated_home:
+        return "skipped_isolated_home"
+    return "ok" if matches and loaded else "missing"
+
+
 def configure_maintenance_scheduler(root: Path, dry_run: bool) -> list[dict]:
     """Ensure one daily, bounded maintenance pass for the active Moru root."""
     if sys.platform != "darwin":
@@ -31,21 +48,19 @@ def configure_maintenance_scheduler(root: Path, dry_run: bool) -> list[dict]:
     domain = f"gui/{os.getuid()}"
     service = f"{domain}/{LAUNCH_AGENT_LABEL}"
     matches = current == expected
-    if Path.home().resolve() != _account_home().resolve():
+    isolated_home = Path.home().resolve() != _account_home().resolve()
+    if isolated_home:
         # launchd has one domain per account, not per HOME. A setup run under a
         # redirected HOME (a sandbox, a test) replaced the account's real agent
         # with one pointing at the sandbox checkout under the same label.
         if not dry_run and not matches:
             _write_atomic(target, expected)
         return [{"tool": "moru", "hook": "maintenance.launchd",
-                 "status": "skipped_isolated_home", "path": str(target)}]
+                 "status": _scheduler_health(matches, False, isolated_home), "path": str(target)}]
     loaded = _launchctl(["print", service]).returncode == 0
 
-    if dry_run:
-        status = "ok" if matches and loaded else "missing"
-    elif matches and loaded:
-        status = "ok"
-    else:
+    status = _scheduler_health(matches, loaded, isolated_home)
+    if not dry_run and status == "missing":
         if not matches:
             _write_atomic(target, expected)
         if loaded:

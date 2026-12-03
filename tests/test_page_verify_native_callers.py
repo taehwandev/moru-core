@@ -5,9 +5,98 @@ import unittest
 from unittest.mock import patch
 
 from test_page_verify import verify, verify_evidence
+from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_retry_feedback_consumes_native_failure_lines_with_exact_fallback(self):
+        rows = [{"id": "first", "verdict": "fail", "claim": "Works.", "reason": "broken"},
+                {"id": "maybe", "verdict": "fail", "basis": "unverified", "claim": "Moves.", "reason": "not seen"},
+                {"id": "later", "verdict": "fail", "basis": "unchecked"}]
+        lines = ["- first: Works. Observed: broken",
+                 "- maybe: Moves. Could not be confirmed (not seen); report this as unverified rather than claiming it passed."]
+        for response in ({"lines": lines, "unchecked": ["later"]}, None, {"lines": lines, "unchecked": [1]}):
+            with (self.subTest(response=response),
+                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request",
+                               side_effect=lambda _, operation, payload:
+                               response if operation == "page-verify-failure-lines" else None) as request):
+                result = verify.feedback_text(rows)
+                self.assertIn("\n".join(lines), result)
+                self.assertIn("Not checked yet because a basic check failed: later.", result)
+                request.assert_any_call("--completion-probe", "page-verify-failure-lines", {"results": rows})
+
+    def test_standard_ux_coverage_adds_only_missing_applicable_menu_items(self):
+        rules = [[row["applies"], row["covered"], row.get("excludes", "")] for row in MENU_ITEMS]
+        for request_text, items, flags in (
+            ("TAKE-OFF and orbit", [], [True, True]),
+            ("Rocket takeoff over a panorama", [], [False, False]),
+            ("take\noff", [], [False, False]),
+            ("Landing and mouse", [{"id": "pitch", "claim": "Already covers pointer."}], [False, False]),
+        ):
+            for response in ({"flags": flags}, None, {"flags": [1, False]}):
+                with (self.subTest(request_text=request_text, response=response),
+                      patch.object(verify_evidence.NativeProbe, "request", return_value=response) as request):
+                    result = ensure_menu_items(request_text, items)
+                    self.assertEqual([row["id"] for row in items] +
+                                     [row["id"] for row, enabled in zip(MENU_ITEMS, flags) if enabled],
+                                     [row["id"] for row in result])
+                    request.assert_called_once_with("--completion-probe", "page-verify-menu-coverage", {
+                        "request": request_text,
+                        "observed": " ".join(f"{row['id']} {row['claim']}" for row in items).lower(),
+                        "rules": rules,
+                    })
+
+    def test_pointer_occlusion_preserves_group_order_and_python_repr(self):
+        text = {"caption": "it's hidden\n"}
+        hit = {"reaches": False, "invisible": True, "x": 2, "y": 3, "by": "div", "text": text}
+        evidence = {
+            "inputProbes": {"primary": [hit, {"invisible": True}]},
+            "mobileInputProbes": {"canvasRunning": {**hit, "reaches": None, "x": 4}},
+        }
+        expected = [f"desktop primary: input at (2,3) for the main action lands on invisible <div> {text!r}",
+                    f"mobile canvasRunning: input at (4,3) for the scene lands on invisible <div> {text!r}"]
+        for response in ({"indices": [[0], [], [], [], [], [0]]}, None,
+                         {"indices": [[2], [], [], [], [], [0]]}):
+            with (self.subTest(response=response),
+                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=response) as request):
+                self.assertEqual(expected, verify.invisible_blockers(evidence))
+                request.assert_called_once_with("--completion-probe", "page-verify-pointer-occlusion", {
+                    "groups": [[{"reaches": False, "invisible": True}, {"reaches": True, "invisible": True}],
+                               [], [], [], [], [{"reaches": None, "invisible": True}]],
+                })
+
+    def test_derived_checklist_validates_native_shape_and_keeps_python_defaults(self):
+        raw = [{"id": "Show -- Progress!", "claim": "🧪" * 301, "evidence": ["unknown"]},
+               {"id": "missing claim"}]
+        derived = {"id": "show----progress", "claim": "🧪" * 300, "phase": "any",
+                   "evidence": ["screenshots"], "source": "derived"}
+        for reply in ({"rows": [derived]}, None, {"rows": [{}]},
+                      {"rows": [{**derived, "evidence": ["unknown"]}]}):
+            with (self.subTest(reply_kind=type(reply).__name__),
+                  patch.object(verify_evidence.NativeProbe, "request",
+                               side_effect=lambda _, operation, payload:
+                               reply if operation == "page-verify-checklist-items" else None) as request):
+                items = verify.derive_checklist("Show progress.", ask=lambda *a, **k: json.dumps(raw))
+                self.assertEqual([derived], [item for item in items if item["source"] == "derived"])
+                request.assert_any_call(
+                    "--completion-probe", "page-verify-checklist-items", {"items": raw})
+
+    def test_observer_error_recognition_retains_first_unverified_observer_failure(self):
+        expected = "observer failed: no captured frames"
+        rows = [{"verdict": "fail", "basis": "contradicted", "reason": "observer failed: not unverified"},
+                {"verdict": "fail", "basis": "unverified", "reason": "missing evidence"},
+                {"verdict": "fail", "basis": "unverified", "reason": expected},
+                {"verdict": "fail", "basis": "unverified", "reason": "observer failed: later"}]
+        for reply in ({"reason": expected}, None, {"reason": False}, {"reason": expected, "extra": 1}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                self.assertEqual(expected, verify.observer_error_reason(rows))
+                request.assert_called_once_with(
+                    "--completion-probe", "page-verify-observer-error", {"results": rows})
+
     def test_judge_prompt_uses_timeline_projection_with_exact_fallback(self):
         evidence = {"timeline": [
             {"t": 0, "text": None}, {"t": 0.5, "text": "🧪" * 161},

@@ -52,6 +52,12 @@ mod hq_lead_wait_observe;
 mod skill_backlog;
 #[path = "skill_catalog.rs"]
 mod skill_catalog;
+#[path = "skill_curator_latest_gaps.rs"]
+mod skill_curator_latest_gaps;
+#[path = "skill_curator_recurrence.rs"]
+mod skill_curator_recurrence;
+#[path = "skill_curator_probe.rs"]
+mod skill_curator_probe;
 #[path = "hq_report_run_id.rs"]
 mod hq_report_run_id;
 #[path = "hq_report_assembly.rs"]
@@ -217,6 +223,26 @@ mod loop_budget;
 mod loop_enrollment_config;
 #[path = "loop_input_verification.rs"]
 mod loop_input_verification;
+#[path = "loop_candidate_acceptance.rs"]
+mod loop_candidate_acceptance;
+#[path = "loop_frozen_selection.rs"]
+mod loop_frozen_selection;
+#[path = "unittest_discovery_validation.rs"]
+mod unittest_discovery_validation;
+#[path = "unittest_named_validation.rs"]
+mod unittest_named_validation;
+#[path = "loop_scan_consistency.rs"]
+mod loop_scan_consistency;
+#[path = "repair_command_eligibility.rs"]
+mod repair_command_eligibility;
+#[path = "observed_test_history.rs"]
+mod observed_test_history;
+#[path = "observed_test_shell_chain.rs"]
+mod observed_test_shell_chain;
+#[path = "repair_target_owner.rs"]
+mod repair_target_owner;
+#[path = "active_verify_batch.rs"]
+mod active_verify_batch;
 #[path = "loop_unittest_observation.rs"]
 mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
@@ -419,8 +445,16 @@ impl CompletionProcess {
                 | "page-verify-blocking-flags"
                 | "page-verify-screenshot-sample"
                 | "page-verify-timeline-text"
-                | "page-verify-code-citation-flags"),
+                | "page-verify-code-citation-flags"
+                | "page-verify-checklist-items"
+                | "page-verify-observer-error"
+                | "page-verify-failure-lines"
+                | "page-verify-menu-coverage"
+                | "page-verify-pointer-occlusion"),
             ) => crate::page_verify_offline::probe(operation, &payload),
+            Some(
+                operation @ ("grok-session-totals" | "grok-cached-windows" | "grok-limit-marker"),
+            ) => crate::grok_offline_decisions::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
@@ -429,6 +463,9 @@ impl CompletionProcess {
             Some("finish-ambiguity-evidence") => finish_evidence_phrases::missing(&payload, 1),
             Some("finish-alignment-evidence") => finish_evidence_phrases::missing(&payload, 4),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
+            Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
+                skill_curator_probe::project(operation, &payload)
+            }
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
@@ -469,7 +506,11 @@ impl CompletionProcess {
             Some("figma-visibility-inventory") => crate::figma_process::FigmaProcess::visibility_inventory(&payload, &root),
             Some(operation @ ("figma-named-fill" | "figma-named-text" | "figma-named-effect"
                 | "figma-render-group" | "figma-render-fallbacks" | "figma-render-propagate"
+                | "figma-nodes-partition" | "figma-render-cap"
                 | "figma-flow-edges" | "figma-bundle-projection")) => crate::figma_process::FigmaProcess::extraction(operation, &payload, &root),
+            Some(operation @ ("figma-asset-signature" | "figma-retry-delay" | "figma-render-node-id")) => {
+                crate::figma_process::FigmaProcess::prepared_input(operation, &payload, &root)
+            }
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
             Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),
@@ -484,6 +525,17 @@ impl CompletionProcess {
             Some("loop-unittest-observation") => loop_unittest_observation::verify(&payload),
             Some("loop-verify-scope") => loop_input_verification::verify(&payload, false),
             Some("loop-verify-restored") => loop_input_verification::verify(&payload, true),
+            Some("loop-verify-candidate") => loop_candidate_acceptance::verify(&payload),
+            Some("loop-frozen-verifier-selection") => loop_frozen_selection::select(&payload),
+            Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
+            Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
+            Some("loop-double-scan-consistency") => loop_scan_consistency::compare(&payload),
+            Some("repair-command-eligibility") => repair_command_eligibility::validate(&payload),
+            Some("observed-test-shell-chain") => observed_test_shell_chain::classify(&payload),
+            Some("observed-test-diagnostic") => observed_test_history::decide(&payload, false),
+            Some("observed-test-promotion") => observed_test_history::decide(&payload, true),
+            Some("repair-target-owner") => repair_target_owner::select(&payload),
+            Some("active-verify-batch") => active_verify_batch::plan(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
             Some("maintenance-retention") => maintenance_retention::MaintenanceRetention::plan(&payload),

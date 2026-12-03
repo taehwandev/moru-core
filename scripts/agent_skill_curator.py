@@ -1,6 +1,7 @@
 """Deterministic, token-free curation of structured skill observations."""
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from agent_skill_state import (
     valid_candidate_record,
 )
 from agent_state_lock import state_lock
+from support.native_probe_transport import NativeProbe
 
 
 MAX_CURATED_GROUPS = 100
@@ -68,12 +70,58 @@ def _observed_gap_types(observations: list[dict[str, Any]]) -> list[str]:
     return _bounded_gap_types(_observed_gap_type_set(observations))
 
 
+def _latest_gap_metadata(
+    observations: list[dict[str, Any]],
+) -> list[tuple[int | None, str, str]] | None:
+    """Prepare metadata only. Unsupported history stays on the Python path."""
+    rows = []
+    ordered = False
+    for item in observations:
+        order = item.get("candidate_order")
+        if order is not None and (type(order) is not int or not 1 <= order < 2**64):
+            return None
+        ordered = ordered or order is not None
+        rows.append((order, item))
+    metadata = []
+    for order, item in rows:
+        timestamp = ""
+        if not ordered:
+            timestamp = item.get("created_at") or ""
+            if timestamp and not _canonical_gap_timestamp(timestamp):
+                return None
+        gap = str(item.get("gap_type") or "").strip()
+        metadata.append((order, timestamp, gap if safe_slug(gap) else ""))
+    return metadata
+
+
+def _canonical_gap_timestamp(value: object) -> bool:
+    if not isinstance(value, str) or len(value) not in {25, 32} or not value.endswith("+00:00"):
+        return False
+    try:
+        return datetime.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
 def _latest_gap_types(observations: list[dict[str, Any]]) -> list[str]:
     """Return safe gaps from the newest occurrence so active follow-up can advance.
 
     New observations carry a candidate-local order because wall-clock timestamps
     may tie. Historical observations fall back to their existing timestamps.
     """
+
+    if NativeProbe.available():
+        metadata = _latest_gap_metadata(observations)
+        if metadata is not None:
+            reply = NativeProbe.request(
+                "--completion-probe", "skill-curator-latest-gaps", {"rows": metadata}
+            )
+            gaps = reply.get("gaps") if reply and set(reply) == {"gaps"} else None
+            if isinstance(gaps, list):
+                admitted = {gap for _, _, gap in metadata if gap}
+                if all(isinstance(gap, str) and gap in admitted for gap in gaps):
+                    if gaps == sorted(set(gaps)):
+                        return gaps
 
     orders = [
         value
@@ -130,6 +178,21 @@ def _covers_gaps(payload: dict[str, Any], gap_types: set[str]) -> bool:
     return gap_types.issubset(candidate_gap_types(payload))
 
 
+def _terminal_recurrence_metadata(
+    admitted: list[dict[str, Any]], gap_types: set[str]
+) -> tuple[list[tuple[str, list[str]]], list[str]] | None:
+    """Project records only after Python admission. Paths stay with the caller."""
+    if any(not safe_slug(gap) or gap != gap.strip() for gap in gap_types):
+        return None
+    records = []
+    for payload in admitted:
+        status = payload.get("status")
+        if status not in ("no_change", "applied", "rejected"):
+            return None
+        records.append((status, sorted(candidate_gap_types(payload))))
+    return records, sorted(gap_types)
+
+
 def _terminal_reopen_path(
     root: Path,
     compatible_candidates: set[str],
@@ -158,6 +221,25 @@ def _terminal_reopen_path(
         for candidate, _path, payload in completed
     ):
         return None, "unreadable_completed_record"
+    if NativeProbe.available():
+        metadata = _terminal_recurrence_metadata(
+            [payload for _id, _path, payload in completed], gap_types
+        )
+        if metadata is not None:
+            records, gaps = metadata
+            reply = NativeProbe.request(
+                "--completion-probe", "skill-curator-recurrence",
+                {"records": records, "gaps": gaps},
+            )
+            verdict = reply.get("verdict") if reply and set(reply) == {"verdict"} else None
+            if verdict == "closed_review_no_new_gap" and completed:
+                return None, verdict
+            if verdict == "reopen_single" and len(completed) == 1:
+                return completed[0][1], ""
+            if verdict == "ambiguous_completed_aliases" and len(completed) > 1:
+                return None, verdict
+            if verdict == "no_completed_record" and not completed:
+                return None, ""
     if any(
         _covers_gaps(payload, gap_types) for _id, _path, payload in completed
     ):

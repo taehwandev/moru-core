@@ -6,12 +6,29 @@ import threading
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest.mock import patch
 
 
 TOOL_DIR = Path(__file__).resolve().parents[1] / "scripts" / "figma-handoff"
 sys.path.insert(0, str(TOOL_DIR))
 
 from figma_render import FigmaRenderer
+
+
+class RenderNodeAdmissionTests(unittest.TestCase):
+    def test_prepared_ascii_admission_and_unicode_fallback(self) -> None:
+        from figma_render import _valid_node_id
+
+        with patch("figma_render.extraction_rows", return_value=[False]) as probe:
+            self.assertFalse(_valid_node_id("I01:2;3:4"))
+            self.assertEqual(probe.call_args.args[:2], ("figma-render-node-id", ["I01:2;3:4"]))
+            probe.reset_mock()
+            self.assertTrue(_valid_node_id("١:２"))
+            self.assertFalse(_valid_node_id("²:２"))
+            probe.assert_not_called()
+            probe.return_value = [1]
+            self.assertTrue(_valid_node_id("I01:2;3:4"))
+            self.assertFalse(_valid_node_id("1:2\n"))
 
 
 class _RenderApi:
@@ -42,6 +59,43 @@ class _RenderApi:
 
 
 class FigmaRendererTests(unittest.TestCase):
+    def test_cap_applies_to_ordered_representatives_with_or_without_probe(self) -> None:
+        candidates = [
+            {"id": "1:3", "dedupKey": "shared"},
+            {"id": "1:4", "dedupKey": "shared"},
+            {"id": "1:5"},
+            {"id": "1:6"},
+        ]
+        for cap, retained in ((None, 3), (8, 3), (2, 2), (0, 0), (-1, 2)):
+            for probe_available in (False, True):
+                with self.subTest(cap=cap, probe_available=probe_available):
+                    with tempfile.TemporaryDirectory() as temporary:
+                        output, raw = self._directories(temporary)
+                        api = _RenderApi()
+
+                        def probe(operation, payload, _source):
+                            if operation == "figma-render-cap":
+                                self.assertEqual(payload, [3, cap])
+                                if probe_available:
+                                    return [retained]
+                            return None
+
+                        warnings = []
+                        with patch("figma_render.extraction_rows", side_effect=probe):
+                            result = FigmaRenderer(api).render_assets(
+                                "file", candidates, output, raw, warnings, max_assets=cap
+                            )
+                        self.assertEqual(list(api.formats_by_id), ["1:3", "1:5", "1:6"][:retained])
+                        self.assertEqual(set(result), set(["1:3", "1:5", "1:6"][:retained])
+                                         | ({"1:4"} if retained else set()))
+                        if cap is not None and cap < 3:
+                            self.assertEqual(warnings, [
+                                f"Asset cap reached: rendered {cap} of 3 unique assets "
+                                f"(--max-assets={cap}); {3 - cap} skipped."
+                            ])
+                        else:
+                            self.assertEqual(warnings, [])
+
     def _directories(self, temporary: str) -> tuple[Path, Path]:
         output = Path(temporary) / "assets"
         raw = Path(temporary) / "raw"

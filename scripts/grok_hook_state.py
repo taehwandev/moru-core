@@ -1,7 +1,7 @@
 """Per-session state for the Grok hook adapter: process-session records and queued guidance.
 
-Owner: Grok hook state under ~/.moru/grok-hook. Allowed imports: stdlib and
-agent_run_owner (process identity). Forbidden imports: gate policy, registry and
+Owner: Grok hook state under ~/.moru/grok-hook. Allowed imports: stdlib and the
+private native probe transport. Forbidden imports: gate policy, registry and
 lifecycle writers. Callers/tests: grok_hook_adapter; agent_runtime_identity reads the
 process record by path; tests/test_grok_hook_adapter.py. Verification:
 python3 -m unittest tests.test_grok_hook_adapter.
@@ -12,6 +12,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+
+from support.native_probe_transport import NativeProbe
 
 RUNTIME = "grok"
 
@@ -141,6 +143,14 @@ def rate_limit_marker(*, now: float) -> dict:
     except (OSError, ValueError):
         return {}
     at = data.get("at") if isinstance(data, dict) else None
+    result = None
+    if isinstance(data, dict) and all(type(value) is not int or abs(value) < 2**53 for value in (at, now)):
+        result = NativeProbe.request("--completion-probe", "grok-limit-marker", {
+            "now": now, "max_age": RATE_LIMIT_MAX_AGE_SECONDS,
+            "at": at if type(at) in (int, float) else None,
+        })
+    if result is not None and set(result) == {"valid"} and type(result["valid"]) is bool:
+        return data if result["valid"] else {}
     if isinstance(at, bool) or not isinstance(at, (int, float)) or now - at > RATE_LIMIT_MAX_AGE_SECONDS:
         return {}
     return data

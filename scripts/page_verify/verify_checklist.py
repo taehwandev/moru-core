@@ -7,6 +7,7 @@ import os
 import re
 
 from verify_backend import chat
+from verify_evidence import native_flags, native_rows
 
 DERIVE_MODEL = os.environ.get("MORU_VERIFY_DERIVE_MODEL", "openai/gpt-5.4")
 GENERIC_ITEMS = [
@@ -57,12 +58,26 @@ def parse_array(text: str) -> list:
     return value
 
 
+_EVIDENCE_KINDS = {"screenshots", "text", "console", "code"}
+
+
 def clean_items(raw: list) -> list[dict]:
+    if type(raw) is list and raw:
+        native = native_rows("page-verify-checklist-items", {"items": raw})
+        if native is not None and len(native) <= 10 and all(
+            set(row) == {"id", "claim", "phase", "evidence", "source"}
+            and all(type(row[key]) is str for key in ("id", "claim", "phase"))
+            and row["source"] == "derived"
+            and type(row["evidence"]) is list and row["evidence"]
+            and all(type(kind) is str and kind in _EVIDENCE_KINDS for kind in row["evidence"])
+            for row in native
+        ):
+            return native
     items = []
     for entry in raw:
         if not isinstance(entry, dict) or not entry.get("id") or not entry.get("claim"):
             continue
-        evidence = [e for e in entry.get("evidence", []) if e in {"screenshots", "text", "console", "code"}]
+        evidence = [e for e in entry.get("evidence", []) if e in _EVIDENCE_KINDS]
         items.append({"id": re.sub(r"[^a-z0-9-]+", "-", str(entry["id"]).lower()).strip("-")[:48],
                       "claim": str(entry["claim"])[:300], "phase": str(entry.get("phase") or "any"),
                       "evidence": evidence or ["screenshots"], "source": "derived"})
@@ -96,9 +111,16 @@ def ensure_menu_items(request: str, items: list[dict]) -> list[dict]:
     """
 
     have = " ".join(f"{i['id']} {i['claim']}" for i in items).lower()
-    extra = [{k: m[k] for k in ("id", "claim", "phase", "evidence", "source")} for m in MENU_ITEMS
-             if re.search(m["applies"], request, re.I) and not re.search(m["covered"], have)
-             and not (m.get("excludes") and re.search(m["excludes"], request, re.I))]
+    flags = native_flags("page-verify-menu-coverage", {
+        "request": request, "observed": have,
+        "rules": [[row["applies"], row["covered"], row.get("excludes", "")] for row in MENU_ITEMS],
+    }, len(MENU_ITEMS)) if type(request) is str else None
+    if flags is None:
+        flags = [bool(re.search(m["applies"], request, re.I) and not re.search(m["covered"], have)
+                      and not (m.get("excludes") and re.search(m["excludes"], request, re.I)))
+                 for m in MENU_ITEMS]
+    extra = [{k: m[k] for k in ("id", "claim", "phase", "evidence", "source")}
+             for m, include in zip(MENU_ITEMS, flags) if include]
     return [*items, *extra]
 
 

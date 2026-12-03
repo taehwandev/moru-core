@@ -45,6 +45,7 @@ def _process_environment(protocol, operation):
     hq_decision_cli = (protocol, operation) == ("--completion-probe", "hq-decision-cli")
     isolated_completion = protocol == "--completion-probe" and operation in {
         "app-worker-available", "skill-backlog-summary",
+        "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
         "dispatch-verification-classify", "dispatch-verification-spec",
         "parallel-plan-validate", "runtime-adapter-validate",
         "finish-ambiguity-evidence", "finish-alignment-evidence",
@@ -53,21 +54,34 @@ def _process_environment(protocol, operation):
         "page-verify-citation-flags", "page-verify-blocking-flags",
         "page-verify-screenshot-sample",
         "page-verify-timeline-text", "page-verify-code-citation-flags",
+        "page-verify-checklist-items", "page-verify-observer-error",
+        "page-verify-failure-lines", "page-verify-menu-coverage", "page-verify-pointer-occlusion",
         "loop-enrollment-config", "loop-unittest-observation",
         "loop-verify-scope", "loop-verify-restored",
+        "loop-verify-candidate", "loop-frozen-verifier-selection",
+        "unittest-discovery-validate", "unittest-named-validate",
+        "loop-double-scan-consistency", "repair-command-eligibility",
+        "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
+        "repair-target-owner", "active-verify-batch",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
+        "skill-curator-latest-gaps", "skill-curator-recurrence",
         "hq-decision-cli", "figma-summary-schema", "figma-target", "figma-plan", "figma-bundle-manifest", "figma-bundle-prepare", "figma-smoke-analysis", "figma-smoke-frames", "figma-smoke-verdict", "figma-smoke-result", "figma-smoke-file-result",
         "figma-prototype-interactions", "figma-variables", "figma-component-catalog",
         "figma-component-blueprints", "figma-referenced-styles",
         "figma-asset-candidates", "figma-asset-inventory",
+        "figma-asset-signature", "figma-retry-delay", "figma-render-node-id",
         "figma-screen-dimensions", "figma-layout-metrics", "figma-layout-nodes", "figma-visibility-inventory",
         "figma-text-styles", "figma-text-runs",
         "figma-paint-candidates",
         "figma-named-fill", "figma-named-text", "figma-named-effect",
+        "figma-nodes-partition", "figma-render-cap",
         "figma-render-group", "figma-render-fallbacks", "figma-render-propagate",
         "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
     }
-    if isolated_completion or protocol == "--review-packet-probe" or (protocol, operation) == ("--decision-cache-probe", "encode-request"):
+    isolated_setup = protocol == "--setup-probe" and operation in {
+        "managed-marker-decision", "workflow-profile-diff", "scheduler-health",
+    }
+    if isolated_completion or isolated_setup or protocol == "--review-packet-probe" or (protocol, operation) == ("--decision-cache-probe", "encode-request"):
         # Keep source and environment guard inputs but omit ambient credentials.
         python_env = {"PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONUTF8"}
         if any(key.startswith(("PYTHON", "_PYTHON")) and key not in python_env for key in env):

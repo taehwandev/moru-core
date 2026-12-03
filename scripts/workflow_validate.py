@@ -122,8 +122,10 @@ def validate_route_contracts() -> list[str]:
     reading_bytes: dict[str, int] = {}
     failures.extend(validate_spill_label_contracts(set(COMMANDS)))
 
-    for command in COMMANDS:
-        route = resolve_docs(command, None, [], request_classified=True)
+    routes = {command: resolve_docs(command, None, [], request_classified=True) for command in COMMANDS}
+    expected = {command: _expected_route_contract(command) for command in routes}
+    checked = _probe_route_contracts(routes, expected)
+    for command, route in routes.items():
         if command in SCOPE_CHANGE_LIFECYCLE_COMMANDS:
             for doc in route["required_docs"]:
                 reading_bytes[doc] = reading_bytes.get(doc, 0) + doc_size(ROOT, doc)
@@ -141,10 +143,10 @@ def validate_route_contracts() -> list[str]:
         for failure in validate_parallel_execution_plan(route.get("parallel_execution"), route["gates"]):
             failures.append(f"{command}: {failure}")
 
-        expected_gates = route_gates(command)
-        if command not in REQUEST_INTAKE_EXEMPT_COMMANDS:
-            expected_gates = ["request intake", *expected_gates]
-        if route["gates"] != expected_gates:
+        expected_gates, expected_hook_names, expected_review_required = expected[command]
+        native = checked.get(command)
+        gates_match = native["gates_match"] if native is not None else route["gates"] == expected_gates
+        if not gates_match:
             failures.append(f"{command}: route gates do not match profile gates")
         for gate in automatic_gates(command):
             if gate not in route["gates"]:
@@ -157,33 +159,28 @@ def validate_route_contracts() -> list[str]:
             failures.append(f"{command}: route hooks must be a list")
             hooks = []
         hook_names = [hook.get("hook") for hook in hooks if isinstance(hook, dict)]
-        expected_hook_names = ["start", "review"]
-        if command in RETROSPECTIVE_CHECK_COMMANDS:
-            expected_hook_names.extend(
-                [
-                    SKILL_FEEDBACK_HOOK,
-                    SKILL_DRAFT_HOOK,
-                    SKILL_CURATE_HOOK,
-                    SKILL_REVIEW_HOOK,
-                    SKILL_MAINTENANCE_HOOK,
-                ]
-            )
-        expected_hook_names.append("finish")
-        if hook_names != expected_hook_names:
-            failures.append(f"{command}: route hooks must be {', '.join(expected_hook_names)}")
         hook_required = {
             hook.get("hook"): hook.get("required")
             for hook in hooks
             if isinstance(hook, dict)
         }
-        if hook_required.get("start") is not True:
+        hooks_match, start_required, finish_required, review_matches = (
+            native["hooks"] if native is not None else (
+                hook_names == expected_hook_names,
+                hook_required.get("start") is True,
+                hook_required.get("finish") is True,
+                hook_required.get("review") is expected_review_required,
+            )
+        )
+        if not hooks_match:
+            failures.append(f"{command}: route hooks must be {', '.join(expected_hook_names)}")
+        if not start_required:
             failures.append(f"{command}: start hook must be required")
-        if hook_required.get("finish") is not True:
+        if not finish_required:
             failures.append(f"{command}: finish hook must be required")
         if command in RETROSPECTIVE_CHECK_COMMANDS:
             failures.extend(_retrospective_policy_failures(command, route, hook_required))
-        expected_review_required = command in REVIEW_HOOK_REQUIRED_COMMANDS
-        if hook_required.get("review") is not expected_review_required:
+        if not review_matches:
             failures.append(
                 f"{command}: review hook required state must be {expected_review_required}"
             )
@@ -206,17 +203,72 @@ def validate_route_contracts() -> list[str]:
             failures.append(f"{command}: gate_ledger length does not match gates")
             continue
 
-        for gate, item in zip(route["gates"], ledger):
-            if item["gate"] != gate:
+        for i, (gate, item) in enumerate(zip(route["gates"], ledger)):
+            mismatch = native["ledger"][i] if native is not None else (
+                (item["gate"] != gate)
+                | ((item["status"] != "not_started") << 1)
+                | ((item["signal"] != "") << 2)
+                | ((item["evidence"] != "") << 3)
+            )
+            if mismatch & 1:
                 failures.append(f"{command}: ledger gate `{item['gate']}` does not match `{gate}`")
-            if item["status"] != "not_started":
+            if mismatch & 2:
                 failures.append(f"{command}: initial ledger status for `{gate}` must be not_started")
-            if item["signal"] != "":
+            if mismatch & 4:
                 failures.append(f"{command}: initial ledger signal for `{gate}` must be empty")
-            if item["evidence"] != "":
+            if mismatch & 8:
                 failures.append(f"{command}: initial ledger evidence for `{gate}` must be empty")
 
     return failures + reading_budget_failures(reading_bytes)
+
+
+def _expected_route_contract(command):
+    gates = route_gates(command)
+    if command not in REQUEST_INTAKE_EXEMPT_COMMANDS:
+        gates = ["request intake", *gates]
+    hooks = ["start", "review"]
+    if command in RETROSPECTIVE_CHECK_COMMANDS:
+        hooks.extend([SKILL_FEEDBACK_HOOK, SKILL_DRAFT_HOOK, SKILL_CURATE_HOOK,
+                      SKILL_REVIEW_HOOK, SKILL_MAINTENANCE_HOOK])
+    return gates, [*hooks, "finish"], command in REVIEW_HOOK_REQUIRED_COMMANDS
+
+
+def _probe_route_contracts(routes, expected):
+    if not routes or len(routes) > 64:
+        return {}
+    rows = []
+    for command, route in routes.items():
+        gates, ledger = route.get("gates"), route.get("gate_ledger")
+        hooks = route.get("hooks")
+        if not isinstance(gates, list) or not isinstance(ledger, list) or not isinstance(hooks, list):
+            return {}
+        if any(not isinstance(item, dict) for item in ledger):
+            return {}
+        expected_gates, expected_hooks, review_required = expected[command]
+        rows.append({
+            "gates": gates, "expected_gates": expected_gates,
+            "hooks": [[hook.get("hook"), hook.get("required")] for hook in hooks if isinstance(hook, dict)],
+            "expected_hooks": expected_hooks, "review_required": review_required,
+            "ledger": [[item.get(key) for key in ("gate", "status", "signal", "evidence")] for item in ledger],
+        })
+    reply = NativeProbe.request("--workflow-query-probe", "route-initial-contracts", {"routes": rows})
+    if reply is None or set(reply) != {"routes"}:
+        return {}
+    results = reply["routes"]
+    if not isinstance(results, list) or len(results) != len(rows):
+        return {}
+    for row, payload in zip(results, rows):
+        if (
+            not isinstance(row, dict) or set(row) != {"gates_match", "hooks", "ledger"}
+            or type(row["gates_match"]) is not bool
+            or not isinstance(row["hooks"], list) or len(row["hooks"]) != 4
+            or any(type(item) is not bool for item in row["hooks"])
+            or not isinstance(row["ledger"], list)
+            or len(row["ledger"]) != min(len(payload["gates"]), len(payload["ledger"]))
+            or any(type(item) is not int or not 0 <= item <= 15 for item in row["ledger"])
+        ):
+            return {}
+    return dict(zip(routes, results))
 
 
 def reading_budget_failures(reading_bytes: dict[str, int]) -> list[str]:
@@ -261,34 +313,42 @@ def _retrospective_policy_failures(
     hook_required: dict[Any, Any],
 ) -> list[str]:
     """Check the retrospective hooks and the skill follow-up contract."""
-    failures: list[str] = []
-    for hook_name in (
+    optional_hooks = (
         SKILL_FEEDBACK_HOOK,
         SKILL_CURATE_HOOK,
         SKILL_REVIEW_HOOK,
         SKILL_MAINTENANCE_HOOK,
-    ):
-        if hook_required.get(hook_name) is not False:
-            failures.append(f"{command}: {hook_name} hook must be optional")
+    )
     feedback_policy = route.get("skill_feedback") or {}
-    if feedback_policy.get("enabled") is not True:
-        failures.append(f"{command}: retrospective skill feedback must be enabled")
-    if feedback_policy.get("evaluation_required") is not True:
-        failures.append(f"{command}: retrospective evaluation must be required")
-    if feedback_policy.get("evaluation_gate") != RETROSPECTIVE_CHECK_GATE:
-        failures.append(f"{command}: retrospective evaluation gate is invalid")
-    if feedback_policy.get("blocking") is not True:
-        failures.append(
-            f"{command}: reusable-gap skill-document follow-up must block finish"
-        )
-    if feedback_policy.get("blocking_scope") != "reusable_gap_same_closeout":
-        failures.append(
-            f"{command}: skill follow-up blocking scope must be reusable_gap_same_closeout"
-        )
-    if feedback_policy.get("threshold_followup_required") is not True:
-        failures.append(
-            f"{command}: current threshold candidate must require explicit follow-up"
-        )
+    flags = [hook_required.get(name) for name in optional_hooks]
+    keys = ("enabled", "evaluation_required", "evaluation_gate", "blocking", "blocking_scope",
+            "threshold_followup_required")
+    values = [feedback_policy.get(key) for key in keys]
+    reply = NativeProbe.request("--workflow-query-probe", "retrospective-policy", {
+        "optional_hooks": flags, "feedback": values,
+        "evaluation_gate": RETROSPECTIVE_CHECK_GATE, "blocking_scope": "reusable_gap_same_closeout",
+    })
+    invalid = reply.get("invalid") if reply is not None and set(reply) == {"invalid"} else None
+    if not (
+        isinstance(invalid, list)
+        and all(type(i) is int and 0 <= i < 10 for i in invalid)
+        and invalid == sorted(set(invalid))
+    ):
+        passed = [flag is False for flag in flags] + [
+            values[0] is True, values[1] is True, values[2] == RETROSPECTIVE_CHECK_GATE,
+            values[3] is True, values[4] == "reusable_gap_same_closeout", values[5] is True,
+        ]
+        invalid = [i for i, valid in enumerate(passed) if not valid]
+    messages = [
+        *(f"{name} hook must be optional" for name in optional_hooks),
+        "retrospective skill feedback must be enabled",
+        "retrospective evaluation must be required",
+        "retrospective evaluation gate is invalid",
+        "reusable-gap skill-document follow-up must block finish",
+        "skill follow-up blocking scope must be reusable_gap_same_closeout",
+        "current threshold candidate must require explicit follow-up",
+    ]
+    failures = [f"{command}: {messages[i]}" for i in invalid]
     failures.extend(_threshold_followup_contradictions(command, route, feedback_policy))
     return failures
 

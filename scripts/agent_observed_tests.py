@@ -2,7 +2,7 @@
 
 Owner: runtime-observed test verification for the `tests` gate.
 Allowed imports: stdlib, agent_execution_capsule_state.atomic_write_json,
-agent_finish_gate_doc_test_validators (TEST_PASSED_PHRASES, _has_falsifiable_result).
+agent_finish_gate_doc_test_validators and guarded local native probes.
 Forbidden imports: shell execution of user tests, network access, or mutation
 of project source files.
 Callers/tests: claude_continuation_hook.post_mutation, agent-finish-check,
@@ -30,6 +30,7 @@ from agent_finish_gate_doc_test_validators import (
     TEST_PASSED_PHRASES,
     _has_falsifiable_result,
 )
+from support.native_probe_transport import NativeProbe
 
 
 OBSERVED_TESTS_FILENAME = "observed-tests.json"
@@ -158,6 +159,15 @@ def is_test_or_check_command(command: str) -> bool:
     segments = _split_shell_segments(command.strip()) if command.strip() else None
     if not segments:
         return False
+    if len(segments) <= 128 and NativeProbe.available():
+        facts = [
+            {"test": _segment_is_test_command(tokens), "pipefail": _enables_pipefail(tokens),
+             "nonempty": bool(tokens), "operator": operator}
+            for tokens, operator in segments
+        ]
+        native = NativeProbe.request("--completion-probe", "observed-test-shell-chain", {"segments": facts})
+        if native is not None and set(native) == {"eligible"} and type(native["eligible"]) is bool:
+            return native["eligible"]
     pipefail = False
     saw_test = False
     for idx, (tokens, op) in enumerate(segments):
@@ -287,6 +297,20 @@ def _is_explained_skip(test_evidence: str) -> bool:
     return any(p in text for p in _SKIP_PHRASES) and any(p in text for p in _EXPLAINED_SKIP_PHRASES)
 
 
+def _observation_probe(operation: str, entries: list[dict], fingerprint: str):
+    # The probe sees comparison results only, never commands or fingerprints.
+    if len(entries) > MAX_OBSERVED_ENTRIES or not NativeProbe.available():
+        return None, []
+    rows = [[entry.get("worktree_fingerprint") == fingerprint, entry.get("exit_code") == 0]
+            for entry in entries]
+    return NativeProbe.request("--completion-probe", operation, {"rows": rows}), rows
+
+
+def _current_index(index, rows: list[list[bool]]) -> bool:
+    return (type(index) is int and 0 <= index < len(rows) and rows[index][0]
+            and not any(current for current, _ in rows[index + 1:]))
+
+
 def validate_observed_test_execution(
     evidence_path: Path, project: Path, test_evidence: str, *, ledger_source: str = ""
 ) -> list[str]:
@@ -311,15 +335,29 @@ def validate_observed_test_execution(
     current_fp = worktree_fingerprint(project)
     if not current_fp:
         return ["tests gate could not compute a git worktree fingerprint; verify git status and rerun tests before finish"]
-    current_entries = [i for i in test_entries if i.get("worktree_fingerprint") == current_fp]
-    if not current_entries:
-        if any(i.get("exit_code") == 0 for i in test_entries):
-            return ["tests gate is stale: project files changed after the last observed passing test run; rerun tests on the final worktree before finish"]
+    status, latest = _observed_diagnostic(test_entries, current_fp)
+    if status == "stale":
+        return ["tests gate is stale: project files changed after the last observed passing test run; rerun tests on the final worktree before finish"]
+    if status == "all_failed":
         return ["tests gate claims passing tests, but every observed test command failed (no exit code 0); fix and rerun tests before finish"]
-    latest = current_entries[-1]
-    if latest.get("exit_code") != 0:
+    if status == "failed":
         return [f"tests gate claims passing tests, but the latest observed test command failed (exit code {latest.get('exit_code')}); fix and rerun tests before finish"]
     return []
+
+
+def _observed_diagnostic(entries: list[dict], fingerprint: str) -> tuple[str, dict]:
+    native, rows = _observation_probe("observed-test-diagnostic", entries, fingerprint)
+    if native is not None and set(native) == {"status", "index"}:
+        status, index = native["status"], native["index"]
+        if status in ("passed", "failed") and _current_index(index, rows) and rows[index][1] == (status == "passed"):
+            return status, entries[index]
+        if index is None and status in ("stale", "all_failed"):
+            return status, {}
+    current = [entry for entry in entries if entry.get("worktree_fingerprint") == fingerprint]
+    if not current:
+        return ("stale" if any(entry.get("exit_code") == 0 for entry in entries) else "all_failed"), {}
+    latest = current[-1]
+    return ("passed" if latest.get("exit_code") == 0 else "failed"), latest
 
 
 def promote_observed_test_evidence(evidence_path: Path, project: Path) -> tuple[str | None, list[str]]:
@@ -340,14 +378,25 @@ def promote_observed_test_evidence(evidence_path: Path, project: Path) -> tuple[
     current_fp = worktree_fingerprint(project)
     if not current_fp:
         return None, []
+    native, rows = _observation_probe("observed-test-promotion", test_entries, current_fp)
+    if native is not None and set(native) == {"index"}:
+        index = native["index"]
+        if index is None:
+            return None, []
+        if _current_index(index, rows) and rows[index][1]:
+            return _promotion_text(test_entries[index]), []
     current_entries = [i for i in test_entries if i.get("worktree_fingerprint") == current_fp]
     if not current_entries:
         return None, []
     latest = current_entries[-1]
     if latest.get("exit_code") != 0:
         return None, []
-    cmd = str(latest.get("command") or "observed test").strip()
-    return f"{cmd}: exit 0 (observed on current worktree)", []
+    return _promotion_text(latest), []
+
+
+def _promotion_text(entry: dict) -> str:
+    cmd = str(entry.get("command") or "observed test").strip()
+    return f"{cmd}: exit 0 (observed on current worktree)"
 
 
 def enforce_observed_test_execution(

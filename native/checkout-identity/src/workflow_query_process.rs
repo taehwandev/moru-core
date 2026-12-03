@@ -44,6 +44,27 @@ mod threshold_prose;
 #[path = "workflow_markdown_local_targets.rs"]
 mod markdown_local_targets;
 
+#[path = "workflow_surface_doc_set_refs.rs"]
+mod surface_doc_set_refs;
+
+#[path = "workflow_doc_node_orphans.rs"]
+mod doc_node_orphans;
+
+#[path = "workflow_route_initial_contracts.rs"]
+mod route_initial_contracts;
+
+#[path = "workflow_retrospective_policy.rs"]
+mod retrospective_policy;
+
+#[path = "workflow_spill_label_coverage.rs"]
+mod spill_label_coverage;
+
+#[path = "workflow_raw_document_refs.rs"]
+mod raw_document_refs;
+
+#[path = "workflow_surface_rules_schema.rs"]
+mod surface_rules_schema;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -68,6 +89,13 @@ impl WorkflowQueryProcess {
                         | "strict-card-headings"
                         | "threshold-followup-prose"
                         | "markdown-local-targets"
+                        | "surface-doc-set-refs"
+                        | "guidance-node-orphans"
+                        | "route-initial-contracts"
+                        | "retrospective-policy"
+                        | "static-spill-label-coverage"
+                        | "raw-document-refs"
+                        | "surface-rules-schema"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -103,6 +131,13 @@ impl WorkflowQueryProcess {
                     "strict-card-headings" => strict_card_headings::validate(&payload),
                     "threshold-followup-prose" => threshold_prose::validate(&payload),
                     "markdown-local-targets" => markdown_local_targets::validate(&payload),
+                    "surface-doc-set-refs" => surface_doc_set_refs::validate(&payload),
+                    "guidance-node-orphans" => doc_node_orphans::validate(&payload),
+                    "route-initial-contracts" => route_initial_contracts::validate(payload),
+                    "retrospective-policy" => retrospective_policy::validate(&payload),
+                    "static-spill-label-coverage" => spill_label_coverage::validate(&payload),
+                    "raw-document-refs" => raw_document_refs::extract(&payload),
+                    "surface-rules-schema" => surface_rules_schema::validate(&payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }
