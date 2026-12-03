@@ -8,10 +8,12 @@ the third only for review work; validation rejects nodes a route cannot use.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -135,6 +137,44 @@ class NodeValidationTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding="utf-8")
             return node_graph_failures(root, files, entries)
+
+    def test_node_validator_uses_guarded_probe_contracts_with_fallback(self):
+        a, b = "kmp/nodes/a.md", "kmp/nodes/b.md"
+        files = {
+            a: _node(requires=b, use_when="", skip_when="", body="# Node\n"),
+            b: _node(refines=a),
+        }
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = self._failures(files, (a,))
+        self.assertTrue(any("## Verification" in failure for failure in expected))
+        self.assertIn(f"frontmatter dependency cycle: {a} -> {b} -> {a}", expected)
+        for mode in ("accepted", "deferred", "malformed"):
+            with self.subTest(mode=mode):
+                calls = []
+
+                def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    self.assertEqual("--workflow-query-probe", protocol)
+                    calls.append(operation)
+                    if operation == "guidance-node-anatomy":
+                        self.assertEqual({"header", "body"}, set(payload))
+                        short = payload["body"] == "# Node\n"
+                        result = {"use_when": not short, "skip_when": not short,
+                                  "verification": not short,
+                                  "body_lines": 1 if short else 9}
+                    else:
+                        self.assertEqual("guidance-node-cycles", operation)
+                        self.assertEqual({"edges": {a: [b], b: [a]}}, payload)
+                        result = {"cycles": [[a, b]]}
+                    if mode == "deferred":
+                        return None
+                    if mode == "malformed":
+                        result = {"cycles": [[a, a]]} if operation.endswith("cycles") else {"use_when": 1}
+                    output = json.dumps({"schema_version": 1, "result": result}).encode()
+                    return subprocess.CompletedProcess([], 0, output, b"")
+
+                with patch("workflow_doc_node_rules.NativeProbe._invoke", side_effect=invoke):
+                    self.assertEqual(expected, self._failures(files, (a,)))
+                self.assertEqual(["guidance-node-anatomy"] * 2 + ["guidance-node-cycles"], calls)
 
     def test_reachable_well_formed_node_passes(self) -> None:
         failures = self._failures(
