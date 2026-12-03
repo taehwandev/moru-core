@@ -1,7 +1,7 @@
 """Stable, bounded input identities for one explicit loop-owned file scope.
 
-Owner: loop input capture. Allowed imports: standard library and bounded Git.
-Forbidden: authority, lifecycle/ledger writes, source/Git mutations and checks.
+Owner: loop input identities. Allowed imports: standard library, bounded Git and local native probes.
+Forbidden: authority, lifecycle/ledger writes, source/Git mutations and test execution.
 Callers/tests: LoopRun and loop checker; test_agent_loop_inputs.
 Verification: the focused input scope, drift and restoration scenarios.
 """
@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 from support.bounded_git import stream_stall_guard
+from support.native_probe_transport import NativeProbe
 
 
 _MAX_FILES = 5_000
@@ -24,6 +25,9 @@ _MAX_BYTES = 256 * 1024 * 1024
 _MAX_FILE_BYTES = 32 * 1024 * 1024
 _MAX_GIT_BYTES = 16 * 1024 * 1024
 _FIELDS = {"head", "index", "outside", "owned", "verifiers"}
+_SCOPE_FIELDS = ("head", "index", "outside", "verifiers")
+_RESTORE_FAILURE = "restore rejected owned files to the accepted checkpoint"
+_INVALID_SNAPSHOT = "invalid loop input snapshot"
 
 
 def _digest(value: object) -> str:
@@ -196,18 +200,54 @@ class LoopInputs:
 
     @staticmethod
     def assert_scope(current: dict, accepted: dict) -> None:
+        if not _verified_by_native(current, accepted, restored=False):
+            LoopInputs._assert_scope_reference(current, accepted)
+
+    @staticmethod
+    def _assert_scope_reference(current: dict, accepted: dict) -> None:
         if (not isinstance(current, dict) or not isinstance(accepted, dict)
                 or set(current) != _FIELDS or set(accepted) != _FIELDS
                 or not isinstance(current["owned"], dict)
                 or not isinstance(accepted["owned"], dict)
                 or set(current["owned"]) != set(accepted["owned"])):
-            raise ValueError("invalid loop input snapshot")
-        for field in ("head", "index", "outside", "verifiers"):
+            raise ValueError(_INVALID_SNAPSHOT)
+        for field in _SCOPE_FIELDS:
             if current[field] != accepted[field]:
                 raise ValueError(f"loop {field} inputs drifted outside owned scope")
 
     @staticmethod
     def assert_restored(current: dict, accepted: dict) -> None:
-        LoopInputs.assert_scope(current, accepted)
+        if _verified_by_native(current, accepted, restored=True):
+            return
+        LoopInputs._assert_scope_reference(current, accepted)
         if current != accepted:
-            raise ValueError("restore rejected owned files to the accepted checkpoint")
+            raise ValueError(_RESTORE_FAILURE)
+
+
+def _verified_by_native(current: dict, accepted: dict, *, restored: bool) -> bool:
+    if not NativeProbe.available():
+        return False
+    # JSON coerces keys to strings. Keep noncanonical snapshots with Python.
+    for snapshot in (current, accepted):
+        if type(snapshot) is not dict or set(snapshot) != _FIELDS:
+            return False
+        for field in ("owned", "verifiers"):
+            entries = snapshot[field]
+            if type(entries) is not dict or any(type(path) is not str for path in entries):
+                return False
+    result = NativeProbe.request(
+        "--completion-probe", "loop-verify-restored" if restored else "loop-verify-scope",
+        {"current": current, "accepted": accepted},
+    )
+    if result is None or set(result) != {"status"}:
+        return False
+    status = result["status"]
+    if status == "ok":
+        return True
+    if status == "invalid":
+        raise ValueError(_INVALID_SNAPSHOT)
+    if status in _SCOPE_FIELDS:
+        raise ValueError(f"loop {status} inputs drifted outside owned scope")
+    if restored and status == "owned":
+        raise ValueError(_RESTORE_FAILURE)
+    return False

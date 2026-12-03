@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from agent_loop_inputs import LoopInputs
+from support.native_probe_transport import NativeProbe
 
 
 class LoopInputsTests(unittest.TestCase):
@@ -45,6 +46,39 @@ class LoopInputsTests(unittest.TestCase):
         self.inputs.assert_scope(current, accepted)
         with self.assertRaisesRegex(ValueError, "restore"):
             self.inputs.assert_restored(current, accepted)
+
+    def test_scope_uses_captured_identities_and_declines_to_reference(self) -> None:
+        accepted = self.inputs.capture()
+        (self.project / "outside.txt").write_text("drifted", encoding="utf-8")
+        current = self.inputs.capture()
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value={"status": "outside"}) as probe:
+            with self.assertRaisesRegex(ValueError, "outside inputs drifted"):
+                self.inputs.assert_scope(current, accepted)
+            probe.assert_called_once_with("--completion-probe", "loop-verify-scope",
+                                          {"current": current, "accepted": accepted})
+            probe.return_value = None
+            with self.assertRaisesRegex(ValueError, "outside inputs drifted"):
+                self.inputs.assert_scope(current, accepted)
+
+    def test_restoration_uses_one_probe_and_declines_without_reprobe(self) -> None:
+        accepted = self.inputs.capture()
+        (self.project / "owned.txt").write_text("candidate", encoding="utf-8")
+        current = self.inputs.capture()
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value={"status": "owned"}) as probe:
+            with self.assertRaisesRegex(ValueError, "restore rejected owned files"):
+                self.inputs.assert_restored(current, accepted)
+            probe.assert_called_once_with("--completion-probe", "loop-verify-restored",
+                                          {"current": current, "accepted": accepted})
+            for reply in (None, {"status": "unknown"}):
+                probe.reset_mock()
+                probe.return_value = reply
+                with self.assertRaisesRegex(ValueError, "restore rejected owned files"):
+                    self.inputs.assert_restored(current, accepted)
+                self.assertEqual(probe.call_count, 1)
+            probe.return_value = {"status": "ok"}
+            self.inputs.assert_restored(accepted, accepted)
 
     def test_nonowned_and_verifier_content_drift_is_refused(self) -> None:
         for name in ("outside.txt", "verify.py"):
