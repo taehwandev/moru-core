@@ -50,6 +50,9 @@ mod surface_doc_set_refs;
 #[path = "workflow_doc_node_orphans.rs"]
 mod doc_node_orphans;
 
+#[path = "workflow_route_initial_contracts.rs"]
+mod route_initial_contracts;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -76,6 +79,7 @@ impl WorkflowQueryProcess {
                         | "markdown-local-targets"
                         | "surface-doc-set-refs"
                         | "guidance-node-orphans"
+                        | "route-initial-contracts"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -113,6 +117,7 @@ impl WorkflowQueryProcess {
                     "markdown-local-targets" => markdown_local_targets::validate(&payload),
                     "surface-doc-set-refs" => surface_doc_set_refs::validate(&payload),
                     "guidance-node-orphans" => doc_node_orphans::validate(&payload),
+                    "route-initial-contracts" => route_initial_contracts::validate(payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }
