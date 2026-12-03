@@ -9,6 +9,8 @@ import unittest
 from unittest.mock import patch
 
 import agent_runtime_session as runtime
+from support.native_probe_transport import NativeProbe
+
 from agent_run_registry import evidence_binding_key, register_run, registry_path
 
 
@@ -38,6 +40,68 @@ class RegisteredEvidenceLookupTests(unittest.TestCase):
         for record in data["runs"]:
             change(record)
         path.write_text(json.dumps(data))
+
+    def test_owned_lookup_uses_only_exact_owned_claims(self):
+        own, own_id = self.add_run("runs/" + "a" * 32 + "/preflight.json",
+                                   {"runtime": "cli", "session_id": "own"})
+        own_id = own_id["run_id"]
+        peer, _ = self.add_run("runs/" + "b" * 32 + "/preflight.json",
+                               {"runtime": "cli", "session_id": "peer"})
+        owner = {"pid": 11}
+        self.update_records(lambda r: r.update(owner=owner if r["run_id"] == own_id else {"pid": 22}))
+        with patch.object(runtime, "process_owner", return_value=owner), patch.object(
+            NativeProbe, "request", side_effect=lambda _, op, payload: (
+                {"value": [0]} if op == "evidence-candidates" else None
+            )
+        ) as probe, patch.object(runtime, "_runtime_evidence_candidates") as scan:
+            self.assertEqual(own, runtime.resolve_owned_runtime_evidence(self.project))
+            self.assertEqual([[evidence_binding_key(self.project, own), own_id, own.name]],
+                             [list(claim) for claim in probe.call_args.args[2]["claims"]])
+            scan.assert_not_called()
+            with patch.dict(os.environ, {"MORU_WORKER_EVIDENCE": str(peer)}):
+                self.assertIsNone(runtime.resolve_owned_runtime_evidence(self.project))
+
+    def test_owned_ambiguity_survives_missing_or_invalid_probe(self):
+        for token in ("a", "b"):
+            self.add_run("runs/" + token * 32 + "/preflight.json",
+                         {"runtime": "cli", "session_id": token})
+        owner = {"pid": 11}
+        self.update_records(lambda r: r.update(owner=owner))
+        for reply in (None, {"value": [0]}, {"value": [0, 9]}, {"value": [1, 0]}):
+            with self.subTest(reply=reply), patch.object(runtime, "process_owner", return_value=owner):
+                with patch.object(NativeProbe, "request", side_effect=lambda _, op, payload: (
+                    reply if op == "evidence-candidates" else None
+                )):
+                    self.assertIsNone(runtime.resolve_owned_runtime_evidence(self.project))
+
+    def test_completed_candidates_preserve_ties_and_old_pending_debt(self):
+        _, later_b = self.add_run("runs/" + "b" * 32 + "/preflight.json")
+        later_b = later_b["run_id"]
+        _, later_a = self.add_run("runs/" + "a" * 32 + "/preflight.json")
+        later_a = later_a["run_id"]
+        paused, debt = self.add_run("legacy/pending.json")
+        debt = debt["run_id"]
+        _, foreign = self.add_run("runs/" + "c" * 32 + "/preflight.json",
+                                  {"runtime": "claude", "session_id": "foreign"})
+        foreign = foreign["run_id"]
+        self.update_records(lambda r: r.update(
+            state="interrupted" if r["run_id"] == debt else "completed",
+            updated_at="2026-01-02" if r["run_id"] == debt else "2026-01-03",
+            started_at="2026-01-04" if r["run_id"] == foreign else "2026-01-03",
+        ))
+        for reply in ({"value": [0, 1, 2]}, None, {"value": [0, 0, 2]}):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "request", side_effect=lambda _, op, payload: (
+                reply if op == "evidence-candidates" else None
+            )) as probe, patch.object(runtime, "checkouts_with_run_state", return_value=()), patch.object(
+                runtime, "cancel_active_run_if_current", return_value={}
+            ) as cancel:
+                settled = runtime.settle_paused_runs_finished_later(self.project, **self.session)
+                self.assertEqual([(debt, later_a)], settled)
+                self.assertEqual((self.project, paused), cancel.call_args.args)
+                self.assertEqual(later_a, cancel.call_args.kwargs["superseded_by"])
+                claims = [call.args[2]["claims"] for call in probe.call_args_list
+                          if call.args[1] == "evidence-candidates"]
+                self.assertEqual([{later_a, later_b, foreign}], [{row[1] for row in batch} for batch in claims])
 
     def test_all_canonical_claims_resolve_without_recursive_enumeration(self):
         active, _ = self.add_run("runs/" + "a" * 32 + "/preflight.json")

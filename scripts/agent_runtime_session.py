@@ -322,16 +322,8 @@ def resolve_owned_runtime_evidence(
     )
     if not bindings:
         return None
-    evidence_names = {
-        str(run.get("evidence_name") or "")
-        for run in bindings.values()
-        if _safe_evidence_name(run) and run.get("owner") == owner
-    }
-    if not evidence_names:
-        return None
-    candidates, _out_of_scope, _complete = _runtime_evidence_candidates(
-        project, evidence_names
-    )
+    owned_bindings = {key: run for key, run in bindings.items() if run.get("owner") == owner}
+    candidates = _candidate_paths(project, owned_bindings, prefer_native=True)
     env_runtimes = {name for name, _ in STRICT_SESSION_ENV_VARS}
     matches: list[Path] = []
     for candidate in candidates:
@@ -555,16 +547,7 @@ def _session_runs_in(
     """This session's runs in ``states`` recorded in one checkout, with their evidence."""
 
     bindings = active_run_bindings(project, states)
-    evidence_names = {
-        str(run.get("evidence_name") or "")
-        for run in bindings.values()
-        if _safe_evidence_name(run)
-    }
-    if not evidence_names:
-        return []
-    candidates, _out_of_scope, _complete = _runtime_evidence_candidates(
-        project, evidence_names
-    )
+    candidates = _candidate_paths(project, bindings, prefer_native=states == {"completed"})
     found: list[tuple[Path, dict[str, Any]]] = []
     for candidate in candidates:
         run = bindings.get(evidence_binding_key(project, candidate))
@@ -573,6 +556,27 @@ def _session_runs_in(
         ):
             found.append((candidate, run))
     return found
+
+
+def _candidate_paths(
+    project: Path, bindings: dict[str, dict], *, prefer_native: bool,
+) -> tuple[Path, ...]:
+    """Use the captured claims only, replaying the original scan on a probe miss."""
+    evidence_names = {
+        str(run.get("evidence_name") or "")
+        for run in bindings.values()
+        if _safe_evidence_name(run)
+    }
+    if not evidence_names:
+        return ()
+    if prefer_native:
+        candidates = registered_evidence_candidates(project, bindings)
+        if candidates is not None and {
+            evidence_binding_key(project, candidate) for candidate in candidates
+        } == bindings.keys():
+            return tuple(sorted(candidates))
+    candidates, _out_of_scope, _complete = _runtime_evidence_candidates(project, evidence_names)
+    return candidates
 
 
 # A session's own runs the pre-tool gate would resume: paused by a turn
