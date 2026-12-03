@@ -46,6 +46,7 @@ def _process_environment(protocol, operation):
     isolated_completion = protocol == "--completion-probe" and operation in {
         "app-worker-available", "skill-backlog-summary",
         "dispatch-verification-classify", "dispatch-verification-spec",
+        "parallel-plan-validate", "runtime-adapter-validate",
         "page-verify-basic-results", "page-verify-floor-results", "page-verify-normalize-verdicts",
         "page-verify-settle-input-items", "page-verify-combine-verdicts",
         "skill-catalog-canonical", "skill-catalog-doc-paths",

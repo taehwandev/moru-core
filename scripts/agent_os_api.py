@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
+from support.native_probe_transport import NativeProbe
+
 
 CONTRACT_VERSION = 1
 RUNTIME_ADAPTER_VERSION = 1
@@ -72,6 +74,16 @@ def validate_runtime_adapter_catalog(catalog: list[Mapping[str, Any]]) -> list[s
 
 
 def validate_runtime_adapter_contract(contract: Mapping[str, Any]) -> list[str]:
+    if type(contract) is dict:
+        capabilities = contract.get("capabilities")
+        if not isinstance(capabilities, Mapping) or type(capabilities) is dict:
+            fields = {key: contract.get(key) for key in ("contract_version", "runtime", "enforcement")}
+            fields["capabilities"] = list(capabilities.values()) if type(capabilities) is dict else None
+            result = NativeProbe.request("--completion-probe", "runtime-adapter-validate", {"contract": fields})
+            if result is not None and set(result) == {"failures"}:
+                failures = result["failures"]
+                if isinstance(failures, list) and all(isinstance(item, str) for item in failures):
+                    return failures
     failures: list[str] = []
     if contract.get("contract_version") != RUNTIME_ADAPTER_VERSION:
         failures.append("runtime adapter contract version is unsupported")

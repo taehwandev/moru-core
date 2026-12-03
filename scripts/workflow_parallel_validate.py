@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+from support.native_probe_transport import NativeProbe
+
 
 PARALLEL_PHASE_MODES = {"serial", "parallel", "conditional_parallel"}
 
 
 def validate_parallel_execution_plan(plan: object, gates: list[str]) -> list[str]:
+    if type(plan) is dict and _plain_plan(plan) and type(gates) is list and all(type(gate) is str for gate in gates):
+        result = NativeProbe.request("--completion-probe", "parallel-plan-validate", {"plan": plan, "gates": gates})
+        if result is not None and set(result) == {"failures"}:
+            failures = result["failures"]
+            if isinstance(failures, list) and all(isinstance(item, str) for item in failures):
+                return failures
     failures: list[str] = []
     if not isinstance(plan, dict):
         return ["parallel_execution must be an object"]
@@ -32,6 +40,20 @@ def validate_parallel_execution_plan(plan: object, gates: list[str]) -> list[str
             _validate_string_list(phase, key, phase_id, failures)
         _validate_phase_gates(phase, phase_id, route_gates, failures)
     return failures
+
+
+def _plain_plan(plan: dict) -> bool:
+    # JSON serializes tuples as arrays. Preserve Python's list-only contract.
+    policy, phases = plan.get("delegation_policy"), plan.get("phases")
+    return (
+        type(policy) is dict
+        and type(phases) is list
+        and all(type(value) is not int or -(1 << 63) <= value < (1 << 64)
+                for value in (policy.get("minimum_independent_slices"), policy.get("maximum_workers")))
+        and all(type(policy.get(key)) is list for key in ("required_preconditions", "serial_fallbacks"))
+        and all(type(phase) is dict and all(type(phase.get(key)) is list for key in
+                ("after", "gates", "tasks", "constraints")) for phase in phases)
+    )
 
 
 def _validate_delegation_policy(policy: object, failures: list[str]) -> None:
