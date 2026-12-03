@@ -17,7 +17,7 @@ pub(crate) fn extract(input: &Value) -> Option<Value> {
             if text.chars().take(8193).count() > 8192 {
                 return None;
             }
-            Some(json!({"relations": relations(text), "inline": inline_refs(text)}))
+        Some(json!({"relations": relations(text), "inline": inline_refs(text), "links": markdown_refs(text)}))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(json!({"rows": rows}))
@@ -103,6 +103,30 @@ fn inline_refs(text: &str) -> Vec<&str> {
     refs
 }
 
+fn markdown_refs(mut text: &str) -> Vec<&str> {
+    let mut refs = Vec::new();
+    while let Some(start) = text.find("](") {
+        text = &text[start + 2..];
+        let Some(close) = text.find(')') else {
+            break;
+        };
+        let body = &text[..close];
+        let target_end = body.find(whitespace).unwrap_or(body.len());
+        let matched = body[..target_end]
+            .match_indices(".md")
+            .find_map(|(index, suffix)| {
+                let end = index + suffix.len();
+                (index > 0 && (end == body.len() || body.as_bytes().get(end) == Some(&b'#')))
+                    .then_some(end)
+            });
+        if let Some(end) = matched {
+            refs.push(&body[..end]);
+            text = &text[close + 1..];
+        }
+    }
+    refs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,9 +145,20 @@ mod tests {
                     ["frontmatter:requires", "b.md"],
                     ["frontmatter:verified_by", "check.md"]
                 ],
-                "inline": ["good.md", "next.md"]
+            "inline": ["good.md", "next.md"],
+            "links": []
             }]}))
         );
         assert!(extract(&json!({"texts": [true]})).is_none());
+    }
+
+    #[test]
+    fn graph_links_keep_legacy_fragment_and_title_boundaries() {
+        assert_eq!(
+            markdown_refs(
+                "[one](a.md#any fragment) [two](b.md title) [three](prefix#c.md) ](.md) ](한.md)"
+            ),
+            ["a.md", "prefix#c.md", "한.md"]
+        );
     }
 }

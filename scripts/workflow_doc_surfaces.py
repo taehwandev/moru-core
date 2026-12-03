@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Iterable
 
+from support.native_probe_transport import NativeProbe
 from workflow_common import ROOT, unique
 from workflow_doc_surface_rules import (
     # Re-export candidate extractors for launchers and compatibility callers.
@@ -36,9 +37,19 @@ def load_doc_surface_rules(root: Path = ROOT) -> dict[str, Any]:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"schema_version": 1, "request_intents": [], "path_surfaces": []}
-    if not isinstance(payload, dict):
+    reply = NativeProbe.request("--workflow-query-probe", "surface-rules-schema", {"payload": payload})
+    state = reply.get("state") if reply is not None and set(reply) == {"state"} else None
+    if (
+        type(state) is not str or state not in ("valid", "not_object", "unsupported")
+        or (state == "not_object") == isinstance(payload, dict)
+    ):
+        if not isinstance(payload, dict):
+            state = "not_object"
+        else:
+            state = "valid" if payload.get("schema_version") == 1 else "unsupported"
+    if state == "not_object":
         raise ValueError(f"{RULES_FILE} must contain a JSON object")
-    if payload.get("schema_version") != 1:
+    if state == "unsupported":
         raise ValueError(f"{RULES_FILE} has an unsupported schema_version")
     return payload
 

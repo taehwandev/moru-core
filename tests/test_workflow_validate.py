@@ -35,6 +35,35 @@ class ReadingBudgetTests(unittest.TestCase):
 
 
 class DocValidationTransportTests(unittest.TestCase):
+    def test_surface_schema_probe_preserves_loader_errors_and_numeric_versions(self):
+        fixtures = [
+            ([], "not_object", "must contain a JSON object"),
+            ({}, "unsupported", "has an unsupported schema_version"),
+            ({"schema_version": False}, "unsupported", "has an unsupported schema_version"),
+            ({"schema_version": 1.0}, "valid", None),
+            ({"schema_version": True}, "valid", None),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            file = root / "workflow-doc-surfaces.json"
+            for payload, state, error in fixtures:
+                file.write_text(json.dumps(payload), encoding="utf-8")
+                for mode in ("accepted", "deferred", "malformed"):
+                    with self.subTest(payload=payload, mode=mode):
+                        raw = json.dumps({"schema_version": 1, "result": {
+                            "state": state if mode == "accepted" else "invalid",
+                        }}).encode()
+                        response = None if mode == "deferred" else subprocess.CompletedProcess([], 0, raw, b"")
+                        with patch.object(workflow_validate.NativeProbe, "_invoke", return_value=response) as invoke:
+                            if error:
+                                with self.assertRaisesRegex(ValueError, error):
+                                    workflow_validate.load_doc_surface_rules(root)
+                            else:
+                                self.assertEqual(payload, workflow_validate.load_doc_surface_rules(root))
+                        self.assertEqual(invoke.call_args.args[:3], (
+                            "--workflow-query-probe", "surface-rules-schema", {"payload": payload},
+                        ))
+
     def test_retrospective_policy_keeps_strict_flags_and_diagnostic_order(self):
         route = {"skill_feedback": {
             "enabled": 1, "evaluation_required": True, "evaluation_gate": "wrong",

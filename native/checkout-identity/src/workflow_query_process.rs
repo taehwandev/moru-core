@@ -62,6 +62,9 @@ mod spill_label_coverage;
 #[path = "workflow_raw_document_refs.rs"]
 mod raw_document_refs;
 
+#[path = "workflow_surface_rules_schema.rs"]
+mod surface_rules_schema;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -92,6 +95,7 @@ impl WorkflowQueryProcess {
                         | "retrospective-policy"
                         | "static-spill-label-coverage"
                         | "raw-document-refs"
+                        | "surface-rules-schema"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -133,6 +137,7 @@ impl WorkflowQueryProcess {
                     "retrospective-policy" => retrospective_policy::validate(&payload),
                     "static-spill-label-coverage" => spill_label_coverage::validate(&payload),
                     "raw-document-refs" => raw_document_refs::extract(&payload),
+                    "surface-rules-schema" => surface_rules_schema::validate(&payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }

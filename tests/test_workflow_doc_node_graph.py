@@ -214,6 +214,40 @@ class NodeValidationTest(unittest.TestCase):
                     self.assertEqual(expected, self._failures(files, (a,)))
                 self.assertEqual([("--workflow-query-probe", {"texts": [files[a], files[b]]})], calls)
 
+    def test_parenthesized_graph_links_follow_fragments_but_not_titles(self):
+        a, b, c = ("kmp/nodes/a.md", "kmp/nodes/b.md", "kmp/nodes/c.md")
+        files = {
+            a: _node(body="# Node\n\n## Verification\n\n[reachable](b.md#any fragment) [title](c.md label)\n"),
+            b: _node(),
+            c: _node(),
+        }
+        expected = [f"{c}: orphan node; no route rule or document reaches it"]
+        rows = [{"relations": [], "inline": [], "links": ["b.md"]},
+                {"relations": [], "inline": [], "links": []},
+                {"relations": [], "inline": [], "links": []}]
+        for mode in ("accepted", "deferred", "old_reply", "malformed"):
+            with self.subTest(mode=mode):
+                calls = []
+
+                def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    if operation != "raw-document-refs":
+                        return None
+                    calls.append((protocol, payload))
+                    if mode == "deferred":
+                        return None
+                    result = [dict(row) for row in rows]
+                    if mode == "old_reply":
+                        for row in result:
+                            del row["links"]
+                    if mode == "malformed":
+                        result[0]["links"] = [False]
+                    raw = json.dumps({"schema_version": 1, "result": {"rows": result}}).encode()
+                    return subprocess.CompletedProcess([], 0, raw, b"")
+
+                with patch("workflow_doc_node_rules.NativeProbe._invoke", side_effect=invoke):
+                    self.assertEqual(expected, self._failures(files, (a,)))
+                self.assertEqual([("--workflow-query-probe", {"texts": list(files.values())})], calls)
+
     def test_reachable_well_formed_node_passes(self) -> None:
         failures = self._failures(
             {"kmp/nodes/a.md": _node(requires="kmp/nodes/b.md"), "kmp/nodes/b.md": _node()},

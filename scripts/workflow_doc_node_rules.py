@@ -76,7 +76,10 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
             target = resolve_doc_ref(root, doc, raw, doc_set)
             if target:
                 referenced.add(target)
-        for raw in re.findall(r"\]\(([^)\s]+?\.md)(?:#[^)]*)?\)", text):
+        links = prepared.get("links") if prepared is not None else None
+        if links is None:
+            links = re.findall(r"\]\(([^)\s]+?\.md)(?:#[^)]*)?\)", text)
+        for raw in links:
             target = resolve_doc_ref(root, doc, raw, doc_set)
             if target:
                 referenced.add(target)
@@ -107,7 +110,7 @@ def _probe_raw_document_refs(texts):
             continue
         for (doc, _), row in zip(batch, rows):
             if (
-                isinstance(row, dict) and set(row) == {"relations", "inline"}
+                isinstance(row, dict) and set(row) in ({"relations", "inline"}, {"relations", "inline", "links"})
                 and isinstance(row["relations"], list) and isinstance(row["inline"], list)
                 and all(
                     isinstance(pair, list) and len(pair) == 2
@@ -116,6 +119,8 @@ def _probe_raw_document_refs(texts):
                     for pair in row["relations"]
                 )
                 and all(type(path) is str and path.endswith(".md") for path in row["inline"])
+                and isinstance(row.get("links", []), list)
+                and all(type(path) is str and path.endswith(".md") for path in row.get("links", []))
             ):
                 found[doc] = row
     return found
