@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from itertools import islice
 import sys
 from pathlib import Path
 
@@ -394,26 +395,26 @@ def validate() -> int:
     bad_card_quality: list[str] = []
     bad_removed_cli_options: list[str] = []
 
-    for path in markdown_files:
+    for path, text, read_errors, frontmatter, headings in _markdown_documents(markdown_files):
         relative = path.relative_to(ROOT)
-        text = _read_markdown(path, relative, bad_frontmatter)
+        bad_frontmatter.extend(read_errors)
         if text is None:
             continue
         bad_removed_cli_options.extend(removed_cli_option_failures(relative, text))
-        if not text.startswith("---\n"):
+        state, key_mask, strict = frontmatter
+        if state == 1:
             bad_frontmatter.append(f"{relative}: missing frontmatter")
             continue
-        end = text.find("\n---", 4)
-        if end == -1:
+        if state == 2:
             bad_frontmatter.append(f"{relative}: unterminated frontmatter")
             continue
-        header = text[4:end]
-        missing_keys = [key[:-1] for key in FRONTMATTER_REQUIRED_KEYS if key not in header]
+        missing_keys = [key[:-1] for i, key in enumerate(FRONTMATTER_REQUIRED_KEYS) if key_mask & (1 << i)]
         if missing_keys:
             bad_frontmatter.append(f"{relative}: missing {', '.join(missing_keys)}")
-        if STRICT_CARD_MARKER in header:
+        if strict:
             missing_headings = [
-                heading for heading in STRICT_CARD_REQUIRED_HEADINGS if not _has_heading(text, heading)
+                heading for i, heading in enumerate(STRICT_CARD_REQUIRED_HEADINGS)
+                if (headings & (1 << i) if headings is not None else not _has_heading(text, heading))
             ]
             if missing_headings:
                 bad_card_quality.append(
@@ -487,6 +488,58 @@ def validate() -> int:
         f"{len(COMMANDS)} route contracts are valid."
     )
     return 0
+
+
+def _frontmatter_reference(text):
+    if not text.startswith("---\n"):
+        return 1, 0, False
+    end = text.find("\n---", 4)
+    if end == -1:
+        return 2, 0, False
+    header = text[4:end]
+    mask = sum(1 << i for i, key in enumerate(FRONTMATTER_REQUIRED_KEYS) if key not in header)
+    return 0, mask, STRICT_CARD_MARKER in header
+
+
+def _frontmatter_row(row):
+    return (
+        isinstance(row, list) and len(row) == 3
+        and type(row[0]) is int and row[0] in (0, 1, 2)
+        and type(row[1]) is int and 0 <= row[1] < 1 << len(FRONTMATTER_REQUIRED_KEYS)
+        and type(row[2]) is bool
+        and (row[0] == 0 or row[1:] == [0, False])
+    )
+
+
+def _markdown_probe(operation, texts, valid):
+    admitted = {i: text for i, text in enumerate(texts) if text is not None and len(text) <= 8192}
+    if not admitted:
+        return {}
+    reply = NativeProbe.request("--workflow-query-probe", operation, {"texts": list(admitted.values())})
+    if reply is None or set(reply) != {"rows"}:
+        return {}
+    rows = reply["rows"]
+    if not isinstance(rows, list) or len(rows) != len(admitted) or not all(valid(row) for row in rows):
+        return {}
+    return dict(zip(admitted, rows))
+
+
+def _markdown_documents(paths):
+    pending = iter(paths)
+    while batch := list(islice(pending, 16)):
+        errors = [[] for _ in batch]
+        texts = [_read_markdown(path, path.relative_to(ROOT), error) for path, error in zip(batch, errors)]
+        envelopes = _markdown_probe("markdown-frontmatter", texts, _frontmatter_row)
+        frontmatter = [
+            envelopes[i] if i in envelopes else _frontmatter_reference(text or "")
+            for i, text in enumerate(texts)
+        ]
+        headings = _markdown_probe(
+            "strict-card-headings", [text if row[2] else None for text, row in zip(texts, frontmatter)],
+            lambda row: type(row) is int and 0 <= row < 1 << len(STRICT_CARD_REQUIRED_HEADINGS),
+        )
+        for i, path in enumerate(batch):
+            yield path, texts[i], errors[i], frontmatter[i], headings.get(i)
 
 
 def _has_heading(text: str, heading: str) -> bool:

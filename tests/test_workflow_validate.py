@@ -1,6 +1,8 @@
 """Required reading growth must fail the validator used by review, not just tests."""
 
 from pathlib import Path
+from contextlib import redirect_stderr
+import io
 import json
 import subprocess
 import sys
@@ -31,6 +33,58 @@ class ReadingBudgetTests(unittest.TestCase):
 
 
 class DocValidationTransportTests(unittest.TestCase):
+    def test_validate_reports_frontmatter_and_strict_heading_failures_with_fallback(self):
+        texts = [
+            "# Missing envelope\n",
+            "---\nstatus: stable\n",
+            "---\nstatus: stable\n---\n# Missing keys\n",
+            "---\nkeyflow_id: card\nstatus: stable\ntype: guide\nmoru_card_contract: strict\n---\n"
+            + "\n".join(
+                heading + ("Extra" if heading == "## Verification" else "\u00a0desc")
+                for heading in workflow_validate.STRICT_CARD_REQUIRED_HEADINGS
+            ),
+        ]
+        paths = [ROOT / "docs" / f"fixture-{i}.md" for i in range(len(texts))]
+        replies = {
+            "markdown-frontmatter": [[1, 0, False], [2, 0, False], [0, 5, False], [0, 0, True]],
+            "strict-card-headings": [64],
+        }
+        expected = (
+            "Invalid markdown frontmatter:\n"
+            "- docs/fixture-0.md: missing frontmatter\n"
+            "- docs/fixture-1.md: unterminated frontmatter\n"
+            "- docs/fixture-2.md: missing keyflow_id, type\n"
+            "Invalid strict card anatomy:\n"
+            "- docs/fixture-3.md: strict card missing ## Verification\n"
+        )
+        for mode in ("accepted", "deferred", "malformed"):
+            with self.subTest(mode=mode):
+                calls = {}
+
+                def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    if operation not in replies:
+                        return None
+                    self.assertEqual("--workflow-query-probe", protocol)
+                    calls[operation] = payload
+                    if mode == "deferred":
+                        return None
+                    rows = replies[operation] if mode == "accepted" else [True] * len(payload["texts"])
+                    output = json.dumps({"schema_version": 1, "result": {"rows": rows}}).encode()
+                    return subprocess.CompletedProcess([], 0, output, b"")
+
+                stream = io.StringIO()
+                with patch.object(workflow_validate, "markdown_files_to_validate", return_value=paths), patch.object(
+                    workflow_validate, "_read_markdown", side_effect=texts,
+                ), patch.object(workflow_validate, "node_graph_failures", return_value=[]), patch.object(
+                    workflow_validate.NativeProbe, "_invoke", side_effect=invoke,
+                ), redirect_stderr(stream):
+                    self.assertEqual(1, workflow_validate.validate())
+                self.assertEqual(expected, stream.getvalue())
+                self.assertEqual({
+                    "markdown-frontmatter": {"texts": texts},
+                    "strict-card-headings": {"texts": [texts[-1]]},
+                }, calls)
+
     def test_reading_budget_transport_preserves_boundary_and_order(self):
         for sizes, result in (
             ([99_999], {"total": 99_999, "order": []}),

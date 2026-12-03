@@ -32,6 +32,12 @@ mod doc_node_anatomy;
 #[path = "workflow_doc_node_cycles.rs"]
 mod doc_node_cycles;
 
+#[path = "workflow_markdown_frontmatter.rs"]
+mod markdown_frontmatter;
+
+#[path = "workflow_strict_card_headings.rs"]
+mod strict_card_headings;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -52,6 +58,8 @@ impl WorkflowQueryProcess {
                         | "removed-doc-cli-option"
                         | "guidance-node-anatomy"
                         | "guidance-node-cycles"
+                        | "markdown-frontmatter"
+                        | "strict-card-headings"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -83,6 +91,8 @@ impl WorkflowQueryProcess {
                     "removed-doc-cli-option" => doc_removed_option::removed_cli_option(&payload),
                     "guidance-node-anatomy" => doc_node_anatomy::validate(&payload),
                     "guidance-node-cycles" => doc_node_cycles::validate(&payload),
+                    "markdown-frontmatter" => markdown_frontmatter::validate(&payload),
+                    "strict-card-headings" => strict_card_headings::validate(&payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }
