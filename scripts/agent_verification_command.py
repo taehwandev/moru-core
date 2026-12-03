@@ -39,9 +39,7 @@ def resolve_verification_target(
 ) -> tuple[Path, str, str, Path] | None:
     raw = Path(target.strip()).expanduser()
     candidates = [raw] if raw.is_absolute() else [project / raw, rules / raw]
-    # The deepest owner wins for nested worktrees. Ties retain rules ownership.
-    roots = sorted((("rules", rules.resolve()), ("project", project.resolve())),
-                   key=lambda item: len(item[1].parts), reverse=True)
+    rules_root, project_root = rules.resolve(), project.resolve()
     for candidate in candidates:
         try:
             resolved = candidate.resolve()
@@ -49,16 +47,30 @@ def resolve_verification_target(
             continue
         if not resolved.is_file():
             continue
-        for scope, root in roots:
-            try:
-                relative = resolved.relative_to(root)
-            except ValueError:
-                continue
-            return resolved, scope, relative.as_posix(), root
+        owner = _verification_target_owner(resolved, project_root, rules_root)
+        if owner is not None:
+            return owner
         if raw.is_absolute():
             wt_root = _linked_rules_worktree_root(resolved, rules.resolve())
             if wt_root is not None:
                 return resolved, "rules", resolved.relative_to(wt_root).as_posix(), wt_root
+    return None
+
+
+def _verification_target_owner(resolved: Path, project: Path, rules: Path) -> tuple[Path, str, str, Path] | None:
+    roots = {"rules": rules, "project": project}
+    result = NativeProbe.request("--completion-probe", "repair-target-owner", {
+        "resolved": str(resolved), "project": str(project), "rules": str(rules),
+    })
+    if result is not None and set(result) == {"owner"} and result["owner"] in ("project", "rules"):
+        scope = result["owner"]
+        root = roots[scope]
+        if resolved.is_relative_to(root):
+            return resolved, scope, resolved.relative_to(root).as_posix(), root
+    # The deepest owner wins for nested worktrees. Ties retain rules ownership.
+    for scope, root in sorted(roots.items(), key=lambda item: len(item[1].parts), reverse=True):
+        if resolved.is_relative_to(root):
+            return resolved, scope, resolved.relative_to(root).as_posix(), root
     return None
 
 

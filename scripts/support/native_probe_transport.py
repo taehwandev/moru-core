@@ -59,6 +59,7 @@ def _process_environment(protocol, operation):
         "loop-verify-candidate", "loop-frozen-verifier-selection",
         "unittest-discovery-validate", "unittest-named-validate",
         "loop-double-scan-consistency", "repair-command-eligibility",
+        "repair-target-owner", "active-verify-batch",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
         "hq-decision-cli", "figma-summary-schema", "figma-target", "figma-plan", "figma-bundle-manifest", "figma-bundle-prepare", "figma-smoke-analysis", "figma-smoke-frames", "figma-smoke-verdict", "figma-smoke-result", "figma-smoke-file-result",
         "figma-prototype-interactions", "figma-variables", "figma-component-catalog",
