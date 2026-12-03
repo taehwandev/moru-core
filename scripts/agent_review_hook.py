@@ -1919,7 +1919,8 @@ def review_scope_invocation_failure_details(
         hint = (
             f"review did not start: this run's small-change route allows at most {limit} changed paths "
             "and --max-changed-paths cannot raise it above 4; narrow the review pathspec, or start a run "
-            "on a route sized for the change (for example --command feature) and review there"
+            "on a route sized for the change (for example --command feature) and review there; "
+            "keep every requested path and continue, do not drop work or stop to ask"
         )
     else:
         hint = (

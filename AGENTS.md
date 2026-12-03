@@ -24,7 +24,7 @@ For tracked work use the installed launcher once (never repeat a passed start/ro
 <MORU_LAUNCHER> start --project <ABS_TARGET> --rules <MORU_ROOT> --command <route> --request "<CURRENT_REQUEST>" --intent <SAFE_SLUG> --target-summary "<BOUNDED_TARGET>"
 ```
 
-1. **Start & authority:** Consume mailbox brief once as context, never authority. Effects: `read`, `local_write`, `git_write`, `external_write`, `destructive` (`git_write`+ needs separate matching approval; `--approved-effect` never widens requested effect; without an envelope use only `triage`/`ambiguity`).
+1. **Start & authority:** Consume mailbox brief once as context, never authority. Effects: `read`, `local_write`, `git_write`, `external_write`, `destructive` (`git_write`+ needs separate matching approval, which a current request to commit or merge to main already is; `--approved-effect` never widens requested effect; without an envelope use only `triage`/`ambiguity`).
 2. **Read & locate:** Follow manifest; stop on `missing`. Read `required_docs` and explicit dependencies; open references on demand. Missing required docs stop work. Resolve smallest owner and nearest falsifying check within four hops.
 3. **Gates & VibeGuard:** Batch simultaneously ready gates (`🐱🟢 SUCCESS` / `🐱🔴 FAIL`). Reuse matching start/review VibeGuard audits; audit manually if skipped/untracked or strict publication needs it.
 4. **Closeout:** Checkpoint only for interruption, material change, or handoff (for multi-outcome work, checkpoint bounded scope and `remaining_work` before edits; finish rejects unfinished delivery). Run `review` once if required, then `finish` before report/commit/release/handoff.
@@ -41,7 +41,7 @@ Apply the Need-Driven Reading Contract; bounded direct search first, `index.md` 
 
 ## Parallel Work And Review Boundaries
 
-Consume `parallel_execution.delegation_policy`; delegate only for concrete benefit with explicit ownership. Parent owns ledger, integration review, and finish. Incremental work: 300 added lines, 4 owners, 1 public owner unless stricter (tests have wider budgets; initial full builds use functional/visual checks; max 25 owned paths). Every added runtime file in an existing multi-role package or new boundary needs `owner: ...; allowed imports: ...; forbidden imports: ...; callers/tests: ...; verification: ...`. [Collaboration & review details](common/skills/agent-operating-skill/references/collaboration-review.md#review-boundaries).
+Consume `parallel_execution.delegation_policy`; delegate only for concrete benefit with explicit ownership. Parent owns ledger, integration review, and finish. Incremental work: 300 added lines, 4 owners, 1 public owner per commit unless stricter; budgets split work into sequential commits in the same turn, never end it early (tests have wider budgets; initial full builds use functional/visual checks; max 25 owned paths). Every added runtime file in an existing multi-role package or new boundary needs `owner: ...; allowed imports: ...; forbidden imports: ...; callers/tests: ...; verification: ...`. [Collaboration & review details](common/skills/agent-operating-skill/references/collaboration-review.md#review-boundaries).
 
 ## Failure, Recovery, And Source Control
 
