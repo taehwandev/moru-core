@@ -393,6 +393,11 @@ impl CompletionProcess {
             return Self::write_encoded(PendingPublicationReceipt::encode(payload));
         }
         let result = match args[1].to_str() {
+            Some(
+                operation @ ("page-verify-basic-results"
+                | "page-verify-floor-results"
+                | "page-verify-normalize-verdicts"),
+            ) => crate::page_verify_offline::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),

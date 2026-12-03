@@ -35,7 +35,7 @@ from verify_backend import (  # noqa: E402,F401
     require_backend, require_paid_calls)
 from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ensure_menu_items  # noqa: E402,F401
 from verify_evidence import (  # noqa: E402,F401
-    can_observe, find_dist, floor_results, invisible_blockers, observe, observe_mobile, observe_with_mobile,
+    can_observe, find_dist, floor_results, invisible_blockers, native_rows, observe, observe_mobile, observe_with_mobile,
     project_fingerprint, settle_input_items)
 from verify_judging import (  # noqa: E402,F401
     CODE_JUDGE_PROMPT, collect_source, combine, judge, judge_code, judge_loaded, load_images, select_steps,
@@ -216,7 +216,17 @@ def verify_project(project: Path, request: str, out: Path, *, viewport: str = "d
 def basic_results(items: list[dict], evidence: dict, failing: list[dict]) -> list[dict]:
     """Verdicts for the checks that need no model, used when no judge is configured."""
 
-    if evidence.get("observerError"):
+    observer_error = evidence.get("observerError")
+    if not observer_error or isinstance(observer_error, str):
+        native = native_rows("page-verify-basic-results", {
+            "items": items,
+            "observer_error": observer_error or None,
+            "has_primary_action": bool(evidence.get("primaryAction")),
+            "failures": failing,
+        })
+        if native is not None:
+            return native
+    if observer_error:
         return [
             {**item, "verdict": "unobserved", "reason": f"observer failed: {evidence['observerError']}"}
             for item in items
@@ -257,8 +267,12 @@ def log_round(items: list[dict], results: list[dict], judged: bool, seconds: flo
 def finalize(results: list[dict], evidence: dict) -> list[dict]:
     """The only two outcomes a caller sees: pass, or fail with the reason it could not be passed."""
 
+    settled = settle_input_items(results, evidence)
+    native = native_rows("page-verify-normalize-verdicts", {"settled": settled})
+    if native is not None:
+        return native
     final = []
-    for result in settle_input_items(results, evidence):
+    for result in settled:
         if result["verdict"] == "unobserved":
             result = {**result, "verdict": "fail", "basis": "unverified", "reason": f"unverified: {result['reason']}"[:400]}
         elif result["verdict"] == "fail":

@@ -129,6 +129,7 @@ mod runtime_identity;
 mod overhead_text;
 mod overhead_timings;
 mod path_claims_cli;
+mod page_verify_offline;
 mod pending_publication_partition;
 mod pending_publication_cli;
 mod pending_publication_receipt;

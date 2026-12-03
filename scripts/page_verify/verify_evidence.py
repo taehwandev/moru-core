@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -91,6 +93,16 @@ def project_fingerprint(project: Path) -> str:
     return digest.hexdigest()
 
 
+def native_rows(operation: str, payload: dict) -> list[dict] | None:
+    """Accept the offline probe's row envelope or leave the verdicts to Python."""
+
+    result = NativeProbe.request("--completion-probe", operation, payload)
+    if not isinstance(result, dict) or set(result) != {"rows"}:
+        return None
+    rows = result["rows"]
+    return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
+
+
 def floor_results(items: list[dict], evidence: dict) -> list[dict]:
     """Verdicts for the basic checks that need no model: errors on load and an unresponsive main action.
 
@@ -99,13 +111,27 @@ def floor_results(items: list[dict], evidence: dict) -> list[dict]:
     """
 
     steps = evidence.get("steps", [])
-    failing = []
     errors = evidence.get("consoleErrors", [])
+    blockers = None
+    if isinstance(steps, list) and isinstance(errors, list) and NativeProbe.available():
+        blockers = invisible_blockers(evidence)
+        native = native_rows("page-verify-floor-results", {
+            "items": items,
+            "steps": steps,
+            "first_console_error": errors[0] if errors and steps else None,
+            "invisible_blockers": blockers,
+            "has_primary_action": bool(evidence.get("primaryAction")),
+            "has_secondary_controls": evidence.get("secondaryControls") is not None,
+        })
+        if native is not None:
+            return native
+    failing = []
     if errors and steps:
         for item in items:
             if item["id"] in {"loads-clean", "no-console-errors"}:
                 failing.append({**item, "verdict": "fail", "reason": f"{steps[-1]['label']}: console error {errors[0][:160]}"})
-    blockers = invisible_blockers(evidence)
+    if blockers is None:
+        blockers = invisible_blockers(evidence)
     if blockers:
         failing.extend({**item, "verdict": "fail", "reason": "; ".join(blockers)[:400]}
                        for item in items if item["id"] == "input-reaches-controls")

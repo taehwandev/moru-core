@@ -290,6 +290,35 @@ class JudgeSelectionTests(unittest.TestCase):
 
 
 class NoJudgeModeTests(unittest.TestCase):
+    def test_observer_error_overrides_floor_failures_and_duplicate_ids_use_last_failure(self):
+        items = [{"id": "action-responds", "claim": "action"}, {"id": "other"}]
+        failures = [
+            {"id": "action-responds", "verdict": "fail", "reason": "first"},
+            {"id": "action-responds", "verdict": "fail", "reason": "last"},
+        ]
+        self.assertEqual(
+            [failures[-1], {"id": "other", "verdict": "pass", "reason": "no basic problem observed"}],
+            verify.basic_results(items, {"observerError": ""}, failures),
+        )
+        self.assertEqual(
+            [{**item, "verdict": "unobserved", "reason": "observer failed: interrupted"} for item in items],
+            verify.basic_results(items, {"observerError": "interrupted"}, failures),
+        )
+
+    def test_final_verdicts_use_settled_input_and_preserve_explicit_failure_basis(self):
+        rows = [
+            {"id": "input-reaches-controls", "verdict": "fail", "reason": "judge"},
+            {"id": "missing", "verdict": "unobserved", "reason": "🧪" * 400, "basis": "unchecked"},
+            {"id": "error", "verdict": "fail", "reason": "observed"},
+            {"id": "pending", "verdict": "fail", "basis": "unchecked", "reason": "pending"},
+        ]
+        self.assertEqual([
+            {**rows[0], "verdict": "pass", "reason": "no invisible element sat over the probed controls or scene"},
+            {**rows[1], "verdict": "fail", "basis": "unverified", "reason": "unverified: " + "🧪" * 388},
+            {"basis": "contradicted", **rows[2]},
+            rows[3],
+        ], verify.finalize(rows, {"inputProbes": {"primary": {"reaches": True}}}))
+
     def test_basic_checks_run_without_any_model_and_pass_or_fail_on_their_own_evidence(self):
         items = [dict(i) for i in verify.GENERIC_ITEMS]
         clean = {"primaryAction": {"text": "GO"}, "consoleErrors": [], "steps": [{"label": "a"}, {"label": "b"}],
@@ -481,6 +510,21 @@ class FloorTests(unittest.TestCase):
     def evidence(self, **extra):
         steps = [{"label": "initial", "seconds": 0, "text": "READY"}, {"label": "late-t75s", "seconds": 75, "text": "READY"}]
         return {"consoleErrors": [], "primaryAction": {"text": "GO"}, "secondaryControls": [], "steps": steps, **extra}
+
+    def test_floor_groups_failures_in_check_order_and_truncates_by_character(self):
+        items = [{"id": name} for name in (
+            "action-responds", "input-reaches-controls", "no-console-errors", "loads-clean",
+        )]
+        probes = {"primary": {"reaches": False, "invisible": True, "x": 1, "y": 2,
+                              "by": "div", "text": "🧪" * 400}}
+        evidence = self.evidence(consoleErrors=["🧪" * 200, "ignored"], mobileInputProbes=probes)
+        failures = verify.floor_results(items, evidence)
+        self.assertEqual(["no-console-errors", "loads-clean", "input-reaches-controls", "action-responds"],
+                         [result["id"] for result in failures])
+        self.assertEqual("late-t75s: console error " + "🧪" * 160, failures[0]["reason"])
+        prefix = "mobile primary: input at (1,2) for the main action lands on invisible <div> '"
+        self.assertEqual(prefix + "🧪" * (400 - len(prefix)), failures[2]["reason"])
+        self.assertEqual(failures[:-1], verify.floor_results(items, {**evidence, "secondaryControls": None}))
 
     def test_a_console_error_fails_the_load_check_without_a_model(self):
         failing = verify.floor_results(self.ITEMS, self.evidence(consoleErrors=["ReferenceError: THREE is not defined"],
