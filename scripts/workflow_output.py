@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 from contextlib import redirect_stdout
 
+from support.native_probe_transport import NativeProbe
 from workflow_common import (
     REPAIR_CYCLE_LIMIT,
     REPAIR_POLICY,
@@ -54,6 +55,28 @@ def render_advisory_markdown(route: dict[str, object]) -> str:
     starts: the route identity, what to read, the gate names, the notes, and
     anything missing or blocking, which is never dropped.
     """
+
+    if NativeProbe.available():
+        result = NativeProbe.request(
+            "--review-packet-probe", "route-advisory-markdown",
+            {
+                "header": _header_lines(route),
+                "command": route["command"],
+                "docs": route.get("required_docs", route["docs"]),
+                "reference_count": len(route.get("reference_docs") or []),
+                "reading": (route.get("reading_scope") or {}).get("guidance") and [
+                    str(route["reading_scope"].get("mode", "lookup")),
+                    str(route["reading_scope"]["guidance"]),
+                ] or None,
+                "gates": route["gates"],
+                "notes": route["notes"],
+                "missing": route["missing"],
+                "blocking": route.get("blocking") or [],
+                "scope": WORK_SCOPE_GUIDANCE,
+            },
+        )
+        if result is not None and type(result.get("text")) is str:
+            return result["text"]
 
     lines = _header_lines(route)
     lines.append("## Read First")

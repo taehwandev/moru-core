@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
+
 
 # `[text](path "title")` is valid Markdown, and a pattern that stops at the
 # first whitespace does not merely mis-parse it, it ignores the link entirely --
@@ -96,7 +98,14 @@ def _broken_link_failures(project: Path, changed: list[str]) -> list[str]:
     unreadable: list[str] = []
     for relative in changed:
         path = project / relative
-        text, error = _read(path)
+        result = NativeProbe.request(
+            "--review-packet-probe", "doc-reference-read",
+            {"root": str(project.absolute()), "relative": relative},
+        ) if NativeProbe.available() else None
+        if result is not None and type(result.get("text")) is str:
+            text, error = result["text"], None
+        else:
+            text, error = _read(path)
         if error is not None:
             unreadable.append(f"{relative} ({error})")
             continue
