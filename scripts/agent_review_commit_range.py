@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from itertools import chain
 from pathlib import Path
 from typing import Any
+
+from support.native_probe_transport import NativeProbe
 
 
 CommandRunner = Callable[[list[str], Path], dict[str, Any]]
@@ -99,8 +102,15 @@ def split_integrated_paths(
     sources: list[str] = []
     for line in str(merges.get("stdout") or "").splitlines():
         sources.extend(line.split()[2:])
-    authored = set(changed_paths)
-    for source in dict.fromkeys(sources):
+    return _classify_paths(changed_paths, _parent_differences(
+        project, head, list(dict.fromkeys(sources)), run_command
+    ))
+
+
+def _parent_differences(
+    project: Path, head: str, sources: list[str], run_command: CommandRunner,
+) -> Iterator[list[str]]:
+    for source in sources:
         differing = run_command(
             [
                 "git",
@@ -116,7 +126,44 @@ def split_integrated_paths(
         )
         if differing.get("returncode") != 0:
             raise ValueError("commit-range integrated path discovery failed")
-        authored &= set(_nul_paths(str(differing.get("stdout") or "")))
+        yield _nul_paths(str(differing.get("stdout") or ""))
+
+
+def _classify_paths(
+    changed_paths: list[str], differences: Iterator[list[str]],
+) -> tuple[list[str], list[str]]:
+    # Bound the materialized facts conservatively for ensure_ascii JSON.
+    budget = 64 * 1024 - sum(len(path) + 1 for path in changed_paths)
+    if budget > 0 and NativeProbe.available():
+        rows = []
+        for row in differences:
+            budget -= 1 + sum(len(path) + 1 for path in row)
+            if budget <= 0:
+                return _classify_paths_python(changed_paths, chain(rows, [row], differences))
+            rows.append(row)
+        result = NativeProbe.request("--review-packet-probe", "commit-range-paths", {
+            "changed_paths": changed_paths, "parent_differences": rows,
+        })
+        if result is not None and set(result) == {"authored"}:
+            indices = result["authored"]
+            if (type(indices) is list
+                    and all(type(index) is int and 0 <= index < len(changed_paths) for index in indices)
+                    and all(a < b for a, b in zip(indices, indices[1:]))):
+                selected = set(indices)
+                return (
+                    [path for index, path in enumerate(changed_paths) if index in selected],
+                    [path for index, path in enumerate(changed_paths) if index not in selected],
+                )
+        differences = iter(rows)
+    return _classify_paths_python(changed_paths, differences)
+
+
+def _classify_paths_python(
+    changed_paths: list[str], differences: Iterator[list[str]],
+) -> tuple[list[str], list[str]]:
+    authored = set(changed_paths)
+    for row in differences:
+        authored.intersection_update(row)
     return (
         [path for path in changed_paths if path in authored],
         [path for path in changed_paths if path not in authored],

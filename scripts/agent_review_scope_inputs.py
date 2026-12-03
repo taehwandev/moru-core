@@ -15,6 +15,7 @@ from pathlib import Path
 
 from agent_evidence_inputs import EvidenceInputs
 from support.bounded_git import run_git
+from support.native_probe_transport import NativeProbe
 
 
 def _git(project: Path, *args: str) -> bytes:
@@ -70,8 +71,17 @@ def scoped_review_binding(project: Path, paths: list[str], *, include_index: boo
 
 def scoped_review_digest(project: Path, paths: list[str], *, include_index: bool = False) -> str:
     binding = scoped_review_binding(project, paths, include_index=include_index)
-    return hashlib.sha256(json.dumps(
-        binding, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()).hexdigest()
+    canonical = json.dumps(binding, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    if len(canonical) <= 128 * 1024 and NativeProbe.available():
+        native = NativeProbe.request("--review-packet-probe", "scoped-input-digest", {
+            "canonical": canonical,
+        })
+        if native is not None and set(native) == {"sha256"}:
+            digest = native["sha256"]
+            if (type(digest) is str and len(digest) == 64
+                    and all(character in "0123456789abcdef" for character in digest)):
+                return digest
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
 def reviewed_local_unit_matches(project: Path, paths: list[str], recorded: dict) -> bool:

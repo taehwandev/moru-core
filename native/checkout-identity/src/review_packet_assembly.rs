@@ -4,8 +4,9 @@
 //! callers/tests: ReviewAssembly and native packet parity fixtures.
 //! verification: exact bytes, whole sections and omissions in priority order.
 use crate::{
-    doc_reference_summary, pretool_guard::CallbackGuard, review_packet_output::ReviewPacketOutput,
-    review_packet_snapshot::ReviewPacketSnapshot, route_advisory_markdown,
+    doc_reference_summary, pretool_guard::CallbackGuard, review_commit_range_paths,
+    review_packet_output::ReviewPacketOutput, review_packet_snapshot::ReviewPacketSnapshot,
+    route_advisory_markdown, scoped_review_digest,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -43,6 +44,8 @@ impl ReviewPacketAssembly {
                         | "render-packet"
                         | "doc-reference-read"
                         | "route-advisory-markdown"
+                        | "scoped-input-digest"
+                        | "commit-range-paths"
                 )
             )
             || CallbackGuard::root(launcher, "review-packet").is_none()
@@ -63,6 +66,10 @@ impl ReviewPacketAssembly {
             }
             Some("route-advisory-markdown") => {
                 Self::read_json().and_then(route_advisory_markdown::project)
+            }
+            Some("scoped-input-digest") => Self::read_json().and_then(scoped_review_digest::project),
+            Some("commit-range-paths") => {
+                Self::read_json().and_then(review_commit_range_paths::project)
             }
             Some("render-packet") => Self::read_json()
                 .filter(integral_json)

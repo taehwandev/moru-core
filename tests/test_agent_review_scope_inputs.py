@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from agent_review_commit_range import split_integrated_paths
+from support.native_probe_transport import NativeProbe
 from agent_review_scope_inputs import reviewed_local_unit_matches, scoped_review_binding, scoped_review_digest
 
 
@@ -37,6 +42,22 @@ class UnbornReviewTests(unittest.TestCase):
         selected.write_text("edited after staging")
         self.assertNotEqual(staged, scoped_review_digest(self.project, ["screen.jsx"], include_index=True))
 
+    def test_scoped_digest_hands_off_exact_canonical_bytes(self):
+        name = "café.jsx"
+        (self.project / name).write_bytes(b"observed content")
+        self.git("add", name)
+        binding = scoped_review_binding(self.project, [name], include_index=True)
+        canonical = json.dumps(binding, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        expected = hashlib.sha256(canonical.encode("ascii")).hexdigest()
+        with patch.object(NativeProbe, "available", return_value=True):
+            with patch.object(NativeProbe, "request", return_value={"sha256": expected}) as request:
+                self.assertEqual(expected, scoped_review_digest(self.project, [name], include_index=True))
+                request.assert_called_once_with("--review-packet-probe", "scoped-input-digest", {
+                    "canonical": canonical,
+                })
+            with patch.object(NativeProbe, "request", return_value={"sha256": "invalid"}):
+                self.assertEqual(expected, scoped_review_digest(self.project, [name], include_index=True))
+
     def test_first_commit_invalidates_unborn_binding(self):
         (self.project / "screen.jsx").write_text("reviewed")
         before = scoped_review_digest(self.project, ["screen.jsx"], include_index=True)
@@ -46,6 +67,27 @@ class UnbornReviewTests(unittest.TestCase):
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "first")
         self.assertNotEqual(before, scoped_review_digest(self.project, ["screen.jsx"], include_index=True))
         self.assertFalse(reviewed_local_unit_matches(self.project, ["screen.jsx"], recorded))
+
+
+class CommitRangeProjectionTests(unittest.TestCase):
+    def test_native_handoff_and_unsupported_fallback_use_the_same_git_facts(self):
+        changed = ["authored", "side-a", "side-b", "authored"]
+        rows = [["authored", "side-a"], ["side-b", "authored"]]
+
+        def run(command, _project):
+            if command[1] == "rev-list":
+                return {"returncode": 0, "stdout": "merge first side-a side-b side-a"}
+            row = rows[0 if command[-3] == "side-a" else 1]
+            return {"returncode": 0, "stdout": "\0".join(row) + "\0"}
+
+        for reply in ({"authored": [0, 3]}, None, {"authored": [0, 4]}):
+            with self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True):
+                with patch.object(NativeProbe, "request", return_value=reply) as request:
+                    result = split_integrated_paths(Path("."), "base", "head", changed, run)
+                self.assertEqual((["authored", "authored"], ["side-a", "side-b"]), result)
+                request.assert_called_once_with("--review-packet-probe", "commit-range-paths", {
+                    "changed_paths": changed, "parent_differences": rows,
+                })
 
 
 if __name__ == "__main__":
