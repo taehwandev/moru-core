@@ -153,6 +153,8 @@ class NodeValidationTest(unittest.TestCase):
                 calls = []
 
                 def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    if operation == "guidance-node-orphans":
+                        return None
                     self.assertEqual("--workflow-query-probe", protocol)
                     calls.append(operation)
                     if operation == "guidance-node-anatomy":

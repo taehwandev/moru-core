@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any, Iterable
+from support.native_probe_transport import NativeProbe
 
 from workflow_common import ROOT, unique
 
@@ -70,19 +71,39 @@ def string_list(value: Any) -> list[str]:
 def surface_rule_doc_refs(rules: dict[str, Any]) -> tuple[list[str], list[str]]:
     """Return all document references and invalid doc-set references."""
     docs: list[str] = []
-    invalid_refs: list[str] = []
     doc_sets = _doc_sets(rules)
+    references: list[tuple[Any, str]] = []
+    # Every defined set is already included before individual rule documents.
     for items in doc_sets.values():
         docs.extend(items)
     for key in ("request_intents", "path_surfaces", "project_signals"):
         for rule in rule_list(rules, key):
             docs.extend(string_list(rule.get("docs")))
-            for name in string_list(rule.get("doc_sets")):
-                if name in doc_sets:
-                    docs.extend(doc_sets[name])
-                else:
-                    invalid_refs.append(f"{str(rule.get('name') or key)} references unknown doc_set `{name}`")
+            label = rule.get("name") or key
+            references.extend((label, name) for name in string_list(rule.get("doc_sets")))
+    unknown = _unknown_doc_sets(doc_sets, references)
+    invalid_refs = [
+        f"{references[i][0]} references unknown doc_set `{references[i][1]}`"
+        for i in unknown
+    ]
     return unique(docs), invalid_refs
+
+
+def _unknown_doc_sets(doc_sets, references):
+    names = [name for _, name in references]
+    if names and len(names) <= 2048 and len(doc_sets) <= 1024:
+        reply = NativeProbe.request("--workflow-query-probe", "surface-doc-set-refs", {
+            "defined": list(doc_sets), "references": names,
+        })
+        if reply is not None and set(reply) == {"unknown"}:
+            indices = reply["unknown"]
+            if (
+                isinstance(indices, list)
+                and all(type(i) is int and 0 <= i < len(names) for i in indices)
+                and indices == sorted(set(indices))
+            ):
+                return indices
+    return [i for i, name in enumerate(names) if name not in doc_sets]
 
 
 def rule_docs(rules: dict[str, Any], rule: dict[str, Any]) -> list[str]:

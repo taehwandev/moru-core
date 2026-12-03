@@ -44,6 +44,12 @@ mod threshold_prose;
 #[path = "workflow_markdown_local_targets.rs"]
 mod markdown_local_targets;
 
+#[path = "workflow_surface_doc_set_refs.rs"]
+mod surface_doc_set_refs;
+
+#[path = "workflow_doc_node_orphans.rs"]
+mod doc_node_orphans;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -68,6 +74,8 @@ impl WorkflowQueryProcess {
                         | "strict-card-headings"
                         | "threshold-followup-prose"
                         | "markdown-local-targets"
+                        | "surface-doc-set-refs"
+                        | "guidance-node-orphans"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -103,6 +111,8 @@ impl WorkflowQueryProcess {
                     "strict-card-headings" => strict_card_headings::validate(&payload),
                     "threshold-followup-prose" => threshold_prose::validate(&payload),
                     "markdown-local-targets" => markdown_local_targets::validate(&payload),
+                    "surface-doc-set-refs" => surface_doc_set_refs::validate(&payload),
+                    "guidance-node-orphans" => doc_node_orphans::validate(&payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }
