@@ -30,8 +30,16 @@ STUB_MARKER = "moru_skill_bundle_stub: true"
 def main() -> int:
     args = parse_args()
     if args.dry_run:
-        for source in source_docs():
-            print(json.dumps(preview_doc(source, keep_stub=args.keep_stubs)))
+        result = NativeProbe.request("--completion-probe", "skill-bundle-render", {
+            "mode": "dry-run", "root": str(ROOT), "keep_stub": args.keep_stubs,
+        })
+        plans = result.get("plans") if result is not None else None
+        if type(plans) is list and all(type(plan) is dict for plan in plans):
+            for plan in plans:
+                print(json.dumps(plan))
+        else:
+            for source in source_docs():
+                print(json.dumps(preview_doc(source, keep_stub=args.keep_stubs)))
         return 0
     migrated = 0
     for source in source_docs():

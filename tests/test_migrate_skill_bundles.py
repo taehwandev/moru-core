@@ -17,6 +17,22 @@ from native_pretool_support import environment, prepare
 
 
 class SkillBundleMigrationTests(unittest.TestCase):
+    def test_dry_run_uses_single_native_plan_without_python_file_reads(self):
+        plan = {"source": "common/card.md", "skill": "common/skills/card/SKILL.md",
+                "reference": "common/skills/card/references/current-guidance.md",
+                "skill_text": "# Card", "stub_text": None, "reference_text": "# Original"}
+        output = io.StringIO()
+        with (patch.object(sys, "argv", ["migrate_skill_bundles.py", "--dry-run"]),
+              patch.object(migration.NativeProbe, "request", return_value={"plans": [plan]}) as request,
+              patch.object(migration, "source_docs", side_effect=AssertionError("Python scanned files")),
+              patch.object(migration, "migrate_doc", side_effect=AssertionError("apply reached")),
+              redirect_stdout(output)):
+            self.assertEqual(0, migration.main())
+        request.assert_called_once_with("--completion-probe", "skill-bundle-render", {
+            "mode": "dry-run", "root": str(migration.ROOT), "keep_stub": False,
+        })
+        self.assertEqual(json.dumps(plan) + "\n", output.getvalue())
+
     def test_dry_run_emits_plans_without_writing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

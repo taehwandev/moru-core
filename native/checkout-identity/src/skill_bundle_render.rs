@@ -1,11 +1,14 @@
 //! Owner: render skill bundle entrypoints and optional compatibility stubs.
-//! Allowed imports: Python text semantics, caller-provided preview text and bundle links.
+//! Allowed imports: Python text semantics, bounded file reads, discovery and bundle links.
 //! Forbidden imports: writes and migration admission.
 //! Callers/tests: completion probe and skill bundle migration fixtures.
-use super::{skill_bundle_links, skill_bundle_target};
+use super::{skill_bundle_links, skill_bundle_sources, skill_bundle_target};
 use crate::{discovery_fs::DiscoveryFs, python_text::PythonText};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+
+const STUB_MARKER: &str = "moru_skill_bundle_stub: true";
+const DRY_RUN_LIMIT: usize = 512 * 1024;
 
 fn path(raw: &str) -> Option<Vec<&str>> {
     if raw.bytes().any(|b| b.is_ascii_control()) {
@@ -69,6 +72,7 @@ pub(super) fn render(request: &Value) -> Option<Value> {
     match request.get("mode") {
         Some(mode) if mode == "layout" => return layout(request),
         Some(mode) if mode == "preview" => return preview(request),
+        Some(mode) if mode == "dry-run" => return dry_run(request),
         Some(_) => return None,
         None => {}
     }
@@ -114,7 +118,7 @@ fn preview(request: &Value) -> Option<Value> {
     let new_path = root.join(reference);
     let current = request.get("text")?.as_str()?;
     let preserved = current
-        .contains("moru_skill_bundle_stub: true")
+        .contains(STUB_MARKER)
         .then(|| request.get("preserved")?.as_str())
         .flatten();
     let original = preserved.unwrap_or(current);
@@ -136,6 +140,53 @@ fn preview(request: &Value) -> Option<Value> {
         "skill_text": rendered["skill"], "stub_text": rendered["stub"],
         "reference_text": reference_text,
     }))
+}
+
+fn dry_run(request: &Value) -> Option<Value> {
+    let root = Path::new(request.get("root")?.as_str()?);
+    let keep_stub = request.get("keep_stub")?.as_bool()?;
+    let discovered = skill_bundle_sources::discover(request)?;
+    let mut plans = Vec::new();
+    let mut input_remaining = DRY_RUN_LIMIT;
+    let mut output_remaining = DRY_RUN_LIMIT;
+    for entry in discovered.get("sources")?.as_array()? {
+        let source = entry.as_str()?;
+        let paths = layout(&json!({"source": source}))?;
+        let current = read_plan_text(&root.join(source), &mut input_remaining)?;
+        let reference = root.join(paths.get("reference")?.as_str()?);
+        let preserved = if current.contains(STUB_MARKER) && reference.try_exists().ok()? {
+            Some(read_plan_text(&reference, &mut input_remaining)?)
+        } else {
+            None
+        };
+        let plan = preview(&json!({
+            "root": root, "source": source, "text": current,
+            "preserved": preserved, "keep_stub": keep_stub,
+        }))?;
+        output_remaining =
+            output_remaining.checked_sub(serde_json::to_vec(&plan).ok()?.len() + 1)?;
+        plans.push(plan);
+    }
+    Some(json!({"plans": plans}))
+}
+
+fn read_plan_text(path: &Path, remaining: &mut usize) -> Option<String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > *remaining as u64 {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(*remaining as u64 + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    *remaining = remaining.checked_sub(text.len())?;
+    // Python's Path.read_text uses universal newline translation.
+    Some(text.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
 #[cfg(test)]
