@@ -86,6 +86,7 @@ mod observed_tests;
 mod pretool_guard_layers;
 mod workflow_core_profile;
 mod mailbox_state;
+mod finish_status;
 mod mailbox_status_process;
 mod mailbox_status_state;
 mod memory_terms;
@@ -247,6 +248,11 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
         "--workflow-query-probe" => workflow_query_process::WorkflowQueryProcess::run(launcher, args),
         "--decision-cache-probe" => decision_cache_plan::DecisionCachePlan::run(launcher, args),
         "--review-packet-probe" => review_packet_assembly::ReviewPacketAssembly::run(launcher, args),
+        "agent-finish-status" => {
+            let output = finish_status::render(&args[1..])?;
+            println!("{output}");
+            0
+        }
         "agent-hq-report" => finish(completion_process::hq_decision_ingress::run(launcher, args)),
         "figma-handoff" => finish(figma_handoff_entry::run(launcher, args)),
         "figma-live-smoke" => finish(figma_smoke_entry::run(launcher, args)),

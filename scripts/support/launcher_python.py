@@ -20,6 +20,7 @@ SCRIPT_ALIASES = {
     "agent-entry": "agent-entry.py",
     "project-discover": "project-discover.py",
     "setup-agent-hooks": "setup-agent-hooks.py",
+    "agent-finish-status": "agent_finish_status.py",
     "agent-os-status": "agent-os-status.py",
     "agent-hq-report": "agent_hq_report.py",
     "agent-os-watchdog": "agent-os-watchdog.py",
