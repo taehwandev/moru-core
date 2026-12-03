@@ -33,6 +33,55 @@ class ReadingBudgetTests(unittest.TestCase):
 
 
 class DocValidationTransportTests(unittest.TestCase):
+    def test_threshold_prose_transport_preserves_policy_order_and_scope(self):
+        texts = [
+            "Never changes finish; must not change finish status.",
+            "First observation never changes finish.",
+        ]
+        route = {"parallel_execution": {"notes": texts}}
+        self.check_probe(
+            lambda: workflow_validate._threshold_followup_contradictions(
+                "refactor", route, {"threshold_followup_required": True},
+            ),
+            "threshold-followup-prose", {"texts": texts}, {"phrases": [0, None]},
+            {"phrases": [True, None]},
+        )
+
+    def test_validate_checks_local_markdown_targets_and_preserves_raw_diagnostics(self):
+        path = ROOT / "docs" / "fixture.md"
+        links = ["native-runtime-migration.md#fragment", "#anchor", "https://example.invalid",
+                 "<missing-link.md> title"]
+        markdown = (
+            "---\nkeyflow_id: fixture\nstatus: stable\ntype: guide\n---\n"
+            + "\n".join(f"[link]({link})" for link in links)
+        )
+        expected = "Broken markdown links:\n- docs/fixture.md: <missing-link.md> title\n"
+        for mode in ("accepted", "deferred", "malformed"):
+            with self.subTest(mode=mode):
+                calls = []
+
+                def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    if operation != "markdown-local-targets":
+                        return None
+                    calls.append((protocol, payload))
+                    if mode == "deferred":
+                        return None
+                    rows = [["native-runtime-migration.md", None, None, "missing-link.md"]]
+                    if mode == "malformed":
+                        rows = [[None]]
+                    output = json.dumps({"schema_version": 1, "result": {"rows": rows}}).encode()
+                    return subprocess.CompletedProcess([], 0, output, b"")
+
+                stream = io.StringIO()
+                with patch.object(workflow_validate, "markdown_files_to_validate", return_value=[path]), patch.object(
+                    workflow_validate, "_read_markdown", return_value=markdown,
+                ), patch.object(workflow_validate, "node_graph_failures", return_value=[]), patch.object(
+                    workflow_validate.NativeProbe, "_invoke", side_effect=invoke,
+                ), redirect_stderr(stream):
+                    self.assertEqual(1, workflow_validate.validate())
+                self.assertEqual(expected, stream.getvalue())
+                self.assertEqual([("--workflow-query-probe", {"links": [links]})], calls)
+
     def test_validate_reports_frontmatter_and_strict_heading_failures_with_fallback(self):
         texts = [
             "# Missing envelope\n",

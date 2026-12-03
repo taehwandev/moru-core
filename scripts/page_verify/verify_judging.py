@@ -110,8 +110,16 @@ def _native_sample_indices(steps: list[dict], limit: int) -> list[int] | None:
 def timeline_text(evidence: dict) -> str:
     """The page's text samples, keeping only the ones where it changed (digits included), capped."""
 
+    samples = evidence.get("timeline") or []
+    if (type(samples) is list and 0 < len(samples) <= 4096 and NativeProbe.available()
+            and all(type(sample) is dict and "t" in sample for sample in samples)):
+        native = NativeProbe.request("--completion-probe", "page-verify-timeline-text", {
+            "samples": [{"seconds": f"{sample['t']}", "text": sample.get("text")} for sample in samples],
+        })
+        if isinstance(native, dict) and set(native) == {"text"} and type(native["text"]) is str:
+            return native["text"]
     lines, last = [], None
-    for sample in evidence.get("timeline") or []:
+    for sample in samples:
         if sample.get("text") != last:
             lines.append(f"- {sample['t']}s: {sample['text'][:160]}")
             last = sample.get("text")
@@ -234,13 +242,22 @@ def judge_code(items: list[dict], source: str, *, ask=chat) -> dict[str, dict]:
         items=json.dumps([{"id": i["id"], "claim": i["claim"]} for i in chosen], indent=1), source=source)
     answers = {a.get("id"): a for a in parse_array(ask(JUDGE_MODEL, text, max_tokens=3000)) if isinstance(a, dict)}
     results = {}
+    failures = {}
     for item in chosen:
-        answer = answers.get(item["id"], {})
+        identifier = item["id"]
+        answer = answers.get(identifier, {})
         verdict = answer.get("verdict") if answer.get("verdict") in VERDICTS else "unobserved"
         cited = str(answer.get("evidence") or "")
-        if verdict == "fail" and not re.search(r"\w[\w./-]*\.\w+:\d+", cited):
-            verdict = "unobserved"
-        results[item["id"]] = {"verdict": verdict, "reason": str(answer.get("reason") or "")[:300], "evidence": cited[:300]}
+        if verdict == "fail":
+            failures[identifier] = cited
+        results[identifier] = {"verdict": verdict, "reason": str(answer.get("reason") or "")[:300],
+                               "evidence": cited[:300]}
+    flags = native_flags("page-verify-code-citation-flags", {"citations": list(failures.values())},
+                         len(failures)) if failures else None
+    for index, (identifier, cited) in enumerate(failures.items()):
+        has_citation = flags[index] if flags is not None else re.search(r"\w[\w./-]*\.\w+:\d+", cited)
+        if not has_citation:
+            results[identifier]["verdict"] = "unobserved"
     return results
 
 

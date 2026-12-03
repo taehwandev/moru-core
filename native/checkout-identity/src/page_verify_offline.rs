@@ -10,11 +10,13 @@ use serde_json::{json, Map, Value};
 pub(crate) mod basic;
 mod blocking;
 mod citation;
+mod code_citation;
 mod combine;
 pub(crate) mod floor;
 mod input_reach;
 pub(crate) mod normalize;
 mod screenshot_sample;
+mod timeline;
 
 type Row = Map<String, Value>;
 
@@ -22,6 +24,14 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let input = payload.as_object()?;
     let rows = match operation {
         "page-verify-screenshot-sample" => return screenshot_sample::sample(input),
+        "page-verify-timeline-text" if input.len() == 1 => {
+            return timeline::render(input.get("samples")?.as_array()?);
+        }
+        "page-verify-code-citation-flags" if input.len() == 1 => {
+            return Some(
+                json!({"flags": code_citation::flags(input.get("citations")?.as_array()?)?}),
+            );
+        }
         "page-verify-basic-results" if input.len() == 4 => basic::basic_results(
             &read_rows(input.get("items")?)?,
             optional_text(input.get("observer_error")?)?,

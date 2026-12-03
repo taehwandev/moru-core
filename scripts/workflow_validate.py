@@ -325,20 +325,38 @@ def _threshold_followup_contradictions(
 
     if feedback_policy.get("threshold_followup_required") is not True:
         return []
+    prose = _route_prose(route)
+    texts = [text for _, text in prose]
+    if texts and len(texts) <= 128 and all(text.isascii() and len(text) <= 4096 for text in texts):
+        reply = NativeProbe.request("--workflow-query-probe", "threshold-followup-prose", {"texts": texts})
+        if reply is not None and set(reply) == {"phrases"}:
+            phrases = reply["phrases"]
+            if isinstance(phrases, list) and len(phrases) == len(prose) and all(
+                index is None or (type(index) is int and 0 <= index < len(_UNCONDITIONAL_NON_BLOCKING_PHRASES))
+                for index in phrases
+            ):
+                return [
+                    _threshold_failure(command, location, _UNCONDITIONAL_NON_BLOCKING_PHRASES[index])
+                    for (location, _), index in zip(prose, phrases) if index is not None
+                ]
     failures: list[str] = []
-    for location, text in _route_prose(route):
+    for location, text in prose:
         lowered = text.lower()
         if any(marker in lowered for marker in _BELOW_THRESHOLD_SCOPE_MARKERS):
             continue
         for phrase in _UNCONDITIONAL_NON_BLOCKING_PHRASES:
             if phrase in lowered:
-                failures.append(
-                    f"{command}: {location} claims skill follow-up {phrase} without "
-                    "scoping the claim below the recurrence threshold, which "
-                    "contradicts the required threshold follow-up"
-                )
+                failures.append(_threshold_failure(command, location, phrase))
                 break
     return failures
+
+
+def _threshold_failure(command, location, phrase):
+    return (
+        f"{command}: {location} claims skill follow-up {phrase} without "
+        "scoping the claim below the recurrence threshold, which "
+        "contradicts the required threshold follow-up"
+    )
 
 
 def _route_prose(route: dict[str, Any]) -> list[tuple[str, str]]:
@@ -395,7 +413,7 @@ def validate() -> int:
     bad_card_quality: list[str] = []
     bad_removed_cli_options: list[str] = []
 
-    for path, text, read_errors, frontmatter, headings in _markdown_documents(markdown_files):
+    for path, text, read_errors, frontmatter, headings, links in _markdown_documents(markdown_files):
         relative = path.relative_to(ROOT)
         bad_frontmatter.extend(read_errors)
         if text is None:
@@ -421,14 +439,8 @@ def validate() -> int:
                     f"{relative}: strict card missing {', '.join(missing_headings)}"
                 )
 
-        for raw_link in MARKDOWN_LINK_RE.findall(text):
-            link = raw_link.strip()
-            target = link.split("#", 1)[0].split(" ", 1)[0].strip("<>")
-            if not target or target.startswith("#"):
-                continue
-            if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
-                continue
-            if not (path.parent / target).resolve().exists():
+        for raw_link, target in links:
+            if target is not None and not (path.parent / target).resolve().exists():
                 bad_links.append(f"{relative}: {raw_link}")
 
     bad_node_graph = node_graph_failures(
@@ -511,17 +523,24 @@ def _frontmatter_row(row):
     )
 
 
-def _markdown_probe(operation, texts, valid):
-    admitted = {i: text for i, text in enumerate(texts) if text is not None and len(text) <= 8192}
+def _markdown_probe(operation, values, valid, *, field="texts"):
+    admitted = {i: value for i, value in enumerate(values) if value is not None and len(value) <= 8192}
     if not admitted:
         return {}
-    reply = NativeProbe.request("--workflow-query-probe", operation, {"texts": list(admitted.values())})
+    reply = NativeProbe.request("--workflow-query-probe", operation, {field: list(admitted.values())})
     if reply is None or set(reply) != {"rows"}:
         return {}
     rows = reply["rows"]
     if not isinstance(rows, list) or len(rows) != len(admitted) or not all(valid(row) for row in rows):
         return {}
     return dict(zip(admitted, rows))
+
+
+def _local_link_reference(raw):
+    target = raw.strip().split("#", 1)[0].split(" ", 1)[0].strip("<>")
+    if not target or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+        return None
+    return target
 
 
 def _markdown_documents(paths):
@@ -538,8 +557,21 @@ def _markdown_documents(paths):
             "strict-card-headings", [text if row[2] else None for text, row in zip(texts, frontmatter)],
             lambda row: type(row) is int and 0 <= row < 1 << len(STRICT_CARD_REQUIRED_HEADINGS),
         )
+        raw_links = [MARKDOWN_LINK_RE.findall(text) if text is not None and row[0] == 0 else []
+                     for text, row in zip(texts, frontmatter)]
+        local_targets = _markdown_probe(
+            "markdown-local-targets",
+            [links if 0 < len(links) <= 256 and sum(map(len, links)) <= 8192 else None for links in raw_links],
+            lambda row: isinstance(row, list) and all(
+                target is None or (type(target) is str and bool(target)) for target in row
+            ),
+            field="links",
+        )
         for i, path in enumerate(batch):
-            yield path, texts[i], errors[i], frontmatter[i], headings.get(i)
+            targets = local_targets.get(i)
+            if targets is None or len(targets) != len(raw_links[i]):
+                targets = [_local_link_reference(raw) for raw in raw_links[i]]
+            yield path, texts[i], errors[i], frontmatter[i], headings.get(i), zip(raw_links[i], targets)
 
 
 def _has_heading(text: str, heading: str) -> bool:
