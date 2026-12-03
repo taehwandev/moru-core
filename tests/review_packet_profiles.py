@@ -38,6 +38,17 @@ class ReviewPacketProfiles(unittest.TestCase):
         self.assertEqual({"Fixture", "unrelated"}, {row["symbol"] for row in packet["contexts"]})
         self.assertIn("symbol_not_found", {row["reason"] for row in packet["omissions"]})
 
+    def test_findings_use_native_section_assembly(self):
+        packet = self.compare(["app.py"], findings=[{
+            "id": "F-OPEN",
+            "file": "app.py",
+            "line": 1,
+            "severity": "high",
+            "claim": "Review the changed helper",
+            "state": "open",
+        }])
+        self.assertEqual(["F-OPEN"], [row["id"] for row in packet["findings"]])
+
     def test_deleted_source(self):
         fixture.git(self.root, "rm", "-qf", "notes.txt")
         packet = self.compare(["notes.txt", "app.py"])

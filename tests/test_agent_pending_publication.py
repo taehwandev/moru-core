@@ -49,6 +49,9 @@ class SplitTests(unittest.TestCase):
             evidence = project / ".moru/runs" / ("a" * 32) / "preflight.json"
             evidence.parent.mkdir(parents=True)
             evidence.write_text("{}", encoding="utf-8")
+            evidence.with_name("continuation.json").write_text(
+                '{"work": {}}', encoding="utf-8"
+            )
             empty_path = base / "empty-path"
             empty_path.mkdir()
             argv = [str(launcher), "pending-publication", "status", "--project=",

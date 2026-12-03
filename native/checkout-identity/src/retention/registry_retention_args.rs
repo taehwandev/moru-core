@@ -106,7 +106,7 @@ impl RegistryRead {
                     }
                 }
                 "--keep" | "--abandoned-after-seconds" | "--orphan-after-seconds" => {
-                    let number = Self::retention_preview_number(value)?.max(0);
+                    let number = Self::retention_preview_number(value, flag == "--keep")?.max(0);
                     options[&flag[2..].replace('-', "_")] = json!(number);
                 }
                 _ => return None,
@@ -137,7 +137,7 @@ impl RegistryRead {
         Some(option)
     }
 
-    fn retention_preview_number(value: &str) -> Option<i64> {
+    fn retention_preview_number(value: &str, slice_count: bool) -> Option<i64> {
         let value = value.trim_matches(|character: char| {
             if character.is_ascii() {
                 matches!(character, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
@@ -159,9 +159,16 @@ impl RegistryRead {
             }
         }
         // 640 is the lowest supported nonzero Python digit limit.
-        (ascii.len() - sign.len() <= 640)
-            .then(|| ascii.parse().ok())
-            .flatten()
+        if ascii.len() - sign.len() > 640 {
+            return None;
+        }
+        match ascii.parse() {
+            Ok(number) => Some(number),
+            // All digits were validated. Python clamps negative keep values
+            // to zero and oversized positive slice indices to the list length.
+            Err(_) if slice_count => Some(if sign.is_empty() { i64::MAX } else { 0 }),
+            Err(_) => None,
+        }
     }
 }
 

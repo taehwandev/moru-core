@@ -173,7 +173,9 @@ fn section(row: &Value) -> Option<Section<'_>> {
     let bucket = bucket.as_str()?;
     (BUCKETS.contains(&bucket) && omission.is_object()).then_some(Section {
         bucket,
-        path: body.get("path")?.as_str()?,
+        path: body
+            .get(if bucket == "findings" { "file" } else { "path" })?
+            .as_str()?,
         body,
         omission,
     })

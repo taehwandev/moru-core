@@ -307,7 +307,11 @@ impl PendingPublicationCli {
             }
         };
         let work = packet.get("work")?.as_object()?;
-        let remaining = work.get("remaining_work")?.as_array()?;
+        let Some(remaining) = work.get("remaining_work").filter(|value| !value.is_null()) else {
+            // Missing or null declarations cannot contribute a new checkpoint.
+            return Some(Vec::new());
+        };
+        let remaining = remaining.as_array()?;
         Some(
             remaining
                 .iter()
