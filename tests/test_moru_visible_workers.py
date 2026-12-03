@@ -54,6 +54,35 @@ class VisibleWorkerRuleTests(unittest.TestCase):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assertIsNone(denial(tool, tool_input, MORU))
 
+    def test_a_backgrounded_script_that_runs_an_agent_cli_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "neon-write.sh").write_text("#!/bin/zsh\ncd notes || exit 1\nagy -p \"$(cat \"$1\")\" --model m > \"$2\" 2>&1\n")
+            (root / "run.sh").write_text("case $1 in\n  sol) timeout 60 codex exec -m sol \"$P\" ;;\nesac\n")
+            (root / "build.sh").write_text("#!/bin/sh\nnpm test\necho 'agy -p is only mentioned here'\n")
+            for command, background in [
+                ("zsh neon-write.sh prompt.txt out.log", True),
+                (f"zsh {root / 'neon-write.sh'} prompt.txt out.log", True),
+                ("./run.sh sol", True),
+                ("bash run.sh sol > log 2>&1 &", False),
+                ("nohup ./run.sh sol > log 2>&1 &", False),
+                ("cd /tmp && timeout 60 ./run.sh sol", True),
+            ]:
+                with self.subTest(command=command):
+                    reason = denial("Bash", bash(command, background), MORU, root)
+                    self.assertIsNotNone(reason)
+                    self.assertIn("script that runs an agent CLI", reason)
+            for command, background in [
+                ("zsh neon-write.sh prompt.txt out.log", False),
+                ("./build.sh", True),
+                ("zsh missing.sh", True),
+                ("cat run.sh &", False),
+                ("chmod +x run.sh && ls", True),
+            ]:
+                with self.subTest(command=command):
+                    self.assertIsNone(denial("Bash", bash(command, background), MORU, root))
+            self.assertIsNone(denial("Bash", bash("zsh neon-write.sh p o", True), {}, root), "outside the Moru app")
+
     def test_negative_controls_outside_moru_or_when_the_user_lifts_the_rule(self) -> None:
         hidden = ("Agent", {"prompt": "review"})
         self.assertIsNone(denial(*hidden, {}), "a terminal outside the Moru app")

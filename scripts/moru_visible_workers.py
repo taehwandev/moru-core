@@ -9,6 +9,8 @@ A session the Moru app started carries MORU_SESSION_ID and MORU_ADE_BIN. There, 
 (Claude's Agent/Task tool) or an agent CLI sent to the background (`agy -p … &`, `nohup codex exec …`,
 Bash run_in_background) would run where the user cannot see it, so the gate refuses it and names
 `moru-hook worker start`, which opens the same work as a Lab window in the session's own Task.
+The same holds when the agent CLI sits inside a script the backgrounded command runs (`zsh run.sh neon &`,
+`./write.sh brief.md` with run_in_background): the script file is read and checked the same way.
 MORU_ALLOW_BACKGROUND_AGENTS=1 lifts the rule for a run the user asked to keep hidden.
 """
 
@@ -30,6 +32,14 @@ _BACKGROUND = re.compile(r"\b(?:nohup|setsid|disown)\b|(?<!&)&(?!&)\s*(?:$|[);\n
 # a shell is handed them as its script (`bash -c "…"`, `… | sh`, `sh <<EOF`).
 _QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\s*(?:\n|$)", re.S)
+# A script file the command runs: `sh|bash|zsh <file>`, `source <file>`, or a path in command position
+# (optionally after nohup/setsid/exec/time/timeout/env), never a script merely passed to another command (`cat run.sh`).
+_SCRIPT_RUN = re.compile(
+    r"(?:^|[\s;(&|`])(?:(?:ba|z|da)?sh|source|\.)\s+([^\s;&|<>()`'\"]+)"
+    r"|(?:^|[;(&|`])\s*(?:(?:nohup|setsid|exec|time|timeout\s+\S+|env(?:\s+\w+=\S*)*)\s+)*"
+    r"((?:~|\.{1,2})?/[^\s;&|<>()`'\"]+|[^\s;&|<>()`'\"/]+\.(?:sh|zsh|bash))(?=\s|$|[;&|)])"
+)
+_SCRIPT_READ_LIMIT = 64 * 1024
 _SHELL_SCRIPT = re.compile(r"(?:^|[\s;(&|/])(?:ba|z|da)?sh\b(?:\s+-[a-z]*c\b|\s*<<|\s*$)|\|\s*(?:ba|z|da)?sh\b")
 
 
@@ -39,6 +49,27 @@ def _shell_text(command: str) -> str:
     if _SHELL_SCRIPT.search(command):
         return command
     return _QUOTED.sub("''", _HEREDOC.sub("<<DATA\n", command))
+
+
+def _scripts_run_agents(command: str, cwd: Path) -> bool:
+    """True when a script file this command runs contains an agent CLI turn (read up to 64 KiB, text only)."""
+
+    for match in _SCRIPT_RUN.finditer(command):
+        raw = match.group(1) or match.group(2)
+        path = Path(raw).expanduser()
+        path = path if path.is_absolute() else cwd / path
+        try:
+            if not path.is_file():
+                continue
+            with path.open("rb") as handle:
+                data = handle.read(_SCRIPT_READ_LIMIT)
+        except OSError:
+            continue
+        if b"\0" in data:
+            continue
+        if _AGENT_TURN.search(_shell_text(data.decode("utf-8", "replace"))):
+            return True
+    return False
 
 
 def _worker() -> str:
@@ -67,7 +98,9 @@ def applies(environ: Mapping[str, str]) -> bool:
             and environ.get("MORU_ALLOW_BACKGROUND_AGENTS") != "1")
 
 
-def denial(tool_name: str, tool_input: Mapping[str, object], environ: Mapping[str, str]) -> str | None:
+def denial(
+    tool_name: str, tool_input: Mapping[str, object], environ: Mapping[str, str], cwd: Path | None = None
+) -> str | None:
     """The reason to refuse this call, or None when it may run as asked."""
 
     if not applies(environ):
@@ -77,8 +110,10 @@ def denial(tool_name: str, tool_input: Mapping[str, object], environ: Mapping[st
     if tool_name != "Bash":
         return None
     command = _shell_text(str(tool_input.get("command") or ""))
-    if not _AGENT_TURN.search(command):
+    if not (tool_input.get("run_in_background") is True or _BACKGROUND.search(command)):
         return None
-    if tool_input.get("run_in_background") is True or _BACKGROUND.search(command):
+    if _AGENT_TURN.search(command):
         return _message("A background agent CLI run")
+    if _scripts_run_agents(command, cwd or Path.cwd()):
+        return _message("A background script that runs an agent CLI")
     return None

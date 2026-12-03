@@ -3091,7 +3091,8 @@ def _hidden_worker_denial(payload: dict) -> str | None:
     except ImportError:
         from scripts.moru_visible_workers import denial
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
-    return denial(str(payload.get("tool_name") or ""), tool_input, os.environ)
+    cwd = Path(str(payload["cwd"])) if payload.get("cwd") else None
+    return denial(str(payload.get("tool_name") or ""), tool_input, os.environ, cwd)
 
 
 def _queue_unread_required_docs(payload: dict) -> None:
