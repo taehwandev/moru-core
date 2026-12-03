@@ -53,6 +53,7 @@ def _process_environment(protocol, operation):
         "page-verify-citation-flags", "page-verify-blocking-flags",
         "page-verify-screenshot-sample",
         "page-verify-timeline-text", "page-verify-code-citation-flags",
+        "page-verify-checklist-items", "page-verify-observer-error",
         "loop-enrollment-config", "loop-unittest-observation",
         "loop-verify-scope", "loop-verify-restored",
         "loop-verify-candidate", "loop-frozen-verifier-selection",

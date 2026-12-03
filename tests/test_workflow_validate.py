@@ -5,6 +5,7 @@ from contextlib import redirect_stderr
 import io
 import json
 import subprocess
+import tempfile
 import sys
 import unittest
 from unittest.mock import patch
@@ -33,6 +34,54 @@ class ReadingBudgetTests(unittest.TestCase):
 
 
 class DocValidationTransportTests(unittest.TestCase):
+    def test_surface_doc_set_transport_preserves_unknown_order_and_document_order(self):
+        rules = {
+            "doc_sets": {"known": ["docs/known.md"]},
+            "request_intents": [{"name": "intent", "docs": ["docs/extra.md"],
+                                 "doc_sets": ["missing", "known", "missing"]}],
+        }
+        self.assertEqual(
+            (["docs/known.md", "docs/extra.md"], ["intent references unknown doc_set `missing`"] * 2),
+            workflow_validate.surface_rule_doc_refs(rules),
+        )
+        self.check_probe(
+            lambda: workflow_validate.surface_rule_doc_refs(rules),
+            "surface-doc-set-refs", {"defined": ["known"], "references": ["missing", "known", "missing"]},
+            {"unknown": [0, 2]}, {"unknown": [2, 0]},
+        )
+
+    def test_orphan_node_transport_keeps_diagnostic_adjacent_to_node_anatomy(self):
+        a, b = "docs/nodes/a.md", "docs/nodes/b.md"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / a).parent.mkdir(parents=True)
+            for doc in (a, b):
+                (root / doc).write_text("---\nuse_when: yes\nskip_when: no\n---\n", encoding="utf-8")
+            with patch("workflow_doc_node_rules.git_ignored", return_value=set()):
+                with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                    failures = workflow_validate.node_graph_failures(root, [b, a], [b])
+                self.assertEqual([
+                    f"{a}: node needs a `## Verification` section",
+                    f"{a}: orphan node; no route rule or document reaches it",
+                    f"{b}: node needs a `## Verification` section",
+                ], failures)
+
+                def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    if operation != "guidance-node-orphans":
+                        return None
+                    calls.append((protocol, payload))
+                    if mode == "deferred":
+                        return None
+                    result = {"orphans": [0] if mode == "accepted" else [True]}
+                    output = json.dumps({"schema_version": 1, "result": result}).encode()
+                    return subprocess.CompletedProcess([], 0, output, b"")
+
+                for mode in ("accepted", "deferred", "malformed"):
+                    with self.subTest(mode=mode), patch.object(workflow_validate.NativeProbe, "_invoke", side_effect=invoke):
+                        calls = []
+                        self.assertEqual(failures, workflow_validate.node_graph_failures(root, [b, a], [b]))
+                        self.assertEqual([("--workflow-query-probe", {"nodes": [a, b], "referenced": [b]})], calls)
+
     def test_threshold_prose_transport_preserves_policy_order_and_scope(self):
         texts = [
             "Never changes finish; must not change finish status.",

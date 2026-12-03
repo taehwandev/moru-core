@@ -8,6 +8,34 @@ from test_page_verify import verify, verify_evidence
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_derived_checklist_validates_native_shape_and_keeps_python_defaults(self):
+        raw = [{"id": "Show -- Progress!", "claim": "🧪" * 301, "evidence": ["unknown"]},
+               {"id": "missing claim"}]
+        derived = {"id": "show----progress", "claim": "🧪" * 300, "phase": "any",
+                   "evidence": ["screenshots"], "source": "derived"}
+        for reply in ({"rows": [derived]}, None, {"rows": [{}]},
+                      {"rows": [{**derived, "evidence": ["unknown"]}]}):
+            with (self.subTest(reply_kind=type(reply).__name__),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                items = verify.derive_checklist("Show progress.", ask=lambda *a, **k: json.dumps(raw))
+                self.assertEqual([derived], [item for item in items if item["source"] == "derived"])
+                request.assert_called_once_with(
+                    "--completion-probe", "page-verify-checklist-items", {"items": raw})
+
+    def test_observer_error_recognition_retains_first_unverified_observer_failure(self):
+        expected = "observer failed: no captured frames"
+        rows = [{"verdict": "fail", "basis": "contradicted", "reason": "observer failed: not unverified"},
+                {"verdict": "fail", "basis": "unverified", "reason": "missing evidence"},
+                {"verdict": "fail", "basis": "unverified", "reason": expected},
+                {"verdict": "fail", "basis": "unverified", "reason": "observer failed: later"}]
+        for reply in ({"reason": expected}, None, {"reason": False}, {"reason": expected, "extra": 1}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                self.assertEqual(expected, verify.observer_error_reason(rows))
+                request.assert_called_once_with(
+                    "--completion-probe", "page-verify-observer-error", {"results": rows})
+
     def test_judge_prompt_uses_timeline_projection_with_exact_fallback(self):
         evidence = {"timeline": [
             {"t": 0, "text": None}, {"t": 0.5, "text": "🧪" * 161},

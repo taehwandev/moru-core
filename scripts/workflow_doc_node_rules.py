@@ -75,14 +75,31 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
             if target:
                 referenced.add(target)
 
-    for doc, text in texts.items():
-        if is_node_doc(doc):
-            failures.extend(_node_contract_failures(root, doc, text, doc_set))
-            if doc not in referenced:
-                failures.append(f"{doc}: orphan node; no route rule or document reaches it")
+    nodes = [doc for doc in texts if is_node_doc(doc)]
+    orphans = _orphan_nodes(nodes, referenced)
+    for i, doc in enumerate(nodes):
+        failures.extend(_node_contract_failures(root, doc, texts[doc], doc_set))
+        if i in orphans:
+            failures.append(f"{doc}: orphan node; no route rule or document reaches it")
 
     failures.extend(_cycle_failures(promoting))
     return failures
+
+
+def _orphan_nodes(nodes, referenced):
+    if nodes and len(nodes) <= 1024 and len(referenced) <= 2048:
+        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-orphans", {
+            "nodes": nodes, "referenced": sorted(referenced),
+        })
+        if reply is not None and set(reply) == {"orphans"}:
+            indices = reply["orphans"]
+            if (
+                isinstance(indices, list)
+                and all(type(i) is int and 0 <= i < len(nodes) for i in indices)
+                and indices == sorted(set(indices))
+            ):
+                return set(indices)
+    return {i for i, doc in enumerate(nodes) if doc not in referenced}
 
 
 def _node_contract_failures(root: Path, doc: str, text: str, docs: set[str]) -> list[str]:

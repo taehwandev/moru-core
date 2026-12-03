@@ -9,12 +9,14 @@
 use serde_json::{json, Map, Value};
 pub(crate) mod basic;
 mod blocking;
+mod checklist;
 mod citation;
 mod code_citation;
 mod combine;
 pub(crate) mod floor;
 mod input_reach;
 pub(crate) mod normalize;
+mod observer_error;
 mod screenshot_sample;
 mod timeline;
 
@@ -30,6 +32,14 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         "page-verify-code-citation-flags" if input.len() == 1 => {
             return Some(
                 json!({"flags": code_citation::flags(input.get("citations")?.as_array()?)?}),
+            );
+        }
+        "page-verify-checklist-items" if input.len() == 1 => {
+            checklist::clean(input.get("items")?.as_array()?)?
+        }
+        "page-verify-observer-error" if input.len() == 1 => {
+            return Some(
+                json!({"reason": observer_error::reason(input.get("results")?.as_array()?)?}),
             );
         }
         "page-verify-basic-results" if input.len() == 4 => basic::basic_results(

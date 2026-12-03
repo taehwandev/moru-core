@@ -427,7 +427,9 @@ impl CompletionProcess {
                 | "page-verify-blocking-flags"
                 | "page-verify-screenshot-sample"
                 | "page-verify-timeline-text"
-                | "page-verify-code-citation-flags"),
+                | "page-verify-code-citation-flags"
+                | "page-verify-checklist-items"
+                | "page-verify-observer-error"),
             ) => crate::page_verify_offline::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),

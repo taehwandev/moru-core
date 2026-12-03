@@ -7,6 +7,7 @@ import os
 import re
 
 from verify_backend import chat
+from verify_evidence import native_rows
 
 DERIVE_MODEL = os.environ.get("MORU_VERIFY_DERIVE_MODEL", "openai/gpt-5.4")
 GENERIC_ITEMS = [
@@ -57,12 +58,26 @@ def parse_array(text: str) -> list:
     return value
 
 
+_EVIDENCE_KINDS = {"screenshots", "text", "console", "code"}
+
+
 def clean_items(raw: list) -> list[dict]:
+    if type(raw) is list and raw:
+        native = native_rows("page-verify-checklist-items", {"items": raw})
+        if native is not None and len(native) <= 10 and all(
+            set(row) == {"id", "claim", "phase", "evidence", "source"}
+            and all(type(row[key]) is str for key in ("id", "claim", "phase"))
+            and row["source"] == "derived"
+            and type(row["evidence"]) is list and row["evidence"]
+            and all(type(kind) is str and kind in _EVIDENCE_KINDS for kind in row["evidence"])
+            for row in native
+        ):
+            return native
     items = []
     for entry in raw:
         if not isinstance(entry, dict) or not entry.get("id") or not entry.get("claim"):
             continue
-        evidence = [e for e in entry.get("evidence", []) if e in {"screenshots", "text", "console", "code"}]
+        evidence = [e for e in entry.get("evidence", []) if e in _EVIDENCE_KINDS]
         items.append({"id": re.sub(r"[^a-z0-9-]+", "-", str(entry["id"]).lower()).strip("-")[:48],
                       "claim": str(entry["claim"])[:300], "phase": str(entry.get("phase") or "any"),
                       "evidence": evidence or ["screenshots"], "source": "derived"})
