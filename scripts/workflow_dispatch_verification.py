@@ -1,7 +1,7 @@
 """Dispatch verification policy over canonical observed execution receipts.
 
 Owner: DispatchVerification; allowed imports: stdlib, ExecutionReceipts and
-read-only verification command formatting;
+read-only verification command formatting and bounded native transport;
 forbidden: test/provider execution, writes or receipt claims from worker prose.
 Callers/tests: dispatch completion/launch; test_workflow_dispatch_verification.
 """
@@ -12,6 +12,7 @@ from pathlib import Path
 
 from agent_next_verification import build_verify_command
 from agent_verification_receipts import ExecutionReceipts
+from support.native_probe_transport import NativeProbe
 from support.stable_launcher import stable_launcher_path
 
 PROCESS_COMPLETION = "process_completion"
@@ -22,9 +23,18 @@ OBSERVED_VERIFICATION = "observed_verification"
 def classify_worker_checks(packet):
     if not isinstance(packet, Mapping) or not isinstance(packet.get("checks"), list) or not packet["checks"]:
         return "missing"
+    checks = packet["checks"]
+    if all(type(item) is dict for item in checks):
+        fields = [{key: item.get(key) for key in ("provenance", "cmd")} for item in checks]
+        if all(value is None or type(value) is str for row in fields for value in row.values()):
+            native = NativeProbe.request("--completion-probe", "dispatch-verification-classify", {"checks": fields})
+            if native is not None and set(native) == {"classification"} and native["classification"] in (
+                PROCESS_COMPLETION, CALLER_REPORT
+            ):
+                return native["classification"]
     return (PROCESS_COMPLETION if all(isinstance(item, Mapping)
         and item.get("provenance") == PROCESS_COMPLETION
-        and item.get("cmd") == "worker process exit" for item in packet["checks"])
+        and item.get("cmd") == "worker process exit" for item in checks)
         else CALLER_REPORT)
 
 
@@ -32,6 +42,9 @@ def requires_verification(prepared, *, allow_findings=False, required_verificati
     if required_verification is True:
         return True, {"selectors": [], "test_directory": "tests"}
     if isinstance(required_verification, Mapping):
+        native = _native_verification_spec(required_verification)
+        if native is not None:
+            return native
         selectors = required_verification.get("selectors", [])
         directory = required_verification.get('test_directory', 'tests')
         if (type(required_verification.get('required', True)) is not bool
@@ -56,6 +69,30 @@ def requires_verification(prepared, *, allow_findings=False, required_verificati
         # Legacy worker completion never certifies those gates. Only an explicit
         # per-worker declaration opts into execution-backed completion checks.
     return False, {}
+
+
+def _native_verification_spec(declaration):
+    # JSON encodes tuples as arrays. Keep Python-only mappings and selectors
+    # under the reference contract instead of changing their validation.
+    if type(declaration) is not dict or any(type(key) is not str for key in declaration):
+        return None
+    selectors = declaration.get("selectors", [])
+    if type(selectors) is not list or any(type(selector) is not str for selector in selectors):
+        return None
+    if type(declaration.get("test_directory", "")) is not str:
+        return None
+    if type(declaration.get("required", True)) is not bool:
+        return None
+    result = NativeProbe.request("--completion-probe", "dispatch-verification-spec", {"declaration": declaration})
+    if result is None or set(result) != {"required", "spec"} or type(result["required"]) is not bool:
+        return None
+    spec = result["spec"]
+    if result["required"] is True and spec == {"invalid": True} and spec["invalid"] is True:
+        return True, spec
+    expected = {"selectors": selectors, "test_directory": declaration.get("test_directory", "tests")}
+    if spec == expected and result["required"] is declaration.get("required", True):
+        return result["required"], spec
+    return None
 
 
 def assess_completion_verification(packet, *, prepared=None, required_verification=None,
