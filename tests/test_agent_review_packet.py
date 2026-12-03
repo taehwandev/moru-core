@@ -110,6 +110,85 @@ class ReviewPacketTest(unittest.TestCase):
             self.assertEqual(packet_module._source_lines("", "\r"), [[], [""]])
         self.assertEqual(actual, expected)
 
+    def test_diff_adapter_preserve_packet_bytes(self):
+        findings = [{"id": "review-1", "file": "notes.txt", "claim": "Check the second line"}]
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
+        replies = {
+            "unified-diff": {"lines": ["--- a/notes.txt", "+++ b/notes.txt",
+                                      "@@ -1 +1,2 @@", " first", "+second"]},
+        }
+        for mode in ("accepted", "unavailable", "malformed"):
+            with self.subTest(mode=mode):
+                calls = {}
+
+                def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    if operation not in replies:
+                        return None
+                    self.assertEqual(protocol, "--review-packet-probe")
+                    calls[operation] = payload
+                    if mode == "unavailable":
+                        return None
+                    result = replies[operation] if mode == "accepted" else {"lines": [False]}
+                    raw = json.dumps({"schema_version": 1, "result": result}).encode()
+                    return subprocess.CompletedProcess([], 0, raw, b"")
+
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.object(NativeProbe, "_invoke", side_effect=invoke))
+                    if mode == "accepted":
+                        stack.enter_context(patch(
+                            "agent_review_packet.difflib.unified_diff", side_effect=AssertionError("Python diff"),
+                        ))
+                    actual = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
+                self.assertEqual(actual, expected)
+                self.assertEqual(calls, {
+                    "unified-diff": {"old": ["first"], "new": ["first", "second"],
+                                     "before": "a/notes.txt", "after": "b/notes.txt"},
+                })
+
+    def test_repeated_reordered_and_oversized_diffs_use_python(self):
+        old = ["first", "second", "third"]
+        for new in (["first", "first"], list(reversed(old)), [str(i) for i in range(4097)]):
+            with self.subTest(length=len(new)):
+                reference = packet_module.difflib.unified_diff
+                expected = list(reference(old, new, "a/notes.txt", "b/notes.txt", lineterm=""))
+                with patch.object(NativeProbe, "request", return_value=None) as request, patch.object(
+                    packet_module.difflib, "unified_diff", wraps=reference,
+                ) as fallback:
+                    actual = packet_module._render_diff(old, new, "notes.txt")
+                self.assertEqual(actual, expected)
+                request.assert_called_once_with("--review-packet-probe", "unified-diff", {
+                    "old": old, "new": new, "before": "a/notes.txt", "after": "b/notes.txt",
+                })
+                fallback.assert_called_once_with(old, new, "a/notes.txt", "b/notes.txt", lineterm="")
+
+    def test_registered_native_diff_match_python(self):
+        env = self.native_packet_environment()
+        findings = [{"id": "review-1", "file": "notes.txt", "claim": "Check the changes",
+                     "state": "fixed"}]
+        old = [str(i) for i in range(14)]
+        self.write("notes.txt", "\n".join(old))
+        git(self.root, "add", "notes.txt")
+        git(self.root, "commit", "-qm", "unique lines")
+        for new, admitted in ((["inserted", *old[1:-1]], True), (["0", "0"], False),
+                              (list(reversed(old)), False), ([str(i) for i in range(4097)], False)):
+            with self.subTest(length=len(new), admitted=admitted):
+                self.write("notes.txt", "\n".join(new))
+                with patch.dict(os.environ, {**env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
+                    expected = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
+                results = {}
+                original = NativeProbe.request
+
+                def request(protocol, operation, payload):
+                    result = original(protocol, operation, payload)
+                    results[operation] = result
+                    return result
+
+                with patch.dict(os.environ, env, clear=True), patch.object(NativeProbe, "request", side_effect=request):
+                    actual = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
+                self.assertEqual(actual, expected)
+                self.assertEqual(results["unified-diff"] is not None, admitted)
+
     def test_native_bounded_metadata_parsing_and_fallback(self):
         env = self.native_packet_environment()
         metadata = self.base / "metadata.json"

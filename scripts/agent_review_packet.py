@@ -71,6 +71,18 @@ def _source_lines(*texts):
     return [_lines(text) for text in texts]
 
 
+def _render_diff(old, new, rel):
+    before, after = f"a/{rel}", f"b/{rel}"
+    reply = NativeProbe.request("--review-packet-probe", "unified-diff",
+                                {"old": old, "new": new, "before": before, "after": after})
+    lines = reply.get("lines") if reply is not None else None
+    if (isinstance(lines, list) and len(lines) >= 4
+            and lines[:2] == [f"--- {before}", f"+++ {after}"]
+            and all(isinstance(line, str) for line in lines)):
+        return lines
+    return list(difflib.unified_diff(old, new, before, after, lineterm=""))
+
+
 def _native_renderable(value, depth=0):
     # Preserve Python's handling of custom containers, non-string keys and cycles.
     if depth >= 64:
@@ -251,7 +263,7 @@ class ReviewPacket:
             if old == new:
                 fixed.append(_omit("diff", rel, "no_changes"))
                 continue
-            diff = list(difflib.unified_diff(old, new, f"a/{rel}", f"b/{rel}", lineterm=""))
+            diff = _render_diff(old, new, rel)
             diffs.append(("diffs", {"path": rel, "base": "HEAD", "lines": diff}, _omit("diff", rel, _TOO_BIG)))
             index = _Context.index(current) if rel.endswith(".py") else None
             if index is None:
