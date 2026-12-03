@@ -170,11 +170,17 @@ def _prompt_guidance_steps(payload: dict) -> list[dict]:
         return []
     claude = {"session_id": sid, "cwd": cwd, "prompt": prompt, "hook_event_name": "UserPromptSubmit"}
     route = run_script("workflow.py", ["route", "triage", "--advisory", "--hook-stdin"], claude, cwd,
-                       {"SPILL_AI_TOOL": RUNTIME}).strip()
-    if not route:
+                       {"SPILL_AI_TOOL": RUNTIME, "MORU_LEAD_GUIDANCE_BY_ADAPTER": "1"}).strip()
+    try:
+        from agent_lead_keyword import deliver_lead_guidance
+
+        lead_text = deliver_lead_guidance(Path(cwd), sid, prompt) if cwd else ""
+    except Exception:  # noqa: BLE001 - lead guidance must never break route delivery
+        lead_text = ""
+    if not route and not lead_text:
         return []
     unchanged = UNCHANGED_NOTE in route
-    if unchanged and not prompt.strip():
+    if unchanged and not prompt.strip() and not lead_text:
         return []
     entry = run_script("agent-entry.py", ["--runtime", RUNTIME, "--cwd", cwd, "--no-default-search-roots",
                                           "--request", prompt], "", cwd).strip()
@@ -183,7 +189,8 @@ def _prompt_guidance_steps(payload: dict) -> list[dict]:
     if sid and prompt.strip():
         already_delivered(sid, input_key, "input")
     base = "" if unchanged else route
-    text = base if not entry else f"{base}\n\n## Project entry\n{entry}".strip()
+    parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text) if part]
+    text = "\n\n".join(parts).strip()
     if not text:
         return []
     if "web-3d-interaction" in entry and independent_check_available():

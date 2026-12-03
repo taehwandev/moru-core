@@ -117,13 +117,26 @@ def _deliver(payload: dict, runtime: str) -> int:
     except (ImportError, OSError, ValueError, RuntimeError):
         pass  # Optional continuation must not suppress ordinary prompt delivery.
     guidance, guidance_path, digest = _continuity_context(delivery)
+    lead_text = ""
+    if runtime == "codex":
+        try:
+            from agent_lead_keyword import deliver_lead_guidance
+
+            prompt = str(payload.get("prompt") or payload.get("user_prompt") or payload.get("userPrompt") or "")
+            lead_text = deliver_lead_guidance(delivery.project, delivery.session_id, prompt)
+        except Exception:  # noqa: BLE001 - lead guidance must never suppress mailbox delivery
+            lead_text = ""
     # The previous turn has ended, so whatever it was shown has been read.
     try:
         delivery.acknowledge()
         packets = delivery.claim()
     except (OSError, ValueError, RuntimeError):
         packets = []  # A mailbox failure must not suppress changed guidance.
-    blocks = ([guidance] if guidance else []) + ([_context(packets)] if packets else [])
+    blocks = (
+        ([guidance] if guidance else [])
+        + ([lead_text] if lead_text else [])
+        + ([_context(packets)] if packets else [])
+    )
     if not blocks:
         return 0
     output = {

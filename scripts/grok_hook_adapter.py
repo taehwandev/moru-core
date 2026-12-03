@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adapt Grok Build lifecycle hooks to Moru's shared Claude gates.
 
-Owner: Grok hook translation. Allowed imports: stdlib, grok_hook_state and, lazily, agy_hook_adapter's workspace-entry trim. Forbidden imports:
+Owner: Grok hook translation. Allowed imports: stdlib, grok_hook_state and, lazily, agy_hook_adapter's workspace-entry trim and agent_lead_keyword. Forbidden imports:
 gate policy, registry and lifecycle writers -- every decision stays in the gate the
 adapter runs as a subprocess. Callers/tests: `moru-hook grok-hook <event>` from
 ~/.grok/hooks/moru-core.json; tests/test_grok_hook_adapter.py. Verification:
@@ -101,18 +101,26 @@ def prompt_guidance(payload: dict) -> str:
     cwd = workspace(payload)
     prompt = str(payload.get("prompt") or payload.get("userPrompt") or payload.get("user_prompt") or "")
     claude = {"session_id": sid, "cwd": cwd, "prompt": prompt, "hook_event_name": "UserPromptSubmit"}
-    route = run_script("workflow.py", ["route", "triage", "--advisory", "--hook-stdin"], claude, cwd).strip()
-    if not route:
+    route = run_script("workflow.py", ["route", "triage", "--advisory", "--hook-stdin"], claude, cwd,
+                       {"MORU_LEAD_GUIDANCE_BY_ADAPTER": "1"}).strip()
+    try:
+        from agent_lead_keyword import deliver_lead_guidance
+
+        lead_text = deliver_lead_guidance(Path(cwd), sid, prompt) if cwd else ""
+    except Exception:  # noqa: BLE001 - lead guidance must never break route delivery
+        lead_text = ""
+    if not route and not lead_text:
         return ""
     unchanged = UNCHANGED_NOTE in route
-    if unchanged and not prompt.strip():
+    if unchanged and not prompt.strip() and not lead_text:
         return ""
     entry = run_script("agent-entry.py", ["--runtime", RUNTIME, "--cwd", cwd, "--no-default-search-roots",
                                           "--request", prompt], "", cwd).strip()
     if entry:
         entry = _trim_entry(entry, str(payload.get("workspaceRoot") or cwd))
     base = "" if unchanged else route
-    return base if not entry else f"{base}\n\n## Project entry\n{entry}".strip()
+    parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text) if part]
+    return "\n\n".join(parts).strip()
 
 
 def user_prompt_submit(payload: dict) -> dict:

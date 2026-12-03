@@ -28,7 +28,7 @@ List open requests handed to this leader:
 $CLI inbox [--session <SESSION_ID>]
 ```
 
-Later requests arrive as a single wake line (`HQ 새 요청 <id>: ... inbox ...`);
+Later requests arrive as a single keyword line (`[moru:lead <serviceId>] <leadreq id>`);
 re-read `inbox` to pick them up.
 
 When the user asks for work directly in this session instead of through HQ,

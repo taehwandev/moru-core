@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Keyword contract and once-per-session project-lead guidance injection.
+
+Owner: parsing/formatting `[moru:lead <serviceId>] <leadreq id>` prompts and
+delivering condensed `common/skills/project-lead/SKILL.md` guidance once per
+runtime session (deduped by SHA-256 digest).
+Allowed imports: stdlib, support.global_state.
+Forbidden imports: workflow route builders, gate policy, lifecycle writers.
+Callers/tests: workflow.py, agy_hook_adapter.py, grok_hook_adapter.py,
+agent_mailbox_hook.py; tests/test_agent_lead_keyword.py.
+Verification: python3 -m pytest tests/test_agent_lead_keyword.py.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Sequence
+
+from support.global_state import global_state_dir, project_state_dir_target, user_store_write_error
+
+MORU_ROOT = Path(__file__).resolve().parents[1]
+SKILL_PATH = MORU_ROOT / "common" / "skills" / "project-lead" / "SKILL.md"
+MAX_REMEMBERED_SESSIONS = 32
+SCHEMA_VERSION = 1
+
+_KEYWORD_RE = re.compile(
+    r"\[moru:lead\s+([^\s\]]+)\]\s+(leadreq-[^\s,;\]\)]+)(?:\s+\+(\d+))?"
+)
+
+
+@dataclass(frozen=True)
+class LeadKeyword:
+    service_id: str
+    leadreq_id: str
+    extra_count: int = 0
+
+
+def format_keyword(service_id: str, leadreq_ids: Sequence[str] | str) -> str:
+    """Format one-line HQ leader prompt keyword: `[moru:lead <serviceId>] <id>[ +N]`."""
+
+    svc = str(service_id or "").strip()
+    if not svc or any(ch.isspace() or ch in "[]" for ch in svc):
+        raise ValueError("service_id must be a single non-empty token without brackets")
+    raw_ids = [leadreq_ids] if isinstance(leadreq_ids, str) else list(leadreq_ids)
+    ids = [str(item).strip() for item in raw_ids if str(item or "").strip()]
+    if not ids:
+        raise ValueError("at least one leadreq id is required")
+    head = ids[0]
+    extra = len(ids) - 1
+    return f"[moru:lead {svc}] {head}" if extra == 0 else f"[moru:lead {svc}] {head} +{extra}"
+
+
+def parse_keyword(prompt: str) -> LeadKeyword | None:
+    """Extract the `[moru:lead <serviceId>] <leadreq id>` keyword from prompt text."""
+
+    if not isinstance(prompt, str) or "[moru:lead" not in prompt:
+        return None
+    match = _KEYWORD_RE.search(prompt)
+    if not match:
+        return None
+    return LeadKeyword(
+        service_id=match.group(1),
+        leadreq_id=match.group(2),
+        extra_count=int(match.group(3) or 0),
+    )
+
+
+def hook_prompt(payload_text: str) -> str:
+    """Read the user prompt string out of a JSON hook stdin payload."""
+
+    try:
+        payload = json.loads(payload_text)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    for key in ("prompt", "userPrompt", "user_prompt", "lastUserInput"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def hook_cwd(payload_text: str) -> Path | None:
+    """Read the working directory out of a JSON hook stdin payload, if valid."""
+
+    try:
+        payload = json.loads(payload_text)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    raw = str(payload.get("cwd") or payload.get("workspaceRoot") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    return path if path.is_dir() else None
+
+
+def inbox_command(project_root: Path, moru_root: Path | None = None) -> str:
+    """Return the concrete `agent_sub_run.py inbox` command for a project."""
+
+    root = moru_root or MORU_ROOT
+    return f"python3 {root / 'scripts' / 'agent_sub_run.py'} --project {project_root} inbox"
+
+
+def _resolve_safe(path: Path) -> Path:
+    try:
+        return path.expanduser().resolve()
+    except (OSError, RuntimeError):
+        return path
+
+
+def read_group_brief(project_root: Path, service_id: str = "") -> str:
+    """Read group member summary from `<repo>/.moru/hq/lead-context.json` or registry."""
+
+    context_path = project_root / ".moru" / "hq" / "lead-context.json"
+    try:
+        if context_path.is_file():
+            data = json.loads(context_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                brief = str(data.get("groupBrief") or "").strip()
+                if brief:
+                    return brief
+    except (OSError, ValueError):
+        pass
+    return _group_brief_from_registry(project_root, service_id)
+
+
+def _group_brief_from_registry(project_root: Path, service_id: str = "") -> str:
+    reg_override = os.environ.get("MORU_PROJECTS_REGISTRY", "").strip()
+    reg_path = Path(reg_override).expanduser() if reg_override else (Path.home() / ".moru" / "projects.json")
+    try:
+        data = json.loads(reg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    groups = data.get("workspace_groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list):
+        return ""
+    target = _resolve_safe(project_root)
+    for group in groups:
+        if not isinstance(group, dict) or group.get("disabled") is True:
+            continue
+        gid = str(group.get("id") or group.get("name") or "").strip()
+        lead_role = str(group.get("lead_role") or "").strip()
+        raw_members = [m for m in (group.get("members") or []) if isinstance(m, dict) and m.get("disabled") is not True]
+        if not gid or not raw_members:
+            continue
+        base = next((m for m in raw_members if str(m.get("role") or "").strip() == lead_role), raw_members[0])
+        base_root = str(base.get("root") or base.get("path") or "").strip()
+        if not base_root or _resolve_safe(Path(base_root)) != target:
+            continue
+        parts: list[str] = []
+        for idx, member in enumerate(raw_members):
+            role = str(member.get("role") or member.get("name") or f"member_{idx + 1}").strip()
+            mroot = str(member.get("root") or member.get("path") or "").strip()
+            name = Path(mroot).name if mroot else role
+            if member is base:
+                parts.append(f"{role}={service_id or name}(베이스)")
+            else:
+                parts.append(f"{role}={name}")
+        return f'그룹 "{gid}" 멤버: ' + ", ".join(parts)
+    return ""
+
+
+def _condense_skill(text: str, project_root: Path, moru_root: Path) -> str:
+    body = text
+    if body.startswith("---\n"):
+        end = body.find("\n---\n", 4)
+        if end != -1:
+            body = body[end + 5:]
+    if "\n## Verification\n" in body:
+        body = body.split("\n## Verification\n", 1)[0]
+    body = body.replace("<MORU_ROOT>", str(moru_root)).replace("<REPO>", str(project_root))
+    return body.strip()
+
+
+def render_guidance(
+    project_root: Path,
+    service_id: str,
+    *,
+    moru_root: Path | None = None,
+    skill_path: Path | None = None,
+) -> str:
+    """Build the session-stable project-lead guidance text (hashed for dedupe)."""
+
+    root = moru_root or MORU_ROOT
+    source = skill_path or SKILL_PATH
+    try:
+        raw = source.read_text(encoding="utf-8")
+    except OSError:
+        raw = "# Project Lead Playbook\n\nDirect work through agent_sub_run.py inbox, start/hand/delegate, wait, land, inbox-done."
+    body = _condense_skill(raw, project_root, root)
+    header = f"[Moru project-lead guidance for `{service_id}` ({project_root})]"
+    group_brief = read_group_brief(project_root, service_id)
+    parts = [header, body]
+    if group_brief:
+        parts.append(group_brief)
+    return "\n\n".join(parts)
+
+
+def _state_path(root: Path) -> Path | None:
+    state = project_state_dir_target(root)
+    if state.is_dir():
+        return state / "cache" / "project-lead.json"
+    if not user_store_write_error():
+        return global_state_dir() / "cache" / "project-lead.json"
+    return None
+
+
+def _read_deliveries(root: Path) -> list[dict[str, str]]:
+    path = _state_path(root)
+    if path is None:
+        return []
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(payload, dict) or payload.get("schema_version") != SCHEMA_VERSION:
+        return []
+    deliveries = payload.get("deliveries")
+    if not isinstance(deliveries, list):
+        return []
+    return [entry for entry in deliveries if isinstance(entry, dict)]
+
+
+def already_delivered(root: Path, session_id: str, digest: str) -> bool:
+    """Whether this session already received this exact project-lead guidance."""
+
+    if not session_id or not digest:
+        return False
+    return any(
+        entry.get("session_id") == session_id and entry.get("digest") == digest
+        for entry in _read_deliveries(root)
+    )
+
+
+def record_delivery(root: Path, session_id: str, digest: str) -> None:
+    """Record that this session now holds this project-lead guidance. Never raises."""
+
+    path = _state_path(root)
+    if path is None or not session_id or not digest:
+        return
+    deliveries = [entry for entry in _read_deliveries(root) if entry.get("session_id") != session_id]
+    deliveries.append({"session_id": session_id, "digest": digest})
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "deliveries": deliveries[-MAX_REMEMBERED_SESSIONS:],
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(f".{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        return
+
+
+def deliver_lead_guidance(
+    project_root: Path,
+    session_id: str,
+    prompt: str,
+    *,
+    moru_root: Path | None = None,
+    skill_path: Path | None = None,
+) -> str:
+    """Return full project-lead guidance once per session, or the short repeat line."""
+
+    kw = parse_keyword(prompt)
+    if kw is None:
+        return ""
+    guidance = render_guidance(project_root, kw.service_id, moru_root=moru_root, skill_path=skill_path)
+    digest = hashlib.sha256(guidance.encode("utf-8")).hexdigest()
+    cmd = inbox_command(project_root, moru_root=moru_root)
+    extra = f" (+{kw.extra_count} more)" if kw.extra_count > 0 else ""
+    if session_id and already_delivered(project_root, session_id, digest):
+        return (
+            f"Moru project-lead: unchanged since this session already received it "
+            f"(digest {digest[:12]}). Check {kw.leadreq_id}{extra} with `{cmd}`."
+        )
+    record_delivery(project_root, session_id, digest)
+    return f"{guidance}\n\nOpen request: {kw.leadreq_id}{extra} — `{cmd}`"

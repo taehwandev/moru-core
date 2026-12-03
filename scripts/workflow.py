@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from support.global_state import project_state_dir_target
@@ -546,6 +547,15 @@ def _print_advisory_once(route: dict[str, object], root: Path, payload_text: str
         hint = ""
     if hint:
         print(hint)
+    if os.environ.get("MORU_LEAD_GUIDANCE_BY_ADAPTER") != "1":
+        try:
+            from agent_lead_keyword import deliver_lead_guidance, hook_cwd, hook_prompt
+
+            lead_text = deliver_lead_guidance(hook_cwd(payload_text) or root, session_id, hook_prompt(payload_text))
+        except Exception:  # noqa: BLE001 - lead guidance must never fail the prompt hook
+            lead_text = ""
+        if lead_text:
+            print(lead_text)
 
 
 def _dispatch_request_classification(
