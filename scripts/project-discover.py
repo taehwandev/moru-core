@@ -5,10 +5,33 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
-from agent_project_discovery import discover_projects, format_discovery_text
+def _native_cli(argv: list[str]) -> int | None:
+    if (os.environ.get("MORU_LAUNCHER_BACKEND") == "python"
+            or os.environ.get("MORU_DISCOVERY_NATIVE_DECLINED") == "1"):
+        return None
+    launcher = Path.home() / ".moru/bin/moru-hook"
+    binary = launcher.with_name("moru-hook-native")
+    if not binary.is_file():
+        return None
+    env = {**os.environ, "MORU_HOME": str(Path(__file__).resolve().parents[1])}
+    try:
+        done = subprocess.run(
+            [str(binary), str(launcher), "project-discover", "--native-probe", *argv],
+            env=env, capture_output=True, timeout=10,
+        )
+        if done.returncode in (0, 2, 3) and done.stdout and not done.stderr:
+            output = done.stdout.decode("utf-8")
+        else:
+            return None
+    except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired):
+        return None
+    sys.stdout.write(output)
+    return done.returncode
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,6 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
+    native = _native_cli(argv)
+    if native is not None:
+        return native
+    from agent_project_discovery import discover_projects, format_discovery_text
+
     result = discover_projects(
         args.request,
         Path(args.cwd),

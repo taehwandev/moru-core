@@ -5,7 +5,35 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
+
+
+def _native_cli(argv: list[str]) -> int | None:
+    if (os.environ.get("MORU_LAUNCHER_BACKEND") == "python"
+            or os.environ.get("MORU_STATUS_NATIVE_DECLINED") == "1"):
+        return None
+    launcher = Path.home() / ".moru/bin/moru-hook"
+    binary = launcher.with_name("moru-hook-native")
+    if not binary.is_file():
+        return None
+    env = {**os.environ, "MORU_HOME": str(Path(__file__).resolve().parents[1])}
+    env["MORU_HOOK_SOFT_FAIL"] = "0"
+    try:
+        done = subprocess.run(
+            [str(binary), str(launcher), "agent-os-status", "--native-probe", *argv],
+            env=env, capture_output=True, timeout=10,
+        )
+        if done.returncode == 0 and done.stdout and not done.stderr:
+            output = done.stdout.decode("utf-8")
+        else:
+            return None
+    except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired):
+        return None
+    sys.stdout.write(output)
+    return done.returncode
 
 
 def main() -> int:
@@ -33,6 +61,10 @@ def main() -> int:
             parser.exit(1, "Could not read the Codex rollout.\n")
         print(json.dumps(report, sort_keys=True))
         return 0
+    if not args.efficiency_trends or args.all_projects:
+        native = _native_cli(sys.argv[1:])
+        if native is not None:
+            return native
     from agent_observability import discover_governed_projects, efficiency_trend_snapshot, status_snapshot
 
     if args.efficiency_trends:

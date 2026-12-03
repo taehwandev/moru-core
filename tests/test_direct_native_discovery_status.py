@@ -1,0 +1,103 @@
+"""Exercise the documented Python-script entry points without a native build."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+class DirectNativeDiscoveryStatusTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.project = self.root / "workspace" / "fixture"
+        self.project.mkdir(parents=True)
+        (self.project / "AGENTS.md").touch()
+        self.calls = self.root / "calls"
+        self.binary = self.root / ".moru/bin/moru-hook-native"
+        self.binary.parent.mkdir(parents=True)
+        self.env = {
+            **os.environ,
+            "HOME": str(self.root),
+            "MORU_STATE_HOME": str(self.root / ".moru"),
+            "MORU_LAUNCHER_BACKEND": "auto",
+            "MORU_DISCOVERY_NATIVE_DECLINED": "0",
+            "MORU_STATUS_NATIVE_DECLINED": "0",
+        }
+
+    def stub(self, code, output=""):
+        self.binary.write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" >> {shlex.quote(str(self.calls))}\n'
+            f"printf '%s' {shlex.quote(output)}\nexit {code}\n"
+        )
+        self.binary.chmod(0o755)
+
+    def call(self, script, args, backend="auto"):
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / f"{script}.py"), *args],
+            cwd=self.project,
+            env={**self.env, "MORU_LAUNCHER_BACKEND": backend},
+            capture_output=True, text=True, timeout=15,
+        )
+
+    def test_discovery_returns_native_output_and_all_three_exit_codes(self):
+        args = ["--request", "inspect", "--cwd", str(self.project), "--format=json"]
+        for code in (0, 2, 3):
+            with self.subTest(code=code):
+                self.calls.unlink(missing_ok=True)
+                self.stub(code, '{"native": "discovery"}\n')
+                result = self.call("project-discover", args)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (code, '{"native": "discovery"}\n', ""))
+                self.assertEqual(self.calls.read_text().splitlines()[1:],
+                                 ["project-discover", "--native-probe", *args])
+
+        self.stub(125)
+        expected = self.call("project-discover", args, backend="python")
+        fallback = self.call("project-discover", args)
+        self.assertEqual((fallback.returncode, fallback.stdout, fallback.stderr),
+                         (expected.returncode, expected.stdout, expected.stderr))
+        self.assertEqual(json.loads(fallback.stdout)["status"], "selected")
+
+    def assert_status_path(self, args, fallback_field):
+        self.stub(0, '{"native": "status"}\n')
+        result = self.call("agent-os-status", args)
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, '{"native": "status"}\n', ""))
+        self.assertEqual(self.calls.read_text().splitlines()[1:],
+                         ["agent-os-status", "--native-probe", *args])
+
+        self.calls.unlink()
+        self.stub(125)
+        fallback = self.call("agent-os-status", args)
+        self.assertEqual((fallback.returncode, fallback.stderr), (0, ""))
+        self.assertIn(fallback_field, json.loads(fallback.stdout))
+        calls = self.calls.read_text().splitlines()
+        self.assertEqual(calls[1:3 + len(args)], ["agent-os-status", "--native-probe", *args])
+        self.assertEqual(calls.count("--native-probe"), 1)
+
+        self.calls.unlink()
+        forced_python = self.call("agent-os-status", args, backend="python")
+        self.assertEqual((forced_python.returncode, forced_python.stderr), (0, ""))
+        self.assertIn(fallback_field, json.loads(forced_python.stdout))
+        self.assertFalse(self.calls.exists())
+
+    def test_plain_and_validated_prepared_status(self):
+        for args, field in [([], "active_runs"), (["--validate"], "snapshot")]:
+            with self.subTest(args=args):
+                self.assert_status_path(args, field)
+
+    def test_cross_project_efficiency_trends(self):
+        self.assert_status_path(
+            ["--efficiency-trends", "--all-projects",
+             "--workspace-root", str(self.project.parent), "--month=2025-01"],
+            "project_count",
+        )

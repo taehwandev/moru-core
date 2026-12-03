@@ -28,13 +28,18 @@ impl StatusProcess {
     }
 
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-        let args_only = &args[1..];
+        let probe = args.get(1).is_some_and(|arg| arg == "--native-probe");
+        let args_only = if probe { &args[2..] } else { &args[1..] };
         let text = if matches!(args_only, [flag] if flag == "--help" || flag == "-h") {
             StatusOptions::help(launcher)
         } else {
-            snapshot(launcher, args_only)
+            snapshot(launcher, args_only, probe)
         };
         let Some(text) = text else {
+            if probe {
+                return 125;
+            }
+            env::set_var("MORU_STATUS_NATIVE_DECLINED", "1");
             crate::exec_python(launcher, args);
         };
         if std::io::stdout().write_all(text.as_bytes()).is_ok() {
@@ -45,7 +50,7 @@ impl StatusProcess {
     }
 }
 
-fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
+fn snapshot(launcher: &OsString, args: &[OsString], prepared_only: bool) -> Option<String> {
     let words = args
         .iter()
         .map(|s| s.to_str())
@@ -65,7 +70,13 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
     let project = project.canonicalize().ok()?;
     CallbackGuard::root(launcher, "agent-os-status")?;
     let captured = StatusSnapshot::capture_time()?;
-    let values = StatusState::read_cli(&project)?; // Locks released before render/fallback.
+    // The direct probe only reads prepared state. The normal alias retains
+    // its existing ability to initialize local locks.
+    let values = if prepared_only {
+        StatusState::read(&project)?
+    } else {
+        StatusState::read_cli(&project)?
+    };
     let present = [
         project.join(".moru/run-registry.json").exists(),
         project.join(".moru/scheduler.json").exists(),
