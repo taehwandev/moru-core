@@ -546,6 +546,7 @@ class ClaudePreToolGateTests(unittest.TestCase):
             cases = {
                 "Readers may pipe; `npm` is not one": (main, "npm run build | tail -4"),
                 "Readers may pipe; `awk` is not one": (main, "grep x README.md | awk '{print $1}'"),
+                "Readers may pipe; `git apply` is not one": (main, "git diff | git apply --check"),
                 "chains, pipes, and multiline": (main, "grep x README.md > found.txt"),
                 "expand substitutions, backquotes, and variables": (main, "npm run build $(ls tests)"),
                 "Git command writes to the protected checkout": (main, "git commit -m wip"),

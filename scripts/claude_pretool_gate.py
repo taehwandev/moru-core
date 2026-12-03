@@ -2159,7 +2159,14 @@ def _first_unread_step(tokens: list[str]) -> str:
     for segment in segments:
         command = shell_keyword_command(segment)
         if command and simple_command_kind(command) != "read_only":
-            return Path(command[0]).name
+            name = Path(command[0]).name
+            # `git` alone could not tell `git show` from `git patch-id`; the
+            # agent then dropped the whole pipeline instead of the one step.
+            if name in {"git", "gh"}:
+                word = next((arg for arg in command[1:] if not arg.startswith("-")), "")
+                if word.replace("-", "").isalnum():
+                    return f"{name} {word}"
+            return name
     return ""
 
 

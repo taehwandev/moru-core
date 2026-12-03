@@ -566,7 +566,7 @@ def worktree_deny_reason(
         # An unresolved line is usually a lookup with one unclassified step;
         # sending a reader to a new worktree and workflow fixed nothing.
         remedy = (
-            "Next: a lookup runs that step alone; a write uses the task "
+            "Next: run that step alone and keep going; a write uses the task "
             "worktree (`git worktree add <path> -b <branch> <base>`)."
         )
     if require_linked_worktree and os.environ.get("MORU_PRETOOL_RUNTIME", "") == "codex":

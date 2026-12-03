@@ -645,3 +645,13 @@ class EvidenceReferenceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ForeignDriftGuidanceTests(unittest.TestCase):
+    def test_drift_guidance_routes_a_foreign_run_to_references_and_a_fresh_start(self):
+        from agent_hook_resume import REFUSAL_GUIDANCE
+        guidance = REFUSAL_GUIDANCE["drift_refused"]
+        self.assertIn("checkpoint --checkpoint-kind reconcile", guidance)
+        self.assertIn("owner_changed", guidance)
+        self.assertIn("resume --references --run-id", guidance)
+        self.assertIn("--continuation-scope", guidance)

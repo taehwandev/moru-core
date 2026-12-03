@@ -51,7 +51,10 @@ REFUSAL_GUIDANCE = {
         "checkpoint. Inspect the current state, then use checkpoint --checkpoint-kind "
         "reconcile --phase acting --work-file <path> with this run's --evidence and an "
         "observed work summary including verification: []. Changed required guidance "
-        "requires refreshing this action with start --evidence first."
+        "requires refreshing this action with start --evidence first. If another "
+        "session owned this run, that reconcile is refused as owner_changed: read its "
+        "intent and evidence with resume --references --run-id <id>, then start a "
+        "fresh run with --continuation-scope from it and keep going."
     ),
     "invalid_packet": (
         "the targeted packet failed containment, schema, binding, or integrity validation; "
