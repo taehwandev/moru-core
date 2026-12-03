@@ -77,6 +77,7 @@ mod literal_args;
 mod live_web_check_lookup;
 mod legacy_publication_head;
 mod local_delivery_identity;
+mod local_cli_help;
 mod local_delivery_observation;
 mod local_delivery_prepare;
 mod local_delivery_search;

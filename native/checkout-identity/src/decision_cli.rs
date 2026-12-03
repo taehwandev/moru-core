@@ -4,7 +4,10 @@
 //! callers/tests: DecisionCachePlan and decision CLI parity fixtures.
 //! verification: unique abbreviations, repeated options and compatibility declines.
 use serde_json::Value;
-use std::path::{self, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{self, PathBuf},
+};
 
 const OPTIONS: [&str; 8] = [
     "--input",
@@ -70,8 +73,8 @@ impl DecisionCli {
                 {
                     model = value;
                 }
-                "--max-calls" => max_calls = value.trim_ascii().parse().ok()?,
-                "--ttl-hours" => ttl_hours = value.trim_ascii().parse().ok()?,
+                "--max-calls" => max_calls = grouped_number(value)?.parse().ok()?,
+                "--ttl-hours" => ttl_hours = grouped_number(value)?.parse().ok()?,
                 _ => return None,
             }
         }
@@ -89,6 +92,24 @@ impl DecisionCli {
     }
 }
 
+fn grouped_number(value: &str) -> Option<Cow<'_, str>> {
+    let value = value.trim_ascii();
+    let bytes = value.as_bytes();
+    if !bytes.contains(&b'_') {
+        return Some(Cow::Borrowed(value));
+    }
+    for (index, &byte) in bytes.iter().enumerate() {
+        if byte == b'_'
+            && !(index > 0
+                && bytes[index - 1].is_ascii_digit()
+                && bytes.get(index + 1).is_some_and(u8::is_ascii_digit))
+        {
+            return None;
+        }
+    }
+    Some(Cow::Owned(value.replace('_', "")))
+}
+
 fn option(key: &str) -> Option<&'static str> {
     if !key.starts_with("--") || key == "--" {
         return None;
@@ -96,4 +117,18 @@ fn option(key: &str) -> Option<&'static str> {
     let mut matches = OPTIONS.into_iter().filter(|name| name.starts_with(key));
     let name = matches.next()?;
     matches.next().is_none().then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grouped_number;
+
+    #[test]
+    fn decimal_grouping_only_between_digits() {
+        assert_eq!(grouped_number(" 1_000 ").as_deref(), Some("1000"));
+        assert_eq!(grouped_number("2_4.5e-0_1").as_deref(), Some("24.5e-01"));
+        for bad in ["_1", "1_", "1__2", "1_.5", "1e_2"] {
+            assert!(grouped_number(bad).is_none(), "{bad}");
+        }
+    }
 }

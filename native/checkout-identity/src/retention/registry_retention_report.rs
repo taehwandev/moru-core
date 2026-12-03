@@ -5,8 +5,8 @@
 //! verification: offline native tests; parent original-Python process parity.
 use super::RegistryRead;
 use crate::{
-    callback_state::LocalState, pretool_guard::CallbackGuard, python_encoding::PythonEncoding,
-    text::Text,
+    callback_state::LocalState, local_cli_help::LocalCliHelp, pretool_guard::CallbackGuard,
+    python_encoding::PythonEncoding, text::Text,
 };
 use serde_json::{json, Value};
 use std::{
@@ -20,6 +20,12 @@ use std::{
 
 impl RegistryRead {
     pub(crate) fn runs_prune(launcher: &OsString, args: &[OsString]) -> i32 {
+        if !PythonEncoding::utf8() || CallbackGuard::root(launcher, "runs-prune").is_none() {
+            crate::exec_python(launcher, args);
+        }
+        if let Some(code) = LocalCliHelp::retention(&args[1..]) {
+            return code;
+        }
         // Parse before target reads. Every apply/unsupported form replaces the
         // whole process, preserving the original stdin, argv, cwd and environment.
         let Some((policy, options)) = Self::retention_policy().and_then(|policy| {
@@ -27,9 +33,6 @@ impl RegistryRead {
         }) else {
             crate::exec_python(launcher, args)
         };
-        if !PythonEncoding::utf8() || CallbackGuard::root(launcher, "runs-prune").is_none() {
-            crate::exec_python(launcher, args);
-        }
         let Some(output) = Self::retention_report(&options, &policy) else {
             crate::exec_python(launcher, args);
         };
@@ -51,8 +54,20 @@ impl RegistryRead {
         // Check the original path before resolving "..": a symlink before a
         // parent component might lead to a different directory.
         LocalState::safe_path(Path::new("/"), requested)?;
-        let project = requested.canonicalize().ok()?;
         let display_project = options.get("display_project");
+        let project = match requested.canonicalize() {
+            Ok(project) => project,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let display = display_project
+                    .and_then(Value::as_str)
+                    .unwrap_or(project_arg);
+                let directory = Path::new(display)
+                    .join(policy["state_dir"].as_str()?)
+                    .join(policy["runs_dir"].as_str()?);
+                return Some(format!("no run directory at {}\n", directory.display()));
+            }
+            Err(_) => return None,
+        };
         let expected = if display_project.is_some() {
             Text::lexical_clean(project_arg)
         } else {

@@ -168,7 +168,9 @@ class NativeFigmaValidate(unittest.TestCase):
                          result(observed))
 
     def test_public_live_smoke_alias_handles_offline_dispatch(self):
-        clean = {k: v for k, v in self.env.items() if k not in ("FIGMA_TOKEN", "FIGMA_SMOKE_URL", "MOCK_TOKEN")}
+        clean = {k: v for k, v in self.env.items()
+                 if k not in ("FIGMA_TOKEN", "FIGMA_SMOKE_URL", "MOCK_TOKEN",
+                              "FORCE_COLOR", "PYTHON_COLORS", "LANGUAGE")}
 
         def invoke(args, backend="auto", **extra):
             return subprocess.run([str(self.entry), "figma-live-smoke", *args], cwd=self.project,
@@ -176,6 +178,8 @@ class NativeFigmaValidate(unittest.TestCase):
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=8)
 
         for args, variable, env in (([], "FIGMA_TOKEN", {}), (["--quick"], "FIGMA_TOKEN", {"FIGMA_TOKEN": ""}),
+                                    (["--q", "--tok", "MOCK_TOKEN"], "MOCK_TOKEN", {}),
+                                    (["--scale= +٢_١e-1 "], "FIGMA_TOKEN", {}),
                                     (["--scale", " １_２.５ "], "FIGMA_TOKEN", {}),
                                     (["--token-env", "MOCK_TOKEN"], "MOCK_TOKEN", {"FIGMA_TOKEN": "synthetic"})):
             with self.subTest(args=args):
@@ -183,6 +187,13 @@ class NativeFigmaValidate(unittest.TestCase):
                 self.assertEqual((0, f"SKIP: {variable} is not set — live smoke needs network + token.\n".encode(),
                                   b""), result(expected))
                 self.assertEqual(result(expected), result(invoke(args, PATH=str(self.empty_path), **env)))
+        for width in ("80", "120"):
+            for args in (["--help"], ["-h"], ["--he"]):
+                with self.subTest(args=args, width=width):
+                    options = {"COLUMNS": width, "LC_ALL": "C"}
+                    expected = invoke(args, "python", **options)
+                    self.assertEqual(0, expected.returncode, expected.stderr)
+                    self.assertEqual(result(expected), result(invoke(args, PATH=str(self.empty_path), **options)))
         for args, env in ((["--scale", "invalid"], {}), (["--scale", "1__2"], {}), (["--unknown"], {})):
             with self.subTest(args=args):
                 expected = invoke(args, "python", **env)

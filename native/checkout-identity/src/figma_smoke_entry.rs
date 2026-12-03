@@ -4,10 +4,15 @@
 //! callers/tests: public launcher and native Figma smoke entry fixtures;
 //! verification: CLI skip bytes and pre-effect Python delegation.
 use crate::{
-    pretool_guard::CallbackGuard, python_encoding::PythonEncoding, python_float::PythonFloat,
-    python_text::PythonText,
+    argparse_help::ArgparseHelp, pretool_guard::CallbackGuard, python_encoding::PythonEncoding,
+    python_float::PythonFloat, python_text::PythonText,
 };
-use std::{ffi::OsString, io, io::Write, path::Path};
+use std::{
+    ffi::OsString,
+    io,
+    io::{IsTerminal, Write},
+    path::Path,
+};
 
 #[path = "figma_smoke_bundle.rs"]
 mod bundle;
@@ -32,13 +37,20 @@ fn options(args: &[OsString]) -> Option<Options<'_>> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let arg = arg.to_str()?;
-        if arg == "--quick" {
+        let (spelling, attached) = arg
+            .split_once('=')
+            .map_or((arg, None), |(key, value)| (key, Some(value)));
+        if !spelling.starts_with("--") || spelling.len() <= 2 {
+            return None;
+        }
+        let key = ["--url", "--token-env", "--scale", "--quick"]
+            .into_iter()
+            .find(|option| option.starts_with(spelling))?;
+        if key == "--quick" {
+            attached.is_none().then_some(())?;
             options.quick = true;
             continue;
         }
-        let (key, attached) = arg
-            .split_once('=')
-            .map_or((arg, None), |(k, v)| (k, Some(v)));
         let value = match attached {
             Some(value) => value,
             None => {
@@ -64,6 +76,49 @@ fn options(args: &[OsString]) -> Option<Options<'_>> {
         }
     }
     Some(options)
+}
+
+fn help(args: &[OsString]) -> Option<String> {
+    let [arg] = args else { return None };
+    if !matches!(
+        arg.to_str(),
+        Some("-h" | "--h" | "--he" | "--hel" | "--help")
+    ) || io::stdout().is_terminal()
+        || ["FORCE_COLOR", "PYTHON_COLORS", "LANGUAGE"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some())
+    {
+        return None;
+    }
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Some(locale) = std::env::var_os(name).filter(|locale| !locale.is_empty()) {
+            if !matches!(locale.to_str()?, "C" | "POSIX" | "C.UTF-8" | "en_US.UTF-8") {
+                return None;
+            }
+            break;
+        }
+    }
+    let width = match std::env::var_os("COLUMNS") {
+        Some(value) => value.to_str()?.trim().parse::<usize>().ok()?,
+        None => 80,
+    };
+    if !(40..=10_000).contains(&width) {
+        return None;
+    }
+    Some(ArgparseHelp::help(
+        "live_smoke.py",
+        &["[-h]", "[--url URL]", "[--scale SCALE]", "[--token-env TOKEN_ENV]", "[--quick]"],
+        "figma-handoff live smoke harness",
+        env!("MORU_ARGPARSE_OPTIONS_TITLE"),
+        &[
+            ("-h, --help", "show this help message and exit"),
+            ("--url URL", ""),
+            ("--scale SCALE", ""),
+            ("--token-env TOKEN_ENV", ""),
+            ("--quick", "Schema + frame PNG + layout coverage only; skip asset export (fast on large flows)."),
+        ],
+        width - 2,
+    ))
 }
 
 fn inspect_fixture(args: &[OsString]) -> Option<io::Result<()>> {
@@ -97,6 +152,9 @@ pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
     };
     if !PythonEncoding::utf8() {
         crate::exec_python(launcher, args);
+    }
+    if let Some(text) = help(&args[1..]) {
+        return i32::from(io::stdout().lock().write_all(text.as_bytes()).is_err());
     }
     if args
         .get(1)
