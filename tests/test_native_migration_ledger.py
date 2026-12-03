@@ -1,4 +1,5 @@
 """Full Goal accounting must not silently omit entries or supporting sources."""
+import ast
 import json
 import hashlib
 from pathlib import Path
@@ -18,12 +19,21 @@ class NativeMigrationLedgerTests(unittest.TestCase):
             if len(cells) == 5 and cells[0].isdigit():
                 expected[int(cells[0])] = cells[1].strip("`")
         units = self.ledger["units"]
-        self.assertEqual(66, len(expected))
+        self.assertEqual(72, len(expected))
         self.assertEqual(expected, {row["inventory_id"]: row["id"] for row in units})
         self.assertEqual(len(units), len({row["id"] for row in units}))
-        self.assertEqual(31, sum(row["kind"] == "primary" for row in units))
-        self.assertEqual(35, sum(row["kind"] == "ancillary" for row in units))
+        self.assertEqual(33, sum(row["kind"] == "primary" for row in units))
+        self.assertEqual(39, sum(row["kind"] == "ancillary" for row in units))
         self.assertEqual(sorted(expected), sorted(n for wave in self.ledger["waves"].values() for n in wave))
+
+    def test_each_direct_python_entrypoint_has_a_migration_unit(self):
+        main_guard = ast.dump(ast.parse('__name__ == "__main__"', mode="eval").body)
+        owners = {row["id"] for row in self.ledger["units"]}
+        for path in sorted((ROOT / "scripts").rglob("*.py")):
+            with self.subTest(path=path.relative_to(ROOT).as_posix()):
+                statements = ast.parse(path.read_bytes(), filename=str(path)).body
+                if any(isinstance(node, ast.If) and ast.dump(node.test) == main_guard for node in statements):
+                    self.assertIn(path.relative_to(ROOT).as_posix(), owners)
 
     def test_all_current_python_responsibilities_are_accounted_for_once(self):
         current = {p.relative_to(ROOT).as_posix() for folder in ("scripts", "native")

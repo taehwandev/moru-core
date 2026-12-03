@@ -6,11 +6,13 @@ type: ai-generated
 
 # Native runtime migration inventory
 
-Track **66 execution units**: **31 primary runtime units plus 35 ancillary
+Track **72 execution units**: **33 primary runtime units plus 39 ancillary
 direct CLIs**. Preserve the original 56 row IDs. Units 65 and 66 track the app
 worker and headless sub-run CLIs. The exact current main-guard
 coverage check found additional owned entrypoints, now appended as 57–64;
 their Python sources were already included in the full migration Goal.
+Units 67–72 cover the Grok hook and status line, context bundle and finish
+status, visible Lab worker CLI, and Claude scope firewall.
 At baseline
 `1a61f4be`, the stable launcher exposed 45 alias names backed by 28 distinct
 Python entry scripts. Add one common launcher and the checkout-identity unit:
@@ -73,8 +75,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 51 of 66 units. Fifty
-are partial and one needs revalidation. Another 14 are planned and one has an
+The ledger records native implementation coverage for 51 of 72 units. Fifty
+are partial and one needs revalidation. Another 20 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -195,10 +197,12 @@ and compatibility remain Python; these helpers add no inventory unit.
 | 29 | `scripts/workflow_dispatch.py` | workflow-dispatch | Python candidate | Behavior, failure/recovery and rollback; reuse existing performance evidence |
 | 30 | `scripts/workflow_dispatch_launch.py` | workflow-dispatch-launch | Partial native admitted worker guardian | Existing spooler/result and authority flow; native lifetime/receipt execution; CLI/orchestration remain Python |
 | 31 | `scripts/agy_hook_adapter.py` | agy-hook | Partial native shared doc transcript scans | Both adapter boundaries, PreInvocation read/render/evidence/marker flow and gate/Stop/verifier state |
+| 67 | `scripts/grok_hook_adapter.py` | grok-hook | Python retained | Translate Grok events and shared gate results, preserving advisory and strict modes. |
+| 68 | `scripts/grok_statusline.py` | grok-statusline | Python retained | Render Grok session data, cached quota and rate-limit status. |
 
 ## Ancillary direct CLI coverage
 
-These 33 entries preserve their ancillary inventory classification, including
+These 39 entries include
 tools now exposed through installed aliases. The full Goal selects all owned
 implementations for conversion. Their existing runtime effects still need the
 appropriate invocation authority; the migration does not authorize device
@@ -242,6 +246,10 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 64 | `scripts/agent_hq_report.py` | `agent-hq-report` and direct `decision` CLI | Partial native | Rust assembles ordinary finish and decision reports from selected fields, trims decision options to fit, and encodes the result. Rust selects ordinary HQ run IDs and atomically replaces validated reports. The generated launcher runs ordinary decisions entirely in Rust. The direct Python entry also delegates to Rust. Python handles unsupported inputs. |
 | 65 | `scripts/agent_app_worker.py` | Direct available/start/stop CLI | Python retained | Discover the app helper and manage the requested visible worker session. |
 | 66 | `scripts/agent_sub_run.py` | Direct start/status/stop/inbox/inbox-done CLI | Python retained | Write headless sub-run requests and read receipts, run state and the lead inbox. Moru Control owns process execution. |
+| 69 | `scripts/agent_context_bundle.py` | context-bundle; direct Python CLI | Python retained | Compile the read-only context bundle with optional worker slicing. |
+| 70 | `scripts/agent_finish_status.py` | Direct Python CLI | Python retained | Read and render project finish evidence for the selected run. |
+| 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Python retained | Open, reuse, send to and observe visible Lab sessions through the existing app boundary. |
+| 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Python retained | Enforce the existing write scope, path restrictions and verdict contract. |
 
 ## Delivery order
 

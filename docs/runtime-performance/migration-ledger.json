@@ -17,7 +17,10 @@
       24,
       25,
       31,
-      61
+      61,
+      67,
+      68,
+      72
     ],
     "state_and_observability": [
       6,
@@ -29,7 +32,9 @@
       15,
       16,
       17,
-      64
+      64,
+      69,
+      70
     ],
     "lifecycle_and_dispatch": [
       3,
@@ -76,7 +81,8 @@
       58,
       63,
       65,
-      66
+      66,
+      71
     ],
     "external_boundary": [
       53
@@ -942,9 +948,73 @@
       "entry_aliases": "Direct start/status/stop/inbox/inbox-done CLI",
       "remaining": "Port the lead-side request writer, receipt and run-state reads, inbox and done markers, arguments and errors. Moru Control owns process execution. Verify against synthetic HQ state in tests/test_agent_sub_run.py and complete platform and installed acceptance.",
       "verification": {}
+    },
+    {
+      "id": "scripts/grok_hook_adapter.py",
+      "inventory_id": 67,
+      "kind": "primary",
+      "status": "planned",
+      "entry_aliases": "grok-hook; direct Python hook",
+      "remaining": "Port hook event translation and shared gate invocation and verdict mapping, preserving advisory and strict modes and the existing lifecycle boundary.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/grok_statusline.py",
+      "inventory_id": 68,
+      "kind": "primary",
+      "status": "planned",
+      "entry_aliases": "grok-statusline; direct Python status line",
+      "remaining": "Port session, context, quota and rate-limit rendering. Preserve the timer-only refresh boundary and short-line fallback.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_context_bundle.py",
+      "inventory_id": 69,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "context-bundle; direct Python CLI",
+      "remaining": "Port read-only context bundle assembly and optional worker slicing, preserving selection and output.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_finish_status.py",
+      "inventory_id": 70,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Port finish evidence selection and read-only output while preserving run binding and missing-evidence behavior.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_lab_worker.py",
+      "inventory_id": 71,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "worker; direct Python CLI",
+      "remaining": "Port start, wait, send and status through the existing app boundary, preserving session reuse, turn identity and timeouts.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/claude_pretool_scope_firewall.py",
+      "inventory_id": 72,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Opt-in Claude PreToolUse hook",
+      "remaining": "Port existing opt-in write scope and path checks, preserving verdicts and failures.",
+      "verification": {}
     }
   ],
   "unmigrated_python_sources": [
+    "scripts/agent_context_bundle.py",
+    "scripts/agent_finish_status.py",
+    "scripts/agent_lab_worker.py",
+    "scripts/agent_lead_handoff.py",
+    "scripts/agent_observed_tests.py",
+    "scripts/claude_pretool_guard_layers.py",
+    "scripts/claude_pretool_scope_firewall.py",
+    "scripts/moru_visible_workers.py",
+    "scripts/support/core_profile_setup.py",
+    "scripts/workflow_core_profile.py",
     "scripts/agent_app_worker.py",
     "scripts/agent_sub_run.py",
     "scripts/support/native_memory_context.py",
