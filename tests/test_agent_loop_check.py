@@ -12,7 +12,6 @@ from unittest.mock import patch
 from _moru_test_support import TemplateRepository
 from agent_loop_check import LoopCheck
 from agent_loop_inputs import LoopInputs
-from support.native_probe_transport import NativeProbe
 
 
 def _build_fixture(project):
@@ -65,8 +64,10 @@ class LoopCheckTests(unittest.TestCase):
             for reply in ({"passed": passed}, None, {"passed": 1}, {"passed": True, "extra": False}):
                 with (self.subTest(observation=observation, reply=reply),
                       patch("agent_loop_check.execute_unittest", return_value=observation) as runner,
-                      patch.object(NativeProbe, "available", return_value=True),
-                      patch.object(NativeProbe, "request", return_value=reply) as request):
+                      patch("agent_loop_check.NativeProbe") as transport):
+                    transport.available.return_value = True
+                    request = transport.request
+                    request.return_value = reply
                     result = self.run_check()
                     code, count, reported = observation
                     expected = {"exit": code, "tests": count, "passed": passed}
@@ -79,8 +80,9 @@ class LoopCheckTests(unittest.TestCase):
 
     def test_stubbed_invalid_observation_keeps_the_reference_error(self):
         with (patch("agent_loop_check.execute_unittest", return_value=(0, -1, True)),
-              patch.object(NativeProbe, "available", return_value=True),
-              patch.object(NativeProbe, "request", return_value=None)):
+              patch("agent_loop_check.NativeProbe") as transport):
+            transport.available.return_value = True
+            transport.request.return_value = None
             with self.assertRaisesRegex(ValueError, "invalid observed unittest result"):
                 self.run_check()
 
@@ -96,9 +98,11 @@ class LoopCheckTests(unittest.TestCase):
     def test_frozen_run_selection_uses_native_counts_and_keeps_python_refusal(self):
         self.config["goal_pattern"] = self.config["regression_pattern"] = "test_*.py"
         self.write_test("test_shadow.py")
-        with (patch.object(NativeProbe, "available", return_value=True),
-              patch.object(NativeProbe, "request", return_value={"regression": 0, "goal": 0}) as probe,
+        with (patch("agent_loop_check.NativeProbe") as transport,
               patch("agent_loop_check.execute_unittest") as runner):
+            transport.available.return_value = True
+            probe = transport.request
+            probe.return_value = {"regression": 0, "goal": 0}
             result = self.run_check(timeout=30)
             self.assertEqual(result["goal"], {"exit": 0, "tests": 0, "passed": False})
             probe.assert_called_once_with("--completion-probe", "loop-frozen-verifier-selection", {

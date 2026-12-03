@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from support.native_probe_transport import NativeProbe
+
 
 UNITTEST_SELECTOR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,200}$")
 VERIFICATION_KINDS = {
@@ -212,6 +214,11 @@ def verification_command(
         script = (wt_root or rules) / "scripts" / "workflow.py"
         return [sys.executable, str(script), "validate"] if script.is_file() else []
     if verification_kind == "unittest":
+        native = NativeProbe.request("--completion-probe", "repair-command-eligibility", {
+            "kind": verification_kind, "selector": test_selector,
+        }) if type(test_selector) is str else None
+        if native is not None and set(native) == {"valid"} and type(native["valid"]) is bool:
+            return [sys.executable, "-m", "unittest", test_selector] if native["valid"] else []
         return (
             [sys.executable, "-m", "unittest", test_selector]
             if UNITTEST_SELECTOR_RE.fullmatch(test_selector)

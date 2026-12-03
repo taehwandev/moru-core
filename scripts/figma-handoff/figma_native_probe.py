@@ -99,6 +99,7 @@ def request(operation, value, source_file):
                      "figma-text-styles", "figma-text-runs", "figma-paint-candidates",
                      "figma-named-fill", "figma-named-text", "figma-named-effect",
                      "figma-render-group", "figma-render-fallbacks", "figma-render-propagate",
+                     "figma-nodes-partition", "figma-render-cap",
                      "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection"):
         text = _summary_text(value)
         if text is None:

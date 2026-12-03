@@ -225,6 +225,10 @@ mod loop_frozen_selection;
 mod unittest_discovery_validation;
 #[path = "unittest_named_validation.rs"]
 mod unittest_named_validation;
+#[path = "loop_scan_consistency.rs"]
+mod loop_scan_consistency;
+#[path = "repair_command_eligibility.rs"]
+mod repair_command_eligibility;
 #[path = "loop_unittest_observation.rs"]
 mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
@@ -429,7 +433,10 @@ impl CompletionProcess {
                 | "page-verify-timeline-text"
                 | "page-verify-code-citation-flags"
                 | "page-verify-checklist-items"
-                | "page-verify-observer-error"),
+                | "page-verify-observer-error"
+                | "page-verify-failure-lines"
+                | "page-verify-menu-coverage"
+                | "page-verify-pointer-occlusion"),
             ) => crate::page_verify_offline::probe(operation, &payload),
             Some(
                 operation @ ("grok-session-totals" | "grok-cached-windows" | "grok-limit-marker"),
@@ -482,6 +489,7 @@ impl CompletionProcess {
             Some("figma-visibility-inventory") => crate::figma_process::FigmaProcess::visibility_inventory(&payload, &root),
             Some(operation @ ("figma-named-fill" | "figma-named-text" | "figma-named-effect"
                 | "figma-render-group" | "figma-render-fallbacks" | "figma-render-propagate"
+                | "figma-nodes-partition" | "figma-render-cap"
                 | "figma-flow-edges" | "figma-bundle-projection")) => crate::figma_process::FigmaProcess::extraction(operation, &payload, &root),
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
@@ -501,6 +509,8 @@ impl CompletionProcess {
             Some("loop-frozen-verifier-selection") => loop_frozen_selection::select(&payload),
             Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
+            Some("loop-double-scan-consistency") => loop_scan_consistency::compare(&payload),
+            Some("repair-command-eligibility") => repair_command_eligibility::validate(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
             Some("maintenance-retention") => maintenance_retention::MaintenanceRetention::plan(&payload),

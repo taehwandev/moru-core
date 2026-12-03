@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import workflow_validate
+import workflow_spill
 
 
 class ReadingBudgetTests(unittest.TestCase):
@@ -34,6 +35,106 @@ class ReadingBudgetTests(unittest.TestCase):
 
 
 class DocValidationTransportTests(unittest.TestCase):
+    def test_retrospective_policy_keeps_strict_flags_and_diagnostic_order(self):
+        route = {"skill_feedback": {
+            "enabled": 1, "evaluation_required": True, "evaluation_gate": "wrong",
+            "blocking": True, "blocking_scope": "reusable_gap_same_closeout",
+            "threshold_followup_required": False,
+        }}
+        hooks = {
+            "skill-feedback": False, "skill-curate": 0,
+            "skill-review": False, "skill-maintenance": True,
+        }
+        self.check_probe(
+            lambda: workflow_validate._retrospective_policy_failures("refactor", route, hooks),
+            "retrospective-policy", {
+                "optional_hooks": [False, 0, False, True],
+                "feedback": [1, True, "wrong", True, "reusable_gap_same_closeout", False],
+                "evaluation_gate": "retrospective check", "blocking_scope": "reusable_gap_same_closeout",
+            },
+            {"invalid": [1, 3, 4, 6, 9]}, {"invalid": [9, 1]},
+        )
+
+    def test_static_spill_coverage_preserves_diagnostics_and_slug_checks(self):
+        with patch.object(workflow_spill, "SPILL_ROUTE_LABELS", {"stale": ("BAD", "verify")}), patch.object(
+            workflow_spill, "SPILL_ACTION_LABELS", {"list": ("analysis", "classify")},
+        ), patch.object(workflow_spill, "REQUIRED_SPILL_ACTION_LABELS", {"list", "query"}):
+            self.check_probe(
+                lambda: workflow_spill.validate_spill_label_contracts({"active"}),
+                "static-spill-label-coverage", {
+                    "commands": ["active"], "routes": ["stale"], "actions": ["list"],
+                    "required_actions": ["list", "query"],
+                },
+                {"missing_route": ["active"], "extra_route": ["stale"], "missing_action": ["query"]},
+                {"missing_route": ["unknown"], "extra_route": [], "missing_action": []},
+            )
+
+    def test_route_contract_batch_preserves_gate_hook_and_ledger_diagnostics(self):
+        original = workflow_validate.resolve_docs
+
+        def resolve(command, *args, **kwargs):
+            route = original(command, *args, **kwargs)
+            if command == "analysis":
+                route["gates"] = [*route["gates"], "fixture-gate"]
+                route["gate_ledger"] = [*route["gate_ledger"], {
+                    "gate": "fixture-wrong", "status": "done", "signal": "s", "evidence": "e",
+                }]
+                route["hooks"] = [
+                    {**hook, "required": False} if hook["hook"] == "finish" else hook
+                    for hook in reversed(route["hooks"])
+                ]
+            return route
+
+        with patch.object(workflow_validate, "resolve_docs", side_effect=resolve), patch.dict(
+            "os.environ", {"MORU_LAUNCHER_BACKEND": "python"},
+        ):
+            expected = workflow_validate.validate_route_contracts()
+        for message in (
+            "analysis: route gates do not match profile gates",
+            "analysis: route hooks must be start, review, skill-feedback, skill-draft, "
+            "skill-curate, skill-review, skill-maintenance, finish",
+            "analysis: finish hook must be required",
+            "analysis: ledger gate `fixture-wrong` does not match `fixture-gate`",
+            "analysis: initial ledger status for `fixture-gate` must be not_started",
+            "analysis: initial ledger signal for `fixture-gate` must be empty",
+            "analysis: initial ledger evidence for `fixture-gate` must be empty",
+        ):
+            self.assertIn(message, expected)
+
+        for mode in ("accepted", "deferred", "malformed"):
+            with self.subTest(mode=mode):
+                calls = []
+
+                def invoke(protocol, operation, payload, *_args, **_kwargs):
+                    if operation != "route-initial-contracts":
+                        return None
+                    self.assertEqual("--workflow-query-probe", protocol)
+                    calls.append(payload)
+                    if mode == "deferred":
+                        return None
+                    results = []
+                    for row in payload["routes"]:
+                        malformed = row["gates"][-1:] == ["fixture-gate"]
+                        ledger = [0] * len(row["gates"])
+                        if malformed:
+                            ledger[-1] = 15
+                        results.append({
+                            "gates_match": not malformed,
+                            "hooks": [not malformed, True, not malformed, True],
+                            "ledger": ledger,
+                        })
+                    if mode == "malformed":
+                        results[0]["ledger"] = [True]
+                    output = json.dumps({"schema_version": 1, "result": {"routes": results}}).encode()
+                    return subprocess.CompletedProcess([], 0, output, b"")
+
+                with patch.object(workflow_validate, "resolve_docs", side_effect=resolve), patch.object(
+                    workflow_validate.NativeProbe, "_invoke", side_effect=invoke,
+                ):
+                    self.assertEqual(expected, workflow_validate.validate_route_contracts())
+                self.assertEqual(1, len(calls))
+                self.assertEqual(len(workflow_validate.COMMANDS), len(calls[0]["routes"]))
+
     def test_surface_doc_set_transport_preserves_unknown_order_and_document_order(self):
         rules = {
             "doc_sets": {"known": ["docs/known.md"]},

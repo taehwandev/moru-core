@@ -175,7 +175,15 @@ class LoopInputs:
         """Require two equal content scans; a racing input never becomes evidence."""
         try:
             first = self._capture()
-            if first != self._capture():
+            second = self._capture()
+            native = NativeProbe.request("--completion-probe", "loop-double-scan-consistency", {
+                "current": first, "accepted": second,
+            })
+            if native is not None and set(native) == {"stable"} and type(native["stable"]) is bool:
+                stable = native["stable"]
+            else:
+                stable = first == second
+            if not stable:
                 raise ValueError("loop inputs changed during capture")
             return first
         except OSError as error:

@@ -50,6 +50,15 @@ mod surface_doc_set_refs;
 #[path = "workflow_doc_node_orphans.rs"]
 mod doc_node_orphans;
 
+#[path = "workflow_route_initial_contracts.rs"]
+mod route_initial_contracts;
+
+#[path = "workflow_retrospective_policy.rs"]
+mod retrospective_policy;
+
+#[path = "workflow_spill_label_coverage.rs"]
+mod spill_label_coverage;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -76,6 +85,9 @@ impl WorkflowQueryProcess {
                         | "markdown-local-targets"
                         | "surface-doc-set-refs"
                         | "guidance-node-orphans"
+                        | "route-initial-contracts"
+                        | "retrospective-policy"
+                        | "static-spill-label-coverage"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -113,6 +125,9 @@ impl WorkflowQueryProcess {
                     "markdown-local-targets" => markdown_local_targets::validate(&payload),
                     "surface-doc-set-refs" => surface_doc_set_refs::validate(&payload),
                     "guidance-node-orphans" => doc_node_orphans::validate(&payload),
+                    "route-initial-contracts" => route_initial_contracts::validate(payload),
+                    "retrospective-policy" => retrospective_policy::validate(&payload),
+                    "static-spill-label-coverage" => spill_label_coverage::validate(&payload),
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))
                     }
