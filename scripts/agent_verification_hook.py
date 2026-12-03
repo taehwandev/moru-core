@@ -17,6 +17,7 @@ import tempfile
 import uuid
 from pathlib import Path
 from time import monotonic
+from importlib.machinery import BYTECODE_SUFFIXES, EXTENSION_SUFFIXES, SOURCE_SUFFIXES
 
 from agent_gate_evidence import record_many_gate_evidence
 from agent_gate_reuse import GateEvidenceReuse
@@ -27,6 +28,7 @@ from agent_repair_ledger import (
     failure_signature, record_failure_checkpoints,
 )
 from agent_runtime_session import resolve_runtime_evidence, runtime_session
+from support.native_probe_transport import NativeProbe
 
 
 def verification_hook(args) -> int:
@@ -163,16 +165,27 @@ def _snapshot(preflight, candidate):
 
 def unittest_command(args) -> list[str]:
     directory = (args.project / args.test_directory).resolve()
-    if not directory.is_relative_to(args.project.resolve()) or not directory.is_dir():
-        raise ValueError("test directory must exist inside the project")
     pattern = args.test_pattern
     selectors = getattr(args, 'test_selector', [])
+    project = args.project.resolve()
+    discovery_checked = not selectors and type(pattern) is str and _native_selection_valid(
+        "unittest-discovery-validate", {"project": str(project), "directory": str(directory), "pattern": pattern})
+    if not discovery_checked and (not directory.is_relative_to(project) or not directory.is_dir()):
+        raise ValueError("test directory must exist inside the project")
     if selectors:
         from agent_unittest_selection import UnittestSelection
         if pattern != 'test_*.py':
             raise ValueError('named selectors cannot be combined with a discovery pattern')
-        pattern = UnittestSelection.encode(directory, selectors)
-    if not selectors and (not pattern or any(char in pattern for char in ("/", "\\", "\n")) or not pattern.endswith(".py")):
+        if (type(selectors) is list and all(type(name) is str for name in selectors)
+                and _native_selection_valid("unittest-named-validate", {
+                    "directory": str(directory), "selectors": selectors, "source_suffixes": SOURCE_SUFFIXES,
+                    "other_suffixes": [*BYTECODE_SUFFIXES, *EXTENSION_SUFFIXES],
+                })):
+            pattern = UnittestSelection.PREFIX + json.dumps(list(dict.fromkeys(selectors)), separators=(',', ':'))
+        else:
+            pattern = UnittestSelection.encode(directory, selectors)
+    if not selectors and not discovery_checked and (
+            not pattern or any(char in pattern for char in ("/", "\\", "\n")) or not pattern.endswith(".py")):
         raise ValueError("test pattern must be a Python filename glob")
     if args.verify_timeout <= 0:
         raise ValueError("verify timeout must be positive")
@@ -185,6 +198,11 @@ def unittest_command(args) -> list[str]:
     else:
         python = sys.executable
     return [python, "-B", str(runner), str(args.project.resolve()), str(directory), pattern]
+
+
+def _native_selection_valid(operation: str, payload: dict) -> bool:
+    result = NativeProbe.request("--completion-probe", operation, payload)
+    return result is not None and set(result) == {"valid"} and result["valid"] is True
 
 
 def execute_unittest(command: list[str], project: Path, timeout: float,

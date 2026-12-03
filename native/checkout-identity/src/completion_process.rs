@@ -221,6 +221,10 @@ mod loop_input_verification;
 mod loop_candidate_acceptance;
 #[path = "loop_frozen_selection.rs"]
 mod loop_frozen_selection;
+#[path = "unittest_discovery_validation.rs"]
+mod unittest_discovery_validation;
+#[path = "unittest_named_validation.rs"]
+mod unittest_named_validation;
 #[path = "loop_unittest_observation.rs"]
 mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
@@ -490,6 +494,8 @@ impl CompletionProcess {
             Some("loop-verify-restored") => loop_input_verification::verify(&payload, true),
             Some("loop-verify-candidate") => loop_candidate_acceptance::verify(&payload),
             Some("loop-frozen-verifier-selection") => loop_frozen_selection::select(&payload),
+            Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
+            Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
             Some("maintenance-retention") => maintenance_retention::MaintenanceRetention::plan(&payload),
