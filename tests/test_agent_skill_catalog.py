@@ -1,9 +1,11 @@
 """Repository-local retrospective names require an in-repository skill bundle."""
 
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -75,6 +77,31 @@ class ProjectSkillCatalogTests(unittest.TestCase):
         (root / "escaped-file").mkdir()
         (root / "escaped-file/SKILL.md").symlink_to(external / "escaped-root/SKILL.md")
         self.assertEqual({"refactoring"}, canonical_skill_ids(self.project, self.rules))
+
+    def test_native_probe_canonical_catalog_is_used_when_valid(self):
+        with patch("agent_skill_catalog.NativeProbe.available", return_value=True), \
+             patch(
+                 "agent_skill_catalog.NativeProbe.request",
+                 return_value={"ids": ["agent_operating_skill", "refactoring"]},
+             ) as probe:
+            self.assertEqual(
+                {"agent_operating_skill", "refactoring"},
+                canonical_skill_ids(self.project, self.rules),
+            )
+        probe.assert_called_once_with(
+            "--completion-probe",
+            "skill-catalog-canonical",
+            {
+                "project": os.path.abspath(self.project),
+                "rules": os.path.abspath(self.rules),
+            },
+        )
+
+    def test_malformed_native_probe_canonical_catalog_falls_back_to_reference(self):
+        for payload in (None, {}, {"ids": "refactoring"}, {"ids": ["../escape"]}):
+            with patch("agent_skill_catalog.NativeProbe.available", return_value=True), \
+                 patch("agent_skill_catalog.NativeProbe.request", return_value=payload):
+                self.assertEqual({"refactoring"}, canonical_skill_ids(self.project, self.rules))
 
 
 if __name__ == "__main__":

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Iterable
 
+from support.native_probe_transport import NativeProbe
 from support.project_tree import PRUNED_RUN_STATE, iter_project_files
 
 
@@ -96,9 +98,15 @@ def skill_ids_from_doc_paths(paths: Iterable[str]) -> set[str]:
     container, whatever depth the document sits at below it.
     """
 
+    raw_paths = [str(raw) for raw in paths]
+    if not raw_paths:
+        return set()
+    native = _native_skill_ids("skill-catalog-doc-paths", {"paths": raw_paths})
+    if native is not None:
+        return native
     ids: set[str] = set()
-    for raw in paths:
-        parts = [part for part in str(raw).replace("\\", "/").split("/") if part]
+    for raw in raw_paths:
+        parts = [part for part in raw.replace("\\", "/").split("/") if part]
         for index, part in enumerate(parts[:-1]):
             if part in SKILL_CONTAINER_DIRS:
                 skill_id = normalize_skill_id(parts[index + 1])
@@ -111,6 +119,12 @@ def skill_ids_from_doc_paths(paths: Iterable[str]) -> set[str]:
 def canonical_skill_ids(project: Path, rules: Path) -> set[str]:
     """Return IDs backed by canonical rule or project-local skill bundles."""
 
+    native = _native_skill_ids(
+        "skill-catalog-canonical",
+        {"project": os.path.abspath(project), "rules": os.path.abspath(rules)},
+    )
+    if native is not None:
+        return native
     ids = _skill_ids_under(rules.resolve())
     project_root = project.resolve()
     for relative in PROJECT_SKILL_ROOTS:
@@ -119,6 +133,20 @@ def canonical_skill_ids(project: Path, rules: Path) -> set[str]:
         if skill_root.resolve().is_relative_to(project_root):
             ids.update(_skill_ids_under(skill_root))
     return ids
+
+
+def _native_skill_ids(operation: str, payload: dict[str, object]) -> set[str] | None:
+    if not NativeProbe.available():
+        return None
+    result = NativeProbe.request("--completion-probe", operation, payload)
+    if result is None or set(result) != {"ids"}:
+        return None
+    ids = result["ids"]
+    if type(ids) is not list or not all(
+        type(item) is str and bool(SKILL_ID_RE.fullmatch(item)) for item in ids
+    ):
+        return None
+    return set(ids)
 
 
 def _skill_ids_under(root: Path) -> set[str]:
