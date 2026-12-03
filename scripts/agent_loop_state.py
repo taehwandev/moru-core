@@ -17,6 +17,7 @@ from agent_loop_candidate import evaluate, resolve
 from agent_loop_check import LoopCheck
 from agent_loop_contract import bounded_text, budget_allows, positive_count, validate_config
 from agent_loop_inputs import LoopInputs
+from support.native_probe_transport import NativeProbe
 
 
 class LoopRun:
@@ -28,7 +29,11 @@ class LoopRun:
         return self.binding.read()
 
     def start(self, config: dict) -> dict:
-        validate_config(config)
+        native = None
+        if type(config) is dict and NativeProbe.available():
+            native = NativeProbe.request("--completion-probe", "loop-enrollment-config", config)
+        if not isinstance(native, dict) or set(native) != {"valid"} or native["valid"] is not True:
+            validate_config(config)
         inputs = LoopInputs(self.project, config["owned"], config["verifiers"])
         LoopCheck(self.project, config, self.binding.path.parent / "loop-artifacts").validate(inputs)
         with self.binding.transaction():

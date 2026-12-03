@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import copy
 import unittest
+from unittest.mock import patch
 
 from _moru_test_support import ROOT
 from agent_loop_contract import validate_config, validate_state
+from agent_loop_state import LoopRun
+from support.native_probe_transport import NativeProbe
 import test_agent_loop_state as fixture
 
 
@@ -21,6 +24,28 @@ def valid_state():
 
 
 class LoopContractTests(unittest.TestCase):
+    def test_enrollment_validates_config_before_touching_frozen_inputs(self):
+        loop = object.__new__(LoopRun)
+        loop.project = ROOT
+        config = fixture.loop_config()
+        with (patch.object(NativeProbe, "available", return_value=True),
+              patch.object(NativeProbe, "request", return_value={"valid": True}) as request,
+              patch("agent_loop_state.validate_config") as reference,
+              patch("agent_loop_state.LoopInputs", side_effect=ValueError("stop before frozen inputs"))):
+            with self.assertRaisesRegex(ValueError, "stop before frozen inputs"):
+                loop.start(config)
+            request.assert_called_once_with("--completion-probe", "loop-enrollment-config", config)
+            reference.assert_not_called()
+
+        malformed = {**config, "max_iterations": True}
+        for reply in (None, {"valid": False}, {"valid": 1}, {"valid": True, "extra": True}):
+            with (self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=reply),
+                  patch("agent_loop_state.LoopInputs") as inputs):
+                with self.assertRaisesRegex(ValueError, "count is outside the declared bounds"):
+                    loop.start(malformed)
+                inputs.assert_not_called()
+
     def test_enrollment_rejects_nonfinite_or_nonpositive_noise_floor(self):
         for value in (float("nan"), float("inf"), True, 0, -1, 10 ** 1000):
             with self.subTest(value_type=type(value).__name__):
