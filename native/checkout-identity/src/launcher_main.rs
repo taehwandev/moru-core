@@ -68,6 +68,7 @@ mod dispatch_context;
 mod figma_addon;
 mod figma_coverage;
 mod figma_handoff_entry;
+mod figma_prepared_input;
 mod figma_process;
 mod figma_smoke_entry;
 mod figma_validation;

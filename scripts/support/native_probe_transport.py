@@ -69,6 +69,7 @@ def _process_environment(protocol, operation):
         "figma-prototype-interactions", "figma-variables", "figma-component-catalog",
         "figma-component-blueprints", "figma-referenced-styles",
         "figma-asset-candidates", "figma-asset-inventory",
+        "figma-asset-signature", "figma-retry-delay", "figma-render-node-id",
         "figma-screen-dimensions", "figma-layout-metrics", "figma-layout-nodes", "figma-visibility-inventory",
         "figma-text-styles", "figma-text-runs",
         "figma-paint-candidates",

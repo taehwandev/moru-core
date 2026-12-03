@@ -4,6 +4,7 @@ import datetime as dt
 import email.utils
 import ipaddress
 import json
+import math
 import os
 import socket
 import time
@@ -12,6 +13,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from figma_native_probe import extraction_rows
 
 
 API_BASE_URL = "https://api.figma.com/v1"
@@ -167,11 +170,10 @@ def _origin(parsed: urllib.parse.SplitResult) -> str:
 
 
 def _retry_delay_seconds(retry_after: str | None, attempt: int) -> float:
-    fallback = min(1.5 * (attempt + 1), _MAX_RETRY_DELAY_SECONDS)
-    delay = fallback
+    seconds = None
     if retry_after:
         try:
-            delay = max(float(retry_after), fallback)
+            seconds = float(retry_after)
         except ValueError:
             try:
                 retry_at = email.utils.parsedate_to_datetime(retry_after)
@@ -180,10 +182,16 @@ def _retry_delay_seconds(retry_after: str | None, attempt: int) -> float:
             if retry_at is not None:
                 if retry_at.tzinfo is None:
                     retry_at = retry_at.replace(tzinfo=dt.timezone.utc)
-                delay = max(
-                    (retry_at - dt.datetime.now(dt.timezone.utc)).total_seconds(),
-                    fallback,
-                )
+                seconds = (retry_at - dt.datetime.now(dt.timezone.utc)).total_seconds()
+    if seconds is None or math.isfinite(seconds):
+        native = extraction_rows(
+            "figma-retry-delay", [seconds, attempt, _MAX_RETRY_DELAY_SECONDS], __file__
+        )
+        if (native is not None and len(native) == 1 and type(native[0]) in (int, float)
+                and 0.0 <= native[0] <= _MAX_RETRY_DELAY_SECONDS):
+            return float(native[0])
+    fallback = min(1.5 * (attempt + 1), _MAX_RETRY_DELAY_SECONDS)
+    delay = fallback if seconds is None else max(seconds, fallback)
     return max(0.0, min(delay, _MAX_RETRY_DELAY_SECONDS))
 
 
@@ -254,6 +262,10 @@ def _stream_validated_file(response: Any, output_path: Path, image_format: str, 
 
 
 def _matches_signature(prefix: bytes, image_format: str) -> bool:
+    if len(prefix) <= 512:
+        native = extraction_rows("figma-asset-signature", [list(prefix), image_format], __file__)
+        if native is not None and len(native) == 1 and type(native[0]) is bool:
+            return native[0]
     if image_format == "png":
         return prefix.startswith(b"\x89PNG\r\n\x1a\n")
     if image_format == "jpg":

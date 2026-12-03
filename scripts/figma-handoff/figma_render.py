@@ -310,6 +310,10 @@ def _apply_native_updates(operation, payload, result):
 
 
 def _valid_node_id(node_id: str) -> bool:
+    if node_id.isascii():
+        native = extraction_rows("figma-render-node-id", [node_id], __file__)
+        if native is not None and len(native) == 1 and type(native[0]) is bool:
+            return native[0]
     return bool(_SAFE_NODE_ID.fullmatch(node_id))
 
 

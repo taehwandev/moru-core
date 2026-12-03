@@ -15,6 +15,22 @@ sys.path.insert(0, str(TOOL_DIR))
 from figma_render import FigmaRenderer
 
 
+class RenderNodeAdmissionTests(unittest.TestCase):
+    def test_prepared_ascii_admission_and_unicode_fallback(self) -> None:
+        from figma_render import _valid_node_id
+
+        with patch("figma_render.extraction_rows", return_value=[False]) as probe:
+            self.assertFalse(_valid_node_id("I01:2;3:4"))
+            self.assertEqual(probe.call_args.args[:2], ("figma-render-node-id", ["I01:2;3:4"]))
+            probe.reset_mock()
+            self.assertTrue(_valid_node_id("١:２"))
+            self.assertFalse(_valid_node_id("²:２"))
+            probe.assert_not_called()
+            probe.return_value = [1]
+            self.assertTrue(_valid_node_id("I01:2;3:4"))
+            self.assertFalse(_valid_node_id("1:2\n"))
+
+
 class _RenderApi:
     def __init__(self) -> None:
         self.downloads: list[tuple[str, Path, str]] = []

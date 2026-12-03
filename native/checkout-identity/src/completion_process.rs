@@ -508,6 +508,9 @@ impl CompletionProcess {
                 | "figma-render-group" | "figma-render-fallbacks" | "figma-render-propagate"
                 | "figma-nodes-partition" | "figma-render-cap"
                 | "figma-flow-edges" | "figma-bundle-projection")) => crate::figma_process::FigmaProcess::extraction(operation, &payload, &root),
+            Some(operation @ ("figma-asset-signature" | "figma-retry-delay" | "figma-render-node-id")) => {
+                crate::figma_process::FigmaProcess::prepared_input(operation, &payload, &root)
+            }
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
             Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),

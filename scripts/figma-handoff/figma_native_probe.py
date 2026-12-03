@@ -100,7 +100,8 @@ def request(operation, value, source_file):
                      "figma-named-fill", "figma-named-text", "figma-named-effect",
                      "figma-render-group", "figma-render-fallbacks", "figma-render-propagate",
                      "figma-nodes-partition", "figma-render-cap",
-                     "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection"):
+                     "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
+                     "figma-asset-signature", "figma-retry-delay", "figma-render-node-id"):
         text = _summary_text(value)
         if text is None:
             return None
