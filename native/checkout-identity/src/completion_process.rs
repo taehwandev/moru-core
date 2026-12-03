@@ -229,6 +229,10 @@ mod unittest_named_validation;
 mod loop_scan_consistency;
 #[path = "repair_command_eligibility.rs"]
 mod repair_command_eligibility;
+#[path = "observed_test_history.rs"]
+mod observed_test_history;
+#[path = "observed_test_shell_chain.rs"]
+mod observed_test_shell_chain;
 #[path = "loop_unittest_observation.rs"]
 mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
@@ -505,6 +509,9 @@ impl CompletionProcess {
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
             Some("loop-double-scan-consistency") => loop_scan_consistency::compare(&payload),
             Some("repair-command-eligibility") => repair_command_eligibility::validate(&payload),
+            Some("observed-test-shell-chain") => observed_test_shell_chain::classify(&payload),
+            Some("observed-test-diagnostic") => observed_test_history::decide(&payload, false),
+            Some("observed-test-promotion") => observed_test_history::decide(&payload, true),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
             Some("maintenance-retention") => maintenance_retention::MaintenanceRetention::plan(&payload),
