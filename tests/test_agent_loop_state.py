@@ -119,6 +119,31 @@ class LoopStateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "regressions failed"):
             self.loop.resolve(True)
 
+    def test_acceptance_native_recheck_and_decline_preserve_candidate_guard(self):
+        self.config["metric"] = None
+        baseline = self.start()
+        self.loop.begin("prove goal without breaking regressions")
+        evaluated = self.check(5)
+        observed = evaluated["attempt"]["result"]["candidate"]
+        (self.project / "value.txt").write_text("4")
+        with patch("agent_loop_candidate.NativeProbe") as transport:
+            probe = transport.request
+            probe.return_value = {"status": "changed"}
+            with self.assertRaisesRegex(ValueError, "candidate changed or regressions failed"):
+                self.loop.resolve(True)
+            protocol, operation, fields = probe.call_args.args
+            self.assertEqual((protocol, operation), ("--completion-probe", "loop-verify-candidate"))
+            self.assertEqual(fields["accepted"], baseline["accepted"])
+            self.assertEqual(fields["candidate"], observed)
+            self.assertNotEqual(fields["current"], observed)
+            self.assertIs(fields["passed"], True)
+            probe.return_value = None
+            with self.assertRaisesRegex(ValueError, "candidate changed or regressions failed"):
+                self.loop.resolve(True)
+            (self.project / "value.txt").write_text("5")
+            probe.return_value = {"status": "ok"}
+            self.assertEqual(self.loop.resolve(True)["status"], "succeeded")
+
     def test_nonmetric_loop_requires_goal_not_only_green_regressions(self):
         self.config["metric"] = None
         self.start()

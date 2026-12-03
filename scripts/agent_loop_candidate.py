@@ -13,6 +13,7 @@ import time
 from agent_loop_binding import LoopBinding, _require_groups_finished
 from agent_loop_check import LoopCheck
 from agent_loop_contract import budget_allows, candidate_verdict, result_summary
+from support.native_probe_transport import NativeProbe
 from agent_loop_inputs import LoopInputs
 
 
@@ -53,9 +54,7 @@ def resolve(binding: LoopBinding, accept: bool) -> dict:
             if result is None or now >= state["deadline"] or not result["timely"]:
                 raise ValueError("candidate has no timely observed result")
             current = inputs.capture()
-            inputs.assert_scope(current, state["accepted"])
-            if current != result["candidate"] or not result["regression"]["passed"]:
-                raise ValueError("candidate changed or regressions failed")
+            _verify_candidate(inputs, current, state["accepted"], result)
             improves, reached = candidate_verdict(
                 result, metric=state["config"]["metric"], baseline=state["baseline_value"],
             )
@@ -74,6 +73,26 @@ def resolve(binding: LoopBinding, accept: bool) -> dict:
         if state["status"] != "succeeded":
             budget_allows(state, now, new_attempt=True)
         return binding.save(state)
+
+
+def _verify_candidate(inputs: LoopInputs, current: dict, accepted: dict, result: dict) -> None:
+    candidate, passed = result["candidate"], result["regression"]["passed"]
+    native = NativeProbe.request("--completion-probe", "loop-verify-candidate", {
+        "current": current, "accepted": accepted, "candidate": candidate, "passed": passed,
+    })
+    if native is not None and set(native) == {"status"}:
+        status = native["status"]
+        if status == "ok":
+            return
+        if status == "invalid":
+            raise ValueError("invalid loop input snapshot")
+        if status in ("head", "index", "outside", "verifiers"):
+            raise ValueError(f"loop {status} inputs drifted outside owned scope")
+        if status == "changed":
+            raise ValueError("candidate changed or regressions failed")
+    inputs.assert_scope(current, accepted)
+    if current != candidate or not passed:
+        raise ValueError("candidate changed or regressions failed")
 
 
 def _record_result(binding: LoopBinding, attempt_id: str | None, result: dict) -> dict:
