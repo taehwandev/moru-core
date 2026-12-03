@@ -80,6 +80,8 @@ mod doctor_project;
 mod doctor_project_facts;
 #[path = "doctor_report.rs"]
 mod doctor_report;
+#[path = "verification_coverage.rs"]
+mod verification_coverage;
 
 #[path = "pending_publication_settlement.rs"]
 pub(super) mod pending_publication_settlement;
@@ -466,6 +468,7 @@ impl CompletionProcess {
             Some("doctor-permission-markers") => doctor_project::DoctorProject::permission_markers(&payload),
             Some("doctor-permission-count") => doctor_permission_count::DoctorPermissionCount::inspect(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
+            Some("verification-coverage") => verification_coverage::VerificationCoverage::collect(&payload),
             Some("capsule-binding") => capsule_binding::CapsuleBinding::fingerprint(&payload),
             Some("capsule-replace") => capsule_artifact::CapsuleArtifact::replace(&payload),
             Some("capsule-refresh") => capsule_artifact::CapsuleArtifact::refresh(&payload),

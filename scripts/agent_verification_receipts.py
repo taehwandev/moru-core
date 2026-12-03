@@ -19,6 +19,7 @@ from agent_registry_read import active_run_bindings
 from agent_route_state import route_fingerprint
 from agent_state_read import evidence_binding_key
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 _ID = re.compile(r'^[0-9a-f]{32}$')
@@ -154,6 +155,16 @@ def _selection_covers(fact, selector, ids):
 
 def covered_executions(facts, selectors, test_directory):
     """Map currently verified selectors to their last passing execution IDs."""
+    if NativeProbe.available():
+        facts = list(facts)
+        result = NativeProbe.request(
+            '--completion-probe', 'verification-coverage',
+            {'facts': facts, 'selectors': selectors, 'test_directory': test_directory})
+        pairs = result.get('coverage') if isinstance(result, dict) else None
+        if isinstance(pairs, list) and all(
+                isinstance(pair, list) and len(pair) == 2 and pair[0] in selectors
+                and isinstance(pair[1], str) and _ID.fullmatch(pair[1]) for pair in pairs):
+            return dict(pairs)
     covered = {}
     for fact in facts:
         if fact is None:
