@@ -22,6 +22,7 @@ mod observer_error;
 mod pointer_occlusion;
 mod screenshot_sample;
 mod timeline;
+mod unverified_plan;
 
 type Row = Map<String, Value>;
 
@@ -31,6 +32,9 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         "page-verify-screenshot-sample" => return screenshot_sample::sample(input),
         "page-verify-failure-lines" if input.len() == 1 => {
             return feedback::lines(input.get("results")?.as_array()?);
+        }
+        "page-verify-unverified-plan" if input.len() == 1 => {
+            return unverified_plan::plan(input.get("rows")?.as_array()?);
         }
         "page-verify-menu-coverage" => return menu_coverage::flags(input),
         "page-verify-pointer-occlusion" if input.len() == 1 => {

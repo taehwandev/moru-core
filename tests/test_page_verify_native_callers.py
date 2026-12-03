@@ -1,7 +1,11 @@
 """Exercise offline verifier callers with a stub native transport."""
 
 import json
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 from test_page_verify import verify, verify_evidence
@@ -9,6 +13,59 @@ from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_unverified_report_selects_rows_and_falls_back_on_invalid_plan(self):
+        rows = [
+            {"id": "first", "verdict": "fail", "basis": "unverified", "reason": "missed"},
+            {"id": "hidden", "verdict": "pass", "basis": "unverified"},
+            {"id": "last", "verdict": "fail", "basis": "unverified"},
+        ]
+        for reply in ({"indices": [0, 2], "all_unverified": False}, None,
+                      {"indices": [2, 0], "all_unverified": False},
+                      {"indices": [0, True], "all_unverified": False},
+                      {"indices": [0, 2], "all_unverified": True}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as request):
+                summary = verify.reported_unverified_text(rows)
+                self.assertLess(summary.index("first"), summary.index("last"))
+                self.assertNotIn("hidden", summary)
+                request.assert_called_once_with("--completion-probe", "page-verify-unverified-plan", {
+                    "rows": [[True, True], [False, True], [True, True]],
+                })
+        with patch.object(verify.NativeProbe, "request") as request:
+            self.assertEqual([], verify.unverified_items([]))
+            self.assertEqual(4097, len(verify.unverified_items([rows[0]] * 4097)))
+            request.assert_not_called()
+
+    def test_cli_all_unverified_exits_unsuccessfully_without_observer_error(self):
+        missed = {"id": "missed", "verdict": "fail", "basis": "unverified", "reason": "missing"}
+        passed = {"id": "passed", "verdict": "pass", "reason": "seen"}
+        for rows, expected in (([], 0), ([missed], 1), ([missed, passed], 0)):
+            reply = {"indices": [0], "all_unverified": len(rows) == 1}
+            for response in (reply, None):
+                with (self.subTest(rows=rows, response=response),
+                      tempfile.TemporaryDirectory() as tmp,
+                      patch.object(verify, "derive_any", return_value=[]),
+                      patch.object(verify, "observe_with_mobile"),
+                      patch.object(verify, "judge_any", return_value=rows),
+                      patch.object(verify, "finalize", return_value=rows),
+                      patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", side_effect=lambda _, operation, payload:
+                                   response if operation == "page-verify-unverified-plan" else None) as request,
+                      redirect_stdout(StringIO())):
+                    evidence = Path(tmp) / "evidence"
+                    evidence.mkdir()
+                    (evidence / "observations.json").write_text("{}")
+                    self.assertEqual(expected, verify.main([
+                        "--url", "offline", "--request", "fixture", "--out", tmp,
+                    ]))
+                    if rows:
+                        request.assert_any_call("--completion-probe", "page-verify-unverified-plan", {
+                            "rows": [[True, True]] + [[False, False]] * (len(rows) - 1),
+                        })
+                    else:
+                        request.assert_not_called()
+
     def test_retry_feedback_consumes_native_failure_lines_with_exact_fallback(self):
         rows = [{"id": "first", "verdict": "fail", "claim": "Works.", "reason": "broken"},
                 {"id": "maybe", "verdict": "fail", "basis": "unverified", "claim": "Moves.", "reason": "not seen"},

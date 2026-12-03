@@ -92,13 +92,31 @@ def blocking_failures(results: list[dict]) -> list[dict]:
     ]
 
 
+def _unverified_plan(results: list[dict]) -> tuple[list[int], bool]:
+    """Plan disclosure and CLI failure using only bounded verdict categories."""
+    if 0 < len(results) <= 4096 and NativeProbe.available():
+        rows = [[row.get("verdict") == "fail", row.get("basis") == "unverified"] for row in results]
+        native = NativeProbe.request("--completion-probe", "page-verify-unverified-plan", {"rows": rows})
+        if isinstance(native, dict) and set(native) == {"indices", "all_unverified"}:
+            indices = native["indices"]
+            all_unverified = native["all_unverified"]
+            if (type(indices) is list
+                    and all(type(index) is int and 0 <= index < len(results) for index in indices)
+                    and all(left < right for left, right in zip(indices, indices[1:]))
+                    and type(all_unverified) is bool
+                    and all_unverified == (len(indices) == len(results))):
+                return indices, all_unverified
+    indices = [
+        index for index, row in enumerate(results)
+        if row.get("verdict") == "fail" and row.get("basis") == "unverified"
+    ]
+    return indices, bool(results) and len(indices) == len(results)
+
+
 def unverified_items(results: list[dict]) -> list[dict]:
     """Items that could not be confirmed and should be reported without blocking."""
-
-    return [
-        r for r in results
-        if r.get("verdict") == "fail" and r.get("basis") == "unverified"
-    ]
+    indices, _ = _unverified_plan(results)
+    return [results[index] for index in indices]
 
 
 def observer_error_reason(results: list[dict]) -> str:
@@ -121,7 +139,10 @@ def observer_error_reason(results: list[dict]) -> str:
 def reported_unverified_text(results: list[dict]) -> str:
     """Human-readable non-blocking summary of items that could not be confirmed."""
 
-    items = unverified_items(results)
+    return _format_unverified_items(unverified_items(results))
+
+
+def _format_unverified_items(items: list[dict]) -> str:
     if not items:
         return ""
     lines = [
@@ -327,12 +348,10 @@ def main(argv: list[str]) -> int:
     (args.out / "report.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     (args.out / "report.md").write_text(render(results), encoding="utf-8")
     print(render(results))
-    unverified_summary = reported_unverified_text(results)
+    unverified_indices, all_unverified = _unverified_plan(results)
+    unverified_summary = _format_unverified_items([results[index] for index in unverified_indices])
     if unverified_summary:
         print("\n" + unverified_summary)
-    all_unverified = bool(results) and all(
-        r.get("verdict") == "fail" and r.get("basis") == "unverified" for r in results
-    )
     if blocking_failures(results) or observer_error_reason(results) or all_unverified:
         return 1
     return 0
