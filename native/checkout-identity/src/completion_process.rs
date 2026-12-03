@@ -395,6 +395,8 @@ impl CompletionProcess {
             Some("figma-target") => crate::figma_process::FigmaProcess::target(&payload, &root),
             Some("figma-prototype-interactions") => crate::figma_process::FigmaProcess::prototype_interactions(&payload, &root),
             Some("figma-component-catalog") => crate::figma_process::FigmaProcess::component_catalog(&payload, &root),
+            Some("figma-component-blueprints") => crate::figma_process::FigmaProcess::component_blueprints(&payload, &root),
+            Some("figma-referenced-styles") => crate::figma_process::FigmaProcess::referenced_styles(&payload, &root),
             Some("figma-variables") => crate::figma_process::FigmaProcess::variables(&payload, &root),
             Some("figma-asset-candidates") => crate::figma_process::FigmaProcess::asset_candidates(&payload, &root),
             Some("figma-asset-inventory") => crate::figma_process::FigmaProcess::asset_inventory(&payload, &root),

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -124,9 +126,9 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
                 return [0]
             self.fail(f"unexpected projection: {kind}")
 
-        with patch("figma_native_probe.extraction_rows", return_value=None):
+        with patch("figma_native_probe.request", return_value=None), patch("figma_native_probe.extraction_rows", return_value=None):
             reference = build_summary(**inputs)
-        with patch("figma_native_probe.extraction_rows", side_effect=receipt):
+        with patch("figma_native_probe.request", return_value=None), patch("figma_native_probe.extraction_rows", side_effect=receipt):
             projected = build_summary(**inputs)
         del reference["meta"]["generatedAt"], projected["meta"]["generatedAt"]
         self.assertEqual(projected, reference)
@@ -134,6 +136,39 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
             "unique-nodes", "screen-rows", "visible-nodes", "interaction-destinations",
             "component-labels", "blueprint-asset-keys", "visible-flow-edges", "referenced-style-order",
         ])
+
+    def test_offline_summary_routes_blueprints_and_referenced_styles_through_transport(self) -> None:
+        seen = set()
+        receipts = {
+            "figma-component-blueprints": ("rows_json", [{"componentId": "10:1", "name": "Native Card"}]),
+            "figma-referenced-styles": (
+                "catalogs_json", {"colorStyles": [{"name": "Native Brand"}], "textStyles": [], "effectStyles": []},
+            ),
+        }
+
+        def run(command, **kwargs):
+            operation = command[-1]
+            if operation not in receipts:
+                return subprocess.CompletedProcess(command, 125, b"", b"")
+            self.assertEqual(command[-2], "--completion-probe")
+            self.assertNotIn("FIGMA_TOKEN", kwargs["env"])
+            payload = json.loads(kwargs["input"])
+            self.assertEqual(json.loads(payload["text"])["documents"], self.documents)
+            seen.add(operation)
+            key, result = receipts[operation]
+            body = json.dumps({"schema_version": 1, "result": {key: json.dumps(result)}}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "", "FIGMA_TOKEN": "fixture"}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=run):
+            summary = build_summary(
+                file_key="FILE", start_node_id="1:1", source_url=None, node_documents=self.documents,
+                flow_edges=[], image_paths={}, named_styles={}, style_node_details={}, variables={},
+                file_styles={"5:1": {"name": "Brand", "styleType": "FILL"}}, warnings=[],
+            )
+        self.assertEqual(seen, set(receipts))
+        self.assertEqual(summary["componentBlueprints"][0]["name"], "Native Card")
+        self.assertEqual(summary["referencedStyles"]["colorStyles"][0]["name"], "Native Brand")
 
 
 class EffectCandidateTests(unittest.TestCase):

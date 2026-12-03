@@ -29,6 +29,10 @@ mod target;
 mod prototype_interactions;
 #[path = "figma_component_catalog.rs"]
 mod component_catalog;
+#[path = "figma_component_blueprints.rs"]
+mod component_blueprints;
+#[path = "figma_referenced_styles.rs"]
+mod referenced_styles;
 #[path = "figma_variables.rs"]
 mod variables;
 #[path = "figma_asset_candidates.rs"]
@@ -119,6 +123,20 @@ impl FigmaProcess {
 
     pub(crate) fn component_catalog(request: &serde_json::Value, root: &Path) -> Option<serde_json::Value> {
         Self::receipt(component_catalog::summarize(Self::bound_input(request, root, "text")?)?)
+    }
+
+    pub(crate) fn component_blueprints(
+        request: &serde_json::Value,
+        root: &Path,
+    ) -> Option<serde_json::Value> {
+        Self::receipt(component_blueprints::summarize(Self::bound_input(request, root, "text")?)?)
+    }
+
+    pub(crate) fn referenced_styles(
+        request: &serde_json::Value,
+        root: &Path,
+    ) -> Option<serde_json::Value> {
+        Self::receipt(referenced_styles::build(Self::bound_input(request, root, "text")?)?)
     }
 
     pub(crate) fn variables(request: &serde_json::Value, root: &Path) -> Option<serde_json::Value> {

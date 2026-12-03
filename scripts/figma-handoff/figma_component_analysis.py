@@ -218,7 +218,50 @@ def _summarize_component_blueprints(
 class ComponentAnalysis:
     """Component catalog and blueprint analysis family."""
 
-    summarize_component_blueprints = staticmethod(_summarize_component_blueprints)
+    @staticmethod
+    def summarize_component_blueprints(
+        node_documents: dict[str, dict[str, Any]],
+        components: list[dict[str, Any]],
+        asset_dedup_by_id: dict[str, str] | None = None,
+        max_nodes: int = 80,
+        included_node_ids: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        if (
+            _probe is not None
+            and type(max_nodes) is int
+            and (asset_dedup_by_id is None or type(asset_dedup_by_id) is dict)
+            and (
+                included_node_ids is None
+                or (
+                    type(included_node_ids) is set
+                    and len(included_node_ids) <= 32000
+                    and all(type(node_id) is str for node_id in included_node_ids)
+                )
+            )
+        ):
+            receipt = _probe(
+                "figma-component-blueprints",
+                {
+                    "documents": node_documents,
+                    "components": components,
+                    "asset_dedup_by_id": asset_dedup_by_id,
+                    "max_nodes": max_nodes,
+                    "included": None if included_node_ids is None else list(included_node_ids),
+                },
+                __file__,
+            )
+            if type(receipt) is dict and set(receipt) == {"rows_json"} and type(receipt["rows_json"]) is str:
+                try:
+                    rows = json.loads(receipt["rows_json"])
+                except (ValueError, RecursionError):
+                    pass
+                else:
+                    if type(rows) is list and all(type(row) is dict for row in rows):
+                        return rows
+        return _summarize_component_blueprints(
+            node_documents, components, asset_dedup_by_id, max_nodes, included_node_ids
+        )
+
     @staticmethod
     def summarize_components(
         node_documents: dict[str, dict[str, Any]],

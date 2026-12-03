@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import json
 from typing import Any, Iterator
+import figma_native_probe
 from figma_native_probe import bundle_projection, extraction_rows
 
 from figma_util import (
@@ -113,10 +115,39 @@ def _native_named_styles(kind, field, empty, styles, documents):
     return None
 
 
+def _native_referenced_styles(
+    file_styles: dict[str, dict[str, Any]],
+    node_documents: dict[str, dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]] | None:
+    if type(file_styles) is not dict or type(node_documents) is not dict:
+        return None
+    receipt = figma_native_probe.request(
+        "figma-referenced-styles",
+        {"file_styles": file_styles, "documents": node_documents},
+        __file__,
+    )
+    if type(receipt) is not dict or set(receipt) != {"catalogs_json"} or type(receipt["catalogs_json"]) is not str:
+        return None
+    try:
+        catalogs = json.loads(receipt["catalogs_json"])
+    except (ValueError, RecursionError):
+        return None
+    if (
+        type(catalogs) is dict
+        and set(catalogs) == {"colorStyles", "textStyles", "effectStyles"}
+        and all(type(rows) is list and all(type(row) is dict for row in rows) for rows in catalogs.values())
+    ):
+        return catalogs
+    return None
+
+
 def _build_referenced_styles(
     file_styles: dict[str, dict[str, Any]],
     node_documents: dict[str, dict[str, Any]],
 ) -> dict[str, list[dict[str, Any]]]:
+    native = _native_referenced_styles(file_styles, node_documents)
+    if native is not None:
+        return native
     style_samples: dict[str, dict[str, Any]] = {}
     for document in node_documents.values():
         for node in iter_nodes(document):

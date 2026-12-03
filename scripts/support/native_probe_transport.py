@@ -46,6 +46,7 @@ def _process_environment(protocol, operation):
     isolated_completion = protocol == "--completion-probe" and operation in {
         "hq-decision-cli", "figma-summary-schema", "figma-target", "figma-plan", "figma-bundle-manifest", "figma-bundle-prepare", "figma-smoke-analysis", "figma-smoke-frames", "figma-smoke-verdict", "figma-smoke-result", "figma-smoke-file-result",
         "figma-prototype-interactions", "figma-variables", "figma-component-catalog",
+        "figma-component-blueprints", "figma-referenced-styles",
         "figma-asset-candidates", "figma-asset-inventory",
         "figma-screen-dimensions", "figma-layout-metrics", "figma-layout-nodes", "figma-visibility-inventory",
         "figma-text-styles", "figma-text-runs",

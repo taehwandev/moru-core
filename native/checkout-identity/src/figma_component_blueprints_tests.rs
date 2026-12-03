@@ -1,0 +1,79 @@
+use super::summarize;
+use serde_json::{json, Value};
+
+#[test]
+fn component_blueprints_pick_richest_representative_stop_at_nested_and_order() {
+    let small = json!({
+        "id": "2-1", "name": "Card", "type": "INSTANCE", "componentId": "10-1",
+        "absoluteBoundingBox": {"width": 100.0, "height": 40.0},
+        "children": [{"id": "2:2", "name": "Title", "type": "TEXT", "characters": "Hi"}]
+    });
+    let rich = json!({
+        "id": "3-1", "name": "Card Rich", "type": "INSTANCE", "componentId": "10:1",
+        "absoluteBoundingBox": {"width": 120.0002, "height": 44.675},
+        "children": [
+            {"id": "3:2", "name": "Icon", "type": "INSTANCE", "componentId": "20-1",
+             "children": [{"id": "3:3", "name": "Inner", "type": "VECTOR"}]},
+            {"id": "3:4", "name": "Body", "type": "TEXT",
+             "characters": "  Line 1\nLine 2 with extra text beyond forty characters!  "}
+        ]
+    });
+    let input = json!({
+        "documents": {"s1": {"id": "1:1", "children": [small, rich.clone(), rich]}},
+        "components": [{"componentId": "10:1", "name": "CardItem", "componentSetName": "Cards",
+                        "variantProperties": {"Size": "M"}}],
+        "asset_dedup_by_id": {"3:2": "asset:icon"},
+        "max_nodes": 80,
+        "included": null
+    });
+    let result = summarize(&input.to_string()).unwrap();
+    let rows: Value = serde_json::from_str(result["rows_json"].as_str().unwrap()).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["componentId"], "10:1");
+    assert_eq!(rows[0]["name"], "Cards");
+    assert_eq!(rows[0]["usageCount"], 2);
+    assert_eq!(rows[0]["representativeInstanceId"], "3:1");
+    assert_eq!(rows[0]["size"], json!({"w": 120, "h": 44.67}));
+    assert_eq!(rows[0]["structure"].as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["structure"][0]["componentId"], "20:1");
+    assert_eq!(rows[0]["structure"][0]["assetDedupKey"], "asset:icon");
+    assert_eq!(
+        rows[0]["structure"][1]["text"],
+        "Line 1 Line 2 with extra text beyond for"
+    );
+    assert_eq!(rows[1]["componentId"], "20:1");
+}
+
+#[test]
+fn component_blueprints_respect_included_filter_max_nodes_and_non_ascii_defer() {
+    let doc = json!({
+        "id": "1:1",
+        "children": [{
+            "id": "2:1", "name": "Btn", "type": "INSTANCE", "componentId": "9:1",
+            "children": [
+                {"id": "2:2", "name": "Visible", "type": "TEXT", "characters": "Go"},
+                {"id": "2:3", "name": "Hidden", "type": "TEXT", "characters": "No"}
+            ]
+        }]
+    });
+    let input = json!({
+        "documents": {"s1": doc},
+        "components": [],
+        "asset_dedup_by_id": null,
+        "max_nodes": 1,
+        "included": ["1:1", "2:1", "2:2"]
+    });
+    let result = summarize(&input.to_string()).unwrap();
+    let rows: Value = serde_json::from_str(result["rows_json"].as_str().unwrap()).unwrap();
+    assert_eq!(rows[0]["structure"].as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["structure"][0]["name"], "Visible");
+
+    let non_ascii = json!({
+        "documents": {"s1": {"id": "١-٢", "type": "INSTANCE", "componentId": "9:1"}},
+        "components": [],
+        "asset_dedup_by_id": null,
+        "max_nodes": 80,
+        "included": null
+    });
+    assert!(summarize(&non_ascii.to_string()).is_none());
+}

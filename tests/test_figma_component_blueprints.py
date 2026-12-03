@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "figma-handoff"))
+
+import figma_component_analysis as comp
+
+
+class ComponentBlueprintTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.small = {
+            "id": "2-1",
+            "name": "Card",
+            "type": "INSTANCE",
+            "componentId": "10-1",
+            "absoluteBoundingBox": {"width": 100.0, "height": 40.0},
+            "children": [{"id": "2:2", "name": "Title", "type": "TEXT", "characters": "Hi"}],
+        }
+        self.rich = {
+            "id": "3-1",
+            "name": "Card Rich",
+            "type": "INSTANCE",
+            "componentId": "10:1",
+            "absoluteBoundingBox": {"width": 120.0002, "height": 44.675},
+            "children": [
+                {
+                    "id": "3:2",
+                    "name": "Icon",
+                    "type": "INSTANCE",
+                    "componentId": "20-1",
+                    "children": [{"id": "3:3", "name": "Inner", "type": "VECTOR"}],
+                },
+                {
+                    "id": "3:4",
+                    "name": "Body",
+                    "type": "TEXT",
+                    "characters": "  Line 1\nLine 2 with extra text beyond forty characters!  ",
+                },
+            ],
+        }
+        self.documents = {"s1": {"id": "1:1", "children": [self.small, self.rich, self.rich]}}
+        self.components = [
+            {
+                "componentId": "10:1",
+                "name": "CardItem",
+                "componentSetName": "Cards",
+                "variantProperties": {"Size": "M"},
+            }
+        ]
+
+    def test_reference_blueprints_preserve_representative_order_limits_and_filter(self) -> None:
+        with patch.object(comp, "_probe", return_value=None):
+            rows = comp.ComponentAnalysis.summarize_component_blueprints(
+                self.documents,
+                self.components,
+                asset_dedup_by_id={"3:2": "asset:icon"},
+            )
+        self.assertEqual([row["componentId"] for row in rows], ["10:1", "20:1"])
+        card = rows[0]
+        self.assertEqual(card["name"], "Cards")
+        self.assertEqual(card["usageCount"], 2)
+        self.assertEqual(card["representativeInstanceId"], "3:1")
+        self.assertEqual(card["size"], {"w": 120, "h": 44.67})
+        self.assertEqual(len(card["structure"]), 2)
+        self.assertEqual(card["structure"][0]["componentId"], "20:1")
+        self.assertEqual(card["structure"][0]["assetDedupKey"], "asset:icon")
+        self.assertEqual(card["structure"][1]["text"], "Line 1 Line 2 with extra text beyond for")
+
+        with patch.object(comp, "_probe", return_value=None):
+            filtered = comp.ComponentAnalysis.summarize_component_blueprints(
+                self.documents,
+                self.components,
+                max_nodes=1,
+                included_node_ids={"1:1", "3:1", "3:4"},
+            )
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(len(filtered[0]["structure"]), 1)
+        self.assertEqual(filtered[0]["structure"][0]["name"], "Body")
+
+    def test_native_receipt_and_fallbacks(self) -> None:
+        native_rows = [{"componentId": "10:1", "name": "Cards", "usageCount": 2, "structure": []}]
+        with patch.object(comp, "_probe", return_value={"rows_json": json.dumps(native_rows)}) as probe, patch.object(
+            comp, "_summarize_component_blueprints", side_effect=AssertionError("unexpected Python fallback")
+        ):
+            result = comp.ComponentAnalysis.summarize_component_blueprints(
+                self.documents, self.components, max_nodes=40
+            )
+        self.assertEqual(result, native_rows)
+        probe.assert_called_once()
+        self.assertEqual(probe.call_args.args[0], "figma-component-blueprints")
+
+        for bad_receipt in (
+            None,
+            {"rows_json": "not-json"},
+            {"rows_json": "{}"},
+            {"rows_json": "[1]"},
+            {"rows_json": "[]", "extra": True},
+        ):
+            with self.subTest(bad_receipt=bad_receipt), patch.object(comp, "_probe", return_value=bad_receipt):
+                result = comp.ComponentAnalysis.summarize_component_blueprints(self.documents, self.components)
+                self.assertEqual(result[0]["componentId"], "10:1")
+
+        with patch.object(comp, "_probe", side_effect=AssertionError("probe should be skipped")):
+            result = comp.ComponentAnalysis.summarize_component_blueprints(
+                self.documents, self.components, max_nodes=True  # type: ignore[arg-type]
+            )
+        self.assertEqual(result[0]["componentId"], "10:1")
+
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            result = comp.ComponentAnalysis.summarize_component_blueprints(self.documents, self.components)
+        self.assertEqual(result[0]["componentId"], "10:1")
+
+
+if __name__ == "__main__":
+    unittest.main()
