@@ -26,6 +26,24 @@ class ContractTests(unittest.TestCase):
         self.assertFalse((self.root / 'API_EXECUTED').exists())
         self.assertEqual('contract', next(f['role'] for f in packet['files'] if f['path'] == 'api.py'))
 
+    def test_packet_groups_admitted_contract_spans_with_native_plan_or_fallback(self):
+        self.write('api.py', 'FIRST, SECOND = 3, 4\nTHIRD = 5\n')
+        fixture.git(self.root, 'add', 'api.py')
+        fixture.git(self.root, 'commit', '-qm', 'local constants')
+        self.write('app.py', 'from api import FIRST, SECOND, THIRD\ndef run():\n    return FIRST + SECOND + THIRD\n')
+
+        for reply in ({"groups": [[0], [1, 2]]}, {"groups": [[0, 2], [1]]}, None):
+            with (self.subTest(reply=reply),
+                  patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=lambda _, op, payload:
+                               reply if op == 'contract-groups' else None) as request):
+                packet = ReviewPacket.build(self.root, ['app.py'])
+                self.assertEqual([['THIRD'], ['FIRST', 'SECOND']], [row['symbols'] for row in packet['contracts']])
+                request.assert_any_call('--review-packet-probe', 'contract-groups', {'rows': [
+                    [0, 2, 2, 'constant_declaration'], [0, 1, 1, 'constant_declaration'],
+                    [0, 1, 1, 'constant_declaration'],
+                ]})
+
     def test_untracked_and_symlink_import_sources_are_omitted_not_read(self):
         self.write('unsafe.py', 'LIMIT = "hidden-contract-marker"\n')
         self.write('app.py', 'from unsafe import LIMIT\ndef run():\n    return LIMIT\n')
