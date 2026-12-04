@@ -297,6 +297,7 @@ def emit_hq_finish_report(
     project: Path,
     preflight: dict[str, Any],
     passed_gates: list[str],
+    gate_signals: list[dict[str, str]] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> Path | None:
     """Write `<project>/.moru/hq/reports/<runId>.json` for HQ-originated runs."""
@@ -306,7 +307,16 @@ def emit_hq_finish_report(
     if run_id is None:
         return None
     encoded = project_name = finished_at = None
-    if NativeProbe.available():
+    operation = "hq-finish-assemble"
+    signals = None
+    if gate_signals is not None:
+        operation = "hq-finish-from-signals"
+        if type(gate_signals) is list and all(
+            type(row) is dict and type(row.get("gate")) is str and type(row.get("signal")) is str
+            for row in gate_signals
+        ):
+            signals = [{"gate": row["gate"], "signal": row["signal"]} for row in gate_signals]
+    if NativeProbe.available() and (gate_signals is None or signals is not None):
         request = _finish_projection(preflight, environ, passed_gates)
         if request is not None:
             explicit_project = (request["env"].get("MORU_HQ_PROJECT_ID"), request["preflight"].get("hq_project_id"),
@@ -314,8 +324,15 @@ def emit_hq_finish_report(
             project_name = "" if any(_one_line(value) for value in explicit_project) else project.resolve().name
             finished_at = int(time.time() * 1000)
             request.update(run_id=run_id, project_name=project_name, finished_at=finished_at)
-            encoded = _native_assembly("hq-finish-assemble", request)
+            if signals is not None:
+                request["signals"] = signals
+            encoded = _native_assembly(operation, request)
     if encoded is None:
+        if gate_signals is not None:
+            passed_gates = list(dict.fromkeys(
+                row["gate"] for row in gate_signals
+                if row.get("signal") == "SUCCESS" and row.get("gate")
+            ))
         encoded = _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, project_name, finished_at)
     reports_dir = project / ".moru" / "hq" / "reports"
     target = reports_dir / f"{run_id}.json"
@@ -434,16 +451,12 @@ def emit_hq_report_for_finish(
 ) -> Path | None:
     """Emit the HQ finish report from finish gate signals without failing finish."""
 
-    passed_gates = list(dict.fromkeys(
-        signal["gate"]
-        for signal in gate_signals
-        if signal.get("signal") == "SUCCESS" and signal.get("gate")
-    ))
     try:
         report_path = emit_hq_finish_report(
             project=project,
             preflight=preflight,
-            passed_gates=passed_gates,
+            passed_gates=[],
+            gate_signals=gate_signals,
         )
     except OSError as error:
         print(f"HQ finish report skipped: {error}", file=sys.stderr)

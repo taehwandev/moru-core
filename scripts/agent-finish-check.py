@@ -51,6 +51,7 @@ from agent_review_attestation import REVIEW_HOOK_GATE
 from agent_skill_backlog import format_skill_backlog, skill_backlog_summary
 from agent_skill_followup import skill_followup_failures
 from support.git_read_scope import invalidate_worktree_reads
+from support.native_probe_transport import NativeProbe
 from workflow_effect_policy import route_minimum_effect
 
 
@@ -124,7 +125,55 @@ def build_result(
     }
 
 
+def _finish_console_request(output_path, required_gates, overall, result):
+    if (type(required_gates) is not list or any(type(gate) is not str for gate in required_gates)
+            or type(result.get("retrospective_required")) is not bool or type(overall) is not str):
+        return None
+    signals = result.get("gate_signals")
+    keys = ("gate", "signal", "status")
+    if type(signals) is not list or any(
+        type(row) is not dict or any(type(row.get(key)) is not str for key in keys) for row in signals
+    ):
+        return None
+    vig, diff, lesson = [result.get(key) or {} for key in
+                         ("vibeguard", "diff_check", "retrospective_lesson")]
+    if any(type(section) is not dict for section in (vig, diff, lesson)):
+        return None
+    review_note = vig.get("review_note") or ""
+    diff_note = diff.get("review_note", "")
+    if type(review_note) is not str or type(diff_note) is not str:
+        return None
+    lesson_text = None
+    if lesson.get("created"):
+        lesson_text = str(lesson.get("relative_path"))
+    elif result["retrospective_required"]:
+        lesson_text = str(lesson.get("reason", "not_created"))
+    return {
+        "path": str(output_path), "required_gates": required_gates, "gates_repr": repr(required_gates),
+        "overall": overall, "retrospective_required": result["retrospective_required"],
+        "review_note": review_note, "diff_note": diff_note if diff.get("skipped") and "Git" in diff_note else "",
+        "lesson": lesson_text, "signals": [{key: row[key] for key in keys} for row in signals],
+    }
+
+
 def print_result(output_path: Path, required_gates: list[str], overall: str, result: dict[str, Any]) -> None:
+    backlog_line = None
+    if NativeProbe.available():
+        request = _finish_console_request(output_path, required_gates, overall, result)
+        if request is not None:
+            backlog_line = format_skill_backlog(skill_backlog_summary(state_home()))
+            request["backlog"] = backlog_line
+            reply = NativeProbe.request("--completion-probe", "finish-console-report", request)
+            if reply is not None and set(reply) == {"lines"}:
+                lines = reply["lines"]
+                if (type(lines) is list and len(lines) >= 6
+                        and all(type(line) is str for line in lines)
+                        and lines[0] == f"Finish evidence: {output_path}"
+                        and len(lines) > len(request["signals"])
+                        and lines[-len(request["signals"]) - 1] == "Gate signals:"):
+                    for line in lines:
+                        print(line)
+                    return
     print(f"Finish evidence: {output_path}")
     print(f"Required gates: {required_gates}")
     print(f"VibeGuard overall: {overall}")
@@ -157,7 +206,8 @@ def print_result(output_path: Path, required_gates: list[str], overall: str, res
     # Finish is where a run's learning is judged, and until now it judged only
     # the candidate this run raised. A queue drained by nobody is the other half
     # of the same question, so closeout says how much is waiting.
-    backlog_line = format_skill_backlog(skill_backlog_summary(state_home()))
+    if backlog_line is None:
+        backlog_line = format_skill_backlog(skill_backlog_summary(state_home()))
     if backlog_line:
         print(backlog_line)
     print("Gate signals:")

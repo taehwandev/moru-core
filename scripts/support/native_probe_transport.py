@@ -44,6 +44,7 @@ def _process_environment(protocol, operation):
     env = {**os.environ, "MORU_HOME": str(Path(__file__).resolve().parents[2])}
     hq_decision_cli = (protocol, operation) == ("--completion-probe", "hq-decision-cli")
     isolated_completion = protocol == "--completion-probe" and operation in {
+        "finish-console-report", "finish-friction-report", "hq-finish-from-signals",
         "input-normalizer-intent-slug", "input-normalizer-decision-source-alias",
         "review-doc-path-roles", "review-doc-frontmatter",
         "app-worker-available", "skill-backlog-summary", "stage-timing-json",
