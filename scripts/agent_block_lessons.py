@@ -196,10 +196,10 @@ def occurrences_in_window(record: dict[str, Any], now: datetime | None = None) -
     return int(seen is not None and current - seen <= RECURRING_WINDOW)
 
 
-def recurring_signatures(
-    records: list[dict[str, Any]], now: datetime | None = None, limit: int = SURFACE_LIMIT
-) -> list[dict[str, Any]]:
-    """Top open candidates at the threshold, counting only in-window occurrences."""
+def recurring_candidates(
+    records: list[dict[str, Any]], now: datetime | None = None,
+) -> list[tuple[int, datetime, dict[str, Any]]]:
+    """Prepare eligible open candidates in scan order for the inbox ranking."""
 
     current = _now(now)
     items = []
@@ -218,8 +218,7 @@ def recurring_signatures(
             "occurrence_count": count,
             "next_action": _slug(str(record.get("next_action") or "repair_then_resume")),
         }))
-    items.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return [item for _, _, item in items[:limit]]
+    return items
 
 
 def _slug(value: str) -> str:

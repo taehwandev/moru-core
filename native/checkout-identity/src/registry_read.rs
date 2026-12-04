@@ -236,5 +236,54 @@ fn lesson_inbox_summary(payload: &Value) -> Option<Value> {
             best_count = count;
         }
     }
-    Some(json!({"candidate_count": identities.len(), "top": top}))
+    let mut result = json!({"candidate_count": identities.len(), "top": top});
+    if let Some(recurrence) = payload.get("recurrence") {
+        let limit = usize::try_from(payload.get("recurrence_limit")?.as_u64()?).ok()?;
+        result["ranked"] = json!(rank_lesson_recurrence(recurrence, limit)?);
+    }
+    Some(result)
+}
+
+fn rank_lesson_recurrence(input: &Value, limit: usize) -> Option<Vec<usize>> {
+    use std::cmp::Reverse;
+
+    let candidates = input.as_array()?;
+    if limit > 4096 || candidates.len() > 4096 {
+        return None;
+    }
+    let mut ranked = Vec::with_capacity(candidates.len());
+    for (ordinal, row) in candidates.iter().enumerate() {
+        let [count, seen] = row.as_array()?.as_slice() else {
+            return None;
+        };
+        ranked.push((Reverse(count.as_u64()?), Reverse(seen.as_i64()?), ordinal));
+    }
+    ranked.sort_unstable();
+    Some(
+        ranked
+            .into_iter()
+            .take(limit)
+            .map(|(_, _, ordinal)| ordinal)
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranks_by_recent_count_then_time_and_keeps_scan_order_for_ties() {
+        let input = json!({
+            "rows": [[0, false, 12], [1, false, 50], [2, false, 1], [3, false, 4]],
+            "recurrence": [[5, 20], [5, 10], [6, 0], [5, 20]],
+            "recurrence_limit": 3
+        });
+        assert_eq!(
+            lesson_inbox_summary(&input),
+            Some(json!({"candidate_count": 4, "top": 1, "ranked": [2, 0, 3]}))
+        );
+        assert_eq!(rank_lesson_recurrence(&json!([[true, 10]]), 3), None);
+        assert_eq!(rank_lesson_recurrence(&json!([[5, 10]]), 4097), None);
+    }
 }

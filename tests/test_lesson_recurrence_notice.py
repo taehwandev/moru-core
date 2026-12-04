@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 import unittest
 from pathlib import Path
@@ -198,6 +199,40 @@ class InboxSummaryIsOnePassTests(unittest.TestCase):
         with patch.object(agent_global_lessons.NativeProbe, "request") as probe:
             self.assertEqual(1 << 80, _top_recurring_candidate(self.inbox)["occurrence_count"])
         probe.assert_not_called()
+
+    def test_recurring_rank_joins_the_existing_probe_with_no_record_content(self) -> None:
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        day = now.date().isoformat()
+        facts = [("a", 5, 10), ("b", 5, 20), ("c", 6, 30), ("d", 5, 10)]
+        for key, count, seconds_ago in facts:
+            self._write(key, _candidate(
+                key * 16, 20, request="private request", source="private_source",
+                last_seen_at=(now - timedelta(seconds=seconds_ago)).isoformat(),
+                recent_occurrences={day: count},
+            ))
+
+        with patch.object(agent_global_lessons.NativeProbe, "request", return_value=None):
+            expected = _inbox_summary(self.inbox)
+        self.assertEqual(["c" * 16, "a" * 16, "d" * 16],
+                         [row["lesson_id"] for row in expected["recurring"]])
+        response = {"value": {"candidate_count": 4, "top": 0, "ranked": [2, 0, 3]}}
+        with patch.object(agent_global_lessons.NativeProbe, "request", return_value=response) as probe:
+            self.assertEqual(expected, _inbox_summary(self.inbox))
+        probe.assert_called_once()
+        protocol, operation, payload = probe.call_args.args
+        self.assertEqual(("--registry-read-probe", "lesson-inbox-summary"), (protocol, operation))
+        micros = int(now.timestamp()) * 1_000_000
+        self.assertEqual({
+            "rows": [(index, False, 20) for index in range(4)],
+            "recurrence": [(count, micros - age * 1_000_000) for _, count, age in facts],
+            "recurrence_limit": 3,
+        }, payload)
+        for old_or_invalid in (None, [2, 2, 3], [2, 0, 4]):
+            value = {"candidate_count": 4, "top": 0}
+            if old_or_invalid is not None:
+                value["ranked"] = old_or_invalid
+            with patch.object(agent_global_lessons.NativeProbe, "request", return_value={"value": value}):
+                self.assertEqual(expected, _inbox_summary(self.inbox))
 
     def test_repeated_lesson_ids_count_once(self) -> None:
         self._write("a", {"lesson_id": "same", "occurrence_count": 1})

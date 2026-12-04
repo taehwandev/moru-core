@@ -7,11 +7,11 @@ import hashlib
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from agent_block_lessons import is_stale, recurring_signatures
+from agent_block_lessons import SURFACE_LIMIT, is_stale, recurring_candidates
 from agent_lesson_store import promote_repaired_candidates, upsert_retrospective_candidate
 from agent_skill_retention import skill_learning_summary
 from support.global_state import STATE_HOME_ENV, global_state_dir
@@ -33,6 +33,7 @@ LESSON_STATUSES = ("accepted", "promoted")
 # above this many occurrences the summary names the signature instead of only
 # counting it.
 RECURRENCE_NOTICE_THRESHOLD = 3
+MAX_NATIVE_RECURRENCE_ROWS = 4096
 
 
 def state_home() -> Path:
@@ -204,29 +205,48 @@ def _inbox_summary(path: Path) -> dict[str, Any]:
             count = lesson.get("occurrence_count")
             rows.append((identity, stale, count if type(count) is int else None))
             records.append(lesson)
-    candidate_count, top = _select_inbox_summary(rows)
+    candidates = recurring_candidates(open_records, now)
+    candidate_count, top, ranked = _select_inbox_summary(rows, candidates)
     best = records[top] if top is not None else {}
     best_count = (rows[top][2] or 0) if top is not None else 0
     return {
         "candidate_count": candidate_count,
         "top_recurrence": _recurrence_notice(best, best_count),
-        "recurring": recurring_signatures(open_records, now),
+        "recurring": [candidates[index][2] for index in ranked],
     }
 
 
 def _select_inbox_summary(
     rows: list[tuple[int | None, bool, int | None]],
-) -> tuple[int, int | None]:
+    candidates: list[tuple[int, datetime, dict[str, Any]]],
+) -> tuple[int, int | None, list[int]]:
     if rows and all(count is None or -(1 << 63) <= count < (1 << 63)
                     for _, _, count in rows):
-        result = NativeProbe.request("--registry-read-probe", "lesson-inbox-summary", {"rows": rows})
+        payload: dict[str, Any] = {"rows": rows}
+        if (0 < len(candidates) <= MAX_NATIVE_RECURRENCE_ROWS
+                and all(0 <= count < (1 << 64) for count, _, _ in candidates)):
+            epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+            microsecond = timedelta(microseconds=1)
+            payload["recurrence"] = [(count, (seen - epoch) // microsecond)
+                                     for count, seen, _ in candidates]
+            payload["recurrence_limit"] = SURFACE_LIMIT
+        result = NativeProbe.request("--registry-read-probe", "lesson-inbox-summary", payload)
         value = result.get("value") if type(result) is dict else None
-        if type(value) is dict and value.keys() == {"candidate_count", "top"}:
+        if type(value) is dict and value.keys() in (
+            {"candidate_count", "top"}, {"candidate_count", "top", "ranked"},
+        ):
             candidate_count, top = value["candidate_count"], value["top"]
             if (type(candidate_count) is int and 0 <= candidate_count <= len(rows)
                     and (top is None or (type(top) is int and 0 <= top < len(rows)
                           and not rows[top][1] and (rows[top][2] or 0) > 0))):
-                return candidate_count, top
+                ranked = value.get("ranked")
+                if ("recurrence" in payload and type(ranked) is list
+                        and len(ranked) == min(SURFACE_LIMIT, len(candidates))
+                        and all(type(index) is int and 0 <= index < len(candidates)
+                                for index in ranked)
+                        and len(set(ranked)) == len(ranked)):
+                    return candidate_count, top, ranked
+                return candidate_count, top, _rank_recurring(candidates)
 
     identities = set()
     top = None
@@ -236,7 +256,12 @@ def _select_inbox_summary(
             identities.add(identity)
         if not stale and count is not None and count > best_count:
             top, best_count = ordinal, count
-    return len(identities), top
+    return len(identities), top, _rank_recurring(candidates)
+
+
+def _rank_recurring(candidates: list[tuple[int, datetime, dict[str, Any]]]) -> list[int]:
+    ranked = sorted(range(len(candidates)), key=lambda index: candidates[index][:2], reverse=True)
+    return ranked[:SURFACE_LIMIT]
 
 
 def _recurrence_notice(best: dict[str, Any], best_count: int) -> dict[str, Any]:
