@@ -186,6 +186,8 @@ def _prompt_guidance_steps(payload: dict) -> list[dict]:
                                           "--request", prompt], "", cwd).strip()
     if entry:
         entry = _trim_autoloaded_workspace_entry(entry, payload)
+        if entry and sid and already_delivered(sid, entry, "project_entry"):
+            entry = ""
     if sid and prompt.strip():
         already_delivered(sid, input_key, "input")
     base = "" if unchanged else route

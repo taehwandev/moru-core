@@ -1622,6 +1622,15 @@ def _register_started_run(
         # stated once, and so is the fact that naming it is usually needless.
         details.append(f"run id: {claimed_run_id}")
         details.append(f"evidence: {evidence_path}")
+        try:
+            from agent_exhaustive_scope import maybe_bootstrap_exhaustive_manifest
+            manifest_note = maybe_bootstrap_exhaustive_manifest(
+                args.project, evidence_path, str(getattr(args, "request", "") or "")
+            )
+            if manifest_note:
+                details.append(manifest_note)
+        except (OSError, ValueError, RuntimeError):
+            pass
         details.append(
             "later hooks in this runtime session find this run on their own; pass --evidence only for "
             "a worker's issued path or from another session, and then only this preflight.json"

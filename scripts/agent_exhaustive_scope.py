@@ -283,3 +283,21 @@ def exhaustive_stop_continuation_note(evidence: Path) -> str | None:
         f"Exhaustive manifest remaining ({report.summary_line}). "
         f"Continue the next batch now (do not stop early): {', '.join(batch)}"
     )
+
+
+def maybe_bootstrap_exhaustive_manifest(project: Path, evidence: Path, request_text: str) -> str | None:
+    """Auto-create an exhaustive manifest at `start` when the request asks for all worktrees or branches."""
+    if not is_exhaustive_request(request_text) or manifest_path(evidence).exists():
+        return None
+    lower = request_text.lower()
+    if "워크트리" in lower or "worktree" in lower:
+        kind = "worktrees"
+    elif "브랜치" in lower or "branch" in lower:
+        kind = "merged_branches"
+    else:
+        return None
+    items = enumerate_candidates(kind, project)
+    if not items:
+        return None
+    create_manifest(evidence, kind=kind, items=items)
+    return f"Exhaustive manifest: {kind} ({len(items)} items locked; finish requires all items resolved)"

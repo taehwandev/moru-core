@@ -50,8 +50,26 @@ MAX_REQUEST_AGE_SECONDS = 6 * 60 * 60
 # The PreToolUse hook is given 10 seconds; leave room to re-judge the call.
 START_TIMEOUT_SECONDS = 7.0
 MAX_PROMPT_CHARS = 8000
-SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID"}
+SESSION_ENV = {
+    "claude": "CLAUDE_CODE_SESSION_ID",
+    "codex": "CODEX_THREAD_ID",
+    "grok": "GROK_SESSION_ID",
+    "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
+}
+_FOREIGN_RUNTIME_ENV = (
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "GROK_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_AGENT",
+    "ANTIGRAVITY_CLI_ALIAS",
+    "ANTIGRAVITY_TRAJECTORY_ID",
+)
 DISABLE_ENV = "MORU_AUTO_WORK_START"
+_SHORT_CONFIRMATIONS = frozenset({
+    "y", "yes", "ok", "okay", "go", "continue", "1", "2",
+    "응", "네", "예", "해줘", "다해줘", "진행", "계속", "전부",
+})
 
 
 def enabled() -> bool:
@@ -82,6 +100,9 @@ def record_request(payload_text: str) -> None:
     if not prompt or len(prompt) > MAX_PROMPT_CHARS or user_store_write_error():
         return
     path = _request_path(session_id)
+    # Short confirmations ("y", "응", "해줘") continue the prior work request rather than replacing it.
+    if prompt.lower() in _SHORT_CONFIRMATIONS and current_request(session_id):
+        return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix(f".{os.getpid()}.tmp")
@@ -152,9 +173,12 @@ def start_run(
         return ""
     scripts = Path(__file__).resolve().parent
     env = {**os.environ, "MORU_HOOK_SOFT_FAIL": "0"}
+    for other_var in _FOREIGN_RUNTIME_ENV:
+        env.pop(other_var, None)
     variable = SESSION_ENV.get(runtime)
     if variable:
         env[variable] = session_id
+        env["MORU_AI_TOOL"] = runtime
     command = [
         sys.executable, str(scripts / "agent-hook.py"), "start",
         "--project", str(root), "--rules", str(scripts.parent),

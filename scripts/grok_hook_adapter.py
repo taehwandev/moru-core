@@ -36,7 +36,7 @@ import time
 from pathlib import Path
 
 from grok_hook_state import (
-    clear_rate_limit, queue_guidance, record_process_session, record_rate_limit, take_guidance,
+    clear_rate_limit, entry_already_delivered, queue_guidance, record_process_session, record_rate_limit, take_guidance,
 )
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -118,6 +118,8 @@ def prompt_guidance(payload: dict) -> str:
                                           "--request", prompt], "", cwd).strip()
     if entry:
         entry = _trim_entry(entry, str(payload.get("workspaceRoot") or cwd))
+        if entry and sid and entry_already_delivered(sid, entry):
+            entry = ""
     base = "" if unchanged else route
     parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text) if part]
     return "\n\n".join(parts).strip()

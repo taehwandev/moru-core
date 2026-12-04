@@ -63,6 +63,23 @@ def _delivered_digest_path(sid: str) -> Path | None:
     return state_dir() / f"{safe}.route.digest" if safe else None
 
 
+def entry_already_delivered(sid: str, entry: str) -> bool:
+    """Return True if this exact Project entry block was already queued in this Grok session."""
+    safe = _safe(sid)
+    if not safe or not entry:
+        return False
+    path = state_dir() / f"{safe}.entry.digest"
+    digest = hashlib.sha256(entry.encode("utf-8")).hexdigest()
+    try:
+        if path.exists() and path.read_text(encoding="utf-8").strip() == digest:
+            return True
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(digest, encoding="utf-8")
+    except OSError:
+        return False
+    return False
+
+
 def queue_guidance(sid: str, text: str) -> bool:
     """Queue ``text`` for the next tool call unless this session already received it."""
 

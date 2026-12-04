@@ -56,6 +56,8 @@ def detect_runtime(env: Mapping[str, str] | None = None) -> tuple[str, str]:
     explicit = values.get("MORU_AI_TOOL", "").strip().lower()
     if explicit == "agy":
         explicit = "antigravity"
+    if explicit in ids and ids[explicit]:
+        return explicit, ids[explicit]
     agy_marker = any(values.get(key, "").strip() for key in
                      ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CLI_ALIAS", "ANTIGRAVITY_TRAJECTORY_ID"))
     codex_marker = any(values.get(key, "").strip() for key in ("CODEX_SANDBOX", "CODEX_CI"))

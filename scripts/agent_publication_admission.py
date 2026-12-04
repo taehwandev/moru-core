@@ -85,6 +85,8 @@ class PublicationAdmission:
             scope = review_scope_for_receipt(project.resolve(), evidence, receipt['evidence_sha256'])
             if scope:
                 receipt['project_scope'] = scope
+                from agent_incremental_finish import compute_scoped_tree_hashes
+                receipt['scoped_tree_hashes'] = compute_scoped_tree_hashes(project.resolve(), scope.get('paths') or [])
             atomic_write_json(evidence.with_name('publication.json'), receipt)
             return True
         except ValueError as error:
@@ -121,11 +123,17 @@ class PublicationAdmission:
             if EFFECT_RANK[receipt['effect']] < EFFECT_RANK[required_effect]:
                 return f"effect:{receipt['effect']}<{required_effect}"
             scope = receipt.get('project_scope') if required_effect == 'git_write' else None
+            scoped_hashes = receipt.get('scoped_tree_hashes') if isinstance(receipt.get('scoped_tree_hashes'), dict) else None
             if scope:
                 if not reviewed_local_unit_matches(project.resolve(), scope['paths'], scope['inputs']):
                     return 'project_changed'
             elif receipt['project_content'] != PublicationAdmission._capture(project.resolve()):
-                return 'project_changed'
+                if scoped_hashes:
+                    from agent_incremental_finish import verify_incremental_scope
+                    if not verify_incremental_scope(project.resolve(), scoped_hashes).valid:
+                        return 'project_changed'
+                else:
+                    return 'project_changed'
             if receipt['rules_content'] != PublicationAdmission._capture(rules):
                 return 'rules_changed'
             return ''
