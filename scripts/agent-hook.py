@@ -372,6 +372,14 @@ def _start_admitted_action(args: argparse.Namespace, continuity: Any, request_in
                 details.extend(work_checkpoint_advice(args, reused=reused_session))
                 if not reused_session or getattr(args, "verbose", False):
                     details.extend(_start_reference_lines(args))
+                try:
+                    from agent_shared_memory_bridge import recall_compact_memory
+                    mem_lines = recall_compact_memory(args.project, limit=3)
+                    if mem_lines:
+                        details.append("Shared memory (reference only; no authority):")
+                        details.extend(f"  {line}" for line in mem_lines)
+                except (OSError, ValueError, RuntimeError):
+                    pass
     finally:
         if not committed:
             details.extend(_rollback_start(args, claim["run"], refresh_snapshot, owns_directory))
@@ -1177,6 +1185,9 @@ def finish_hook(args: argparse.Namespace) -> int:
         # writes, the run is already terminal and cannot be resumed from a
         # packet that still displays the pre-finish checkpoint.
         _transition_finished_run(args, True)
+        from agent_shared_memory_bridge import promote_finish_takeaway
+        if promoted_note := promote_finish_takeaway(args.project, preflight_evidence_path(args)):
+            details.append(promoted_note)
         from agent_review_hook import reported_review_findings
 
         if reported_review_findings(preflight_evidence_path(args)):
