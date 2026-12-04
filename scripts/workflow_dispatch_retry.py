@@ -1,7 +1,7 @@
 """Classify worker failures without replaying work whose effects are uncertain.
 
 Owner: dispatch recovery policy and bounded CLI-event normalization.
-Allowed imports: standard library only. Forbidden: execution, state writes,
+Allowed imports: standard library and bounded native transport. Forbidden: execution, state writes,
 permissions and provider calls. Caller: dispatch launch; tests: mirrored module.
 """
 
@@ -12,6 +12,8 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
+
+from support.native_probe_transport import NativeProbe
 
 DEFAULT_MAX_RETRIES = 2
 _TRANSIENT = {"ECONNRESET", "ECONNREFUSED", "EAI_AGAIN", "ETIMEDOUT", "UNAVAILABLE",
@@ -30,19 +32,28 @@ _ACTIONS = {
 _TRANSIENT_HTTP = {"HTTP_408", "HTTP_429", "HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504"}
 
 
+_RECOVERY_MESSAGES = {
+    "correct_invocation_and_retry": "Correct the reported arguments or working directory, then rerun the failed step; no framework edit is required.",
+    "check_existing_auth": "Check existing host authentication and session access before concluding credentials are missing; preserve credential-change approval.",
+    "use_approved_permission_path": "Reuse existing user authority and the native permission path; retry only after the actual permission condition changes.",
+    "resolve_tool_path": "Resolve the installed tool path or documented project setup, then rerun the failed step.",
+    "honor_cancellation": "Honor cancellation; do not relaunch the worker.",
+    "observe_before_retry": "Inspect existing work and reconcile external effects before resuming; do not replay the whole worker.",
+    "wait_existing_execution": "Read or wait on the existing execution handle; do not submit a duplicate turn.",
+    "retry_budget_exhausted": "Automatic retries are exhausted; diagnose or change the failed condition before another attempt.",
+}
+
+
 def recovery_message(action: str) -> str:
     if action in {"inspect_failure_and_correct_owner", "retry_transient"}:
         return ""
-    return {
-        "correct_invocation_and_retry": "Correct the reported arguments or working directory, then rerun the failed step; no framework edit is required.",
-        "check_existing_auth": "Check existing host authentication and session access before concluding credentials are missing; preserve credential-change approval.",
-        "use_approved_permission_path": "Reuse existing user authority and the native permission path; retry only after the actual permission condition changes.",
-        "resolve_tool_path": "Resolve the installed tool path or documented project setup, then rerun the failed step.",
-        "honor_cancellation": "Honor cancellation; do not relaunch the worker.",
-        "observe_before_retry": "Inspect existing work and reconcile external effects before resuming; do not replay the whole worker.",
-        "wait_existing_execution": "Read or wait on the existing execution handle; do not submit a duplicate turn.",
-        "retry_budget_exhausted": "Automatic retries are exhausted; diagnose or change the failed condition before another attempt.",
-    }.get(action, f"{action}: diagnose the failing owner and continue only after its condition is corrected.")
+    if action in _RECOVERY_MESSAGES:
+        result = NativeProbe.request("--completion-probe", "dispatch-recovery-message", {"action": action})
+        if (result is not None and set(result) == {"message"}
+                and type(result["message"]) is str and result["message"]):
+            return result["message"]
+        return _RECOVERY_MESSAGES[action]
+    return f"{action}: diagnose the failing owner and continue only after its condition is corrected."
 
 
 @dataclass(frozen=True)
