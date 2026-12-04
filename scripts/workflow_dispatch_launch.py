@@ -18,6 +18,7 @@ from agent_run_registry import latest_run_id
 from agent_ipc import emit_event, emit_heartbeat, emit_worker_failure, emit_worker_result
 from agent_scheduler import claim_task, choose_capacity, enqueue_task, heartbeat_task, retry_task, resume_task, transition_task
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 from agent_worker_evidence import create_worker_reservation, worker_reservation_matches
 from agent_worktree_identity import (
     new_worktree_path,
@@ -33,8 +34,10 @@ from workflow_dispatch_handoff import (
 )
 from workflow_dispatch_retry import DEFAULT_MAX_RETRIES, WorkerOutcome, read_worker_outcome, recovery_message
 from workflow_dispatch_process import owns_task, run_worker
+from workflow_dispatch_profiles import WORK_PROFILES
 from workflow_dispatch_completion import evaluate_result, read_result
 from workflow_dispatch_verification import requires_verification
+from workflow_request import CODEX_MODEL_BY_TIER
 
 LEASE_RENEWAL_SECONDS = 600
 
@@ -510,16 +513,44 @@ def print_dispatch_manifest(manifest: Mapping[str, object], output_format: str) 
     assert isinstance(profile, Mapping)
     capsule = manifest["handoff_state"]["execution_capsule"]
     assert isinstance(capsule, Mapping)
-    print("# Moru Core Codex Handoff\n")
-    print(f"- Work kind: `{profile['work_kind']}`")
-    print(f"- Codex model: `{profile['codex_model']}`")
-    print(f"- Reasoning effort: `{profile['reasoning_effort']}`")
-    print(f"- Authoring policy: `{manifest['authoring_policy']}`")
-    print(f"- Execution mode: `{manifest['execution_mode']}`")
-    print(f"- Execution capsule reusable: `{str(bool(capsule['reusable'])).lower()}`")
+    fields = {
+        "work_kind": profile["work_kind"],
+        "codex_model": profile["codex_model"],
+        "reasoning_effort": profile["reasoning_effort"],
+        "authoring_policy": manifest["authoring_policy"],
+        "execution_mode": manifest["execution_mode"],
+        "reusable": bool(capsule["reusable"]),
+    }
+    summary = _dispatch_preview_summary(fields)
+    print(summary)
     print(f"- Selection: {manifest['selection_reason']}\n")
     if manifest.get("native_worker"):
         print("## Native Worker Arguments")
         print(json.dumps(manifest["native_worker"], ensure_ascii=False, indent=2))
     print("## Execution Boundary")
     print(execution_policy(str(manifest.get("execution_mode"))))
+
+
+def _dispatch_preview_summary(fields: dict[str, object]) -> str:
+    # Only catalog metadata crosses the probe. Selection evidence and worker
+    # arguments can include the caller's prompt and are printed separately.
+    allowed = {
+        "work_kind": WORK_PROFILES,
+        "codex_model": CODEX_MODEL_BY_TIER.values(),
+        "reasoning_effort": ("low", "medium", "high", "xhigh"),
+        "authoring_policy": ("read-only non-authoring", "code authoring allowed"),
+        "execution_mode": ("child", "inline", "native"),
+    }
+    if all(type(fields[key]) is str and fields[key] in values for key, values in allowed.items()):
+        reply = NativeProbe.request("--completion-probe", "dispatch-preview-summary", fields)
+        if reply is not None and set(reply) == {"summary"} and type(reply["summary"]) is str:
+            return reply["summary"]
+    return (
+        "# Moru Core Codex Handoff\n\n"
+        f"- Work kind: `{fields['work_kind']}`\n"
+        f"- Codex model: `{fields['codex_model']}`\n"
+        f"- Reasoning effort: `{fields['reasoning_effort']}`\n"
+        f"- Authoring policy: `{fields['authoring_policy']}`\n"
+        f"- Execution mode: `{fields['execution_mode']}`\n"
+        f"- Execution capsule reusable: `{str(fields['reusable']).lower()}`"
+    )
