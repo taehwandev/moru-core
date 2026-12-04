@@ -456,6 +456,7 @@ impl CompletionProcess {
             Some(
                 operation @ ("grok-session-totals"
                 | "grok-cached-windows"
+                | "grok-window-display"
                 | "grok-limit-marker"
                 | "grok-setup-keep-statusline"
                 | "grok-setup-table-conflict"),

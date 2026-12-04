@@ -28,6 +28,20 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             };
             Some(json!({"valid": valid}))
         }
+        "grok-window-display" => {
+            let used = payload.get("used")?.as_f64()?;
+            if !used.is_finite() {
+                return None;
+            }
+            let remaining = (100.0 - used).round_ties_even().clamp(0.0, 100.0);
+            let eighths = (remaining / 100.0 * 8.0 * 8.0).round_ties_even() as u8;
+            let level = match remaining as u8 {
+                0..=15 => "low",
+                16..=40 => "caution",
+                _ => "normal",
+            };
+            Some(json!({"remaining": remaining as u8, "eighths": eighths, "level": level}))
+        }
         "grok-cached-windows" => {
             let mut windows = Vec::new();
             if fresh(payload, payload.get("fetched")?.as_f64()?)? {
@@ -276,6 +290,25 @@ fn label(key: &str, entry: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_window_display_rounds_clamps_and_classifies() {
+        for (used, remaining, eighths, level) in [
+            (101.0, 0, 0, "low"),
+            (99.0, 1, 1, "low"),
+            (85.0, 15, 10, "low"),
+            (84.5, 16, 10, "caution"),
+            (60.0, 40, 26, "caution"),
+            (59.0, 41, 26, "normal"),
+            (-1.0, 100, 64, "normal"),
+        ] {
+            assert_eq!(
+                probe("grok-window-display", &json!({"used": used})),
+                Some(json!({"remaining": remaining, "eighths": eighths, "level": level}))
+            );
+        }
+        assert_eq!(probe("grok-window-display", &json!({"used": "85"})), None);
+    }
 
     #[test]
     fn setup_keeps_active_foreign_statusline_only() {

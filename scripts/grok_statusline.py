@@ -31,7 +31,8 @@ from grok_hook_state import rate_limit_marker  # noqa: E402
 from support import grok_plan_usage  # noqa: E402
 from support.native_probe_transport import NativeProbe  # noqa: E402
 from support.runtime_quota import (  # noqa: E402
-    BLUE, LOW_REMAINING_PERCENT, SEPARATOR, YELLOW, gauge, level_color, paint,
+    BLUE, BOLD, CYAN, GAUGE_EMPTY, GAUGE_FULL, GAUGE_PARTIALS, GAUGE_WIDTH,
+    LOW_REMAINING_PERCENT, RED, SEPARATOR, YELLOW, gauge, level_color, paint,
 )
 from support.statusline import color_enabled, location_segment, model_segment, parse  # noqa: E402
 
@@ -131,13 +132,37 @@ def limit_segment(*, now: float | None = None, color: bool = False) -> str:
     return paint(text, YELLOW) if color else text
 
 
+_WINDOW_COLORS = {"low": BOLD + RED, "caution": YELLOW, "normal": CYAN}
+
+
+def _native_window_display(used: float) -> tuple[int, str, str, str] | None:
+    if not math.isfinite(used):
+        return None
+    display = NativeProbe.request("--completion-probe", "grok-window-display", {"used": used})
+    if display is None or set(display) != {"remaining", "eighths", "level"}:
+        return None
+    remaining, eighths, level = display["remaining"], display["eighths"], display["level"]
+    if (type(remaining) is not int or not 0 <= remaining <= 100
+            or type(eighths) is not int or not 0 <= eighths <= GAUGE_WIDTH * 8
+            or not isinstance(level, str) or level not in _WINDOW_COLORS):
+        return None
+    full, partial = divmod(eighths, 8)
+    bar = GAUGE_FULL * full + (GAUGE_PARTIALS[partial] if partial else "")
+    return remaining, bar.ljust(GAUGE_WIDTH, GAUGE_EMPTY), "!" if level == "low" else "", _WINDOW_COLORS[level]
+
+
 def plan_segment(windows: list[tuple[str, float]], *, color: bool = False) -> str:
     parts = []
     for label, used in windows:
-        remaining = max(0, min(100, round(100 - used)))
-        mark = "!" if remaining <= LOW_REMAINING_PERCENT else ""
-        segment = f"{mark}{label} {gauge(remaining)} {remaining:>3}%"
-        parts.append(paint(segment, level_color(remaining)) if color else segment)
+        display = _native_window_display(used)
+        if display is None:
+            remaining = max(0, min(100, round(100 - used)))
+            mark = "!" if remaining <= LOW_REMAINING_PERCENT else ""
+            bar, palette = gauge(remaining), level_color(remaining)
+        else:
+            remaining, bar, mark, palette = display
+        segment = f"{mark}{label} {bar} {remaining:>3}%"
+        parts.append(paint(segment, palette) if color else segment)
     return SEPARATOR.join(parts)
 
 
