@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable
 
+from support.native_probe_transport import NativeProbe
 from workflow_common import ROOT, unique
 from workflow_doc_graph_build import build_doc_graph, clear_doc_graph_cache, graph_summary
 from workflow_doc_graph_refs import (
@@ -81,6 +82,24 @@ def expand_doc_matches(
 def graph_required_docs(matches: Iterable[dict[str, object]]) -> list[str]:
     """Return docs connected by relations that promote them to required reading."""
     promoting = (*PROMOTING_RELATIONS, VERIFICATION_RELATION)
+    if type(matches) is list and 0 < len(matches) <= 4096 and all(
+        type(match) is dict
+        and type(match.get("relation")) is str
+        and type(match.get("path")) is str
+        for match in matches
+    ):
+        flags = [match["relation"].startswith(promoting) for match in matches]
+        reply = NativeProbe.request("--workflow-query-probe", "doc-graph-required-rows", {
+            "promoting": flags,
+        })
+        if reply is not None and set(reply) == {"rows"}:
+            rows = reply["rows"]
+            if (
+                type(rows) is list
+                and all(type(row) is int and 0 <= row < len(matches) for row in rows)
+                and all(left < right for left, right in zip(rows, rows[1:]))
+            ):
+                return unique(matches[row]["path"] for row in rows)
     return unique(
         str(match["path"])
         for match in matches
