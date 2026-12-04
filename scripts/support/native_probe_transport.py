@@ -48,6 +48,7 @@ def _process_environment(protocol, operation):
         "marketing-funnel-stage", "marketing-bot-score",
         "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
         "grok-setup-keep-statusline", "grok-setup-table-conflict",
+        "grok-window-display",
         "dispatch-verification-classify", "dispatch-verification-spec",
         "parallel-plan-validate", "runtime-adapter-validate",
         "finish-ambiguity-evidence", "finish-alignment-evidence",
