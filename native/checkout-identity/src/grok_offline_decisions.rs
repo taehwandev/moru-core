@@ -1,4 +1,4 @@
-//! owner: prepared Grok statusline decisions; allowed imports: serde_json;
+//! owner: prepared Grok statusline and setup decisions; allowed imports: serde_json;
 //! forbidden imports: files, clocks, providers and launcher state;
 //! callers/tests: completion probe and Grok Python adapters;
 //! verification: inline Rust fixtures and offline Grok caller fixtures.
@@ -35,8 +35,66 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"windows": windows}))
         }
+        "grok-setup-keep-statusline" => {
+            let held = match payload.get("kind")?.as_str()? {
+                "disabled" | "off" | "none" | "hidden" => false,
+                "other" => true,
+                _ => return None,
+            };
+            let has_moru_alias = payload.get("has_moru_alias")?.as_bool()?;
+            Some(json!({"keep": held && !has_moru_alias}))
+        }
+        "grok-setup-table-conflict" => {
+            let layout = payload.get("layout")?.as_array()?;
+            if layout.len() > 4096 {
+                return None;
+            }
+            let layout = layout
+                .iter()
+                .map(TableLine::parse)
+                .collect::<Option<Vec<_>>>()?;
+            Some(json!({"conflict": table_conflict(&layout)}))
+        }
         _ => None,
     }
+}
+
+enum TableLine {
+    Parent,
+    Header,
+    Root,
+    Child,
+}
+
+impl TableLine {
+    fn parse(value: &Value) -> Option<Self> {
+        match value.as_str()? {
+            "parent" => Some(Self::Parent),
+            "header" => Some(Self::Header),
+            "root" => Some(Self::Root),
+            "child" => Some(Self::Child),
+            _ => None,
+        }
+    }
+}
+
+fn table_conflict(layout: &[TableLine]) -> bool {
+    let mut in_root = true;
+    let mut in_parent = false;
+    for line in layout {
+        match line {
+            TableLine::Root if in_root => return true,
+            TableLine::Child if in_parent => return true,
+            TableLine::Parent | TableLine::Header if in_parent => return false,
+            TableLine::Parent => {
+                in_root = false;
+                in_parent = true;
+            }
+            TableLine::Header => in_root = false,
+            TableLine::Root | TableLine::Child => (),
+        }
+    }
+    false
 }
 
 fn optional_number(value: &Value) -> Option<Option<f64>> {
@@ -218,6 +276,57 @@ fn label(key: &str, entry: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_keeps_active_foreign_statusline_only() {
+        for (kind, has_moru_alias, keep) in [
+            ("other", false, true),
+            ("other", true, false),
+            ("disabled", false, false),
+            ("off", false, false),
+            ("none", false, false),
+            ("hidden", false, false),
+        ] {
+            assert_eq!(
+                probe(
+                    "grok-setup-keep-statusline",
+                    &json!({"kind": kind, "has_moru_alias": has_moru_alias})
+                ),
+                Some(json!({"keep": keep}))
+            );
+        }
+        assert_eq!(
+            probe(
+                "grok-setup-keep-statusline",
+                &json!({"kind": "other", "has_moru_alias": 0})
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn setup_checks_root_and_first_parent_section_only() {
+        for (layout, conflict) in [
+            (json!([]), false),
+            (json!(["root", "header"]), true),
+            (json!(["header", "root"]), false),
+            (json!(["header", "parent", "child"]), true),
+            (json!(["parent", "header", "child"]), false),
+            (json!(["parent", "parent", "child"]), false),
+        ] {
+            assert_eq!(
+                probe("grok-setup-table-conflict", &json!({"layout": layout})),
+                Some(json!({"conflict": conflict}))
+            );
+        }
+        assert_eq!(
+            probe(
+                "grok-setup-table-conflict",
+                &json!({"layout": ["unrecognized"]})
+            ),
+            None
+        );
+    }
 
     #[test]
     fn session_preserves_independent_payload_precedence() {

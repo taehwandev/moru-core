@@ -46,6 +46,7 @@ def _process_environment(protocol, operation):
     isolated_completion = protocol == "--completion-probe" and operation in {
         "app-worker-available", "skill-backlog-summary",
         "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
+        "grok-setup-keep-statusline", "grok-setup-table-conflict",
         "dispatch-verification-classify", "dispatch-verification-spec",
         "parallel-plan-validate", "runtime-adapter-validate",
         "finish-ambiguity-evidence", "finish-alignment-evidence",

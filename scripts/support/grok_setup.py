@@ -1,6 +1,6 @@
 """Grok Build runtime bridge, hook and status-line setup.
 
-Owner: Grok user-level setup. Allowed imports: support.runtime_bridge,
+Owner: Grok user-level setup. Allowed imports: support.native_probe_transport, support.runtime_bridge,
 support.setup_config_files, support.stable_launcher and stdlib. Forbidden imports:
 gate policy, lifecycle and registry modules. Callers/tests:
 support.setup_agent_hooks_impl (`--runtime grok`, or every run when ~/.grok exists);
@@ -26,6 +26,7 @@ import json
 import re
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
 from support.runtime_bridge import merge_runtime_bridge, runtime_bridge_block, runtime_bridge_required_phrases
 from support.setup_config_files import BACKUP_SUFFIX, _atomic_write_bytes, quote, read_json, write_json
 from support.stable_launcher import stable_launcher_path
@@ -36,6 +37,7 @@ GROK_RUNTIME_BRIDGE_REQUIRED_PHRASES = runtime_bridge_required_phrases(GROK_RUNT
 HOOK_FILE_NAME = "moru-core.json"
 STATUSLINE_ALIAS = "grok-statusline"
 STATUSLINE_REFRESH_SECONDS = 300
+_DISABLED_STATUSLINE_KINDS = {"disabled", "off", "none", "hidden"}
 # Grok's default hook timeout is 5 seconds; the gates spawn Python and git.
 HOOK_TIMEOUTS = {"user-prompt-submit": 60, "pre-tool": 30, "stop": 600, "stop-failure": 10}
 
@@ -102,8 +104,16 @@ def merge_status_line(target: Path, command: str, dry_run: bool) -> str:
         lines = text.splitlines()
         values = {key: value for key, (_, value) in _table_keys(lines, *table).items()}
         kind = values.get("type", '"disabled"').strip('"\' ').lower()
-        held = kind not in {"disabled", "off", "none", "hidden"}
-        if held and STATUSLINE_ALIAS not in values.get("command", ""):
+        has_moru_alias = STATUSLINE_ALIAS in values.get("command", "")
+        result = NativeProbe.request("--completion-probe", "grok-setup-keep-statusline", {
+            "kind": kind if kind in _DISABLED_STATUSLINE_KINDS else "other",
+            "has_moru_alias": has_moru_alias,
+        })
+        if result is not None and set(result) == {"keep"} and type(result["keep"]) is bool:
+            keep = result["keep"]
+        else:
+            keep = kind not in _DISABLED_STATUSLINE_KINDS and not has_moru_alias
+        if keep:
             return "ok (kept: another status line holds [ui.status_line])"
     desired = {"type": '"command"', "command": json.dumps(command),
                "refresh_interval": str(STATUSLINE_REFRESH_SECONDS)}
@@ -149,14 +159,27 @@ def _foreign_definition(lines: list[str], name: str) -> bool:
     """
 
     parent, child = name.split(".", 1)
-    first_header = next((index for index, line in enumerate(lines) if re.match(r"^\s*\[", line)), len(lines))
     root_form = re.compile(rf"^\s*{re.escape(parent)}\s*(=|\.\s*{re.escape(child)}\s*[.=])")
+    child_form = re.compile(rf"^\s*{re.escape(child)}\s*[.=]")
+    if len(lines) <= 4096:
+        layout = []
+        for line in lines:
+            if re.match(r"^\s*\[", line):
+                layout.append("parent" if _header(line) == parent else "header")
+            elif root_form.match(line):
+                layout.append("root")
+            elif child_form.match(line):
+                layout.append("child")
+        result = NativeProbe.request("--completion-probe", "grok-setup-table-conflict", {"layout": layout})
+        if result is not None and set(result) == {"conflict"} and type(result["conflict"]) is bool:
+            return result["conflict"]
+
+    first_header = next((index for index, line in enumerate(lines) if re.match(r"^\s*\[", line)), len(lines))
     if any(root_form.match(line) for line in lines[:first_header]):
         return True
     parent_table = _find_table(lines, parent)
     if parent_table is None:
         return False
-    child_form = re.compile(rf"^\s*{re.escape(child)}\s*[.=]")
     return any(child_form.match(line) for line in lines[parent_table[0] + 1:parent_table[1]])
 
 

@@ -454,7 +454,11 @@ impl CompletionProcess {
                 | "page-verify-unverified-plan"),
             ) => crate::page_verify_offline::probe(operation, &payload),
             Some(
-                operation @ ("grok-session-totals" | "grok-cached-windows" | "grok-limit-marker"),
+                operation @ ("grok-session-totals"
+                | "grok-cached-windows"
+                | "grok-limit-marker"
+                | "grok-setup-keep-statusline"
+                | "grok-setup-table-conflict"),
             ) => crate::grok_offline_decisions::probe(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
