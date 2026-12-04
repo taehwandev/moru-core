@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -28,6 +29,9 @@ class LiveDeviceTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.project = Path(directory.name).resolve()
+        armed = patch.object(live_device.live_device_arm, "armed_devices", return_value=[])
+        self.addCleanup(armed.stop)
+        armed.start()
 
     def log(self, platform: str, device: str, time: str, event: dict) -> None:
         path = live_device.events_log(self.project)
@@ -98,6 +102,61 @@ class LiveDeviceTests(unittest.TestCase):
         code, output = self.run_cli("check", "--files", "Price.swift", "--json")
         self.assertEqual(code, live_device.MISSING_EXIT)
         self.assertEqual(json.loads(output)["devices"]["ios SIM-1"]["state"], "pending")
+
+    def test_status_native_snapshot_preserves_order_rows_and_preparation_exit(self) -> None:
+        self.start_both()
+        self.log("android", "emulator-5554", "2026-10-16T01:01:00Z", {"event": "applied"})
+        self.log("ios", "SIM-1", "2026-10-16T01:01:01Z", {"event": "failed", "reason": "prepare"})
+        self.log("ios", "SIM-2", "2026-10-16T01:01:02Z", {"event": "stopped"})
+        for options in ((), ("--json",)):
+            with self.subTest(options=options):
+                with patch.object(live_device.NativeProbe, "request", return_value=None):
+                    expected = self.run_cli("status", *options)
+                with (patch.object(live_device.NativeProbe, "request",
+                                   return_value={"indices": [[0, None], [0, 1]]}) as probe,
+                      patch.object(live_device, "_preparation_result",
+                                   side_effect=AssertionError("unexpected Python scan"))):
+                    self.assertEqual(self.run_cli("status", *options), expected)
+                    probe.assert_called_once_with("--completion-probe", "live-device-status-snapshot", {
+                        "groups": [[("ready", False), ("applied", False)], [("ready", False), ("failed", True)]],
+                    })
+                with patch.object(live_device.NativeProbe, "request", return_value={"indices": [[9, None], [0, 1]]}):
+                    self.assertEqual(self.run_cli("status", *options), expected)
+                self.assertEqual(expected[0], live_device.PROBLEM_EXIT)
+
+    def test_check_native_selection_preserves_time_cutoff_and_python_rebuild_outcome(self) -> None:
+        self.start_both()
+        self.log("android", "emulator-5554", "2026-10-16T01:02:00Z",
+                 {"event": "needs_rebuild", "files": ["/app/Price.kt/"]})
+        self.log("android", "emulator-5554", "2026-10-16T01:02:01Z", {"event": "ready"})
+        self.log("android", "emulator-5554", "2026-10-16T01:02:02Z",
+                 {"event": "failed", "files": ["LowPrice.kt"], "reason": "compile"})
+        self.log("ios", "SIM-1", "2026-10-16T01:03:00Z", {"event": "applied", "files": ["Price.kt"]})
+        self.log("ios", "SIM-1", "bad time", {"event": "unchanged", "files": ["Other.kt"]})
+        args = ("check", "--files", "Price.kt", "--since", "2026-10-16T01:02:00Z")
+        with patch.object(live_device.NativeProbe, "request", return_value=None):
+            expected = self.run_cli(*args)
+        with (patch.object(live_device.NativeProbe, "request",
+                           return_value={"indices": [[1], [None]]}) as probe,
+              patch.object(live_device, "result_for", side_effect=AssertionError("unexpected Python scan"))):
+            self.assertEqual(self.run_cli(*args), expected)
+        probe.assert_called_once_with("--completion-probe", "live-device-check-selection", {
+            "files": ["Price.kt"], "since": live_device._since_epoch(args[-1]),
+            "groups": [
+                [("ready", live_device._since_epoch("2026-10-16T01:00:00Z"), []),
+                 ("needs_rebuild", live_device._since_epoch("2026-10-16T01:02:00Z"), ["/app/Price.kt/"]),
+                 ("ready", live_device._since_epoch("2026-10-16T01:02:01Z"), []),
+                 ("failed", live_device._since_epoch("2026-10-16T01:02:02Z"), ["LowPrice.kt"])],
+                [("ready", live_device._since_epoch("2026-10-16T01:00:02Z"), []),
+                 ("applied", live_device._since_epoch("2026-10-16T01:03:00Z"), ["Price.kt"]),
+                 ("unchanged", None, ["Other.kt"])],
+            ],
+        })
+        with patch.object(live_device.NativeProbe, "request", return_value={"indices": [[True], [None]]}):
+            self.assertEqual(self.run_cli(*args), expected)
+        self.assertEqual(expected[0], live_device.MISSING_EXIT)
+        self.assertIn("rebuilt and relaunched", expected[1])
+        self.assertIn("ios SIM-1: no result yet", expected[1])
 
     def test_malformed_lines_are_skipped(self) -> None:
         self.start_both()

@@ -4,7 +4,7 @@ Owner: reading ``<project>/.moru/live-device/events.jsonl``; the Moru app is the
 only writer and appends every event a Devices Live plugin reports.
 Allowed imports: the standard library, the sibling ``live_web_checks``
 (file matching, time parsing, project-relative paths) and ``live_device_arm``
-(armed Live, start/open/stop requests).
+(armed Live, start/open/stop requests), and the bounded native probe transport.
 Forbidden imports: the workflow route, the agent lifecycle and hook installers.
 Callers/tests: agents following the ``live-device`` card; coverage lives in
 ``tests/test_live_device.py``.
@@ -34,11 +34,13 @@ from typing import Optional
 
 import live_device_arm
 from live_web_checks import _relative, _same_file, _since_epoch, _strings
+from support.native_probe_transport import NativeProbe
 
 ARMED_EXIT = 3
 PROBLEM_EXIT = 4
 MISSING_EXIT = 5
 TAIL_BYTES = 128 * 1024
+MAX_PROBE_ROWS = 4096
 RESULTS = {"applied", "unchanged", "failed", "needs_rebuild"}
 
 
@@ -106,16 +108,21 @@ def result_for(items: list[dict], files: list[str], since: Optional[float]) -> t
         touched = _strings(entry["event"].get("files"))
         if files and not any(_same_file(have, want) for have in touched for want in files):
             continue
-        if kind == "applying":
-            return "pending", entry
-        if kind not in RESULTS:
-            continue
-        if kind == "needs_rebuild":
-            # The plugin rebuilds and relaunches by itself: done when it is ready again, a problem when that build fails.
-            outcome = _rebuild_outcome(items[index + 1:])
-            return {"ready": "ok", "failed": "problem"}.get(outcome, "pending"), entry
-        return ("ok" if kind in {"applied", "unchanged"} else "problem"), entry
+        if kind == "applying" or kind in RESULTS:
+            return _save_result(items, index)
     return "pending", None
+
+
+def _save_result(items: list[dict], index: Optional[int]) -> tuple[str, Optional[dict]]:
+    if index is None:
+        return "pending", None
+    entry = items[index]
+    kind = _kind(entry)
+    if kind == "needs_rebuild":
+        # The plugin rebuilds and relaunches by itself.
+        outcome = _rebuild_outcome(items[index + 1:])
+        return {"ready": "ok", "failed": "problem"}.get(outcome, "pending"), entry
+    return {"applied": "ok", "unchanged": "ok", "failed": "problem"}.get(kind, "pending"), entry
 
 
 def _rebuild_outcome(later: list[dict]) -> Optional[str]:
@@ -183,23 +190,68 @@ def armed_status(project: Path, devices: list[dict]) -> int:
     return next((code for code in (PROBLEM_EXIT, ARMED_EXIT) if code in codes), 0)
 
 
+def _select_rows(operation: str, groups: list, width: int, **query) -> Optional[list[list[Optional[int]]]]:
+    if not groups:
+        return None
+    result = NativeProbe.request("--completion-probe", operation, {"groups": groups, **query})
+    if result is None or set(result) != {"indices"}:
+        return None
+    indices = result["indices"]
+    if not isinstance(indices, list) or len(indices) != len(groups):
+        return None
+    for selection, rows in zip(indices, groups):
+        if (not isinstance(selection, list) or len(selection) != width
+                or any(index is not None and (type(index) is not int or not 0 <= index < len(rows))
+                       for index in selection)):
+            return None
+    return indices
+
+
+def _status_selection(live: dict[str, list[dict]]) -> dict[str, list[Optional[int]]]:
+    if sum(map(len, live.values())) > MAX_PROBE_ROWS:
+        return {}
+    groups = [[(_kind(row), row["event"].get("reason") == "prepare") for row in rows]
+              for rows in live.values()]
+    indices = _select_rows("live-device-status-snapshot", groups, 2)
+    return dict(zip(live, indices)) if indices is not None else {}
+
+
+def _save_selection(
+    live: dict[str, list[dict]], files: list[str], since: Optional[float],
+) -> Optional[list[list[Optional[int]]]]:
+    if sum(map(len, live.values())) > MAX_PROBE_ROWS:
+        return None
+    try:
+        groups = [[(_kind(row), _since_epoch(row.get("time", "")) if since is not None else None,
+                    _strings(row["event"].get("files")) if files else []) for row in rows]
+                  for rows in live.values()]
+    except (OSError, OverflowError):
+        return None
+    return _select_rows("live-device-check-selection", groups, 1, files=files, since=since)
+
+
 def status(project: Path, args: argparse.Namespace) -> int:
     armed = live_device_arm.armed_devices(project)
     if armed and not args.json:
         return armed_status(project, armed)
     live = live_devices(read_events(project))
-    preparation = {name: entry for name, items in live.items() if (entry := _preparation_result(items))}
+    selection = _status_selection(live)
+    problem = False
     if args.json:
         print(json.dumps({name: items[-1] for name, items in live.items()}))
     elif not live:
         print("Live is off")
     for name, items in live.items():
+        if name in selection:
+            ready, preparation = selection[name]
+            entry = items[preparation] if preparation is not None else None
+            snapshot = [items[-1]] if ready is None else [items[ready], items[-1]]
+        else:
+            entry, snapshot = _preparation_result(items), items
+        problem |= entry is not None
         if not args.json:
-            if name in preparation:
-                print(describe(name, preparation[name], items))
-                continue
-            print(_live_line(name, items))
-    return PROBLEM_EXIT if preparation else 0 if live else MISSING_EXIT
+            print(describe(name, entry, items) if entry is not None else _live_line(name, snapshot))
+    return PROBLEM_EXIT if problem else 0 if live else MISSING_EXIT
 
 
 def check(project: Path, args: argparse.Namespace) -> int:
@@ -213,10 +265,18 @@ def check(project: Path, args: argparse.Namespace) -> int:
         return MISSING_EXIT
     files = [_relative(project, raw) for raw in args.files]
     since = _since_epoch(args.since) if args.since else None
-    results = {
-        name: ("problem", preparation) if (preparation := _preparation_result(items)) else result_for(items, files, since)
-        for name, items in live.items()
-    }
+    preparation = {name: _preparation_result(items) for name, items in live.items()}
+    candidates = {name: items for name, items in live.items() if preparation[name] is None}
+    indices = _save_selection(candidates, files, since)
+    selected = dict(zip(candidates, indices)) if indices is not None else {}
+    results = {}
+    for name, items in live.items():
+        if preparation[name] is not None:
+            results[name] = ("problem", preparation[name])
+        elif name in selected:
+            results[name] = _save_result(items, selected[name][0])
+        else:
+            results[name] = result_for(items, files, since)
     states = {state for state, _ in results.values()}
     code = PROBLEM_EXIT if "problem" in states else MISSING_EXIT if "pending" in states else 0
     if args.json:
