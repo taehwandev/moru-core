@@ -73,6 +73,34 @@ class MailboxAndMemorySharingTests(unittest.TestCase):
                 self.assertIn("[moru-core]", recalled[0])
                 self.assertIn("app.thdev.moru", recalled[0])
 
+    def test_real_list_of_dicts_workspace_groups_with_root_field_resolves_group(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_a = root / "moru-core"
+            repo_b = root / "Moru"
+            repo_a.mkdir()
+            repo_b.mkdir()
+            projects_json = root / "projects.json"
+            projects_json.write_text(
+                json.dumps({
+                    "workspace_groups": [
+                        {
+                            "id": "moru",
+                            "name": "moru",
+                            "members": [
+                                {"role": "core", "root": str(repo_a)},
+                                {"role": "desktop", "root": str(repo_b)},
+                            ],
+                        }
+                    ]
+                }),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"MORU_PROJECTS_JSON": str(projects_json)}):
+                bucket, siblings = agent_shared_memory_bridge.resolve_group_and_siblings(repo_a)
+                self.assertEqual(bucket, "group-moru")
+                self.assertEqual(siblings, [repo_b.resolve()])
+
     def test_deliver_mailbox_text_delivers_to_antigravity_and_grok_including_group_siblings(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

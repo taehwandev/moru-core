@@ -52,28 +52,35 @@ def resolve_group_and_siblings(project: Path) -> tuple[str, list[Path]]:
                 except OSError:
                     pass
 
+    group_items: list[tuple[str, dict]] = []
     if isinstance(groups, dict):
-        for group_id, spec in groups.items():
-            if not isinstance(spec, dict):
+        group_items = [(str(gid), spec) for gid, spec in groups.items() if isinstance(spec, dict)]
+    elif isinstance(groups, list):
+        for spec in groups:
+            if isinstance(spec, dict):
+                gid = str(spec.get("id") or spec.get("name") or "").strip()
+                if gid:
+                    group_items.append((gid, spec))
+
+    for group_id, spec in group_items:
+        members = spec.get("members")
+        if not isinstance(members, list):
+            continue
+        member_paths: list[Path] = []
+        for m in members:
+            if not isinstance(m, dict):
                 continue
-            members = spec.get("members")
-            if not isinstance(members, list):
-                continue
-            member_paths: list[Path] = []
-            for m in members:
-                if not isinstance(m, dict):
-                    continue
-                raw_path = m.get("path")
-                if isinstance(raw_path, str) and raw_path.strip():
-                    try:
-                        member_paths.append(Path(raw_path).expanduser().resolve())
-                    except OSError:
-                        pass
-                elif isinstance(m.get("project"), str) and m["project"] in resolved_by_name:
-                    member_paths.append(resolved_by_name[m["project"]])
-            if resolved in member_paths:
-                siblings = [p for p in dict.fromkeys(member_paths) if p != resolved and p.is_dir()]
-                return f"group-{group_id}", siblings
+            raw_path = m.get("root") or m.get("path")
+            if isinstance(raw_path, str) and raw_path.strip():
+                try:
+                    member_paths.append(Path(raw_path).expanduser().resolve())
+                except OSError:
+                    pass
+            elif isinstance(m.get("project"), str) and m["project"] in resolved_by_name:
+                member_paths.append(resolved_by_name[m["project"]])
+        if resolved in member_paths:
+            siblings = [p for p in dict.fromkeys(member_paths) if p != resolved and p.is_dir()]
+            return f"group-{group_id}", siblings
 
     slug = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in resolved.name.lower()).strip("_") or "project"
     return f"repo-{slug}", []
