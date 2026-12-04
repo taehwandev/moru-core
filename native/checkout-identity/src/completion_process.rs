@@ -56,6 +56,8 @@ mod skill_catalog;
 mod skill_curator_latest_gaps;
 #[path = "skill_curator_recurrence.rs"]
 mod skill_curator_recurrence;
+#[path = "marketing_decisions.rs"]
+mod marketing_decisions;
 #[path = "skill_curator_probe.rs"]
 mod skill_curator_probe;
 #[path = "hq_report_run_id.rs"]
@@ -460,6 +462,9 @@ impl CompletionProcess {
                 | "grok-setup-keep-statusline"
                 | "grok-setup-table-conflict"),
             ) => crate::grok_offline_decisions::probe(operation, &payload),
+            Some(operation @ ("marketing-funnel-stage" | "marketing-bot-score")) => {
+                marketing_decisions::probe(operation, &payload)
+            }
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),

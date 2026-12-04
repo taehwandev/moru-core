@@ -28,6 +28,7 @@ from support.marketing_catalog import (  # noqa: E402
     build_utm_url,
     resolve_profile,
 )
+from support.native_probe_transport import NativeProbe  # noqa: E402
 from support.provider_http import open_provider_request  # noqa: E402
 
 
@@ -65,11 +66,23 @@ def diagnose_bottleneck(row: Dict[str, Any], archetype: str = "saas") -> Tuple[s
     engaged = int(row.get("value_engaged", 0))
     activated = int(row.get("activation_click", 0))
     connected = int(row.get("account_connected", 0))
-    if (engaged / views) < th["engaged"]:
+    counts = [views, engaged, activated, connected]
+    stage = None
+    # Conversion to f64 is exact for these integers. Larger counts keep Python division.
+    if all(abs(count) <= 2**53 for count in counts):
+        response = NativeProbe.request("--completion-probe", "marketing-funnel-stage", {
+            "counts": counts,
+            "thresholds": [th["engaged"], th["activated"], th["connected"]],
+        })
+        if response is not None and set(response) == {"stage"}:
+            candidate = response["stage"]
+            if type(candidate) is int and 0 <= candidate <= 3:
+                stage = candidate
+    if stage == 0 or (stage is None and engaged / views < th["engaged"]):
         return ("headline_intent_mismatch", f"Low landing->engaged (<{int(th['engaged']*100)}%): align hero headline with search pain-point and proof.")
-    if (activated / max(1, engaged)) < th["activated"]:
+    if stage == 1 or (stage is None and activated / max(1, engaged) < th["activated"]):
         return ("cta_activation_friction", f"Low engaged->activation (<{int(th['activated']*100)}%): place primary CTA/trial/download above the fold.")
-    if (connected / max(1, activated)) < th["connected"]:
+    if stage == 2 or (stage is None and connected / max(1, activated) < th["connected"]):
         return ("onboarding_signup_drop", f"Low activation->account/day-1 (<{int(th['connected']*100)}%): shorten onboarding to one immediate core action.")
     return ("healthy_funnel", "Stage conversion ratios meet archetype benchmarks; scale traffic on winning keywords.")
 

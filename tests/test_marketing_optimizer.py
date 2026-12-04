@@ -139,6 +139,40 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         self.assertFalse(bad_number["valid"])
         self.assertIn("unverified_number:999", bad_number["issues"])
 
+    def test_funnel_probe_uses_numeric_counts_and_preserves_diagnosis(self):
+        row = {"landing_view": 100, "value_engaged": 25, "activation_click": 7,
+               "account_connected": 2, "private_notes": "fixture text"}
+        with patch.object(self.mod.NativeProbe, "request", return_value=None):
+            fallback = self.mod.diagnose_bottleneck(row)
+        self.assertEqual(fallback[0], "onboarding_signup_drop")
+        with patch.object(self.mod.NativeProbe, "request", return_value={"stage": 2}) as probe:
+            self.assertEqual(self.mod.diagnose_bottleneck(row), fallback)
+        probe.assert_called_once_with("--completion-probe", "marketing-funnel-stage", {
+            "counts": [100, 25, 7, 2], "thresholds": [0.25, 0.28, 0.40],
+        })
+        with patch.object(self.mod.NativeProbe, "request", return_value={"stage": True}):
+            self.assertEqual(self.mod.diagnose_bottleneck(row), fallback)
+        with patch.object(self.mod.NativeProbe, "request") as probe:
+            self.assertEqual(self.mod.diagnose_bottleneck(
+                {**row, "landing_view": 2**53 + 1}
+            )[0], "headline_intent_mismatch")
+            probe.assert_not_called()
+
+    def test_bot_score_probe_uses_weights_and_preserves_full_report(self):
+        profile = self.mod.resolve_profile(archetype="devtool")
+        profile["signals"] = {"entity_definition": "fixture text", "decision_boundaries": [],
+                              "external_third_party_citations": 1}
+        with patch.object(self.mod.NativeProbe, "request", return_value=None):
+            fallback = self.mod.evaluate_bot_appreciation(profile)
+        self.assertEqual(fallback["bot_recommendation_score"], 24)
+        with patch.object(self.mod.NativeProbe, "request", return_value={"scores": [14, 10]}) as probe:
+            self.assertEqual(self.mod.evaluate_bot_appreciation(profile), fallback)
+        probe.assert_called_once_with("--completion-probe", "marketing-bot-score", {
+            "on_page": [14, 0, 0, 0, 0], "off_page": [0, 0, 10],
+        })
+        with patch.object(self.mod.NativeProbe, "request", return_value={"scores": [True, 10]}):
+            self.assertEqual(self.mod.evaluate_bot_appreciation(profile), fallback)
+
     def test_cli_entrypoints_work_for_any_archetype_and_repo(self):
         for argv in (
             ["discover", "--project", str(Path(__file__).resolve().parent.parent)],
