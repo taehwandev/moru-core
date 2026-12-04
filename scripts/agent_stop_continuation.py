@@ -166,6 +166,10 @@ def continuation_reason(payload: dict, runtime: str, project: Path, evidence: Pa
                 or not stop_ready(payload, identity, project, independent_work=True)):
             return None
         from agent_completion_checks import coverage_observation, progress_note
+        from agent_exhaustive_scope import exhaustive_stop_continuation_note
+        exhaustive_note = exhaustive_stop_continuation_note(evidence)
+        if exhaustive_note:
+            return exhaustive_note
         work = packet.get("work") or {}
         coverage_note = ""
         if not (work.get("remaining_work") or scope_unreconciled(preflight, packet)):

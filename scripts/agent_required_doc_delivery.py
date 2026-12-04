@@ -118,6 +118,9 @@ def delivery_text(payload: dict, evidence_for, read_in_context=None, *,
             return ""
         if _is_core_profile_for_evidence(evidence, payload):
             return ""
+        from agent_doc_delivery_guard import is_non_project_scratch_edit
+        if not closeout and is_non_project_scratch_edit(edited_paths(payload), evidence):
+            return ""
         if agy:
             from support.native_doc_transcript import agy_redelivery
 
@@ -198,9 +201,13 @@ def _deliver(payload: dict, evidence: Path, read_in_context, closeout: bool, *, 
         redeliveries = int(plan["redeliveries"]) + (1 if plan["had_previous"] and pending else 0)
         _write_marker(marker, pending, plan["offset"], redeliveries)
         rendered = _render(texts, pending, rules)
-        if takeaway_note and rendered:
-            return f"{takeaway_note}\n\n{rendered}"
-        return rendered or takeaway_note
+        combined = f"{takeaway_note}\n\n{rendered}" if (takeaway_note and rendered) else (rendered or takeaway_note)
+        from agent_doc_delivery_guard import dedupe_delivery_payload
+        # After compaction, full unread docs must re-deliver; suppress only duplicate non-compacted
+        # or takeaway-only re-injections with identical sha256.
+        if plan["had_previous"] and rendered:
+            return combined
+        return dedupe_delivery_payload(marker, combined, compacted=compacted, had_previous=bool(plan["had_previous"]))
     except (OSError, ValueError, KeyError, TypeError):
         return ""
 

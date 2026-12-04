@@ -1,0 +1,285 @@
+"""Deterministic exhaustive-scope manifest and 4-state ledger for all/every/to-the-end runs.
+
+Owner: exhaustive-scope candidate enumeration and completion ledger (`exhaustive-manifest.json`).
+Allowed imports: Python standard library only.
+Forbidden imports: network, provider SDKs, prompt-based authorization inference.
+Callers/tests: `agent_work_completion.work_completion_failures`, `agent_stop_continuation.continuation_reason`,
+`tests/test_agent_exhaustive_scope.py`.
+Verification: `python3 -m unittest tests.test_agent_exhaustive_scope`.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+MANIFEST_FILENAME = "exhaustive-manifest.json"
+VALID_STATUSES = ("unexamined", "verified_done", "preserved", "blocked")
+EXHAUSTIVE_KEYWORDS = (
+    "전부",
+    "모두",
+    "싹다",
+    "싹 다",
+    "끝까지",
+    "나머지",
+    "전체",
+    "all ",
+    "every ",
+    "to the end",
+)
+
+
+def is_exhaustive_request(text: str) -> bool:
+    """Return True when the user request explicitly asks for exhaustive/all-item completion."""
+    normalized = " ".join((text or "").lower().split())
+    if not normalized:
+        return False
+    return any(keyword in normalized for keyword in EXHAUSTIVE_KEYWORDS)
+
+
+def enumerate_worktrees(project: Path) -> list[str]:
+    """Deterministically list linked (non-primary) worktrees for a git repository."""
+    proc = subprocess.run(
+        ["git", "-C", str(project), "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if proc.returncode != 0:
+        return []
+    paths: list[str] = []
+    for line in proc.stdout.splitlines():
+        if line.startswith("worktree "):
+            paths.append(line.split(" ", 1)[1].strip())
+    if len(paths) <= 1:
+        return []
+    # First entry in git worktree list is the primary checkout; linked worktrees follow.
+    return sorted(dict.fromkeys(paths[1:]))
+
+
+def enumerate_merged_branches(project: Path) -> list[str]:
+    """Deterministically list merged local branches excluding current and protected main/master."""
+    proc = subprocess.run(
+        ["git", "-C", str(project), "branch", "--merged"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    if proc.returncode != 0:
+        return []
+    protected = {"main", "master"}
+    branches: list[str] = []
+    for raw in proc.stdout.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("*") or line.startswith("+"):
+            continue
+        if line not in protected:
+            branches.append(line)
+    return sorted(dict.fromkeys(branches))
+
+
+def enumerate_candidates(
+    kind: str,
+    project: Path,
+    *,
+    explicit_items: list[str] | None = None,
+) -> list[str]:
+    """Enumerate stable candidate IDs for an exhaustive run."""
+    if kind == "worktrees":
+        return enumerate_worktrees(project)
+    if kind == "merged_branches":
+        return enumerate_merged_branches(project)
+    if explicit_items is not None:
+        return list(dict.fromkeys(str(item).strip() for item in explicit_items if str(item).strip()))
+    return []
+
+
+@dataclass(frozen=True)
+class ReconcileReport:
+    total: int
+    verified_done: int
+    preserved: int
+    blocked: int
+    unexamined: int
+    new_candidates: tuple[str, ...]
+    unexamined_ids: tuple[str, ...]
+    blocked_ids: tuple[str, ...]
+
+    @property
+    def is_complete(self) -> bool:
+        return self.unexamined == 0 and self.blocked == 0
+
+    @property
+    def has_actionable_remaining(self) -> bool:
+        return self.unexamined > 0
+
+    @property
+    def summary_line(self) -> str:
+        return (
+            f"열거 {self.total} / 완료 {self.verified_done} / 보존 {self.preserved} "
+            f"/ 차단 {self.blocked} / 미조사 {self.unexamined}"
+        )
+
+
+def manifest_path(evidence: Path) -> Path:
+    return evidence.parent / MANIFEST_FILENAME
+
+
+def create_manifest(
+    evidence: Path,
+    *,
+    kind: str,
+    items: list[str],
+    batch_size: int = 4,
+) -> dict:
+    """Create and persist a machine-enumerated exhaustive manifest beside preflight.json."""
+    unique_items = list(dict.fromkeys(str(item).strip() for item in items if str(item).strip()))
+    payload = {
+        "schema_version": 1,
+        "kind": kind,
+        "batch_size": max(1, int(batch_size)),
+        "items": {
+            item_id: {"status": "unexamined", "reason": ""}
+            for item_id in unique_items
+        },
+    }
+    path = manifest_path(evidence)
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return payload
+
+
+def load_manifest(evidence: Path) -> dict | None:
+    path = manifest_path(evidence)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) and isinstance(data.get("items"), dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def record_item_status(evidence: Path, item_id: str, status: str, reason: str = "") -> dict:
+    """Record a verified state transition for one manifest item."""
+    if status not in VALID_STATUSES:
+        raise ValueError(f"invalid manifest status: {status}")
+    if status in {"preserved", "blocked"} and not reason.strip():
+        raise ValueError(f"status '{status}' requires a non-empty reason")
+    data = load_manifest(evidence)
+    if data is None:
+        raise FileNotFoundError(f"manifest not found: {manifest_path(evidence)}")
+    if item_id not in data["items"]:
+        raise KeyError(f"unknown manifest item: {item_id}")
+    data["items"][item_id] = {"status": status, "reason": reason.strip()}
+    manifest_path(evidence).write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return data
+
+
+def next_batch(evidence: Path, limit: int | None = None) -> list[str]:
+    """Return the next unexamined batch, skipping blocked items so independent work continues."""
+    data = load_manifest(evidence)
+    if data is None:
+        return []
+    cap = max(1, int(limit or data.get("batch_size") or 4))
+    return [
+        item_id
+        for item_id, entry in data["items"].items()
+        if isinstance(entry, dict) and entry.get("status") == "unexamined"
+    ][:cap]
+
+
+def reconcile_manifest(
+    evidence: Path,
+    *,
+    current_items: list[str] | None = None,
+) -> ReconcileReport | None:
+    """Reconcile recorded ledger against fresh machine enumeration."""
+    data = load_manifest(evidence)
+    if data is None:
+        return None
+    items: dict = data["items"]
+    current_set = set(current_items) if current_items is not None else None
+    new_candidates = tuple(
+        item for item in (current_items or []) if item not in items
+    )
+
+    verified_done = preserved = blocked = unexamined = 0
+    unexamined_ids: list[str] = []
+    blocked_ids: list[str] = []
+
+    for item_id, entry in items.items():
+        status = entry.get("status") if isinstance(entry, dict) else "unexamined"
+        # If an item claimed verified_done still exists in fresh re-enumeration (for removal kinds),
+        # treat it as unexamined so finish rejects incomplete cleanup.
+        if (
+            status == "verified_done"
+            and current_set is not None
+            and data.get("kind") in {"worktrees", "merged_branches"}
+            and item_id in current_set
+        ):
+            status = "unexamined"
+        if status == "verified_done":
+            verified_done += 1
+        elif status == "preserved":
+            preserved += 1
+        elif status == "blocked":
+            blocked += 1
+            blocked_ids.append(item_id)
+        else:
+            unexamined += 1
+            unexamined_ids.append(item_id)
+
+    return ReconcileReport(
+        total=len(items),
+        verified_done=verified_done,
+        preserved=preserved,
+        blocked=blocked,
+        unexamined=unexamined,
+        new_candidates=new_candidates,
+        unexamined_ids=tuple(unexamined_ids),
+        blocked_ids=tuple(blocked_ids),
+    )
+
+
+def exhaustive_completion_failures(project: Path, evidence: Path) -> list[str]:
+    """Return finish-blocking failures if an exhaustive manifest has unexamined or blocked items."""
+    data = load_manifest(evidence)
+    if data is None:
+        return []
+    kind = str(data.get("kind") or "")
+    fresh = enumerate_candidates(kind, project) if kind in {"worktrees", "merged_branches"} else None
+    report = reconcile_manifest(evidence, current_items=fresh)
+    if report is None:
+        return []
+    failures: list[str] = []
+    if report.unexamined > 0:
+        sample = ", ".join(report.unexamined_ids[:4])
+        failures.append(
+            f"exhaustive manifest has {report.unexamined} unexamined item(s) ({report.summary_line}); "
+            f"continue the next batch now: {sample}"
+        )
+    if report.blocked > 0:
+        sample = ", ".join(report.blocked_ids[:4])
+        failures.append(
+            f"exhaustive manifest has {report.blocked} blocked item(s) ({report.summary_line}); "
+            f"report partial progress with per-item blockers: {sample}"
+        )
+    return failures
+
+
+def exhaustive_stop_continuation_note(evidence: Path) -> str | None:
+    """Return a concise Stop-hook batch prompt when actionable exhaustive items remain."""
+    batch = next_batch(evidence)
+    if not batch:
+        return None
+    report = reconcile_manifest(evidence)
+    if report is None or not report.has_actionable_remaining:
+        return None
+    return (
+        f"Exhaustive manifest remaining ({report.summary_line}). "
+        f"Continue the next batch now (do not stop early): {', '.join(batch)}"
+    )

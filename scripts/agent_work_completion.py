@@ -75,7 +75,9 @@ def work_completion_failures(project: Path, evidence: Path) -> list[str]:
         failures.append("requested work has an unresolved operation; reconcile its actual outcome before finish")
     if delivery:
         from agent_completion_checks import coverage_failures
+        from agent_exhaustive_scope import exhaustive_completion_failures
         failures.extend(coverage_failures(project, evidence, work, route))
+        failures.extend(exhaustive_completion_failures(project, evidence))
     return failures
 
 

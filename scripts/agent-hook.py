@@ -2747,7 +2747,13 @@ def _evaluate_compact_start_attribution(
     intent: str,
     target: str,
 ) -> tuple[dict[str, Any], bool, str, str, list[str]]:
-    raw_sources = list(getattr(args, "decision_source", []) or [])
+    from agent_input_normalizer import normalize_decision_source_alias
+    raw_sources = []
+    for raw_src in list(getattr(args, "decision_source", []) or []):
+        norm_src, src_note = normalize_decision_source_alias(raw_src)
+        raw_sources.append(norm_src)
+        if src_note:
+            args.start_notes = [*getattr(args, "start_notes", []), src_note]
     compared = _bind_recorded_prompt_quotes(args, raw_sources)
     raw_open_choices = list(getattr(args, "open_choice", []) or [])
     declared_ambiguity = str(getattr(args, "ambiguity", "") or "").strip()
@@ -2804,7 +2810,11 @@ def _materialize_compact_start_authority(
     """
 
     args.command = START_ROUTE_NAME_ALIASES.get(args.command, args.command)
-    intent = normalize_intent_slug(getattr(args, "intent", ""))
+    from agent_input_normalizer import coerce_safe_intent_slug
+    coerced_intent, intent_note = coerce_safe_intent_slug(getattr(args, "intent", ""))
+    if intent_note:
+        args.start_notes = [*getattr(args, "start_notes", []), intent_note]
+    intent = normalize_intent_slug(coerced_intent)
     target = _bounded_target_summary(args)
     requested = str(getattr(args, "requested_effect", "") or "").strip()
     approved = str(getattr(args, "approved_effect", "") or "").strip()
