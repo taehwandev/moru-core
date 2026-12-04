@@ -74,6 +74,9 @@ mod doc_resolution;
 #[path = "workflow_doc_graph_projection.rs"]
 mod doc_graph_projection;
 
+#[path = "workflow_catalog_projection.rs"]
+mod catalog_projection;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
@@ -110,6 +113,8 @@ impl WorkflowQueryProcess {
                         | "doc-graph-required-rows"
                         | "doc-modal-digest"
                         | "doc-first-seen"
+                        | "catalog-supported-values"
+                        | "catalog-inferred-concern-note"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -163,6 +168,9 @@ impl WorkflowQueryProcess {
                     "surface-rules-schema" => surface_rules_schema::validate(&payload),
                     operation @ ("doc-modal-digest" | "doc-first-seen") => {
                         doc_resolution::resolve(operation, &payload)
+                    }
+                    operation @ ("catalog-supported-values" | "catalog-inferred-concern-note") => {
+                        catalog_projection::project(operation, &payload)
                     }
                     "select-offline" => {
                         offline::select(payload).map(|selected| json!({"selected": selected}))

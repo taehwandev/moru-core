@@ -14,6 +14,7 @@ import os
 import sys
 from pathlib import Path
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 from agent_worktree_identity import WorktreeSessionError
 from agent_worktree_integration import finalize_worker_worktree
@@ -307,7 +308,33 @@ def _add_dispatch_finalize_parser(
     finalize.add_argument("--format", choices=("markdown", "json"), default="markdown")
 
 
+_MAX_CATALOG_ITEMS = 256
+_MAX_CATALOG_SLUG = 128
+
+
+def _bounded_catalog_names(items: list[str]) -> bool:
+    return len(items) <= _MAX_CATALOG_ITEMS and all(
+        type(item) is str and 0 < len(item) <= _MAX_CATALOG_SLUG
+        and not any(ord(ch) < 32 or ord(ch) == 127 for ch in item)
+        for item in items
+    )
+
+
 def print_supported_values() -> None:
+    commands = list(COMMANDS)
+    platforms = list(PLATFORMS)
+    concerns = list(CONCERNS)
+    platform_concerns = [key[1] for key in PLATFORM_CONCERNS]
+    if all(_bounded_catalog_names(group) for group in (commands, platforms, concerns, platform_concerns)):
+        reply = NativeProbe.request("--workflow-query-probe", "catalog-supported-values", {
+            "commands": commands,
+            "platforms": platforms,
+            "concerns": concerns,
+            "platform_concerns": platform_concerns,
+        })
+        if reply is not None and set(reply) == {"text"} and type(reply["text"]) is str:
+            sys.stdout.write(reply["text"])
+            return
     print("Commands:")
     for name in sorted(COMMANDS):
         print(f"- {name}")
