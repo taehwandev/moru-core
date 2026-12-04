@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from figma_api import API_BASE_URL, FigmaApi
-from figma_native_probe import extraction_rows
+from figma_native_probe import extraction_rows, prepared_indices
 from figma_util import normalize_node_id, slugify, write_json
 
 
@@ -125,12 +125,15 @@ class FigmaRenderer:
 
         _apply_fallbacks(unique, formats, fallback_result, result)
         _propagate_dedup_results(representatives, members, result)
-        for node_id, _ in unique:
-            if node_id not in result:
-                warnings.append(
-                    "Asset not renderable standalone (leaf vector/glyph, Figma limitation): "
-                    f"{names.get(node_id, node_id)} ({node_id})"
-                )
+        missing = prepared_indices(
+            "figma-render-warnings", [node_id not in result for node_id, _ in unique], __file__
+        )
+        for index in missing:
+            node_id, _ = unique[index]
+            warnings.append(
+                "Asset not renderable standalone (leaf vector/glyph, Figma limitation): "
+                f"{names.get(node_id, node_id)} ({node_id})"
+            )
         return result
 
 def _render_image_ids(
@@ -168,10 +171,7 @@ def _render_image_ids(
         images = response.get("images", {})
         if not isinstance(images, dict):
             return {}, "Render API returned a malformed images object."
-        return {
-            normalize_node_id(str(node_id)): url if isinstance(url, str) else None
-            for node_id, url in images.items()
-        }, None
+        return _project_image_response(images), None
 
     image_urls: dict[str, str | None] = {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(_RENDER_WORKERS, len(batches))) as pool:
@@ -206,6 +206,20 @@ def _render_image_ids(
                 elif error:
                     warnings.append(error)
     return result
+
+
+def _project_image_response(images: dict[str, Any]) -> dict[str, str | None]:
+    keys = [normalize_node_id(str(node_id)) for node_id in images]
+    slots: dict[str, int] = {}
+    groups = [slots.setdefault(key, len(slots)) for key in keys]
+    winners = extraction_rows("figma-render-response", groups, __file__)
+    values = list(images.values())
+    if (winners is not None and len(winners) == len(slots)
+            and all(type(index) is int and 0 <= index < len(keys)
+                    and groups[index] == slot for slot, index in enumerate(winners))):
+        return {keys[index]: values[index] if isinstance(values[index], str) else None
+                for index in winners}
+    return {key: value if isinstance(value, str) else None for key, value in zip(keys, values)}
 
 
 def _dedupe_candidates(

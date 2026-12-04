@@ -193,5 +193,38 @@ class FigmaRendererTests(unittest.TestCase):
         self.assertEqual(api.downloads, [])
 
 
+class PreparedRenderSelectionTests(unittest.TestCase):
+    def test_response_collisions_preserve_position_and_use_last_value(self):
+        from figma_render import _project_image_response
+
+        response = {"1-2": "discarded", "3:4": "retained", "1:2": {"invalid": True}}
+        for receipt in (None, [2, 1], [1, 2]):
+            with self.subTest(receipt=receipt), patch(
+                "figma_render.extraction_rows", return_value=receipt
+            ) as probe:
+                self.assertEqual(list(_project_image_response(response).items()),
+                                 [("1:2", None), ("3:4", "retained")])
+                self.assertEqual(probe.call_args.args[:2], ("figma-render-response", [0, 1, 0]))
+
+    def test_final_warnings_select_only_unrendered_representatives(self):
+        candidates = [
+            {"id": "1:1", "name": "Missing", "dedupKey": "shared"},
+            {"id": "1:2", "name": "Duplicate", "dedupKey": "shared"},
+            {"id": "1:3", "name": "Rendered"},
+        ]
+        for receipt in (None, [0], [False]):
+            with self.subTest(receipt=receipt), patch(
+                "figma_native_probe.extraction_rows", return_value=receipt
+            ) as probe, tempfile.TemporaryDirectory() as temporary:
+                directory = Path(temporary)
+                warnings = []
+                result = FigmaRenderer(_RenderApi()).render_assets(
+                    "file", candidates, directory, directory, warnings
+                )
+                self.assertEqual(list(result), ["1:3"])
+                self.assertEqual(len(warnings), 1)
+                self.assertTrue(warnings[0].endswith("Missing (1:1)"))
+                self.assertEqual(probe.call_args.args[:2], ("figma-render-warnings", [True, False]))
+
 if __name__ == "__main__":
     unittest.main()

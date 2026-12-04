@@ -16,6 +16,8 @@ mod flow_frontier;
 mod nodes_partition;
 #[path = "figma_render_cap.rs"]
 mod render_cap;
+#[path = "figma_render_selection.rs"]
+mod render_selection;
 
 pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
     if operation == "figma-bundle-projection" {
@@ -33,6 +35,8 @@ pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
         "figma-render-cap" => render_cap::retained_prefix(&input)?,
         "figma-flow-admission" => flow_admission::admit(&input)?,
         "figma-flow-frontier" => flow_frontier::select(&input)?,
+        "figma-render-response" | "figma-render-warnings" | "figma-style-missing"
+        | "figma-frame-eligibility" => render_selection::compute(operation, &input)?,
         "figma-flow-edges" => edges(&input)?,
         _ => return None,
     };

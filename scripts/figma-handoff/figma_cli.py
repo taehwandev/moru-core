@@ -10,6 +10,7 @@ from figma_bundle_output import FigmaBundleOutput
 from figma_cli_arguments import FigmaCliArguments
 from figma_flow_fetch import FigmaFlowFetcher
 from figma_metadata_fetch import FigmaMetadataFetcher
+from figma_native_probe import prepared_indices
 from figma_render import FigmaRenderer
 from figma_summary import build_summary
 from figma_util import normalize_node_id, resolve_figma_target, write_json
@@ -18,6 +19,21 @@ from figma_util import normalize_node_id, resolve_figma_target, write_json
 _RENDERABLE_TYPES = {
     "FRAME", "COMPONENT", "COMPONENT_SET", "INSTANCE", "GROUP", "SECTION", "RECTANGLE",
 }
+
+# Only recognized, fixed type literals cross the probe boundary.
+_PREPARED_FRAME_TYPES = _RENDERABLE_TYPES | {
+    "DOCUMENT", "CANVAS", "VECTOR", "TEXT", "ELLIPSE", "LINE", "BOOLEAN_OPERATION",
+}
+
+
+def _frame_render_ids(documents: dict[str, dict[str, Any]]) -> list[str]:
+    keys = list(documents)
+    types = [document.get("type") for document in documents.values()]
+    prepared = [kind if kind in _PREPARED_FRAME_TYPES else None for kind in types]
+    indices = prepared_indices("figma-frame-eligibility", prepared, __file__,
+                               fallback=lambda: [i for i, kind in enumerate(types)
+                                                 if kind in _RENDERABLE_TYPES])
+    return [keys[i] for i in indices]
 
 
 class FigmaHandoffCli:
@@ -77,7 +93,7 @@ def _execute(args: Any, file_key: str, node_id: str, output_dir: Path, token: st
     renderer = FigmaRenderer(api)
     image_paths: dict[str, str] = {}
     if not args.no_images:
-        render_ids = [key for key, value in documents.items() if value.get("type") in _RENDERABLE_TYPES]
+        render_ids = _frame_render_ids(documents)
         image_paths = output.portable_paths(
             renderer.render_nodes(
                 file_key, render_ids, documents, frames_dir, raw_dir,
@@ -143,6 +159,8 @@ def _style_details(
 ) -> dict[str, dict[str, Any]]:
     styles = named_styles.get("meta", {}).get("styles", [])
     ids = [normalize_node_id(str(item.get("node_id", ""))) for item in styles if item.get("node_id")]
-    details = {item: documents[item] for item in ids if item in documents}
-    details.update(metadata.style_node_details(file_key, [item for item in ids if item not in documents], warnings))
+    missing = prepared_indices("figma-style-missing", [item not in documents for item in ids], __file__)
+    missing_positions = set(missing)
+    details = {item: documents[item] for index, item in enumerate(ids) if index not in missing_positions}
+    details.update(metadata.style_node_details(file_key, [ids[index] for index in missing], warnings))
     return details
