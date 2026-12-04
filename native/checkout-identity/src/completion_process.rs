@@ -258,6 +258,8 @@ mod active_verify_batch;
 mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
 mod loop_verdict;
+#[path = "maintenance_report.rs"]
+mod maintenance_report;
 #[path = "maintenance_projects.rs"]
 mod maintenance_projects;
 #[path = "maintenance_owner.rs"]
@@ -577,6 +579,7 @@ impl CompletionProcess {
             Some("repair-target-owner") => repair_target_owner::select(&payload),
             Some("active-verify-batch") => active_verify_batch::plan(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
+            Some("maintenance-report") => maintenance_report::render(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
             Some("maintenance-retention") => maintenance_retention::MaintenanceRetention::plan(&payload),
             Some("maintenance-settlement") => maintenance_retention::MaintenanceRetention::expired_runs(&payload),

@@ -393,6 +393,62 @@ class MaintenanceProjectTests(unittest.TestCase):
             self.assertTrue(path.exists(), path.name)
         self.assertIn(finished, registry)
 
+    def test_dry_run_report_batches_rollups_errors_and_footer(self) -> None:
+        projects = {
+            "/한글 path": {"dry_run": True, "settled_runs": 2,
+                           "pruned": {"runs": 3},
+                           "pruned_run_evidence": {"removable": 4, "removable_bytes": 5}},
+            "/broken": {"error": "OSError"},
+            "/empty": {"dry_run": True},
+        }
+        expected = [
+            "/한글 path: settle_runs=2 registry_prune=3 run_dirs removable=4 "
+            "(finished=0 unfinished=0 abandoned=0 orphaned=0 unclassified=0) bytes=5",
+            "/broken: error=OSError",
+            "/empty: settle_runs=0 registry_prune=0 run_dirs removable=0 "
+            "(finished=0 unfinished=0 abandoned=0 orphaned=0 unclassified=0) bytes=0",
+            "checkouts: 3 errors: 1 (dry run, nothing changed)",
+        ]
+        with patch.object(agent_os_maintenance.NativeProbe, "available", return_value=True), \
+             patch.object(agent_os_maintenance.NativeProbe, "request") as request:
+            request.return_value = {"lines": expected}
+            with patch.object(maintenance_cli, "run_all_maintenance", return_value={"projects": projects}):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(1, maintenance_cli.main(["--all-projects", "--dry-run"]))
+            self.assertEqual(expected, output.getvalue().splitlines())
+            request.assert_called_once()
+            protocol, operation, payload = request.call_args.args
+            self.assertEqual(("--completion-probe", "maintenance-report"), (protocol, operation))
+            self.assertEqual(1, payload["errors"])
+            self.assertEqual([
+                {"checkout": "/한글 path", "settled": 2, "pruned": 3, "removable": 4,
+                 "finished": 0, "unfinished": 0, "abandoned": 0, "orphaned": 0,
+                 "unclassified": 0, "removable_bytes": 5},
+                {"checkout": "/broken", "error": "OSError"},
+                {"checkout": "/empty", "settled": 0, "pruned": 0, "removable": 0,
+                 "finished": 0, "unfinished": 0, "abandoned": 0, "orphaned": 0,
+                 "unclassified": 0, "removable_bytes": 0},
+            ], payload["rows"])
+            for reply in (None, {"lines": ["truncated"]}):
+                request.return_value = reply
+                self.assertEqual(expected, agent_os_maintenance.format_batch_report(
+                    projects, dry_run=True, failed=1,
+                ))
+            request.reset_mock()
+            applied = agent_os_maintenance.format_batch_report(projects, dry_run=False, failed=1)
+            self.assertEqual("checkouts: 3 errors: 1 (applied)", applied[-1])
+            oversized = {"/" + "x" * 400_000: {"error": "OSError"}}
+            self.assertEqual("checkouts: 1 errors: 1 (dry run, nothing changed)",
+                             agent_os_maintenance.format_batch_report(
+                                 oversized, dry_run=True, failed=1,
+                             )[-1])
+            request.assert_not_called()
+        with patch.object(agent_os_maintenance.NativeProbe, "available", return_value=False):
+            self.assertEqual(expected, agent_os_maintenance.format_batch_report(
+                projects, dry_run=True, failed=1,
+            ))
+
     def test_a_dry_run_prints_counts_and_changes_nothing(self) -> None:
         project = ProjectFixture(self.base / "project")
         project.record(1, "failed", age=40 * DAY)
