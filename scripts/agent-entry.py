@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from agent_project_discovery import build_entry_manifest, format_entry_text
+from support.native_probe_transport import NativeProbe
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,7 +47,9 @@ def main(argv: list[str]) -> int:
     if args.format == "json":
         print(json.dumps(manifest, indent=2, sort_keys=True))
     else:
-        print(format_entry_text(manifest))
+        reply = NativeProbe.request("--completion-probe", "agent-entry-report", manifest)
+        text = reply.get("text") if reply is not None else None
+        print(text if isinstance(text, str) else format_entry_text(manifest))
     if manifest["status"] == "selected":
         return 0
     if manifest["status"] == "ambiguous":

@@ -110,6 +110,10 @@ mod capsule_worktree_signature;
 
 #[path = "workspace_scope_manifest.rs"]
 mod workspace_scope_manifest;
+#[path = "local_report_text.rs"]
+mod local_report_text;
+#[path = "org_status_report.rs"]
+mod org_status_report;
 
 pub(crate) struct CompletionProcess;
 
@@ -347,6 +351,12 @@ impl CompletionProcess {
         };
         if args[1] == "review-attestation-binding" {
             return Self::respond(crate::review_attestation_binding::probe(&payload));
+        }
+        if args[1] == "org-status-report" {
+            return Self::respond(org_status_report::org_status(&payload));
+        }
+        if args[1] == "agent-entry-report" {
+            return Self::respond(local_report_text::agent_entry(&payload));
         }
         if args[1] == "workspace-scope-manifest" {
             return Self::respond(workspace_scope_manifest::compose(&payload));
