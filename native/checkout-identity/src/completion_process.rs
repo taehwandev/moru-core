@@ -25,6 +25,8 @@ use std::{
 
 #[path = "pending_publication_packet.rs"]
 mod pending_publication_packet;
+#[path = "review_doc_metadata.rs"]
+mod review_doc_metadata;
 #[path = "app_worker_availability.rs"]
 mod app_worker_availability;
 #[path = "dispatch_verification_probe.rs"]
@@ -574,6 +576,9 @@ impl CompletionProcess {
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
             Some("structure-move-matching") => structure_move_matching::StructureMoveMatching::compare(&payload),
             Some("structure-merge-baseline") => structure_merge_baseline::StructureMergeBaseline::classify(&payload),
+            Some(operation @ ("review-doc-path-roles" | "review-doc-frontmatter")) => {
+                review_doc_metadata::classify(operation, &payload)
+            }
             Some("structure-report") => structure_report::StructureReport::render(&payload),
             Some("structure-action-delta") => structure_action_delta::StructureActionDelta::classify(&payload),
             Some("kotlin-literal-mask") => kotlin_literal_mask::KotlinLiteralMask::mask(&payload),

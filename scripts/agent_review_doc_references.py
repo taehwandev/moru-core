@@ -58,6 +58,53 @@ EXTERNAL_LINK = ("http://", "https://", "mailto:", "#")
 MAX_REPORTED = 8
 
 
+def documentation_paths(metadata: dict) -> tuple[list[str], list[str]]:
+    """Select review inputs from diff metadata without sending paths to Rust."""
+    if not metadata:
+        return [], []
+    paths = list(metadata)
+    previous = [str((metadata[path] or {}).get("previous_path") or "") for path in paths]
+    rows = [
+        [path.endswith(".md"), (metadata[path] or {}).get("status") == "D", old.endswith(".md")]
+        for path, old in zip(paths, previous)
+    ]
+    reply = NativeProbe.request("--completion-probe", "review-doc-path-roles", {"rows": rows})
+    roles = reply.get("roles") if reply else None
+    if not (
+        isinstance(roles, list) and len(roles) == len(rows)
+        and all(type(role) is int and role in (0, 1, 2, 4, 5, 6) for role in roles)
+    ):
+        roles = [(2 if deleted else 1) * markdown + 4 * renamed for markdown, deleted, renamed in rows]
+    changed = sorted(path for path, role in zip(paths, roles) if role & 1)
+    removed = {path for path, role in zip(paths, roles) if role & 2}
+    removed.update(path for path, role in zip(previous, roles) if role & 4)
+    return changed, sorted(removed)
+
+
+def _frontmatter_issues(values: dict[str, str]) -> tuple[list[str], list[str]]:
+    absent = [key for key in REQUIRED_FRONTMATTER_KEYS if not values.get(key)]
+    if absent:
+        return absent, []
+    vocabulary = FRONTMATTER_VALUES["status"] | FRONTMATTER_VALUES["type"]
+    status = values.get("status")
+    kind = values.get("type")
+    reply = NativeProbe.request("--completion-probe", "review-doc-frontmatter", {
+        "status": status if status in vocabulary else None,
+        "kind": kind if kind in vocabulary else None,
+        "identifier": bool(KEYFLOW_ID.match(values.get("keyflow_id", ""))),
+    })
+    invalid = reply.get("invalid") if reply else None
+    if not (
+        isinstance(invalid, list)
+        and all(isinstance(key, str) and key in REQUIRED_FRONTMATTER_KEYS for key in invalid)
+        and invalid == [key for key in ("status", "type", "keyflow_id") if key in invalid]
+    ):
+        invalid = [key for key, allowed in FRONTMATTER_VALUES.items() if values[key] not in allowed]
+        if not KEYFLOW_ID.match(values["keyflow_id"]):
+            invalid.append("keyflow_id")
+    return [], invalid
+
+
 def doc_reference_failures(
     project: Path,
     changed_markdown: list[str],
@@ -159,23 +206,18 @@ def _frontmatter_failures(project: Path, changed: list[str]) -> list[str]:
             entry = FRONTMATTER_ENTRY.match(line)
             if entry:
                 values[entry.group(1)] = entry.group(2).strip().strip("\"'")
-        absent = [key for key in REQUIRED_FRONTMATTER_KEYS if not values.get(key)]
+        absent, invalid = _frontmatter_issues(values)
         if absent:
             missing.append(f"{relative} (missing or empty {', '.join(absent)})")
             continue
-        # A present value that means nothing is the same defect as an absent
-        # one: it satisfies the check and tells the reader no more.
-        for key, allowed in FRONTMATTER_VALUES.items():
-            if values[key] not in allowed:
+        for key in invalid:
+            if key == "keyflow_id":
+                missing.append(f"{relative} (keyflow_id: {values[key]!r} is not a lowercase identifier)")
+            else:
                 missing.append(
                     f"{relative} ({key}: {values[key]!r} is not one of "
-                    f"{', '.join(sorted(allowed))})"
+                    f"{', '.join(sorted(FRONTMATTER_VALUES[key]))})"
                 )
-        if not KEYFLOW_ID.match(values["keyflow_id"]):
-            missing.append(
-                f"{relative} (keyflow_id: {values['keyflow_id']!r} is not a "
-                "lowercase identifier)"
-            )
     failures = _unreadable_failure(unreadable)
     if missing:
         failures.append(
