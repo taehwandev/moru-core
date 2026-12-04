@@ -86,7 +86,7 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                 execution-capsule|lessons-compact|smoke-checks|microsoft-decision|codex-statusline-setup) ;;
                 path-claims)
                     case "${2-}" in
-                        check|status|record) ;;
+                        check|status|record|release) ;;
                         *) exec python3 "$0" "$@" ;;
                     esac
                     ;;

@@ -22,6 +22,10 @@ impl PathClaimScan {
         Self::scan(input, false)
     }
 
+    pub(super) fn portable_release(input: &Value) -> Option<Value> {
+        Self::scan(input, true)
+    }
+
     pub(crate) fn portable_status(project: &str, as_json: bool) -> Option<String> {
         let result = Self::scan(
             &json!({"project": project, "digit_limit": 640, "status_json": as_json}),
@@ -45,7 +49,7 @@ impl PathClaimScan {
         Some(status.get("output")?.as_str()?.to_owned())
     }
 
-    fn scan(input: &Value, portable_status: bool) -> Option<Value> {
+    fn scan(input: &Value, portable: bool) -> Option<Value> {
         let project = Path::new(input.get("project")?.as_str()?);
         if !project.is_absolute() {
             return None;
@@ -84,7 +88,7 @@ impl PathClaimScan {
             }
             let parsed = Self::parse(&raw, digit_limit, modern_iso)?;
             if let Some((expiry, claim)) = parsed {
-                if portable_status && !Self::writer_expiry(&claim) {
+                if portable && !Self::writer_expiry(&claim) {
                     return None;
                 }
                 rows.push(json!([name, expiry, raw]));

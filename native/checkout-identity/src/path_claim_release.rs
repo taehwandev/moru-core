@@ -15,25 +15,63 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub(super) struct PathClaimRelease;
+pub(crate) struct PathClaimRelease;
 
 impl PathClaimRelease {
     pub(super) fn release_selected(input: &Value) -> Option<io::Result<Value>> {
         let result = PathClaimScan::probe(input)?;
+        let plan = Self::fresh_plan(input, &result)?;
+        let receipt = json!({"refused": plan.get("refused")?});
+        Some(Self::apply_plan(input, plan)?.map(|()| receipt))
+    }
+
+    pub(crate) fn portable_release(input: &Value) -> Option<io::Result<Vec<String>>> {
+        let result = PathClaimScan::portable_release(input)?;
+        // An absent claims directory has no projection.
+        if result.get("release").is_none() {
+            return Some(Ok(Vec::new()));
+        }
+        let plan = Self::fresh_plan(input, &result)?;
+        // Render before mutation so unsupported legacy display fields can use Python.
+        let lines = plan
+            .get("refused")?
+            .as_array()?
+            .iter()
+            .map(|row| {
+                let claim: Value = serde_json::from_str(row.as_str()?).ok()?;
+                let field = |key| match claim.get(key) {
+                    None | Some(Value::Null) => Some("None"),
+                    Some(value) => value.as_str(),
+                };
+                Some(format!(
+                    "held by {} since {}: {}",
+                    field("holder")?,
+                    field("since")?,
+                    field("path")?,
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::apply_plan(input, plan)?.map(|()| lines))
+    }
+
+    fn fresh_plan<'a>(input: &Value, result: &'a Value) -> Option<&'a Value> {
         let release = result.get("release")?;
         let wall_clock = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
         let now = wall_clock.as_secs_f64() + input.get("clock_offset")?.as_f64()?;
         let plan = release.get("plan")?;
-        let owned = plan.get("owned")?.as_array()?;
-        let receipt = json!({"refused": plan.get("refused")?});
         if release["earliest"]
             .as_f64()
             .is_some_and(|expiry| expiry <= now)
         {
             return None;
         }
+        Some(plan)
+    }
+
+    fn apply_plan(input: &Value, plan: &Value) -> Option<io::Result<()>> {
+        let owned = plan.get("owned")?.as_array()?;
         if owned.is_empty() {
-            return Some(Ok(receipt));
+            return Some(Ok(()));
         }
         let request = json!({
             "project": input.get("project")?,
@@ -41,7 +79,7 @@ impl PathClaimRelease {
             "digit_limit": input.get("digit_limit")?,
             "paths": owned,
         });
-        Some(Self::release(&request)?.map(|()| receipt))
+        Self::release(&request)
     }
 
     pub(super) fn expire(input: &Value) -> Option<io::Result<Option<String>>> {

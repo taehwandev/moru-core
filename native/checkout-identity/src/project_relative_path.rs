@@ -7,10 +7,10 @@ use crate::{discovery_fs::DiscoveryFs, text::Text};
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, path::Path};
 
-pub(super) struct ProjectRelativePath;
+pub(crate) struct ProjectRelativePath;
 
 impl ProjectRelativePath {
-    pub(super) fn claim_arguments(input: &Value) -> Option<Value> {
+    pub(crate) fn claim_arguments(input: &Value) -> Option<Value> {
         let project = Path::new(input.get("project")?.as_str()?);
         if !project.is_absolute() {
             return None;

@@ -216,7 +216,7 @@ pub(crate) mod live_web_edit_log;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
-mod project_relative_path;
+pub(crate) mod project_relative_path;
 #[path = "loop_budget.rs"]
 mod loop_budget;
 #[path = "loop_enrollment_config.rs"]
@@ -280,7 +280,7 @@ pub(crate) mod path_claim_scan;
 #[path = "path_claim_wait.rs"]
 mod path_claim_wait;
 #[path = "path_claim_release.rs"]
-mod path_claim_release;
+pub(crate) mod path_claim_release;
 #[path = "path_claim_filename.rs"]
 mod path_claim_filename;
 #[path = "path_claim_write.rs"]

@@ -1,10 +1,13 @@
-//! owner: ordinary path-claims launcher ingress for check, status and explicit record;
-//! allowed imports: source guard, environment checks, path resolution, read owners and the existing edit-log append owner;
-//! forbidden imports: claim mutations, shells, providers and network;
-//! callers/tests: moru-hook path-claims check, status and record, native stable launcher tests;
-//! verification: Python-free ordinary execution and pre-output compatibility fallback.
+//! owner: ordinary path-claims launcher ingress;
+//! allowed imports: source guard, environment checks, path resolution, claim release and edit-log owners;
+//! forbidden imports: claim acquisition, shells, providers and network;
+//! callers/tests: moru-hook path-claims check, status, release and record, native stable launcher tests;
+//! verification: Python-free ordinary execution and compatibility fallback before effects.
 use crate::{
-    completion_process::{live_web_edit_log::LiveWebEditLog, path_claim_scan::PathClaimScan},
+    completion_process::{
+        live_web_edit_log::LiveWebEditLog, path_claim_release::PathClaimRelease,
+        path_claim_scan::PathClaimScan, project_relative_path::ProjectRelativePath,
+    },
     discovery_fs::DiscoveryFs,
     live_web_check_lookup::LiveWebCheckLookup,
     pretool_guard::CallbackGuard,
@@ -32,6 +35,7 @@ impl PathClaimsCli {
                 return Some(Self::write(0, &output));
             }
             "record" => return Self::record(args),
+            "release" => return Self::release(args),
             "check" => {}
             _ => return None,
         }
@@ -40,6 +44,71 @@ impl PathClaimsCli {
         let code = response.get("code")?.as_i64()? as i32;
         let output = response.get("output")?.as_str()?;
         Some(Self::write(code, output))
+    }
+
+    fn release(args: &[OsString]) -> Option<i32> {
+        let request = match Self::release_request(args)? {
+            Ok(request) => request,
+            Err(path) => {
+                let _ = writeln!(io::stderr().lock(), "outside the project: {path}");
+                return Some(1);
+            }
+        };
+        // Once removal is attempted, errors must not re-enter the Python CLI.
+        Some(match PathClaimRelease::portable_release(&request)? {
+            Ok(lines) if lines.is_empty() => 0,
+            Ok(lines) => Self::write(3, &lines.join("\n")),
+            Err(_) => {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "native path claim release outcome could not be determined"
+                );
+                1
+            }
+        })
+    }
+
+    fn release_request(args: &[OsString]) -> Option<Result<Value, String>> {
+        let mut words = args[2..].iter().map(|arg| arg.to_str());
+        let mut project = None;
+        let mut holder = None;
+        let mut paths = Vec::new();
+        let mut all = false;
+        while let Some(word) = words.next() {
+            match word? {
+                "--project" if project.is_none() => project = Some(Self::option_value(&mut words)?),
+                "--holder" if holder.is_none() => holder = Some(Self::option_value(&mut words)?),
+                "--path" if !all => paths.push(Self::option_value(&mut words)?),
+                "--all" if paths.is_empty() => all = true,
+                _ => return None,
+            }
+        }
+        if !all && paths.is_empty() {
+            return None;
+        }
+        let project = Self::project(project?)?;
+        let holder = Self::holder(holder)?;
+        let paths = if all {
+            Value::Null
+        } else {
+            let normalized = ProjectRelativePath::claim_arguments(&json!({
+                "project": project.to_str()?, "paths": paths,
+            }))?;
+            if let Some(path) = normalized.get("outside").and_then(Value::as_str) {
+                return Some(Err(path.to_owned()));
+            }
+            normalized.get("paths")?.clone()
+        };
+        Some(Ok(json!({
+            "project": project.to_str()?,
+            "release": {"paths": paths, "holder": holder},
+            "digit_limit": 640,
+            "clock_offset": 0.0,
+        })))
+    }
+
+    fn option_value<'a>(words: &mut impl Iterator<Item = Option<&'a str>>) -> Option<&'a str> {
+        words.next()?.filter(|value| !value.starts_with('-'))
     }
 
     fn record(args: &[OsString]) -> Option<i32> {

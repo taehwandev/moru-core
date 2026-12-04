@@ -122,6 +122,59 @@ class NativeStableLauncherTests(unittest.TestCase):
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"[]\n", b""))
             self.assertFalse(path.exists())
 
+    def test_path_claims_release_runs_without_python_and_matches_reference(self):
+        empty = self.base / "empty-path"
+        empty.mkdir()
+        project = self.base / "web project"
+        claims = project / ".moru/claims"
+
+        def seed(path, holder, **fields):
+            filename = hashlib.sha1(path.encode()).hexdigest() + ".json"
+            record = {"path": path, "holder": holder, "since": "2026-01-01T00:00:00+00:00",
+                      "expires": "2099-01-01T00:00:00+00:00", **fields}
+            return filename, json.dumps(record).encode()
+
+        own = seed("src/한.tsx", "owner")
+        other = seed("src/App.tsx", "other", since=None)
+        another = seed("src/Other.tsx", "second")
+        expired = seed("stale.tsx", "owner", expires="2025-01-01T00:00:00+00:00")
+        legacy = seed("src/App.tsx", "other", since=42)
+        scenarios = (
+            ("selected", [own, other, another], ("--path", "src/./한.tsx", "--path", "src/한.tsx",
+                                               "--path", "src/App.tsx", "--path", "src/Other.tsx"),
+             3, [other, another], True),
+            ("all", [own, other], ("--all",), 0, [other], True),
+            ("absent", [], ("--all",), 0, [], True),
+            ("outside", [own], ("--path", "src/한.tsx", "--path", "../outside"), 1, [own], True),
+            ("expired", [own, expired], ("--all",), 0, [], False),
+            ("legacy refusal", [own, legacy], ("--path", "src/한.tsx", "--path", "src/App.tsx"),
+             3, [legacy], False),
+            ("conflicting flags", [own], ("--path", "src/한.tsx", "--all"), 2, [own], False),
+        )
+        args = ("path-claims", "release", "--project", str(project))
+        with patch.dict(os.environ, pretool_environment(self.base), clear=True):
+            for name, initial, options, code, remaining, native in scenarios:
+                with self.subTest(name=name):
+                    for backend, path in (("python", None), ("auto", empty if native else None)):
+                        if claims.exists():
+                            for record in claims.iterdir():
+                                record.unlink()
+                            claims.rmdir()
+                        if initial:
+                            claims.mkdir(parents=True, exist_ok=True)
+                            for filename, raw in initial:
+                                (claims / filename).write_bytes(raw)
+                        result = self.run_cli(*args, *options, backend=backend, path=path,
+                                              MORU_SESSION_ID="owner")
+                        actual = (result.returncode, result.stdout, result.stderr)
+                        self.assertEqual(result.returncode, code, actual)
+                        self.assertEqual({p.name: p.read_bytes() for p in claims.glob("*.json")},
+                                         dict(remaining))
+                        if backend == "python":
+                            expected = actual
+                        else:
+                            self.assertEqual(actual, expected)
+
     def test_path_claims_check_runs_without_python(self):
         empty = self.base / "empty-path"
         empty.mkdir()
