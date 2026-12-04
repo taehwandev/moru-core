@@ -354,9 +354,18 @@ def decide(payload: dict) -> int:
         if reason := work_continuation(payload, runtime, root):
             return block(reason)
         from agent_mailbox_task_binding import stop_signal_ready
-        if (stop_signal_ready(payload, {"runtime": runtime, "session_id": session_id})
+        signal_ready = stop_signal_ready(payload, {"runtime": runtime, "session_id": session_id})
+        if (signal_ready
                 and (reason := _pending_publication(root, session_id, runtime))):
             return block(reason)
+        if (
+            signal_ready
+            and not payload.get("stop_hook_active")
+            and not session_closed(root, session_id)
+            and has_unreported_edits(root, session_id)
+        ):
+            record_block(root, session_id)
+            return block(block_reason(root))
         from agent_run_interruption import record_turn_boundary
         if record_turn_boundary(root, runtime, session_id):
             continue

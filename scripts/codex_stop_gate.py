@@ -132,6 +132,16 @@ def decide(payload: dict) -> int:
 
     if reason := work_continuation(payload, "codex", root, evidence):
         return continue_closeout(reason)
+    from agent_mailbox_task_binding import stop_signal_ready
+    from claude_stop_gate import has_unreported_edits, record_block, session_closed
+    if (
+        not payload.get("stop_hook_active")
+        and stop_signal_ready(payload, {"runtime": "codex", "session_id": session_id})
+        and not session_closed(root, session_id)
+        and has_unreported_edits(root, session_id)
+    ):
+        record_block(root, session_id)
+        return continue_closeout(closeout_reason(root, evidence))
     if record_turn_boundary is not None and record_turn_boundary(root, "codex", session_id, evidence):
         return allow()
 

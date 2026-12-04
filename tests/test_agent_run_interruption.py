@@ -425,6 +425,32 @@ class RunInterruptionTests(unittest.TestCase):
         self.assertEqual(expected, route_fingerprint(route))
         self.assertNotEqual(expected, route_fingerprint(dict(route, lifecycle_version=2)))
 
+    def test_v2_adapters_block_once_when_unreported_edits_exist_then_interrupt(self):
+        for runtime, adapter in [('codex', codex_stop_gate), ('claude', claude_stop_gate)]:
+            with self.subTest(runtime=runtime), tempfile.TemporaryDirectory() as directory:
+                run = Run(directory, runtime)
+                marker = claude_stop_gate.edit_activity_marker(run.project, 'bound-session')
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text('', encoding='utf-8')
+                first_out = io.StringIO()
+                second_out = io.StringIO()
+                with patch.object(adapter, 'find_project_root', return_value=run.project):
+                    with redirect_stdout(first_out):
+                        self.assertEqual(0, adapter.decide({'cwd': str(run.project), 'session_id': 'bound-session'}))
+                    with redirect_stdout(second_out):
+                        self.assertEqual(
+                            0,
+                            adapter.decide({
+                                'cwd': str(run.project),
+                                'session_id': 'bound-session',
+                                'stop_hook_active': True,
+                            }),
+                        )
+                first_payload = json.loads(first_out.getvalue())
+                self.assertEqual('block', first_payload.get('decision'))
+                self.assertEqual('', second_out.getvalue())
+                self.assertEqual('interrupted', run.state())
+
 
 if __name__ == '__main__':
     unittest.main()

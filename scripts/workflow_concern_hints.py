@@ -156,11 +156,11 @@ REQUEST_CONCERN_HINTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
         (
             r"\barchitecture\b",
             r"\barchitectural\b",
-            r"\bboundar(?:y|ies)\b",
-            r"\blayers?\b",
+            r"\b(?:architectural|module|package|service|domain)\s+boundar(?:y|ies)\b",
+            r"\blayered\s+architecture\b",
             "\uc544\ud0a4\ud14d\ucc98",
-            "\uacbd\uacc4",
-            "\ub808\uc774\uc5b4",
+            "\ubaa8\ub4c8 \uacbd\uacc4",
+            "\uc544\ud0a4\ud14d\ucc98 \ub808\uc774\uc5b4",
         ),
     ),
     (
@@ -429,9 +429,9 @@ REQUEST_CONCERN_HINTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
         (
             r"\bmigration\b",
             r"\bmigrate\b",
-            r"\bcompatibility\b",
+            r"\bschema\s+migration\b",
+            r"\bdata\s+migration\b",
             "\ub9c8\uc774\uadf8\ub808\uc774\uc158",
-            "\ud638\ud658\uc131",
         ),
     ),
     (

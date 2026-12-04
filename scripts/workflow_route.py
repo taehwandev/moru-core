@@ -766,12 +766,16 @@ def resolve_docs(
             "branch push and pull-request publication use the lightweight `commit` route; "
             "`release` and `ship` are reserved for release artifacts, deployment, tags, or rollout"
         )
-    if command == "small-change" and set(concerns) & {
+    risky_small_change_hits = sorted(set(concerns) & {
         "security", "auth", "agent-credentials", "permissions", "persistence", "database",
         "migration", "api", "dependency", "dependencies", "release", "deploy", "deployment",
         "billing", "payment", "architecture", "infrastructure",
-    }:
-        blocking.append("small-change excludes risk-sensitive concerns; select the matching full route")
+    })
+    if command == "small-change" and risky_small_change_hits:
+        blocking.append(
+            "small-change excludes risk-sensitive concerns "
+            f"({', '.join(risky_small_change_hits)}); select the matching full route"
+        )
 
     route = {
         **_execution_contracts(command),

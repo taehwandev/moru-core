@@ -162,14 +162,16 @@ def continuation_reason(payload: dict, runtime: str, project: Path, evidence: Pa
                 {"local_write", "git_write", "external_write", "destructive"}):
             return None
         packet = bound_work_packet(project, evidence)
-        if (not packet or packet.get("phase") not in {"scoped", "acting", "verifying", "reviewing"}
-                or not stop_ready(payload, identity, project, independent_work=True)):
+        if not stop_ready(payload, identity, project, independent_work=True):
+            return None
+        from agent_exhaustive_scope import exhaustive_stop_continuation_note
+        if (not packet or packet.get("phase") != "blocked") and (
+            exhaustive_note := exhaustive_stop_continuation_note(evidence)
+        ):
+            return exhaustive_note
+        if not packet or packet.get("phase") not in {"scoped", "acting", "verifying", "reviewing"}:
             return None
         from agent_completion_checks import coverage_observation, progress_note
-        from agent_exhaustive_scope import exhaustive_stop_continuation_note
-        exhaustive_note = exhaustive_stop_continuation_note(evidence)
-        if exhaustive_note:
-            return exhaustive_note
         work = packet.get("work") or {}
         coverage_note = ""
         if not (work.get("remaining_work") or scope_unreconciled(preflight, packet)):

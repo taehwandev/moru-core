@@ -100,5 +100,31 @@ class AgentExhaustiveScopeTests(unittest.TestCase):
             self.assertEqual(report.new_candidates, ("/wt/new-c",))
 
 
+    def test_small_change_allows_benign_compatibility_and_names_real_risky_concern(self):
+        from workflow_request import infer_concerns_from_request
+        from workflow_route import resolve_docs
+
+        benign_req = "Fix JSON parser compatibility (호환성) and z-index 레이어 경계 bug in one file"
+        benign = resolve_docs(
+            command="small-change",
+            platform=None,
+            concerns=infer_concerns_from_request(benign_req),
+            request_text=benign_req,
+        )
+        self.assertEqual([], benign["blocking"])
+
+        risky_req = "Run database migration for users table"
+        risky = resolve_docs(
+            command="small-change",
+            platform=None,
+            concerns=infer_concerns_from_request(risky_req),
+            request_text=risky_req,
+        )
+        self.assertTrue(
+            any("migration" in msg for msg in risky["blocking"]),
+            f"Expected blocking message naming migration, got {risky['blocking']}",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
