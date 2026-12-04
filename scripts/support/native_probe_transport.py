@@ -58,6 +58,7 @@ def _process_environment(protocol, operation):
         "page-verify-checklist-items", "page-verify-observer-error",
         "page-verify-failure-lines", "page-verify-menu-coverage", "page-verify-pointer-occlusion",
         "page-verify-unverified-plan",
+        "exhaustive-worktree-porcelain", "exhaustive-merged-branches", "exhaustive-manifest-batch",
         "loop-enrollment-config", "loop-unittest-observation",
         "loop-verify-scope", "loop-verify-restored",
         "loop-verify-candidate", "loop-frozen-verifier-selection",
