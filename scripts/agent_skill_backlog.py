@@ -29,7 +29,7 @@ from agent_skill_state import (
 from support.native_probe_transport import NativeProbe
 
 
-__all__ = ["skill_backlog_summary", "format_skill_backlog"]
+__all__ = ["skill_backlog_summary", "format_skill_backlog", "skill_backlog_notice"]
 
 # Reading every record to age it is what makes the queue legible, so the scan is
 # bounded instead of unbounded: a backlog this size is already the problem being
@@ -56,15 +56,29 @@ def skill_backlog_summary(state_root: Path) -> dict[str, Any]:
     return _skill_backlog_summary_reference(state_root)
 
 
-def _native_backlog_summary(state_root: Path) -> dict[str, Any] | None:
+def skill_backlog_notice(state_root: Path) -> str:
+    """Read and format the hook notice through one native request."""
+    native = _native_backlog_summary(state_root, include_notice=True)
+    if native is None:
+        native = _skill_backlog_summary_reference(state_root)
+    notice = native.get("notice")
+    if type(notice) is str and bool(notice) == bool(native["waiting"]):
+        return notice
+    return format_skill_backlog(native)
+
+
+def _native_backlog_summary(
+    state_root: Path, *, include_notice: bool = False,
+) -> dict[str, Any] | None:
     if not NativeProbe.available():
         return None
-    result = NativeProbe.request(
-        "--completion-probe",
-        "skill-backlog-summary",
-        {"state_root": os.path.abspath(state_root)},
-    )
-    if result is None or set(result) != _SUMMARY_KEYS:
+    payload: dict[str, Any] = {"state_root": os.path.abspath(state_root)}
+    keys = _SUMMARY_KEYS
+    if include_notice:
+        payload["include_notice"] = True
+        keys = keys | {"notice"}
+    result = NativeProbe.request("--completion-probe", "skill-backlog-summary", payload)
+    if result is None or (set(result) != _SUMMARY_KEYS and set(result) != keys):
         return None
     observed = result["observed"]
     queued = result["queued"]

@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
-from agent_skill_backlog import format_skill_backlog, skill_backlog_summary
+from agent_skill_backlog import format_skill_backlog, skill_backlog_notice, skill_backlog_summary
 from agent_skill_learning import curate_observations, record_observation, review_candidate
 
 
@@ -164,6 +164,40 @@ class SkillBacklogTests(unittest.TestCase):
             "skill-backlog-summary",
             {"state_root": os.path.abspath(self.root)},
         )
+
+    def test_notice_uses_one_probe_with_explicit_opt_in(self) -> None:
+        summary = {
+            "observed": 2, "queued": 1, "staged": 0, "waiting": 1,
+            "oldest_age_days": 7, "oldest_candidate": "a" * 16,
+        }
+        expected = format_skill_backlog(summary)
+        for response in (summary, {**summary, "notice": None}, {**summary, "notice": expected}):
+            with self.subTest(response=response), \
+                 patch("agent_skill_backlog.NativeProbe.available", return_value=True), \
+                 patch("agent_skill_backlog.NativeProbe.request", return_value=response) as probe, \
+                 patch("agent_skill_backlog.read_json", side_effect=AssertionError("unexpected read")), \
+                 patch("agent_skill_backlog.format_skill_backlog", wraps=format_skill_backlog) as fallback:
+                self.assertEqual(expected, skill_backlog_notice(self.root))
+                self.assertEqual(int(response.get("notice") != expected), fallback.call_count)
+                probe.assert_called_once_with(
+                    "--completion-probe", "skill-backlog-summary",
+                    {"state_root": os.path.abspath(self.root), "include_notice": True},
+                )
+
+    def test_notice_fallback_for_disabled_or_unusable_native_summary(self) -> None:
+        self.write("review-queue", "pending", {})
+        expected = "Skill learning backlog: 1 awaiting review, 0 staged, 0 observations retained; run skill-review to drain it"
+        for backend, response, calls in (("python", None, 0), ("native", None, 1),
+                                          ("native", {"notice": expected}, 1)):
+            with self.subTest(backend=backend, response=response), \
+                 patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": backend}), \
+                 patch("agent_skill_backlog.Path.home", return_value=self.root), \
+                 patch("agent_skill_backlog.NativeProbe.request", return_value=response) as probe:
+                launcher = self.root / ".moru/bin/moru-hook-native"
+                launcher.parent.mkdir(parents=True, exist_ok=True)
+                launcher.touch()
+                self.assertEqual(expected, skill_backlog_notice(self.root))
+                self.assertEqual(calls, probe.call_count)
 
     def test_malformed_native_probe_summary_falls_back_to_reference(self) -> None:
         good = "e" * 16

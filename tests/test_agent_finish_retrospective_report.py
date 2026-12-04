@@ -27,7 +27,7 @@ class FinishRetrospectiveReportTests(unittest.TestCase):
         result = {"retrospective_required": False,
                   "gate_signals": [{"status": "executed", **signal} for signal in signals],
                   "failures": []}
-        with redirect_stdout(output), patch.object(finish, "skill_backlog_summary", return_value={}):
+        with redirect_stdout(output), patch.object(finish, "skill_backlog_notice", return_value=""):
             finish.print_result(Path("unused.json"), required, "Ready", result)
         return output.getvalue()
 

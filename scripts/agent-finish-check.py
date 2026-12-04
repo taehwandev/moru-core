@@ -48,7 +48,7 @@ from agent_gate_evidence import (
 from agent_hq_report import emit_hq_report_for_finish
 from agent_repair_ledger import failure_signature, record_failure_checkpoints
 from agent_review_attestation import REVIEW_HOOK_GATE
-from agent_skill_backlog import format_skill_backlog, skill_backlog_summary
+from agent_skill_backlog import skill_backlog_notice
 from agent_skill_followup import skill_followup_failures
 from support.git_read_scope import invalidate_worktree_reads
 from support.native_probe_transport import NativeProbe
@@ -161,7 +161,7 @@ def print_result(output_path: Path, required_gates: list[str], overall: str, res
     if NativeProbe.available():
         request = _finish_console_request(output_path, required_gates, overall, result)
         if request is not None:
-            backlog_line = format_skill_backlog(skill_backlog_summary(state_home()))
+            backlog_line = skill_backlog_notice(state_home())
             request["backlog"] = backlog_line
             reply = NativeProbe.request("--completion-probe", "finish-console-report", request)
             if reply is not None and set(reply) == {"lines"}:
@@ -207,7 +207,7 @@ def print_result(output_path: Path, required_gates: list[str], overall: str, res
     # the candidate this run raised. A queue drained by nobody is the other half
     # of the same question, so closeout says how much is waiting.
     if backlog_line is None:
-        backlog_line = format_skill_backlog(skill_backlog_summary(state_home()))
+        backlog_line = skill_backlog_notice(state_home())
     if backlog_line:
         print(backlog_line)
     print("Gate signals:")

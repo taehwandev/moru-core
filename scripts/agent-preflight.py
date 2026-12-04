@@ -19,7 +19,7 @@ from agent_project_route_docs import project_route_docs
 from agent_route_state import request_fingerprint
 from agent_block_lessons import recurring_lines
 from agent_global_lessons import lesson_summary, state_home
-from agent_skill_backlog import format_skill_backlog, skill_backlog_summary
+from agent_skill_backlog import skill_backlog_notice
 from agent_runtime_session import cli_runtime_session_scope, runtime_session
 from agent_hook_gate_records import reset_and_record_preflight_gate
 from agent_preflight_runtime import (
@@ -704,7 +704,7 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     print(lessons_line)
     for line in recurring:
         print(line)
-    backlog_line = format_skill_backlog(skill_backlog_summary(state_home()))
+    backlog_line = skill_backlog_notice(state_home())
     if backlog_line:
         print(backlog_line)
     for warning in hook_warnings:
