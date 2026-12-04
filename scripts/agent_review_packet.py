@@ -335,7 +335,7 @@ class ReviewPacket:
 
 
 def _collect_contracts(root, head, loaded, files, selections):
-    sections, omissions, seen = [], [], set()
+    sections, omissions = [], []
     def read(rel):
         if rel not in loaded:
             if len(loaded) >= 50:
@@ -350,17 +350,47 @@ def _collect_contracts(root, head, loaded, files, selections):
     for rel, symbols in selections.items():
         additions, gaps = _Contracts.collect(root, rel, loaded[rel][1], symbols, read)
         omissions += gaps
-        for section in additions:
-            key = (section['path'], section['start_line'], section['end_line'], section['role'])
-            if key not in seen:
-                seen.add(key)
-                section['symbols'] = [section['symbol']]
-                sections.append(section)
-            else:
-                prior = next(s for s in sections if (s['path'], s['start_line'], s['end_line'], s['role']) == key)
-                if section['symbol'] not in prior['symbols']:
-                    prior['symbols'].append(section['symbol'])
-    return sections, omissions
+        sections.extend(additions)
+    return _group_contract_sections(sections), omissions
+
+
+def _group_contract_sections(sections):
+    if 1 < len(sections) <= 512 and NativeProbe.available():
+        paths = {}
+        rows = [[paths.setdefault(s['path'], i), s['start_line'], s['end_line'], s['role']]
+                for i, s in enumerate(sections)]
+        reply = NativeProbe.request("--review-packet-probe", "contract-groups", {"rows": rows})
+        groups = _decode_contract_groups(reply, rows)
+        if groups is not None:
+            return [dict(sections[group[0]], symbols=list(dict.fromkeys(sections[i]['symbol'] for i in group)))
+                    for group in groups]
+
+    grouped = {}
+    for section in sections:
+        key = (section['path'], section['start_line'], section['end_line'], section['role'])
+        prior = grouped.setdefault(key, dict(section, symbols=[]))
+        if section['symbol'] not in prior['symbols']:
+            prior['symbols'].append(section['symbol'])
+    return list(grouped.values())
+
+
+def _decode_contract_groups(reply, rows):
+    if type(reply) is not dict or set(reply) != {"groups"} or type(reply["groups"]) is not list:
+        return None
+    groups = reply["groups"]
+    consumed, keys, previous = set(), set(), -1
+    for group in groups:
+        if (type(group) is not list or not group
+                or any(type(i) is not int or not 0 <= i < len(rows) for i in group)
+                or group != sorted(set(group)) or group[0] <= previous):
+            return None
+        key = tuple(rows[group[0]])
+        if key in keys or consumed.intersection(group) or any(tuple(rows[i]) != key for i in group):
+            return None
+        consumed.update(group)
+        keys.add(key)
+        previous = group[0]
+    return groups if len(consumed) == len(rows) else None
 
 
 

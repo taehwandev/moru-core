@@ -16,6 +16,9 @@ use std::{
     io::{self, Read, Write},
 };
 
+#[path = "review_contract_groups.rs"]
+mod review_contract_groups;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 const BUCKETS: [&str; 5] = ["diffs", "definitions", "contexts", "contracts", "findings"];
 
@@ -48,6 +51,7 @@ impl ReviewPacketAssembly {
                         | "commit-range-paths"
                         | "unified-diff"
                         | "finding-context"
+                        | "contract-groups"
                 )
             )
             || CallbackGuard::root(launcher, "review-packet").is_none()
@@ -69,13 +73,18 @@ impl ReviewPacketAssembly {
             Some("route-advisory-markdown") => {
                 Self::read_json().and_then(route_advisory_markdown::project)
             }
-            Some("scoped-input-digest") => Self::read_json().and_then(scoped_review_digest::project),
+            Some("scoped-input-digest") => {
+                Self::read_json().and_then(scoped_review_digest::project)
+            }
             Some("commit-range-paths") => {
                 Self::read_json().and_then(review_commit_range_paths::project)
             }
             Some("unified-diff") => Self::read_json()
                 .as_ref()
                 .and_then(review_packet_diff::render),
+            Some("contract-groups") => Self::read_json()
+                .as_ref()
+                .and_then(review_contract_groups::project),
             Some("finding-context") => Self::read_json()
                 .as_ref()
                 .and_then(review_finding_context::project),
