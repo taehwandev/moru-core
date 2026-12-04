@@ -17,9 +17,30 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from scripts.agent_context_bundle import ContextBundleCompiler, MAX_MEMORY_CHARS, MAX_MEMORY_ITEMS
 from support.launcher_python import LAUNCHER_SCRIPT
+from support.stable_launcher import _launcher_script_text
 
 
 class TestAgentContextBundle(unittest.TestCase):
+    def test_hybrid_launcher_routes_context_bundle_to_native_with_original_arguments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            launcher = base / "moru-hook"
+            launcher.write_text(_launcher_script_text(native=True), encoding="utf-8")
+            native = base / "moru-hook-native"
+            native.write_text('#!/bin/sh\nshift\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+            native.chmod(0o755)
+            env = {**os.environ, "MORU_HOME": str(ROOT), "MORU_LAUNCHER_BACKEND": "auto"}
+            args = ["context-bundle", "--project", str(base), "--query=auth cache"]
+            automatic = subprocess.run(
+                ["/bin/sh", str(launcher), *args], env=env, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(args, automatic.stdout.splitlines())
+            rollback = subprocess.run(
+                ["/bin/sh", str(launcher), *args], env={**env, "MORU_LAUNCHER_BACKEND": "python"},
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(str(base.resolve()), json.loads(rollback.stdout)["project"])
+
     def test_enforces_memory_item_and_char_caps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

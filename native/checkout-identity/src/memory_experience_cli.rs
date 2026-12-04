@@ -4,7 +4,7 @@
 //! and Python-free CLI parity, with original argv retained on fallback.
 use super::{
     experience::ExperienceMetrics, experience_fixture::ExperienceFixture,
-    experience_records::ExperienceRecords,
+    experience_records::ExperienceRecords, memory_local_date::local_date,
 };
 use crate::{
     argparse_help::ArgparseHelp,
@@ -247,22 +247,4 @@ fn provenance(path: &Path) -> Option<Value> {
         return None;
     };
     Some(json!({"path": resolved.to_str()?, "sha256": format!("{:x}", Sha256::digest(&bytes))}))
-}
-
-fn local_date() -> Option<String> {
-    let seconds = unsafe { libc::time(std::ptr::null_mut()) };
-    if seconds < 0 {
-        return None;
-    }
-    let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
-    // libc converts using the inherited local timezone, as date.today does.
-    if unsafe { libc::localtime_r(&seconds, local.as_mut_ptr()) }.is_null() {
-        return None;
-    }
-    let local = unsafe { local.assume_init() };
-    let year = local.tm_year.checked_add(1900)?;
-    let month = local.tm_mon.checked_add(1)?;
-    (1..=9999)
-        .contains(&year)
-        .then(|| format!("{year:04}-{month:02}-{:02}", local.tm_mday))
 }

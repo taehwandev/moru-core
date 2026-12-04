@@ -299,6 +299,9 @@ fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
         }
         "--dispatch-context-probe" => dispatch_context::DispatchContext::run(launcher, args),
         "--setup-probe" => codex_statusline::CodexStatusLine::run(launcher, args),
+        "context-bundle" => {
+            finish(memory_process::context_bundle_cli::run_cli(launcher, &args[1..])?)
+        }
         "loop" => finish(loop_status::LoopStatus::run(launcher, &args[1..])?),
         "path-claims" => finish(path_claims_cli::PathClaimsCli::run(launcher, args)?),
         "codex-statusline-setup" => {

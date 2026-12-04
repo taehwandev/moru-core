@@ -13,10 +13,14 @@ use std::{
     ffi::OsString,
     io::{Read, Write},
 };
+#[path = "context_bundle_cli.rs"]
+pub(crate) mod context_bundle_cli;
 #[path = "context_bundle_compile.rs"]
 mod context_bundle_compile;
 #[path = "context_bundle_reads.rs"]
 mod context_bundle_reads;
+#[path = "memory_local_date.rs"]
+mod memory_local_date;
 #[path = "memory_experience.rs"]
 mod experience;
 #[path = "memory_experience_cli.rs"]
