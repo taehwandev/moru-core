@@ -30,7 +30,11 @@ impl SkillBacklog {
             return None;
         }
         let now_ticks = Self::now_utc_ticks()?;
-        Self::summary_at(state_root, now_ticks)
+        let mut summary = Self::summary_at(state_root, now_ticks)?;
+        if payload.get("include_notice").and_then(Value::as_bool) == Some(true) {
+            summary["notice"] = Value::from(Self::format_notice(&summary)?);
+        }
+        Some(summary)
     }
 
     fn summary_at(state_root: &Path, now_ticks: i64) -> Option<Value> {
@@ -56,6 +60,28 @@ impl SkillBacklog {
             "oldest_age_days": oldest_age_days,
             "oldest_candidate": oldest_candidate,
         }))
+    }
+
+    fn format_notice(summary: &Value) -> Option<String> {
+        if summary["waiting"].as_u64()? == 0 {
+            return Some(String::new());
+        }
+        let queued = summary["queued"].as_u64()?;
+        let staged = summary["staged"].as_u64()?;
+        let observed = summary["observed"].as_u64()?;
+        let mut line = format!(
+            "Skill learning backlog: {queued} awaiting review, \
+             {staged} staged, {observed} observations retained"
+        );
+        if let Some(days) = summary["oldest_age_days"].as_i64() {
+            line.push_str(&format!("; oldest {days}d"));
+            let candidate = summary["oldest_candidate"].as_str()?;
+            if !candidate.is_empty() {
+                line.push_str(&format!(" (candidate {candidate})"));
+            }
+        }
+        line.push_str("; run skill-review to drain it");
+        Some(line)
     }
 
     fn count_json_entries(directory: &Path) -> usize {
