@@ -512,7 +512,8 @@ impl CompletionProcess {
             Some(operation @ ("figma-named-fill" | "figma-named-text" | "figma-named-effect"
                 | "figma-render-group" | "figma-render-fallbacks" | "figma-render-propagate"
                 | "figma-nodes-partition" | "figma-render-cap"
-                | "figma-flow-edges" | "figma-bundle-projection")) => crate::figma_process::FigmaProcess::extraction(operation, &payload, &root),
+                | "figma-render-response" | "figma-render-warnings" | "figma-frame-eligibility"
+                | "figma-style-missing" | "figma-flow-edges" | "figma-bundle-projection")) => crate::figma_process::FigmaProcess::extraction(operation, &payload, &root),
             Some(operation @ ("figma-asset-signature" | "figma-retry-delay" | "figma-render-node-id")) => {
                 crate::figma_process::FigmaProcess::prepared_input(operation, &payload, &root)
             }

@@ -64,5 +64,44 @@ class FigmaCliFailureTests(unittest.TestCase):
                 self.assertFalse((raw_nodes.parent.parent / "manifest.json").exists())
 
 
+class PreparedCliSelectionTests(unittest.TestCase):
+    def test_frame_eligibility_is_exact_and_preserves_document_order(self):
+        from figma_cli import _frame_render_ids
+
+        documents = {
+            "a": {"type": "FRAME"},
+            "b": {"type": "frame"},
+            "c": {"type": "TEXT"},
+            "d": {"type": "RECTANGLE"},
+            "e": {},
+        }
+        for receipt in (None, [0, 3], [3, 0]):
+            with self.subTest(receipt=receipt), mock.patch(
+                "figma_native_probe.extraction_rows", return_value=receipt
+            ) as probe:
+                self.assertEqual(_frame_render_ids(documents), ["a", "d"])
+                self.assertEqual(probe.call_args.args[:2],
+                                 ("figma-frame-eligibility", ["FRAME", None, "TEXT", "RECTANGLE", None]))
+
+    def test_style_plan_reuses_loaded_documents_and_preserves_missing_duplicates(self):
+        from figma_cli import _style_details
+
+        named = {"meta": {"styles": [{"node_id": key} for key in ("1-1", "1:2", "1-2", "1:1")]}}
+        documents = {"1:1": {"name": "existing"}}
+        for receipt in (None, [1, 2], [1, 1]):
+            metadata = mock.Mock()
+            metadata.style_node_details.return_value = {"1:2": {"name": "fetched"}}
+            warnings = []
+            with self.subTest(receipt=receipt), mock.patch(
+                "figma_native_probe.extraction_rows", return_value=receipt
+            ) as probe:
+                result = _style_details(metadata, "file", named, documents, warnings)
+                self.assertEqual(list(result.items()), [
+                    ("1:1", {"name": "existing"}), ("1:2", {"name": "fetched"}),
+                ])
+                metadata.style_node_details.assert_called_once_with("file", ["1:2", "1:2"], warnings)
+                self.assertEqual(probe.call_args.args[:2],
+                                 ("figma-style-missing", [False, True, True, False]))
+
 if __name__ == "__main__":
     unittest.main()

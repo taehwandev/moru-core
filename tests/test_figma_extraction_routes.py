@@ -42,3 +42,18 @@ class FigmaExtractionRoutesTests(unittest.TestCase):
             "visible-flow-edges", "component-labels", "blueprint-asset-keys", "referenced-style-order",
         ):
             self.assertIn(f'"{kind}" =>', rust)
+
+    def test_prepared_selection_uses_source_bound_isolated_dispatch(self):
+        operations = (
+            "figma-render-response", "figma-render-warnings",
+            "figma-frame-eligibility", "figma-style-missing",
+        )
+        for path in (
+            "scripts/figma-handoff/figma_native_probe.py",
+            "scripts/support/native_probe_transport.py",
+            "native/checkout-identity/src/completion_process.rs",
+            "native/checkout-identity/src/figma_extraction_rows.rs",
+        ):
+            for operation in operations:
+                with self.subTest(path=path, operation=operation):
+                    self.assertIn(f'"{operation}"', (ROOT / path).read_text())

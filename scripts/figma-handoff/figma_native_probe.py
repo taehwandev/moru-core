@@ -100,6 +100,7 @@ def request(operation, value, source_file):
                      "figma-named-fill", "figma-named-text", "figma-named-effect",
                      "figma-render-group", "figma-render-fallbacks", "figma-render-propagate",
                      "figma-nodes-partition", "figma-render-cap",
+                     "figma-render-response", "figma-render-warnings", "figma-frame-eligibility", "figma-style-missing",
                      "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
                      "figma-asset-signature", "figma-retry-delay", "figma-render-node-id"):
         text = _summary_text(value)
@@ -156,3 +157,16 @@ def request_text_rows(operation, nodes, source_file):
     except (ValueError, RecursionError):
         return None
     return rows if type(rows) is list and all(type(row) is dict for row in rows) else None
+
+
+def prepared_indices(operation, rows, source_file, *, fallback=None):
+    indices = extraction_rows(operation, rows, source_file)
+    if indices is not None and all(
+        type(index) is int and 0 <= index < len(rows)
+        and (position == 0 or indices[position - 1] < index)
+        for position, index in enumerate(indices)
+    ):
+        return indices
+    if fallback is not None:
+        return fallback()
+    return [index for index, selected in enumerate(rows) if selected]

@@ -12,6 +12,8 @@ mod bundle_projection;
 mod nodes_partition;
 #[path = "figma_render_cap.rs"]
 mod render_cap;
+#[path = "figma_render_selection.rs"]
+mod render_selection;
 
 pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
     if operation == "figma-bundle-projection" {
@@ -27,6 +29,8 @@ pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
         "figma-render-propagate" => propagate(&input)?,
         "figma-nodes-partition" => nodes_partition::partition(&input)?,
         "figma-render-cap" => render_cap::retained_prefix(&input)?,
+        "figma-render-response" | "figma-render-warnings" | "figma-style-missing"
+        | "figma-frame-eligibility" => render_selection::compute(operation, &input)?,
         "figma-flow-edges" => edges(&input)?,
         _ => return None,
     };
