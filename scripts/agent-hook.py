@@ -368,8 +368,10 @@ def _start_admitted_action(args: argparse.Namespace, continuity: Any, request_in
                 # yet, which is the only moment an initial packet can describe.
                 kind, work = start_checkpoint(args)
                 details.append(record_lifecycle_checkpoint(args, kind, work=work))
-                details.extend(work_checkpoint_advice(args))
-                details.extend(_start_reference_lines(args))
+                reused_session = any(line.startswith("Guidance reuse:") for line in details)
+                details.extend(work_checkpoint_advice(args, reused=reused_session))
+                if not reused_session or getattr(args, "verbose", False):
+                    details.extend(_start_reference_lines(args))
     finally:
         if not committed:
             details.extend(_rollback_start(args, claim["run"], refresh_snapshot, owns_directory))

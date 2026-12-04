@@ -526,7 +526,24 @@ def _print_advisory_once(route: dict[str, object], root: Path, payload_text: str
     except Exception:  # noqa: BLE001 - the prompt hook must never fail on it
         pass
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-    if session_id and already_delivered(root, session_id, digest):
+    answer_only = False
+    if route.get("command") == "triage" and payload_text:
+        try:
+            payload_obj = json.loads(payload_text)
+            raw_prompt = str(payload_obj.get("prompt") or "").strip() if isinstance(payload_obj, dict) else ""
+            if raw_prompt:
+                answer_only = (
+                    classify_request(raw_prompt, continuation_scope="", conversation_first=True).get("response_mode")
+                    == "answer_first"
+                )
+        except Exception:  # noqa: BLE001 - fall back to normal advisory rendering
+            answer_only = False
+    if answer_only:
+        print(
+            f"Moru workflow route `triage`: read-only answer_first "
+            f"(unchanged; digest {digest[:12]}). No lifecycle needed unless editing."
+        )
+    elif session_id and already_delivered(root, session_id, digest):
         # Named rather than silent: a session whose context was compacted has
         # to be able to tell that a route exists and how to ask for it again.
         print(

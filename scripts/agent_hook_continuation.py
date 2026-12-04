@@ -101,7 +101,7 @@ def _work_shape_lines() -> list[str]:
     ]
 
 
-def work_checkpoint_advice(args: argparse.Namespace) -> list[str]:
+def work_checkpoint_advice(args: argparse.Namespace, *, reused: bool = False) -> list[str]:
     """Say how the packet gets work state, where the packet exists to hold it.
 
     The `checkpoint` hook is named only inside the session-continuation
@@ -138,6 +138,10 @@ def work_checkpoint_advice(args: argparse.Namespace) -> list[str]:
     # every session. A reader who has seen it once needs the command and the
     # reason, not the field list again; a reader who has not can ask the
     # checkpoint hook for it. Naming where it is beats reprinting it.
+    if reused and not getattr(args, "verbose", False):
+        return [
+            "continuation work state: checkpoint only on interruption, scope change, or handoff (`checkpoint --work-shape`)."
+        ]
     if not getattr(args, "verbose", False):
         return [
             WORK_CHECKPOINT_LEAD,

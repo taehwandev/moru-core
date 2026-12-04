@@ -108,6 +108,12 @@ def deliver(payload: dict, runtime: str) -> int:
 
 
 def _deliver(payload: dict, runtime: str) -> int:
+    try:
+        from claude_pretool_auto_start import record_request
+        if payload.get("session_id") and payload.get("prompt"):
+            record_request(json.dumps(payload, ensure_ascii=False))
+    except Exception:  # noqa: BLE001 - auto-start recording must never affect mailbox delivery
+        pass
     delivery = _delivery(payload, runtime)
     if delivery is None:
         return 0

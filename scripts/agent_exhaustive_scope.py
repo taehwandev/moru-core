@@ -82,6 +82,22 @@ def enumerate_merged_branches(project: Path) -> list[str]:
     return sorted(dict.fromkeys(branches))
 
 
+def enumerate_route_pages(project: Path) -> list[str]:
+    """Deterministically list web/app route page files for exhaustive UI redesign requests."""
+    root = project.resolve()
+    candidates: list[str] = []
+    for base_rel in ("src/app", "app"):
+        base = root / base_rel
+        if not base.is_dir():
+            continue
+        for ext in ("tsx", "jsx", "ts", "js"):
+            for page in base.rglob(f"page.{ext}"):
+                if any(part in {"node_modules", ".next", "dist", ".git"} for part in page.parts):
+                    continue
+                candidates.append(page.relative_to(root).as_posix())
+    return sorted(dict.fromkeys(candidates))
+
+
 def enumerate_candidates(
     kind: str,
     project: Path,
@@ -93,6 +109,8 @@ def enumerate_candidates(
         return enumerate_worktrees(project)
     if kind == "merged_branches":
         return enumerate_merged_branches(project)
+    if kind == "route_pages":
+        return enumerate_route_pages(project)
     if explicit_items is not None:
         return list(dict.fromkeys(str(item).strip() for item in explicit_items if str(item).strip()))
     return []
@@ -294,6 +312,8 @@ def maybe_bootstrap_exhaustive_manifest(project: Path, evidence: Path, request_t
         kind = "worktrees"
     elif "브랜치" in lower or "branch" in lower:
         kind = "merged_branches"
+    elif any(tok in lower for tok in ("페이지", "화면", "라우트", "page", "route", "screen")):
+        kind = "route_pages"
     else:
         return None
     items = enumerate_candidates(kind, project)
