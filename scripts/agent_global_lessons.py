@@ -21,6 +21,7 @@ from workflow_common import (
     REPAIR_STOP_CONDITION,
     RESUME_SCOPE,
 )
+from support.native_probe_transport import NativeProbe
 from support.stage_timing import stage
 
 SCHEMA_VERSION = 1
@@ -181,9 +182,9 @@ def _inbox_summary(path: Path) -> dict[str, Any]:
     work. One pass answers both.
     """
 
-    lesson_ids: set[str] = set()
-    best: dict[str, Any] = {}
-    best_count = 0
+    lesson_ids: dict[str, int] = {}
+    rows: list[tuple[int | None, bool, int | None]] = []
+    records: list[dict[str, Any]] = []
     open_records: list[dict[str, Any]] = []
     now = datetime.now(timezone.utc)
     if path.exists():
@@ -195,23 +196,47 @@ def _inbox_summary(path: Path) -> dict[str, Any]:
             if not isinstance(lesson, dict):
                 continue
             lesson_id = str(lesson.get("lesson_id") or "")
-            if lesson_id:
-                lesson_ids.add(lesson_id)
-            # A signature unseen for the stale window, or marked stale by
-            # compaction, is history rather than a current recurrence.
-            if is_stale(lesson, now):
-                continue
-            open_records.append(lesson)
+            # Intern identities locally so even legacy IDs never cross the probe.
+            identity = lesson_ids.setdefault(lesson_id, len(lesson_ids)) if lesson_id else None
+            stale = is_stale(lesson, now)
+            if not stale:
+                open_records.append(lesson)
             count = lesson.get("occurrence_count")
-            if not isinstance(count, int) or isinstance(count, bool):
-                continue
-            if count > best_count:
-                best, best_count = lesson, count
+            rows.append((identity, stale, count if type(count) is int else None))
+            records.append(lesson)
+    candidate_count, top = _select_inbox_summary(rows)
+    best = records[top] if top is not None else {}
+    best_count = (rows[top][2] or 0) if top is not None else 0
     return {
-        "candidate_count": len(lesson_ids),
+        "candidate_count": candidate_count,
         "top_recurrence": _recurrence_notice(best, best_count),
         "recurring": recurring_signatures(open_records, now),
     }
+
+
+def _select_inbox_summary(
+    rows: list[tuple[int | None, bool, int | None]],
+) -> tuple[int, int | None]:
+    if rows and all(count is None or -(1 << 63) <= count < (1 << 63)
+                    for _, _, count in rows):
+        result = NativeProbe.request("--registry-read-probe", "lesson-inbox-summary", {"rows": rows})
+        value = result.get("value") if type(result) is dict else None
+        if type(value) is dict and value.keys() == {"candidate_count", "top"}:
+            candidate_count, top = value["candidate_count"], value["top"]
+            if (type(candidate_count) is int and 0 <= candidate_count <= len(rows)
+                    and (top is None or (type(top) is int and 0 <= top < len(rows)
+                          and not rows[top][1] and (rows[top][2] or 0) > 0))):
+                return candidate_count, top
+
+    identities = set()
+    top = None
+    best_count = 0
+    for ordinal, (identity, stale, count) in enumerate(rows):
+        if identity is not None:
+            identities.add(identity)
+        if not stale and count is not None and count > best_count:
+            top, best_count = ordinal, count
+    return len(identities), top
 
 
 def _recurrence_notice(best: dict[str, Any], best_count: int) -> dict[str, Any]:

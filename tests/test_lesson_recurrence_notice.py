@@ -175,6 +175,30 @@ class InboxSummaryIsOnePassTests(unittest.TestCase):
         self.assertEqual("id3", summary["top_recurrence"]["lesson_id"])
         self.assertEqual(4, len(opened), opened)
 
+    def test_native_batch_matches_fallback_without_lesson_content(self) -> None:
+        self._write("a", _candidate("legacy identity", 8, request="private"))
+        self._write("b", _candidate("legacy identity", 70, last_seen_at="2000-01-01T00:00:00Z"))
+        self._write("c", _candidate("other", 8))
+        self._write("d", _candidate("", True))
+        with patch.object(agent_global_lessons.NativeProbe, "request", return_value=None):
+            expected = _inbox_summary(self.inbox)
+        response = {"value": {"candidate_count": 2, "top": 0}}
+        with patch.object(agent_global_lessons.NativeProbe, "request", return_value=response) as probe:
+            self.assertEqual(expected, _inbox_summary(self.inbox))
+        probe.assert_called_once_with(
+            "--registry-read-probe", "lesson-inbox-summary",
+            {"rows": [(0, False, 8), (0, True, 70), (1, False, 8), (None, False, None)]},
+        )
+        response["value"]["top"] = 1
+        with patch.object(agent_global_lessons.NativeProbe, "request", return_value=response):
+            self.assertEqual(expected, _inbox_summary(self.inbox))
+
+    def test_out_of_range_count_uses_python_precision(self) -> None:
+        self._write("a", _candidate("large", 1 << 80))
+        with patch.object(agent_global_lessons.NativeProbe, "request") as probe:
+            self.assertEqual(1 << 80, _top_recurring_candidate(self.inbox)["occurrence_count"])
+        probe.assert_not_called()
+
     def test_repeated_lesson_ids_count_once(self) -> None:
         self._write("a", {"lesson_id": "same", "occurrence_count": 1})
         self._write("b", {"lesson_id": "same", "occurrence_count": 1})

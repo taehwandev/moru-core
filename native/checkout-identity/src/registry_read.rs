@@ -5,7 +5,7 @@
 use crate::{callback_state::LocalState, pretool_guard::CallbackGuard};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     io::{Read, Write},
     path::Path,
@@ -67,6 +67,9 @@ impl RegistryRead {
     }
 
     pub(super) fn inspect(operation: &str, payload: &Value) -> Option<Value> {
+        if operation == "lesson-inbox-summary" {
+            return lesson_inbox_summary(payload);
+        }
         if operation == "skill-retention-summary" {
             return skill_summary::read(payload);
         }
@@ -212,4 +215,26 @@ fn lossless(value: &Value) -> bool {
         Value::Object(row) => row.values().all(lossless),
         _ => true,
     }
+}
+
+fn lesson_inbox_summary(payload: &Value) -> Option<Value> {
+    let rows = payload.get("rows")?.as_array()?;
+    let mut identities = HashSet::new();
+    let mut top = None;
+    let mut best_count = 0;
+    for (ordinal, row) in rows.iter().enumerate() {
+        let [identity, stale, count] = row.as_array()?.as_slice() else {
+            return None;
+        };
+        if !identity.is_null() {
+            identities.insert(identity.as_u64()?);
+        }
+        let stale = stale.as_bool()?;
+        let count = if count.is_null() { 0 } else { count.as_i64()? };
+        if !stale && count > best_count {
+            top = Some(ordinal);
+            best_count = count;
+        }
+    }
+    Some(json!({"candidate_count": identities.len(), "top": top}))
 }
