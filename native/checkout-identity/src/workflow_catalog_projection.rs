@@ -8,6 +8,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashSet};
 
+#[path = "workflow_guided_sections.rs"]
+mod guided_sections;
+
 const MAX_CATALOG: usize = 256;
 const MAX_CONCERNS: usize = 128;
 const MAX_SLUG: usize = 128;
@@ -16,6 +19,7 @@ pub(super) fn project(operation: &str, payload: &Value) -> Option<Value> {
     match operation {
         "catalog-supported-values" => supported_values(payload),
         "catalog-inferred-concern-note" => inferred_concern_note(payload),
+        "guided-sections-markdown" => guided_sections::render(payload),
         _ => None,
     }
 }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 from contextlib import redirect_stdout
 
 from support.native_probe_transport import NativeProbe
@@ -187,10 +188,7 @@ def print_markdown(route: dict[str, object]) -> None:
     for gate in route["gates"]:
         print(f"- {gate}")
     print()
-    if (route.get("skill_feedback") or {}).get("enabled"):
-        _print_skill_feedback(route["skill_feedback"])
-    if route.get("parallel_execution"):
-        _print_parallel_execution(route["parallel_execution"])
+    _print_guided_sections(route)
     print("## Required Hooks")
     for hook in route["hooks"]:
         required = "required" if hook["required"] else "conditional"
@@ -246,6 +244,103 @@ def print_markdown(route: dict[str, object]) -> None:
     print("- Treat `Reference On Demand` documents as lazy context, not startup context.")
     print("- Execute project commands only from trusted repo-local instructions.")
     print("- If repo-local instructions conflict with this route, repo-local rules win.")
+
+
+def _line_str(value: object, max_len: int) -> bool:
+    return type(value) is str and len(value) <= max_len and "\n" not in value and "\r" not in value
+
+
+def _line_list(value: object, max_items: int, max_len: int) -> bool:
+    return type(value) is list and len(value) <= max_items and all(_line_str(v, max_len) for v in value)
+
+
+def _parallel_execution_dto(plan: dict[str, object]) -> dict[str, object] | None:
+    if type(plan) is not dict or not _line_str(plan.get("strategy"), 128):
+        return None
+    policy = plan.get("delegation_policy")
+    if (
+        type(policy) is not dict
+        or not _line_str(policy.get("mode"), 128)
+        or type(policy.get("explicit_user_request_required")) is not bool
+        or type(policy.get("minimum_independent_slices")) is not int
+        or policy["minimum_independent_slices"] < 0
+    ):
+        return None
+    phases = plan.get("phases")
+    if type(phases) is not list or len(phases) > 64:
+        return None
+    phase_dtos = []
+    for phase in phases:
+        if (
+            type(phase) is not dict
+            or not _line_str(phase.get("id"), 128)
+            or not _line_str(phase.get("mode"), 128)
+            or not _line_list(phase.get("after"), 64, 128)
+            or not _line_list(phase.get("gates"), 64, 128)
+            or not _line_list(phase.get("tasks"), 64, 1024)
+            or not _line_list(phase.get("constraints"), 64, 1024)
+        ):
+            return None
+        phase_dtos.append({
+            "id": phase["id"], "mode": phase["mode"], "after": phase["after"],
+            "gates": phase["gates"], "tasks": phase["tasks"], "constraints": phase["constraints"],
+        })
+    notes = plan.get("notes") or []
+    if not _line_list(notes, 64, 1024):
+        return None
+    return {
+        "strategy": plan["strategy"],
+        "delegation_policy": {
+            "mode": policy["mode"],
+            "explicit_user_request_required": policy["explicit_user_request_required"],
+            "minimum_independent_slices": policy["minimum_independent_slices"],
+        },
+        "phases": phase_dtos,
+        "notes": notes,
+    }
+
+
+def _skill_feedback_dto(policy: dict[str, object]) -> dict[str, object] | None:
+    if type(policy) is not dict:
+        return None
+    text_keys = ("mode", "trigger", "evaluation_gate", "curation", "review", "write_policy", "maintenance")
+    bool_keys = ("evaluation_required", "blocking", "threshold_followup_required")
+    threshold = policy.get("candidate_threshold")
+    if (
+        type(threshold) is not int or threshold < 0
+        or not all(_line_str(policy.get(k), 512) for k in text_keys)
+        or not all(type(policy.get(k)) is bool for k in bool_keys)
+    ):
+        return None
+    return {
+        **{k: policy[k] for k in text_keys},
+        **{k: policy[k] for k in bool_keys},
+        "candidate_threshold": threshold,
+    }
+
+
+def _print_guided_sections(route: dict[str, object]) -> None:
+    feedback = route.get("skill_feedback") or {}
+    policy = feedback if feedback.get("enabled") else None
+    parallel = route.get("parallel_execution")
+    if not (policy or parallel):
+        return
+
+    skill_dto = _skill_feedback_dto(policy) if policy else None
+    parallel_dto = _parallel_execution_dto(parallel) if parallel else None
+    if (not policy or skill_dto is not None) and (not parallel or parallel_dto is not None):
+        reply = NativeProbe.request("--workflow-query-probe", "guided-sections-markdown", {
+            "skill_feedback": skill_dto,
+            "parallel_execution": parallel_dto,
+        })
+        if reply is not None and set(reply) == {"text"} and type(reply["text"]) is str:
+            sys.stdout.write(reply["text"])
+            return
+
+    if policy:
+        _print_skill_feedback(policy)
+    if parallel:
+        _print_parallel_execution(parallel)
 
 
 def _print_parallel_execution(plan: dict[str, object]) -> None:
