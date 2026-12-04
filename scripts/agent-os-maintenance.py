@@ -9,7 +9,7 @@ from pathlib import Path
 
 from agent_os_maintenance import (
     DEFAULT_RETENTION_SECONDS,
-    format_project_line,
+    format_batch_report,
     run_all_maintenance,
     run_maintenance,
 )
@@ -70,11 +70,10 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         **options,
     )
-    for checkout, result in summary["projects"].items():
-        print(format_project_line(checkout, result))
-    failed = sum("error" in result for result in summary["projects"].values())
-    mode = "dry run, nothing changed" if args.dry_run else "applied"
-    print(f"checkouts: {len(summary['projects'])} errors: {failed} ({mode})")
+    projects = summary["projects"]
+    failed = sum("error" in result for result in projects.values())
+    for line in format_batch_report(projects, dry_run=args.dry_run, failed=failed):
+        print(line)
     return 1 if failed else 0
 
 

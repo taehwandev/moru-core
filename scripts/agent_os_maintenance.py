@@ -16,6 +16,7 @@ now visits every managed checkout, and each one gets exactly the same rules.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -234,6 +235,56 @@ def format_project_line(checkout: str, result: dict[str, Any]) -> str:
         f" unclassified={evidence.get('unclassified', 0)})"
         f" bytes={evidence.get('removable_bytes', 0)}"
     )
+
+
+def format_batch_report(projects: dict[str, Any], *, dry_run: bool, failed: int) -> list[str]:
+    """Render an admitted dry-run batch, with Python as the offline fallback."""
+
+    if dry_run and len(projects) <= 1024 and NativeProbe.available():
+        rows = []
+        for checkout, result in projects.items():
+            if type(checkout) is not str:
+                break
+            if "error" in result:
+                if type(result["error"]) is not str:
+                    break
+                rows.append({"checkout": checkout, "error": result["error"]})
+                continue
+            evidence = result.get("pruned_run_evidence") or {}
+            pruned = result.get("pruned") or {}
+            if result.get("dry_run") is not True:
+                break
+            counts = {
+                "settled": result.get("settled_runs", 0),
+                "pruned": pruned.get("runs", 0),
+                **{key: evidence.get(key, 0) for key in (
+                    "removable", "finished", "unfinished", "abandoned",
+                    "orphaned", "unclassified", "removable_bytes",
+                )},
+            }
+            if any(type(count) is not int or not 0 <= count < 2**64 for count in counts.values()):
+                break
+            rows.append({"checkout": checkout, **counts})
+        else:
+            payload = {"rows": rows, "errors": failed}
+            try:
+                bounded = len(json.dumps(payload, ensure_ascii=False).encode()) <= 400_000
+            except UnicodeError:
+                bounded = False
+            if bounded:
+                reply = NativeProbe.request("--completion-probe", "maintenance-report", payload)
+                if type(reply) is dict and set(reply) == {"lines"}:
+                    lines = reply["lines"]
+                    if type(lines) is list and len(lines) == len(rows) + 1 and all(
+                        type(line) is str for line in lines
+                    ):
+                        return lines
+
+    mode = "dry run, nothing changed" if dry_run else "applied"
+    return [
+        *(format_project_line(checkout, result) for checkout, result in projects.items()),
+        f"checkouts: {len(projects)} errors: {failed} ({mode})",
+    ]
 
 
 def _has_run_state(path: Path) -> bool:
