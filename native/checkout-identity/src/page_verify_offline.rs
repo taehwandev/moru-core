@@ -20,6 +20,7 @@ mod menu_coverage;
 pub(crate) mod normalize;
 mod observer_error;
 mod pointer_occlusion;
+mod projection;
 mod screenshot_sample;
 mod timeline;
 mod unverified_plan;
@@ -29,6 +30,9 @@ type Row = Map<String, Value>;
 pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let input = payload.as_object()?;
     let rows = match operation {
+        "page-verify-source-packet" | "page-verify-step-text" | "page-verify-result-table" => {
+            return projection::render(operation, payload);
+        }
         "page-verify-screenshot-sample" => return screenshot_sample::sample(input),
         "page-verify-failure-lines" if input.len() == 1 => {
             return feedback::lines(input.get("results")?.as_array()?);

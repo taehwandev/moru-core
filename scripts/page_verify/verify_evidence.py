@@ -93,6 +93,22 @@ def project_fingerprint(project: Path) -> str:
     return digest.hexdigest()
 
 
+def native_projection(operation: str, rows: list[dict]) -> str | None:
+    """Send one bounded batch and accept only the text envelope."""
+    if not rows or len(rows) > 1024 or not NativeProbe.available():
+        return None
+    try:
+        size = len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode())
+    except UnicodeError:
+        return None
+    if size > 400_000:
+        return None
+    reply = NativeProbe.request("--completion-probe", operation, {"rows": rows})
+    if type(reply) is dict and set(reply) == {"text"} and type(reply["text"]) is str:
+        return reply["text"]
+    return None
+
+
 def native_rows(operation: str, payload: dict) -> list[dict] | None:
     """Accept the offline probe's row envelope or leave the verdicts to Python."""
 

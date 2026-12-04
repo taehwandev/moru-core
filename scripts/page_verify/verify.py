@@ -37,7 +37,7 @@ from verify_backend import (  # noqa: E402,F401
     require_backend, require_paid_calls)
 from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ensure_menu_items  # noqa: E402,F401
 from verify_evidence import (  # noqa: E402,F401
-    can_observe, find_dist, floor_results, invisible_blockers, native_flags, native_rows, observe,
+    can_observe, find_dist, floor_results, invisible_blockers, native_flags, native_projection, native_rows, observe,
     observe_mobile, observe_with_mobile, project_fingerprint, settle_input_items)
 from verify_judging import (  # noqa: E402,F401
     CODE_JUDGE_PROMPT, collect_source, combine, judge, judge_code, judge_loaded, load_images, select_steps,
@@ -324,6 +324,14 @@ def finalize(results: list[dict], evidence: dict) -> list[dict]:
 
 
 def render(results: list[dict]) -> str:
+    if type(results) is list and 0 < len(results) <= 1024 and NativeProbe.available():
+        keys = ("id", "verdict", "reason")
+        if all(type(row) is dict and all(type(row.get(key)) is str for key in keys) for row in results):
+            native = native_projection("page-verify-result-table", [
+                {key: row[key] for key in keys} for row in results
+            ])
+            if native is not None:
+                return native
     lines = ["| item | verdict | reason |", "| --- | --- | --- |"]
     lines += [f"| {r['id']} | {r['verdict']} | {r['reason']} |" for r in results]
     return "\n".join(lines)

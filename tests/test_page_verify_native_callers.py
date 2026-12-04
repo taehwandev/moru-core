@@ -8,11 +8,37 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from test_page_verify import verify, verify_evidence
+from test_page_verify import verify, verify_evidence, verify_judging
 from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_projection_callers_send_only_admitted_rows_and_fall_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "page.ts").write_text("α\n\nω", encoding="utf-8")
+            (root / "secret.ts").write_text("excluded", encoding="utf-8")
+            cases = [
+                ("source-packet", lambda: verify.collect_source(root),
+                 [{"name": "page.ts", "lines": ["α", "", "ω"]}],
+                 "=== page.ts\n1: α\n2: \n3: ω"),
+                ("step-text", lambda: verify_judging.observation_step_text([
+                    {"label": "mobile-1", "seconds": 0.5, "text": "界" * 401, "overflowX": 0, "ignored": "x"},
+                ]), [{"label": "mobile-1", "seconds": "0.5", "text": "界" * 401, "overflow": "0"}],
+                 "- mobile-1 (0.5s): " + "界" * 400 + " [overflowX=0]"),
+                ("result-table", lambda: verify.render([
+                    {"id": "a", "verdict": "pass", "reason": "ok", "ignored": "x"},
+                ]), [{"id": "a", "verdict": "pass", "reason": "ok"}],
+                 "| item | verdict | reason |\n| --- | --- | --- |\n| a | pass | ok |"),
+            ]
+            for operation, call, rows, expected in cases:
+                for response, output in (({"text": "native"}, "native"), ({"text": []}, expected), (None, expected)):
+                    with (self.subTest(operation=operation, response=response),
+                          patch.object(verify.NativeProbe, "available", return_value=True),
+                          patch.object(verify.NativeProbe, "request", return_value=response) as request):
+                        self.assertEqual(output, call())
+                        request.assert_called_once_with("--completion-probe", f"page-verify-{operation}", {"rows": rows})
+
     def test_unverified_report_selects_rows_and_falls_back_on_invalid_plan(self):
         rows = [
             {"id": "first", "verdict": "fail", "basis": "unverified", "reason": "missed"},
