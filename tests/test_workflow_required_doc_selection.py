@@ -690,6 +690,32 @@ class RequiredDocMembershipTests(unittest.TestCase):
         self.assertNotIn(detail, selected)
         self.assertIn(needed, selected)
 
+    def test_exhausted_budget_does_not_resolve_any_optional_docs(self) -> None:
+        from workflow_route import REQUIRED_DOC_BUDGET_BYTES, _select_within_budget
+
+        for selected, spent in (([], REQUIRED_DOC_BUDGET_BYTES),
+                                (["selected"] * MAX_REQUIRED_DOCS, 0)):
+            with self.subTest(spent=spent), patch("workflow_route.resolve_guidance_docs") as resolve:
+                self.assertIs(
+                    _select_within_budget("bugfix", [["optional.md"]], selected, prespent_bytes=spent),
+                    selected,
+                )
+                resolve.assert_not_called()
+
+    def test_budget_crossing_keeps_the_document_and_skips_later_tiers(self) -> None:
+        from workflow_route import REQUIRED_DOC_BUDGET_BYTES, _select_within_budget
+
+        with patch("workflow_route.resolve_guidance_docs", side_effect=[[], ["first.md"]]) as resolve:
+            with patch("workflow_route.doc_size", return_value=2):
+                self.assertEqual(
+                    _select_within_budget(
+                        "bugfix", [["first.md"], ["later.md"]], [],
+                        prespent_bytes=REQUIRED_DOC_BUDGET_BYTES - 1,
+                    ),
+                    ["first.md"],
+                )
+            self.assertEqual(resolve.call_count, 2)
+
     def test_required_docs_carry_content_not_pointers(self) -> None:
         """The point of the change: mandatory reading must not be boilerplate."""
         route = resolve_docs("release", None, [], request_classified=True)

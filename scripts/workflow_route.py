@@ -1440,6 +1440,8 @@ def _select_within_budget(
 
     organization_bytes, organization_slots = _ORGANIZATION_PRESPENT.get()
     used = prespent_bytes + organization_bytes
+    if not tiers or len(selected) + organization_slots >= MAX_REQUIRED_DOCS or used >= REQUIRED_DOC_BUDGET_BYTES:
+        return selected
     generic_gate_docs = set(resolve_guidance_docs(ROOT, automatic_docs(command)))
 
     # Selection is a strict prefix of the priority order.  The budget *stops*
@@ -1483,12 +1485,12 @@ def _select_within_budget(
                 and command not in DETAIL_REQUIRED_COMMANDS[doc]
             ):
                 continue
-            if (len(selected) + organization_slots >= MAX_REQUIRED_DOCS
-                    or used >= REQUIRED_DOC_BUDGET_BYTES):
-                return selected
             size = doc_size(ROOT, doc)
             selected.append(doc)
             used += size
+            if (len(selected) + organization_slots >= MAX_REQUIRED_DOCS
+                    or used >= REQUIRED_DOC_BUDGET_BYTES):
+                return selected
     return selected
 
 
