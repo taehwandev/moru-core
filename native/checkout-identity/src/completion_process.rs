@@ -288,6 +288,9 @@ mod path_claim_filename;
 #[path = "path_claim_write.rs"]
 mod path_claim_write;
 
+#[path = "exhaustive_scope.rs"]
+mod exhaustive_scope;
+
 impl CompletionProcess {
     fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
         use moru_checkout_identity::CheckoutIdentity;
@@ -465,6 +468,11 @@ impl CompletionProcess {
             Some(operation @ ("marketing-funnel-stage" | "marketing-bot-score")) => {
                 marketing_decisions::probe(operation, &payload)
             }
+            Some(
+                operation @ ("exhaustive-worktree-porcelain"
+                | "exhaustive-merged-branches"
+                | "exhaustive-manifest-batch"),
+            ) => exhaustive_scope::decide(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),

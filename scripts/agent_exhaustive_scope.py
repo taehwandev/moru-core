@@ -1,11 +1,11 @@
 """Deterministic exhaustive-scope manifest and 4-state ledger for all/every/to-the-end runs.
 
 Owner: exhaustive-scope candidate enumeration and completion ledger (`exhaustive-manifest.json`).
-Allowed imports: Python standard library only.
+Allowed imports: Python standard library and `support.native_probe_transport`.
 Forbidden imports: network, provider SDKs, prompt-based authorization inference.
 Callers/tests: `agent_work_completion.work_completion_failures`, `agent_stop_continuation.continuation_reason`,
-`tests/test_agent_exhaustive_scope.py`.
-Verification: `python3 -m unittest tests.test_agent_exhaustive_scope`.
+`tests/test_agent_exhaustive_scope.py`, `tests/test_exhaustive_scope_native_callers.py`.
+Verification: `python3 -m unittest tests.test_agent_exhaustive_scope tests.test_exhaustive_scope_native_callers`.
 """
 
 from __future__ import annotations
@@ -15,8 +15,14 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
+
 MANIFEST_FILENAME = "exhaustive-manifest.json"
 VALID_STATUSES = ("unexamined", "verified_done", "preserved", "blocked")
+_NATIVE_MAX_STDOUT_BYTES = 262_144
+_NATIVE_MAX_ENTRIES = 4_096
+_NATIVE_MAX_ITEM_ID_BYTES = 1_024
+_NATIVE_MAX_STATUS_BYTES = 32
 EXHAUSTIVE_KEYWORDS = (
     "전부",
     "모두",
@@ -39,6 +45,68 @@ def is_exhaustive_request(text: str) -> bool:
     return any(keyword in normalized for keyword in EXHAUSTIVE_KEYWORDS)
 
 
+def _native_string_list(operation: str, payload: dict, key: str) -> list[str] | None:
+    try:
+        result = NativeProbe.request("--completion-probe", operation, payload)
+    except OSError:
+        return None
+    if result is None or set(result) != {key}:
+        return None
+    items = result[key]
+    if (
+        not isinstance(items, list)
+        or len(items) > _NATIVE_MAX_ENTRIES
+        or any(not isinstance(item, str) for item in items)
+    ):
+        return None
+    return items
+
+
+def _native_worktrees(stdout: str) -> list[str] | None:
+    if len(stdout.encode("utf-8")) > _NATIVE_MAX_STDOUT_BYTES:
+        return None
+    return _native_string_list("exhaustive-worktree-porcelain", {"stdout": stdout}, "worktrees")
+
+
+def _native_merged_branches(stdout: str) -> list[str] | None:
+    if len(stdout.encode("utf-8")) > _NATIVE_MAX_STDOUT_BYTES:
+        return None
+    return _native_string_list("exhaustive-merged-branches", {"stdout": stdout}, "branches")
+
+
+def _native_manifest_batch(items: dict, cap: int) -> list[str] | None:
+    if cap < 1 or cap > _NATIVE_MAX_ENTRIES or len(items) > _NATIVE_MAX_ENTRIES:
+        return None
+    entries: list[list[str]] = []
+    unexamined_ids: set[str] = set()
+    for item_id, entry in items.items():
+        if not isinstance(item_id, str) or len(item_id.encode("utf-8")) > _NATIVE_MAX_ITEM_ID_BYTES:
+            return None
+        if isinstance(entry, dict):
+            status = entry.get("status")
+            if isinstance(status, str):
+                if len(status.encode("utf-8")) > _NATIVE_MAX_STATUS_BYTES:
+                    return None
+                entries.append([item_id, status])
+                if status == "unexamined":
+                    unexamined_ids.add(item_id)
+    batch = _native_string_list(
+        "exhaustive-manifest-batch",
+        {"entries": entries, "limit": cap},
+        "batch",
+    )
+    if batch is None:
+        return None
+    expected_len = min(cap, len(unexamined_ids))
+    if (
+        len(batch) != expected_len
+        or any(item not in unexamined_ids for item in batch)
+        or len(set(batch)) != len(batch)
+    ):
+        return None
+    return batch
+
+
 def enumerate_worktrees(project: Path) -> list[str]:
     """Deterministically list linked (non-primary) worktrees for a git repository."""
     proc = subprocess.run(
@@ -50,6 +118,9 @@ def enumerate_worktrees(project: Path) -> list[str]:
     )
     if proc.returncode != 0:
         return []
+    native = _native_worktrees(proc.stdout)
+    if native is not None:
+        return native
     paths: list[str] = []
     for line in proc.stdout.splitlines():
         if line.startswith("worktree "):
@@ -72,6 +143,9 @@ def enumerate_merged_branches(project: Path) -> list[str]:
     if proc.returncode != 0:
         return []
     protected = {"main", "master"}
+    native = _native_merged_branches(proc.stdout)
+    if native is not None:
+        return [branch for branch in native if branch not in protected]
     branches: list[str] = []
     for raw in proc.stdout.splitlines():
         line = raw.strip()
@@ -203,6 +277,12 @@ def next_batch(evidence: Path, limit: int | None = None) -> list[str]:
     if data is None:
         return []
     cap = max(1, int(limit or data.get("batch_size") or 4))
+    try:
+        native = _native_manifest_batch(data["items"], cap)
+    except UnicodeEncodeError:
+        native = None
+    if native is not None:
+        return native
     return [
         item_id
         for item_id, entry in data["items"].items()
