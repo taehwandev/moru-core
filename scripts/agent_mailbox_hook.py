@@ -20,7 +20,7 @@ import json
 import sys
 from pathlib import Path
 
-_RUNTIMES = ("claude", "codex")
+_RUNTIMES = ("claude", "codex", "antigravity", "grok")
 _CONTINUITY_SOURCE = (Path(__file__).resolve().parents[1] / "common" / "skills"
                       / "agent-operating-skill" / "SKILL.md")
 _CONTINUITY_HEADING = "## Live Session Continuity\n"
@@ -138,6 +138,20 @@ def _deliver(payload: dict, runtime: str) -> int:
         packets = delivery.claim()
     except (OSError, ValueError, RuntimeError):
         packets = []  # A mailbox failure must not suppress changed guidance.
+    sibling_deliveries: list[tuple[object, list[dict]]] = []
+    try:
+        from agent_mailbox_delivery import SessionDelivery
+        from agent_shared_memory_bridge import resolve_group_and_siblings
+        _, siblings = resolve_group_and_siblings(delivery.project)
+        for sib in siblings:
+            sib_delivery = SessionDelivery(sib, runtime, delivery.session_id)
+            sib_delivery.acknowledge()
+            sib_packets = sib_delivery.claim()
+            if sib_packets:
+                sibling_deliveries.append((sib_delivery, sib_packets))
+                packets.extend(sib_packets)
+    except Exception:  # noqa: BLE001 - sibling lookup must never suppress primary delivery
+        pass
     blocks = (
         ([guidance] if guidance else [])
         + ([lead_text] if lead_text else [])
@@ -159,8 +173,45 @@ def _deliver(payload: dict, runtime: str) -> int:
             atomic_write_json(guidance_path, {"sha256": digest})
         except (OSError, ValueError, RuntimeError):
             pass  # Retry next prompt rather than claim delivery before output.
-    delivery.mark_delivered([str(packet["message_id"]) for packet in packets])
+    primary_ids = [
+        str(p["message_id"]) for p in packets
+        if not any(p in sib_pkts for _, sib_pkts in sibling_deliveries)
+    ]
+    if primary_ids:
+        delivery.mark_delivered(primary_ids)
+    for sib_delivery, sib_packets in sibling_deliveries:
+        sib_delivery.mark_delivered([str(p["message_id"]) for p in sib_packets])
     return 0
+
+
+def deliver_mailbox_text(project: Path | None, runtime: str, session_id: str) -> str:
+    """Zero-overhead helper for AGY/Grok adapters: returns formatted pending mailbox text or ''."""
+    if project is None or not session_id or runtime not in _RUNTIMES:
+        return ""
+    try:
+        from agent_mailbox_delivery import SessionDelivery
+        from agent_shared_memory_bridge import resolve_group_and_siblings
+        resolved = _project(str(project)) or project
+        targets = [resolved]
+        _, siblings = resolve_group_and_siblings(resolved)
+        targets.extend(siblings)
+        all_packets: list[dict] = []
+        claimed_by_delivery: list[tuple[SessionDelivery, list[dict]]] = []
+        for target in targets:
+            d = SessionDelivery(target, runtime, session_id)
+            d.acknowledge()
+            pkts = d.claim()
+            if pkts:
+                all_packets.extend(pkts)
+                claimed_by_delivery.append((d, pkts))
+        if not all_packets:
+            return ""
+        text = _context(all_packets)
+        for d, pkts in claimed_by_delivery:
+            d.mark_delivered([str(p["message_id"]) for p in pkts])
+        return text
+    except Exception:  # noqa: BLE001 - mailbox must never break prompt delivery
+        return ""
 
 
 def acknowledge(payload: dict, runtime: str) -> int:

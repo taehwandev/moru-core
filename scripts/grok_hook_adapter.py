@@ -109,10 +109,16 @@ def prompt_guidance(payload: dict) -> str:
         lead_text = deliver_lead_guidance(Path(cwd), sid, prompt) if cwd else ""
     except Exception:  # noqa: BLE001 - lead guidance must never break route delivery
         lead_text = ""
-    if not route and not lead_text:
+    try:
+        from agent_mailbox_hook import deliver_mailbox_text
+
+        mailbox_text = deliver_mailbox_text(Path(cwd), RUNTIME, sid) if (cwd and sid) else ""
+    except Exception:  # noqa: BLE001 - mailbox must never break route delivery
+        mailbox_text = ""
+    if not route and not lead_text and not mailbox_text:
         return ""
     unchanged = UNCHANGED_NOTE in route
-    if unchanged and not prompt.strip() and not lead_text:
+    if unchanged and not prompt.strip() and not lead_text and not mailbox_text:
         return ""
     entry = run_script("agent-entry.py", ["--runtime", RUNTIME, "--cwd", cwd, "--no-default-search-roots",
                                           "--request", prompt], "", cwd).strip()
@@ -121,7 +127,7 @@ def prompt_guidance(payload: dict) -> str:
         if entry and sid and entry_already_delivered(sid, entry):
             entry = ""
     base = "" if unchanged else route
-    parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text) if part]
+    parts = [part for part in (base, f"## Project entry\n{entry}" if entry else "", lead_text, mailbox_text) if part]
     return "\n\n".join(parts).strip()
 
 
