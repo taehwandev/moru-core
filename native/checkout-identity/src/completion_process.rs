@@ -2,6 +2,9 @@
 //! Allowed: existing source guard, completion owners, receipt identity, std/JSON.
 //! Forbidden: shells, providers, policy/state writes or public authority.
 //! Callers/tests: thin completion adapter; native completion and bundle tests.
+#[path = "agent_input_normalizer.rs"]
+mod agent_input_normalizer;
+
 use crate::pending_publication_partition::PendingPublicationPartition;
 use crate::pending_publication_status::PendingPublicationStatus;
 use crate::publication_evidence::PublicationEvidence;
@@ -440,6 +443,10 @@ impl CompletionProcess {
             return Self::write_encoded(PendingPublicationReceipt::encode(payload));
         }
         let result = match args[1].to_str() {
+            Some(
+                operation @ ("input-normalizer-intent-slug"
+                | "input-normalizer-decision-source-alias"),
+            ) => agent_input_normalizer::probe(operation, &payload),
             Some(
                 operation @ ("page-verify-basic-results"
                 | "page-verify-floor-results"
