@@ -1789,6 +1789,23 @@ class WorkerResultStatusTests(unittest.TestCase):
     def _handoff(self, root: Path) -> dict[str, str]:
         return {"preflight_evidence": str(root / ".moru" / "preflight.json")}
 
+    def test_packet_status_probe_receives_only_admitted_fields(self) -> None:
+        from workflow_dispatch_handoff import build_worker_result_packet
+
+        with tempfile.TemporaryDirectory() as temp_dir, patch(
+            "workflow_dispatch_handoff.NativeProbe.request", return_value={"status": "needs_inspection"}
+        ) as probe:
+            packet = build_worker_result_packet(
+                self._handoff(Path(temp_dir)),
+                returncode=0,
+                raw_output=json.dumps({"status": "unadmitted worker text"}),
+            )
+        probe.assert_called_once_with("--completion-probe", "dispatch-packet-status", {
+            "status": "needs_inspection", "failed": False, "malformed": False, "blocked": False,
+        })
+        self.assertEqual("needs_inspection", packet["status"])
+        self.assertIn("unadmitted worker text", packet["blockers"][0])
+
     def test_zero_exit_without_a_contract_status_needs_inspection(self) -> None:
         from workflow_dispatch_handoff import build_worker_result_packet
 

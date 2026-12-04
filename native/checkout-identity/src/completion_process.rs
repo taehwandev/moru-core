@@ -29,6 +29,8 @@ mod pending_publication_packet;
 mod review_doc_metadata;
 #[path = "app_worker_availability.rs"]
 mod app_worker_availability;
+#[path = "dispatch_result_projection.rs"]
+mod dispatch_result_projection;
 #[path = "dispatch_verification_probe.rs"]
 mod dispatch_verification_probe;
 #[path = "stage_timing_json.rs"]
@@ -479,6 +481,9 @@ impl CompletionProcess {
                 | "exhaustive-manifest-batch"),
             ) => exhaustive_scope::decide(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
+            Some(operation @ ("dispatch-packet-status" | "dispatch-recovery-message")) => {
+                dispatch_result_projection::project(operation, &payload)
+            }
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
             Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),

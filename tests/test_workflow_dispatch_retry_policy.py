@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -14,6 +16,21 @@ from workflow_dispatch_retry import WorkerOutcome, read_worker_outcome, recovery
 
 
 class RetryPolicyTests(unittest.TestCase):
+    def test_prepared_recovery_messages_match_rust_and_admit_only_known_actions(self):
+        rust = (ROOT / "native/checkout-identity/src/dispatch_result_projection.rs").read_text()
+        messages = dict(
+            (action, json.loads(message))
+            for action, message in re.findall(r'^        "([a-z_]+)" => (".*"),$', rust, re.M)
+        )
+        self.assertEqual(8, len(messages))
+        with patch("workflow_dispatch_retry.NativeProbe.request", return_value=None) as probe:
+            for action, message in messages.items():
+                self.assertEqual(message, recovery_message(action))
+                probe.assert_called_with("--completion-probe", "dispatch-recovery-message", {"action": action})
+            probe.reset_mock()
+            self.assertTrue(recovery_message("unadmitted diagnostic").startswith("unadmitted diagnostic:"))
+            probe.assert_not_called()
+
     def test_success_does_not_read_or_reinterpret_old_errors(self):
         self.assertEqual("complete", read_worker_outcome(0, Path("missing.log")).action)
 

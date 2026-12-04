@@ -10,6 +10,7 @@ from agent_execution_capsule import capsule_path_for_evidence
 from agent_gate_evidence import gate_evidence_path_for_preflight
 from agent_review_findings import normalize_findings as _normalize_review_findings
 from agent_worker_evidence import create_worker_reservation, worker_reservation_matches
+from support.native_probe_transport import NativeProbe
 from workflow_dispatch_verification import CALLER_REPORT, PROCESS_COMPLETION
 
 WORKER_RESULT_SCHEMA = "worker_result_v1"
@@ -570,13 +571,6 @@ def build_worker_result_packet(
     parsed = _parse_worker_json(text)
     normalized_findings, malformed_findings = _safe_worker_findings(parsed)
     raw_status = str(parsed.get("status") or "")
-    if returncode != 0:
-        status = "blocked"
-    elif raw_status in WORKER_RESULT_STATUSES:
-        status = raw_status
-    else:
-        status = "needs_inspection"
-
     raw_summary = str(parsed.get("summary") or text or f"worker exited with code {returncode}").strip()
     spilled = malformed_findings or len(text.encode("utf-8")) > MAX_WORKER_SUMMARY_BYTES or len(raw_summary.encode("utf-8")) > MAX_WORKER_SUMMARY_BYTES
     if spilled and text and not from_stream_log:
@@ -590,7 +584,6 @@ def build_worker_result_packet(
         else []
     )
     if malformed_findings:
-        status = 'needs_inspection'
         blockers.append('ambiguous finding identities; inspect the retained worker output')
     if len(blockers) > MAX_WORKER_BLOCKERS:
         # Never drop a blocker silently: name the remainder and keep the full text locally.
@@ -603,14 +596,13 @@ def build_worker_result_packet(
             details_path.write_text(text + "\n", encoding="utf-8")
     if returncode != 0 and not blockers:
         blockers = [f"worker exited with code {returncode}"]
+    status = _packet_status(raw_status, returncode != 0, malformed_findings, bool(blockers))
     if status == "needs_inspection" and not blockers:
         blockers = [
             f"worker status {raw_status!r} is not a {WORKER_RESULT_SCHEMA} status"
             if raw_status
             else f"worker returned no {WORKER_RESULT_SCHEMA} status"
         ]
-    if status == "ok" and blockers:
-        status = "blocked"
     changed_raw = parsed.get("changed_paths")
     changed_paths = (
         [_utf8_truncate(str(item), 160) for item in changed_raw[:25]]
@@ -649,6 +641,20 @@ def build_worker_result_packet(
     _check_no_symlink(result_path)
     result_path.write_text(serialized + "\n", encoding="utf-8")
     return packet
+
+
+def _packet_status(raw_status: str, failed: bool, malformed: bool, blocked: bool) -> str:
+    admitted = raw_status if raw_status in WORKER_RESULT_STATUSES else "needs_inspection"
+    result = NativeProbe.request("--completion-probe", "dispatch-packet-status", {
+        "status": admitted, "failed": failed, "malformed": malformed, "blocked": blocked,
+    })
+    if result is not None and set(result) == {"status"} and result["status"] in WORKER_RESULT_STATUSES:
+        return result["status"]
+    if malformed:
+        return "needs_inspection"
+    if failed or (admitted == "ok" and blocked):
+        return "blocked"
+    return admitted
 
 
 def _safe_worker_findings(parsed):
