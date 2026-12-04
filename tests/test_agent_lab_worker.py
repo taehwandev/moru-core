@@ -56,12 +56,13 @@ elif "session" in args and "list" in args and os.environ.get("FAKE_ADE_SCRIPT"):
     print(json.dumps(rows))
 elif "session" in args and "list" in args and idle_mode:
     sent = any("send" in c["args"] for c in log["calls"])
-    rows = [{"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude", "taskId": "task",
+    lab_task = os.environ.get("FAKE_ADE_LAB_TASK", "task")
+    rows = [{"sessionId": "lab-1", "lab": True, "runId": "run-7", "agent": "claude", "taskId": lab_task,
              "taskTitle": "T", "state": "busy" if sent else "idle", "reply": "OLD"},
             {"sessionId": "mine", "lab": True, "runId": "run-user", "agent": "claude", "taskId": "task",
              "taskTitle": "T", "state": "idle", "reply": "x"}]
     if full:
-        rows += [{"sessionId": f"s{i}", "taskId": "task", "taskTitle": "T"} for i in range(4)]
+        rows += [{"sessionId": f"s{i}", "taskId": "task", "taskTitle": "T"} for i in range(4 + (lab_task != "task"))]
     print(json.dumps(rows))
 elif "session" in args and "list" in args and full:
     print(json.dumps([{"sessionId": f"s{i}", "taskId": "task", "taskTitle": "배포 확인"} for i in range(6)]))
@@ -99,6 +100,7 @@ class LabWorkerTests(unittest.TestCase):
         os.environ.pop("MORU_LAB_WORKER_HOME", None)
         os.environ.pop("FAKE_ADE_IDLE", None)
         os.environ.pop("FAKE_ADE_FULL", None)
+        os.environ.pop("FAKE_ADE_LAB_TASK", None)
         os.environ.pop("FAKE_ADE_TASKS", None)
         for name in ("FAKE_ADE_OLD_APP", "FAKE_ADE_WHOLE", "FAKE_ADE_CUT", "FAKE_ADE_CLOSE_FAILS",
                      "FAKE_ADE_SCRIPT", "FAKE_ADE_SENT_RUN"):
@@ -335,6 +337,17 @@ class LabWorkerTests(unittest.TestCase):
         run_id, reused = worker.start_or_reuse(context, "claude", "디스크 용량 정리 스크립트 작성", None)
         self.assertEqual((run_id, reused), ("run-7", True))
         self.assertFalse(any("create" in c["args"] for c in self.calls()), "no continuation Task")
+
+    def test_a_full_task_reuses_its_idle_lab_waiting_in_a_continuation_task(self) -> None:
+        os.environ["FAKE_ADE_IDLE"] = "1"
+        os.environ["FAKE_ADE_FULL"] = "1"
+        os.environ["FAKE_ADE_LAB_TASK"] = "task-2"
+        self._remember("블로그 글 교정")
+        context = worker._context(self.env)
+        run_id, reused = worker.start_or_reuse(context, "claude", "디스크 용량 정리 스크립트 작성", None)
+        self.assertEqual((run_id, reused), ("run-7", True), "the idle Lab in 'Title (2)' is reused")
+        self.assertFalse(any("run" in c["args"] and "task" in c["args"] for c in self.calls()), "no new Lab")
+        self.assertFalse(any("create" in c["args"] for c in self.calls()), "no new continuation Task")
 
     def test_another_runtime_or_model_or_fresh_is_not_reused(self) -> None:
         os.environ["FAKE_ADE_IDLE"] = "1"

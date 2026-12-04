@@ -170,13 +170,15 @@ class _Registry:
 
 def _reusable_from_rows(rows: list[dict], task_id: str, registry: _Registry, runtime: str, model: str | None,
                         folder: str | None, *, runtime_only: bool = False) -> list[tuple[str, dict]]:
-    """Finished Labs this worker opened in `task_id`, still open and idle (never user-opened Labs, terminals, or
-    one-off Labs). When `runtime_only` is False, matches runtime, model and folder; when True, matches runtime only."""
+    """Finished Labs this worker opened, still open and idle (never user-opened Labs, terminals, or one-off Labs), in
+    `task_id` or in any other Task of the project: a full Task sends new Labs to its continuation "Title (n)", and those
+    idle Labs must be reused instead of opening more. When `runtime_only` is False, matches runtime, model and folder;
+    when True, matches runtime only."""
 
     open_ids = {row.get("runId") for row in rows if row.get("runId")}
     for gone in [run_id for run_id in registry.labs if run_id not in open_ids]:
         del registry.labs[gone]
-    idle = {row.get("runId") for row in rows if row.get("taskId") == task_id and row.get("lab")
+    idle = {row.get("runId") for row in rows if row.get("lab")
             and row.get("state") == "idle" and not row.get("typing") and row.get("runId")}
     matched: list[tuple[str, dict]] = []
     for run_id, lab in registry.labs.items():
