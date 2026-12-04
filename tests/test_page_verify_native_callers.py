@@ -6,13 +6,39 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
-from test_page_verify import verify, verify_evidence
+from test_page_verify import verify, verify_evidence, verify_judging
 from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_projection_callers_send_only_admitted_rows_and_fall_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "page.ts").write_text("α\n\nω", encoding="utf-8")
+            (root / "secret.ts").write_text("excluded", encoding="utf-8")
+            cases = [
+                ("source-packet", lambda: verify.collect_source(root),
+                 [{"name": "page.ts", "lines": ["α", "", "ω"]}],
+                 "=== page.ts\n1: α\n2: \n3: ω"),
+                ("step-text", lambda: verify_judging.observation_step_text([
+                    {"label": "mobile-1", "seconds": 0.5, "text": "界" * 401, "overflowX": 0, "ignored": "x"},
+                ]), [{"label": "mobile-1", "seconds": "0.5", "text": "界" * 401, "overflow": "0"}],
+                 "- mobile-1 (0.5s): " + "界" * 400 + " [overflowX=0]"),
+                ("result-table", lambda: verify.render([
+                    {"id": "a", "verdict": "pass", "reason": "ok", "ignored": "x"},
+                ]), [{"id": "a", "verdict": "pass", "reason": "ok"}],
+                 "| item | verdict | reason |\n| --- | --- | --- |\n| a | pass | ok |"),
+            ]
+            for operation, call, rows, expected in cases:
+                for response, output in (({"text": "native"}, "native"), ({"text": []}, expected), (None, expected)):
+                    with (self.subTest(operation=operation, response=response),
+                          patch.object(verify.NativeProbe, "available", return_value=True),
+                          patch.object(verify.NativeProbe, "request", return_value=response) as request):
+                        self.assertEqual(output, call())
+                        request.assert_called_once_with("--completion-probe", f"page-verify-{operation}", {"rows": rows})
+
     def test_unverified_report_selects_rows_and_falls_back_on_invalid_plan(self):
         rows = [
             {"id": "first", "verdict": "fail", "basis": "unverified", "reason": "missed"},
@@ -228,12 +254,19 @@ class OfflineProbeCallerTests(unittest.TestCase):
         ]
         for reply in ({"flags": [True, False, True]}, None, {"flags": [True]}, {"flags": [True, 0, True]}):
             with (self.subTest(reply=reply),
-                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", side_effect=[None, reply]) as request):
                 self.assertEqual(expected, verify.judge_loaded(
                     items, evidence, {}, ask=lambda *args, **kwargs: json.dumps(answers)))
-                request.assert_called_once_with("--completion-probe", "page-verify-citation-flags", {
-                    "labels": ["initial"], "has_timeline": False, "citations": ["initial", "never captured", None],
-                })
+                self.assertEqual(request.call_args_list, [
+                    call("--completion-probe", "page-verify-step-text", {
+                        "rows": [{"label": "initial", "seconds": "0", "text": "", "overflow": None}],
+                    }),
+                    call("--completion-probe", "page-verify-citation-flags", {
+                        "labels": ["initial"], "has_timeline": False,
+                        "citations": ["initial", "never captured", None],
+                    }),
+                ])
 
     def test_blocking_flags_keep_original_rows_and_ignore_unverified_checks(self):
         rows = [{"id": "visible", "verdict": "fail"},

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from itertools import chain
 import os
 import re
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 from support.native_probe_transport import NativeProbe
 from verify_backend import chat
 from verify_checklist import parse_array
-from verify_evidence import native_flags, native_rows
+from verify_evidence import native_flags, native_projection, native_rows
 
 JUDGE_MODEL = os.environ.get("MORU_VERIFY_JUDGE_MODEL", "openai/gpt-5.4")
 VERDICTS = {"pass", "fail", "unobserved"}
@@ -126,6 +127,31 @@ def timeline_text(evidence: dict) -> str:
     return "\n".join(spread(lines, 70)) or "(none)"
 
 
+def observation_step_text(steps: list[dict]) -> str:
+    if type(steps) is list and 0 < len(steps) <= 1024 and NativeProbe.available():
+        rows = []
+        for step in steps:
+            if type(step) is not dict:
+                break
+            label, seconds, text = step.get("label"), step.get("seconds"), step.get("text", "")
+            if type(label) is not str or type(seconds) not in (int, float) or type(text) is not str:
+                break
+            overflow = step.get("overflowX") if label.startswith("mobile-") else None
+            if label.startswith("mobile-") and type(overflow) not in (int, float):
+                break
+            rows.append({"label": label, "seconds": str(seconds), "text": text,
+                         "overflow": None if overflow is None else str(overflow)})
+        else:
+            native = native_projection("page-verify-step-text", rows)
+            if native is not None:
+                return native
+    return "\n".join(
+        f"- {step['label']} ({step['seconds']}s): {step.get('text', '')[:400]}"
+        + (f" [overflowX={step['overflowX']}]" if step['label'].startswith("mobile-") else "")
+        for step in steps
+    )
+
+
 def judge_loaded(items: list[dict], evidence: dict, images: dict[str, str], *, ask=chat) -> list[dict]:
     steps = evidence.get("steps", [])
     text = JUDGE_PROMPT.format(
@@ -133,8 +159,7 @@ def judge_loaded(items: list[dict], evidence: dict, images: dict[str, str], *, a
         console=json.dumps(evidence.get("consoleErrors", [])),
         failed=json.dumps([r for r in evidence.get("failedRequests", []) if "favicon" not in r.get("url", "")]),
         primary=json.dumps(evidence.get("primaryAction")),
-        steps="\n".join(f"- {s['label']} ({s['seconds']}s): {s.get('text', '')[:400]}"
-                        + (f" [overflowX={s['overflowX']}]" if s['label'].startswith('mobile-') else "") for s in steps)
+        steps=observation_step_text(steps)
         + "\nTIMELINE:\n" + timeline_text(evidence))
     content: list[dict] = [{"type": "text", "text": text}]
     if any("screenshots" in i.get("evidence", []) for i in items):
@@ -217,18 +242,37 @@ def collect_source(project: Path) -> str:
 
     skip = {"node_modules", "dist", "build", "out", ".git", ".moru", "tests", "test", "coverage"}
     root = project.resolve()
+
+    def admitted():
+        for path in source_candidates(project):
+            relative = path.relative_to(project)
+            if (path.suffix not in SOURCE_SUFFIXES or path.is_symlink() or not path.is_file() or skip & set(relative.parts)
+                    or ".test." in path.name or ".spec." in path.name or SECRET_NAME.search(path.name)
+                    or not path.resolve().is_relative_to(root)):
+                continue
+            yield {"name": str(relative), "lines": path.read_text(errors="ignore").splitlines()}
+
+    files = admitted()
+    if NativeProbe.available():
+        batch, size = [], 0
+        for file in files:
+            batch.append(file)
+            size += len(file["name"]) + sum(len(line) + 1 for line in file["lines"])
+            if len(batch) > 1024 or size > 400_000:
+                break
+        else:
+            native = native_projection("page-verify-source-packet", batch)
+            if native is not None:
+                return native
+        files = chain(batch, files)
+
     chunks, total = [], 0
-    for path in source_candidates(project):
-        relative = path.relative_to(project)
-        if (path.suffix not in SOURCE_SUFFIXES or path.is_symlink() or not path.is_file() or skip & set(relative.parts)
-                or ".test." in path.name or ".spec." in path.name or SECRET_NAME.search(path.name)
-                or not path.resolve().is_relative_to(root)):
-            continue
-        body = "\n".join(f"{n + 1}: {line}" for n, line in enumerate(path.read_text(errors="ignore").splitlines()))
+    for file in files:
+        body = "\n".join(f"{n + 1}: {line}" for n, line in enumerate(file["lines"]))
         if total + len(body) > SOURCE_LIMIT:
             continue
         total += len(body)
-        chunks.append(f"=== {relative}\n{body}")
+        chunks.append(f"=== {file['name']}\n{body}")
     return "\n".join(chunks)
 
 

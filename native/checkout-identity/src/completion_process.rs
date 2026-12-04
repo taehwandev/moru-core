@@ -469,7 +469,10 @@ impl CompletionProcess {
                 | "page-verify-failure-lines"
                 | "page-verify-menu-coverage"
                 | "page-verify-pointer-occlusion"
-                | "page-verify-unverified-plan"),
+                | "page-verify-unverified-plan"
+                | "page-verify-source-packet"
+                | "page-verify-step-text"
+                | "page-verify-result-table"),
             ) => crate::page_verify_offline::probe(operation, &payload),
             Some(
                 operation @ ("grok-session-totals"
