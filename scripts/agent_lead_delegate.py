@@ -2,7 +2,7 @@
 reads those delegations back for `inbox-done` and `wait`.
 
 Owner: cross-project delegation files under `<project>/.moru/hq/delegations/` (delreq-*.json written here; Moru Control
-writes .processed/.failed/.done). Allowed imports: standard library, agent_sub_run (its file contract and helpers).
+writes .processed/.failed/.done). Allowed imports: standard library, agent_sub_run and the bounded native probe transport.
 Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never starts an agent.
 Callers/tests: agent_sub_run.py (delegate, inbox-done), agent_lead_handoff.py (wait); tests/test_agent_sub_run.py.
 Verification: python3 -m pytest tests/test_agent_sub_run.py.
@@ -16,6 +16,22 @@ from pathlib import Path
 from typing import Any
 
 import agent_sub_run as sub
+from support.native_probe_transport import NativeProbe
+
+
+def _matching_rows(rows: list[list[bool | None]]) -> list[int]:
+    if not rows:
+        return []
+    reply = NativeProbe.request("--completion-probe", "hq-delegation-status", {"rows": rows})
+    indices = reply.get("indices") if reply and set(reply) == {"indices"} else None
+    if (isinstance(indices, list)
+            and all(type(index) is int and 0 <= index < len(rows) for index in indices)
+            and indices == sorted(set(indices))):
+        return indices
+    return [
+        index for index, row in enumerate(rows)
+        if next((match for match in row if match is not None), False)
+    ]
 
 
 def delegations(project: Path, item_id: str) -> list[dict[str, Any]]:
@@ -24,6 +40,8 @@ def delegations(project: Path, item_id: str) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     if not folder.is_dir() or folder.is_symlink():
         return found
+    records = []
+    matches = []
     stems = sorted({path.name.split(".")[0] for path in folder.glob("delreq-*.json")})
     for stem in stems:
         if (folder / f"{stem}.failed.json").exists():
@@ -31,9 +49,13 @@ def delegations(project: Path, item_id: str) -> list[dict[str, Any]]:
         done = sub._read(folder / f"{stem}.done.json")
         processed = sub._read(folder / f"{stem}.processed.json")
         request = sub._read(folder / f"{stem}.json")
-        source = done or processed or request or {}
-        if source.get("parentInboxId") != item_id:
-            continue
+        records.append((stem, done, processed, request))
+        matches.append([
+            record.get("parentInboxId") == item_id if record else None
+            for record in (done, processed, request)
+        ])
+    for index in _matching_rows(matches):
+        stem, done, processed, request = records[index]
         if done:
             found.append({
                 "delId": stem,

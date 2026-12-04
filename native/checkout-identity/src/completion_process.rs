@@ -57,6 +57,8 @@ mod hq_decision_cli;
 mod hq_report_replace;
 #[path = "hq_lead_wait_observe.rs"]
 mod hq_lead_wait_observe;
+#[path = "hq_delegation_status.rs"]
+mod hq_delegation_status;
 #[path = "skill_backlog.rs"]
 mod skill_backlog;
 #[path = "skill_catalog.rs"]
@@ -517,6 +519,7 @@ impl CompletionProcess {
             Some("runtime-adapter-validate") => runtime_adapter_validation::validate(&payload),
             Some("finish-ambiguity-evidence") => finish_evidence_phrases::missing(&payload, 1),
             Some("finish-alignment-evidence") => finish_evidence_phrases::missing(&payload, 4),
+            Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
                 skill_curator_probe::project(operation, &payload)

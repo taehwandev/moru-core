@@ -569,6 +569,46 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertIn("cannot start an agy sub run", err.getvalue())
 
+    def test_live_delegation_status_batches_only_match_flags_and_preserves_precedence(self):
+        import agent_lead_delegate as delegate
+
+        folder = self.hq / "delegations"
+        folder.mkdir(parents=True)
+        parent = {"parentInboxId": "leadreq-parent"}
+        other = {"parentInboxId": "leadreq-other"}
+        records = {
+            "delreq-z.json": {**parent, "to": "pending-target", "brief": "private brief"},
+            "delreq-y.json": parent,
+            "delreq-y.failed.json": {},
+            "delreq-d.done.json": other,
+            "delreq-d.processed.json": parent,
+            "delreq-c.done.json": {},
+            "delreq-c.processed.json": {**parent, "targetServiceId": "running-target"},
+            "delreq-b.processed.json": other,
+            "delreq-b.json": parent,
+            "delreq-a.done.json": {**parent, "summary": "private summary"},
+            "delreq-a.processed.json": {**other, "targetServiceId": "done-target"},
+        }
+        for name, record in records.items():
+            (folder / name).write_text(json.dumps(record), encoding="utf-8")
+        with patch.object(NativeProbe, "request", return_value=None):
+            expected = delegate.delegations(self.project, "leadreq-parent")
+        self.assertEqual(
+            [("delreq-a", "done"), ("delreq-c", "running"), ("delreq-z", "pending")],
+            [(row["delId"], row["state"]) for row in expected],
+        )
+        self.assertEqual(expected[0]["serviceId"], "done-target")
+        self.assertEqual(expected[0]["summary"], "private summary")
+        with patch.object(NativeProbe, "request", return_value={"indices": [0, 2, 4]}) as probe:
+            self.assertEqual(delegate.delegations(self.project, "leadreq-parent"), expected)
+        probe.assert_called_once_with(
+            "--completion-probe", "hq-delegation-status",
+            {"rows": [[True, False, None], [None, False, True], [None, True, None],
+                      [False, True, None], [None, None, True]]},
+        )
+        with patch.object(NativeProbe, "request", return_value={"indices": [False]}):
+            self.assertEqual(delegate.delegations(self.project, "leadreq-parent"), expected)
+
     def test_delegate_writes_request_waits_for_project_and_records_projects_on_inbox_done(self):
         import agent_lead_handoff as handoff
         self.inbox_item("leadreq-parent")
