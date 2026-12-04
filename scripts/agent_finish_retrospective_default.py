@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
+
 from agent_gate_evidence import (
     GateEvidenceAccessError,
     merge_gate_evidence_from_ledger,
@@ -78,8 +80,13 @@ def derive_retrospective_default(evidence_path: Path) -> str:
 
 def friction_summary(evidence: Path) -> str:
     """Read only the prior, instrumented calls in this run; absent telemetry is unknown."""
+    path = evidence.with_name("timings.jsonl")
+    result = NativeProbe.request("--completion-probe", "finish-friction-report", {"path": str(path)})
+    if (result is not None and set(result) == {"failures"}
+            and type(result["failures"]) is int and 0 <= result["failures"] <= 1024 * 1024):
+        return f"Run friction before this call: recorded hook failures={result['failures']}"
     try:
-        with evidence.with_name("timings.jsonl").open(encoding="utf-8") as rows:
+        with path.open(encoding="utf-8") as rows:
             failures = sum(json.loads(line)["status"] == "FAIL" for line in rows)
     except (OSError, ValueError, KeyError, TypeError):
         return "Run friction before this call: hook failure count unavailable"

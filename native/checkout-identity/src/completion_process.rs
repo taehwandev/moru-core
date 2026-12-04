@@ -71,6 +71,8 @@ mod marketing_decisions;
 mod skill_curator_probe;
 #[path = "hq_report_run_id.rs"]
 mod hq_report_run_id;
+#[path = "finish_report_output.rs"]
+mod finish_report_output;
 #[path = "hq_report_assembly.rs"]
 mod hq_report_assembly;
 #[path = "hq_report_encoding.rs"]
@@ -554,6 +556,11 @@ impl CompletionProcess {
             Some("figma-flow-tree") => crate::figma_process::FigmaProcess::flow_tree(&payload, &root),
             Some("figma-validate-cli") => crate::figma_process::FigmaProcess::probe(&payload, &root),
             Some("hq-report-run-id") => hq_report_run_id::HqReportRunId::resolve(&payload),
+            Some(
+                operation @ ("finish-console-report"
+                | "finish-friction-report"
+                | "hq-finish-from-signals"),
+            ) => finish_report_output::probe(operation, &payload),
             Some("hq-finish-assemble") => hq_report_assembly::assemble(&payload, false),
             Some("hq-decision-assemble") => hq_report_assembly::assemble(&payload, true),
             Some("skill-bundle-links") => skill_bundle_links::payload(&payload),
