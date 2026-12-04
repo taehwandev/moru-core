@@ -86,6 +86,27 @@ class NodeRelationExpansionTest(unittest.TestCase):
             set(graph_required_docs(matches)),
         )
 
+    def test_required_projection_sends_only_admitted_relation_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = self._project(directory)
+            matches = expand_required_doc_matches(root, ["kmp/nodes/shell.md"])
+        matches.insert(1, {"path": "advisory.md", "relation": "markdown:link"})
+        matches.append(matches[0])
+        with patch("workflow_doc_graph.NativeProbe.request", return_value=None):
+            expected = graph_required_docs(matches)
+        self.assertEqual(len(expected), 2)
+        with patch("workflow_doc_graph.NativeProbe.request", return_value={"rows": [0, 2, 3]}) as probe:
+            self.assertEqual(graph_required_docs(matches), expected)
+        probe.assert_called_once_with("--workflow-query-probe", "doc-graph-required-rows", {
+            "promoting": [True, False, True, True],
+        })
+        for rows in ([True], [0, 9], [2, 0], [0, 0]):
+            with patch("workflow_doc_graph.NativeProbe.request", return_value={"rows": rows}):
+                self.assertEqual(graph_required_docs(matches), expected)
+        with patch("workflow_doc_graph.NativeProbe.request") as probe:
+            self.assertEqual(graph_required_docs(iter(matches)), expected)
+            probe.assert_not_called()
+
     def test_verification_node_is_promoted_only_for_review_work(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = self._project(directory)
