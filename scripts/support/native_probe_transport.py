@@ -47,6 +47,7 @@ def _process_environment(protocol, operation):
         "input-normalizer-intent-slug", "input-normalizer-decision-source-alias",
         "review-doc-path-roles", "review-doc-frontmatter",
         "app-worker-available", "skill-backlog-summary", "stage-timing-json",
+        "org-status-report", "agent-entry-report",
         "marketing-funnel-stage", "marketing-bot-score",
         "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
         "grok-setup-keep-statusline", "grok-setup-table-conflict",

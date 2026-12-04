@@ -27,6 +27,9 @@ from org_binding import (
 )
 
 
+from support.native_probe_transport import NativeProbe
+
+
 def add_org_parser(subparsers: Any) -> None:
     org = subparsers.add_parser("org", help="Register, update or inspect organization guides.")
     actions = org.add_subparsers(dest="org_action", required=True)
@@ -107,19 +110,44 @@ def _sync(org_id: str | None) -> int:
 
 
 def _status(project: Path | None) -> int:
-    orgs = load_orgs()
-    if not orgs:
-        print(f"No organization guides registered ({orgs_file()}).")
-    for org in orgs:
+    rows = []
+    for org in load_orgs():
         root = Path(org["root"]).expanduser()
-        state = "clean" if is_clean(root) else "uncommitted changes"
-        print(f"- {org['id']}: {root} commit {head_commit(root)[:12] or 'unreadable'} ({state}); "
-              f"match {org.get('match') or 'pin only'}")
-    if project is not None:
-        binding = resolve_binding(project.resolve())
-        print(f"Project {project}: "
-              + (f"bound to `{binding['id']}` by {binding['binding']}" if binding else "no organization guide"))
+        rows.append({
+            "id": org["id"], "root": str(root), "clean": is_clean(root),
+            "head": head_commit(root), "match": str(org.get("match") or "pin only"),
+        })
+    project_row = None
+    try:
+        if project is not None:
+            binding = resolve_binding(project.resolve())
+            project_row = {
+                "path": str(project),
+                "binding": {"id": binding["id"], "source": binding["binding"]} if binding else None,
+            }
+    finally:
+        _print_status(rows, str(orgs_file()) if not rows else None, project_row)
     return 0
+
+
+def _print_status(rows: list[dict], registry: str | None, project: dict | None) -> None:
+    reply = NativeProbe.request("--completion-probe", "org-status-report", {
+        "rows": rows, "registry": registry, "project": project,
+    })
+    if reply is not None and isinstance(reply.get("text"), str):
+        if reply["text"]:
+            print(reply["text"])
+        return
+    if registry is not None:
+        print(f"No organization guides registered ({registry}).")
+    for row in rows:
+        state = "clean" if row["clean"] else "uncommitted changes"
+        print(f"- {row['id']}: {row['root']} commit {row['head'][:12] or 'unreadable'} ({state}); "
+              f"match {row['match']}")
+    if project is not None:
+        binding = project["binding"]
+        print(f"Project {project['path']}: "
+              + (f"bound to `{binding['id']}` by {binding['source']}" if binding else "no organization guide"))
 
 
 def _write_orgs(orgs: list[dict[str, Any]]) -> None:
