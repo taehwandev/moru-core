@@ -83,7 +83,7 @@ case "${MORU_LAUNCHER_BACKEND:-auto}" in
                 checkout-identity|claude-statusline|agy-statusline|grok-statusline|next|agent-os-status|agent-finish-status|agent-hq-report|project-discover|work-cards|agent-mailbox) ;;
                 check-android-skill-manifest|check-react-rn-skill-manifest|figma-validate|figma-handoff|figma-live-smoke|behavior-eval|experience-eval|overhead-report|pending-publication|runs-prune|mutation-check) ;;
                 claude-pretool-gate|codex-pretool-gate|mailbox-hook|claude-stop-gate|codex-stop-gate) ;;
-                execution-capsule|lessons-compact|smoke-checks|microsoft-decision|codex-statusline-setup) ;;
+                execution-capsule|lessons-compact|smoke-checks|microsoft-decision|codex-statusline-setup|context-bundle) ;;
                 path-claims)
                     case "${2-}" in
                         check|status|record|release) ;;
