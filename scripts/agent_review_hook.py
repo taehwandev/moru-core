@@ -24,7 +24,7 @@ from agent_review_boundary import (
 from agent_review_attestation import ReviewAttestation
 from agent_review_reuse import ReviewReuse, inherit_publication_defaults
 from agent_review_commit_range import create_commit_snapshot, resolve_commit_range_subject
-from agent_review_doc_references import doc_reference_failures
+from agent_review_doc_references import doc_reference_failures, documentation_paths
 from agent_review_removals import removal_notice
 from agent_review_structure import (
     REVIEW_ADDED_LINE_LIMIT,
@@ -1494,23 +1494,7 @@ def documentation_reference_failures(
     """
 
     metadata = structure.get("discovery", {}).get("path_metadata") or {}
-    changed = sorted(
-        path
-        for path, item in metadata.items()
-        if path.endswith(".md") and (item or {}).get("status") != "D"
-    )
-    removed = sorted(
-        {
-            path
-            for path, item in metadata.items()
-            if path.endswith(".md") and (item or {}).get("status") == "D"
-        }
-        | {
-            str((item or {}).get("previous_path") or "")
-            for item in metadata.values()
-            if str((item or {}).get("previous_path") or "").endswith(".md")
-        }
-    )
+    changed, removed = documentation_paths(metadata)
     if not changed and not removed:
         return []
     tracked = None

@@ -253,6 +253,55 @@ def _tracked(*paths: str):
 
     return run
 
+    def test_review_metadata_probes_receive_only_prepared_facts(self) -> None:
+        from unittest.mock import patch
+
+        for marker in (
+            "index.md",
+            "scripts/workflow.py",
+            "common/skills/agent-operating-skill/SKILL.md",
+        ):
+            self.write(marker, "", frontmatter=False)
+
+        changed = self.write("common/skills/a/new.md", "See [missing](missing.md).\n")
+        path = self.project / changed
+        path.write_text(
+            path.read_text().replace("sys_x", "Private Identifier").replace("stable", "planning")
+        )
+        self.write("keeper.md", "See `common/skills/a/old.md`.\n")
+        structure = {"discovery": {"path_metadata": {
+            changed: {"status": "R", "previous_path": "common/skills/a/old.md"},
+            "other.py": {"status": "M"},
+        }}}
+        responses = {
+            "review-doc-path-roles": {"roles": [5, 0]},
+            "review-doc-frontmatter": {"invalid": ["status", "keyflow_id"]},
+        }
+
+        def review():
+            return documentation_reference_failures(self.project, structure, _tracked("keeper.md"))
+
+        with patch("agent_review_doc_references.NativeProbe.request", return_value=None):
+            expected = review()
+        with patch(
+            "agent_review_doc_references.NativeProbe.request",
+            side_effect=lambda _, operation, payload: responses.get(operation),
+        ) as request:
+            self.assertEqual(expected, review())
+            request.assert_any_call("--completion-probe", "review-doc-path-roles", {
+                "rows": [[True, False, True], [False, False, False]],
+            })
+            request.assert_any_call("--completion-probe", "review-doc-frontmatter", {
+                "status": "planning", "kind": "human-reviewed-needed", "identifier": False,
+            })
+        self.assertTrue(any("still references" in item for item in expected))
+        self.assertTrue(any("lowercase identifier" in item for item in expected))
+        with patch(
+            "agent_review_doc_references.NativeProbe.request",
+            return_value={"roles": [True, 0], "invalid": ["type", "status"]},
+        ):
+            self.assertEqual(expected, review())
+
 
 class HookPassesTheRightPathsTests(unittest.TestCase):
     """The adapter between the diff and the checker, which the rules never see.
