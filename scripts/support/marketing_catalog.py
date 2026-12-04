@@ -6,7 +6,9 @@ import json
 import re
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
+
+from support.native_probe_transport import NativeProbe
 
 DEFAULT_FORBIDDEN_JARGON = (
     "gate-batch", "causal_v1", "decision_v1", "preflight.json",
@@ -71,6 +73,28 @@ ARCHETYPES: Dict[str, Dict[str, Any]] = {
         },
     },
 }
+
+
+def keyword_template_indices(tags: Sequence[tuple[str, str]], tier: str, lang: str) -> List[int]:
+    if 0 < len(tags) <= 32 and all(
+        type(tag) is str and tag.isascii() and len(tag) <= 32
+        for tag in (tier, lang, *(part for pair in tags for part in pair))
+    ):
+        reply = NativeProbe.request("--completion-probe", "marketing-keyword-templates", {
+            "tags": tags, "filters": [tier, lang],
+        })
+        if reply is not None and set(reply) == {"selected"}:
+            indices = reply["selected"]
+            if (
+                type(indices) is list
+                and all(type(i) is int and 0 <= i < len(tags) for i in indices)
+                and indices == sorted(set(indices))
+            ):
+                return indices
+    return [
+        i for i, (row_tier, row_lang) in enumerate(tags)
+        if not ((tier != "all" and row_tier != tier) or (lang != "all" and row_lang != lang))
+    ]
 
 
 def build_utm_url(base_url: str, source: str, medium: str, campaign: str, term: str) -> str:

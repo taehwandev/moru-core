@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -138,6 +139,68 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         )
         self.assertFalse(bad_number["valid"])
         self.assertIn("unverified_number:999", bad_number["issues"])
+
+    def test_optimize_batches_claims_without_sending_copy_or_credentials(self):
+        prof = self.mod.resolve_profile(archetype="saas", name="Gate-batch")
+        prof["benefit"] = "Grow 5 and 1,234.50 and 1,234.50"
+        prof["verified_numbers"] = ["5"]
+        with patch.object(self.mod.NativeProbe, "request", return_value=None):
+            expected = self.mod.generate_candidate_variants(prof, "headline", "example-model")
+        issues = ["forbidden_internal_jargon:gate-batch", "unverified_number:1,234.50",
+                  "unverified_number:1,234.50"]
+        self.assertEqual([row["issues"] for row in expected["results"]], [issues, issues])
+
+        for rejected in ([[1, 2], [1, 2]], [[True], []], [[2, 1], []], [[3], []], [[]]):
+            with self.subTest(rejected=rejected):
+                result = {"schema_version": 1, "result": {"rejected": rejected}}
+                receipt = subprocess.CompletedProcess([], 0, json.dumps(result).encode(), b"")
+                with patch.dict("os.environ", {"OPENROUTER_API_KEY": "synthetic-key"}, clear=True), \
+                     patch.object(self.mod.NativeProbe, "available", return_value=True), \
+                     patch.object(self.mod, "open_provider_request", side_effect=AssertionError("network")), \
+                     patch("subprocess.run", return_value=receipt) as run:
+                    actual = self.mod.generate_candidate_variants(prof, "headline", "example-model")
+                self.assertEqual(actual, expected)
+                run.assert_called_once()
+                command, = run.call_args.args
+                self.assertEqual(command[-2:], ["--completion-probe", "marketing-copy-claims"])
+                self.assertNotIn("OPENROUTER_API_KEY", run.call_args.kwargs["env"])
+                self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
+                    "claims": [["5", "1234.50", "1234.50"]] * 2,
+                    "verified": ["5"],
+                })
+
+    def test_optimize_claims_use_python_for_unicode_and_over_limit_batches(self):
+        prof = self.mod.resolve_profile(archetype="saas", benefit="Grow ٤٢")
+        with patch.object(self.mod.NativeProbe, "request") as probe:
+            result = self.mod.generate_candidate_variants(prof, "headline", "example-model")
+            self.assertIn("unverified_number:٤٢", result["results"][0]["issues"])
+            prof["benefit"] = " ".join(["42"] * 65)
+            result = self.mod.generate_candidate_variants(prof, "headline", "example-model")
+            self.assertEqual(result["results"][0]["issues"], ["unverified_number:42"] * 65)
+        probe.assert_not_called()
+
+    def test_keywords_cli_batches_template_filters_and_keeps_utm_rendering(self):
+        args = ["keywords", "--archetype", "ecommerce", "--name", "Desk Craft",
+                "--tier", "comparison", "--lang", "ko", "--url", "https://example.com/?source=A#trial"]
+        def keywords():
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(self.mod.main(args), 0)
+            return json.loads(out.getvalue())
+
+        with patch.object(self.mod.NativeProbe, "request", return_value=None):
+            expected = keywords()
+        self.assertEqual(len(expected), 1)
+        self.assertIn("source=A&", expected[0]["utm_url"])
+        self.assertTrue(expected[0]["utm_url"].endswith("#trial"))
+        for reply in ({"selected": [5]}, {"selected": [True]}, {"selected": [8]}, {"selected": [5, 5]}):
+            with self.subTest(reply=reply), patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
+                self.assertEqual(keywords(), expected)
+                probe.assert_called_once_with("--completion-probe", "marketing-keyword-templates", {
+                    "tags": [(tier, lang) for tier in ("pain_point", "workflow", "comparison", "activation")
+                             for lang in ("en", "ko")],
+                    "filters": ["comparison", "ko"],
+                })
 
     def test_funnel_probe_uses_numeric_counts_and_preserves_diagnosis(self):
         row = {"landing_view": 100, "value_engaged": 25, "activation_click": 7,

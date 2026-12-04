@@ -26,6 +26,7 @@ from support.marketing_catalog import (  # noqa: E402
     DEFAULT_FORBIDDEN_JARGON,
     build_demo_funnel_variants,
     build_utm_url,
+    keyword_template_indices,
     resolve_profile,
 )
 from support.native_probe_transport import NativeProbe  # noqa: E402
@@ -49,9 +50,9 @@ def generate_keywords_for_profile(
         ("activation", "ko", f"{name} 다운로드 시작하기", "Direct / Search", f"{name} 지금 바로 시작하기: {benefit}"),
     ]
     rows: List[Dict[str, str]] = []
-    for t_tier, t_lang, kw, channel, hook in templates:
-        if (tier != "all" and t_tier != tier) or (lang != "all" and t_lang != lang):
-            continue
+    tags = [(t_tier, t_lang) for t_tier, t_lang, *_ in templates]
+    for index in keyword_template_indices(tags, tier, lang):
+        t_tier, t_lang, kw, channel, hook = templates[index]
         rows.append({
             "product": name, "archetype": arch, "tier": t_tier, "lang": t_lang,
             "keyword": kw, "channel": channel, "landing": url, "hook": hook,
@@ -147,6 +148,12 @@ def validate_copy_variant(
     variant: Dict[str, str], allowed_numbers: Optional[Sequence[str]] = None
 ) -> Dict[str, Any]:
     allowed = set(allowed_numbers) if allowed_numbers is not None else set(ARCHETYPES["devtool"]["defaults"]["verified_numbers"])
+    issues, numbers = _copy_variant_evidence(variant)
+    issues.extend(f"unverified_number:{num}" for num in numbers if num.replace(",", "") not in allowed)
+    return {"valid": not issues, "issues": issues, "variant": variant}
+
+
+def _copy_variant_evidence(variant: Dict[str, str]) -> Tuple[List[str], List[str]]:
     text = " ".join(str(variant.get(k, "")) for k in ("headline", "subhead", "cta"))
     issues: List[str] = []
     if not str(variant.get("headline", "")).strip():
@@ -157,10 +164,52 @@ def validate_copy_variant(
     for term in DEFAULT_FORBIDDEN_JARGON:
         if term in lowered:
             issues.append(f"forbidden_internal_jargon:{term}")
-    for num in re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text):
-        if num.replace(",", "") not in allowed:
-            issues.append(f"unverified_number:{num}")
-    return {"valid": len(issues) == 0, "issues": issues, "variant": variant}
+    return issues, re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text)
+
+
+def _is_bounded_number(value: Any) -> bool:
+    return type(value) is str and 0 < len(value) <= 32 and all(char in "0123456789." for char in value)
+
+
+def _validate_copy_batch(variants, allowed_numbers):
+    # Keep variant coercion and arbitrary iterable behavior on the scalar compatibility path.
+    if not (
+        0 < len(variants) <= 64
+        and type(allowed_numbers) in (list, tuple)
+        and len(allowed_numbers) <= 256
+        and all(_is_bounded_number(number) for number in allowed_numbers)
+        and all(type(variant) is dict and all(
+            type(variant.get(key, "")) is str and len(variant.get(key, "")) <= 4096
+            for key in ("headline", "subhead", "cta")
+        ) for variant in variants)
+    ):
+        return [validate_copy_variant(variant, allowed_numbers) for variant in variants]
+
+    evidence = [_copy_variant_evidence(variant) for variant in variants]
+    claims = [[number.replace(",", "") for number in numbers] for _, numbers in evidence]
+    rejected = None
+    if any(claims) and all(len(row) <= 64 and all(map(_is_bounded_number, row)) for row in claims):
+        reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", {
+            "claims": claims, "verified": list(allowed_numbers),
+        })
+        if reply is not None and set(reply) == {"rejected"}:
+            rows = reply["rejected"]
+            if type(rows) is list and len(rows) == len(claims) and all(
+                type(row) is list
+                and all(type(index) is int and 0 <= index < len(numbers) for index in row)
+                and row == sorted(set(row))
+                for row, numbers in zip(rows, claims)
+            ):
+                rejected = rows
+    if rejected is None:
+        allowed = set(allowed_numbers)
+        rejected = [[i for i, number in enumerate(row) if number not in allowed] for row in claims]
+
+    results = []
+    for variant, (issues, numbers), indices in zip(variants, evidence, rejected):
+        issues.extend(f"unverified_number:{numbers[i]}" for i in indices)
+        results.append({"valid": not issues, "issues": issues, "variant": variant})
+    return results
 
 
 def generate_candidate_variants(
@@ -215,7 +264,7 @@ def generate_candidate_variants(
         "source": source,
         "profile": {"name": profile["name"], "archetype": profile["archetype"], "url": profile["url"]},
         "bottleneck": bottleneck,
-        "results": [validate_copy_variant(v, allowed_numbers=nums) for v in raw_variants],
+        "results": _validate_copy_batch(raw_variants, nums),
         "openrouter_request": req,
     }
 

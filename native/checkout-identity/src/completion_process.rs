@@ -484,9 +484,12 @@ impl CompletionProcess {
                 | "grok-setup-keep-statusline"
                 | "grok-setup-table-conflict"),
             ) => crate::grok_offline_decisions::probe(operation, &payload),
-            Some(operation @ ("marketing-funnel-stage" | "marketing-bot-score")) => {
-                marketing_decisions::probe(operation, &payload)
-            }
+            Some(
+                operation @ ("marketing-funnel-stage"
+                | "marketing-bot-score"
+                | "marketing-copy-claims"
+                | "marketing-keyword-templates"),
+            ) => marketing_decisions::probe(operation, &payload),
             Some(
                 operation @ ("exhaustive-worktree-porcelain"
                 | "exhaustive-merged-branches"

@@ -1,9 +1,10 @@
-//! owner: offline marketing decisions; allowed imports: serde_json;
+//! owner: offline marketing decisions; allowed imports: serde_json and standard collections;
 //! forbidden imports: filesystem, providers, subprocesses, and campaign text;
 //! callers/tests: completion probe and test_marketing_optimizer;
-//! verification: bounded numeric DTOs, decision precedence, and Python fallback.
+//! verification: bounded numeric and categorical DTOs, decision precedence, and Python fallback.
 
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     if payload.as_object()?.len() != 2 {
@@ -40,6 +41,110 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores": [on_score, off_score]}))
         }
+        "marketing-copy-claims" => copy_claims(payload),
+        "marketing-keyword-templates" => keyword_templates(payload),
         _ => None,
+    }
+}
+
+fn number_token(value: &Value) -> Option<&str> {
+    let token = value.as_str()?;
+    (!token.is_empty()
+        && token.len() <= 32
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.'))
+    .then_some(token)
+}
+
+fn copy_claims(payload: &Value) -> Option<Value> {
+    let claims = payload.get("claims")?.as_array()?;
+    let verified = payload.get("verified")?.as_array()?;
+    if claims.len() > 64 || verified.len() > 256 {
+        return None;
+    }
+    let verified = verified
+        .iter()
+        .map(number_token)
+        .collect::<Option<HashSet<_>>>()?;
+    let mut rejected = Vec::with_capacity(claims.len());
+    for row in claims {
+        let row = row.as_array()?;
+        if row.len() > 64 {
+            return None;
+        }
+        let mut indices = Vec::new();
+        for (index, value) in row.iter().enumerate() {
+            if !verified.contains(number_token(value)?) {
+                indices.push(index);
+            }
+        }
+        rejected.push(indices);
+    }
+    Some(json!({"rejected": rejected}))
+}
+
+fn keyword_tags(value: &Value) -> Option<[&str; 2]> {
+    let [tier, lang] = value.as_array()?.as_slice() else {
+        return None;
+    };
+    let tags = [tier.as_str()?, lang.as_str()?];
+    tags.iter()
+        .all(|tag| tag.len() <= 32 && tag.is_ascii())
+        .then_some(tags)
+}
+
+fn keyword_templates(payload: &Value) -> Option<Value> {
+    let tags = payload.get("tags")?.as_array()?;
+    let [tier, lang] = keyword_tags(payload.get("filters")?)?;
+    if tags.len() > 32 {
+        return None;
+    }
+    let mut selected = Vec::new();
+    for (index, row) in tags.iter().enumerate() {
+        let [row_tier, row_lang] = keyword_tags(row)?;
+        if (tier == "all" || row_tier == tier) && (lang == "all" || row_lang == lang) {
+            selected.push(index);
+        }
+    }
+    Some(json!({"selected": selected}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_claims_preserve_occurrence_order_and_defer_bad_tokens() {
+        let input =
+            json!({"claims": [["5", "1234.50", "1234.50"], [], ["5.0"]], "verified": ["5"]});
+        assert_eq!(
+            copy_claims(&input),
+            Some(json!({"rejected": [[1, 2], [], [0]]}))
+        );
+        assert_eq!(
+            copy_claims(&json!({"claims": [["٤٢"]], "verified": []})),
+            None
+        );
+        assert_eq!(
+            copy_claims(&json!({"claims": [vec!["5"; 65]], "verified": []})),
+            None
+        );
+    }
+
+    #[test]
+    fn keyword_templates_preserve_catalog_order_and_wildcards() {
+        let tags = json!([["workflow", "en"], ["comparison", "ko"], ["workflow", "ko"]]);
+        for (filters, selected) in [
+            (["all", "ko"], json!([1, 2])),
+            (["workflow", "ko"], json!([2])),
+            (["workflow", "all"], json!([0, 2])),
+            (["unknown", "all"], json!([])),
+        ] {
+            assert_eq!(
+                keyword_templates(&json!({"tags": tags, "filters": filters})),
+                Some(json!({"selected": selected})),
+            );
+        }
     }
 }

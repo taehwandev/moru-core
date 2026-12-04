@@ -49,6 +49,7 @@ def _process_environment(protocol, operation):
         "review-doc-path-roles", "review-doc-frontmatter",
         "app-worker-available", "skill-backlog-summary", "stage-timing-json",
         "marketing-funnel-stage", "marketing-bot-score",
+        "marketing-copy-claims", "marketing-keyword-templates",
         "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
         "grok-setup-keep-statusline", "grok-setup-table-conflict",
         "grok-window-display",
