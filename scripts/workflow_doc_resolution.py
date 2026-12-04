@@ -35,6 +35,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 from support.project_tree import iter_project_files
 from workflow_skill_paths import guidance_reference_path
 
@@ -122,6 +123,43 @@ def _write_pointer_cache(
         return
 
 
+_MAX_PROBE_ROWS = 4096
+
+
+def _modal_digest(digests: list[str]) -> str:
+    if 0 < len(digests) <= _MAX_PROBE_ROWS:
+        reply = NativeProbe.request("--workflow-query-probe", "doc-modal-digest", {
+            "digests": digests,
+            "minimum": _MIN_TEMPLATE_GROUP,
+        })
+        if reply is not None and set(reply) == {"winner"}:
+            winner = reply["winner"]
+            if type(winner) is str and (winner == "" or winner in digests):
+                return winner
+    groups: dict[str, int] = defaultdict(int)
+    for digest in digests:
+        groups[digest] += 1
+    winner = max(groups, key=groups.__getitem__, default="")
+    return winner if groups.get(winner, 0) >= _MIN_TEMPLATE_GROUP else ""
+
+
+def _first_seen_docs(docs: list[str]) -> list[str]:
+    if 0 < len(docs) <= _MAX_PROBE_ROWS:
+        # IDs are assigned without disclosing paths or encoding their order.
+        paths = sorted(set(docs))
+        ids = {path: index for index, path in enumerate(paths)}
+        reply = NativeProbe.request("--workflow-query-probe", "doc-first-seen", {
+            "ids": [ids[path] for path in docs],
+        })
+        if reply is not None and set(reply) == {"ids"}:
+            selected = reply["ids"]
+            if (type(selected) is list and len(selected) == len(paths)
+                    and all(type(index) is int and 0 <= index < len(paths) for index in selected)
+                    and len(set(selected)) == len(paths)):
+                return [paths[index] for index in selected]
+    return list(dict.fromkeys(docs))
+
+
 @lru_cache(maxsize=8)
 def _corpus_vote(root_key: str) -> tuple[str, Mapping[str, str]]:
     """Digest the entrypoint corpus once: the modal body, and every document's.
@@ -155,19 +193,13 @@ def _corpus_vote(root_key: str) -> tuple[str, Mapping[str, str]]:
         return cached
 
     digests: dict[str, str] = {}
-    groups: dict[str, int] = defaultdict(int)
     for rel in candidates:
         body = _normalised_body(root, rel)
         if body:
             digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
             digests[rel] = digest
-            groups[digest] += 1
     corpus = MappingProxyType(digests)
-    if not groups:
-        _write_pointer_cache(cache_path, signature, "", digests)
-        return "", corpus
-    winner, count = max(groups.items(), key=lambda item: item[1])
-    resolved_winner = winner if count >= _MIN_TEMPLATE_GROUP else ""
+    resolved_winner = _modal_digest(list(digests.values()))
     _write_pointer_cache(cache_path, signature, resolved_winner, digests)
     return resolved_winner, corpus
 
@@ -227,32 +259,25 @@ def resolve_guidance_docs(root: Path, docs: list[str]) -> list[str]:
     """
 
     resolved: list[str] = []
-    seen: set[str] = set()
-
-    def keep(path: str) -> None:
-        if path not in seen:
-            seen.add(path)
-            resolved.append(path)
-
     for doc in docs:
         if not doc.endswith("/SKILL.md"):
-            keep(doc)
+            resolved.append(doc)
             continue
         reference = guidance_reference_path(doc)
         if reference == doc or not (root / reference).exists():
             # No detailed reference exists; the entrypoint is all there is.
-            keep(doc)
+            resolved.append(doc)
             continue
         if is_pointer_entrypoint(root, doc):
-            keep(reference)
+            resolved.append(reference)
             continue
         if is_core_contract_entrypoint(root, doc):
-            keep(doc)
+            resolved.append(doc)
             continue
         # The entrypoint carries content the reference does not repeat.
-        keep(doc)
-        keep(reference)
-    return resolved
+        resolved.append(doc)
+        resolved.append(reference)
+    return _first_seen_docs(resolved)
 
 
 def doc_size(root: Path, path: str) -> int:
