@@ -10,7 +10,7 @@ class FigmaExtractionRoutesTests(unittest.TestCase):
         routes = {
             "figma_style_parse.py": ("figma-named-fill", "figma-named-text", "figma-named-effect"),
             "figma_render.py": ("figma-render-group", "figma-render-fallbacks", "figma-render-propagate"),
-            "figma_flow_fetch.py": ("figma-flow-edges",),
+            "figma_flow_fetch.py": ("figma-flow-edges", "figma-flow-admission", "figma-flow-frontier"),
         }
         shared = (
             "scripts/figma-handoff/figma_native_probe.py",
@@ -26,6 +26,8 @@ class FigmaExtractionRoutesTests(unittest.TestCase):
                     self.assertIn(f'"{operation}" =>', (ROOT / shared[3]).read_text())
                     source = (ROOT / "scripts/figma-handoff" / caller).read_text()
                     self.assertIn("extraction_rows(", source)
+                    if operation in {"figma-flow-admission", "figma-flow-frontier"}:
+                        self.assertIn(f'extraction_rows("{operation}",', source)
 
     def test_bundle_projection_uses_the_source_bound_completion_route(self):
         for path in (

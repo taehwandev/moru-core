@@ -8,6 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "figma_bundle_projection.rs"]
 mod bundle_projection;
+#[path = "figma_flow_admission.rs"]
+mod flow_admission;
+#[path = "figma_flow_frontier.rs"]
+mod flow_frontier;
 #[path = "figma_nodes_partition.rs"]
 mod nodes_partition;
 #[path = "figma_render_cap.rs"]
@@ -27,6 +31,8 @@ pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
         "figma-render-propagate" => propagate(&input)?,
         "figma-nodes-partition" => nodes_partition::partition(&input)?,
         "figma-render-cap" => render_cap::retained_prefix(&input)?,
+        "figma-flow-admission" => flow_admission::admit(&input)?,
+        "figma-flow-frontier" => flow_frontier::select(&input)?,
         "figma-flow-edges" => edges(&input)?,
         _ => return None,
     };

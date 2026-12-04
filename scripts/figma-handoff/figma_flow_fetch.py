@@ -44,11 +44,10 @@ class FigmaFlowFetcher:
         file_component_sets: dict[str, Any] = {}
 
         for depth in range(max_flow_depth + 1):
-            ids_to_fetch = [node_id for node_id in pending if node_id not in visited]
-            if not ids_to_fetch:
+            if not pending:
                 break
-            next_pending: list[str] = []
-            for batch_index, batch in enumerate(_chunk_node_ids(ids_to_fetch), start=1):
+            first_edge = len(edges)
+            for batch_index, batch in enumerate(_chunk_node_ids(pending), start=1):
                 try:
                     response = self._api.get_json(_nodes_url(file_key, batch))
                 except RuntimeError as error:
@@ -57,26 +56,29 @@ class FigmaFlowFetcher:
                     )
                     continue
                 raw_responses.append(response)
-                if response.get("error") or str(response.get("status", "")).startswith(("4", "5")):
+                admission, nodes = _response_admission(response)
+                if admission == "error":
                     warnings.append(
                         f"Figma nodes API returned an error response at depth {depth} "
                         f"batch {batch_index}: status={response.get('status')}"
                     )
                     continue
+                if admission == "malformed":
+                    warnings.append("Figma nodes API returned a malformed nodes object.")
+                    continue
                 _merge_response(
-                    response,
-                    depth,
-                    max_flow_depth,
+                    nodes,
                     visited,
                     documents,
                     edges,
                     file_styles,
                     file_components,
                     file_component_sets,
-                    next_pending,
                     warnings,
                 )
-            pending = next_pending
+            if depth < max_flow_depth:
+                # A later batch can visit a destination discovered earlier at this depth.
+                pending = _next_frontier([edge["toNodeId"] for edge in edges[first_edge:]], visited)
 
         component_index = {
             "components": file_components,
@@ -85,23 +87,45 @@ class FigmaFlowFetcher:
         return raw_responses, documents, _dedupe_edges(edges), file_styles, component_index
 
 
+def _response_admission(response: dict[str, Any]) -> tuple[str, Any]:
+    has_error = bool(response.get("error"))
+    status = "" if has_error else str(response.get("status", ""))
+    plain_response = type(response) is dict
+    if plain_response:
+        # Only send the status prefix and shape. Documents and metadata stay in Python.
+        nodes = response.get("nodes", {})
+        payload = [has_error, status[:1], isinstance(nodes, dict)]
+        native = extraction_rows("figma-flow-admission", payload, __file__)
+        if native in (["error"], ["malformed"], ["merge"]) and (native != ["merge"] or payload[2]):
+            return native[0], nodes
+    if has_error or status.startswith(("4", "5")):
+        return "error", None
+    if not plain_response:
+        nodes = response.get("nodes", {})
+    return ("merge" if isinstance(nodes, dict) else "malformed"), nodes
+
+
+def _next_frontier(targets: list[str], visited: set[str]) -> list[str]:
+    if not targets:
+        return []
+    indices = extraction_rows("figma-flow-frontier", [targets, sorted(visited)], __file__)
+    if indices is not None and all(type(i) is int and 0 <= i < len(targets) for i in indices):
+        selected = [targets[i] for i in indices]
+        if indices == sorted(set(indices)) and len(set(selected)) == len(selected) and visited.isdisjoint(selected):
+            return selected
+    return list(dict.fromkeys(target for target in targets if target not in visited))
+
+
 def _merge_response(
-    response: dict[str, Any],
-    depth: int,
-    max_flow_depth: int,
+    nodes: dict[str, Any],
     visited: set[str],
     documents: dict[str, dict[str, Any]],
     edges: list[dict[str, str]],
     file_styles: dict[str, dict[str, Any]],
     file_components: dict[str, Any],
     file_component_sets: dict[str, Any],
-    next_pending: list[str],
     warnings: list[str],
 ) -> None:
-    nodes = response.get("nodes", {})
-    if not isinstance(nodes, dict):
-        warnings.append("Figma nodes API returned a malformed nodes object.")
-        return
     for requested_id, node_payload in nodes.items():
         normalized_requested_id = normalize_node_id(str(requested_id))
         visited.add(normalized_requested_id)
@@ -118,11 +142,7 @@ def _merge_response(
         _merge_mapping(file_styles, node_payload.get("styles"), normalize_keys=True)
         _merge_mapping(file_components, node_payload.get("components"))
         _merge_mapping(file_component_sets, node_payload.get("componentSets"))
-        for edge in _collect_flow_edges(document):
-            edges.append(edge)
-            target_id = edge["toNodeId"]
-            if depth < max_flow_depth and target_id not in visited and target_id not in next_pending:
-                next_pending.append(target_id)
+        edges.extend(_collect_flow_edges(document))
 
 
 def _merge_mapping(target: dict[str, Any], value: Any, normalize_keys: bool = False) -> None:

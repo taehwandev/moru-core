@@ -66,6 +66,86 @@ class FigmaFlowFetcherResilienceTests(unittest.TestCase):
         self.assertIn("batch 1", warnings[0])
 
 
+class FigmaFlowDecisionTests(unittest.TestCase):
+    def test_response_admission_preserves_raw_payload_and_merge_warnings(self) -> None:
+        for response, payload, decision, warning in (
+            ({"error": ["fixture"], "status": 200, "nodes": []},
+             [True, "", False], "error", "batch 1: status=200"),
+            ({"status": 503, "nodes": {}},
+             [False, "5", True], "error", "batch 1: status=503"),
+            ({"status": "404 unavailable", "nodes": []},
+             [False, "4", False], "error", "batch 1: status=404 unavailable"),
+            ({"status": 200, "nodes": []},
+             [False, "2", False], "malformed", "malformed nodes object."),
+            ({"nodes": {"1-1": None}}, [False, "", True], "merge", "Node 1:1 was not returned"),
+            ({}, [False, "", True], "merge", None),
+        ):
+            for receipt in ({"result_json": json.dumps([decision])}, None, {"result_json": '["unknown"]'}):
+                with self.subTest(decision=decision, response=response, receipt=receipt):
+                    def probe(operation, value, _source):
+                        if operation == "figma-flow-admission":
+                            self.assertEqual(value, payload)
+                            return receipt
+                        return None
+
+                    warnings = []
+                    with patch("figma_native_probe.request", side_effect=probe) as request:
+                        api = type("FakeApi", (), {"get_json": lambda self, url: response})()
+                        raw, documents, _, _, _ = FigmaFlowFetcher(api).fetch("FILE", "1:1", 0, warnings)
+                    request.assert_any_call("figma-flow-admission", payload, flow_fetch.__file__)
+                    self.assertIs(raw[0], response)
+                    self.assertEqual(documents, {})
+                    self.assertEqual(len(warnings), int(warning is not None))
+                    if warning:
+                        self.assertIn(warning, warnings[0])
+
+    def test_frontier_filters_later_visited_nodes_and_keeps_first_discovery(self) -> None:
+        graph = {
+            "1:1": ["2:1", "2:2"],
+            "2:1": ["3:2", "2:2", "3:1"],
+            "2:2": ["3:1", "1:1", "3:2"],
+            "3:1": ["4:1"],
+            "3:2": [],
+        }
+        frontiers = [
+            [["2:1", "2:2"], ["1:1"]],
+            [["3:2", "2:2", "3:1", "3:1", "1:1", "3:2"], ["1:1", "2:1", "2:2"]],
+        ]
+        for receipt in ([0, 2], None, [0, 1], [0, 2, 3], [2, 0], [0, True], [0, 9]):
+            with self.subTest(receipt=receipt):
+                calls = []
+                projected = []
+
+                class FakeApi:
+                    def get_json(self, url):
+                        batch = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["ids"][0].split(",")
+                        calls.append(batch)
+                        return {"nodes": {
+                            node: {"document": {"id": node, "reactions": [
+                                {"destinationId": target} for target in graph[node]
+                            ]}}
+                            for node in batch
+                        }}
+
+                def probe(operation, value, _source):
+                    if operation != "figma-flow-frontier":
+                        return None
+                    projected.append(value)
+                    rows = [0, 1] if len(projected) == 1 else receipt
+                    return {"result_json": json.dumps(rows)} if rows is not None else None
+
+                warnings = []
+                with patch("figma_native_probe.request", side_effect=probe), patch.object(
+                    flow_fetch, "_chunk_node_ids", side_effect=lambda ids: [[node] for node in ids]
+                ):
+                    _, documents, edges, _, _ = FigmaFlowFetcher(FakeApi()).fetch("FILE", "1:1", 2, warnings)
+                self.assertEqual(projected, frontiers)
+                self.assertEqual(calls, [["1:1"], ["2:1"], ["2:2"], ["3:2"], ["3:1"]])
+                self.assertEqual(list(documents), ["1:1", "2:1", "2:2", "3:2", "3:1"])
+                self.assertIn("4:1", [edge["toNodeId"] for edge in edges])
+                self.assertEqual(warnings, [])
+
+
 class FigmaFlowTreeProjectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.document = {
@@ -134,9 +214,11 @@ class FigmaFlowTreeProjectionTests(unittest.TestCase):
             document = self.document
 
         tree_calls = []
+        decision_calls = []
 
         def fake_launcher(args, *, input, env, **kwargs):
-            if args[-1] != "figma-flow-tree":
+            operation = args[-1]
+            if operation not in {"figma-flow-tree", "figma-flow-admission", "figma-flow-frontier"}:
                 return subprocess.CompletedProcess(args, 125, b"", b"")
             self.assertEqual(args[-2], "--completion-probe")
             payload = json.loads(input)
@@ -145,10 +227,15 @@ class FigmaFlowTreeProjectionTests(unittest.TestCase):
             self.assertTrue(payload["python_profile"].startswith(sys.implementation.name + ":"))
             self.assertEqual(env["MORU_HOME"], payload["source_root"])
             self.assertNotIn("FIGMA_TOKEN", env)
-            document = json.loads(payload["text"])
-            tree_calls.append(document)
-            edges = native_edges if document == self.document else []
-            receipt = {"schema_version": 1, "result": {"edges_json": json.dumps(edges)}}
+            value = json.loads(payload["text"])
+            if operation == "figma-flow-tree":
+                tree_calls.append(value)
+                edges = native_edges if value == self.document else []
+                result = {"edges_json": json.dumps(edges)}
+            else:
+                decision_calls.append((operation, value))
+                result = {"result_json": '["merge"]' if operation == "figma-flow-admission" else "[0]"}
+            receipt = {"schema_version": 1, "result": result}
             return subprocess.CompletedProcess(args, 0, json.dumps(receipt).encode(), b"")
 
         warnings: list[str] = []
@@ -172,6 +259,11 @@ class FigmaFlowTreeProjectionTests(unittest.TestCase):
         self.assertEqual(edges, native_edges)
         self.assertEqual(tree_calls, [
             self.document, {"id": "2:1", "name": "Next", "type": "FRAME"},
+        ])
+        self.assertEqual(decision_calls, [
+            ("figma-flow-admission", [False, "", True]),
+            ("figma-flow-frontier", [["2:1"], ["1:1"]]),
+            ("figma-flow-admission", [False, "", True]),
         ])
 
     def test_native_receipt_validation_and_python_fallbacks(self) -> None:
