@@ -29,6 +29,8 @@ mod pending_publication_packet;
 mod app_worker_availability;
 #[path = "dispatch_verification_probe.rs"]
 mod dispatch_verification_probe;
+#[path = "stage_timing_json.rs"]
+mod stage_timing_json;
 #[path = "dispatch_verification_spec.rs"]
 mod dispatch_verification_spec;
 #[path = "parallel_plan_validation.rs"]
@@ -618,6 +620,7 @@ impl CompletionProcess {
             Some("doctor-project-facts") => doctor_project_facts::DoctorProjectFacts::collect(&payload),
             Some("doctor-permission-markers") => doctor_project::DoctorProject::permission_markers(&payload),
             Some("doctor-permission-count") => doctor_permission_count::DoctorPermissionCount::inspect(&payload),
+            Some("stage-timing-json") => stage_timing_json::encode(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
             Some("verification-receipt-fact") => verification_coverage::VerificationCoverage::project_fact(&payload),
             Some("verification-receipt-timeline") => verification_coverage::VerificationCoverage::pair_timeline(&payload),
