@@ -98,8 +98,10 @@ def _process_environment(protocol, operation):
     isolated_setup = protocol == "--setup-probe" and operation in {
         "managed-marker-decision", "workflow-profile-diff", "scheduler-health",
     }
-    isolated_graph = (protocol, operation) == ("--workflow-query-probe", "doc-graph-required-rows")
-    if isolated_completion or isolated_setup or isolated_graph or protocol == "--review-packet-probe" or (protocol, operation) == ("--decision-cache-probe", "encode-request"):
+    isolated_workflow_query = protocol == "--workflow-query-probe" and operation in {
+        "doc-graph-required-rows", "catalog-supported-values", "catalog-inferred-concern-note",
+    }
+    if isolated_completion or isolated_setup or isolated_workflow_query or protocol == "--review-packet-probe" or (protocol, operation) == ("--decision-cache-probe", "encode-request"):
         # Keep source and environment guard inputs but omit ambient credentials.
         python_env = {"PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONUTF8"}
         if any(key.startswith(("PYTHON", "_PYTHON")) and key not in python_env for key in env):

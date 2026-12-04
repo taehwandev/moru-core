@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from support.native_probe_transport import NativeProbe
+
 from workflow_catalog import (
     EXECUTION_CONCERNS_REQUIRED_WHEN_INFERRED,
     REQUEST_CONCERN_HINTS,
@@ -123,8 +125,27 @@ def infer_concerns_from_request(text: str) -> list[str]:
     return unique(inferred)
 
 
+def _bounded_concern_slugs(items: list[str]) -> bool:
+    return len(items) <= 128 and all(
+        type(item) is str and 0 < len(item) <= 128
+        and not any(ord(ch) < 32 or ord(ch) == 127 for ch in item)
+        for item in items
+    )
+
+
 def inferred_concern_note(concerns: list[str]) -> str:
     """Name keyword-inferred concerns and say which of them became required."""
+    if type(concerns) is list and 0 < len(concerns) <= 128:
+        risk_required = sorted(RISK_CONCERNS_REQUIRED_WHEN_INFERRED)
+        execution_required = sorted(EXECUTION_CONCERNS_REQUIRED_WHEN_INFERRED)
+        if all(_bounded_concern_slugs(g) for g in (concerns, risk_required, execution_required)):
+            reply = NativeProbe.request("--workflow-query-probe", "catalog-inferred-concern-note", {
+                "concerns": concerns,
+                "risk_required": risk_required,
+                "execution_required": execution_required,
+            })
+            if reply is not None and set(reply) == {"note"} and type(reply["note"]) is str:
+                return reply["note"]
 
     risk = [c for c in concerns if c in RISK_CONCERNS_REQUIRED_WHEN_INFERRED]
     optional = [
