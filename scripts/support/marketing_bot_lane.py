@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Sequence
 
+from support.native_probe_transport import NativeProbe
+
 
 def split_dual_lane_traffic(
     raw_visits: int,
@@ -50,8 +52,18 @@ def evaluate_bot_appreciation(profile: Dict[str, Any]) -> Dict[str, Any]:
         "canonical_entity_graph": (10, "Cross-link canonical domain, sitemap.xml, and public repo/feeds for entity reconciliation."),
         "external_third_party_citations": (10, "Earn independent third-party citations (GitHub discussions, Reddit/HN, tech blogs, KeyFlow posts); on-page changes alone cap at 90/100."),
     }
-    on_page_score = sum(w for k, (w, _) in on_page_weights.items() if sig.get(k))
-    off_page_score = sum(w for k, (w, _) in off_page_weights.items() if sig.get(k))
+    on_page = [w if sig.get(k) else 0 for k, (w, _) in on_page_weights.items()]
+    off_page = [w if sig.get(k) else 0 for k, (w, _) in off_page_weights.items()]
+    response = NativeProbe.request("--completion-probe", "marketing-bot-score", {
+        "on_page": on_page, "off_page": off_page,
+    })
+    scores = response.get("scores") if response is not None and set(response) == {"scores"} else None
+    if (type(scores) is list and len(scores) == 2
+            and type(scores[0]) is int and 0 <= scores[0] <= 70
+            and type(scores[1]) is int and 0 <= scores[1] <= 30):
+        on_page_score, off_page_score = scores
+    else:
+        on_page_score, off_page_score = sum(on_page), sum(off_page)
     total_score = on_page_score + off_page_score
     missing_on_page = [advice for k, (_, advice) in on_page_weights.items() if not sig.get(k)]
     missing_off_page = [advice for k, (_, advice) in off_page_weights.items() if not sig.get(k)]
