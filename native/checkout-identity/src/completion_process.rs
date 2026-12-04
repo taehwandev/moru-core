@@ -59,6 +59,8 @@ mod hq_report_replace;
 mod hq_lead_wait_observe;
 #[path = "skill_backlog.rs"]
 mod skill_backlog;
+#[path = "lab_continuation_task.rs"]
+mod lab_continuation_task;
 #[path = "skill_catalog.rs"]
 mod skill_catalog;
 #[path = "skill_curator_latest_gaps.rs"]
@@ -522,6 +524,7 @@ impl CompletionProcess {
                 skill_curator_probe::project(operation, &payload)
             }
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
+            Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
             Some(

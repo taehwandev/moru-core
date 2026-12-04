@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import agent_lab_worker as worker
 
@@ -167,9 +168,27 @@ class LabWorkerTests(unittest.TestCase):
             {"id": "other", "title": "다른 일 (2)", "sessionCount": 0},
         ])
         context = worker._context(self.env)
-        worker.start_or_reuse(context, "claude", "brief", None, sleep=self.fail)
+        with patch.object(worker.NativeProbe, "request", return_value={"task_index": 1}) as probe:
+            worker.start_or_reuse(context, "claude", "brief", None, sleep=self.fail)
+        probe.assert_called_once_with("--completion-probe", "lab-continuation-task", {
+            "rows": [("배포 확인", 6), ("배포 확인 (2)", 0), ("다른 일 (2)", 0)],
+            "base": "배포 확인",
+            "limit": 6,
+        })
         self.assertFalse(any("create" in c["args"] for c in self.calls()), "an empty continuation is reused, not duplicated")
         self.assertEqual(self._opened_in(), "task-2")
+
+    def test_unsuitable_native_row_falls_back_to_the_python_title_order(self) -> None:
+        os.environ["FAKE_ADE_TASKS"] = json.dumps([
+            {"id": "task", "title": "검토", "sessionCount": 6},
+            {"id": "task-2", "title": "검토 (2)", "sessionCount": 0},
+            {"id": "other", "title": "다른 일 (2)", "sessionCount": 0},
+            {"taskId": "task-10", "title": "검토 (10)", "sessionCount": 5},
+        ])
+        context = worker._context(self.env)
+        with patch.object(worker.NativeProbe, "request", return_value={"task_index": 2}):
+            self.assertEqual(worker.task_with_room(context), "task-10")
+        self.assertFalse(any("create" in call["args"] for call in self.calls()))
 
     def test_full_continuations_lead_to_the_next_number_only(self) -> None:
         self._full_of_user_panes()

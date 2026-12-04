@@ -67,6 +67,7 @@ def _process_environment(protocol, operation):
         "page-verify-failure-lines", "page-verify-menu-coverage", "page-verify-pointer-occlusion",
         "page-verify-unverified-plan",
         "maintenance-report",
+        "lab-continuation-task",
         "page-verify-source-packet", "page-verify-step-text", "page-verify-result-table",
         "exhaustive-worktree-porcelain", "exhaustive-merged-branches", "exhaustive-manifest-batch",
         "loop-enrollment-config", "loop-unittest-observation",

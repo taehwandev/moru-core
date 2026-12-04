@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Delegated work as a visible Lab in the caller's Moru Task (`moru-hook worker`).
 
-owner: LabWorker; allowed imports: Python stdlib only; forbidden imports: workflow mutators, network;
+owner: LabWorker; allowed imports: Python stdlib and NativeProbe; forbidden imports: workflow mutators, network;
 callers/tests: launcher alias `worker`, tests/test_agent_lab_worker.py;
 verification: python3 -m unittest tests.test_agent_lab_worker.
 
@@ -27,6 +27,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+if __package__:
+    from .support.native_probe_transport import NativeProbe
+else:
+    from support.native_probe_transport import NativeProbe
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
 POLL_SECONDS = 5.0
@@ -81,6 +86,53 @@ def task_is_full(context: dict[str, str], limit: int = PANE_LIMIT) -> bool:
 _NUMBERED = re.compile(r"^(.*?)\s*\((\d+)\)$")
 
 
+def _native_continuation(tasks: list[dict], base: str, limit: int) -> tuple[int | None, int] | None:
+    if not 0 < len(tasks) <= 256 or type(limit) is not int or not 0 < limit < 2**63:
+        return None
+    rows = [(_task_title(task), _task_session_count(task)) for task in tasks]
+    if any(len(title) > 256 or (title and not title.isprintable()) or not -(2**63) <= count < 2**63
+           for title, count in rows):
+        return None
+    result = NativeProbe.request("--completion-probe", "lab-continuation-task", {
+        "rows": rows, "base": base, "limit": limit,
+    })
+    if result is None:
+        return None
+    if set(result) == {"task_index"}:
+        index = result["task_index"]
+        if type(index) is int and 0 <= index < len(rows):
+            title, count = rows[index]
+            numbered = _NUMBERED.match(title)
+            if count < limit and numbered and numbered.group(1).strip() == base:
+                return index, 2
+    if set(result) == {"next_number"}:
+        number = result["next_number"]
+        if type(number) is int and 2 <= number < 2**64:
+            return None, number
+    return None
+
+
+def _task_title(task: dict) -> str:
+    return str(task.get("title") or "")
+
+
+def _task_session_count(task: dict) -> int:
+    value = task.get("sessionCount")
+    return int(value) if isinstance(value, int) else 0
+
+
+def _python_continuation(tasks: list[dict], base: str, limit: int) -> tuple[int | None, int]:
+    following = 2
+    for index, task in sorted(enumerate(tasks), key=lambda row: _task_title(row[1])):
+        numbered = _NUMBERED.match(_task_title(task))
+        if not numbered or numbered.group(1).strip() != base:
+            continue
+        if _task_session_count(task) < limit:
+            return index, following
+        following = max(following, int(numbered.group(2)) + 1)
+    return None, following
+
+
 def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
     """This session's Task while it holds fewer than `limit` sessions; else its continuation "Title (n)" that still has
     room, and only when none has room a new one. Read from `task list`, which also shows empty Tasks, so a
@@ -89,24 +141,15 @@ def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
     listed = _ade(context, ["task", "list", "--project", context["project"]])
     tasks = [t for t in listed if isinstance(t, dict)] if isinstance(listed, list) else []
 
-    def count(task: dict) -> int:
-        value = task.get("sessionCount")
-        return value if isinstance(value, int) else 0
-
     own = next((t for t in tasks if str(t.get("id") or t.get("taskId")) == context["task"]), None)
-    if own is None or count(own) < limit:
+    if own is None or _task_session_count(own) < limit:
         return context["task"]
-    title = str(own.get("title") or "Task")
+    title = _task_title(own) or "Task"
     match = _NUMBERED.match(title)
     base = (match.group(1) if match else title).strip() or "Task"
-    following = 2
-    for task in sorted(tasks, key=lambda t: str(t.get("title") or "")):
-        numbered = _NUMBERED.match(str(task.get("title") or ""))
-        if not numbered or numbered.group(1).strip() != base:
-            continue
-        if count(task) < limit:
-            return str(task.get("id") or task.get("taskId"))
-        following = max(following, int(numbered.group(2)) + 1)
+    index, following = _native_continuation(tasks, base, limit) or _python_continuation(tasks, base, limit)
+    if index is not None:
+        return str(tasks[index].get("id") or tasks[index].get("taskId"))
     created = _ade(context, ["task", "create", "--project", context["project"], "--keep-selection",
                              "--title", f"{base} ({following})"])
     task_id = ((created or {}).get("resolved") or {}).get("taskId") if isinstance(created, dict) else None
