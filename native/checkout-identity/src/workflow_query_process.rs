@@ -17,6 +17,9 @@ use std::{
 #[path = "workflow_query_offline.rs"]
 mod offline;
 
+#[path = "workflow_query_metadata.rs"]
+mod metadata;
+
 #[path = "workflow_offline_fields.rs"]
 mod offline_fields;
 
@@ -81,6 +84,8 @@ impl WorkflowQueryProcess {
                         | "index-descriptions"
                         | "select-offline"
                         | "extract-offline"
+                        | "merge-concern-boosts"
+                        | "project-wikimap-facets"
                         | "doc-reading-budget"
                         | "removed-doc-cli-option"
                         | "guidance-node-anatomy"
@@ -123,6 +128,14 @@ impl WorkflowQueryProcess {
                         OfflineScore::batch(&payload).map(|scores| json!({"scores": scores}))
                     }
                     "extract-offline" => offline_fields::batch(&payload),
+                    "merge-concern-boosts" => {
+                        metadata::WorkflowQueryMetadata::merge_concern_boosts(&payload)
+                            .map(|scores| json!({"scores": scores}))
+                    }
+                    "project-wikimap-facets" => {
+                        metadata::WorkflowQueryMetadata::project_wikimap_facets(&payload)
+                            .map(|slots| json!({"slots": slots}))
+                    }
                     "doc-reading-budget" => doc_reading_budget::reading_budget(&payload),
                     "removed-doc-cli-option" => doc_removed_option::removed_cli_option(&payload),
                     "guidance-node-anatomy" => doc_node_anatomy::validate(&payload),

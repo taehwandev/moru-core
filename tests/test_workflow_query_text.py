@@ -1,6 +1,9 @@
 """Process parity for native workflow query output and Python rollback."""
 from __future__ import annotations
 
+from argparse import Namespace
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -10,6 +13,7 @@ import sys
 import tempfile
 from textwrap import dedent
 import unittest
+from unittest.mock import patch
 
 from native_launcher_support import NATIVE as DEFAULT_NATIVE, PROJECT, install as install_fixture
 from native_pretool_support import environment
@@ -26,6 +30,72 @@ def install(home, project):
     (state / "bin").mkdir(parents=True)
     (state / "moru-root").write_text(str(project) + "\n")
     (state / "bin/moru-hook-native").symlink_to(NATIVE)
+
+
+class WorkflowQueryMetadataTests(unittest.TestCase):
+    def test_query_uses_prepared_metadata_and_recovers_on_decline_or_malformed_reply(self):
+        import workflow
+        import workflow_search as search
+        from workflow_wikimap import WikimapSearchResult
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            for name in ("가.md", "b.md", "plain.md", "scripts/excluded.md"):
+                (root / name).write_text("# Private fixture body\n", encoding="utf-8")
+            hits = WikimapSearchResult(results=[
+                {"path": "scripts/excluded.md"}, {"path": "plain.md"}, {"path": "b.md"},
+            ])
+            fixtures = {
+                "merge-concern-boosts": (
+                    {"rows": [[-3, 80, 75], [90, 75, 80], [0, 70]]}, {"scores": [80, 90, 70]},
+                ),
+                "project-wikimap-facets": (
+                    {"row_count": 3, "members": [[1], [0, 1], [0, 1]]},
+                    {"slots": [[1, 2], [0, 1, 2], []]},
+                ),
+            }
+            for mode in ("accepted", "observed", "declined", "malformed"):
+                with (
+                    self.subTest(mode=mode),
+                    patch.object(search, "search_wikimap", return_value=hits),
+                    patch.object(search, "query_terms", return_value=(
+                        ["fixture"], [], ["facet"], {"가.md": 90, "b.md": -3},
+                    )),
+                    patch.object(search, "infer_concerns_from_request", return_value=["first", "second"]),
+                    patch.object(search, "CONCERNS", {
+                        "first": ("b.md", "가.md", "scripts/excluded.md"), "second": ("가.md", "b.md"),
+                    }),
+                    patch.object(search, "facet_docs", side_effect=lambda name: {"b.md"} if name == "facet" else set()),
+                    patch.object(search.NativeProbe, "available", return_value=False),
+                    patch.object(search.NativeProbe, "request") as probe,
+                    redirect_stdout(io.StringIO()) as output,
+                ):
+                    def fixture(protocol, operation, payload):
+                        self.assertEqual(protocol, "--workflow-query-probe")
+                        expected, reply = fixtures[operation]
+                        self.assertEqual(payload, expected)
+                        if mode == "observed":
+                            return ({"scores": [80, 91, 70]} if operation == "merge-concern-boosts"
+                                    else {"slots": [[2], [0, 1, 2], []]})
+                        if mode == "malformed":
+                            return ({"scores": [True, 90, 70]} if operation == "merge-concern-boosts"
+                                    else {"slots": [[3], [1], []]})
+                        return reply if mode == "accepted" else None
+
+                    probe.side_effect = fixture
+                    self.assertEqual(workflow.print_query(Namespace(
+                        terms=["fixture"], rules=root, max_results=8, project=None, format="json",
+                    )), 0)
+                    self.assertEqual([call.args[1] for call in probe.call_args_list], list(fixtures))
+                    rows = json.loads(output.getvalue())["results"]
+                    first_score = 1091 if mode == "observed" else 1090
+                    first_facets = ["second"] if mode == "observed" else ["first", "second"]
+                    self.assertEqual(
+                        [(row["path"], row["score"], row["matched_facets"]) for row in rows],
+                        [("가.md", first_score, first_facets),
+                         ("b.md", 1080, ["facet", "first", "second"]), ("plain.md", 499, [])],
+                    )
 
 
 class WorkflowQueryTextTests(unittest.TestCase):

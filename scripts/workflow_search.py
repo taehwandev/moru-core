@@ -106,6 +106,7 @@ def search_docs_outcome(root: Path, query: str, max_results: int = 8) -> SearchO
 
 def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> SearchOutcome:
     raw_terms, expanded_terms, matched_facets, doc_boosts = query_terms(query)
+    concern_boosts: dict[str, list[int]] = {}
     for concern in infer_concerns_from_request(query):
         if concern not in matched_facets:
             matched_facets.append(concern)
@@ -113,7 +114,8 @@ def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> Search
             if part and part not in raw_terms and part not in expanded_terms:
                 expanded_terms.append(part)
         for rank, doc_path in enumerate(CONCERNS.get(concern, ())):
-            doc_boosts[doc_path] = max(doc_boosts.get(doc_path, 0), 80 - rank * 5)
+            concern_boosts.setdefault(doc_path, []).append(80 - rank * 5)
+    _merge_concern_boosts(doc_boosts, concern_boosts)
 
     if not raw_terms and not expanded_terms and not doc_boosts:
         return SearchOutcome(
@@ -158,6 +160,18 @@ def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> Search
         backend="legacy",
         fallback_reason=wikimap.error,
     )
+
+
+def _merge_concern_boosts(doc_boosts: dict[str, int], concerns: dict[str, list[int]]) -> None:
+    if not concerns:
+        return
+    rows = [[doc_boosts.get(path, 0), *boosts] for path, boosts in concerns.items()]
+    reply = NativeProbe.request("--workflow-query-probe", "merge-concern-boosts", {"rows": rows})
+    scores = reply["scores"] if reply is not None and set(reply) == {"scores"} else None
+    if (type(scores) is not list or len(scores) != len(rows)
+            or any(type(score) is not int for score in scores)):
+        scores = map(max, rows)
+    doc_boosts.update(zip(concerns, scores))
 
 
 def _is_excluded_search_doc(rel: str) -> bool:
@@ -344,8 +358,9 @@ def _wikimap_results(
     max_results: int,
 ) -> List[Dict[str, object]]:
     descriptions = _parse_index_descriptions(root)
-    native = _native_wikimap_results(root, matches, matched_facets, doc_boosts, max_results, descriptions)
+    native = _native_wikimap_results(root, matches, doc_boosts, max_results, descriptions)
     if native is not None:
+        _project_wikimap_facets(native, matched_facets)
         return native
     documents: dict[str, Dict[str, object]] = {}
     results: List[Dict[str, object]] = []
@@ -354,7 +369,7 @@ def _wikimap_results(
         rel = str(match.get("path") or "")
         if rel in documents:
             continue
-        item = _document_item(root, rel, descriptions, matched_facets)
+        item = _document_item(root, rel, descriptions)
         if not item:
             continue
         item.update(
@@ -371,7 +386,7 @@ def _wikimap_results(
         results.append(item)
 
     for rel, boost in doc_boosts.items():
-        item = documents.get(rel) or _document_item(root, rel, descriptions, matched_facets)
+        item = documents.get(rel) or _document_item(root, rel, descriptions)
         if not item:
             continue
         item["score"] = max(int(item.get("score") or 0), POLICY_FACET_BASE_SCORE + boost)
@@ -381,10 +396,40 @@ def _wikimap_results(
             results.append(item)
 
     results.sort(key=lambda item: (-int(item["score"]), str(item["path"])))
-    return results[:max_results]
+    results = results[:max_results]
+    _project_wikimap_facets(results, matched_facets)
+    return results
 
 
-def _native_wikimap_results(root, matches, matched_facets, doc_boosts, max_results, descriptions):
+def _project_wikimap_facets(results, names):
+    if not results or not names:
+        return
+    facets = [facet_docs(name).union(CONCERNS.get(name, ())) for name in names]
+    positions = {row["path"]: index for index, row in enumerate(results)}
+    members = [sorted(positions[path] for path in paths if path in positions) for paths in facets]
+    reply = NativeProbe.request("--workflow-query-probe", "project-wikimap-facets", {
+        "row_count": len(results),
+        "members": members,
+    })
+    slots = reply["slots"] if reply is not None and set(reply) == {"slots"} else None
+    if _valid_facet_slots(slots, len(results), len(names)):
+        for row, ids in zip(results, slots):
+            row["matched_facets"] = [names[index] for index in ids]
+        return
+    for row in results:
+        row["matched_facets"] = [name for name, paths in zip(names, facets) if row["path"] in paths]
+
+
+def _valid_facet_slots(slots, row_count, facet_count):
+    return type(slots) is list and len(slots) == row_count and all(
+        type(ids) is list
+        and all(type(index) is int and 0 <= index < facet_count for index in ids)
+        and all(first < second for first, second in zip(ids, ids[1:]))
+        for ids in slots
+    )
+
+
+def _native_wikimap_results(root, matches, doc_boosts, max_results, descriptions):
     if not NativeProbe.available() or type(matches) not in (list, tuple) or any(
         type(match) is not dict or type(match.get("path")) is not str for match in matches
     ):
@@ -392,7 +437,7 @@ def _native_wikimap_results(root, matches, matched_facets, doc_boosts, max_resul
     paths = dict.fromkeys([*(match["path"] for match in matches), *doc_boosts])
     documents = {}
     for path in paths:
-        item = _document_item(root, path, descriptions, matched_facets)
+        item = _document_item(root, path, descriptions)
         if item is not None:
             documents[path] = item
     native = NativeProbe.request("--workflow-query-probe", "rank-wikimap", {
@@ -403,8 +448,12 @@ def _native_wikimap_results(root, matches, matched_facets, doc_boosts, max_resul
         "policy_base": POLICY_FACET_BASE_SCORE,
         "limit": max_results,
     })
-    if native is not None and set(native) == {"results"} and isinstance(native["results"], list):
-        return native["results"]
+    results = native["results"] if native is not None and set(native) == {"results"} else None
+    if type(results) is list and all(
+        type(row) is dict and type(row.get("path")) is str and row["path"] in documents
+        for row in results
+    ) and len({row["path"] for row in results}) == len(results):
+        return results
     return None
 
 
@@ -412,7 +461,6 @@ def _document_item(
     root: Path,
     rel: str,
     descriptions: dict[str, str],
-    matched_facets: Sequence[str],
 ) -> Dict[str, object] | None:
     if _is_excluded_search_doc(rel):
         return None
@@ -428,11 +476,7 @@ def _document_item(
         "title": _first_title(text),
         "description": descriptions.get(rel, ""),
         "score": 0,
-        "matched_facets": [
-            facet
-            for facet in matched_facets
-            if rel in facet_docs(facet) or rel in CONCERNS.get(facet, ())
-        ],
+        "matched_facets": [],
     }
 
 
