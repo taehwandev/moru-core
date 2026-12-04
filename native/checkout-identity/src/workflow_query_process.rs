@@ -115,6 +115,7 @@ impl WorkflowQueryProcess {
                         | "doc-first-seen"
                         | "catalog-supported-values"
                         | "catalog-inferred-concern-note"
+                        | "guided-sections-markdown"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -169,7 +170,9 @@ impl WorkflowQueryProcess {
                     operation @ ("doc-modal-digest" | "doc-first-seen") => {
                         doc_resolution::resolve(operation, &payload)
                     }
-                    operation @ ("catalog-supported-values" | "catalog-inferred-concern-note") => {
+                    operation @ ("catalog-supported-values"
+                    | "catalog-inferred-concern-note"
+                    | "guided-sections-markdown") => {
                         catalog_projection::project(operation, &payload)
                     }
                     "select-offline" => {

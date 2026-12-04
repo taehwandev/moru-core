@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import workflow
+import workflow_output
 import workflow_request
 from workflow_catalog import (
     COMMANDS,
@@ -21,6 +22,43 @@ from workflow_catalog import (
     PLATFORMS,
     RISK_CONCERNS_REQUIRED_WHEN_INFERRED,
 )
+from workflow_gate_policy import skill_feedback_policy
+from workflow_parallel import parallel_execution_plan
+
+
+class WorkflowGuidedSectionsFixtureTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.route = {
+            "skill_feedback": skill_feedback_policy("feature"),
+            "parallel_execution": parallel_execution_plan("feature", ["tests"]),
+        }
+
+    def render(self) -> str:
+        output = io.StringIO()
+        with redirect_stdout(output):
+            workflow_output._print_guided_sections(self.route)
+        return output.getvalue()
+
+    def test_sections_are_dispatched_once_in_existing_render_order(self) -> None:
+        with patch.object(workflow_output.NativeProbe, "request", return_value={"text": "Native sections\n"}) as request:
+            self.assertEqual(self.render(), "Native sections\n")
+        request.assert_called_once()
+        protocol, operation, payload = request.call_args.args
+        self.assertEqual((protocol, operation), ("--workflow-query-probe", "guided-sections-markdown"))
+        self.assertEqual(set(payload), {"skill_feedback", "parallel_execution"})
+        self.assertIsInstance(payload["parallel_execution"], dict)
+        self.assertIsInstance(payload["skill_feedback"], dict)
+
+    def test_declined_batch_preserves_both_python_sections(self) -> None:
+        with patch.object(workflow_output.NativeProbe, "request", return_value={"text": False}):
+            text = self.render()
+        self.assertLess(text.index("## Retrospective Check"), text.index("## Parallel Execution"))
+
+    def test_bad_input_stays_python(self) -> None:
+        self.route["skill_feedback"]["candidate_threshold"] = -1
+        with patch.object(workflow_output.NativeProbe, "request") as request:
+            self.assertIn("`-1` occurrence", self.render())
+        request.assert_not_called()
 
 
 class WorkflowCatalogProjectionFixtureTests(unittest.TestCase):
