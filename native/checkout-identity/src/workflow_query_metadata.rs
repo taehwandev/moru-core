@@ -1,0 +1,86 @@
+//! owner: prepared workflow query scoring and Wikimap facet metadata.
+//! allowed imports: bounded JSON and in-memory integer projections.
+//! forbidden imports: document text, filesystem, retrieval and access decisions.
+//! callers/tests: WorkflowQueryProcess and WorkflowQueryMetadataTests.
+//! verification: signed boost maxima, ordered facet ordinals and malformed input rejection.
+use serde_json::Value;
+
+pub(super) struct WorkflowQueryMetadata;
+
+impl WorkflowQueryMetadata {
+    pub(super) fn merge_concern_boosts(payload: &Value) -> Option<Vec<i64>> {
+        payload
+            .get("rows")?
+            .as_array()?
+            .iter()
+            .map(|row| {
+                let (base, boosts) = row.as_array()?.split_first()?;
+                boosts.iter().try_fold(base.as_i64()?, |best, score| {
+                    Some(best.max(score.as_i64()?))
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn project_wikimap_facets(payload: &Value) -> Option<Vec<Vec<usize>>> {
+        let row_count = usize::try_from(payload.get("row_count")?.as_u64()?).ok()?;
+        // Bound the empty rows that can be allocated from a small request.
+        if row_count > 16_384 {
+            return None;
+        }
+        let mut slots = vec![Vec::new(); row_count];
+        for (facet, members) in payload.get("members")?.as_array()?.iter().enumerate() {
+            for member in members.as_array()? {
+                let index = usize::try_from(member.as_u64()?).ok()?;
+                let row = slots.get_mut(index)?;
+                if row.last() == Some(&facet) {
+                    return None;
+                }
+                row.push(facet);
+            }
+        }
+        Some(slots)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn merges_prepared_signed_boosts() {
+        assert_eq!(
+            WorkflowQueryMetadata::merge_concern_boosts(
+                &json!({"rows": [[90, 75, 80], [0, -5], [-10, -3]]})
+            ),
+            Some(vec![90, 0, -3])
+        );
+        assert_eq!(
+            WorkflowQueryMetadata::merge_concern_boosts(&json!({"rows": [[]]})),
+            None
+        );
+        assert_eq!(
+            WorkflowQueryMetadata::merge_concern_boosts(&json!({"rows": [[0, true]]})),
+            None
+        );
+    }
+
+    #[test]
+    fn projects_facet_ordinals_in_order() {
+        assert_eq!(
+            WorkflowQueryMetadata::project_wikimap_facets(
+                &json!({"row_count": 3, "members": [[1, 0], [], [1]]})
+            ),
+            Some(vec![vec![0], vec![0, 2], vec![]])
+        );
+        for members in [json!([[2]]), json!([[1, 1]]), json!([[-1]])] {
+            assert_eq!(
+                WorkflowQueryMetadata::project_wikimap_facets(
+                    &json!({"row_count": 2, "members": members})
+                ),
+                None
+            );
+        }
+    }
+}
