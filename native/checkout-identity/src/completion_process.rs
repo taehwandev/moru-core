@@ -234,6 +234,8 @@ mod lesson_compaction_merge;
 mod lesson_compaction_preview;
 #[path = "live_web_edit_log.rs"]
 pub(crate) mod live_web_edit_log;
+#[path = "live_device_report.rs"]
+mod live_device_report;
 #[path = "live_web_edit_hook.rs"]
 mod live_web_edit_hook;
 #[path = "project_relative_path.rs"]
@@ -627,6 +629,12 @@ impl CompletionProcess {
             Some("structure-removal-matching") => structure_removal_matching::StructureRemovalMatching::compare(&payload),
             Some("structure-removal-inputs") => structure_removal_inputs::StructureRemovalInputs::probe(&payload),
             Some("structure-removal-analysis") => structure_removal_analysis::StructureRemovalAnalysis::probe(&payload),
+            Some("live-device-status-snapshot") => {
+                live_device_report::LiveDeviceReport::status(&payload)
+            }
+            Some("live-device-check-selection") => {
+                live_device_report::LiveDeviceReport::check(&payload)
+            }
             Some("live-web-check") => live_web_check_lookup::LiveWebCheckLookup::probe(&payload),
             Some("lesson-compaction-inbox") => lesson_compaction_inbox::LessonCompactionInbox::probe(&payload),
             Some("lesson-compaction-merge") => lesson_compaction_merge::LessonCompactionMerge::probe(&payload),
