@@ -10,7 +10,7 @@ from typing import Iterable
 from support.project_tree import git_ignored, iter_project_files
 from workflow_doc_graph_cache import document_key, read_cached_graph, write_cached_graph
 from workflow_common import ROOT, unique
-from workflow_doc_graph_refs import frontmatter_doc_refs, markdown_doc_refs
+from workflow_doc_graph_refs import graph_ref_rows
 from workflow_doc_surface_rules import rule_docs, rule_list
 from workflow_doc_surfaces import RULES_FILE, load_doc_surface_rules
 from workflow_skill_paths import canonical_doc_path
@@ -88,15 +88,10 @@ def _markdown_docs(root: Path) -> set[str]:
 
 
 def _add_markdown_edges(root: Path, docs: set[str], graph: dict[str, list[dict[str, object]]]) -> None:
-    for rel in sorted(docs):
-        path = root / rel
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        for target in markdown_doc_refs(root, rel, text, docs):
+    for rel, links, relations in graph_ref_rows(root, docs):
+        for target in links:
             _add_edge(graph, rel, target, "markdown:link", "Markdown document reference", 30)
-        for relation, target in frontmatter_doc_refs(root, rel, text, docs):
+        for relation, target in relations:
             _add_edge(graph, rel, target, relation, "Frontmatter document relation", 80)
 
 

@@ -48,6 +48,35 @@ class DocGraphCacheTests(unittest.TestCase):
     def _cache(self, project: Path) -> Path:
         return project / ".moru" / "cache" / "doc-graph"
 
+    def test_native_graph_tokens_share_the_normal_edge_resolution(self) -> None:
+        import workflow_doc_graph_refs as refs
+
+        with tempfile.TemporaryDirectory() as directory:
+            project = self._project(directory)
+            (project / "AGENTS.md").write_text(
+                "---\nrequires: other.md\n---\nSee [other](other.md) and `other.md`.\n",
+                encoding="utf-8",
+            )
+            docs = {"AGENTS.md", "other.md"}
+            with patch.object(refs.NativeProbe, "available", return_value=False):
+                expected = build._graph_for(project, docs)
+            rows = [
+                {"links": ["other.md"], "inline": ["other.md"],
+                 "relations": [["frontmatter:requires", "other.md"]]},
+                {"links": [], "inline": [], "relations": []},
+            ]
+            with patch.object(refs.NativeProbe, "available", return_value=True), patch.object(
+                refs.NativeProbe, "request", return_value={"rows": rows},
+            ) as request:
+                self.assertEqual(expected, build._graph_for(project, docs))
+                request.assert_called_once()
+                self.assertEqual("raw-document-refs", request.call_args.args[1])
+                self.assertEqual(request.call_args.args[2], {
+                    "root": directory, "paths": ["AGENTS.md", "other.md"],
+                })
+                rows[0] = {"links": [None], "inline": [], "relations": []}
+                self.assertEqual(expected, build._graph_for(project, docs))
+
     def test_a_second_build_of_unchanged_documents_does_not_rebuild(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project = self._project(directory)
