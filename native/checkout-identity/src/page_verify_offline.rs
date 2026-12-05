@@ -34,8 +34,13 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             return projection::render(operation, payload);
         }
         "page-verify-screenshot-sample" => return screenshot_sample::sample(input),
-        "page-verify-failure-lines" if input.len() == 1 => {
-            return feedback::lines(input.get("results")?.as_array()?);
+        "page-verify-failure-lines" => {
+            let message = match (input.len(), input.get("message")) {
+                (1, None) => None,
+                (2, Some(mode)) => Some(mode.as_str()?),
+                _ => return None,
+            };
+            return feedback::lines(input.get("results")?.as_array()?, message);
         }
         "page-verify-unverified-plan" if input.len() == 1 => {
             return unverified_plan::plan(input.get("rows")?.as_array()?);

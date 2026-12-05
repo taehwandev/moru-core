@@ -98,16 +98,24 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 {"id": "later", "verdict": "fail", "basis": "unchecked"}]
         lines = ["- first: Works. Observed: broken",
                  "- maybe: Moves. Could not be confirmed (not seen); report this as unverified rather than claiming it passed."]
-        for response in ({"lines": lines, "unchecked": ["later"]}, None, {"lines": lines, "unchecked": [1]}):
-            with (self.subTest(response=response),
-                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
-                  patch.object(verify_evidence.NativeProbe, "request",
-                               side_effect=lambda _, operation, payload:
-                               response if operation == "page-verify-failure-lines" else None) as request):
-                result = verify.feedback_text(rows)
-                self.assertIn("\n".join(lines), result)
-                self.assertIn("Not checked yet because a basic check failed: later.", result)
-                request.assert_any_call("--completion-probe", "page-verify-failure-lines", {"results": rows})
+        for formatter, mode, note in (
+            (verify.feedback_text, "retry", "Not checked yet because a basic check failed: later."),
+            (verify.remaining_text, "final", "Not checked because a basic check was still failing: later."),
+        ):
+            with patch.object(verify_evidence.NativeProbe, "available", return_value=False):
+                expected = formatter(rows)
+            self.assertIn("\n".join(lines), expected)
+            self.assertIn(note, expected)
+            for response in ({"text": expected}, {"text": False}, None, {"lines": lines, "unchecked": ["later"]}):
+                with (self.subTest(mode=mode, response=response),
+                      patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                      patch.object(verify_evidence.NativeProbe, "request", return_value=response) as request,
+                      patch.object(verify, "_reference_failing_lines", wraps=verify._reference_failing_lines) as fallback):
+                    self.assertEqual(formatter(rows), expected)
+                    request.assert_called_once_with("--completion-probe", "page-verify-failure-lines", {
+                        "results": rows, "message": mode,
+                    })
+                    self.assertEqual(fallback.call_count, 0 if response == {"text": expected} else 1)
 
     def test_standard_ux_coverage_adds_only_missing_applicable_menu_items(self):
         rules = [[row["applies"], row["covered"], row.get("excludes", "")] for row in MENU_ITEMS]
