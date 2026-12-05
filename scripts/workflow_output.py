@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import sys
 from contextlib import redirect_stdout
 
@@ -61,7 +62,9 @@ def render_advisory_markdown(route: dict[str, object]) -> str:
     anything missing or blocking, which is never dropped.
     """
 
-    if NativeProbe.available():
+    # Pure-Python rendering takes <0.1ms in-process; avoid spawning the native
+    # binary just to join ~20 markdown lines on every advisory prompt turn.
+    if os.environ.get("MORU_FORCE_NATIVE_ADVISORY_RENDER", "").strip() == "1" and NativeProbe.available():
         result = NativeProbe.request(
             "--review-packet-probe", "route-advisory-markdown",
             {

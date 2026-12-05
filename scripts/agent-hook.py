@@ -3085,7 +3085,10 @@ def _name_timing_sink(args: argparse.Namespace) -> None:
             getattr(args, "runtime_session_id", "") if args.hook != "start" else "",
             getattr(args, "runtime", "") if args.hook != "start" else "",
         ):
-            set_timing_sink(preflight_evidence_path(args).parent / "timings.jsonl")
+            sink_dir = preflight_evidence_path(args).resolve().parent
+            if not any(part in (".moru", ".tao") for part in sink_dir.parts):
+                sink_dir = global_state_dir()
+            set_timing_sink(sink_dir / "timings.jsonl")
     except (OSError, RuntimeError, TypeError, ValueError):
         return
 

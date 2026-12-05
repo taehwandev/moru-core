@@ -14,24 +14,9 @@ import os
 import sys
 from pathlib import Path
 from support.global_state import project_state_dir_target
-from support.native_probe_transport import NativeProbe
 
-from agent_worktree_identity import WorktreeSessionError
-from agent_worktree_integration import finalize_worker_worktree
 from workflow_catalog import COMMANDS, CONCERNS, PLATFORM_CONCERNS, PLATFORMS
 from workflow_common import ROOT, unique
-from workflow_dispatch import (
-    WORK_KINDS,
-    build_dispatch_manifest,
-    execute_dispatch_manifest,
-    print_dispatch_manifest,
-)
-from workflow_dispatch_cli import (
-    dispatch_isolation_required,
-    parent_dispatch_route,
-    preflight_identity_matches,
-)
-from workflow_dispatch_verification import requires_verification
 from workflow_classified_exemption import (
     classified_intake_decision,
     parent_evidence_path,
@@ -53,10 +38,18 @@ from workflow_advisory_echo import already_delivered, hook_session_id, record_de
 from workflow_output import print_markdown, render_advisory_markdown
 from workflow_route import resolve_docs
 from workflow_search import print_query_results, search_docs_outcome
-from org_layer import query_organization
-from org_cli import add_org_parser, run_org
 from workflow_spill import spill_label_for_args, write_spill_label
-from workflow_validate import validate
+
+_WORK_KINDS = (
+    "auto",
+    "prd_design",
+    "research",
+    "analysis",
+    "implementation",
+    "complex_implementation",
+    "repetitive",
+    "final_review",
+)
 
 
 AUTO_COMMAND = "auto"
@@ -115,6 +108,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also search the organization guide bound to this project.",
     )
     query.add_argument("--rules", type=Path, default=argparse.SUPPRESS)
+    from org_cli import add_org_parser
+
     add_org_parser(subparsers)
 
     subparsers.add_parser("list", help="List available commands, platforms, and concerns.")
@@ -250,7 +245,7 @@ def _add_dispatch_parser(subparsers: argparse._SubParsersAction) -> None:
     dispatch.add_argument("--evidence", type=Path)
     dispatch.add_argument("--worker-evidence", type=Path)
     dispatch.add_argument("--worker-reservation-token", default="")
-    dispatch.add_argument("--work-kind", choices=WORK_KINDS, default="auto")
+    dispatch.add_argument("--work-kind", choices=_WORK_KINDS, default="auto")
     dispatch.add_argument(
         "--execution-phase", choices=("reasoning", "mechanical"), default="reasoning",
         help="mechanical: already resolved steps only; inherit the parent model with low worker reasoning.",
@@ -326,6 +321,8 @@ def print_supported_values() -> None:
     concerns = list(CONCERNS)
     platform_concerns = [key[1] for key in PLATFORM_CONCERNS]
     if all(_bounded_catalog_names(group) for group in (commands, platforms, concerns, platform_concerns)):
+        from support.native_probe_transport import NativeProbe
+
         reply = NativeProbe.request("--workflow-query-probe", "catalog-supported-values", {
             "commands": commands,
             "platforms": platforms,
@@ -350,10 +347,13 @@ def print_query(args: argparse.Namespace) -> int:
     query_str = " ".join(args.terms)
     rules = Path(getattr(args, "rules", ROOT)).expanduser().resolve()
     outcome = search_docs_outcome(rules, query_str, max_results=args.max_results)
-    organization, organization_errors = (
-        query_organization(args.project.resolve(), query_str, args.max_results)
-        if args.project else ([], [])
-    )
+    organization, organization_errors = ([], [])
+    if args.project:
+        from org_layer import query_organization
+
+        organization, organization_errors = query_organization(
+            args.project.resolve(), query_str, args.max_results
+        )
     if args.format == "json":
         print(
             json.dumps(
@@ -661,6 +661,9 @@ def print_dispatch(args: argparse.Namespace) -> int:
         print(block_reason, file=sys.stderr)
         return 2
 
+    from workflow_dispatch import build_dispatch_manifest, execute_dispatch_manifest, print_dispatch_manifest
+    from workflow_dispatch_cli import dispatch_isolation_required, parent_dispatch_route, preflight_identity_matches
+
     parent_identity_matches = preflight_identity_matches(
         evidence_path,
         project=project,
@@ -761,6 +764,8 @@ def _dispatch_worker_verification(args, route):
         raise ValueError("--require-test-selector requires a dispatch route with a tests gate")
     if args.worker_evidence or args.worker_reservation_token:
         raise ValueError("Required worker verification reserves evidence in its own checkout")
+    from workflow_dispatch_verification import requires_verification
+
     _, spec = requires_verification(None, required_verification={
         "selectors": selectors, "test_directory": "tests" if directory is None else directory,
     })
@@ -770,6 +775,9 @@ def _dispatch_worker_verification(args, route):
 
 
 def print_dispatch_finalize(args: argparse.Namespace) -> int:
+    from agent_worktree_identity import WorktreeSessionError
+    from agent_worktree_integration import finalize_worker_worktree
+
     project = Path(args.project).expanduser().resolve()
     try:
         result = finalize_worker_worktree(
@@ -900,10 +908,14 @@ def main(argv: list[str]) -> int:
 
 def _dispatch_action(args: argparse.Namespace) -> int:
     if args.action == "validate":
+        from workflow_validate import validate
+
         return validate()
     if args.action == "query":
         return print_query(args)
     if args.action == "org":
+        from org_cli import run_org
+
         return run_org(args)
     if args.action == "classify":
         return print_request_classification(args)

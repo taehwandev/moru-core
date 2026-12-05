@@ -65,6 +65,57 @@ def run_script_main(script: Path, argv: list[str], cwd: Path) -> dict[str, Any]:
     return run_callable_as_command(command=command, cwd=cwd, callback=_run)
 
 
+def run_hook_script_inprocess(
+    script: Path,
+    args: list[str],
+    stdin_text: str,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
+    """Run a Moru Core hook script in-process with isolated stdin, argv, cwd, and env."""
+    import importlib
+
+    scripts_dir = str(script.parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    target_cwd = cwd if (cwd is not None and cwd.is_dir()) else Path.cwd()
+    saved_env: dict[str, str | None] = {}
+
+    def _run() -> int | None:
+        import inspect
+
+        if script.stem.isidentifier():
+            module = importlib.import_module(script.stem)
+        else:
+            module = _load_script_module(script)
+        old_argv, old_stdin = sys.argv, sys.stdin
+        if env:
+            for key, value in env.items():
+                saved_env[key] = os.environ.get(key)
+                os.environ[key] = value
+        try:
+            sys.argv = [str(script), *args]
+            sys.stdin = io.StringIO(stdin_text)
+            main_fn = getattr(module, "main", None)
+            if callable(main_fn):
+                params = list(inspect.signature(main_fn).parameters.values())
+                if not params:
+                    return main_fn()
+                return main_fn(list(args))
+            return 0
+        finally:
+            sys.argv = old_argv
+            sys.stdin = old_stdin
+            for key, prev in saved_env.items():
+                if prev is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = prev
+
+    result = run_callable_as_command(command=[sys.executable, str(script), *args], cwd=target_cwd, callback=_run)
+    return str(result.get("stdout") or "")
+
+
 def run_workflow_validate(moru_root: Path) -> dict[str, Any]:
     from workflow_validate import validate
 

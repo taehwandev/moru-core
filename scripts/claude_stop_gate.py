@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 def recorded_session_id(payload: object) -> str:
@@ -176,7 +177,10 @@ def marker_mtime(marker: Path) -> float | None:
         return None
 
 
-def has_unreported_edits(root: Path, session_id: str) -> bool:
+STALE_CROSS_REPO_EDIT_SECONDS = 86_400
+
+
+def has_unreported_edits(root: Path, session_id: str, *, max_age_seconds: float | None = None) -> bool:
     """True when this session edited files the gate has not blocked on yet.
 
     A stop is not always a completion report -- a session also stops to ask the
@@ -190,6 +194,8 @@ def has_unreported_edits(root: Path, session_id: str) -> bool:
     """
     edited = marker_mtime(edit_activity_marker(root, session_id))
     if edited is None:
+        return False
+    if max_age_seconds is not None and (time.time() - edited) > max_age_seconds:
         return False
     blocked = marker_mtime(blocked_marker(root, session_id))
     return blocked is None or edited > blocked
@@ -348,7 +354,9 @@ def decide(payload: dict) -> int:
     reason = continuation_reason(payload, runtime)
     if reason:
         return block(reason)
-    for root in session_projects(session_id, find_project_root(cwd)):
+    cwd_root = find_project_root(cwd)
+    for root in session_projects(session_id, cwd_root):
+        cross_repo_age = None if (cwd_root is not None and root == cwd_root) else STALE_CROSS_REPO_EDIT_SECONDS
         from agent_stop_continuation import continuation_reason as work_continuation
 
         if reason := work_continuation(payload, runtime, root):
@@ -362,7 +370,7 @@ def decide(payload: dict) -> int:
             signal_ready
             and not payload.get("stop_hook_active")
             and not session_closed(root, session_id)
-            and has_unreported_edits(root, session_id)
+            and has_unreported_edits(root, session_id, max_age_seconds=cross_repo_age)
         ):
             record_block(root, session_id)
             return block(block_reason(root))
@@ -374,7 +382,7 @@ def decide(payload: dict) -> int:
             continue
         if session_closed(root, session_id):
             continue
-        if not has_unreported_edits(root, session_id):
+        if not has_unreported_edits(root, session_id, max_age_seconds=cross_repo_age):
             continue
         record_block(root, session_id)
         return block(block_reason(root))

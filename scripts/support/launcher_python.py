@@ -52,6 +52,7 @@ SCRIPT_ALIASES = {
     "claude-statusline": "claude_statusline.py",
     "claude-continuation-hook": "claude_continuation_hook.py",
     "claude-stop-gate": "claude_stop_gate.py",
+    "claude-prompt-hook": "claude_prompt_hook.py",
     "codex-pretool-gate": "codex_pretool_gate.py",
     "codex-stop-gate": "codex_stop_gate.py",
     "operator-review": "codex_operator_review.py",
@@ -167,7 +168,21 @@ def _run_in_process(script, passthrough_args, explicit_main=False, main_options=
     # KeyboardInterrupt is deliberately not caught: an interrupt belongs to the
     # operator, not to the hook.
     try:
-        if explicit_main:
+        import importlib
+        import inspect
+
+        if script.stem.isidentifier():
+            module = importlib.import_module(script.stem)
+            main_fn = getattr(module, "main", None)
+            params = list(inspect.signature(main_fn).parameters.values()) if callable(main_fn) else None
+            if callable(main_fn) and explicit_main:
+                code = int(main_fn(passthrough_args, **(main_options or {})) or 0)
+            elif callable(main_fn) and params is not None and len(params) == 0:
+                code = int(main_fn() or 0)
+            else:
+                runpy.run_path(str(script), run_name="__main__")
+                code = 0
+        elif explicit_main:
             # The native alias already tried dispatch. A direct library call
             # also keeps the declared Python backend from initiating a retry.
             code = runpy.run_path(str(script))["main"](passthrough_args, **(main_options or {}))

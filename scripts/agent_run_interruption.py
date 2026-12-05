@@ -138,12 +138,17 @@ def _refresh_stop_packet(project: Path, binding: dict, packet: dict) -> None:
     if (packet.get("checkpoint") or {}).get("mutation_pending") is not None:
         return  # A tool's unresolved outcome needs explicit reconciliation.
     rules = Path(binding["rules"]).resolve()
-    drift = verify_drift(project, rules, packet,
-                         required_doc_records=binding_required_docs(binding))
+    current = capture_drift_state(project, rules, packet["drift"]["required_docs_sha256"])
+    drift = verify_drift(
+        project,
+        rules,
+        packet,
+        required_doc_records=binding_required_docs(binding),
+        git_states=(current["project"], current["rules"]),
+    )
     signals = drift.get("changed_signals") or []
     if not signals or any(item not in {"head", "project_worktree", "rules_worktree"} for item in signals):
         return  # Preserve unread guidance and invalid bindings as drift.
-    current = capture_drift_state(project, rules, packet["drift"]["required_docs_sha256"])
     updated = {**packet, "drift": current,
                "generation": int(packet["generation"]) + 1,
                "updated_at": datetime.now(timezone.utc).isoformat(),

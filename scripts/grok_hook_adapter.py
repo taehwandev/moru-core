@@ -60,6 +60,15 @@ _CONTENT_KEYS = ("content", "contents", "text")
 
 def run_script(name: str, args: list[str], stdin: dict | str, cwd: str, env: dict | None = None) -> str:
     text = stdin if isinstance(stdin, str) else json.dumps(stdin)
+    if os.environ.get("MORU_ADAPTER_SUBPROCESS", "").strip() != "1":
+        try:
+            from agent_inprocess import run_hook_script_inprocess
+
+            return run_hook_script_inprocess(
+                SCRIPTS / name, args, text, Path(cwd) if cwd else None, env
+            )
+        except Exception:  # noqa: BLE001 - fall back to subprocess on unexpected import issues
+            pass
     result = subprocess.run(
         [sys.executable, str(SCRIPTS / name), *args],
         input=text, capture_output=True, text=True, timeout=TIMEOUT_SECONDS,
