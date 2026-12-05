@@ -28,7 +28,6 @@ from support.runtime_bridge import CODEX_PERMISSION_EVIDENCE_BRIDGE_PHRASE
 from agent_finish_gate_validators import gate_wording_hints
 from agent_gate_record_template import gate_value_hints
 from agent_finish_context import context_nudge
-from agent_handoff_hook import handoff_hook
 from agent_hook_continuation import (
     checkpoint_after_hook,
     unbindable_run_directory_error,
@@ -67,8 +66,6 @@ from agent_work_cards import start_lines as work_card_start_lines
 from agent_review_hook import required_review_evidence_flags, review_hook
 from agent_review_reuse import ReviewReuse
 from agent_required_doc_reuse import project_route_doc_reuse, required_doc_reuse
-from org_layer import summary_lines as organization_summary_lines
-from agent_repair_verification import create_repair_receipt
 from agent_repair_ledger import (
     CONFLICT as REPAIR_REBIND_CONFLICT,
     REBOUND as REPAIR_REBOUND,
@@ -77,13 +74,6 @@ from agent_repair_ledger import (
     repair_checkpoint_path_for_preflight,
     rebind_failure_checkpoints_after_required_doc_refresh,
     release_repair_attempt,
-)
-from agent_skill_hooks import (
-    skill_curate_hook,
-    skill_feedback_hook,
-    skill_maintenance_hook,
-    skill_draft_hook,
-    skill_review_hook,
 )
 from agent_skill_catalog import FEEDBACK_SIGNALS
 from agent_task_affinity import task_affinity_denial
@@ -536,7 +526,13 @@ def _doc_takeaway_prompt_lines(route: dict) -> list[str]:
 def _project_route_doc_lines(path: Path, payload: dict, shown: list[str]) -> list[str]:
     # Documents outside the rules root: the project's own, then a bound
     # organization guide's, which ranks below the project.
-    organization = organization_summary_lines((payload.get("route") or {}).get("organization"))
+    org_payload = (payload.get("route") or {}).get("organization")
+    if org_payload:
+        from org_layer import summary_lines as organization_summary_lines
+
+        organization = organization_summary_lines(org_payload)
+    else:
+        organization = []
     if not payload.get("project_route_docs"):
         return organization
     reuse = {"reused": [], "unread": [str(item.get("path")) for item in payload["project_route_docs"]]}
@@ -2567,6 +2563,8 @@ def _run_repair_verify_hook(args: argparse.Namespace) -> int:
         repair_preflight = json.loads(repair_evidence_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         repair_preflight = {}
+    from agent_repair_verification import create_repair_receipt
+
     result = create_repair_receipt(
         project=args.project,
         rules=args.rules,
@@ -3207,17 +3205,25 @@ def _dispatch_lifecycle_hook(args: argparse.Namespace) -> int:
     if checkpointed is not None:
         return checkpointed
     if args.hook == "handoff":
+        from agent_handoff_hook import handoff_hook
+
         return handoff_hook(args)
-    if args.hook == "skill-feedback":
-        return skill_feedback_hook(args)
-    if args.hook == "skill-draft":
-        return skill_draft_hook(args)
-    if args.hook == "skill-curate":
-        return skill_curate_hook(args)
-    if args.hook == "skill-review":
-        return skill_review_hook(args)
-    if args.hook == "skill-maintenance":
-        return skill_maintenance_hook(args)
+    if args.hook in ("skill-feedback", "skill-draft", "skill-curate", "skill-review", "skill-maintenance"):
+        from agent_skill_hooks import (
+            skill_curate_hook,
+            skill_draft_hook,
+            skill_feedback_hook,
+            skill_maintenance_hook,
+            skill_review_hook,
+        )
+        skill_handlers = {
+            "skill-feedback": skill_feedback_hook,
+            "skill-draft": skill_draft_hook,
+            "skill-curate": skill_curate_hook,
+            "skill-review": skill_review_hook,
+            "skill-maintenance": skill_maintenance_hook,
+        }
+        return skill_handlers[args.hook](args)
     return finish_hook(args)
 
 

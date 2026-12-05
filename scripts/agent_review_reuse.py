@@ -56,9 +56,13 @@ class ReviewReuse:
         # complete() captures again to prove nothing moved while the hook ran.
         # Rules and checker files are ~1100 unchanged reads the second time, so
         # it reuses their hashes while every stat field still matches.
-        self.hash_memo: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self.hash_memo: dict[tuple[Any, ...], dict[str, Any]] = _load_persistent_hash_memo()
+        self._memo_initial_size = len(self.hash_memo)
         self.capture_failure: dict[str, Any] | None = None
         self.before = self.capture()
+        if len(self.hash_memo) > self._memo_initial_size:
+            _save_persistent_hash_memo(self.hash_memo)
+            self._memo_initial_size = len(self.hash_memo)
         self.reused: dict[str, Any] | None = None
 
     @staticmethod
@@ -261,6 +265,7 @@ def _file_records(
 
     if len(paths) > 10000:
         raise ValueError('review snapshot file budget exceeded')
+    verified_parents: set[Path] = set()
     for relative in sorted(set(paths)):
         budget[0] += 1
         if budget[0] > 10000:
@@ -268,9 +273,12 @@ def _file_records(
         path = root / relative
         if Path(relative).is_absolute() or '..' in Path(relative).parts:
             raise ValueError('foreign snapshot path')
-        path.parent.resolve().relative_to(resolved_root)
-        if _symlinked_parent(root, path):
-            raise ValueError('symlinked review parent')
+        parent = path.parent
+        if parent not in verified_parents:
+            parent.resolve().relative_to(resolved_root)
+            if _symlinked_parent(root, path):
+                raise ValueError('symlinked review parent')
+            verified_parents.add(parent)
         try:
             info = path.lstat()
         except FileNotFoundError:
@@ -304,6 +312,43 @@ def _file_records(
         records[relative] = {'link': os.readlink(path), 'target': target_relative,
                              'permissions': stat.S_IMODE(info.st_mode), 'contents': contents}
     return records
+
+
+_PERSISTENT_MEMO_LIMIT = 6000
+
+
+def _persistent_memo_path() -> Path:
+    from support.global_state import global_state_dir
+
+    return global_state_dir() / 'cache' / 'review-hash-memo.json'
+
+
+def _load_persistent_hash_memo() -> dict[tuple[Any, ...], dict[str, Any]]:
+    if os.environ.get('MORU_NO_HASH_MEMO', '').strip() == '1':
+        return {}
+    path = _persistent_memo_path()
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(raw, list):
+            return {}
+        memo: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for item in raw:
+            if isinstance(item, list) and len(item) == 2 and isinstance(item[0], list) and len(item[0]) == 7 and isinstance(item[1], dict):
+                memo[tuple(item[0])] = item[1]
+        return memo
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _save_persistent_hash_memo(memo: dict[tuple[Any, ...], dict[str, Any]]) -> None:
+    if os.environ.get('MORU_NO_HASH_MEMO', '').strip() == '1':
+        return
+    try:
+        path = _persistent_memo_path()
+        items = list(memo.items())[-_PERSISTENT_MEMO_LIMIT:]
+        atomic_write_json(path, [[list(k), v] for k, v in items])
+    except (OSError, ValueError, TypeError):
+        pass
 
 
 def _symlinked_parent(root: Path, path: Path) -> bool:

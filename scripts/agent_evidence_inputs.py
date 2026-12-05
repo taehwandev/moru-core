@@ -16,20 +16,25 @@ from pathlib import Path
 from agent_worktree_fingerprint import git_output
 
 
+_STAT_HASH_CACHE: dict[tuple[object, ...], str] = {}
+_STAT_HASH_CACHE_LIMIT = 8_000
+
+
 class EvidenceInputs:
     """Hash declared files, or every non-ignored project file, without Git writes."""
 
     @staticmethod
     def matches(snapshot: dict, project: Path, rules: Path) -> bool:
         try:
-            return (
-                snapshot.get("project") == str(project)
-                and snapshot.get("rules") == str(rules)
-                and snapshot.get("states") == {
-                    "project": EvidenceInputs.capture(project, snapshot["input_paths"]),
-                    "rules": EvidenceInputs.capture(rules, []),
-                }
-            )
+            if snapshot.get("project") != str(project) or snapshot.get("rules") != str(rules):
+                return False
+            input_paths = snapshot["input_paths"]
+            proj_digest = EvidenceInputs.capture(project, input_paths)
+            if not input_paths and project.resolve() == rules.resolve():
+                rules_digest = proj_digest
+            else:
+                rules_digest = EvidenceInputs.capture(rules, [])
+            return snapshot.get("states") == {"project": proj_digest, "rules": rules_digest}
         except (OSError, ValueError, RuntimeError, KeyError, TypeError):
             return False
 
@@ -49,30 +54,26 @@ class EvidenceInputs:
             raise ValueError("input snapshot exceeds file limit")
         digest = hashlib.sha256()
         total = 0
+        verified_parents: set[Path] = set()
         for relative in sorted(set(selected)):
             path = root / relative
             if Path(relative).is_absolute() or ".." in Path(relative).parts or ".git" in Path(relative).parts:
                 raise ValueError("input path must stay inside the project")
             if path.is_symlink():
-                # A listed symlink is identified by the target it names, exactly
-                # as Git stores it, and is never followed. Refusing it instead
-                # made every repository that holds one -- this one holds five --
-                # fall back to the whole-revision snapshot without saying so, so
-                # a declared dependency set could never actually be reused.
                 digest.update(json.dumps([relative, "symlink", os.readlink(path)]).encode())
                 continue
-            if path.resolve() != path or not path.is_relative_to(root):
-                raise ValueError("input path reached through a symlinked parent cannot be reused")
+            parent = path.parent
+            if parent not in verified_parents:
+                if parent.resolve() != parent or not parent.is_relative_to(root):
+                    raise ValueError("input path reached through a symlinked parent cannot be reused")
+                verified_parents.add(parent)
             try:
-                before = path.stat()
+                before = path.lstat()
             except FileNotFoundError:
-                # Explicit missing inputs represent absence, not an empty file.
                 if paths:
                     digest.update(json.dumps([relative, "missing"]).encode())
                 continue
             if stat.S_ISDIR(before.st_mode) and path != root and (path / ".git").exists():
-                # A submodule is identified by the commit it has checked out, as
-                # Git records the gitlink; a dirty submodule has no such identity.
                 digest.update(json.dumps([relative, "gitlink", EvidenceInputs._clean_gitlink(path)]).encode())
                 continue
             if not stat.S_ISREG(before.st_mode):
@@ -80,17 +81,25 @@ class EvidenceInputs:
             total += before.st_size
             if total > max_bytes:
                 raise ValueError("input snapshot exceeds byte limit")
-            contents = hashlib.sha256()
-            with path.open("rb") as stream:
-                for block in iter(lambda: stream.read(1024 * 1024), b""):
-                    contents.update(block)
-            after = path.stat()
-            # Reading may update atime itself; only identity, metadata and write
-            # timestamps signal that the captured input changed underneath us.
-            stable_fields = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
-            if any(getattr(after, field) != getattr(before, field) for field in stable_fields):
-                raise ValueError("input changed during capture")
-            digest.update(json.dumps([relative, stat.S_IMODE(before.st_mode), contents.hexdigest()]).encode())
+            stat_key = (
+                str(path), before.st_dev, before.st_ino, before.st_mode,
+                before.st_size, before.st_mtime_ns, before.st_ctime_ns,
+            )
+            cached_hex = _STAT_HASH_CACHE.get(stat_key)
+            if cached_hex is None:
+                contents = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        contents.update(block)
+                after = path.lstat()
+                stable_fields = ("st_dev", "st_ino", "st_mode", "st_size", "st_mtime_ns", "st_ctime_ns")
+                if any(getattr(after, field) != getattr(before, field) for field in stable_fields):
+                    raise ValueError("input changed during capture")
+                cached_hex = contents.hexdigest()
+                if len(_STAT_HASH_CACHE) >= _STAT_HASH_CACHE_LIMIT:
+                    _STAT_HASH_CACHE.clear()
+                _STAT_HASH_CACHE[stat_key] = cached_hex
+            digest.update(json.dumps([relative, stat.S_IMODE(before.st_mode), cached_hex]).encode())
         return digest.hexdigest()
 
     @staticmethod
