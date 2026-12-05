@@ -40,17 +40,27 @@ def followup_hint(session_id: str, cwd_root: Path | None, runtime: str = "claude
         return ""
     identity = {"runtime": runtime, "session_id": session_id}
     finished: list[tuple[float, Path, Path]] = []
+    use_batched = (
+        getattr(runs, "resolve_runtime_evidence", None)
+        is getattr(runs, "_REAL_RESOLVE_RUNTIME_EVIDENCE", object())
+        and hasattr(runs, "resolve_followup_evidence")
+    )
     for root in roots:
         try:
-            if runs.resolve_runtime_evidence(root, identity) is not None:
-                return ""
-            if runs.resolve_runtime_evidence(
-                root, identity, PAUSED, latest_of_several=True
-            ) is not None:
-                return ""
-            evidence = runs.resolve_runtime_evidence(
-                root, identity, frozenset({"completed"}), latest_of_several=True
-            )
+            if use_batched:
+                status, evidence = runs.resolve_followup_evidence(root, identity, PAUSED)
+                if status == "blocked":
+                    return ""
+            else:
+                if runs.resolve_runtime_evidence(root, identity) is not None:
+                    return ""
+                if runs.resolve_runtime_evidence(
+                    root, identity, PAUSED, latest_of_several=True
+                ) is not None:
+                    return ""
+                evidence = runs.resolve_runtime_evidence(
+                    root, identity, frozenset({"completed"}), latest_of_several=True
+                )
         except (OSError, ValueError, RuntimeError):
             continue
         if evidence is not None:

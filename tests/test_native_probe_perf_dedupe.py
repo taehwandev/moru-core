@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import patch
 
 import agent_pending_publication as publication
+import agent_repository_checkouts as checkouts
 import agent_repository_key as repo_key
+import agent_runtime_session as runtime_session
 from support import native_probe_transport as transport
 import workflow_doc_resolution as doc_res
 
@@ -67,6 +69,52 @@ class NativeProbePerfDedupeTests(unittest.TestCase):
              patch.object(publication, "_pending_checkout_reason", side_effect=lambda p, _i: f"r:{p.name}"):
             result = publication.pending_session_reason(roots[0], {"runtime": "claude", "session_id": "s1"})
             self.assertEqual("r:a\nr:b\nr:c", result)
+
+    def test_fast_worktree_roots_matches_git_worktree_list(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            main_repo = root / "main"
+            wt_repo = root / "wt"
+            main_repo.mkdir()
+            subprocess.run(["git", "-C", str(main_repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(main_repo), "config", "user.email", "t@example.com"], check=True)
+            subprocess.run(["git", "-C", str(main_repo), "config", "user.name", "Test"], check=True)
+            (main_repo / "README.md").write_text("hi\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(main_repo), "add", "README.md"], check=True)
+            subprocess.run(["git", "-C", str(main_repo), "commit", "-q", "-m", "init"], check=True)
+            subprocess.run(["git", "-C", str(main_repo), "worktree", "add", "-q", "-b", "wt", str(wt_repo)], check=True)
+            (wt_repo / ".moru").mkdir()
+            (wt_repo / ".moru" / "run-registry.json").write_text('{"runs":[]}', encoding="utf-8")
+            (main_repo / ".moru").mkdir()
+            (main_repo / ".moru" / "run-registry.json").write_text('{"runs":[]}', encoding="utf-8")
+
+            self.assertEqual([wt_repo.resolve()], checkouts.checkouts_with_run_state(main_repo))
+            self.assertEqual([main_repo.resolve()], checkouts.checkouts_with_run_state(wt_repo))
+            with patch.dict(os.environ, {"GIT_DIR": str(main_repo / ".git")}):
+                self.assertIsNone(checkouts._fast_worktree_roots(main_repo))
+
+    def test_resolve_followup_evidence_single_pass_classifies_states(self):
+        with tempfile.TemporaryDirectory() as td:
+            project = Path(td).resolve()
+            ev_done = project / ".moru" / "runs" / ("a" * 32) / "preflight.json"
+            ev_done.parent.mkdir(parents=True)
+            ev_done.write_text("{}", encoding="utf-8")
+            key_done = runtime_session.evidence_binding_key(project, ev_done)
+            bindings = {key_done: {"state": "completed", "run_id": "a" * 32, "evidence_name": "preflight.json"}}
+            with patch.object(runtime_session, "active_run_bindings", return_value=bindings) as mock_bind, \
+                 patch.object(runtime_session, "registered_session_matches", return_value=(ev_done,)) as mock_match:
+                status, path = runtime_session.resolve_followup_evidence(
+                    project, {"runtime": "claude", "session_id": "s1"}, frozenset({"interrupted", "blocked"})
+                )
+                self.assertEqual(("completed", ev_done), (status, path))
+                self.assertEqual(1, mock_bind.call_count)
+                self.assertEqual(1, mock_match.call_count)
+
+                bindings[key_done]["state"] = "interrupted"
+                status2, path2 = runtime_session.resolve_followup_evidence(
+                    project, {"runtime": "claude", "session_id": "s1"}, frozenset({"interrupted", "blocked"})
+                )
+                self.assertEqual(("blocked", None), (status2, path2))
 
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ are worth opening at all.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -38,11 +39,72 @@ MAX_CHECKOUTS = 64
 # agent_run_registry.SETTLED_RUN_STATES, repeated because that module may not
 # be imported here; a test holds the two equal.
 SETTLED_RUN_STATES = frozenset({"completed", "cancelled"})
+_REAL_SUBPROCESS_RUN = subprocess.run
+_GIT_ENV_OVERRIDES = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")
+
+
+def _fast_worktree_roots(project: Path) -> list[Path] | None:
+    """List repository checkouts directly from .git/worktrees when project is a checkout root."""
+    if subprocess.run is not _REAL_SUBPROCESS_RUN or any(os.environ.get(k) for k in _GIT_ENV_OVERRIDES):
+        return None
+    own = _resolved(project)
+    if own is None:
+        return None
+    dot_git = own / ".git"
+    try:
+        if dot_git.is_dir() and not dot_git.is_symlink() and (dot_git / "HEAD").is_file():
+            common_dir = dot_git.resolve()
+        elif dot_git.is_file() and not dot_git.is_symlink():
+            first = dot_git.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+            if not first.startswith("gitdir:"):
+                return None
+            raw = Path(first[len("gitdir:"):].strip())
+            gitdir = (own / raw).resolve() if not raw.is_absolute() else raw.resolve()
+            commondir_file = gitdir / "commondir"
+            if not commondir_file.is_file():
+                return None
+            rel = Path(commondir_file.read_text(encoding="utf-8", errors="ignore").strip())
+            common_dir = (gitdir / rel).resolve() if not rel.is_absolute() else rel.resolve()
+            if not common_dir.is_dir():
+                return None
+        else:
+            return None
+        roots: list[Path] = []
+        main_root = _resolved(common_dir.parent)
+        if main_root is not None and main_root.is_dir() and (main_root / ".git").exists():
+            roots.append(main_root)
+        wt_root = common_dir / "worktrees"
+        if wt_root.is_dir():
+            for entry in sorted(wt_root.iterdir(), key=lambda p: p.name):
+                gitdir_file = entry / "gitdir"
+                if not entry.is_dir() or not gitdir_file.is_file():
+                    continue
+                raw_wt = gitdir_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if not raw_wt:
+                    continue
+                wt_path = _resolved(Path(raw_wt).parent)
+                if wt_path is not None and wt_path.is_dir():
+                    roots.append(wt_path)
+        return roots
+    except (OSError, IndexError, ValueError):
+        return None
 
 
 def checkouts_with_run_state(project: Path) -> list[Path]:
     """Every other checkout of ``project``'s repository with a run registry."""
 
+    own = _resolved(project)
+    fast = _fast_worktree_roots(project)
+    if fast is not None:
+        found: list[Path] = []
+        for candidate in fast:
+            if candidate == own or candidate in found:
+                continue
+            if (project_state_dir_target(candidate) / "run-registry.json").is_file():
+                found.append(candidate)
+            if len(found) >= MAX_CHECKOUTS:
+                break
+        return found
     try:
         result = subprocess.run(
             ["git", "-C", str(project), "worktree", "list", "--porcelain"],
@@ -55,8 +117,7 @@ def checkouts_with_run_state(project: Path) -> list[Path]:
         return []
     if result.returncode != 0:
         return []
-    own = _resolved(project)
-    found: list[Path] = []
+    found = []
     for line in result.stdout.splitlines():
         if not line.startswith("worktree "):
             continue

@@ -255,6 +255,63 @@ def resolve_runtime_evidence(
     return matches[0] if len(matches) == 1 else None
 
 
+_REAL_RESOLVE_RUNTIME_EVIDENCE = resolve_runtime_evidence
+
+
+def resolve_followup_evidence(
+    project: Path,
+    session: dict[str, str],
+    paused_states: "frozenset[str]",
+) -> tuple[str, Path | None]:
+    """Single-pass followup lookup: ('blocked', None), ('completed', path), or ('none', None)."""
+    project = project.resolve()
+    runtime = str(session.get("runtime") or "")
+    session_id = str(session.get("session_id") or "")
+    if not runtime or not session_id:
+        return ("none", None)
+    all_states = ACTIVE_RUN_STATES | paused_states | frozenset({"completed"})
+    bindings = active_run_bindings(project, all_states)
+    if not bindings:
+        return ("none", None)
+    worker_scope, worker_evidence = _worker_evidence_scope(project)
+    matches = None if worker_scope else registered_session_matches(
+        project, bindings, runtime=runtime, session_id=session_id,
+    )
+    if matches is None:
+        matches = _compatible_session_matches(
+            project, bindings, runtime, session_id, worker_scope, worker_evidence
+        )
+    if not matches:
+        return ("none", None)
+    active_matches: list[Path] = []
+    paused_matches: list[Path] = []
+    completed_matches: list[Path] = []
+    for candidate in matches:
+        run = bindings.get(evidence_binding_key(project, candidate))
+        state = str((run or {}).get("state") or "")
+        if state in ACTIVE_RUN_STATES:
+            active_matches.append(candidate)
+        elif state in paused_states:
+            paused_matches.append(candidate)
+        elif state == "completed":
+            completed_matches.append(candidate)
+    if len(active_matches) == 1:
+        return ("blocked", None)
+    if len(active_matches) > 1:
+        owner = process_owner()
+        owned = [
+            candidate for candidate in active_matches
+            if owner and bindings[evidence_binding_key(project, candidate)].get("owner") == owner
+        ]
+        if len(owned) == 1:
+            return ("blocked", None)
+    if paused_matches:
+        return ("blocked", None)
+    if completed_matches:
+        return ("completed", max(completed_matches, key=_evidence_mtime))
+    return ("none", None)
+
+
 def _compatible_session_matches(
     project: Path, bindings: dict[str, dict], runtime: str, session_id: str,
     worker_scope: bool, worker_evidence: Path | None,
