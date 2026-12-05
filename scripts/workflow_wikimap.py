@@ -219,6 +219,23 @@ def _receipt_path(root: Path, override: Path | None = None) -> Path | None:
 def _corpus_signature(root: Path) -> str:
     """Digest every input the index is built from, or "" when it cannot be."""
 
+    if NativeProbe.available() and root.is_absolute():
+        try:
+            result = NativeProbe.request("--workflow-query-probe", "wikimap-index-signature", {
+                "root": str(root),
+                "pin": WIKIMAP_SHA256,
+                "ignores": list(WIKIMAP_IGNORES),
+                "pruned": sorted(_PRUNED_FOR_INDEX),
+                "extensions": sorted(_WIKIMAP_INDEX_EXTENSIONS),
+            })
+        except UnicodeError:
+            result = None
+        signature = result.get("signature") if result is not None and set(result) == {"signature"} else None
+        if isinstance(signature, str) and (
+            not signature or len(signature) == 64 and all(c in "0123456789abcdef" for c in signature)
+        ):
+            return signature
+
     digest = hashlib.sha256()
     digest.update(WIKIMAP_SHA256.encode("utf-8"))
     for ignored in WIKIMAP_IGNORES:

@@ -145,6 +145,7 @@ def _process_environment(protocol, operation):
     }
     isolated_workflow_query = protocol == "--workflow-query-probe" and operation in {
         "doc-graph-required-rows", "catalog-supported-values", "catalog-inferred-concern-note",
+        "project-walk-paths", "wikimap-index-signature", "doc-graph-cache-key",
         "guided-sections-markdown", "kmp-project-nested-layout",
         "guidance-node-anatomy-batch",
         "project-signal-candidates",

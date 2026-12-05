@@ -1,8 +1,8 @@
 """One rule for which directories a repository-wide walk must not enter.
 
 Owner: the repository-walk boundary.
-Allowed imports: standard-library path and filesystem utilities, and the
-bounded Git reader -- Git is what knows which files are generated.
+Allowed imports: standard-library path and filesystem utilities, the bounded
+native transport, and the bounded Git reader.
 Forbidden imports: workflow routing, agent lifecycle, gate policy, or any
 project-specific rule -- this module decides where a walk goes, never what a
 caller does with what it finds.
@@ -36,6 +36,7 @@ from typing import Iterable
 from typing import Iterator
 
 from support.bounded_git import run_git
+from support.native_probe_transport import NativeProbe
 
 
 # Generated/dependency/worktree directories that never contain authored
@@ -101,6 +102,35 @@ def iter_project_files(
     """
 
     root = Path(root)
+    native = _native_paths(root, name, pruned)
+    if native is not None:
+        yield from (root / relative for relative in native)
+        return
+    yield from _walk_python(root, name, pruned)
+
+
+def _native_paths(root: Path, name: str, pruned: frozenset[str]) -> list[str] | None:
+    if not NativeProbe.available() or not root.is_absolute():
+        return None
+    try:
+        result = NativeProbe.request("--workflow-query-probe", "project-walk-paths", {
+            "root": str(root), "name": name, "pruned": sorted(pruned),
+        })
+    except UnicodeError:
+        return None
+    paths = result.get("paths") if result is not None and set(result) == {"paths"} else None
+    if type(paths) is list and all(_relative_walk_path(path) for path in paths):
+        return paths
+    return None
+
+
+def _relative_walk_path(path: object) -> bool:
+    if type(path) is not str or not path or "\0" in path:
+        return False
+    return all(part not in ("", ".", "..") for part in path.split("/"))
+
+
+def _walk_python(root: Path, name: str, pruned: frozenset[str]) -> Iterator[Path]:
     suffix = name[1:] if name.startswith("*") else ""
     for base, directories, files in os.walk(root, followlinks=False):
         here = Path(base)

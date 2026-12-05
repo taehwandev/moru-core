@@ -82,6 +82,17 @@ class ProjectRouteDocsTests(unittest.TestCase):
         self.write_policy({"commit": ["docs/escape.md"]})
         self.assertEqual([], project_route_docs(self.root, "commit"))
 
+    def test_native_hash_batch_uses_only_admitted_documents_in_policy_order(self) -> None:
+        for name in ("b.md", "a.md"):
+            (self.root / name).write_text(name, encoding="utf-8")
+        self.write_policy({"commit": ["b.md", "missing.md", "a.md"]})
+        expected = project_route_docs(self.root, "commit")
+        with patch("agent_project_route_docs.hash_docs", return_value=expected) as native, patch(
+            "agent_project_route_docs.doc_hash_record", side_effect=AssertionError("used Python hash"),
+        ):
+            self.assertEqual(expected, project_route_docs(self.root, "commit"))
+        native.assert_called_once_with(self.root, ["b.md", "a.md"])
+
     def test_no_policy_means_no_project_docs(self) -> None:
         self.assertEqual([], project_route_docs(self.root, "commit"))
 

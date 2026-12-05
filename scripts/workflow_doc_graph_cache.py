@@ -37,6 +37,7 @@ from pathlib import Path
 from workflow_doc_surfaces import RULES_FILE
 from workflow_gate_policy import READ_ONLY_LOOKUP
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 CACHE_GENERATIONS = 3
 BUILDER_ENTRY_POINT = "workflow_doc_graph_build"
@@ -63,9 +64,22 @@ def document_key(root: Path, docs: set[str]) -> str:
     in-place rewrite that preserves every field at the filesystem's precision.
     """
 
+    sources = [*sorted(docs), RULES_FILE]
+    builder = _builder_digest()
+    if root.is_absolute() and NativeProbe.available():
+        try:
+            result = NativeProbe.request("--workflow-query-probe", "doc-graph-cache-key", {
+                "root": str(root), "paths": sources, "builder": builder,
+            })
+        except UnicodeError:
+            result = None
+        key = result.get("key") if result is not None and set(result) == {"key"} else None
+        if type(key) is str and len(key) == 64 and all(c in "0123456789abcdef" for c in key):
+            return key
+
     digest = hashlib.sha256()
-    digest.update(_builder_digest().encode("ascii"))
-    for rel in [*sorted(docs), RULES_FILE]:
+    digest.update(builder.encode("ascii"))
+    for rel in sources:
         path = root / rel
         try:
             # Follow the link: the build reads through it, so the key must

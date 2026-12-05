@@ -13,6 +13,7 @@ from typing import Any
 
 from agent_execution_capsule_state import doc_hash_record
 from claude_worktree_gate import worktree_policy
+from support.native_doc_transcript import hash_docs
 
 
 def project_route_docs(project: Path, command: str) -> list[dict[str, Any]]:
@@ -25,10 +26,13 @@ def project_route_docs(project: Path, command: str) -> list[dict[str, Any]]:
     policy = worktree_policy(project) or {}
     paths = (policy.get("route_docs") or {}).get(command) or []
     root = project.resolve()
-    records = []
+    admitted = []
     for relative in paths:
         path = (root / relative).resolve()
         if not path.is_relative_to(root) or not path.is_file():
             continue
-        records.append(doc_hash_record(relative, path))
-    return records
+        admitted.append((relative, path))
+    native = hash_docs(root, [relative for relative, _ in admitted])
+    if native is not None:
+        return native
+    return [doc_hash_record(relative, path) for relative, path in admitted]
