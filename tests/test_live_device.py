@@ -108,21 +108,38 @@ class LiveDeviceTests(unittest.TestCase):
         self.log("android", "emulator-5554", "2026-10-16T01:01:00Z", {"event": "applied"})
         self.log("ios", "SIM-1", "2026-10-16T01:01:01Z", {"event": "failed", "reason": "prepare"})
         self.log("ios", "SIM-2", "2026-10-16T01:01:02Z", {"event": "stopped"})
+        android_ready, ios_ready, android_applied, ios_failed, _ = (
+            live_device.events_log(self.project).read_text().splitlines()
+        )
+        projection = {"devices": [
+            [android_applied, android_ready, None], [ios_failed, ios_ready, ios_failed],
+        ]}
         for options in ((), ("--json",)):
             with self.subTest(options=options):
-                with patch.object(live_device.NativeProbe, "request", return_value=None):
+                with patch.object(live_device.NativeProbe, "available", return_value=False):
                     expected = self.run_cli("status", *options)
-                with (patch.object(live_device.NativeProbe, "request",
-                                   return_value={"indices": [[0, None], [0, 1]]}) as probe,
-                      patch.object(live_device, "_preparation_result",
-                                   side_effect=AssertionError("unexpected Python scan"))):
+                with (patch.object(live_device.NativeProbe, "available", return_value=True),
+                      patch.object(live_device.NativeProbe, "request", return_value=projection) as probe,
+                      patch.object(live_device, "read_events",
+                                   side_effect=AssertionError("unexpected Python read"))):
                     self.assertEqual(self.run_cli("status", *options), expected)
                     probe.assert_called_once_with("--completion-probe", "live-device-status-snapshot", {
-                        "groups": [[("ready", False), ("applied", False)], [("ready", False), ("failed", True)]],
-                    })
-                with patch.object(live_device.NativeProbe, "request", return_value={"indices": [[9, None], [0, 1]]}):
+                    "project": str(self.project),
+                })
+                with (patch.object(live_device.NativeProbe, "available", return_value=True),
+                      patch.object(live_device.NativeProbe, "request", return_value={"devices": [[9, None, None]]})):
                     self.assertEqual(self.run_cli("status", *options), expected)
                 self.assertEqual(expected[0], live_device.PROBLEM_EXIT)
+
+    def test_status_never_launches_a_probe_for_missing_or_empty_event_log(self) -> None:
+        with (patch.object(live_device.NativeProbe, "available", return_value=True),
+              patch.object(live_device.NativeProbe, "request") as probe):
+            self.assertEqual(self.run_cli("status"), (live_device.MISSING_EXIT, "Live is off"))
+            path = live_device.events_log(self.project)
+            path.parent.mkdir(parents=True)
+            path.touch()
+            self.assertEqual(self.run_cli("status"), (live_device.MISSING_EXIT, "Live is off"))
+        probe.assert_not_called()
 
     def test_check_native_selection_preserves_time_cutoff_and_python_rebuild_outcome(self) -> None:
         self.start_both()

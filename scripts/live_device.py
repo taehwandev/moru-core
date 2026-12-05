@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import Optional
@@ -207,13 +208,47 @@ def _select_rows(operation: str, groups: list, width: int, **query) -> Optional[
     return indices
 
 
-def _status_selection(live: dict[str, list[dict]]) -> dict[str, list[Optional[int]]]:
-    if sum(map(len, live.values())) > MAX_PROBE_ROWS:
-        return {}
-    groups = [[(_kind(row), row["event"].get("reason") == "prepare") for row in rows]
-              for rows in live.values()]
-    indices = _select_rows("live-device-status-snapshot", groups, 2)
-    return dict(zip(live, indices)) if indices is not None else {}
+def _status_snapshot(project: Path) -> Optional[dict[str, tuple[dict, Optional[dict], Optional[dict]]]]:
+    if not NativeProbe.available():
+        return None
+    try:
+        metadata = events_log(project).stat()
+        if not stat.S_ISREG(metadata.st_mode) or not metadata.st_size:
+            return None
+    except OSError:
+        return None
+    reply = NativeProbe.request("--completion-probe", "live-device-status-snapshot", {"project": str(project)})
+    devices = reply.get("devices") if reply is not None else None
+    if type(devices) is not list:
+        return None
+    decoded = {}
+    for rows in devices:
+        if type(rows) is not list or len(rows) != 3 or type(rows[0]) is not str:
+            return None
+        try:
+            last, ready, preparation = [json.loads(line) if line is not None else None for line in rows]
+        except (ValueError, TypeError, RecursionError):
+            return None
+        if any(type(entry) is not dict or type(entry.get("event")) is not dict
+               for entry in (last, ready, preparation) if entry is not None) or last is None:
+            return None
+        name = f"{last.get('platform', '?')} {last.get('device', '?')}"
+        if name in decoded or _kind(last) == "stopped":
+            return None
+        decoded[name] = last, ready, preparation
+    return decoded
+
+
+def _status_rows(project: Path) -> dict[str, tuple[dict, Optional[dict], Optional[dict]]]:
+    native = _status_snapshot(project)
+    if native is not None:
+        return native
+    rows = {}
+    for name, items in live_devices(read_events(project)).items():
+        preparation = _preparation_result(items)
+        ready = None if preparation else next((row for row in reversed(items) if _kind(row) == "ready"), None)
+        rows[name] = items[-1], ready, preparation
+    return rows
 
 
 def _save_selection(
@@ -234,23 +269,18 @@ def status(project: Path, args: argparse.Namespace) -> int:
     armed = live_device_arm.armed_devices(project)
     if armed and not args.json:
         return armed_status(project, armed)
-    live = live_devices(read_events(project))
-    selection = _status_selection(live)
-    problem = False
+    live = _status_rows(project)
     if args.json:
-        print(json.dumps({name: items[-1] for name, items in live.items()}))
+        print(json.dumps({name: last for name, (last, _, _) in live.items()}))
     elif not live:
         print("Live is off")
-    for name, items in live.items():
-        if name in selection:
-            ready, preparation = selection[name]
-            entry = items[preparation] if preparation is not None else None
-            snapshot = [items[-1]] if ready is None else [items[ready], items[-1]]
-        else:
-            entry, snapshot = _preparation_result(items), items
-        problem |= entry is not None
-        if not args.json:
-            print(describe(name, entry, items) if entry is not None else _live_line(name, snapshot))
+    else:
+        for name, (last, ready, preparation) in live.items():
+            if preparation is not None:
+                print(describe(name, preparation, []))
+            else:
+                print(_live_line(name, [ready, last] if ready is not None else [last]))
+    problem = any(preparation is not None for _, _, preparation in live.values())
     return PROBLEM_EXIT if problem else 0 if live else MISSING_EXIT
 
 
