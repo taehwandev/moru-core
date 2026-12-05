@@ -70,6 +70,8 @@ mod surface_rules_schema;
 
 #[path = "workflow_doc_resolution.rs"]
 mod doc_resolution;
+#[path = "workflow_project_signal_candidates.rs"]
+mod project_signal_candidates;
 
 #[path = "workflow_doc_graph_projection.rs"]
 mod doc_graph_projection;
@@ -167,6 +169,7 @@ impl WorkflowQueryProcess {
                     "raw-document-refs" => raw_document_refs::extract(&payload),
                     "doc-graph-required-rows" => doc_graph_projection::required_rows(&payload),
                     "surface-rules-schema" => surface_rules_schema::validate(&payload),
+                    "project-signal-candidates" => project_signal_candidates::candidates(&payload),
                     operation @ ("doc-modal-digest" | "doc-first-seen") => {
                         doc_resolution::resolve(operation, &payload)
                     }

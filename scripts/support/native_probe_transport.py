@@ -101,7 +101,7 @@ def _process_environment(protocol, operation):
     }
     isolated_workflow_query = protocol == "--workflow-query-probe" and operation in {
         "doc-graph-required-rows", "catalog-supported-values", "catalog-inferred-concern-note",
-        "guided-sections-markdown",
+        "guided-sections-markdown", "project-signal-candidates",
     }
     if isolated_completion or isolated_setup or isolated_workflow_query or protocol == "--review-packet-probe" or (protocol, operation) == ("--decision-cache-probe", "encode-request"):
         # Keep source and environment guard inputs but omit ambient credentials.

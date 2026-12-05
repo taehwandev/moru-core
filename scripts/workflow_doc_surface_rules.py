@@ -175,7 +175,50 @@ def project_signal_files(project_root: Path | None, rule: dict[str, Any]) -> lis
         root = project_root.resolve()
     except (OSError, RuntimeError):
         return []
+    native = _native_project_signal_candidates(root, patterns)
+    candidates = _project_signal_candidates(root, patterns) if native is None else native
     found: list[str] = []
+    for relative in candidates:
+        path = root / relative
+        try:
+            if path.is_symlink() or not path.resolve().is_relative_to(root):
+                continue
+            with path.open("rb") as stream:
+                raw = stream.read(PROJECT_SIGNAL_MAX_BYTES)
+            source = raw.decode("utf-8", errors="ignore")
+        except (OSError, RuntimeError):
+            continue
+        if any(re.search(signal, source) for signal in signals):
+            found.append(relative.as_posix())
+    return found
+
+
+def _native_project_signal_candidates(root: Path, patterns: list[str]) -> list[Path] | None:
+    reply = NativeProbe.request("--workflow-query-probe", "project-signal-candidates", {
+        "root": str(root),
+        "patterns": patterns,
+        "skip_dirs": sorted(PROJECT_SIGNAL_SKIP_DIRS),
+        "max_depth": PROJECT_SIGNAL_MAX_DEPTH,
+        "max_files": PROJECT_SIGNAL_MAX_FILES,
+    })
+    if reply is None or set(reply) != {"paths"}:
+        return None
+    rows = reply["paths"]
+    if type(rows) is not list or len(rows) > PROJECT_SIGNAL_MAX_FILES:
+        return None
+    paths: list[Path] = []
+    for row in rows:
+        if type(row) is not str or not row or "\0" in row:
+            return None
+        path = Path(row)
+        if (path.is_absolute() or path.as_posix() != row or ".." in path.parts
+                or not 1 <= len(path.parts) <= PROJECT_SIGNAL_MAX_DEPTH + 1):
+            return None
+        paths.append(path)
+    return paths if len(set(paths)) == len(paths) else None
+
+
+def _project_signal_candidates(root: Path, patterns: list[str]) -> Iterable[Path]:
     seen = 0
     for current, dirs, names in os.walk(root):
         depth = len(Path(current).relative_to(root).parts)
@@ -188,19 +231,8 @@ def project_signal_files(project_root: Path | None, rule: dict[str, Any]) -> lis
                 continue
             seen += 1
             if seen > PROJECT_SIGNAL_MAX_FILES:
-                return found
-            path = Path(current) / name
-            try:
-                if path.is_symlink() or not path.resolve().is_relative_to(root):
-                    continue
-                with path.open("rb") as stream:
-                    raw = stream.read(PROJECT_SIGNAL_MAX_BYTES)
-                source = raw.decode("utf-8", errors="ignore")
-            except (OSError, RuntimeError):
-                continue
-            if any(re.search(signal, source) for signal in signals):
-                found.append(path.relative_to(root).as_posix())
-    return found
+                return
+            yield (Path(current) / name).relative_to(root)
 
 
 def normalize_path(path: str) -> str:
