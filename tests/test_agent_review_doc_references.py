@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +42,48 @@ class DocReferenceCheckTests(unittest.TestCase):
         )
 
         self.assertEqual([], doc_reference_failures(self.project, [changed], []))
+
+    def test_changed_link_reads_batch_with_per_file_fallback(self) -> None:
+        first = self.write("docs/first.md", "[ignored](not-used.md)\n")
+        second = self.write("docs/second.md", "[kept](python-only.md)\n")
+        missing = "docs/missing.md"
+        paths = [first, second, missing, first]
+        with (
+            patch("agent_review_doc_references.NativeProbe.available", return_value=True),
+            patch("agent_review_doc_references.NativeProbe.request", return_value={
+                "texts": ["[detected](native-only.md)\n", None, None, ""],
+            }) as request,
+        ):
+            failures = doc_reference_failures(
+                self.project, paths, [], require_moru_frontmatter=False,
+            )
+        request.assert_called_once_with(
+            "--review-packet-probe", "doc-reference-read-batch",
+            {"root": str(self.project.absolute()), "paths": paths},
+        )
+        self.assertEqual(2, len(failures))
+        self.assertIn("docs/missing.md", failures[0])
+        self.assertIn("docs/first.md -> native-only.md", failures[1])
+        self.assertIn("docs/second.md -> python-only.md", failures[1])
+        self.assertNotIn("not-used.md", failures[1])
+
+    def test_malformed_changed_link_batch_falls_back_as_a_unit(self) -> None:
+        paths = [
+            self.write("docs/first.md", "[kept](first-only.md)\n"),
+            self.write("docs/second.md", "[kept](second-only.md)\n"),
+        ]
+        with (
+            patch("agent_review_doc_references.NativeProbe.available", return_value=True),
+            patch("agent_review_doc_references.NativeProbe.request", return_value={
+                "texts": ["", False],
+            }),
+        ):
+            failures = doc_reference_failures(
+                self.project, paths, [], require_moru_frontmatter=False,
+            )
+        self.assertEqual(1, len(failures))
+        self.assertIn("docs/first.md -> first-only.md", failures[0])
+        self.assertIn("docs/second.md -> second-only.md", failures[0])
 
     def test_a_backtick_path_that_resolves_nowhere_fails(self) -> None:
         changed = self.write("workflows/skills/b.md", "See `common/skills/gone/SKILL.md`.\n")

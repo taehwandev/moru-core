@@ -16,12 +16,38 @@ use std::{
 };
 
 const MAX_BYTES: u64 = 128 * 1024;
+const MAX_BATCH_PATHS: usize = 64;
 const SAFE_FLAGS: libc::c_int =
     libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY;
 
-pub(crate) fn project(input: Value) -> Option<Value> {
+pub(crate) fn project(input: Value, batch: bool) -> Option<Value> {
     let root = Path::new(input.get("root")?.as_str()?);
+    if batch {
+        return project_batch(root, input.get("paths")?.as_array()?);
+    }
     let relative = input.get("relative")?.as_str()?;
+    read(root, relative, MAX_BYTES).map(|text| json!({"text": text}))
+}
+
+fn project_batch(root: &Path, paths: &[Value]) -> Option<Value> {
+    if !root.is_absolute() || paths.len() > MAX_BATCH_PATHS {
+        return None;
+    }
+    // In the worst case each source byte takes six JSON wire bytes.
+    let mut remaining = MAX_BYTES;
+    let mut texts = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path = path.as_str()?;
+        let text = read(root, path, remaining);
+        if let Some(value) = &text {
+            remaining -= value.len() as u64;
+        }
+        texts.push(text);
+    }
+    Some(json!({"texts": texts}))
+}
+
+fn read(root: &Path, relative: &str, max_bytes: u64) -> Option<String> {
     if !root.is_absolute() || !relative.ends_with(".md") {
         return None;
     }
@@ -49,15 +75,15 @@ pub(crate) fn project(input: Value) -> Option<Value> {
     }
 
     let metadata = parent.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+    if !metadata.is_file() || metadata.len() > max_bytes {
         return None;
     }
     let mut text = String::new();
-    let count = parent.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
-    if count as u64 > MAX_BYTES {
+    let count = parent.take(max_bytes + 1).read_to_string(&mut text).ok()?;
+    if count as u64 > max_bytes {
         return None;
     }
     // Match Python's universal newlines. Invalid UTF-8 and I/O errors use
     // the original decoder and diagnostic on the Python fallback path.
-    Some(json!({"text": text.replace("\r\n", "\n").replace('\r', "\n")}))
+    Some(text.replace("\r\n", "\n").replace('\r', "\n"))
 }

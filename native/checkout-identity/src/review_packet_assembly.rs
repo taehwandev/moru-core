@@ -46,6 +46,7 @@ impl ReviewPacketAssembly {
                         | "parse-metadata"
                         | "render-packet"
                         | "doc-reference-read"
+                        | "doc-reference-read-batch"
                         | "route-advisory-markdown"
                         | "scoped-input-digest"
                         | "commit-range-paths"
@@ -68,7 +69,10 @@ impl ReviewPacketAssembly {
             Some("normalize-lines") => Self::read_json().and_then(normalize_lines),
             Some("parse-metadata") => Self::read_json().and_then(parse_metadata),
             Some("doc-reference-read") => {
-                Self::read_json().and_then(doc_reference_summary::project)
+                Self::read_json().and_then(|input| doc_reference_summary::project(input, false))
+            }
+            Some("doc-reference-read-batch") => {
+                Self::read_json().and_then(|input| doc_reference_summary::project(input, true))
             }
             Some("route-advisory-markdown") => {
                 Self::read_json().and_then(route_advisory_markdown::project)
