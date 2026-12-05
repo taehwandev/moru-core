@@ -583,12 +583,15 @@ def _print_advisory_once(route: dict[str, object], root: Path, payload_text: str
         record_delivery(root, session_id, digest)
     # Per turn, unlike the route: whether the last run is finished changes
     # between turns, and the turn after a finish is when it matters.
-    try:
-        from workflow_followup_hint import followup_hint
+    # Read-only answer_first turns need no start, so skip the followup lookup.
+    hint = ""
+    if not answer_only:
+        try:
+            from workflow_followup_hint import followup_hint
 
-        hint = followup_hint(session_id, root)
-    except Exception:  # noqa: BLE001 - an advisory line must never fail the prompt hook
-        hint = ""
+            hint = followup_hint(session_id, root)
+        except Exception:  # noqa: BLE001 - an advisory line must never fail the prompt hook
+            hint = ""
     if hint:
         print(hint)
     if os.environ.get("MORU_LEAD_GUIDANCE_BY_ADAPTER") != "1":

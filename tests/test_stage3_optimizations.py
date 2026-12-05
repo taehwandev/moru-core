@@ -62,13 +62,15 @@ class Stage3OptimizationTests(unittest.TestCase):
                 mock.patch.object(workflow, "classify_request", return_value={"response_mode": "answer_first"}),
                 mock.patch.object(workflow, "already_delivered", return_value=False),
                 mock.patch.object(workflow, "record_delivery"),
-                mock.patch.object(workflow, "followup_hint", return_value="", create=True),
+                mock.patch("workflow_followup_hint.followup_hint", return_value="SHOULD_NOT_RUN") as mock_followup,
                 redirect_stdout(buf),
             ):
                 workflow._print_advisory_once(route, Path(tmp), payload)
         out = buf.getvalue()
         self.assertIn("read-only answer_first", out)
         self.assertNotIn("## Read First", out)
+        self.assertNotIn("SHOULD_NOT_RUN", out)
+        mock_followup.assert_not_called()
 
     def test_work_checkpoint_advice_is_one_line_when_reused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
