@@ -32,6 +32,49 @@ def install(home, project):
     (state / "bin/moru-hook-native").symlink_to(NATIVE)
 
 
+class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_offline_scanner_passes_admitted_files_and_reopens_only_declined_rows(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md", "c.md")]
+            (root / "b.md").write_bytes(b"# Heading\r\nBody\xff\r\n")
+            with patch.object(search, "_searchable_markdown_paths", return_value=paths), patch.object(
+                search.NativeProbe, "available", return_value=True,
+            ), patch.object(search.NativeProbe, "request", return_value={
+                "fields": [["A", "", "Alpha"], None, ["C", "", "Gamma"]],
+            }) as request:
+                self.assertEqual(list(search._offline_fields(root)), [
+                    ("a.md", ["A", "", "Alpha"]),
+                    ("b.md", ("Heading", "", "Body ")),
+                    ("c.md", ["C", "", "Gamma"]),
+                ])
+                request.assert_called_once_with("--workflow-query-probe", "extract-offline-files", {
+                    "root": str(root), "paths": ["a.md", "b.md", "c.md"],
+                })
+
+    def test_old_binary_keeps_legacy_file_scan_after_first_decline(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md")]
+            for _, path in paths:
+                path.write_text("# Fixture", encoding="utf-8")
+            with patch.object(search, "_OFFLINE_READ_DOCS", 1), patch.object(
+                search, "_searchable_markdown_paths", return_value=paths,
+            ), patch.object(search.NativeProbe, "available", return_value=True), patch.object(
+                search.NativeProbe, "request", side_effect=[None, {"fields": []}],
+            ) as request:
+                self.assertEqual(list(search._offline_fields(root)), [
+                    ("a.md", ("Fixture", "", "")), ("b.md", ("Fixture", "", "")),
+                ])
+            self.assertEqual([call.args[1] for call in request.call_args_list], [
+                "extract-offline-files", "extract-offline",
+            ])
+
+
 class WorkflowQueryMetadataTests(unittest.TestCase):
     def test_query_uses_prepared_metadata_and_recovers_on_decline_or_malformed_reply(self):
         import workflow
@@ -262,8 +305,8 @@ class WorkflowQueryTextTests(unittest.TestCase):
                 "probe=search.NativeProbe.request\n"
                 "def observe(*args, **kwargs):\n"
                 "    result=probe(*args, **kwargs)\n"
-                "    if args[1] == 'extract-offline':\n"
-                "        print(args[1], bool(result), file=sys.stderr)\n"
+                "    if args[1] in ('extract-offline-files', 'extract-offline'):\n"
+                "        print('extract-offline', bool(result), file=sys.stderr)\n"
                 "        return {'fields': []} if os.environ.get('REJECT_EXTRACTION') else result\n"
                 "    if args[1] != 'score-offline': return result\n"
                 "    body=args[2]['rows']\n"
