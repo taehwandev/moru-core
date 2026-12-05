@@ -143,16 +143,10 @@ def doc_reference_failures(
 def _broken_link_failures(project: Path, changed: list[str]) -> list[str]:
     broken: list[str] = []
     unreadable: list[str] = []
-    for relative in changed:
+    texts = _native_link_texts(project, changed)
+    for relative, text in zip(changed, texts):
         path = project / relative
-        result = NativeProbe.request(
-            "--review-packet-probe", "doc-reference-read",
-            {"root": str(project.absolute()), "relative": relative},
-        ) if NativeProbe.available() else None
-        if result is not None and type(result.get("text")) is str:
-            text, error = result["text"], None
-        else:
-            text, error = _read(path)
+        text, error = _read(path) if text is None else (text, None)
         if error is not None:
             unreadable.append(f"{relative} ({error})")
             continue
@@ -183,6 +177,27 @@ def _broken_link_failures(project: Path, changed: list[str]) -> list[str]:
             "resolved when it was written is how a reader learns it moved."
         )
     return failures
+
+
+def _native_link_texts(project: Path, paths: list[str]) -> list[str | None]:
+    if not paths or not NativeProbe.available():
+        return [None] * len(paths)
+    root = str(project.absolute())
+    if len(paths) == 1:
+        reply = NativeProbe.request(
+            "--review-packet-probe", "doc-reference-read", {"root": root, "relative": paths[0]},
+        )
+        text = reply.get("text") if reply is not None else None
+        return [text if type(text) is str else None]
+    if len(paths) <= 64:
+        reply = NativeProbe.request(
+            "--review-packet-probe", "doc-reference-read-batch", {"root": root, "paths": paths},
+        )
+        texts = reply.get("texts") if reply is not None else None
+        if (type(texts) is list and len(texts) == len(paths)
+                and all(text is None or type(text) is str for text in texts)):
+            return texts
+    return [None] * len(paths)
 
 
 def _frontmatter_failures(project: Path, changed: list[str]) -> list[str]:
