@@ -266,6 +266,8 @@ mod observed_test_shell_chain;
 mod repair_target_owner;
 #[path = "active_verify_batch.rs"]
 mod active_verify_batch;
+#[path = "evidence_reference_freshness.rs"]
+mod evidence_reference_freshness;
 #[path = "loop_unittest_observation.rs"]
 mod loop_unittest_observation;
 #[path = "loop_verdict.rs"]
@@ -609,6 +611,7 @@ impl CompletionProcess {
             Some("observed-test-promotion") => observed_test_history::decide(&payload, true),
             Some("repair-target-owner") => repair_target_owner::select(&payload),
             Some("active-verify-batch") => active_verify_batch::plan(&payload),
+            Some("evidence-reference-freshness") => evidence_reference_freshness::check(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-report") => maintenance_report::render(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),

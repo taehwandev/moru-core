@@ -12,6 +12,7 @@ from typing import Any
 from agent_continuation_fields import (
     SECRET_RES, SLUG_RE, enum_value, failure, items, prose, sha256_value, slug,
 )
+from support.native_probe_transport import NativeProbe
 
 MAX_EVIDENCE_REFS = 4
 EVIDENCE_REF_STATUSES = ("unverified", "verified", "contradicted")
@@ -147,4 +148,28 @@ def inspect_evidence_refs(refs: list[dict], *, check_files: bool = False) -> lis
     File checks are bounded snapshots, not a guarantee that files remain intact
     afterward. A matching digest or verified claim never authorizes an action.
     """
+    statuses = _native_freshness(refs) if check_files else None
+    if statuses is not None:
+        return [dict(record, freshness=status) for record, status in zip(refs, statuses)]
     return [dict(record, freshness=_freshness(record) if check_files else "unchecked") for record in refs]
+
+
+def _native_freshness(refs: list[dict]) -> list[str] | None:
+    if not 0 < len(refs) <= MAX_EVIDENCE_REFS or not NativeProbe.available():
+        return None
+    rows = []
+    for record in refs:
+        errors: list = []
+        _absolute_path(record.get("path"), "", errors)
+        sha256_value(record.get("sha256"), "", errors)
+        if errors:
+            return None
+        rows.append((record["path"], record["sha256"]))
+    reply = NativeProbe.request("--completion-probe", "evidence-reference-freshness", {"rows": rows})
+    statuses = reply.get("statuses") if type(reply) is dict and reply.keys() == {"statuses"} else None
+    if (type(statuses) is not list or len(statuses) != len(refs)
+            or any(type(status) is not str or status not in (
+                "unsafe", "oversized", "match", "changed", "missing", "unreadable",
+            ) for status in statuses)):
+        return None
+    return statuses
