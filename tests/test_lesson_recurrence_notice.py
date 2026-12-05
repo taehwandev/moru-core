@@ -215,8 +215,10 @@ class InboxSummaryIsOnePassTests(unittest.TestCase):
             expected = _inbox_summary(self.inbox)
         self.assertEqual(["c" * 16, "a" * 16, "d" * 16],
                          [row["lesson_id"] for row in expected["recurring"]])
-        response = {"value": {"candidate_count": 4, "top": 0, "ranked": [2, 0, 3]}}
-        with patch.object(agent_global_lessons.NativeProbe, "request", return_value=response) as probe:
+        response = {"value": {"candidate_count": 4, "top": 0, "recent_ranked": [[2, 6], [0, 5], [3, 5]]}}
+        with patch.object(agent_global_lessons.NativeProbe, "request", return_value=response) as probe, patch.object(
+            agent_global_lessons, "recurring_candidates", side_effect=AssertionError("Python tally called"),
+        ):
             self.assertEqual(expected, _inbox_summary(self.inbox))
         probe.assert_called_once()
         protocol, operation, payload = probe.call_args.args
@@ -224,13 +226,16 @@ class InboxSummaryIsOnePassTests(unittest.TestCase):
         micros = int(now.timestamp()) * 1_000_000
         self.assertEqual({
             "rows": [(index, False, 20) for index in range(4)],
-            "recurrence": [(count, micros - age * 1_000_000) for _, count, age in facts],
+            "recent_rows": [(index, micros - age * 1_000_000, {day: count})
+                            for index, (_, count, age) in enumerate(facts)],
+            "recent_window": [(now - timedelta(days=6)).date().isoformat(), day],
+            "recent_threshold": 3,
             "recurrence_limit": 3,
         }, payload)
-        for old_or_invalid in (None, [2, 2, 3], [2, 0, 4]):
+        for old_or_invalid in (None, [[2, 6], [2, 6]], [[2, 6], [4, 5]], [[2, 1]]):
             value = {"candidate_count": 4, "top": 0}
             if old_or_invalid is not None:
-                value["ranked"] = old_or_invalid
+                value["recent_ranked"] = old_or_invalid
             with patch.object(agent_global_lessons.NativeProbe, "request", return_value={"value": value}):
                 self.assertEqual(expected, _inbox_summary(self.inbox))
 

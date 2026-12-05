@@ -11,7 +11,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from agent_block_lessons import SURFACE_LIMIT, is_stale, recurring_candidates
+from agent_block_lessons import (
+    SURFACE_LIMIT, SURFACE_THRESHOLD, is_stale, native_recurrence_facts, recurrence_entry,
+    recurring_candidates,
+)
 from agent_lesson_store import promote_repaired_candidates, upsert_retrospective_candidate
 from agent_skill_retention import skill_learning_summary
 from support.global_state import STATE_HOME_ENV, global_state_dir
@@ -205,23 +208,58 @@ def _inbox_summary(path: Path) -> dict[str, Any]:
             count = lesson.get("occurrence_count")
             rows.append((identity, stale, count if type(count) is int else None))
             records.append(lesson)
-    candidates = recurring_candidates(open_records, now)
-    candidate_count, top, ranked = _select_inbox_summary(rows, candidates)
+    facts = native_recurrence_facts(open_records, now)
+    native = _select_recent_inbox(rows, facts) if facts is not None else None
+    if native is not None:
+        candidate_count, top, ranked = native
+        recurring = [recurrence_entry(open_records[index], count) for index, count in ranked]
+    else:
+        candidates = recurring_candidates(open_records, now)
+        if facts is not None and _native_inbox_rows(rows):
+            candidate_count, top, ranked = _inbox_selection_python(rows, candidates)
+        else:
+            candidate_count, top, ranked = _select_inbox_summary(rows, candidates)
+        recurring = [candidates[index][2] for index in ranked]
     best = records[top] if top is not None else {}
     best_count = (rows[top][2] or 0) if top is not None else 0
     return {
         "candidate_count": candidate_count,
         "top_recurrence": _recurrence_notice(best, best_count),
-        "recurring": [candidates[index][2] for index in ranked],
+        "recurring": recurring,
     }
+
+
+def _native_inbox_rows(rows: list[tuple[int | None, bool, int | None]]) -> bool:
+    return bool(rows) and all(count is None or -(1 << 63) <= count < (1 << 63)
+                              for _, _, count in rows)
+
+
+def _select_recent_inbox(rows, facts):
+    if not _native_inbox_rows(rows):
+        return None
+    reply = NativeProbe.request("--registry-read-probe", "lesson-inbox-summary", {"rows": rows, **facts})
+    value = reply.get("value") if type(reply) is dict else None
+    if type(value) is not dict or value.keys() != {"candidate_count", "top", "recent_ranked"}:
+        return None
+    count, top, ranked = value["candidate_count"], value["top"], value["recent_ranked"]
+    admitted = {index for index, _, _ in facts["recent_rows"]}
+    if (type(count) is not int or not 0 <= count <= len(rows)
+            or (top is not None and (type(top) is not int or not 0 <= top < len(rows)
+                                     or rows[top][1] or (rows[top][2] or 0) <= 0))
+            or type(ranked) is not list or len(ranked) > SURFACE_LIMIT
+            or any(type(pair) is not list or len(pair) != 2
+                   or type(pair[0]) is not int or pair[0] not in admitted
+                   or type(pair[1]) is not int or pair[1] < SURFACE_THRESHOLD for pair in ranked)
+            or len({index for index, _ in ranked}) != len(ranked)):
+        return None
+    return count, top, ranked
 
 
 def _select_inbox_summary(
     rows: list[tuple[int | None, bool, int | None]],
     candidates: list[tuple[int, datetime, dict[str, Any]]],
 ) -> tuple[int, int | None, list[int]]:
-    if rows and all(count is None or -(1 << 63) <= count < (1 << 63)
-                    for _, _, count in rows):
+    if _native_inbox_rows(rows):
         payload: dict[str, Any] = {"rows": rows}
         if (0 < len(candidates) <= MAX_NATIVE_RECURRENCE_ROWS
                 and all(0 <= count < (1 << 64) for count, _, _ in candidates)):
@@ -248,6 +286,10 @@ def _select_inbox_summary(
                     return candidate_count, top, ranked
                 return candidate_count, top, _rank_recurring(candidates)
 
+    return _inbox_selection_python(rows, candidates)
+
+
+def _inbox_selection_python(rows, candidates):
     identities = set()
     top = None
     best_count = 0

@@ -19,6 +19,8 @@ mod evidence_candidates;
 mod evidence_session;
 #[path = "retention/registry_identity.rs"]
 mod identity;
+#[path = "lesson_recent_ranking.rs"]
+mod lesson_recent_ranking;
 #[path = "retention/registry_retention.rs"]
 mod retention;
 #[path = "retention/registry_retention_args.rs"]
@@ -237,6 +239,9 @@ fn lesson_inbox_summary(payload: &Value) -> Option<Value> {
         }
     }
     let mut result = json!({"candidate_count": identities.len(), "top": top});
+    if payload.get("recent_rows").is_some() {
+        result["recent_ranked"] = json!(lesson_recent_ranking::rank(payload, rows.len())?);
+    }
     if let Some(recurrence) = payload.get("recurrence") {
         let limit = usize::try_from(payload.get("recurrence_limit")?.as_u64()?).ok()?;
         result["ranked"] = json!(rank_lesson_recurrence(recurrence, limit)?);
