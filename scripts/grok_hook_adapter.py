@@ -129,8 +129,10 @@ def prompt_guidance(payload: dict) -> str:
     unchanged = UNCHANGED_NOTE in route
     if unchanged and not prompt.strip() and not lead_text and not mailbox_text:
         return ""
-    entry = run_script("agent-entry.py", ["--runtime", RUNTIME, "--cwd", cwd, "--no-default-search-roots",
-                                          "--request", prompt], "", cwd).strip()
+    answer_first = "read-only answer_first" in route
+    entry = "" if answer_first else run_script(
+        "agent-entry.py", ["--runtime", RUNTIME, "--cwd", cwd, "--no-default-search-roots",
+                           "--request", prompt], "", cwd).strip()
     if entry:
         entry = _trim_entry(entry, str(payload.get("workspaceRoot") or cwd))
         if entry and sid and entry_already_delivered(sid, entry):
