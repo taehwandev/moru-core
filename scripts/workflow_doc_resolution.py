@@ -124,6 +124,7 @@ def _write_pointer_cache(
 
 
 _MAX_PROBE_ROWS = 4096
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def _modal_digest(digests: list[str]) -> str:
@@ -136,6 +137,10 @@ def _modal_digest(digests: list[str]) -> str:
             winner = reply["winner"]
             if type(winner) is str and (winner == "" or winner in digests):
                 return winner
+    return _python_modal_digest(digests)
+
+
+def _python_modal_digest(digests: list[str]) -> str:
     groups: dict[str, int] = defaultdict(int)
     for digest in digests:
         groups[digest] += 1
@@ -158,6 +163,28 @@ def _first_seen_docs(docs: list[str]) -> list[str]:
                     and len(set(selected)) == len(paths)):
                 return [paths[index] for index in selected]
     return list(dict.fromkeys(docs))
+
+
+def _read_native_corpus(root: Path, candidates: list[str]) -> tuple[list[str | bool | None], str | None] | None:
+    if not root.is_absolute() or not 0 < len(candidates) <= _MAX_PROBE_ROWS:
+        return None
+    reply = NativeProbe.request("--workflow-query-probe", "doc-entrypoint-corpus", {
+        "root": str(root), "paths": candidates, "minimum": _MIN_TEMPLATE_GROUP,
+    })
+    if reply is None or set(reply) != {"digests", "winner"}:
+        return None
+    rows = reply["digests"]
+    winner = reply["winner"]
+    if type(rows) is not list or len(rows) != len(candidates):
+        return None
+    if any(row is not None and row is not False and
+           (type(row) is not str or not _SHA256.fullmatch(row)) for row in rows):
+        return None
+    if False in rows:
+        return (rows, None) if winner is None else None
+    if type(winner) is not str or (winner and winner not in rows):
+        return None
+    return rows, winner
 
 
 @lru_cache(maxsize=8)
@@ -192,16 +219,23 @@ def _corpus_vote(root_key: str) -> tuple[str, Mapping[str, str]]:
     if cached is not None:
         return cached
 
+    native = _read_native_corpus(root, candidates)
+    rows, winner = native if native is not None else ([False] * len(candidates), None)
     digests: dict[str, str] = {}
-    for rel in candidates:
-        body = _normalised_body(root, rel)
-        if body:
-            digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
-            digests[rel] = digest
+    for rel, row in zip(candidates, rows):
+        if type(row) is str:
+            digests[rel] = row
+        elif row is False:
+            body = _normalised_body(root, rel)
+            if body:
+                digests[rel] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if native is None:
+        winner = _modal_digest(list(digests.values()))
+    elif winner is None:
+        winner = _python_modal_digest(list(digests.values()))
     corpus = MappingProxyType(digests)
-    resolved_winner = _modal_digest(list(digests.values()))
-    _write_pointer_cache(cache_path, signature, resolved_winner, digests)
-    return resolved_winner, corpus
+    _write_pointer_cache(cache_path, signature, winner, digests)
+    return winner, corpus
 
 
 def is_pointer_entrypoint(root: Path, path: str) -> bool:
