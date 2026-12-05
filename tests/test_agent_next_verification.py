@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -39,6 +40,28 @@ class AgentNextVerificationTests(unittest.TestCase):
         self.assertEqual(["pkg.test_nested", "test_alpha_mod"], res["next_verify_batch"])
         self.assertEqual([], res["remaining_test_selectors"])
         self.assertEqual([], res["omissions"])
+
+    def test_existing_verification_engine_accepts_the_changed_paths_through_one_probe(self) -> None:
+        paths = ["tests/test_probe.py"]
+        (self.project / paths[0]).write_text("", encoding="utf-8")
+        with patch.object(next_ver.NativeProbe, "available", return_value=False):
+            expected = next_ver.discover_verification_targets(self.project, paths)
+        with patch.object(next_ver.NativeProbe, "available", return_value=True), patch.object(
+            next_ver.NativeProbe, "request", return_value=expected,
+        ) as probe, patch.object(next_ver, "_check_selector_eligibility") as python_discovery:
+            self.assertEqual(expected, next_ver.discover_verification_targets(self.project, paths))
+        probe.assert_called_once_with("--completion-probe", "next-verification-targets", {
+            "project": str(self.project), "paths": paths,
+        })
+        python_discovery.assert_not_called()
+
+        invalid = {**expected, "next_verify_batch": ["different_test"]}
+        with patch.object(next_ver.NativeProbe, "available", return_value=True), patch.object(
+            next_ver.NativeProbe, "request", return_value=invalid,
+        ) as probe:
+            self.assertEqual(expected, next_ver.discover_verification_targets(self.project, paths))
+            next_ver.discover_verification_targets(self.project, ["../outside.py"])
+        probe.assert_called_once()
 
     def test_more_than_ten_tests_are_not_silently_sliced(self) -> None:
         paths = []

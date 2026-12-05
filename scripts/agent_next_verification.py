@@ -66,6 +66,9 @@ def _check_selector_eligibility(
 def discover_verification_targets(project: Path, paths: list[str]) -> dict[str, Any]:
     """Map changed paths to directory-relative selectors, commands, and explicit omissions."""
     resolved = project.expanduser().resolve()
+    native = _discover_native_targets(resolved, paths)
+    if native is not None:
+        return native
     tests_dir = resolved / "tests"
     compile_targets: list[str] = []
     selectors: list[str] = []
@@ -168,6 +171,38 @@ def discover_verification_targets(project: Path, paths: list[str]) -> dict[str, 
         "coverage_note": coverage_note,
         "suggested_commands": commands,
     }
+
+
+def _discover_native_targets(project: Path, paths: list[str]) -> dict[str, Any] | None:
+    if not 0 < len(paths) <= 512 or not NativeProbe.available():
+        return None
+    if not all(
+        type(path) is str and 0 < len(path) <= 4096
+        and all(part not in ("", ".", "..") for part in path.split("/"))
+        for path in paths
+    ) or not any(path.endswith(".py") for path in paths):
+        return None
+    native = NativeProbe.request("--completion-probe", "next-verification-targets", {
+        "project": str(project), "paths": paths,
+    })
+    string_lists = (
+        "matched_test_modules", "test_selectors", "next_verify_batch",
+        "remaining_test_selectors", "suggested_commands",
+    )
+    if (type(native) is not dict
+            or native.keys() != {*string_lists, "changed_paths", "coverage_note", "omissions"}
+            or native["changed_paths"] != paths or type(native["coverage_note"]) is not str
+            or any(type(native[key]) is not list or any(type(item) is not str for item in native[key])
+                   for key in string_lists)
+            or type(native["omissions"]) is not list
+            or any(type(item) is not dict for item in native["omissions"])):
+        return None
+    selectors = native["test_selectors"]
+    if (native["next_verify_batch"] != selectors[:RUNNER_SELECTOR_LIMIT]
+            or native["remaining_test_selectors"] != selectors[RUNNER_SELECTOR_LIMIT:]
+            or native["matched_test_modules"] != [f"tests.{selector}" for selector in selectors]):
+        return None
+    return native
 
 
 def build_verify_command(
