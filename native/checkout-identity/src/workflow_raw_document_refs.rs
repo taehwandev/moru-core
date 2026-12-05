@@ -1,11 +1,16 @@
 //! owner: unresolved frontmatter relation and inline document tokens.
-//! allowed imports: bounded JSON and prepared Markdown.
-//! forbidden imports: path resolution, file access, Git, network, workflow mutation.
-//! callers/tests: workflow_doc_node_rules.py and node graph validation tests.
+//! allowed imports: bounded JSON, Markdown and the scoped document reader.
+//! forbidden imports: graph path resolution, Git, network and workflow mutation.
+//! callers/tests: workflow_doc_node_rules.py, workflow_doc_graph_refs.py, and graph fixtures.
 //! verification: legacy delimiters, Unicode whitespace, duplicate and source order.
+use crate::doc_transcript::DocTranscript;
 use serde_json::{json, Value};
+use std::path::Path;
 
 pub(crate) fn extract(input: &Value) -> Option<Value> {
+    if input.get("paths").is_some() {
+        return graph_rows(input);
+    }
     let texts = input.get("texts")?.as_array()?;
     if input.as_object()?.len() != 1 || texts.len() > 16 {
         return None;
@@ -17,10 +22,42 @@ pub(crate) fn extract(input: &Value) -> Option<Value> {
             if text.chars().take(8193).count() > 8192 {
                 return None;
             }
-        Some(json!({"relations": relations(text), "inline": inline_refs(text), "links": markdown_refs(text)}))
+            Some(row(text, false))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(json!({"rows": rows}))
+}
+
+fn graph_rows(input: &Value) -> Option<Value> {
+    let paths = input.get("paths")?.as_array()?;
+    let root = Path::new(input.get("root")?.as_str()?);
+    if input.as_object()?.len() != 2 || paths.len() > 4096 || !root.is_absolute() {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let mut read_bytes = 0;
+    let mut output_bytes = 0;
+    let mut rows = Vec::with_capacity(paths.len());
+    for path in paths {
+        let name = path.as_str()?;
+        let parsed = DocTranscript::read_documents(&root, &[name])
+            .and_then(|texts| {
+                let text = texts.get(name)?.as_str()?;
+                read_bytes += text.len();
+                (text.len() <= 32 * 1024 && read_bytes <= 16 * 1024 * 1024).then(|| row(text, true))
+            })
+            .unwrap_or(Value::Null);
+        output_bytes += serde_json::to_vec(&parsed).ok()?.len() + 1;
+        if read_bytes > 16 * 1024 * 1024 || output_bytes > 900 * 1024 {
+            return None;
+        }
+        rows.push(parsed);
+    }
+    Some(json!({"rows": rows}))
+}
+
+fn row(text: &str, graph: bool) -> Value {
+    json!({"relations": relations(text), "inline": inline_refs(text), "links": markdown_refs(text, graph)})
 }
 
 fn relations(text: &str) -> Vec<(&'static str, &str)> {
@@ -103,10 +140,17 @@ fn inline_refs(text: &str) -> Vec<&str> {
     refs
 }
 
-fn markdown_refs(mut text: &str) -> Vec<&str> {
+fn markdown_refs(mut text: &str, graph: bool) -> Vec<&str> {
     let mut refs = Vec::new();
     while let Some(start) = text.find("](") {
+        let label = text[..start]
+            .rsplit(']')
+            .next()
+            .and_then(|part| part.split_once('['));
         text = &text[start + 2..];
+        if graph && label.is_none_or(|(_, value)| value.is_empty()) {
+            continue;
+        }
         let Some(close) = text.find(')') else {
             break;
         };
@@ -116,8 +160,9 @@ fn markdown_refs(mut text: &str) -> Vec<&str> {
             .match_indices(".md")
             .find_map(|(index, suffix)| {
                 let end = index + suffix.len();
-                (index > 0 && (end == body.len() || body.as_bytes().get(end) == Some(&b'#')))
-                    .then_some(end)
+                let fragment =
+                    body.as_bytes().get(end) == Some(&b'#') && (!graph || end + 1 < body.len());
+                (index > 0 && (end == body.len() || fragment)).then_some(end)
             });
         if let Some(end) = matched {
             refs.push(&body[..end]);
@@ -156,9 +201,21 @@ mod tests {
     fn graph_links_keep_legacy_fragment_and_title_boundaries() {
         assert_eq!(
             markdown_refs(
-                "[one](a.md#any fragment) [two](b.md title) [three](prefix#c.md) ](.md) ](한.md)"
+                "[one](a.md#any fragment) [two](b.md title) [three](prefix#c.md) ](.md) ](한.md)",
+                false
             ),
             ["a.md", "prefix#c.md", "한.md"]
+        );
+    }
+
+    #[test]
+    fn graph_mode_requires_nonempty_labels_and_fragments() {
+        assert_eq!(
+            markdown_refs(
+                "](bare.md) [](empty.md) [x](a.md#) [[x](b.md#heading) [x](한.md)",
+                true
+            ),
+            ["b.md", "한.md"]
         );
     }
 }

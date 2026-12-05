@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
 from workflow_common import unique
 
 
@@ -26,6 +27,59 @@ FRONTMATTER_KEYS = {
 # followed when the route reviews or finishes work.
 PROMOTING_RELATIONS = ("frontmatter:requires", "frontmatter:refines")
 VERIFICATION_RELATION = "frontmatter:verified_by"
+
+
+def graph_ref_rows(root: Path, docs: set[str]):
+    """Read and parse the ordered graph inputs in one bounded native call."""
+    sources = sorted(docs)
+    rows = _native_graph_tokens(root, sources)
+    for index, source in enumerate(sources):
+        row = rows.get(index)
+        if row is None:
+            try:
+                text = (root / source).read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            yield source, markdown_doc_refs(root, source, text, docs), frontmatter_doc_refs(root, source, text, docs)
+            continue
+        links = unique(
+            target for raw in [*row["links"], *row["inline"]]
+            if (target := resolve_doc_ref(root, source, raw, docs))
+        )
+        relations = [
+            (relation, target) for relation, raw in row["relations"]
+            if (target := resolve_doc_ref(root, source, raw, docs))
+        ]
+        yield source, links, relations
+
+
+def _native_graph_tokens(root: Path, sources: list[str]) -> dict:
+    if not sources or len(sources) > 4096 or not root.is_absolute() or not NativeProbe.available():
+        return {}
+    try:
+        reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
+            "root": str(root), "paths": sources,
+        })
+    except UnicodeError:
+        return {}
+    rows = reply.get("rows") if reply is not None and set(reply) == {"rows"} else None
+    if type(rows) is not list or len(rows) != len(sources):
+        return {}
+    return {index: row for index, row in enumerate(rows) if _valid_graph_tokens(row)}
+
+
+def _valid_graph_tokens(row: object) -> bool:
+    if type(row) is not dict or set(row) != {"links", "inline", "relations"}:
+        return False
+    for key in ("links", "inline"):
+        if type(row[key]) is not list or any(type(path) is not str or not path.endswith(".md") for path in row[key]):
+            return False
+    return type(row["relations"]) is list and all(
+        type(pair) is list and len(pair) == 2
+        and type(pair[0]) is str and pair[0] in FRONTMATTER_KEYS.values()
+        and type(pair[1]) is str and pair[1].endswith(".md")
+        for pair in row["relations"]
+    )
 
 
 def markdown_doc_refs(root: Path, source: str, text: str, docs: set[str]) -> list[str]:
