@@ -31,6 +31,8 @@ mod doc_removed_option;
 
 #[path = "workflow_doc_node_anatomy.rs"]
 mod doc_node_anatomy;
+#[path = "workflow_node_anatomy_batch.rs"]
+mod node_anatomy_batch;
 
 #[path = "workflow_doc_node_cycles.rs"]
 mod doc_node_cycles;
@@ -156,6 +158,7 @@ impl WorkflowQueryProcess {
                     "doc-reading-budget" => doc_reading_budget::reading_budget(&payload),
                     "removed-doc-cli-option" => doc_removed_option::removed_cli_option(&payload),
                     "guidance-node-anatomy" => doc_node_anatomy::validate(&payload),
+                    "guidance-node-anatomy-batch" => node_anatomy_batch::validate(&payload),
                     "guidance-node-cycles" => doc_node_cycles::validate(&payload),
                     "markdown-frontmatter" => markdown_frontmatter::validate(&payload),
                     "strict-card-headings" => strict_card_headings::validate(&payload),

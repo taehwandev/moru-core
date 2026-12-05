@@ -86,8 +86,9 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
 
     nodes = [doc for doc in texts if is_node_doc(doc)]
     orphans = _orphan_nodes(nodes, referenced)
+    anatomy = _probe_node_anatomy(nodes, texts)
     for i, doc in enumerate(nodes):
-        failures.extend(_node_contract_failures(root, doc, texts[doc], doc_set))
+        failures.extend(_node_contract_failures(root, doc, texts[doc], doc_set, anatomy.get(doc)))
         if i in orphans:
             failures.append(f"{doc}: orphan node; no route rule or document reaches it")
 
@@ -142,24 +143,45 @@ def _orphan_nodes(nodes, referenced):
     return {i for i, doc in enumerate(nodes) if doc not in referenced}
 
 
-def _node_contract_failures(root: Path, doc: str, text: str, docs: set[str]) -> list[str]:
-    failures: list[str] = []
-    header, body = _split_frontmatter(text)
-    anatomy = None
-    if text.isascii() and len(text) <= 65536:
-        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-anatomy", {
-            "header": header, "body": body,
+def _probe_node_anatomy(nodes, texts):
+    admitted = ((doc, texts[doc]) for doc in nodes if texts[doc].isascii() and len(texts[doc]) <= 8192)
+    found = {}
+    while batch := list(islice(admitted, 16)):
+        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-anatomy-batch", {
+            "nodes": [text for _, text in batch],
         })
-        if (
-            reply is not None and set(reply) == {"use_when", "skip_when", "body_lines", "verification"}
-            and all(type(reply[key]) is bool for key in (*NODE_TRIGGER_KEYS, "verification"))
-            and type(reply["body_lines"]) is int and 0 <= reply["body_lines"] <= len(body)
-        ):
-            anatomy = reply
-    if anatomy is None:
+        if reply is None or set(reply) != {"rows"}:
+            break
+        rows = reply["rows"]
+        if type(rows) is not list or len(rows) != len(batch):
+            break
+        for (doc, text), row in zip(batch, rows):
+            if type(row) is not list or len(row) != 2:
+                continue
+            body_start, anatomy = row
+            if type(body_start) is not int or not 0 <= body_start <= len(text):
+                continue
+            if (
+                type(anatomy) is dict
+                and set(anatomy) == {*NODE_TRIGGER_KEYS, "body_lines", "verification"}
+                and all(type(anatomy[key]) is bool for key in (*NODE_TRIGGER_KEYS, "verification"))
+                and type(anatomy["body_lines"]) is int
+                and 0 <= anatomy["body_lines"] <= len(text) - body_start
+            ):
+                found[doc] = (body_start, anatomy)
+    return found
+
+
+def _node_contract_failures(root: Path, doc: str, text: str, docs: set[str], prepared) -> list[str]:
+    failures: list[str] = []
+    if prepared is None:
+        header, body = _split_frontmatter(text)
         anatomy = {key: bool(re.search(rf"^{key}:\s*(\S.*)$", header, re.M)) for key in NODE_TRIGGER_KEYS}
         anatomy["body_lines"] = len(body.splitlines())
         anatomy["verification"] = bool(re.search(rf"^{re.escape(NODE_VERIFICATION_HEADING)}\s*$", body, re.M))
+    else:
+        body_start, anatomy = prepared
+        body = text[body_start:]
     for key in NODE_TRIGGER_KEYS:
         if not anatomy[key]:
             failures.append(f"{doc}: node frontmatter needs a non-empty `{key}`")
