@@ -39,6 +39,29 @@ def build(base: Path, *relatives: str) -> None:
 
 
 class PrunedWalkTests(unittest.TestCase):
+    def test_guarded_native_walk_returns_paths_in_reported_order(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            with patch("support.project_tree.NativeProbe.available", return_value=True), patch(
+                "support.project_tree.NativeProbe.request",
+                return_value={"paths": ["z.md", "nested/a.md"]},
+            ) as request:
+                self.assertEqual([base / "z.md", base / "nested/a.md"], list(iter_project_files(base, "*.md")))
+            request.assert_called_once_with(
+                "--workflow-query-probe", "project-walk-paths",
+                {"root": directory, "name": "*.md", "pruned": sorted(PRUNED_DIRECTORIES)},
+            )
+
+    def test_escaping_or_malformed_native_paths_force_the_python_walk(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            build(base, "guide.md", ".moru/debug/ignored.md")
+            for paths in (["../escape.md"], ["/absolute.md"], ["ok.md", None]):
+                with self.subTest(paths=paths), patch(
+                    "support.project_tree.NativeProbe.available", return_value=True
+                ), patch("support.project_tree.NativeProbe.request", return_value={"paths": paths}):
+                    self.assertEqual([base / "guide.md"], list(iter_project_files(base, "*.md")))
+
     def test_a_pruned_directory_is_not_entered_at_any_depth(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

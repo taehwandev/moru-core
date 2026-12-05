@@ -242,6 +242,23 @@ class IndexRefreshIsSkippedOnlyWhenNothingChangedTests(unittest.TestCase):
 
         self.assertFalse(self._refresh())
 
+    def test_native_signature_is_used_and_invalid_reply_keeps_index_check(self) -> None:
+        signature = "a" * 64
+        with patch("workflow_wikimap.NativeProbe.available", return_value=True), patch(
+            "workflow_wikimap.NativeProbe.request", return_value={"signature": signature}
+        ) as request:
+            self.assertTrue(self._refresh())
+            self.assertFalse(self._refresh())
+        self.assertEqual(
+            ["wikimap-index-signature", "wikimap-index-signature"],
+            [call.args[1] for call in request.call_args_list],
+        )
+        (self.root / ".wikimap" / "index.db").unlink()
+        with patch("workflow_wikimap.NativeProbe.available", return_value=True), patch(
+            "workflow_wikimap.NativeProbe.request", return_value={"signature": "invalid"}
+        ):
+            self.assertTrue(self._refresh())
+
     def test_a_changed_document_refreshes(self) -> None:
         self._refresh()
         (self.root / "docs" / "one.md").write_text("# one, edited\n", encoding="utf-8")

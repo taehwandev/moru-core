@@ -48,6 +48,23 @@ class DocGraphCacheTests(unittest.TestCase):
     def _cache(self, project: Path) -> Path:
         return project / ".moru" / "cache" / "doc-graph"
 
+    def test_native_cache_key_uses_the_ordered_document_and_rules_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = self._project(directory)
+            files = {"other.md", "AGENTS.md"}
+            with patch.object(cache.NativeProbe, "available", return_value=False):
+                expected = cache.document_key(root, files)
+            with patch.object(cache.NativeProbe, "available", return_value=True), patch.object(
+                cache.NativeProbe, "request", return_value={"key": expected},
+            ) as request:
+                self.assertEqual(expected, cache.document_key(root, files))
+                request.assert_called_once_with("--workflow-query-probe", "doc-graph-cache-key", {
+                    "root": directory, "paths": [*sorted(files), cache.RULES_FILE],
+                    "builder": cache._builder_digest(),
+                })
+                request.return_value = {"key": "invalid"}
+                self.assertEqual(expected, cache.document_key(root, files))
+
     def test_a_second_build_of_unchanged_documents_does_not_rebuild(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project = self._project(directory)

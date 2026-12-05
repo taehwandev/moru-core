@@ -74,18 +74,21 @@ mod surface_rules_schema;
 
 #[path = "workflow_doc_resolution.rs"]
 mod doc_resolution;
+#[path = "workflow_entrypoint_corpus.rs"]
+mod entrypoint_corpus;
 #[path = "workflow_kmp_project_layout.rs"]
 mod kmp_project_layout;
 #[path = "workflow_project_signal_candidates.rs"]
 mod project_signal_candidates;
-#[path = "workflow_entrypoint_corpus.rs"]
-mod entrypoint_corpus;
 
 #[path = "workflow_doc_graph_projection.rs"]
 mod doc_graph_projection;
 
 #[path = "workflow_catalog_projection.rs"]
 mod catalog_projection;
+
+#[path = "workflow_project_walk.rs"]
+mod project_walk;
 
 const MAX_MESSAGE: usize = 1024 * 1024;
 
@@ -126,6 +129,9 @@ impl WorkflowQueryProcess {
                         | "catalog-supported-values"
                         | "catalog-inferred-concern-note"
                         | "guided-sections-markdown"
+                        | "project-walk-paths"
+                        | "wikimap-index-signature"
+                        | "doc-graph-cache-key"
                 )
             )
             || CallbackGuard::root(launcher, "workflow-query-text").is_none()
@@ -167,6 +173,9 @@ impl WorkflowQueryProcess {
                     "guidance-node-anatomy" => doc_node_anatomy::validate(&payload),
                     "guidance-node-anatomy-batch" => node_anatomy_batch::validate(&payload),
                     "guidance-node-cycles" => doc_node_cycles::validate(&payload),
+                    op @ ("project-walk-paths"
+                    | "wikimap-index-signature"
+                    | "doc-graph-cache-key") => project_walk::probe(op, &payload),
                     "markdown-frontmatter" => markdown_frontmatter::validate(&payload),
                     "strict-card-headings" => strict_card_headings::validate(&payload),
                     "threshold-followup-prose" => threshold_prose::validate(&payload),
