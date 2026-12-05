@@ -90,27 +90,45 @@ def refresh_cache(binary: str | None = None, now: float | None = None) -> None:
 
 
 def cached_windows(now: float | None = None, max_age: float = MAX_AGE_SECONDS) -> list[tuple[str, float]]:
+    return _cached_windows(now, max_age)[0]
+
+
+def cached_window_display() -> tuple[list[tuple[str, float]], list[object] | None]:
+    return _cached_windows(None, MAX_AGE_SECONDS, display=True)
+
+
+def _cached_windows(
+    now: float | None, max_age: float, *, display: bool = False,
+) -> tuple[list[tuple[str, float]], list[object] | None]:
     try:
         record = json.loads(cache_path().read_text(encoding="utf-8"))
         fetched = float(record.get("fetched_at") or 0)
     except (OSError, ValueError, TypeError, AttributeError):
-        return []
+        return [], None
     current = time.time() if now is None else now
     data = record.get("data")
-    result = NativeProbe.request("--completion-probe", "grok-cached-windows", {
+    payload = {
         "now": current, "max_age": max_age, "fetched": fetched, "data": data,
-    })
-    windows = result.get("windows") if result is not None and set(result) == {"windows"} else None
+    }
+    if display:
+        payload["display"] = True
+    result = NativeProbe.request("--completion-probe", "grok-cached-windows", payload)
+    windows = None
+    if result is not None and (set(result) == {"windows"} or (display and set(result) == {"windows", "display"})):
+        windows = result["windows"]
     if (isinstance(windows, list) and len(windows) <= MAX_WINDOWS
             and all(isinstance(row, list) and len(row) == 2
                     and isinstance(row[0], str) and 0 < len(row[0]) <= 8
                     and type(row[1]) is float and math.isfinite(row[1])
                     and 0 <= row[1] <= 100 for row in windows)
             and len({row[0] for row in windows}) == len(windows)):
-        return [(label, used) for label, used in windows]
+        facts = result.get("display") if display else None
+        if not isinstance(facts, list) or len(facts) != len(windows):
+            facts = None
+        return [(label, used) for label, used in windows], facts
     if current - fetched > max_age:
-        return []
-    return plan_windows(data)
+        return [], None
+    return plan_windows(data), None
 
 
 def plan_windows(data: Any) -> list[tuple[str, float]]:

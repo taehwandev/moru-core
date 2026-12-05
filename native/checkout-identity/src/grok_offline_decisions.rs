@@ -33,21 +33,22 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             if !used.is_finite() {
                 return None;
             }
-            let remaining = (100.0 - used).round_ties_even().clamp(0.0, 100.0);
-            let eighths = (remaining / 100.0 * 8.0 * 8.0).round_ties_even() as u8;
-            let level = match remaining as u8 {
-                0..=15 => "low",
-                16..=40 => "caution",
-                _ => "normal",
-            };
-            Some(json!({"remaining": remaining as u8, "eighths": eighths, "level": level}))
+            Some(window_display(used))
         }
         "grok-cached-windows" => {
             let mut windows = Vec::new();
             if fresh(payload, payload.get("fetched")?.as_f64()?)? {
                 collect(payload.get("data")?, "", 0, &mut windows)?;
             }
-            Some(json!({"windows": windows}))
+            if payload.get("display").and_then(Value::as_bool) == Some(true) {
+                let display: Vec<_> = windows
+                    .iter()
+                    .map(|(_, used)| window_display(*used))
+                    .collect();
+                Some(json!({"windows": windows, "display": display}))
+            } else {
+                Some(json!({"windows": windows}))
+            }
         }
         "grok-setup-keep-statusline" => {
             let held = match payload.get("kind")?.as_str()? {
@@ -71,6 +72,17 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+fn window_display(used: f64) -> Value {
+    let remaining = (100.0 - used).round_ties_even().clamp(0.0, 100.0);
+    let eighths = (remaining / 100.0 * 8.0 * 8.0).round_ties_even() as u8;
+    let level = match remaining as u8 {
+        0..=15 => "low",
+        16..=40 => "caution",
+        _ => "normal",
+    };
+    json!({"remaining": remaining as u8, "eighths": eighths, "level": level})
 }
 
 enum TableLine {
@@ -386,6 +398,15 @@ mod tests {
             probe("grok-cached-windows", &input),
             Some(json!({"windows": [["7d", 100.0], ["5h", 50.0], ["1d", 25.0]]}))
         );
+        input["display"] = json!(true);
+        assert_eq!(
+            probe("grok-cached-windows", &input),
+            Some(json!({
+                "windows": [["7d", 100.0], ["5h", 50.0], ["1d", 25.0]],
+                "display": [window_display(100.0), window_display(50.0), window_display(25.0)],
+            }))
+        );
+        input["display"] = json!(false);
         input["now"] = json!(4001);
         assert_eq!(
             probe("grok-cached-windows", &input),

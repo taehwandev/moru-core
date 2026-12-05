@@ -56,6 +56,28 @@ class GrokOfflineDecisionsTests(unittest.TestCase):
             with patch.object(NativeProbe, "request", return_value=None):
                 self.assertEqual([], grok_plan_usage.cached_windows(now=3701))
 
+    def test_render_batches_cached_window_gauges_with_legacy_reply_fallback(self):
+        cache = self.base / "cache"
+        data = {"week": {"percent": 10}, "daily": {"usedFraction": 0.85}}
+        cache.write_text(json.dumps({"fetched_at": 100, "data": data}))
+        windows = [["7d", 10.0], ["1d", 85.0]]
+        display = [{"remaining": 90, "eighths": 58, "level": "normal"},
+                   {"remaining": 15, "eighths": 10, "level": "low"}]
+        expected = grok_statusline.plan_segment([(label, used) for label, used in windows], color=True)
+        for facts, accepted in [(display, True), ([{}, None], False), (None, False)]:
+            reply = {"windows": windows} if facts is None else {"windows": windows, "display": facts}
+            with (self.subTest(facts=facts),
+                  patch.object(grok_plan_usage, "cache_path", return_value=cache),
+                  patch.object(grok_plan_usage.time, "time", return_value=100),
+                  patch.object(grok_statusline, "limit_segment", return_value=""),
+                  patch.object(NativeProbe, "request", return_value=reply) as request,
+                  patch.object(grok_statusline, "gauge", wraps=grok_statusline.gauge) as gauge):
+                self.assertEqual(expected, grok_statusline.render("{}", color=True))
+                request.assert_called_once_with("--completion-probe", "grok-cached-windows", {
+                    "now": 100, "max_age": 3600, "fetched": 100.0, "data": data, "display": True,
+                })
+                self.assertEqual(gauge.call_count, 0 if accepted else 2)
+
     def test_marker_keeps_metadata_local_and_falls_back_on_malformed_reply(self):
         path = self.base / "marker"
         marker = {"at": 10, "error": "rate_limit", "sessionId": "opaque"}

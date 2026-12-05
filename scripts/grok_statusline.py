@@ -135,11 +135,8 @@ def limit_segment(*, now: float | None = None, color: bool = False) -> str:
 _WINDOW_COLORS = {"low": BOLD + RED, "caution": YELLOW, "normal": CYAN}
 
 
-def _native_window_display(used: float) -> tuple[int, str, str, str] | None:
-    if not math.isfinite(used):
-        return None
-    display = NativeProbe.request("--completion-probe", "grok-window-display", {"used": used})
-    if display is None or set(display) != {"remaining", "eighths", "level"}:
+def _decode_window_display(display: object) -> tuple[int, str, str, str] | None:
+    if not isinstance(display, dict) or set(display) != {"remaining", "eighths", "level"}:
         return None
     remaining, eighths, level = display["remaining"], display["eighths"], display["level"]
     if (type(remaining) is not int or not 0 <= remaining <= 100
@@ -151,10 +148,12 @@ def _native_window_display(used: float) -> tuple[int, str, str, str] | None:
     return remaining, bar.ljust(GAUGE_WIDTH, GAUGE_EMPTY), "!" if level == "low" else "", _WINDOW_COLORS[level]
 
 
-def plan_segment(windows: list[tuple[str, float]], *, color: bool = False) -> str:
+def plan_segment(
+    windows: list[tuple[str, float]], *, color: bool = False, display_facts: list[object] | None = None,
+) -> str:
     parts = []
-    for label, used in windows:
-        display = _native_window_display(used)
+    for index, (label, used) in enumerate(windows):
+        display = _decode_window_display(display_facts[index]) if display_facts and index < len(display_facts) else None
         if display is None:
             remaining = max(0, min(100, round(100 - used)))
             mark = "!" if remaining <= LOW_REMAINING_PERCENT else ""
@@ -179,9 +178,10 @@ def render(payload_text: str, *, color: bool = False, binary: str | None = None)
         context_segment(payload, color=color),
         session_segment(payload),
         limit_segment(color=color),
-        plan_segment(grok_plan_usage.cached_windows(), color=color),
     )
-    return SEPARATOR.join(segment for segment in segments if segment)
+    windows, display = grok_plan_usage.cached_window_display()
+    plan = plan_segment(windows, color=color, display_facts=display)
+    return SEPARATOR.join(segment for segment in (*segments, plan) if segment)
 
 
 def main() -> int:
