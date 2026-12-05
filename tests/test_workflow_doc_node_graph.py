@@ -178,12 +178,14 @@ class NodeValidationTest(unittest.TestCase):
                         return None
                     self.assertEqual("--workflow-query-probe", protocol)
                     calls.append(operation)
-                    if operation == "guidance-node-anatomy":
-                        self.assertEqual({"header", "body"}, set(payload))
-                        short = payload["body"] == "# Node\n"
-                        result = {"use_when": not short, "skip_when": not short,
-                                  "verification": not short,
-                                  "body_lines": 1 if short else 9}
+                    if operation == "guidance-node-anatomy-batch":
+                        self.assertEqual({"nodes": [files[a], files[b]]}, payload)
+                        result = {"rows": [
+                            [files[a].index("# Node"), {"use_when": False, "skip_when": False,
+                                                       "verification": False, "body_lines": 1}],
+                            [files[b].index("# Node"), {"use_when": True, "skip_when": True,
+                                                       "verification": True, "body_lines": 9}],
+                        ]}
                     else:
                         self.assertEqual("guidance-node-cycles", operation)
                         self.assertEqual({"edges": {a: [b], b: [a]}}, payload)
@@ -191,13 +193,16 @@ class NodeValidationTest(unittest.TestCase):
                     if mode == "deferred":
                         return None
                     if mode == "malformed":
-                        result = {"cycles": [[a, a]]} if operation.endswith("cycles") else {"use_when": 1}
+                        if operation.endswith("cycles"):
+                            result = {"cycles": [[a, a]]}
+                        else:
+                            result["rows"][0][0] = -1
                     output = json.dumps({"schema_version": 1, "result": result}).encode()
                     return subprocess.CompletedProcess([], 0, output, b"")
 
                 with patch("workflow_doc_node_rules.NativeProbe._invoke", side_effect=invoke):
                     self.assertEqual(expected, self._failures(files, (a,)))
-                self.assertEqual(["guidance-node-anatomy"] * 2 + ["guidance-node-cycles"], calls)
+                self.assertEqual(["guidance-node-anatomy-batch", "guidance-node-cycles"], calls)
 
     def test_raw_document_refs_batch_preserves_dangling_and_reachability_diagnostics(self):
         a, b = "kmp/nodes/a.md", "kmp/nodes/b.md"
