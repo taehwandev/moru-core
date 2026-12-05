@@ -86,10 +86,11 @@ def blocking_failures(results: list[dict]) -> list[dict]:
         }, len(results))
         if flags is not None:
             return [row for row, blocking in zip(results, flags) if blocking]
-    return [
-        r for r in results
-        if r.get("verdict") == "fail" and r.get("basis") not in {"unverified", "unchecked"}
-    ]
+    return [row for row in results if _blocks_feedback(row)]
+
+
+def _blocks_feedback(row: dict) -> bool:
+    return row.get("verdict") == "fail" and row.get("basis") not in {"unverified", "unchecked"}
 
 
 def _unverified_plan(results: list[dict]) -> tuple[list[int], bool]:
@@ -166,6 +167,10 @@ def failing_lines(results: list[dict]) -> tuple[list[str], list[str]]:
             for values in native.values()
         ):
             return native["lines"], native["unchecked"]
+    return _reference_failing_lines(results)
+
+
+def _reference_failing_lines(results: list[dict]) -> tuple[list[str], list[str]]:
     lines, unchecked = [], []
     for r in results:
         if r["verdict"] != "fail":
@@ -183,16 +188,7 @@ def failing_lines(results: list[dict]) -> tuple[list[str], list[str]]:
 def feedback_text(results: list[dict]) -> str:
     """The message that sends contradicted failures back to the model, or "" when none are blocking."""
 
-    if not blocking_failures(results):
-        return ""
-    lines, unchecked = failing_lines(results)
-    if not lines and not unchecked:
-        return ""
-    tail = f"\nNot checked yet because a basic check failed: {', '.join(unchecked)}." if unchecked else ""
-    return ("An independent check of the finished page in a real browser, against criteria derived from the original "
-            "request, found these items failing:\n" + "\n".join(lines) + tail +
-            "\nFix the cause of each failing item in the project, rebuild so the built output reflects the fix, and "
-            "say in your final report what you changed and what you could not verify.")
+    return _verifier_message(results, "retry")
 
 
 def remaining_text(results: list[dict]) -> str:
@@ -202,11 +198,27 @@ def remaining_text(results: list[dict]) -> str:
     page is complete when the independent check still found it failing.
     """
 
-    if not blocking_failures(results):
+    return _verifier_message(results, "final")
+
+
+def _verifier_message(results: list[dict], mode: str) -> str:
+    if results and NativeProbe.available():
+        native = NativeProbe.request("--completion-probe", "page-verify-failure-lines", {
+            "results": results, "message": mode,
+        })
+        if isinstance(native, dict) and set(native) == {"text"} and type(native["text"]) is str:
+            return native["text"]
+    if not sum(_blocks_feedback(row) for row in results):
         return ""
-    lines, unchecked = failing_lines(results)
+    lines, unchecked = _reference_failing_lines(results)
     if not lines and not unchecked:
         return ""
+    if mode == "retry":
+        tail = f"\nNot checked yet because a basic check failed: {', '.join(unchecked)}." if unchecked else ""
+        return ("An independent check of the finished page in a real browser, against criteria derived from the original "
+                "request, found these items failing:\n" + "\n".join(lines) + tail +
+                "\nFix the cause of each failing item in the project, rebuild so the built output reflects the fix, and "
+                "say in your final report what you changed and what you could not verify.")
     tail = f"\nNot checked because a basic check was still failing: {', '.join(unchecked)}." if unchecked else ""
     return ("The independent check run after your fix still reports these items failing:\n" + "\n".join(lines) + tail +
             "\nDo not call the page complete. State these plainly in your final report as not fixed, with what you "
