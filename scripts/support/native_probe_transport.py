@@ -77,7 +77,7 @@ def _process_environment(protocol, operation):
         "unittest-discovery-validate", "unittest-named-validate",
         "loop-double-scan-consistency", "repair-command-eligibility",
         "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
-        "repair-target-owner", "active-verify-batch",
+        "repair-target-owner", "active-verify-batch", "evidence-reference-freshness",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
         "skill-curator-latest-gaps", "skill-curator-recurrence",
         "hq-delegation-status",

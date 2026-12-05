@@ -89,6 +89,9 @@ class EvidenceInspectionTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
+        probe = patch.object(subject.NativeProbe, "available", return_value=False)
+        probe.start()
+        self.addCleanup(probe.stop)
         self.directory = Path(self.temporary.name).resolve()
         self.path = self.directory / "proof.json"
         self.path.write_bytes(b"proof")
@@ -117,6 +120,27 @@ class EvidenceInspectionTests(unittest.TestCase):
         self.assertEqual("missing", self.inspect())
         with patch.object(subject, "_open_file", side_effect=PermissionError(13, "denied")):
             self.assertEqual("unreadable", self.inspect())
+
+    def test_reads_admitted_references_in_one_probe_with_safe_reply_fallback(self):
+        record = reference(self.path)
+        missing = reference(self.directory / "gone")
+        with patch.object(subject.NativeProbe, "available", return_value=True), patch.object(
+            subject.NativeProbe, "request", return_value={"statuses": ["match", "missing"]},
+        ) as request, patch.object(subject, "_freshness") as python_reader:
+            self.assertEqual(
+                [dict(record, freshness="match"), dict(missing, freshness="missing")],
+                subject.inspect_evidence_refs([record, missing], check_files=True),
+            )
+        request.assert_called_once_with("--completion-probe", "evidence-reference-freshness", {
+            "rows": [(item["path"], item["sha256"]) for item in (record, missing)],
+        })
+        python_reader.assert_not_called()
+        with patch.object(subject.NativeProbe, "available", return_value=True), patch.object(
+            subject.NativeProbe, "request", return_value={"statuses": ["unexpected"]},
+        ) as request:
+            self.assertEqual("match", self.inspect())
+            self.assertEqual("unsafe", self.inspect(self.directory / ".." / "invalid"))
+        request.assert_called_once()
 
     def test_symlinked_final_and_parent_and_directory_refused(self):
         alias = self.directory / "alias"
