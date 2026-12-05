@@ -11,25 +11,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         return None;
     }
     match operation {
-        "marketing-funnel-stage" => {
-            let counts: [i64; 4] = serde_json::from_value(payload.get("counts")?.clone()).ok()?;
-            let thresholds: [f64; 3] =
-                serde_json::from_value(payload.get("thresholds")?.clone()).ok()?;
-            if counts[0] < 1
-                || counts.iter().any(|count| count.unsigned_abs() > 1 << 53)
-                || thresholds.iter().any(|rate| !(0.0..=1.0).contains(rate))
-            {
-                return None;
-            }
-            let stage = counts
-                .windows(2)
-                .zip(thresholds)
-                .position(|(pair, threshold)| {
-                    (pair[1] as f64) / (pair[0].max(1) as f64) < threshold
-                })
-                .unwrap_or(3);
-            Some(json!({"stage": stage}))
-        }
+        "marketing-funnel-stage" => funnel_stage_projection(payload),
         "marketing-bot-score" => {
             let on_page: [u8; 5] = serde_json::from_value(payload.get("on_page")?.clone()).ok()?;
             let off_page: [u8; 3] =
@@ -45,6 +27,41 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         "marketing-keyword-templates" => keyword_templates(payload),
         _ => None,
     }
+}
+
+fn funnel_stage_projection(payload: &Value) -> Option<Value> {
+    let counts = payload.get("counts")?.as_array()?;
+    let thresholds = payload.get("thresholds")?.as_array()?;
+    if !counts.first()?.is_array() {
+        return Some(json!({"stage": funnel_stage(&payload["counts"], &payload["thresholds"])?}));
+    }
+    if counts.len() > 512 || counts.len() != thresholds.len() {
+        return None;
+    }
+    let stages = counts
+        .iter()
+        .zip(thresholds)
+        .map(|(row, floors)| funnel_stage(row, floors))
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({"stages": stages}))
+}
+
+fn funnel_stage(counts: &Value, thresholds: &Value) -> Option<usize> {
+    let counts: [i64; 4] = serde_json::from_value(counts.clone()).ok()?;
+    let thresholds: [f64; 3] = serde_json::from_value(thresholds.clone()).ok()?;
+    if counts[0] < 1
+        || counts.iter().any(|count| count.unsigned_abs() > 1 << 53)
+        || thresholds.iter().any(|rate| !(0.0..=1.0).contains(rate))
+    {
+        return None;
+    }
+    Some(
+        counts
+            .windows(2)
+            .zip(thresholds)
+            .position(|(pair, threshold)| (pair[1] as f64) / (pair[0].max(1) as f64) < threshold)
+            .unwrap_or(3),
+    )
 }
 
 fn number_token(value: &Value) -> Option<&str> {
@@ -113,6 +130,20 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn funnel_stage_projection_preserves_order_and_per_row_thresholds() {
+        let counts = json!([[200, 60, 25, 15], [200, 60, 25, 15], [100, 25, 7, 2]]);
+        let floors = json!([[0.25, 0.28, 0.4], [0.35, 0.28, 0.4], [0.25, 0.28, 0.4]]);
+        assert_eq!(
+            funnel_stage_projection(&json!({"counts": counts, "thresholds": floors})),
+            Some(json!({"stages": [3, 0, 2]})),
+        );
+        assert_eq!(
+            funnel_stage_projection(&json!({"counts": [[100, 25, 7, 2]], "thresholds": []})),
+            None,
+        );
+    }
 
     #[test]
     fn copy_claims_preserve_occurrence_order_and_defer_bad_tokens() {

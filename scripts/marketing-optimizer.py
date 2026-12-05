@@ -62,30 +62,51 @@ def generate_keywords_for_profile(
 
 
 def diagnose_bottleneck(row: Dict[str, Any], archetype: str = "saas") -> Tuple[str, str]:
-    th = ARCHETYPES.get(archetype, ARCHETYPES["saas"])["thresholds"]
-    views = max(1, int(row.get("landing_view", 0)))
-    engaged = int(row.get("value_engaged", 0))
-    activated = int(row.get("activation_click", 0))
-    connected = int(row.get("account_connected", 0))
-    counts = [views, engaged, activated, connected]
+    counts, thresholds = _funnel_measurement(row, archetype)
     stage = None
     # Conversion to f64 is exact for these integers. Larger counts keep Python division.
     if all(abs(count) <= 2**53 for count in counts):
         response = NativeProbe.request("--completion-probe", "marketing-funnel-stage", {
-            "counts": counts,
-            "thresholds": [th["engaged"], th["activated"], th["connected"]],
+            "counts": counts, "thresholds": thresholds,
         })
         if response is not None and set(response) == {"stage"}:
             candidate = response["stage"]
             if type(candidate) is int and 0 <= candidate <= 3:
                 stage = candidate
-    if stage == 0 or (stage is None and engaged / views < th["engaged"]):
-        return ("headline_intent_mismatch", f"Low landing->engaged (<{int(th['engaged']*100)}%): align hero headline with search pain-point and proof.")
-    if stage == 1 or (stage is None and activated / max(1, engaged) < th["activated"]):
-        return ("cta_activation_friction", f"Low engaged->activation (<{int(th['activated']*100)}%): place primary CTA/trial/download above the fold.")
-    if stage == 2 or (stage is None and connected / max(1, activated) < th["connected"]):
-        return ("onboarding_signup_drop", f"Low activation->account/day-1 (<{int(th['connected']*100)}%): shorten onboarding to one immediate core action.")
+    return _stage_diagnosis(counts, thresholds, stage)
+
+
+def _funnel_measurement(row: Dict[str, Any], archetype: str) -> Tuple[List[int], List[float]]:
+    limits = ARCHETYPES.get(archetype, ARCHETYPES["saas"])["thresholds"]
+    counts = [max(1, int(row.get("landing_view", 0))), int(row.get("value_engaged", 0)),
+              int(row.get("activation_click", 0)), int(row.get("account_connected", 0))]
+    return counts, [limits[key] for key in ("engaged", "activated", "connected")]
+
+
+def _stage_diagnosis(counts: List[int], thresholds: List[float], stage: Optional[int]) -> Tuple[str, str]:
+    views, engaged, activated, connected = counts
+    engaged_floor, activated_floor, connected_floor = thresholds
+    if stage == 0 or (stage is None and engaged / views < engaged_floor):
+        return ("headline_intent_mismatch", f"Low landing->engaged (<{int(engaged_floor*100)}%): align hero headline with search pain-point and proof.")
+    if stage == 1 or (stage is None and activated / max(1, engaged) < activated_floor):
+        return ("cta_activation_friction", f"Low engaged->activation (<{int(activated_floor*100)}%): place primary CTA/trial/download above the fold.")
+    if stage == 2 or (stage is None and connected / max(1, activated) < connected_floor):
+        return ("onboarding_signup_drop", f"Low activation->account/day-1 (<{int(connected_floor*100)}%): shorten onboarding to one immediate core action.")
     return ("healthy_funnel", "Stage conversion ratios meet archetype benchmarks; scale traffic on winning keywords.")
+
+
+def _funnel_stages(measurements: List[Tuple[List[int], List[float]]]) -> List[Optional[int]]:
+    if (0 < len(measurements) <= 512 and NativeProbe.available()
+            and all(abs(count) <= 2**53 for counts, _ in measurements for count in counts)):
+        counts, thresholds = zip(*measurements)
+        reply = NativeProbe.request("--completion-probe", "marketing-funnel-stage", {
+            "counts": list(counts), "thresholds": list(thresholds),
+        })
+        stages = reply.get("stages") if reply is not None and set(reply) == {"stages"} else None
+        if (type(stages) is list and len(stages) == len(measurements)
+                and all(type(stage) is int and 0 <= stage <= 3 for stage in stages)):
+            return stages
+    return [None] * len(measurements)
 
 
 def compute_thompson_allocation(
@@ -119,12 +140,11 @@ def compute_thompson_allocation(
         shares = [round(s, 4) for s in raw_shares]
 
     enriched: List[Dict[str, Any]] = []
-    for row, share in zip(variants, shares):
-        row_arch = str(row.get("archetype") or archetype)
-        views = max(1, int(row.get("landing_view", 0)))
-        engaged, activated = int(row.get("value_engaged", 0)), int(row.get("activation_click", 0))
-        connected, paid = int(row.get("account_connected", 0)), int(row.get("paid_converted", 0))
-        code, advice = diagnose_bottleneck(row, row_arch)
+    measured = [_funnel_measurement(row, str(row.get("archetype") or archetype)) for row in variants]
+    for row, share, (counts, thresholds), stage in zip(variants, shares, measured, _funnel_stages(measured)):
+        views, engaged, activated, connected = counts
+        paid = int(row.get("paid_converted", 0))
+        code, advice = _stage_diagnosis(counts, thresholds, stage)
         enriched.append({
             **row,
             "engaged_rate": round(engaged / views, 4),

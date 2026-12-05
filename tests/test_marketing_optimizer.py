@@ -96,6 +96,25 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             0.95,
         )
 
+    def test_funnel_allocation_batches_stages_without_changing_seeded_results(self):
+        row = {"landing_view": 200, "value_engaged": 60, "activation_click": 25,
+               "account_connected": 15, "private_notes": "local"}
+        variants = [{**row, "archetype": "saas"}, {**row, "archetype": "ecommerce"}]
+        with patch.object(self.mod.NativeProbe, "available", return_value=False):
+            expected = self.mod.compute_thompson_allocation(variants, draws=20, seed=27)
+        self.assertEqual([item["bottleneck_code"] for item in expected],
+                         ["healthy_funnel", "headline_intent_mismatch"])
+        for reply in ({"stages": [3, 0]}, {"stages": [3, False]}, {"stage": 0}, None):
+            with (self.subTest(reply=reply),
+                  patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe):
+                self.assertEqual(self.mod.compute_thompson_allocation(variants, draws=20, seed=27), expected)
+            probe.assert_called_once_with("--completion-probe", "marketing-funnel-stage", {
+                "counts": [[200, 60, 25, 15], [200, 60, 25, 15]],
+                "thresholds": [[self.mod.ARCHETYPES[variant["archetype"]]["thresholds"][key]
+                                for key in ("engaged", "activated", "connected")] for variant in variants],
+            })
+
     def test_dual_lane_traffic_separates_99_99_percent_bots_from_human_cvr(self):
         demo = self.mod.build_demo_funnel_variants("saas")
         split = self.mod.split_dual_lane_traffic(5000, 0.9999, demo, archetype="saas")
