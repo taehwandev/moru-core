@@ -151,7 +151,9 @@ def _process_environment(protocol, operation):
         "extract-offline-files",
         "doc-entrypoint-corpus",
     }
-    isolated_registry = (protocol, operation) == ("--registry-read-probe", "lesson-summary-records")
+    isolated_registry = protocol == "--registry-read-probe" and operation in {
+        "lesson-summary-records", "lesson-candidate-snapshot",
+    }
     if isolated_completion or isolated_setup or isolated_workflow_query or isolated_registry or protocol == "--review-packet-probe" or (protocol, operation) == ("--decision-cache-probe", "encode-request"):
         # Keep source and environment guard inputs but omit ambient credentials.
         python_env = {"PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONUTF8"}
