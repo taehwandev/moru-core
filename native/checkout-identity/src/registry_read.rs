@@ -21,6 +21,8 @@ mod evidence_session;
 mod identity;
 #[path = "lesson_recent_ranking.rs"]
 mod lesson_recent_ranking;
+#[path = "lesson_summary_records.rs"]
+mod lesson_summary_records;
 #[path = "retention/registry_retention.rs"]
 mod retention;
 #[path = "retention/registry_retention_args.rs"]
@@ -71,6 +73,9 @@ impl RegistryRead {
     pub(super) fn inspect(operation: &str, payload: &Value) -> Option<Value> {
         if operation == "lesson-inbox-summary" {
             return lesson_inbox_summary(payload);
+        }
+        if operation == "lesson-summary-records" {
+            return lesson_summary_records::snapshot(payload);
         }
         if operation == "skill-retention-summary" {
             return skill_summary::read(payload);

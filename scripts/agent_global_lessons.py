@@ -30,6 +30,9 @@ from support.stage_timing import stage
 SCHEMA_VERSION = 1
 SAFE_SLUG_RE = re.compile(r"[^a-z0-9_]+")
 LESSON_STATUSES = ("accepted", "promoted")
+LESSON_SUMMARY_FIELDS = (
+    "lesson_id", "failure_type", "root_cause", "next_action", "promotion_status",
+)
 
 # A bare `candidates=37` reads as bookkeeping, so a signature that had already
 # recurred 89 times stayed invisible while agents reported a clean finish. At or
@@ -61,9 +64,34 @@ def _lesson_summary(limit: int) -> dict[str, Any]:
         **_inbox_summary(root / "lessons" / "inbox"),
         "skill_learning": skill_learning_summary(root),
     }
-    for status in LESSON_STATUSES:
-        summary[status] = _read_lessons(root / "lessons" / status, limit)
+    native = _native_lesson_records(root, limit)
+    if native is not None:
+        summary.update(native)
+    else:
+        for status in LESSON_STATUSES:
+            summary[status] = _read_lessons(root / "lessons" / status, limit)
     return summary
+
+
+def _native_lesson_records(root: Path, limit: int) -> dict | None:
+    if not NativeProbe.available() or type(limit) is not int or not 0 <= limit <= 256:
+        return None
+    try:
+        reply = NativeProbe.request("--registry-read-probe", "lesson-summary-records", {
+            "root": str(root), "limit": limit,
+        })
+    except UnicodeError:
+        return None
+    value = reply.get("value") if reply is not None and set(reply) == {"value"} else None
+    if type(value) is not dict or set(value) != set(LESSON_STATUSES):
+        return None
+    if any(type(rows) is not list or len(rows) > limit or not all(
+        type(row) is dict and tuple(row) == LESSON_SUMMARY_FIELDS
+        and all(type(field) is str for field in row.values())
+        for row in rows
+    ) for rows in value.values()):
+        return None
+    return value
 
 
 def write_retrospective_candidate(finish_result: dict[str, Any]) -> dict[str, Any]:
@@ -164,15 +192,7 @@ def _read_lessons(path: Path, limit: int) -> list[dict[str, Any]]:
             lesson = json.loads(lesson_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        lessons.append(
-            {
-                "lesson_id": lesson.get("lesson_id", ""),
-                "failure_type": lesson.get("failure_type", ""),
-                "root_cause": lesson.get("root_cause", ""),
-                "next_action": lesson.get("next_action", ""),
-                "promotion_status": lesson.get("promotion_status", ""),
-            }
-        )
+        lessons.append({field: lesson.get(field, "") for field in LESSON_SUMMARY_FIELDS})
     return lessons
 
 

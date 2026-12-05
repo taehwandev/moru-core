@@ -34,6 +34,42 @@ def _top_recurring_candidate(path):
 ALLOWED_KEYS = {"lesson_id", "failure_type", "occurrence_count", "promotion_status"}
 
 
+class LessonSummaryRecords(unittest.TestCase):
+    def test_native_summary_reads_accepted_and_promoted_in_one_request(self):
+        fields = agent_global_lessons.LESSON_SUMMARY_FIELDS
+        accepted = dict.fromkeys(fields, "")
+        accepted["lesson_id"] = "accepted_1"
+        native = {"accepted": [accepted], "promoted": []}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(agent_global_lessons, "state_home", return_value=root), patch.object(
+                agent_global_lessons, "skill_learning_summary", return_value={},
+            ), patch.object(agent_global_lessons.NativeProbe, "available", return_value=True), patch.object(
+                agent_global_lessons.NativeProbe, "request", return_value={"value": native},
+            ) as request:
+                result = agent_global_lessons.lesson_summary(limit=1)
+            request.assert_called_once_with(
+                "--registry-read-probe", "lesson-summary-records", {"root": directory, "limit": 1},
+            )
+            self.assertEqual(result["accepted"], [accepted])
+            self.assertEqual(result["promoted"], [])
+
+    def test_legacy_reply_keeps_limit_before_decoding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            accepted = root / "lessons" / "accepted"
+            accepted.mkdir(parents=True)
+            (accepted / "z.json").write_text("{invalid", encoding="utf-8")
+            (accepted / "a.json").write_text('{"lesson_id":"older"}', encoding="utf-8")
+            with patch.object(agent_global_lessons, "state_home", return_value=root), patch.object(
+                agent_global_lessons, "skill_learning_summary", return_value={},
+            ), patch.object(agent_global_lessons.NativeProbe, "available", return_value=True), patch.object(
+                agent_global_lessons.NativeProbe, "request", return_value={"value": {"accepted": []}},
+            ):
+                self.assertEqual(agent_global_lessons.lesson_summary(limit=1)["accepted"], [])
+                self.assertEqual(agent_global_lessons.lesson_summary(limit=2)["accepted"][0]["lesson_id"], "older")
+
+
 def _candidate(lesson_id, count, failure_type="finish_gate_failure", **extra):
     record = {
         "lesson_id": lesson_id,
