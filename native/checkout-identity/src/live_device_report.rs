@@ -1,10 +1,13 @@
-//! owner: Live Device log row selection; allowed imports: serde and local collections;
+//! owner: Live Device log row selection; allowed imports: serde and bounded read-only log projection;
 //! forbidden imports: device state, filesystem writes, and workflow;
 //! callers/tests: live_device.py status and check, tests/test_live_device.py;
 //! verification: offline synthetic log parity and Rust formatting.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+#[path = "live_device_status_log.rs"]
+mod status_log;
 
 const MAX_ROWS: usize = 4096;
 
@@ -34,6 +37,9 @@ pub(crate) struct LiveDeviceReport;
 
 impl LiveDeviceReport {
     pub(crate) fn status(payload: &Value) -> Option<Value> {
+        if let Some(project) = payload.get("project") {
+            return status_log::snapshot(project.as_str()?);
+        }
         let query = StatusQuery::deserialize(payload).ok()?;
         if !bounded(&query.groups) {
             return None;
