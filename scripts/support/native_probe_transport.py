@@ -90,7 +90,7 @@ def _process_environment(protocol, operation):
         "finish-console-report", "finish-friction-report", "hq-finish-from-signals",
         "input-normalizer-intent-slug", "input-normalizer-decision-source-alias",
         "review-doc-path-roles", "review-doc-frontmatter",
-        "app-worker-available", "skill-backlog-summary", "stage-timing-json",
+        "app-worker-available", "skill-backlog-summary", "stage-timing-json", "handoff-timing-count",
         "org-status-report", "agent-entry-report",
         "marketing-funnel-stage", "marketing-bot-score",
         "marketing-copy-claims", "marketing-keyword-templates",
@@ -99,7 +99,7 @@ def _process_environment(protocol, operation):
         "grok-window-display",
         "dispatch-packet-status", "dispatch-recovery-message", "dispatch-preview-summary",
         "dispatch-verification-classify", "dispatch-verification-spec",
-        "parallel-plan-validate", "runtime-adapter-validate",
+        "parallel-plan-validate", "runtime-adapter-validate", "runtime-adapter-catalog-validate",
         "finish-ambiguity-evidence", "finish-alignment-evidence",
         "page-verify-basic-results", "page-verify-floor-results", "page-verify-normalize-verdicts",
         "page-verify-settle-input-items", "page-verify-combine-verdicts",
@@ -155,7 +155,12 @@ def _process_environment(protocol, operation):
     isolated_registry = protocol == "--registry-read-probe" and operation in {
         "lesson-summary-records", "lesson-candidate-snapshot",
     }
-    if isolated_completion or isolated_setup or isolated_workflow_query or isolated_registry or protocol == "--review-packet-probe" or (protocol, operation) == ("--decision-cache-probe", "encode-request"):
+    isolated_memory = (protocol, operation) == ("--memory-probe", "shared-bucket-recall")
+    if (
+        isolated_completion or isolated_setup or isolated_workflow_query
+        or isolated_registry or isolated_memory or protocol == "--review-packet-probe"
+        or (protocol, operation) == ("--decision-cache-probe", "encode-request")
+    ):
         # Keep source and environment guard inputs but omit ambient credentials.
         python_env = {"PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONUTF8"}
         if any(key.startswith(("PYTHON", "_PYTHON")) and key not in python_env for key in env):

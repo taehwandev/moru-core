@@ -32,6 +32,8 @@ mod experience_records;
 
 #[path = "memory_store_profiles.rs"]
 mod store_profiles;
+#[path = "shared_bucket_recall.rs"]
+mod shared_bucket_recall;
 
 pub(crate) struct MemoryProcess;
 impl MemoryProcess {
@@ -60,6 +62,8 @@ impl MemoryProcess {
                     context_bundle_compile::compile(&payload)
                 } else if matches!(operation, "bundle-worker" | "bundle-memory") {
                     context_bundle_reads::evaluate(operation, &payload)
+                } else if operation == "shared-bucket-recall" {
+                    shared_bucket_recall::evaluate(&payload)
                 } else if operation.starts_with("store-") {
                     store_profiles::evaluate(operation, payload)
                 } else if operation == "experience-metrics" {

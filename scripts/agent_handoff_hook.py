@@ -18,6 +18,7 @@ from agent_execution_capsule_bindings import preflight_identity_failures
 from agent_hook_gate_records import bind_existing_gate_evidence, preflight_evidence_path
 from agent_hook_runtime import finish_with_result
 from agent_worker_evidence import reserve_isolated_worker_evidence
+from support.native_probe_transport import NativeProbe
 
 HANDOFF_BUDGET_PER_RUN = 4
 
@@ -26,20 +27,29 @@ def _run_handoff_count(evidence_path: Path) -> int:
     """Count prior handoff invocations recorded in this run's timings log plus this call."""
 
     timings_path = evidence_path.parent / "timings.jsonl"
+    if not timings_path.is_file():
+        return 1
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "handoff-timing-count", {
+            "path": str(timings_path.absolute()),
+        })
+        if type(reply) is dict and set(reply) == {"prior"}:
+            prior = reply["prior"]
+            if type(prior) is int and 0 <= prior <= 1024 * 1024:
+                return prior + 1
     prior = 0
-    if timings_path.is_file():
-        try:
-            for line in timings_path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(entry, dict) and entry.get("hook") == "handoff":
-                    prior += 1
-        except OSError:
-            pass
+    try:
+        for line in timings_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and entry.get("hook") == "handoff":
+                prior += 1
+    except OSError:
+        pass
     return prior + 1
 
 

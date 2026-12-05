@@ -61,29 +61,70 @@ def runtime_adapter_catalog() -> list[dict[str, Any]]:
 
 
 def validate_runtime_adapter_catalog(catalog: list[Mapping[str, Any]]) -> list[str]:
+    if type(catalog) is list and NativeProbe.available():
+        rows = _adapter_catalog_rows(catalog)
+        if rows is not None:
+            failures = _native_failures("runtime-adapter-catalog-validate", {
+                "catalog": rows, "supported_runtimes": list(SUPPORTED_RUNTIMES),
+            })
+            if failures is not None:
+                return failures
     failures: list[str] = []
     names = {str(contract.get("runtime")) for contract in catalog}
     for runtime in SUPPORTED_RUNTIMES:
         if runtime not in names:
             failures.append(f"runtime adapter missing: {runtime}")
     for contract in catalog:
-        failures.extend(validate_runtime_adapter_contract(contract))
+        failures.extend(_validate_runtime_adapter_contract_reference(contract))
         if contract.get("integration_status") not in {"bridge-contract", "connected"}:
             failures.append(f"runtime adapter status is unsupported: {contract.get('runtime')}")
     return failures
 
 
 def validate_runtime_adapter_contract(contract: Mapping[str, Any]) -> list[str]:
-    if type(contract) is dict:
-        capabilities = contract.get("capabilities")
-        if not isinstance(capabilities, Mapping) or type(capabilities) is dict:
-            fields = {key: contract.get(key) for key in ("contract_version", "runtime", "enforcement")}
-            fields["capabilities"] = list(capabilities.values()) if type(capabilities) is dict else None
-            result = NativeProbe.request("--completion-probe", "runtime-adapter-validate", {"contract": fields})
-            if result is not None and set(result) == {"failures"}:
-                failures = result["failures"]
-                if isinstance(failures, list) and all(isinstance(item, str) for item in failures):
-                    return failures
+    fields = _adapter_contract_fields(contract)
+    if fields is not None:
+        failures = _native_failures("runtime-adapter-validate", {"contract": fields})
+        if failures is not None:
+            return failures
+    return _validate_runtime_adapter_contract_reference(contract)
+
+
+def _adapter_contract_fields(contract: Mapping[str, Any]) -> dict | None:
+    if type(contract) is not dict:
+        return None
+    capabilities = contract.get("capabilities")
+    if isinstance(capabilities, Mapping) and type(capabilities) is not dict:
+        return None
+    fields = {key: contract.get(key) for key in ("contract_version", "runtime", "enforcement")}
+    fields["capabilities"] = list(capabilities.values()) if type(capabilities) is dict else None
+    return fields
+
+
+def _adapter_catalog_rows(catalog: list[Mapping[str, Any]]) -> list[dict] | None:
+    rows = []
+    for contract in catalog:
+        fields = _adapter_contract_fields(contract)
+        if fields is None:
+            return None
+        fields["integration_status"] = contract.get("integration_status")
+        if any(fields[key] is not None and type(fields[key]) is not str
+               for key in ("runtime", "integration_status")):
+            return None
+        rows.append(fields)
+    return rows
+
+
+def _native_failures(operation: str, payload: dict) -> list[str] | None:
+    result = NativeProbe.request("--completion-probe", operation, payload)
+    if isinstance(result, dict) and set(result) == {"failures"}:
+        failures = result["failures"]
+        if isinstance(failures, list) and all(isinstance(item, str) for item in failures):
+            return failures
+    return None
+
+
+def _validate_runtime_adapter_contract_reference(contract: Mapping[str, Any]) -> list[str]:
     failures: list[str] = []
     if contract.get("contract_version") != RUNTIME_ADAPTER_VERSION:
         failures.append("runtime adapter contract version is unsupported")
