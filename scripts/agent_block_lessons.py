@@ -33,6 +33,7 @@ STALE_AFTER = timedelta(days=14)
 SURFACE_THRESHOLD = 3
 SURFACE_LIMIT = 3
 LESSON_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+_DAY_KEY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 # reason code -> suggested next action. Both sides are fixed slugs, so nothing a
 # caller passes can put request text, a command or a path into a record.
@@ -212,13 +213,52 @@ def recurring_candidates(
             or not LESSON_ID_RE.fullmatch(str(record.get("lesson_id") or ""))
         ):
             continue
-        items.append((count, seen, {
-            "lesson_id": str(record["lesson_id"]),
-            "signature": _slug_signature(record),
-            "occurrence_count": count,
-            "next_action": _slug(str(record.get("next_action") or "repair_then_resume")),
-        }))
+        items.append((count, seen, recurrence_entry(record, count)))
     return items
+
+
+def recurrence_entry(record: dict[str, Any], count: int) -> dict[str, Any]:
+    return {
+        "lesson_id": str(record["lesson_id"]),
+        "signature": _slug_signature(record),
+        "occurrence_count": count,
+        "next_action": _slug(str(record.get("next_action") or "repair_then_resume")),
+    }
+
+
+def native_recurrence_facts(
+    records: list[dict[str, Any]], now: datetime,
+) -> dict[str, Any] | None:
+    """Admit recent bucket facts without passing lesson identities or prose."""
+    if len(records) > 4096:
+        return None
+    first = (now - RECURRING_WINDOW + timedelta(days=1)).date().isoformat()
+    last = now.date().isoformat()
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    micros = timedelta(microseconds=1)
+    rows = []
+    for index, record in enumerate(records):
+        if record.get("status") != "candidate" or not LESSON_ID_RE.fullmatch(str(record.get("lesson_id") or "")):
+            continue
+        seen = _seen_at(record)
+        if seen is None:
+            continue
+        buckets = record.get("recent_occurrences")
+        if not isinstance(buckets, dict):
+            continue  # Legacy undated buckets can contribute at most one, below the threshold.
+        if len(buckets) > 32 or any(
+            type(day) is not str or not _DAY_KEY_RE.fullmatch(day)
+            or (type(count) is int and count >= 1 << 63)
+            for day, count in buckets.items()
+        ):
+            return None
+        days = {day: count for day, count in buckets.items() if type(count) is int and count > 0}
+        if days:
+            rows.append((index, (seen - epoch) // micros, days))
+    return {
+        "recent_rows": rows, "recent_window": [first, last],
+        "recent_threshold": SURFACE_THRESHOLD, "recurrence_limit": SURFACE_LIMIT,
+    } if rows else None
 
 
 def _slug(value: str) -> str:
