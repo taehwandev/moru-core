@@ -9,9 +9,11 @@ from typing import Any
 
 from agent_execution_capsule_state import atomic_write_json
 from agent_state_lock import state_lock
+from support.native_probe_transport import NativeProbe
 
 
 SCHEMA_VERSION = 1
+_HEX_DIGITS = frozenset("0123456789abcdef")
 
 
 def existing_candidates(
@@ -22,6 +24,66 @@ def existing_candidates(
     inbox_records, inbox_paths = _read_lesson_records(root / "lessons" / "inbox", lesson_id)
     promoted_records, _ = _read_lesson_records(root / "lessons" / "promoted", lesson_id)
     return inbox_records, promoted_records, inbox_paths
+
+
+def native_candidate_snapshot(
+    root: Path, lesson_id: str, occurrence_key: str, limit: int,
+) -> tuple[list[dict], list[dict], list[Path], list[str], bool] | None:
+    """Read candidate history while leaving mutation and locking to the caller."""
+    if (
+        not root.is_absolute()
+        or type(lesson_id) is not str
+        or not 16 <= len(lesson_id) <= 64
+        or any(char not in _HEX_DIGITS for char in lesson_id)
+        or not NativeProbe.available()
+    ):
+        return None
+    try:
+        reply = NativeProbe.request("--registry-read-probe", "lesson-candidate-snapshot", {
+            "root": str(root), "id": lesson_id, "key": occurrence_key, "limit": limit,
+        })
+    except UnicodeError:
+        return None
+    value = reply.get("value") if reply is not None and set(reply) == {"value"} else None
+    if type(value) is not dict or set(value) != {"inbox", "promoted", "keys", "repeated"}:
+        return None
+    inbox, promoted, keys = value["inbox"], value["promoted"], value["keys"]
+    if (
+        not _valid_candidate_rows(inbox, lesson_id)
+        or not _valid_candidate_rows(promoted, lesson_id)
+        or type(keys) is not list or len(keys) > limit
+        or any(type(key) is not str or not key for key in keys)
+        or len(set(keys)) != len(keys)
+        or type(value["repeated"]) is not bool
+    ):
+        return None
+    directory = root / "lessons" / "inbox"
+    return (
+        [record for _, record in inbox],
+        [record for _, record in promoted],
+        [directory / name for name, _ in inbox],
+        keys,
+        value["repeated"],
+    )
+
+
+def _valid_candidate_rows(rows: object, lesson_id: str) -> bool:
+    if type(rows) is not list or len(rows) > 32:
+        return False
+    suffix = f"-{lesson_id}.json"
+    previous = ""
+    for row in rows:
+        if type(row) is not list or len(row) != 2:
+            return False
+        name, record = row
+        if (
+            type(name) is not str or name <= previous or "/" in name or "\0" in name
+            or not (name == suffix[1:] or name.endswith(suffix))
+            or type(record) is not dict or record.get("lesson_id") != lesson_id
+        ):
+            return False
+        previous = name
+    return True
 
 
 def remove_duplicate_candidates(keep: Path | None, paths: list[Path]) -> None:

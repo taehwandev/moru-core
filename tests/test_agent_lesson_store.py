@@ -224,6 +224,32 @@ class LessonStoreTests(unittest.TestCase):
             self.assertFalse(evicted_replay["idempotent"])
             self.assertTrue(recent_replay["idempotent"])
 
+    def test_candidate_history_uses_one_registry_probe_under_upsert(self) -> None:
+        lesson = retrospective_candidate({"missed_gates": ["tests"], "gate_signals": []})
+        lesson_id = lesson["lesson_id"]
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            with patch("agent_lesson_files.NativeProbe.available", return_value=False):
+                created = upsert_retrospective_candidate(root, dict(lesson), occurrence_id="replay")
+            target = root / created["relative_path"]
+            prior = json.loads(target.read_text(encoding="utf-8"))
+            key = prior["occurrence_keys"][0]
+            reply = {"value": {
+                "inbox": [[target.name, prior]], "promoted": [], "keys": [key], "repeated": True,
+            }}
+            with patch("agent_lesson_files.NativeProbe.available", return_value=True), patch(
+                "agent_lesson_files.NativeProbe.request", return_value=reply,
+            ) as probe, patch("agent_lesson_store.existing_candidates") as python_scan:
+                replayed = upsert_retrospective_candidate(
+                    root, dict(lesson), occurrence_id="replay",
+                )
+            self.assertTrue(replayed["idempotent"])
+            self.assertEqual(1, replayed["occurrence_count"])
+            python_scan.assert_not_called()
+            probe.assert_called_once_with("--registry-read-probe", "lesson-candidate-snapshot", {
+                "root": str(root), "id": lesson_id, "key": key, "limit": 20,
+            })
+
     def test_lesson_candidate_empty_occurrence_id_does_not_inflate_count(self) -> None:
         # Regression: a missing agent_run_id (occurrence_id="") used to be
         # treated as a brand-new occurrence on every call, so a broken run

@@ -19,6 +19,8 @@ mod evidence_candidates;
 mod evidence_session;
 #[path = "retention/registry_identity.rs"]
 mod identity;
+#[path = "lesson_candidate_snapshot.rs"]
+mod lesson_candidate_snapshot;
 #[path = "retention/registry_retention.rs"]
 mod retention;
 #[path = "retention/registry_retention_args.rs"]
@@ -67,6 +69,9 @@ impl RegistryRead {
     }
 
     pub(super) fn inspect(operation: &str, payload: &Value) -> Option<Value> {
+        if operation == "lesson-candidate-snapshot" {
+            return lesson_candidate_snapshot::read(payload);
+        }
         if operation == "lesson-inbox-summary" {
             return lesson_inbox_summary(payload);
         }

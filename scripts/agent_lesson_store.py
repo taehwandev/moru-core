@@ -12,6 +12,7 @@ from agent_continuation_outbound import assert_no_continuation_outbound
 from agent_execution_capsule_state import atomic_write_json
 from agent_lesson_files import (
     existing_candidates,
+    native_candidate_snapshot,
     remove_duplicate_candidates,
     update_index as _update_index,
 )
@@ -136,23 +137,19 @@ def upsert_retrospective_candidate(
     try:
         assert_no_continuation_outbound(lesson, boundary="global_lesson")
         with state_lock(path):
-            inbox_prior, promoted_prior, duplicate_paths = existing_candidates(
-                root, lesson["lesson_id"]
-            )
-            prior = _occurrence_baseline(inbox_prior, promoted_prior)
-            prior_keys = _merged_occurrence_keys(prior)
             occurrence_key = _opaque_occurrence_key(occurrence_id)
-            if occurrence_key:
-                repeated_occurrence = occurrence_key in prior_keys
+            native = native_candidate_snapshot(
+                root, lesson["lesson_id"], occurrence_key, OCCURRENCE_KEY_HISTORY_LIMIT,
+            )
+            if native is not None:
+                inbox_prior, promoted_prior, duplicate_paths, keys, repeated_occurrence = native
+                prior = _occurrence_baseline(inbox_prior, promoted_prior)
             else:
-                # Without a verifiable occurrence id (e.g. the run registry
-                # was unavailable) we cannot prove this write is a new,
-                # distinct occurrence rather than a re-run of one already
-                # counted. Treat it as non-incrementing once a first record
-                # exists, instead of inflating the count on every call --
-                # under-counting only delays recurrence visibility, while
-                # over-counting invents failures that never happened.
-                repeated_occurrence = bool(prior)
+                inbox_prior, promoted_prior, duplicate_paths = existing_candidates(root, lesson["lesson_id"])
+                prior = _occurrence_baseline(inbox_prior, promoted_prior)
+                # With no verifiable occurrence id, never count a prior record again.
+                repeated_occurrence = occurrence_key in _merged_occurrence_keys(prior) if occurrence_key else bool(prior)
+                keys = _merged_occurrence_keys(prior, occurrence_key)
             occurrence_count = sum(
                 max(1, int(item.get("occurrence_count", 1))) for item in prior
             )
@@ -174,7 +171,7 @@ def upsert_retrospective_candidate(
                     "first_seen_at": first_seen_at,
                     "last_seen_at": lesson["created_at"],
                     "occurrence_count": occurrence_count,
-                    "occurrence_keys": _merged_occurrence_keys(prior, occurrence_key),
+                    "occurrence_keys": keys,
                     # Only open inbox records carry recency: a verified repair
                     # (promotion) restarts the recurring window, not the count.
                     "recent_occurrences": merged_recent_occurrences(
