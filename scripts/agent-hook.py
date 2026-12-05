@@ -3085,6 +3085,8 @@ def _name_timing_sink(args: argparse.Namespace) -> None:
         ):
             sink_dir = preflight_evidence_path(args).resolve().parent
             if not any(part in (".moru", ".tao") for part in sink_dir.parts):
+                from support.global_state import global_state_dir
+
                 sink_dir = global_state_dir()
             set_timing_sink(sink_dir / "timings.jsonl")
     except (OSError, RuntimeError, TypeError, ValueError):
