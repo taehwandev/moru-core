@@ -238,9 +238,10 @@ def format_project_line(checkout: str, result: dict[str, Any]) -> str:
 
 
 def format_batch_report(projects: dict[str, Any], *, dry_run: bool, failed: int) -> list[str]:
-    """Render an admitted dry-run batch, with Python as the offline fallback."""
+    """Render grouped maintenance results, with Python as the offline fallback."""
 
-    if dry_run and len(projects) <= 1024 and NativeProbe.available():
+    if projects and len(projects) <= 1024 and NativeProbe.available():
+        removal_key = "removable" if dry_run else "removed"
         rows = []
         for checkout, result in projects.items():
             if type(checkout) is not str:
@@ -252,14 +253,16 @@ def format_batch_report(projects: dict[str, Any], *, dry_run: bool, failed: int)
                 continue
             evidence = result.get("pruned_run_evidence") or {}
             pruned = result.get("pruned") or {}
-            if result.get("dry_run") is not True:
+            recorded_dry_run = result.get("dry_run")
+            if (dry_run and recorded_dry_run is not True) or (not dry_run and recorded_dry_run):
                 break
             counts = {
                 "settled": result.get("settled_runs", 0),
                 "pruned": pruned.get("runs", 0),
+                removal_key: evidence.get(removal_key, 0),
                 **{key: evidence.get(key, 0) for key in (
-                    "removable", "finished", "unfinished", "abandoned",
-                    "orphaned", "unclassified", "removable_bytes",
+                    "finished", "unfinished", "abandoned", "orphaned",
+                    "unclassified", "removable_bytes",
                 )},
             }
             if any(type(count) is not int or not 0 <= count < 2**64 for count in counts.values()):
@@ -267,6 +270,8 @@ def format_batch_report(projects: dict[str, Any], *, dry_run: bool, failed: int)
             rows.append({"checkout": checkout, **counts})
         else:
             payload = {"rows": rows, "errors": failed}
+            if not dry_run:
+                payload["applied"] = True
             try:
                 bounded = len(json.dumps(payload, ensure_ascii=False).encode()) <= 400_000
             except UnicodeError:

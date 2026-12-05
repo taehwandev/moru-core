@@ -449,6 +449,39 @@ class MaintenanceProjectTests(unittest.TestCase):
                 projects, dry_run=True, failed=1,
             ))
 
+    def test_applied_cli_reports_actual_removals_in_one_native_batch(self) -> None:
+        projects = {
+            "/processed": {"settled_runs": 2, "pruned": {"runs": 3}, "pruned_run_evidence": {
+                "removed": 4, "removable": 7, "finished": 3, "orphaned": 1, "removable_bytes": 90,
+            }},
+            "/broken": {"error": "OSError"},
+        }
+        expected = [
+            "/processed: settle_runs=2 registry_prune=3 run_dirs removed=4 "
+            "(finished=3 unfinished=0 abandoned=0 orphaned=1 unclassified=0) bytes=90",
+            "/broken: error=OSError",
+            "checkouts: 2 errors: 1 (applied)",
+        ]
+        with patch.object(agent_os_maintenance.NativeProbe, "available", return_value=True), \
+             patch.object(agent_os_maintenance.NativeProbe, "request", return_value={"lines": expected}) as request:
+            with patch.object(maintenance_cli, "run_all_maintenance", return_value={"projects": projects}) as dispatch:
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(1, maintenance_cli.main(["--all-projects"]))
+            self.assertFalse(dispatch.call_args.kwargs["dry_run"])
+            self.assertEqual(expected, output.getvalue().splitlines())
+            request.assert_called_once_with("--completion-probe", "maintenance-report", {
+                "rows": [
+                    {"checkout": "/processed", "settled": 2, "pruned": 3, "removed": 4,
+                     "finished": 3, "unfinished": 0, "abandoned": 0, "orphaned": 1,
+                     "unclassified": 0, "removable_bytes": 90},
+                    {"checkout": "/broken", "error": "OSError"},
+                ],
+                "errors": 1, "applied": True,
+            })
+            request.return_value = None
+            self.assertEqual(expected, agent_os_maintenance.format_batch_report(projects, dry_run=False, failed=1))
+
     def test_a_dry_run_prints_counts_and_changes_nothing(self) -> None:
         project = ProjectFixture(self.base / "project")
         project.record(1, "failed", age=40 * DAY)
