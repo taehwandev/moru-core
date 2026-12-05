@@ -4,11 +4,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from agent_project_discovery import build_entry_manifest
+import workflow_doc_surface_rules as surface_rules
 from workflow_route import resolve_docs
 
 
@@ -147,6 +149,34 @@ class Web3DProjectSignalTests(unittest.TestCase):
     def route(self, request, root, command="small-change", platform=None):
         return resolve_docs(command, platform, [], request_classified=True,
                             request_text=request, project_root=root)
+
+    def test_native_candidates_feed_existing_content_policy_without_rewalking(self):
+        root = self.project({"index.html": "<canvas></canvas>",
+                             "src/main.js": "import * as THREE from 'three';",
+                             "src/other.js": "const unrelated = true;"}).resolve()
+        rule = {"files": ["*.js", "*.html"], "content_any": ["from 'three'"]}
+        with patch.object(surface_rules.NativeProbe, "request", return_value={
+            "paths": ["index.html", "src/main.js", "src/other.js"],
+        }) as request, patch.object(surface_rules.os, "walk") as walk:
+            self.assertEqual(surface_rules.project_signal_files(root, rule), ["src/main.js"])
+        walk.assert_not_called()
+        request.assert_called_once_with("--workflow-query-probe", "project-signal-candidates", {
+            "root": str(root), "patterns": rule["files"],
+            "skip_dirs": sorted(surface_rules.PROJECT_SIGNAL_SKIP_DIRS),
+            "max_depth": 4, "max_files": 80,
+        })
+
+    def test_decline_or_invalid_candidates_preserve_scan_order_and_boundaries(self):
+        root = self.project({"z.js": "three", "src/a.js": "three", "src/z.js": "three",
+                             "project/.git": "metadata", "project/nested.js": "three",
+                             "node_modules/a.js": "three", ".cache/a.js": "three",
+                             "src/1/2/3/4/too-deep.js": "three"})
+        rule = {"files": ["*.js"], "content_any": ["three"]}
+        for reply in (None, {"paths": ["../outside.js"]}, {"paths": ["z.js", "z.js"]}):
+            with self.subTest(reply=reply), patch.object(surface_rules.NativeProbe, "request", return_value=reply):
+                self.assertEqual(surface_rules.project_signal_files(root, rule), [
+                    "z.js", "src/a.js", "src/z.js",
+                ])
 
     def test_follow_up_without_3d_words_requires_cards_for_three_module_project(self):
         root = self.project({"index.html": "<canvas></canvas>",
