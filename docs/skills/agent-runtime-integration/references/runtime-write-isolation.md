@@ -29,7 +29,8 @@ Claude additionally installs continuation hooks:
 - the existing `Stop` finish gate.
 
 Codex installs `codex-pretool-gate` for
-`Edit|Write|MultiEdit|ApplyPatch|apply_patch|Bash` and keeps `codex-stop-gate` for closeout.
+`Edit|Write|MultiEdit|ApplyPatch|apply_patch|Bash|spawn_agent|resume_agent|followup_task|send_input`
+(the subagent tools reach the Moru-app visible-Lab rule) and keeps `codex-stop-gate` for closeout.
 The thin Codex adapter reuses the policy engine while resolving evidence against
 the Codex runtime session, so the two runtimes enforce the same repository
 declarations without running duplicate project-local worktree guards.

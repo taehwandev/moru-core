@@ -53,6 +53,10 @@ class VisibleWorkerRuleTests(unittest.TestCase):
             ("Bash", bash("python3 - <<'EOF'\ncase = 'nohup agy -p x &'\nEOF\n")),
             ("Bash", bash("cat > notes.md <<EOF\nnohup codex exec fix &\nEOF")),
             ("Read", {"file_path": "/tmp/a"}),
+            ("wait_agent", {"targets": ["a"]}),
+            ("close_agent", {"target": "a"}),
+            ("list_agents", {}),
+            ("browser_subagent", {"Task": "open the page"}),
         ]:
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assertIsNone(denial(tool, tool_input, MORU))
@@ -86,6 +90,23 @@ class VisibleWorkerRuleTests(unittest.TestCase):
                     self.assertIsNone(denial("Bash", bash(command, background), MORU, root))
             self.assertIsNone(denial("Bash", bash("zsh neon-write.sh p o", True), {}, root), "outside the Moru app")
 
+    def test_native_subagent_tools_of_every_runtime_are_refused_only_inside_moru(self) -> None:
+        for tool, tool_input in [
+            ("Workflow", {"script": "export const meta = {}"}),
+            ("spawn_agent", {"message": "fix it", "agent_type": "worker"}),
+            ("resume_agent", {"id": "a"}),
+            ("followup_task", {"target": "a", "message": "next"}),
+            ("send_input", {"id": "a", "message": "next"}),
+            ("invoke_subagent", {"TypeName": "self", "Prompt": "fix it"}),
+            ("run_subagent", {"Prompt": "fix it"}),
+        ]:
+            with self.subTest(tool=tool):
+                reason = denial(tool, tool_input, MORU)
+                self.assertIsNotNone(reason)
+                self.assertIn("agent_lab_worker.py start --runtime", reason)
+                self.assertIsNone(denial(tool, tool_input, {}), "a terminal outside the Moru app")
+                self.assertIsNone(denial(tool, tool_input, {**MORU, "MORU_ALLOW_BACKGROUND_AGENTS": "1"}))
+
     def test_negative_controls_outside_moru_or_when_the_user_lifts_the_rule(self) -> None:
         hidden = ("Agent", {"prompt": "review"})
         self.assertIsNone(denial(*hidden, {}), "a terminal outside the Moru app")
@@ -109,6 +130,43 @@ class VisibleWorkerGateTests(unittest.TestCase):
             with patch.dict(os.environ, outside, clear=False):
                 _, plain = _decide(payload)
             self.assertNotEqual("deny", _decision_of(plain), "outside the app the gate decides as before")
+
+    def test_the_codex_gate_refuses_spawn_agent_in_a_moru_session_and_not_elsewhere(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            payload = {"tool_name": "spawn_agent", "cwd": tmp, "session_id": "vw-codex",
+                       "tool_input": {"message": "x"}, "hook_event_name": "PreToolUse"}
+            base = {"MORU_PRETOOL_RUNTIME": "codex", STATE_HOME_ENV: str(Path(tmp) / "state"),
+                    "MORU_ALLOW_BACKGROUND_AGENTS": ""}
+            with patch.dict(os.environ, {**base, **MORU}, clear=False):
+                _, out = _decide(payload)
+            self.assertEqual("deny", _decision_of(out))
+            self.assertIn("A spawn_agent subagent", _reason(out))
+            for env in ({**base, "MORU_SESSION_ID": "", "MORU_ADE_BIN": ""},
+                        {**base, **MORU, "MORU_ALLOW_BACKGROUND_AGENTS": "1"}):
+                with patch.dict(os.environ, env, clear=False):
+                    _, plain = _decide(payload)
+                self.assertNotEqual("deny", _decision_of(plain))
+
+
+    def test_the_claude_hook_matcher_sends_subagent_tools_to_the_gate(self) -> None:
+        from scripts.support.claude_setup import _PRETOOL_GATE_MATCHER
+
+        tools = _PRETOOL_GATE_MATCHER.split("|")
+        for tool in ("Agent", "Task", "Workflow", "Bash", "Edit"):
+            self.assertIn(tool, tools)
+
+    def test_task_and_workflow_are_refused_in_a_moru_session_and_allowed_outside(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = {"MORU_PRETOOL_RUNTIME": "claude", STATE_HOME_ENV: str(Path(tmp) / "state"),
+                    "MORU_ALLOW_BACKGROUND_AGENTS": ""}
+            for tool in ("Task", "Workflow"):
+                payload = {"tool_name": tool, "cwd": tmp, "session_id": f"vw-{tool}", "tool_input": {"prompt": "x"}}
+                with patch.dict(os.environ, {**base, **MORU}, clear=False):
+                    _, out = _decide(payload)
+                self.assertEqual("deny", _decision_of(out), tool)
+                with patch.dict(os.environ, {**base, "MORU_SESSION_ID": "", "MORU_ADE_BIN": ""}, clear=False):
+                    _, plain = _decide(payload)
+                self.assertNotEqual("deny", _decision_of(plain), tool)
 
 
 if __name__ == "__main__":

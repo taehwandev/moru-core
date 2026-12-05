@@ -39,7 +39,9 @@ session's Task: `<MORU_LAUNCHER> worker start --runtime <claude|codex|agy|grok>
 --prompt-file <file|-> [--once]` then `worker wait --run <runId>` (`--once` marks a one-off
 check or analysis: its Lab closes once `wait` returns the answer; or `python3
 <MORU_ROOT>/scripts/agent_lab_worker.py …` where the launcher predates it); the pre-tool gate
-refuses Agent/Task subagents and backgrounded agent CLI runs there.
+refuses native subagents there (Claude Agent/Task/Workflow, Codex
+`spawn_agent`/`resume_agent`/`followup_task`/`send_input`, AGY
+`invoke_subagent`/`run_subagent`) and backgrounded agent CLI runs.
 
 ## Do Not
 

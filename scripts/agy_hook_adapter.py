@@ -11,6 +11,8 @@ Events:
   run (and again after a compaction ``CHECKPOINT``), as system messages.
 - ``pre-tool``: run the shared pre-mutation gate for run_command/write_file/
   edit_file. A deny or ask becomes advisory context unless MORU_AGY_GATE=strict.
+  Inside the Moru app invoke_subagent/run_subagent (and a backgrounded agent CLI)
+  are always refused in favour of a visible Lab.
 - ``stop``: run the shared Stop gate; its block becomes ``continue`` once. For a session routed
   through the web 3D skill it then runs the independent page verifier and sends failures back
   for a fix (at most twice); when the verifier cannot run it reminds once to mark unobserved
@@ -38,7 +40,7 @@ from agy_hook_state import (
 )
 from agy_hook_verify import unverified_reminder, verify_in_session
 import agy_required_docs_hook
-from moru_visible_workers import denial as hidden_worker_denial
+from moru_visible_workers import AGY_SUBAGENT_TOOLS, denial as hidden_worker_denial
 
 SCRIPTS = Path(__file__).resolve().parent
 RUNTIME = "antigravity"
@@ -334,6 +336,10 @@ def pre_tool(payload: dict) -> dict:
             return {"decision": "deny", "reason": denial}
         note = partial_read_note(args, session_id(payload))
         return {"decision": "allow", "reason": note} if note else {"decision": "allow"}
+    if name in AGY_SUBAGENT_TOOLS:
+        # A native AGY subagent runs hidden from the Moru app; enforced like a background agent CLI.
+        hidden = hidden_worker_denial(name, args, os.environ, Path(cwd) if cwd else None)
+        return {"decision": "deny", "reason": hidden} if hidden else {"decision": "allow"}
     if name == "run_command":
         # IsDaemon is agy's background run, the same as Claude's run_in_background.
         background = {"run_in_background": True} if args.get("IsDaemon") is True else {}

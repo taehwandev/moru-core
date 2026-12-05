@@ -94,7 +94,8 @@ fn no_tool_policy(payload: &Value) -> Option<bool> {
         _ => "",
     };
     match name {
-        "run_command" | "write_file" | "edit_file" => Some(false),
+        // invoke_subagent/run_subagent: Python's hidden-worker rule (moru_visible_workers) decides.
+        "run_command" | "write_file" | "edit_file" | "invoke_subagent" | "run_subagent" => Some(false),
         "read_file" => {
             let args = call.get("args").unwrap_or(&Value::Null);
             let path = ["Path", "AbsolutePath"]
@@ -129,5 +130,24 @@ fn bound(value: Option<&Value>) -> Option<i64> {
         None | Some(Value::Null) => Some(0),
         Some(Value::Number(Number::Integer(raw))) => raw.parse().ok(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{verdict, ALLOW};
+
+    fn call(name: &str) -> String {
+        format!(r#"{{"conversationId":"c1","toolCall":{{"name":"{name}","args":{{"Prompt":"x"}}}}}}"#)
+    }
+
+    #[test]
+    fn native_subagents_reach_the_python_hidden_worker_rule() {
+        for name in ["invoke_subagent", "run_subagent", "run_command"] {
+            assert_eq!(verdict("pre-tool", call(name).as_bytes()), None, "{name}");
+        }
+        for name in ["browser_subagent", "list_dir"] {
+            assert_eq!(verdict("pre-tool", call(name).as_bytes()), Some(ALLOW), "{name}");
+        }
     }
 }

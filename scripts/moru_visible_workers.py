@@ -2,11 +2,12 @@
 
 owner: VisibleWorkers; allowed imports: Python stdlib only;
 forbidden imports: workflow mutators, subprocess execution, network;
-callers/tests: claude_pretool_gate.decide, tests/test_moru_visible_workers.py;
+callers/tests: claude_pretool_gate.decide (Claude and Codex), agy_hook_adapter.pre_tool,
+tests/test_moru_visible_workers.py;
 verification: python3 -m unittest tests.test_moru_visible_workers.
 
 A session the Moru app started carries MORU_SESSION_ID and MORU_ADE_BIN. There, an in-process subagent
-(Claude's Agent/Task tool) or an agent CLI sent to the background (`agy -p … &`, `nohup codex exec …`,
+(Claude's Agent/Task/Workflow tools, Codex's spawn_agent family, AGY's invoke_subagent/run_subagent) or an agent CLI sent to the background (`agy -p … &`, `nohup codex exec …`,
 Bash run_in_background) would run where the user cannot see it, so the gate refuses it and names
 `moru-hook worker start`, which opens the same work as a Lab window in the session's own Task.
 The same holds when the agent CLI sits inside a script the backgrounded command runs (`zsh run.sh neon &`,
@@ -20,7 +21,15 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
-SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
+# Tools that start or hand work to an in-process subagent the Moru app cannot show, per runtime:
+# Claude Code (Agent/Task, and Workflow, which fans out many hidden subagents), Codex's native multi-agent
+# tools (spawn_agent starts one; resume_agent, followup_task and send_input give one new work), and AGY's
+# invoke_subagent/run_subagent. Waiting on, listing or closing an agent stays allowed, and AGY's
+# browser_subagent (browser automation, not a delegated worker) is not one of these.
+CLAUDE_SUBAGENT_TOOLS = frozenset({"Agent", "Task", "Workflow"})
+CODEX_SUBAGENT_TOOLS = frozenset({"spawn_agent", "resume_agent", "followup_task", "send_input"})
+AGY_SUBAGENT_TOOLS = frozenset({"invoke_subagent", "run_subagent"})
+SUBAGENT_TOOLS = CLAUDE_SUBAGENT_TOOLS | CODEX_SUBAGENT_TOOLS | AGY_SUBAGENT_TOOLS
 # An agent CLI asked for a non-interactive turn: `agy|claude|gemini … -p/--print`, `grok … -p/--single/--prompt-file`
 # or `codex exec`.
 _AGENT_TURN = re.compile(
@@ -108,7 +117,7 @@ def denial(
     if not applies(environ):
         return None
     if tool_name in SUBAGENT_TOOLS:
-        return _message(f"A {tool_name} subagent")
+        return _message("A Workflow run of subagents" if tool_name == "Workflow" else f"A {tool_name} subagent")
     if tool_name != "Bash":
         return None
     command = _shell_text(str(tool_input.get("command") or ""))

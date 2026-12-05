@@ -97,6 +97,26 @@ class VisibleLabRuleTests(unittest.TestCase):
         self.assertEqual(3, len(seen))
         self.assertTrue(seen[1]["tool_input"]["run_in_background"], "IsDaemon reaches the gate as a background run")
 
+    def test_native_subagents_are_refused_inside_moru_and_allowed_elsewhere(self):
+        def native(name: str) -> dict:
+            return {"conversationId": "c1", "workspacePaths": ["/w"],
+                    "toolCall": {"name": name, "args": {"TypeName": "self", "Prompt": "fix it"}}}
+
+        with patch.object(adapter, "run_script", side_effect=AssertionError("decided without the gate")):
+            for name in ("invoke_subagent", "run_subagent"):
+                with self.subTest(name=name):
+                    with patch.dict(os.environ, self.MORU):
+                        verdict = adapter.pre_tool(native(name))
+                    self.assertEqual("deny", verdict["decision"])
+                    self.assertIn("agent_lab_worker.py start", verdict["reason"])
+                    for env in ({**self.MORU, "MORU_SESSION_ID": ""},
+                                {**self.MORU, "MORU_ALLOW_BACKGROUND_AGENTS": "1"}):
+                        with patch.dict(os.environ, env):
+                            self.assertEqual({"decision": "allow"}, adapter.pre_tool(native(name)))
+            with patch.dict(os.environ, self.MORU):
+                self.assertEqual({"decision": "allow"}, adapter.pre_tool(native("browser_subagent")),
+                                 "browser automation is not a hidden worker")
+
 
 class StopTranslationTests(unittest.TestCase):
     def test_a_block_becomes_continue_once(self):
@@ -593,7 +613,8 @@ class HooksFileMergeTests(unittest.TestCase):
         commands = json.dumps(spec)
         for event in ("pre-invocation", "pre-tool", "stop"):
             self.assertIn(f"agy-hook {event}", commands)
-        self.assertEqual("run_command|read_file|write_file|edit_file", spec["PreToolUse"][0]["matcher"])
+        self.assertEqual("run_command|read_file|write_file|edit_file|invoke_subagent|run_subagent",
+                         spec["PreToolUse"][0]["matcher"])
 
 
 class BackgroundTaskStopSuppressionTests(unittest.TestCase):

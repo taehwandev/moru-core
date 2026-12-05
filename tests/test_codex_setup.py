@@ -211,6 +211,25 @@ class CodexSetupTests(unittest.TestCase):
                 self.assertIsNotNone(re.fullmatch(matcher, tool))
             self.assertEqual(command, groups[1]["hooks"][0]["command"])
 
+    def test_pretool_refresh_routes_codex_subagent_tools_to_the_visible_lab_rule(self):
+        from moru_visible_workers import CODEX_SUBAGENT_TOOLS
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "hooks.json"
+            command = "/stable/moru-hook codex-pretool-gate"
+            shipped = {"hooks": {"PreToolUse": [{
+                "matcher": "Edit|Write|MultiEdit|ApplyPatch|apply_patch|Bash",
+                "hooks": [{"type": "command", "command": command}],
+            }]}}
+            target.write_text(json.dumps(shipped))
+            self.assertEqual("would_update", merge_codex_pre_tool_gate(target, command, True))
+            self.assertEqual("installed", merge_codex_pre_tool_gate(target, command, False))
+            matcher = json.loads(target.read_text())["hooks"]["PreToolUse"][0]["matcher"]
+            for tool in CODEX_SUBAGENT_TOOLS:
+                self.assertIsNotNone(re.fullmatch(matcher, tool), tool)
+            for tool in ("wait_agent", "close_agent", "list_agents", "Read"):
+                self.assertIsNone(re.fullmatch(matcher, tool), tool)
+
     def test_stop_gate_preserves_unmanaged_hooks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "hooks.json"
