@@ -5,6 +5,8 @@
 mod git;
 #[path = "next_verification_stdin.rs"]
 mod input;
+#[path = "next_verification_probe.rs"]
+pub(crate) mod probe;
 #[path = "next_verification_render.rs"]
 mod render;
 #[path = "next_verification_selectors.rs"]

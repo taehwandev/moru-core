@@ -121,6 +121,7 @@ def _process_environment(protocol, operation):
         "loop-double-scan-consistency", "repair-command-eligibility",
         "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
         "repair-target-owner", "active-verify-batch", "evidence-reference-freshness",
+        "next-verification-targets",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
         "skill-curator-latest-gaps", "skill-curator-recurrence",
         "hq-delegation-status",

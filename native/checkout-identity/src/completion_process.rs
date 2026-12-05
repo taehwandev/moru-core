@@ -611,6 +611,7 @@ impl CompletionProcess {
             Some("observed-test-promotion") => observed_test_history::decide(&payload, true),
             Some("repair-target-owner") => repair_target_owner::select(&payload),
             Some("active-verify-batch") => active_verify_batch::plan(&payload),
+            Some("next-verification-targets") => crate::next_verification::probe::targets(&payload),
             Some("evidence-reference-freshness") => evidence_reference_freshness::check(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-report") => maintenance_report::render(&payload),
