@@ -79,8 +79,15 @@ impl DocTranscript {
     }
 
     pub(crate) fn read_documents(rules: &Path, docs: &[&str]) -> Option<Value> {
+        Self::read_document_texts(rules, docs, MAX_BYTES).map(Value::Object)
+    }
+
+    pub(crate) fn read_document_texts(
+        rules: &Path,
+        docs: &[&str],
+        mut remaining: u64,
+    ) -> Option<Map<String, Value>> {
         let root = rules.canonicalize().ok()?;
-        let mut remaining = MAX_BYTES;
         let mut texts = Map::new();
         for &name in docs {
             let relative = Path::new(name);
@@ -118,7 +125,7 @@ impl DocTranscript {
             let text = Text::universal_newlines(std::str::from_utf8(&bytes).ok()?);
             texts.insert(name.into(), Value::String(text));
         }
-        Some(Value::Object(texts))
+        Some(texts)
     }
 
     pub(crate) fn hash_documents(rules: &Path, docs: &[&str]) -> Option<Value> {

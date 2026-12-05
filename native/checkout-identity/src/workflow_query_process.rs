@@ -78,6 +78,8 @@ mod doc_resolution;
 mod kmp_project_layout;
 #[path = "workflow_project_signal_candidates.rs"]
 mod project_signal_candidates;
+#[path = "workflow_entrypoint_corpus.rs"]
+mod entrypoint_corpus;
 
 #[path = "workflow_doc_graph_projection.rs"]
 mod doc_graph_projection;
@@ -181,6 +183,7 @@ impl WorkflowQueryProcess {
                         kmp_project_layout::has_nested_common_main(&payload)
                     }
                     "project-signal-candidates" => project_signal_candidates::candidates(&payload),
+                    "doc-entrypoint-corpus" => entrypoint_corpus::digests(&payload),
                     operation @ ("doc-modal-digest" | "doc-first-seen") => {
                         doc_resolution::resolve(operation, &payload)
                     }

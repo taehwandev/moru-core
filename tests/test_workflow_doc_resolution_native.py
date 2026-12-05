@@ -31,13 +31,58 @@ class DocResolutionFixtureTests(unittest.TestCase):
                     with self.subTest(reply=reply):
                         resolution._corpus_vote.cache_clear()
                         request.reset_mock(return_value=True)
-                        request.return_value = reply
+                        request.side_effect = [None, reply]
                         self.assertTrue(resolution.is_pointer_entrypoint(root, candidates[0].relative_to(root).as_posix()))
                         self.assertFalse(resolution.is_pointer_entrypoint(root, candidates[1].relative_to(root).as_posix()))
-                        request.assert_called_once_with(
+                        self.assertEqual(request.call_count, 2)
+                        request.assert_called_with(
                             "--workflow-query-probe", "doc-modal-digest",
                             {"digests": [first, second] * 20, "minimum": 20},
                         )
+
+    def test_cache_miss_delegates_read_normalization_hash_and_vote_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [f"common/skills/{index}/SKILL.md" for index in range(21)]
+            files = [root / path for path in paths]
+            for file in files:
+                file.parent.mkdir(parents=True)
+                file.touch()
+            digest = hashlib.sha256(b"template").hexdigest()
+            self.addCleanup(resolution._corpus_vote.cache_clear)
+            with patch.object(resolution, "iter_project_files", return_value=files), patch.object(
+                resolution, "_pointer_cache_path", return_value=None
+            ), patch.object(resolution, "_normalised_body") as read, patch.object(
+                resolution.NativeProbe, "request", return_value={"digests": [digest] * 20 + [None], "winner": digest}
+            ) as request:
+                self.assertTrue(resolution.is_pointer_entrypoint(root, paths[0]))
+                _, digests = resolution._corpus_vote(str(root))
+                self.assertEqual(dict(digests), dict.fromkeys(paths[:-1], digest))
+                read.assert_not_called()
+                request.assert_called_once_with(
+                    "--workflow-query-probe", "doc-entrypoint-corpus",
+                    {"root": str(root), "paths": paths, "minimum": 20},
+                )
+
+    def test_native_decline_reopens_only_unsupported_row(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = [f"common/skills/{index}/SKILL.md" for index in range(20)]
+            files = [root / path for path in paths]
+            for file in files:
+                file.parent.mkdir(parents=True)
+                file.touch()
+            digest = hashlib.sha256("내용".encode()).hexdigest()
+            files[-1].write_text("# Heading\n내용", encoding="utf-8")
+            self.addCleanup(resolution._corpus_vote.cache_clear)
+            with patch.object(resolution, "iter_project_files", return_value=files), patch.object(
+                resolution, "_pointer_cache_path", return_value=None
+            ), patch.object(resolution, "_normalised_body", wraps=resolution._normalised_body) as read, patch.object(
+                resolution.NativeProbe, "request", return_value={"digests": [digest] * 19 + [False], "winner": None}
+            ) as request:
+                self.assertTrue(resolution.is_pointer_entrypoint(root, paths[-1]))
+                read.assert_called_once_with(root, paths[-1])
+                request.assert_called_once()
 
     def test_vote_threshold_and_oversize_fallback(self):
         digest = "a" * 64
