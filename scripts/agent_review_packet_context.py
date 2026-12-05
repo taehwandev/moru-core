@@ -29,6 +29,12 @@ def _span(node):
     return min([node.lineno] + [item.lineno for item in node.decorator_list]), node.end_lineno
 
 
+def _spans(index):
+    # Row order breaks equal-width ties exactly as _changed_defs does.
+    names = sorted(name for name, node in index.items() if isinstance(node, _FUNCS))
+    return names, [_span(index[name]) for name in names]
+
+
 def _changed_defs(index, old, new):
     names, unindexed = [], False
     for tag, _, _, start, end in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
@@ -62,6 +68,7 @@ def _section(rel, symbol, node, rows, role):
 
 class ReviewContext:
     index = staticmethod(_index)
+    spans = staticmethod(_spans)
     changed_defs = staticmethod(_changed_defs)
     helpers = staticmethod(_helpers)
     section = staticmethod(_section)

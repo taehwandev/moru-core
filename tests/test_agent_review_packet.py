@@ -185,8 +185,9 @@ class ReviewPacketTest(unittest.TestCase):
                 with patch.object(NativeProbe, "request", return_value=None) as request, patch.object(
                     packet_module.difflib, "unified_diff", wraps=reference,
                 ) as fallback:
-                    actual = packet_module._render_diff(old, new, "notes.txt")
+                    actual, selection = packet_module._render_diff(old, new, "notes.txt")
                 self.assertEqual(actual, expected)
+                self.assertIsNone(selection)
                 request.assert_called_once_with("--review-packet-probe", "unified-diff", {
                     "old": old, "new": new, "before": "a/notes.txt", "after": "b/notes.txt",
                 })
@@ -277,6 +278,39 @@ class ReviewPacketTest(unittest.TestCase):
         self.assertEqual(entry["status"], "modified")
         self.assertEqual(entry["sha256"], hashlib.sha256((self.root / "app.py").read_bytes()).hexdigest())
         self.assertTrue(packet["context_only"] and packet["no_execution"])
+
+    def test_changed_definitions_share_the_native_diff_request(self):
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = ReviewPacket.build(self.root, ["app.py"])
+        baseline = packet_module._Context.changed_defs
+
+        for selection, fallback_expected in (
+            ({"definitions": [1], "unindexed": False}, False),
+            ({"definitions": [True], "unindexed": False}, True),
+            ({}, True),
+        ):
+            with self.subTest(selection=selection):
+                calls = []
+
+                def request(protocol, operation, payload):
+                    if operation != "unified-diff":
+                        return None
+                    calls.append((protocol, payload))
+                    return {"lines": expected["diffs"][0]["lines"], **selection}
+
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", side_effect=request),
+                      patch.object(packet_module._Context, "changed_defs", wraps=baseline) as fallback):
+                    actual = ReviewPacket.build(self.root, ["app.py"])
+                self.assertEqual(actual, expected)
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0][0], "--review-packet-probe")
+                names, spans = packet_module._Context.spans(packet_module._Context.index(
+                    (self.root / "app.py").read_text(encoding="utf-8"),
+                ))
+                self.assertEqual(names[1], "Service.run")
+                self.assertEqual(calls[0][1]["definition_spans"], spans)
+                self.assertEqual(fallback.call_count, int(fallback_expected))
 
     def test_source_sentinel_is_never_executed(self):
         ReviewPacket.render(ReviewPacket.build(self.root, ["app.py"], contexts=["app.py:helper"]))

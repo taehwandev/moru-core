@@ -25,7 +25,57 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
             start = end;
         }
     }
-    Some(json!({"lines": output}))
+    let mut reply = json!({"lines": output});
+    if let Some((definitions, unindexed)) =
+        select_definitions(&request["definition_spans"], &changes)
+    {
+        reply["definitions"] = json!(definitions);
+        reply["unindexed"] = json!(unindexed);
+    }
+    Some(reply)
+}
+
+fn select_definitions(value: &Value, changes: &[Change]) -> Option<(Vec<usize>, bool)> {
+    let rows = value.as_array()?;
+    if rows.len() > 4096 {
+        return None;
+    }
+    let spans: Vec<_> = rows.iter().map(span).collect::<Option<_>>()?;
+    let mut definitions = Vec::new();
+    let mut seen = HashSet::new();
+    let mut unindexed = false;
+    for change in changes {
+        let lines = if change.new_start == change.new_end {
+            change.new_start..=change.new_start + 1
+        } else {
+            change.new_start + 1..=change.new_end
+        };
+        for line in lines {
+            let matched = spans
+                .iter()
+                .enumerate()
+                .filter(|(_, (start, end))| (*start..=*end).contains(&line))
+                .map(|(index, (start, end))| (end - start, index))
+                .min();
+            if let Some((_, index)) = matched {
+                if seen.insert(index) {
+                    definitions.push(index);
+                }
+            } else {
+                unindexed = true;
+            }
+        }
+    }
+    Some((definitions, unindexed))
+}
+
+fn span(row: &Value) -> Option<(usize, usize)> {
+    let [start, end] = row.as_array()?.as_slice() else {
+        return None;
+    };
+    let start = usize::try_from(start.as_u64()?).ok()?;
+    let end = usize::try_from(end.as_u64()?).ok()?;
+    (start > 0 && start <= end).then_some((start, end))
 }
 
 fn lines(value: &Value) -> Option<Vec<&str>> {
@@ -114,4 +164,23 @@ fn render_hunk(output: &mut Vec<String>, old: &[&str], new: &[&str], changes: &[
         cursor = change.old_end;
     }
     output.extend(old[cursor..old_end].iter().map(|line| format!(" {line}")));
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn deletion_checks_both_adjacent_lines_and_deduplicates_nested_spans() {
+        let reply = render(&json!({
+            "old": ["anchor", "delete", "kept", "old", "last"],
+            "new": ["anchor", "kept", "new", "last"],
+            "before": "a/demo.py",
+            "after": "b/demo.py",
+            "definition_spans": [[2, 4], [3, 3], [3, 3]],
+        }))
+        .unwrap();
+        assert_eq!(reply["definitions"], json!([0, 1]));
+        assert_eq!(reply["unindexed"], json!(true));
+    }
 }
