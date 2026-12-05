@@ -235,7 +235,10 @@ def gate_batch_hook(args: argparse.Namespace) -> int:
     else:
         details.append(f"Remaining route gates: {progress['remaining_gates']}")
         details.append("Snapshot; finish still validates evidence/freshness.")
-        if "review hook" in progress["remaining_gates"]:
+        if (
+            "review hook" in progress["remaining_gates"]
+            and set(progress["remaining_gates"]) <= {"review hook", "commit readiness", "retrospective check"}
+        ):
             details.extend(structure_review_preview(args.project))
     return finish_with_result(
         "gate-batch",

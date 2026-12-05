@@ -38,12 +38,33 @@ from typing import Iterator
 from support.bounded_git import run_git
 
 
+# Generated/dependency/worktree directories that never contain authored
+# Moru Core rules, skills, or documentation.
+PRUNED_GENERATED = frozenset({
+    ".build",
+    ".next",
+    ".venv",
+    ".worktrees",
+    "__pycache__",
+    "node_modules",
+    "target",
+})
 # What every caller here already discards: project state and the repository's
 # own storage. A caller that wants part of `.moru` names a narrower set. `.moru`
 # is the same project state under its Moru name.
-PRUNED_DIRECTORIES = frozenset({".moru", ".git"})
-# For callers that want `.moru/skills` but not one directory per run.
-PRUNED_RUN_STATE = frozenset({".git", ".moru/runs"})
+PRUNED_DIRECTORIES = frozenset({".moru", ".git"}) | PRUNED_GENERATED
+# For callers that want `.moru/skills` but not runtime state, backups, or linked worktrees.
+PRUNED_RUN_STATE = frozenset({
+    ".git",
+    ".moru/cleanup-archives",
+    ".moru/cleanup-backups",
+    ".moru/claude-pretool-gate",
+    ".moru/hq",
+    ".moru/pycache",
+    ".moru/runs",
+    ".moru/workers",
+    ".moru/worktrees",
+}) | PRUNED_GENERATED
 # The file-name prefix macOS gives the metadata sidecar of a copied file.
 APPLE_DOUBLE_PREFIX = "._"
 

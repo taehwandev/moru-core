@@ -116,14 +116,92 @@ def run_hook_script_inprocess(
     return str(result.get("stdout") or "")
 
 
+def _workflow_validate_fingerprint(moru_root: Path) -> str | None:
+    """Fast fingerprint of every rules/workflow/doc file that workflow_validate inspects."""
+    import hashlib
+    import subprocess
+
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(moru_root), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if head.returncode != 0 or not head.stdout.strip():
+            return None
+        status = subprocess.run(
+            [
+                "git", "-C", str(moru_root), "status", "--porcelain", "--",
+                "common", "workflows", "docs", "AGENTS.md", "index.md",
+                "scripts/workflow*.py", "scripts/org_*.py",
+            ],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if status.returncode != 0:
+            return None
+        h = hashlib.sha256()
+        h.update(str(moru_root.resolve()).encode("utf-8"))
+        h.update(b"\0")
+        h.update(head.stdout.strip().encode("utf-8"))
+        h.update(b"\0")
+        for line in sorted(status.stdout.splitlines()):
+            h.update(line.encode("utf-8"))
+            rel = line[3:].split(" -> ")[-1].strip().strip('"')
+            target = moru_root / rel
+            try:
+                st = target.stat()
+                h.update(f":{st.st_mtime_ns}:{st.st_size}".encode("utf-8"))
+            except OSError:
+                h.update(b":missing")
+            h.update(b"\n")
+        return h.hexdigest()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _validate_cache_path(moru_root: Path) -> Path:
+    import hashlib
+    from support.global_state import global_state_dir
+
+    key = hashlib.sha256(str(moru_root.resolve()).encode("utf-8")).hexdigest()[:16]
+    return global_state_dir() / "cache" / f"workflow-validate-{key}.json"
+
+
 def run_workflow_validate(moru_root: Path) -> dict[str, Any]:
+    import json
+
+    use_cache = os.environ.get("MORU_NO_VALIDATE_CACHE", "").strip() != "1"
+    fp = _workflow_validate_fingerprint(moru_root) if use_cache else None
+    cache_file = _validate_cache_path(moru_root) if fp else None
+    if fp and cache_file and cache_file.is_file():
+        try:
+            cached = json.loads(cache_file.read_text(encoding="utf-8"))
+            if (
+                isinstance(cached, dict)
+                and cached.get("fingerprint") == fp
+                and isinstance(cached.get("result"), dict)
+                and cached["result"].get("returncode") == 0
+            ):
+                return dict(cached["result"])
+        except (OSError, ValueError):
+            pass
+
     from workflow_validate import validate
 
-    return run_callable_as_command(
+    result = run_callable_as_command(
         command=[sys.executable, str(moru_root / "scripts" / "workflow.py"), "validate"],
         cwd=moru_root,
         callback=validate,
     )
+    if fp and cache_file and result.get("returncode") == 0:
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(
+                json.dumps({"fingerprint": fp, "result": result}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+    return result
 
 
 def _load_script_module(script: Path) -> Any:
