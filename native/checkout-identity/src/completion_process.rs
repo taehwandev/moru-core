@@ -38,6 +38,8 @@ mod dispatch_result_projection;
 mod dispatch_verification_probe;
 #[path = "stage_timing_json.rs"]
 mod stage_timing_json;
+#[path = "handoff_timing_read.rs"]
+mod handoff_timing_read;
 #[path = "dispatch_verification_spec.rs"]
 mod dispatch_verification_spec;
 #[path = "parallel_plan_validation.rs"]
@@ -525,7 +527,9 @@ impl CompletionProcess {
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
             Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),
-            Some("runtime-adapter-validate") => runtime_adapter_validation::validate(&payload),
+            Some(operation @ ("runtime-adapter-validate" | "runtime-adapter-catalog-validate")) => {
+                runtime_adapter_validation::evaluate(operation, &payload)
+            }
             Some("finish-ambiguity-evidence") => finish_evidence_phrases::missing(&payload, 1),
             Some("finish-alignment-evidence") => finish_evidence_phrases::missing(&payload, 4),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
@@ -684,6 +688,7 @@ impl CompletionProcess {
             Some("doctor-permission-markers") => doctor_project::DoctorProject::permission_markers(&payload),
             Some("doctor-permission-count") => doctor_permission_count::DoctorPermissionCount::inspect(&payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),
+            Some("handoff-timing-count") => handoff_timing_read::count(&payload),
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
             Some("verification-receipt-fact") => verification_coverage::VerificationCoverage::project_fact(&payload),
             Some("verification-receipt-timeline") => verification_coverage::VerificationCoverage::pair_timeline(&payload),

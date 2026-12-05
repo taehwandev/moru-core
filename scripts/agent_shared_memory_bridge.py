@@ -2,7 +2,7 @@
 and automatic doc-takeaway promotion on verified finish.
 
 Owner: shared project-memory bridge under `~/.moru/project-memory/shared/`.
-Allowed imports: Python standard library only.
+Allowed imports: Python standard library and guarded native probe transport.
 Forbidden imports: network, provider SDKs, authorization/effect mutation.
 Callers/tests: `agent-hook.py` (`start` recall, `finish` promotion), `tests/test_mailbox_memory_sharing.py`.
 Verification: `python3 -m unittest tests.test_mailbox_memory_sharing`.
@@ -15,6 +15,8 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+
+from support.native_probe_transport import NativeProbe
 
 MAX_SHARED_ENTRIES = 40
 MAX_RECALL_LINE_CHARS = 140
@@ -165,23 +167,34 @@ def recall_compact_memory(project: Path, *, limit: int = 3) -> list[str]:
         return []
     bucket_key, _ = resolve_group_and_siblings(project)
     path = _bucket_file(bucket_key)
+    if not path.is_file():
+        return []
+    if type(limit) is int and limit <= MAX_SHARED_ENTRIES and NativeProbe.available():
+        reply = NativeProbe.request("--memory-probe", "shared-bucket-recall", {
+            "path": str(path), "bucket": bucket_key, "limit": limit,
+            "max_line_chars": MAX_RECALL_LINE_CHARS,
+        })
+        if isinstance(reply, dict) and set(reply) == {"lines"}:
+            native_lines = reply["lines"]
+            if (type(native_lines) is list and len(native_lines) <= limit
+                    and all(type(line) is str for line in native_lines)):
+                return native_lines
     lines: list[str] = []
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            entries = loaded.get("entries") if isinstance(loaded, dict) else []
-            for entry in entries if isinstance(entries, list) else []:
-                if not isinstance(entry, dict) or entry.get("status", "active") != "active":
-                    continue
-                text = _normalize_takeaway(entry.get("text", ""))
-                if not text:
-                    continue
-                if len(text) > MAX_RECALL_LINE_CHARS:
-                    text = text[: MAX_RECALL_LINE_CHARS - 1].rstrip() + "…"
-                repo = str(entry.get("repo") or bucket_key)
-                lines.append(f"[{repo}] {text}")
-                if len(lines) >= limit:
-                    break
-        except (OSError, ValueError):
-            pass
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        entries = loaded.get("entries") if isinstance(loaded, dict) else []
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict) or entry.get("status", "active") != "active":
+                continue
+            text = _normalize_takeaway(entry.get("text", ""))
+            if not text:
+                continue
+            if len(text) > MAX_RECALL_LINE_CHARS:
+                text = text[: MAX_RECALL_LINE_CHARS - 1].rstrip() + "…"
+            repo = str(entry.get("repo") or bucket_key)
+            lines.append(f"[{repo}] {text}")
+            if len(lines) >= limit:
+                break
+    except (OSError, ValueError):
+        pass
     return lines

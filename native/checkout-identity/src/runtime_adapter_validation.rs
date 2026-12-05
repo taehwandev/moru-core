@@ -2,10 +2,54 @@
 //! Forbidden: provider execution, capability grants, state and receipt writes.
 //! Callers/tests: agent_os_api; test_workflow_metadata_native_callers.
 //! Verification: ordered field diagnostics and Python fallback.
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-pub(crate) fn validate(payload: &Value) -> Option<Value> {
-    let contract = payload.get("contract")?.as_object()?;
+pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
+    match operation {
+        "runtime-adapter-validate" => {
+            Some(json!({"failures": failures(payload.get("contract")?.as_object()?)?}))
+        }
+        "runtime-adapter-catalog-validate" => catalog(payload),
+        _ => None,
+    }
+}
+
+fn catalog(payload: &Value) -> Option<Value> {
+    let adapters = payload.get("catalog")?.as_array()?;
+    let supported = payload.get("supported_runtimes")?.as_array()?;
+    let mut diagnostics = Vec::new();
+    for runtime in supported {
+        let name = runtime.as_str()?;
+        if !adapters
+            .iter()
+            .any(|adapter| adapter.get("runtime") == Some(runtime))
+        {
+            diagnostics.push(format!("runtime adapter missing: {name}"));
+        }
+    }
+    for adapter in adapters {
+        diagnostics.extend(
+            failures(adapter.as_object()?)?
+                .into_iter()
+                .map(str::to_owned),
+        );
+        let status = nullable_text(adapter.get("integration_status")?)?;
+        if !matches!(status, Some("bridge-contract" | "connected")) {
+            let runtime = nullable_text(adapter.get("runtime")?)?.unwrap_or("None");
+            diagnostics.push(format!("runtime adapter status is unsupported: {runtime}"));
+        }
+    }
+    Some(json!({"failures": diagnostics}))
+}
+
+fn nullable_text(value: &Value) -> Option<Option<&str>> {
+    if value.is_null() {
+        return Some(None);
+    }
+    value.as_str().map(Some)
+}
+
+fn failures(contract: &Map<String, Value>) -> Option<Vec<&'static str>> {
     let mut failures = Vec::new();
     let version = contract.get("contract_version")?;
     if version.as_f64() != Some(1.0) && version.as_bool() != Some(true) {
@@ -40,5 +84,5 @@ pub(crate) fn validate(payload: &Value) -> Option<Value> {
     {
         failures.push("runtime adapter enforcement is missing");
     }
-    Some(json!({"failures": failures}))
+    Some(failures)
 }
