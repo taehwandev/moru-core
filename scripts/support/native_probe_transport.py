@@ -6,11 +6,54 @@ test_native_completion and test_native_registry_read verify real protocols.
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
 import subprocess
 from typing import BinaryIO
+
+_REAL_SUBPROCESS_RUN = subprocess.run
+_PURE_READ_OPERATIONS = frozenset({
+    ("--workflow-query-probe", "surface-rules-schema"),
+    ("--workflow-query-probe", "doc-first-seen"),
+    ("--workflow-query-probe", "doc-modal-digest"),
+    ("--workflow-query-probe", "doc-graph-required-rows"),
+})
+_READ_MEMO: dict[tuple, dict] = {}
+_READ_MEMO_MAX = 128
+
+
+def _file_stat_stamp(path: Path) -> tuple | str | None:
+    try:
+        st = os.stat(path)
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return None
+
+
+def _read_memo_key(protocol: str, operation: str, payload: dict) -> tuple | None:
+    if subprocess.run is not _REAL_SUBPROCESS_RUN:
+        return None
+    if (protocol, operation) in _PURE_READ_OPERATIONS:
+        try:
+            return (protocol, operation, json.dumps(payload, sort_keys=True, ensure_ascii=True, allow_nan=False))
+        except (TypeError, ValueError):
+            return None
+    if (protocol, operation) == ("--registry-read-probe", "bindings"):
+        state_dir = payload.get("state_dir")
+        if not isinstance(state_dir, str) or not state_dir:
+            return None
+        stamp = _file_stat_stamp(Path(state_dir) / "run-registry.json")
+        if stamp is None:
+            return None
+        try:
+            return (protocol, operation, stamp, json.dumps(payload, sort_keys=True, ensure_ascii=True, allow_nan=False))
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 _WRITE_FAILURES = {
@@ -136,6 +179,9 @@ class NativeProbe:
         if verified_launcher is not None and (protocol, operation) != ("--completion-probe", "doctor-launcher"):
             return None
         write_failure = _WRITE_FAILURES.get((protocol, operation))
+        memo_key = None if (write_failure or verified_launcher is not None) else _read_memo_key(protocol, operation, payload)
+        if memo_key is not None and memo_key in _READ_MEMO:
+            return copy.deepcopy(_READ_MEMO[memo_key])
         done = NativeProbe._invoke(protocol, operation, payload, subprocess.PIPE,
                                   write_failure=write_failure, verified_launcher=verified_launcher)
         if done is None:
@@ -143,6 +189,10 @@ class NativeProbe:
         result = NativeProbe._result(done.stdout)
         if result is None and write_failure:
             raise OSError(write_failure)
+        if memo_key is not None and result is not None:
+            if len(_READ_MEMO) >= _READ_MEMO_MAX:
+                _READ_MEMO.clear()
+            _READ_MEMO[memo_key] = copy.deepcopy(result)
         return result
 
     @staticmethod

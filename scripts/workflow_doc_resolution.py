@@ -149,9 +149,13 @@ def _python_modal_digest(digests: list[str]) -> str:
 
 
 def _first_seen_docs(docs: list[str]) -> list[str]:
-    if 0 < len(docs) <= _MAX_PROBE_ROWS:
+    if len(docs) <= 1:
+        return list(docs)
+    paths = sorted(set(docs))
+    if len(paths) == len(docs):
+        return list(docs)
+    if len(docs) <= _MAX_PROBE_ROWS:
         # IDs are assigned without disclosing paths or encoding their order.
-        paths = sorted(set(docs))
         ids = {path: index for index, path in enumerate(paths)}
         reply = NativeProbe.request("--workflow-query-probe", "doc-first-seen", {
             "ids": [ids[path] for path in docs],

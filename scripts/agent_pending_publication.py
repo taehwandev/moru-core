@@ -351,6 +351,12 @@ def pending_session_reason(project: Path, identity: dict[str, str]) -> str:
     from agent_repository_checkouts import checkouts_with_run_state
 
     roots = [project] if os.environ.get('MORU_WORKER_EVIDENCE', '').strip() else [project, *checkouts_with_run_state(project)]
+    if len(roots) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(8, len(roots))) as pool:
+            reasons = list(pool.map(lambda root: _pending_checkout_reason(root, identity), roots))
+        return '\n'.join(reason for reason in reasons if reason)
     return '\n'.join(reason for root in roots if (reason := _pending_checkout_reason(root, identity)))
 
 
