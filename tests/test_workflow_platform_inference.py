@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from agent_route_state import request_fingerprint
+import workflow_platform_inference as platform_inference
 from workflow_platform_inference import infer_platform, infer_project_platform
 
 SPEC = importlib.util.spec_from_file_location("platform_preflight", ROOT / "scripts/agent-preflight.py")
@@ -179,6 +180,33 @@ class PlatformInferenceTests(unittest.TestCase):
             (repo / "settings.gradle.kts").write_text('rootProject.name = "AndroidOnly"\n', encoding="utf-8")
             (repo / "app/src/main").mkdir(parents=True)
             self.assertIsNone(infer_project_platform(repo))
+
+    def test_nested_kmp_uses_rust_result_and_falls_back_on_decline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "settings.gradle").touch()
+            (repo / "shared/feature/core/src/commonMain").mkdir(parents=True)
+            for reply, expected in (
+                ({"found": True}, "kmp"), ({"found": False}, None),
+                (None, "kmp"), ({"found": 1}, "kmp"),
+            ):
+                with self.subTest(reply=reply), patch.object(
+                    platform_inference.NativeProbe, "request", return_value=reply,
+                ) as request:
+                    self.assertEqual(infer_project_platform(repo), expected)
+                    request.assert_called_once_with(
+                        "--workflow-query-probe", "kmp-project-nested-layout", {"root": str(repo)},
+                    )
+
+    def test_direct_or_missing_kmp_layout_needs_no_native_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "settings.gradle").touch()
+            with patch.object(platform_inference.NativeProbe, "request") as request:
+                self.assertIsNone(infer_project_platform(repo))
+                (repo / "composeApp/src/commonMain").mkdir(parents=True)
+                self.assertEqual(infer_project_platform(repo), "kmp")
+                request.assert_not_called()
 
 
 if __name__ == "__main__":

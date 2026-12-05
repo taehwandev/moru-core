@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
+from support.native_probe_transport import NativeProbe
+
 
 _NAMES = {
     "android": r"(?<![\w/])(?:android|안드로이드)(?![a-z_/])",
@@ -56,9 +58,8 @@ def infer_platform(request: str, continuation_scope: str = "") -> str | None:
     return platform if re.search(name + _SCOPE, text) else None
 
 
-_KMP_COMMON_MAIN_GLOBS = (
-    "shared/src/commonMain",
-    "composeApp/src/commonMain",
+_KMP_DIRECT_LAYOUTS = ("shared/src/commonMain", "composeApp/src/commonMain")
+_KMP_NESTED_LAYOUTS = (
     "shared/*/src/commonMain",
     "shared/*/*/src/commonMain",
     "shared/*/*/*/src/commonMain",
@@ -81,7 +82,17 @@ def infer_project_platform(project_root: Path | None) -> str | None:
     )
     if not has_gradle:
         return None
-    for pattern in _KMP_COMMON_MAIN_GLOBS:
+    if any((project_root / direct).is_dir() for direct in _KMP_DIRECT_LAYOUTS):
+        return "kmp"
+    if not (project_root / "shared").is_dir():
+        return None
+    if project_root.is_absolute():
+        reply = NativeProbe.request("--workflow-query-probe", "kmp-project-nested-layout", {
+            "root": str(project_root),
+        })
+        if reply is not None and set(reply) == {"found"} and type(reply["found"]) is bool:
+            return "kmp" if reply["found"] else None
+    for pattern in _KMP_NESTED_LAYOUTS:
         if any(path.is_dir() for path in project_root.glob(pattern)):
             return "kmp"
     return None
