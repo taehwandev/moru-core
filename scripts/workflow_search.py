@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import chain, islice
 from pathlib import Path
 from typing import Dict, List, Sequence
 
@@ -29,6 +30,7 @@ POLICY_FACET_BASE_SCORE = 1_000
 WIKIMAP_RANK_BASE_SCORE = 500
 _OFFLINE_BATCH_CHARS = 256 * 1024
 _OFFLINE_EXTRACT_CHARS = 32 * 1024
+_OFFLINE_READ_DOCS = 16
 _SEARCH_PRUNED_DIRECTORIES = frozenset({
     *PRUNED_DIRECTORIES,
     ".wikimap",
@@ -255,10 +257,45 @@ def _legacy_search_rows(root, doc_boosts):
 
 
 def _offline_fields(root):
+    paths = iter(_searchable_markdown_paths(root))
     native = NativeProbe.available()
+    if not native or not root.is_absolute():
+        yield from _offline_fields_from_python(paths, native=native)
+        return
+    while batch := list(islice(paths, _OFFLINE_READ_DOCS)):
+        fields = _extract_offline_file_batch(root, batch)
+        if fields is None:
+            yield from _offline_fields_from_python(chain(batch, paths), native=True)
+            return
+        for entry, row in zip(batch, fields):
+            if row is None:
+                yield from _offline_fields_from_python((entry,), native=False)
+            else:
+                yield entry[0], row
+
+
+def _extract_offline_file_batch(root, batch):
+    reply = NativeProbe.request("--workflow-query-probe", "extract-offline-files", {
+        "root": str(root), "paths": [rel for rel, _ in batch],
+    })
+    if reply is None or set(reply) != {"fields"}:
+        return None
+    rows = reply["fields"]
+    if (type(rows) is list and len(rows) == len(batch)
+            and all(row is None or _offline_fields_row(row) for row in rows)):
+        return rows
+    return None
+
+
+def _offline_fields_row(row):
+    return (type(row) is list and len(row) == 3
+            and all(type(field) is str for field in row))
+
+
+def _offline_fields_from_python(paths, *, native):
     batch = []
     size = 0
-    for rel, path in _searchable_markdown_paths(root):
+    for rel, path in paths:
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -283,8 +320,7 @@ def _extract_offline_batch(batch):
     })
     fields = native.get("fields") if native is not None else None
     if (isinstance(fields, list) and len(fields) == len(batch)
-            and all(isinstance(row, list) and len(row) == 3
-                    and all(isinstance(field, str) for field in row) for row in fields)):
+            and all(_offline_fields_row(row) for row in fields)):
         yield from ((rel, row) for (rel, _), row in zip(batch, fields))
         return
     yield from ((rel, _python_offline_fields(text)) for rel, text in batch)

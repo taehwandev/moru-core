@@ -22,6 +22,8 @@ mod metadata;
 
 #[path = "workflow_offline_fields.rs"]
 mod offline_fields;
+#[path = "workflow_offline_read.rs"]
+mod offline_read;
 
 #[path = "workflow_doc_reading_budget.rs"]
 mod doc_reading_budget;
@@ -149,6 +151,7 @@ impl WorkflowQueryProcess {
                         OfflineScore::batch(&payload).map(|scores| json!({"scores": scores}))
                     }
                     "extract-offline" => offline_fields::batch(&payload),
+                    "extract-offline-files" => offline_read::batch(&payload),
                     "merge-concern-boosts" => {
                         metadata::WorkflowQueryMetadata::merge_concern_boosts(&payload)
                             .map(|scores| json!({"scores": scores}))
