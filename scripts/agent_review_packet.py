@@ -71,16 +71,43 @@ def _source_lines(*texts):
     return [_lines(text) for text in texts]
 
 
-def _render_diff(old, new, rel):
+def _render_diff(old, new, rel, spans=None):
     before, after = f"a/{rel}", f"b/{rel}"
-    reply = NativeProbe.request("--review-packet-probe", "unified-diff",
-                                {"old": old, "new": new, "before": before, "after": after})
+    request = {"old": old, "new": new, "before": before, "after": after}
+    if spans is not None:
+        request["definition_spans"] = spans
+    reply = NativeProbe.request("--review-packet-probe", "unified-diff", request)
     lines = reply.get("lines") if reply is not None else None
     if (isinstance(lines, list) and len(lines) >= 4
             and lines[:2] == [f"--- {before}", f"+++ {after}"]
             and all(isinstance(line, str) for line in lines)):
-        return lines
-    return list(difflib.unified_diff(old, new, before, after, lineterm=""))
+        return lines, _definition_selection(reply, spans)
+    return list(difflib.unified_diff(old, new, before, after, lineterm="")), None
+
+
+def _definition_selection(reply, spans):
+    if spans is None:
+        return None
+    selected, unindexed = reply.get("definitions"), reply.get("unindexed")
+    if (type(selected) is list and type(unindexed) is bool
+            and all(type(i) is int and 0 <= i < len(spans) for i in selected)
+            and len(set(selected)) == len(selected)):
+        return selected, unindexed
+    return None
+
+
+def _changed_context(rel, current, old, new):
+    index = _Context.index(current) if rel.endswith(".py") else None
+    symbols, spans = _Context.spans(index) if index is not None and NativeProbe.available() else ([], None)
+    diff, selection = _render_diff(old, new, rel, spans)
+    if index is None:
+        return diff, None, [], False
+    if selection is None:
+        names, unindexed = _Context.changed_defs(index, old, new)
+    else:
+        selected, unindexed = selection
+        names = [symbols[i] for i in selected]
+    return diff, index, names, unindexed
 
 
 def _native_renderable(value, depth=0):
@@ -263,13 +290,11 @@ class ReviewPacket:
             if old == new:
                 fixed.append(_omit("diff", rel, "no_changes"))
                 continue
-            diff = _render_diff(old, new, rel)
+            diff, index, names, unindexed = _changed_context(rel, current, old, new)
             diffs.append(("diffs", {"path": rel, "base": "HEAD", "lines": diff}, _omit("diff", rel, _TOO_BIG)))
-            index = _Context.index(current) if rel.endswith(".py") else None
             if index is None:
                 fixed.append(_omit("definition", rel, "unsupported_syntax" if rel.endswith(".py") else "unsupported_language"))
                 continue
-            names, unindexed = _Context.changed_defs(index, old, new)
             if unindexed:
                 fixed.append(_omit('definition', rel, 'outside_indexed_definition'))
             called = dict.fromkeys(name for owner in names for name in _Context.helpers(index, owner) if name not in names)
