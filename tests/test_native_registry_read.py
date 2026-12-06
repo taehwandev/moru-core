@@ -161,7 +161,10 @@ class NativeRegistryReadTests(unittest.TestCase):
         git("add", "source.txt")
         reviewed = commit("reviewed")
         self.evidence.parent.mkdir(parents=True)
-        self.evidence.write_bytes(b"bound preflight")
+        self.evidence.write_text(json.dumps({"route": {"request_classification": {
+            "intent_envelope": {"authority": "envelope", "schema_valid": True,
+                                "failures": [], "effective_effect": "git_write"},
+        }}}))
         receipt = self.evidence.with_name("pending-publication.json")
         checkpoint = "publication.integrate/delivery"
         receipt.write_text(json.dumps({
@@ -191,7 +194,7 @@ class NativeRegistryReadTests(unittest.TestCase):
                 cwd=self.project, capture_output=True, timeout=15)
             return done.returncode, done.stdout, done.stderr
 
-        self.assertEqual((2, b"FAIL publication settle: local delivery observation requires a completed bound run\n", b""),
+        self.assertEqual((2, b"FAIL publication settle: publication settlement requires an exact completed run for this project\n", b""),
                          launcher())
         self.assertEqual(before, receipt.read_bytes())
         self.assertEqual(127, launcher("publication.push")[0])
