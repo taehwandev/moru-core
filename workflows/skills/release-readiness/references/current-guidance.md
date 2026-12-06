@@ -143,6 +143,15 @@ Release evidence should cover the artifact that will actually ship:
 - smoke, health check, logs, metrics, crash reporting, or rollback monitor can
   detect the primary failure modes
 
+For an installable app (desktop, mobile, or any build that replaces what the user
+is running), unit tests and a successful package are not enough. Before
+installing it over the user's app or publishing it, launch the exact packaged
+artifact in an isolated profile (separate data, no inherited session
+environment) and check that it starts, opens its main window(s), and stays
+responsive: CPU settles near idle and a main-thread sample shows no layout,
+redraw, or event loop. Exercise the changed screens and capture a screenshot.
+A hotfix for a broken release gets the same check; urgency never skips it.
+
 Do not treat a local typecheck or formatter as release evidence when packaging,
 deployment, signing, migration, or external configuration changed.
 
@@ -155,3 +164,5 @@ deployment, signing, migration, or external configuration changed.
   current branch/remote, or worktree state has not been checked.
 - A migration, signing, secret, or deployment change lacks a recovery path.
 - Required verification cannot run and no owner has accepted the release risk.
+- An installable app build has not been launched and checked responsive as
+  above before it replaces the user's app or is published.

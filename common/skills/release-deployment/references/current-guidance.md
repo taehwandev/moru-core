@@ -46,6 +46,9 @@ environment, verification gate, and rollback or forward-fix path.
   callers, docs, and zero-usage or rollback evidence. Use
   `common/skills/deprecation-migration/SKILL.md` when release behavior removes or replaces a
   path.
+- Launch the exact packaged app artifact in an isolated profile and confirm it
+  stays responsive before installing it over the user's app or publishing it,
+  including hotfixes; see the release-readiness verification section.
 - Release notes should mention user-visible changes, migrations, breaking
   changes, security impact, and required operator action.
 - Never print or commit deployment secrets, signing material, or generated
