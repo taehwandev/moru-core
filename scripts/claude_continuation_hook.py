@@ -118,6 +118,9 @@ class ClaudeContinuationAdapter:
         pre hook (outside the project or unavailable storage) has nothing to
         close, and an unrelated tool's post event cannot settle an edit.
         """
+        tool_name = payload.get("tool_name")
+        if tool_name not in EDIT_TOOLS and tool_name != "Bash":
+            return None
         root = _event_project(payload)
         session_id = str(payload.get("session_id") or "")
         if root is None or not session_id:
@@ -125,10 +128,10 @@ class ClaudeContinuationAdapter:
         evidence = _session_evidence(root, session_id)
         if not is_run_local_continuation_evidence(root, evidence):
             return None
-        if payload.get("tool_name") in EDIT_TOOLS:
+        if tool_name in EDIT_TOOLS:
             _checkpoint(root, evidence, "post_mutation",
                         mutation={"tool_use_id": payload.get("tool_use_id")})
-        elif payload.get("tool_name") == "Bash":
+        elif tool_name == "Bash":
             _observe_bash_post_tool(payload, root, evidence)
         return None
 

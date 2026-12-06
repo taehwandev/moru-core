@@ -11,7 +11,9 @@ from unittest.mock import patch
 import agent_pending_publication as publication
 import agent_repository_checkouts as checkouts
 import agent_repository_key as repo_key
+import agent_review_structure as review_structure
 import agent_runtime_session as runtime_session
+import claude_continuation_hook as cont_hook
 from support import native_probe_transport as transport
 import workflow_doc_resolution as doc_res
 
@@ -115,6 +117,31 @@ class NativeProbePerfDedupeTests(unittest.TestCase):
                     project, {"runtime": "claude", "session_id": "s1"}, frozenset({"interrupted", "blocked"})
                 )
                 self.assertEqual(("blocked", None), (status2, path2))
+
+    def test_batch_git_show_head_matches_git_show_and_skips_missing(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+            (repo / "a.txt").write_text("alpha\nbeta\n", encoding="utf-8")
+            (repo / "b.txt").write_text("gamma\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "a.txt", "b.txt"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+
+            paths, sources = review_structure._batch_git_show_head(repo, ["a.txt", "missing.txt", "b.txt"])
+            self.assertEqual(["a.txt", "b.txt"], paths)
+            self.assertEqual([["alpha", "beta"], ["gamma"]], sources)
+
+    def test_claude_continuation_post_mutation_skips_read_only_tools_before_session_lookup(self):
+        with patch.object(cont_hook, "_event_project") as mock_proj, \
+             patch.object(cont_hook, "_session_evidence") as mock_ev:
+            res = cont_hook.ClaudeContinuationAdapter.post_mutation(
+                {"hook_event_name": "PostToolUse", "tool_name": "Read", "session_id": "s1", "cwd": "/tmp"}
+            )
+            self.assertIsNone(res)
+            mock_proj.assert_not_called()
+            mock_ev.assert_not_called()
 
 
 if __name__ == "__main__":

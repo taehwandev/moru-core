@@ -1271,6 +1271,58 @@ def _decode_unstaged_match(value: Any) -> tuple[str, float, int, int] | None:
     return None
 
 
+def _batch_git_show_head(project: Path, candidates: list[str]) -> tuple[list[str], list[list[str]]] | None:
+    """Read multiple HEAD:<path> blobs in one git cat-file --batch subprocess."""
+    import subprocess
+
+    stdin_bytes = "".join(f"HEAD:{path}\n" for path in candidates).encode("utf-8")
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(project), "cat-file", "--batch"],
+            input=stdin_bytes,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    raw = done.stdout
+    pos = 0
+    total_len = len(raw)
+    paths: list[str] = []
+    sources: list[list[str]] = []
+    for path in candidates:
+        nl = raw.find(b"\n", pos)
+        if nl < 0:
+            return None
+        header = raw[pos:nl].decode("utf-8", errors="replace")
+        pos = nl + 1
+        if header.endswith(" missing") or header.endswith(" ambiguous"):
+            continue
+        parts = header.rsplit(" ", 2)
+        if len(parts) != 3 or parts[1] != "blob":
+            return None
+        try:
+            size = int(parts[2])
+        except ValueError:
+            return None
+        if size < 0 or pos + size > total_len:
+            return None
+        blob = raw[pos:pos + size]
+        pos += size
+        if pos < total_len and raw[pos:pos + 1] == b"\n":
+            pos += 1
+        try:
+            text = blob.decode("utf-8")
+        except UnicodeDecodeError:
+            text = blob.decode("utf-8", errors="replace")
+        paths.append(path)
+        sources.append(text.splitlines())
+    return paths, sources
+
+
 def _unstaged_source_match(
     project: Path, current_path: str, candidates: list[str], run_command: CommandRunner,
 ) -> tuple[str, float, int, int] | None:
@@ -1291,12 +1343,20 @@ def _unstaged_source_match(
         current = (project / current_path).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
         return None
-    paths, sources = [], []
-    for path in candidates:
-        previous = run_command(["git", "show", f"HEAD:{path}"], project)
-        if previous["returncode"] == 0:
-            paths.append(path)
-            sources.append(previous["stdout"].splitlines())
+    batched = (
+        _batch_git_show_head(project, candidates)
+        if run_command is review_runtime_command and len(candidates) > 1
+        else None
+    )
+    if batched is not None:
+        paths, sources = batched
+    else:
+        paths, sources = [], []
+        for path in candidates:
+            previous = run_command(["git", "show", f"HEAD:{path}"], project)
+            if previous["returncode"] == 0:
+                paths.append(path)
+                sources.append(previous["stdout"].splitlines())
     if not sources:
         return None
     index, matched = _best_source_match(current, sources)
