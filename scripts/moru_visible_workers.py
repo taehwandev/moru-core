@@ -29,6 +29,8 @@ from pathlib import Path
 CLAUDE_SUBAGENT_TOOLS = frozenset({"Agent", "Task", "Workflow"})
 CODEX_SUBAGENT_TOOLS = frozenset({"spawn_agent", "resume_agent", "followup_task", "send_input"})
 AGY_SUBAGENT_TOOLS = frozenset({"invoke_subagent", "run_subagent"})
+# AGY built-in capability subagents (/browser, image generation) cannot run as Moru Labs.
+AGY_ALLOWED_SUBAGENT_TYPES = frozenset({"browser", "image-generator"})
 SUBAGENT_TOOLS = CLAUDE_SUBAGENT_TOOLS | CODEX_SUBAGENT_TOOLS | AGY_SUBAGENT_TOOLS
 # An agent CLI asked for a non-interactive turn: `agy|claude|gemini … -p/--print`, `grok … -p/--single/--prompt-file`
 # or `codex exec`.
@@ -116,6 +118,16 @@ def denial(
 
     if not applies(environ):
         return None
+    if tool_name in AGY_SUBAGENT_TOOLS:
+        subagent_type = str(
+            tool_input.get("TypeName")
+            or tool_input.get("typeName")
+            or tool_input.get("type_name")
+            or tool_input.get("subagent_type")
+            or ""
+        ).strip().lower()
+        if subagent_type in AGY_ALLOWED_SUBAGENT_TYPES:
+            return None
     if tool_name in SUBAGENT_TOOLS:
         return _message("A Workflow run of subagents" if tool_name == "Workflow" else f"A {tool_name} subagent")
     if tool_name != "Bash":

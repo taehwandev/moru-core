@@ -107,6 +107,21 @@ class VisibleWorkerRuleTests(unittest.TestCase):
                 self.assertIsNone(denial(tool, tool_input, {}), "a terminal outside the Moru app")
                 self.assertIsNone(denial(tool, tool_input, {**MORU, "MORU_ALLOW_BACKGROUND_AGENTS": "1"}))
 
+    def test_agy_builtin_capability_subagents_stay_allowed_inside_moru(self) -> None:
+        for tool, tool_input in [
+            ("invoke_subagent", {"TypeName": "browser", "Role": "Store Console", "Prompt": "open console"}),
+            ("invoke_subagent", {"TypeName": "Browser", "Prompt": "open console"}),
+            ("invoke_subagent", {"type_name": "browser", "Prompt": "open console"}),
+            ("invoke_subagent", {"TypeName": "image-generator", "Prompt": "draw icon"}),
+            ("run_subagent", {"TypeName": "browser", "Prompt": "open console"}),
+        ]:
+            with self.subTest(tool=tool, tool_input=tool_input):
+                self.assertIsNone(denial(tool, tool_input, MORU))
+        # Negative controls: coding/research subagents remain refused inside Moru.
+        for bad_type in ("self", "research", "custom-coder", ""):
+            with self.subTest(bad_type=bad_type):
+                self.assertIsNotNone(denial("invoke_subagent", {"TypeName": bad_type, "Prompt": "fix it"}, MORU))
+
     def test_negative_controls_outside_moru_or_when_the_user_lifts_the_rule(self) -> None:
         hidden = ("Agent", {"prompt": "review"})
         self.assertIsNone(denial(*hidden, {}), "a terminal outside the Moru app")
