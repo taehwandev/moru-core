@@ -470,6 +470,84 @@ class SubRunTests(unittest.TestCase):
         empty = handoff.wait_for(self.project, "leadreq-empty", timeout=60, sleep=lambda _: self.fail("no wait"))
         self.assertEqual((False, "nothing was handed out for this request yet"), (empty["finished"], empty["note"]))
 
+    def _finished_sub_run(self, *, session="lab-1", state="done", origin="lead_sub", **extra):
+        folder = self.hq / "sub-requests"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "subreq-first.processed.json").write_text(json.dumps(
+            {"reqId": "subreq-first", "runtime": "codex", "isolation": "worktree", "inboxId": "leadreq-h",
+             "runId": "hqrun-a", "workDir": "/w", "branch": "hq/subreq-first"}))
+        (self.hq / "runs" / "hqrun-a").mkdir(parents=True, exist_ok=True)
+        (self.hq / "runs" / "hqrun-a" / "status.json").write_text(json.dumps(
+            {"runId": "hqrun-a", "runtime": "codex", "state": state, "origin": origin, "sessionId": session, **extra}))
+        return folder
+
+    def test_followup_writes_one_request_naming_the_earlier_run_and_its_inbox(self):
+        self.inbox_item()
+        folder = self._finished_sub_run()
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "LEAD-1"}, clear=False):
+            result = sub.request_followup(self.project, "hqrun-a", "배포 승인됨: 이어서 배포", wait_seconds=0)
+        self.assertEqual(("pending", "hqrun-a", "hqrun-a"), (result["state"], result["previousRunId"], result["firstRunId"]))
+        written = json.loads((folder / f"{result['reqId']}.json").read_text())
+        self.assertEqual({"runtime": "codex", "isolation": "worktree", "previousRunId": "hqrun-a",
+                          "inboxId": "leadreq-h", "prompt": "배포 승인됨: 이어서 배포", "parentSessionId": "LEAD-1"},
+                         {key: written[key] for key in ("runtime", "isolation", "previousRunId", "inboxId", "prompt",
+                                                        "parentSessionId")})
+
+    def test_followup_refuses_an_unknown_working_closed_or_foreign_run_and_writes_nothing(self):
+        self.inbox_item()
+        with self.assertRaisesRegex(ValueError, "no such run"):
+            sub.request_followup(self.project, "hqrun-none", "x", wait_seconds=0)
+        cases = ({"state": "running"}, {"session": None}, {"sessionClosed": True}, {"origin": "hq"})
+        for case in cases:
+            folder = self._finished_sub_run(**case)
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                sub.request_followup(self.project, "hqrun-a", "x", wait_seconds=0)
+            self.assertEqual(["subreq-first.processed.json"], sorted(p.name for p in folder.iterdir()))
+        # Negative control: the same run, finished with its session open, is accepted.
+        self._finished_sub_run()
+        self.assertEqual("pending", sub.request_followup(self.project, "hqrun-a", "x", wait_seconds=0)["state"])
+
+    def test_followup_reports_moru_controls_refusal(self):
+        self.inbox_item()
+        folder = self._finished_sub_run()
+        real_write = sub._write_atomic
+
+        def write_and_refuse(path, payload):
+            real_write(path, payload)
+            if payload.get("previousRunId"):
+                real_write(folder / f"{payload['reqId']}.failed.json", {"error": "the earlier session is gone"})
+        with patch.object(sub, "_write_atomic", write_and_refuse), \
+                self.assertRaisesRegex(RuntimeError, "earlier session is gone"):
+            sub.request_followup(self.project, "hqrun-a", "x", wait_seconds=5, poll=0)
+
+    def test_wait_treats_a_followup_as_the_same_run(self):
+        import agent_lead_handoff as handoff
+        self.inbox_item()
+        folder = self._finished_sub_run(summary="점검 끝")
+        result = sub.request_followup(self.project, "hqrun-a", "배포", wait_seconds=0)
+        # Before Moru Control takes it, the follow-up keeps the wait going.
+        pending = handoff.snapshot(self.project, "leadreq-h")
+        self.assertEqual((False, {"hqrun-a", result["reqId"]}),
+                         (pending["finished"], {r.get("runId") or r.get("reqId") for r in pending["runs"]}))
+        # Moru Control continues hqrun-a as hqrun-b in the same session: still one run, now hqrun-b's state.
+        req = json.loads((folder / f"{result['reqId']}.json").read_text())
+        (folder / f"{result['reqId']}.json").unlink()
+        (folder / f"{result['reqId']}.processed.json").write_text(json.dumps({**req, "runId": "hqrun-b"}))
+        status_a = json.loads((self.hq / "runs" / "hqrun-a" / "status.json").read_text())
+        (self.hq / "runs" / "hqrun-a" / "status.json").write_text(json.dumps({**status_a, "continuedBy": "hqrun-b"}))
+        (self.hq / "runs" / "hqrun-b").mkdir()
+        (self.hq / "runs" / "hqrun-b" / "status.json").write_text(json.dumps(
+            {"runId": "hqrun-b", "state": "running", "origin": "lead_sub", "sessionId": "lab-1"}))
+        running = handoff.snapshot(self.project, "leadreq-h")
+        self.assertEqual([{"runId": "hqrun-a", "state": "running"}],
+                         [{k: r[k] for k in ("runId", "state")} for r in running["runs"]])
+        self.assertEqual(["hqrun-a"], sub._sub_runs_for(self.project, "leadreq-h"))
+        # A second follow-up names the latest run of the chain.
+        (self.hq / "runs" / "hqrun-b" / "status.json").write_text(json.dumps(
+            {"runId": "hqrun-b", "state": "done", "origin": "lead_sub", "sessionId": "lab-1"}))
+        again = sub.request_followup(self.project, "hqrun-a", "확인", wait_seconds=0)
+        self.assertEqual(("hqrun-b", "hqrun-a"), (again["previousRunId"], again["firstRunId"]))
+
     def test_cli_start_for_names_the_inbox_request(self):
         with patch.object(sys, "stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()):
             self.assertEqual(0, sub.main(["--project", str(self.project), "start", "--runtime", "claude",

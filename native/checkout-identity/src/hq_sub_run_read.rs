@@ -309,6 +309,11 @@ fn sub_runs_for(hq: &Path, item_id: &str) -> Option<Value> {
         let raw_request =
             record(&folder.join(format!("{stem}.json")))?.filter(|fields| !fields.is_empty());
         let request = raw_request.as_ref().or(accepted.as_ref());
+        // An accepted follow-up goes on in its earlier run, which is listed already and reaches it as `continuedBy`.
+        let accepted_run = field_id(accepted.as_ref().and_then(|fields| fields.get("runId")))?;
+        if accepted_run.is_some() && !is_falsy(request.and_then(|fields| fields.get("previousRunId"))) {
+            continue;
+        }
         let named = request
             .and_then(|fields| fields.get("inboxId"))
             .and_then(Value::as_str)

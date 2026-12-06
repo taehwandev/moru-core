@@ -132,12 +132,21 @@ fn sub_runs_for_discovers_named_and_session_runs_and_skips_failed() {
         "sub-requests/subreq-4.json",
         &json!({"parentSessionId": "REP-1", "requestedAt": "2026-11-30T01:59:59Z"}),
     );
+    // An accepted follow-up goes on in hqrun-1 (its `continuedBy`); one not yet taken is still waited for.
+    project.write_hq(
+        "sub-requests/subreq-5.processed.json",
+        &json!({"inboxId": "leadreq-a", "previousRunId": "hqrun-1", "runId": "hqrun-5"}),
+    );
+    project.write_hq(
+        "sub-requests/subreq-6.json",
+        &json!({"inboxId": "leadreq-a", "previousRunId": "hqrun-5"}),
+    );
 
     let result = read(
         "hq-sub-run-runs-for",
         &json!({"project": project.path().to_str().unwrap(), "itemId": "leadreq-a"}),
     );
-    assert_eq!(result, Some(json!({"value": ["hqrun-1", "subreq-2"]})));
+    assert_eq!(result, Some(json!({"value": ["hqrun-1", "subreq-2", "subreq-6"]})));
 }
 
 #[test]

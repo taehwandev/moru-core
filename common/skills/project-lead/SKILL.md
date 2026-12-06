@@ -51,6 +51,20 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   ```
   - Writing sub Labs default to `--isolation worktree` (one isolated worktree per run).
   - Read-only research or verification sub Labs use `--isolation readonly`.
+  - Lead sub runs open as terminal sessions in the requester's Task; their
+    state, summary and final answer still land in `runs/<RUN_ID>/`.
+- **Follow-up for the same request:** when the next step belongs to work a sub
+  run already did (approval arrived, a fix after review, "now deploy it"),
+  continue that run instead of starting a fresh one:
+  ```text
+  $CLI followup --run <RUN_ID> --brief-file -
+  ```
+  Its session keeps the earlier context and worktree, so the brief states only
+  what is new (the decision, the next step, what to report); never repeat the
+  earlier brief or ask it to redo checks it already reported. `wait`, `land`
+  and `inbox-done` keep treating it as one run. Start fresh only for a
+  different part, a different runtime, or when `followup` is refused because
+  the session is closed; then say why in the new brief.
 - **Another open session (same project):**
   List sessions with `"$MORU_ADE_BIN" session list --project <PROJECT_ID>`, then:
   ```text
@@ -82,6 +96,9 @@ $CLI wait --for <REQUEST_ID>
 
 If a sub Lab pauses for CEO permission, `wait` keeps waiting automatically
 until the CEO answers.
+
+Sub run sessions stay open until the request is closed with `inbox-done`
+(or after a long idle time), so a follow-up can still reach them.
 
 ## 4. Land and Close
 

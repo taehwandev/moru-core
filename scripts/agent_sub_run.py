@@ -14,6 +14,9 @@ Verification: tests/test_agent_sub_run.py.
 Files (contract shared with Moru Control and the Moru app), under
 <project>/.moru/hq/: sub-requests/<reqId>.json (written here) ->
 <reqId>.processed.json {runId} or <reqId>.failed.json {error};
+a follow-up request (`followup`) also names `previousRunId`, and Moru Control
+types it into that run's still-open session in the same worktree, recording
+the new run as the earlier run's `continuedBy`;
 runs/<runId>/status.json and control.json; lead.json; lead-inbox/<id>.json
 with <id>.done.json markers. Moru Control writes the inbox items it hands out
 (with a `.<id>.hq.json` beside them); `intake` writes one for a request the
@@ -162,6 +165,56 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         time.sleep(poll)
     return {"reqId": req_id, "runId": None, "state": "pending",
             "note": "Moru Control has not picked it up yet; check `status --req-id` later or confirm the HQ dispatcher is running."}
+
+
+def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[str, str] | None = None,
+                     wait_seconds: float = 10.0, poll: float = 0.2) -> dict[str, Any]:
+    """Send a follow-up to the sub run that already did the earlier part of the same request.
+
+    Moru Control types the brief into that run's session (same conversation, same worktree) and records the new run as
+    the earlier one's `continuedBy`, so `wait`, `land` and `inbox-done` see one run. Refused when the run is unknown,
+    still working, already continued, or its session is gone; the lead then starts a fresh sub run and says why.
+    """
+    environ = dict(os.environ) if environ is None else environ
+    if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
+        raise ValueError("brief must be non-empty and at most 20000 characters")
+    chain, status = _status_record(project, run_id)
+    last = chain[-1]
+    state = status.get("state")
+    if state not in ("done", "failed", "stopped"):
+        raise ValueError(f"run {last} is {state}; wait for it before sending a follow-up")
+    if status.get("origin") != "lead_sub":
+        raise ValueError(f"run {last} is not a lead sub run")
+    if not _id_or_none(status.get("sessionId")) or status.get("sessionClosed"):
+        raise ValueError(f"run {last}'s session is closed; start a fresh sub run (`start --for ...`) and say why")
+    original = next((r for r in (_read(path) for path in sorted((_hq(project) / "sub-requests").glob(
+        "subreq-*.processed.json"))) if r and r.get("runId") in chain), None)
+    if original is None:
+        raise ValueError(f"run {run_id} was not started from a sub request in this project")
+    lead = _read(_hq(project) / "lead.json") or {}
+    req_id = f"subreq-{uuid.uuid4()}"
+    request = {
+        "schema": 1, "reqId": req_id, "runtime": status.get("runtime") or original.get("runtime"), "prompt": prompt,
+        "isolation": original.get("isolation") or "worktree", "previousRunId": last,
+        "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
+        "requestedAt": _now(),
+    }
+    if _id_or_none(original.get("inboxId")):
+        request["inboxId"] = original["inboxId"]
+    folder = _safe_dir(_hq(project) / "sub-requests")
+    _write_atomic(folder / f"{req_id}.json", request)
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        done = _read(folder / f"{req_id}.processed.json")
+        if done and _id_or_none(done.get("runId")):
+            return {"reqId": req_id, "runId": done["runId"], "previousRunId": last, "firstRunId": chain[0],
+                    "state": "accepted"}
+        failed = _read(folder / f"{req_id}.failed.json")
+        if failed:
+            raise RuntimeError(f"Moru Control refused the follow-up: {str(failed.get('error') or 'unknown')[:300]}")
+        time.sleep(poll)
+    return {"reqId": req_id, "runId": None, "previousRunId": last, "firstRunId": chain[0], "state": "pending",
+            "note": "Moru Control has not picked it up yet; `wait --for` keeps waiting for it."}
 
 
 TERMINAL_STATES = ("done", "failed", "stopped", "decision_needed")
@@ -365,6 +418,10 @@ def _sub_runs_for(project: Path, item_id: str) -> list[str]:
             continue
         accepted = _read(folder / f"{stem}.processed.json") or {}
         request = _read(folder / f"{stem}.json") or accepted
+        # An accepted follow-up goes on in its earlier run, which is listed already and reaches it as `continuedBy`;
+        # one Moru Control has not taken yet is listed by request id so `wait` waits for it.
+        if request.get("previousRunId") and _id_or_none(accepted.get("runId")):
+            continue
         named = request.get("inboxId") == item_id
         # ISO-8601 UTC strings with or without milliseconds compare correctly to the second.
         by_session = (session and request.get("parentSessionId") == session and not request.get("inboxId")
@@ -456,6 +513,11 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
     start.add_argument("--wait", type=float, default=10.0)
     start.add_argument("--for", dest="inbox_id", help="the lead inbox request this sub run works on")
+    follow = sub.add_parser("followup", help="send a follow-up to the sub run that did the earlier part of the same "
+                                             "request: its open session and worktree go on (refused when it is gone)")
+    follow.add_argument("--run", "--run-id", dest="run_id", required=True)
+    follow.add_argument("--brief-file", required=True, help="brief file, or - for stdin; only what is new")
+    follow.add_argument("--wait", type=float, default=10.0)
     status = sub.add_parser("status", help="state of a sub run or request")
     group = status.add_mutually_exclusive_group(required=True)
     group.add_argument("--run-id")
@@ -504,6 +566,9 @@ def main(argv: list[str] | None = None) -> int:
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=max(0.0, args.wait),
                                           isolation=args.isolation, inbox_id=args.inbox_id)
+        elif args.action == "followup":
+            brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
+            result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait))
         elif args.action == "status":
             kind, key = ("run", args.run_id) if args.run_id else ("request", args.req_id)
             result = _native_read(project, "hq-sub-run-status", dict, kind=kind, key=key)
