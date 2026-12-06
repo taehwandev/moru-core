@@ -12,7 +12,7 @@ Events:
 - ``pre-tool``: run the shared pre-mutation gate for run_command/write_file/
   edit_file. A deny or ask becomes advisory context unless MORU_AGY_GATE=strict.
   Inside the Moru app invoke_subagent/run_subagent (and a backgrounded agent CLI)
-  are always refused in favour of a visible Lab.
+  are always refused in favour of a visible agent terminal.
 - ``stop``: run the shared Stop gate; its block becomes ``continue`` once. For a session routed
   through the web 3D skill it then runs the independent page verifier and sends failures back
   for a fix (at most twice); when the verifier cannot run it reminds once to mark unobserved
@@ -344,7 +344,7 @@ def pre_tool(payload: dict) -> dict:
         # IsDaemon is agy's background run, the same as Claude's run_in_background.
         background = {"run_in_background": True} if args.get("IsDaemon") is True else {}
         tool, tool_input = "Bash", {"command": str(args.get("CommandLine") or ""), **background}
-        # Inside the Moru app a delegated agent opens as a visible Lab; this rule is enforced even when the
+        # Inside the Moru app a delegated agent opens as a visible agent terminal; this rule is enforced even when the
         # rest of the workflow gate only advises (MORU_AGY_GATE not strict).
         hidden = hidden_worker_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None)
         if hidden:

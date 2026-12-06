@@ -3091,7 +3091,7 @@ def decide(payload: dict) -> int:
 
 
 def _hidden_worker_denial(payload: dict) -> str | None:
-    """Inside the Moru app a delegated agent opens as a visible Lab (``moru_visible_workers``)."""
+    """Inside the Moru app a delegated agent opens as a visible agent terminal (``moru_visible_workers``)."""
 
     try:
         from moru_visible_workers import denial

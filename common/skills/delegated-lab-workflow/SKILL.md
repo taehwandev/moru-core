@@ -61,13 +61,20 @@ than three models available, record the gap and have the lead do the review.
 predates it). An HQ owner session delegates through the sub-run commands its
 bootstrap line names; the stages and briefs are the same.
 
-- Continue the same work in the same Lab with `send`: it keeps the context and
-  costs less than a new Lab.
-- `start` reuses the finished Lab it opened for the most similar work. Pass
-  `--fresh` only when independence matters, as for the cross-reviewer.
-- Do not let one-off analysis Labs pile up: one Lab per viewpoint, and no new
-  Lab for a follow-up question. Start a Lab you will not continue with
-  `--once`; `wait` closes it right after taking its whole answer.
+Inside the app each Lab of this card is a worker: a visible agent terminal in
+the session's Task.
+
+- Continue the same work in the same worker with `send`: it keeps the context
+  and costs less than a new one.
+- `start` reuses an idle worker it opened with the same runtime (and the same
+  model or folder when given), preferring the one that did the most similar
+  work, also after an app restart; it opens a new terminal only when none is
+  idle. Pass `--fresh` only when independence matters, as for the
+  cross-reviewer.
+- A worker stays open and idle after its answer. Do not let one-off analysis
+  workers pile up: one per viewpoint, and no new one for a follow-up question.
+  Start a worker you will not continue with `--once`; `wait` closes it right
+  after taking its whole answer.
 - Start independent Labs together and wait once per Lab; do not poll.
 
 ## Brief Template

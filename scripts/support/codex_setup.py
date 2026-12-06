@@ -11,7 +11,7 @@ MANAGED_PRETOOL_ALIAS = "codex-pretool-gate"
 MANAGED_STOP_ALIAS = "codex-stop-gate"
 MANAGED_MAILBOX_ALIAS = "mailbox-hook deliver"
 # spawn_agent..send_input are Codex's native subagent tools: inside the Moru app the gate turns them into
-# visible Labs (moru_visible_workers.CODEX_SUBAGENT_TOOLS), so the matcher must hand them to the gate.
+# visible agent terminals (moru_visible_workers.CODEX_SUBAGENT_TOOLS), so the matcher must hand them to the gate.
 CODEX_PRETOOL_MATCHER = (
     "Edit|Write|MultiEdit|ApplyPatch|apply_patch|Bash|spawn_agent|resume_agent|followup_task|send_input"
 )

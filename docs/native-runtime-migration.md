@@ -12,7 +12,7 @@ worker and headless sub-run CLIs. The exact current main-guard
 coverage check found additional owned entrypoints, now appended as 57–64;
 their Python sources were already included in the full migration Goal.
 Units 67–72 cover the Grok hook and status line, context bundle and finish
-status, visible Lab worker CLI, and Claude scope firewall. Unit 73 covers the unified Claude prompt hook.
+status, visible worker-terminal CLI, and Claude scope firewall. Unit 73 covers the unified Claude prompt hook.
 At baseline
 `1a61f4be`, the stable launcher exposed 45 alias names backed by 28 distinct
 Python entry scripts. Add one common launcher and the checkout-identity unit:
@@ -248,7 +248,7 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 66 | `scripts/agent_sub_run.py` | Direct start/status/stop/inbox/inbox-done CLI | Python retained | Write headless sub-run requests and read receipts, run state and the lead inbox. Moru Control owns process execution. |
 | 69 | `scripts/agent_context_bundle.py` | context-bundle; direct Python CLI | Python retained | Compile the read-only context bundle with optional worker slicing. |
 | 70 | `scripts/agent_finish_status.py` | Direct Python CLI | Python retained | Read and render project finish evidence for the selected run. |
-| 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Python retained | Open, reuse, send to and observe visible Lab sessions through the existing app boundary. |
+| 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Python retained | Open, reuse, send to and observe visible worker terminals through the existing app boundary. |
 | 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Python retained | Enforce the existing write scope, path restrictions and verdict contract. |
 
 | 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Python retained | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |

@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Delegated work as a visible Lab in the caller's Moru Task (`moru-hook worker`).
+"""Delegated work as a visible agent terminal in the caller's Moru Task (`moru-hook worker`).
 
 owner: LabWorker; allowed imports: Python stdlib and NativeProbe; forbidden imports: workflow mutators, network;
 callers/tests: launcher alias `worker`, tests/test_agent_lab_worker.py;
 verification: python3 -m unittest tests.test_agent_lab_worker.
 
-`start` opens a Lab of the runtime (claude, codex, agy or grok) in this session's Task through the app's own
-`moru-ade task run --runtime lab-<runtime>` and prints its runId (it first reuses the finished Lab it opened for the
-most similar work, with the same runtime, model and folder, so that work keeps its context; `--fresh` opens a new
-one; `--once` opens a new one for a one-off check that is never reused); `wait` follows `moru-ade session list`
-until that Lab ends a turn and prints its whole answer (`moru-ade session read`; the list's `reply` is cut at about
-12,000 characters and is only the fallback for an app without that command), then closes a `--once` Lab with
-`moru-ade task close-run` so finished one-off Labs do not fill the Task; `send` gives the same open Lab a follow-up
-(continuing a session costs less than a new one, so unfinished work stays in its Lab); `status` prints the Lab's row.
-Only a session the Moru app started (MORU_ADE_BIN, MORU_PROJECT_ID, MORU_TASK_ID) can use it.
+`start` opens a terminal agent session of the runtime (claude, codex, agy or grok) in this session's Task through the
+app's own `moru-ade task run --runtime <runtime>` and prints its runId. It first reuses an idle worker terminal it
+opened with the same runtime (and the same model or folder when one is given), preferring the one that did the most
+similar work, so that work keeps its context; it opens a new terminal only when no such worker is idle. `--fresh`
+opens a new one anyway; `--once` opens a new one for a one-off check that is never reused. A worker stays open and
+idle after its answer, also across an app restart (the app reattaches the terminal and still names its Run), so the
+next `start` takes it up again. `wait` follows `moru-ade session list` until that terminal ends a turn and prints its
+whole answer (`moru-ade session read`; the list's `reply` is cut at about 12,000 characters and is only the fallback
+for an app without that command), then closes only a `--once` terminal with `moru-ade task close-run` so finished
+one-off workers do not fill the Task; `send` types a follow-up into the same open terminal and submits it
+(continuing a session costs less than a new one, so unfinished work stays in its terminal); `status` prints the
+worker's row. Only a session the Moru app started (MORU_ADE_BIN, MORU_PROJECT_ID, MORU_TASK_ID) can use it.
 """
 
 from __future__ import annotations
@@ -158,7 +161,6 @@ def task_with_room(context: dict[str, str], limit: int = PANE_LIMIT) -> str:
     return str(task_id)
 
 
-SIMILAR_AT = 0.15
 _WORD = re.compile(r"\w{2,}", re.UNICODE)
 
 
@@ -167,7 +169,7 @@ def _words(text: str) -> set[str]:
 
 
 def similarity(prompt: str, earlier: list[str]) -> float:
-    """Word overlap (Jaccard) between a new prompt and what a Lab was asked before."""
+    """Word overlap (Jaccard) between a new prompt and what a worker was asked before."""
 
     new, old = _words(prompt), _words(" ".join(earlier))
     return len(new & old) / len(new | old) if new and old else 0.0
@@ -180,7 +182,9 @@ def _registry_path(context: dict[str, str], environ: dict[str, str] | None = Non
 
 
 class _Registry:
-    """The Labs this worker opened in a Project (never the user's own), with what each was asked; held under a lock."""
+    """The sessions this worker opened in a Project (never the user's own), with what each was asked; held under a
+    lock. Keyed by runId (the key is still `labs` so older files load); a worker terminal is marked `terminal` and
+    remembers its sessionId once seen, so it is found again even when a list row briefly lacks its runId."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -203,45 +207,79 @@ class _Registry:
         self._lock.close()
 
     def note(self, run_id: str, runtime: str, model: str | None, folder: str | None, prompt: str,
-             once: bool = False) -> None:
+             once: bool = False, terminal: bool = True) -> None:
         lab = self.labs.setdefault(run_id, {"runtime": runtime, "model": model, "folder": folder, "prompts": []})
         lab["prompts"] = (lab["prompts"] + [prompt[:4000]])[-5:]
         lab["usedAt"] = time.time()
+        if terminal:
+            lab["terminal"] = True
         if once:
             lab["once"] = True
 
+    def link(self, rows: list[dict]) -> None:
+        """Remembers each worker's sessionId from the rows and forgets the workers no longer open. An empty list (an
+        app still restoring its sessions) forgets nothing."""
 
-def _reusable_from_rows(rows: list[dict], task_id: str, registry: _Registry, runtime: str, model: str | None,
-                        folder: str | None, *, runtime_only: bool = False) -> list[tuple[str, dict]]:
-    """Finished Labs this worker opened, still open and idle (never user-opened Labs, terminals, or one-off Labs), in
-    `task_id` or in any other Task of the project: a full Task sends new Labs to its continuation "Title (n)", and those
-    idle Labs must be reused instead of opening more. When `runtime_only` is False, matches runtime, model and folder;
-    when True, matches runtime only."""
+        if not rows:
+            return
+        for run_id, lab in list(self.labs.items()):
+            row = _row_for(rows, run_id, lab)
+            if row is None:
+                del self.labs[run_id]
+            elif row.get("sessionId"):
+                lab["sessionId"] = str(row["sessionId"])
 
-    open_ids = {row.get("runId") for row in rows if row.get("runId")}
-    for gone in [run_id for run_id in registry.labs if run_id not in open_ids]:
-        del registry.labs[gone]
-    idle = {row.get("runId") for row in rows if row.get("lab")
-            and row.get("state") == "idle" and not row.get("typing") and row.get("runId")}
+
+def _row_for(rows: list[dict], run_id: str, lab: dict | None = None) -> dict | None:
+    """The row of the session `run_id` opened; else the row with the sessionId this worker remembered for it, when
+    that row names no other Run."""
+
+    for row in rows:
+        if row.get("runId") == run_id:
+            return row
+    session = (lab or {}).get("sessionId")
+    if session:
+        for row in rows:
+            if row.get("sessionId") == session and row.get("runId") in (None, "", run_id):
+                return row
+    return None
+
+
+def _reusable_from_rows(rows: list[dict], registry: _Registry, runtime: str, model: str | None,
+                        folder: str | None) -> list[tuple[str, dict]]:
+    """Idle worker terminals this worker opened with `runtime`, in any Task of the project (a full Task sends new
+    workers to its continuation "Title (n)") whose agent still runs. A given model or folder must match; never the
+    user's own sessions, a Lab from before workers became terminals, or a one-off worker."""
+
+    registry.link(rows)
     matched: list[tuple[str, dict]] = []
     for run_id, lab in registry.labs.items():
-        if run_id not in idle or lab.get("once") or lab.get("runtime") != runtime:
+        if not lab.get("terminal") or lab.get("once") or lab.get("runtime") != runtime:
             continue
-        if not runtime_only and (lab.get("model") != model or lab.get("folder") != folder):
+        if (model and lab.get("model") != model) or (folder and lab.get("folder") != folder):
+            continue
+        row = _row_for(rows, run_id, lab)
+        # A terminal whose agent exited lists as "terminal": typing the prompt there would run it in the shell.
+        if row is None or row.get("lab") or row.get("agent") != runtime or row.get("state") != "idle" \
+                or row.get("typing"):
             continue
         matched.append((run_id, lab))
     return matched
 
 
-def _best_reusable(candidates: list[tuple[str, dict]], prompt: str) -> tuple[float, str] | None:
+def _best_reusable(candidates: list[tuple[str, dict]], prompt: str, model: str | None,
+                   folder: str | None) -> str | None:
+    """The worker that fits best: the same model and folder first, then the most similar earlier work, then the most
+    recently used."""
+
     if not candidates:
         return None
     scored = sorted(
-        ((similarity(prompt, lab.get("prompts", [])), -float(lab.get("usedAt", 0)), run_id)
-         for run_id, lab in candidates),
+        ((lab.get("model") == model and lab.get("folder") == folder, similarity(prompt, lab.get("prompts", [])),
+          float(lab.get("usedAt", 0)), run_id) for run_id, lab in candidates),
         reverse=True,
     )
-    return scored[0][0], scored[0][2]
+    return scored[0][3]
 
 
 def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
@@ -254,15 +292,12 @@ def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None
 def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
                    fresh: bool = False, once: bool = False, limit: int = PANE_LIMIT,
                    sleep=time.sleep, clock=time.monotonic, poll_seconds: float = POLL_SECONDS) -> tuple[str, bool]:
-    """The Lab that takes `prompt`: in this session's Task, or its continuation Task once this one is full.
-    - While the Task has room (< `limit`): reuses a similar finished delegated Lab (same runtime, model, folder),
-      otherwise opens a new Lab.
-    - When the Task is full (>= `limit`):
-      (1) reuses the most similar idle delegated Lab in this Task (same runtime+model+folder first, else same runtime);
-      (2) if none is idle, opens the Lab in the Task's continuation "Title (n)" that has room (`task_with_room`),
-          creating one only when none has room.
-    User-opened Labs and terminals are never reused. `once` always opens a new Lab (in a continuation Task if full) and `wait`
-    closes it after its answer. Answers (runId, reused)."""
+    """The worker terminal that takes `prompt`, as (runId, reused).
+    - Unless `fresh` or `once`: reuses an idle worker terminal of the same runtime (see `_reusable_from_rows`), in
+      this Task or a continuation, however full the Task is and however different the work.
+    - Only when none is idle: opens a new terminal in this Task while it has room (< `limit`), else in its
+      continuation "Title (n)" that has room (`task_with_room`), creating one only when none has room.
+    User-opened sessions are never reused. `once` always opens a new terminal and `wait` closes it after its answer."""
 
     if runtime not in RUNTIMES:
         raise WorkerError(f"--runtime takes one of {', '.join(RUNTIMES)}")
@@ -271,37 +306,23 @@ def start_or_reuse(context: dict[str, str], runtime: str, prompt: str, folder: s
     place = str(Path(folder).resolve()) if folder else None
     with _Registry(_registry_path(context)) as registry:
         rows = _list_rows(context)
-        full = _task_pane_count(rows, context["task"]) >= limit
-        if not once:
-            exact = _reusable_from_rows(rows, context["task"], registry, runtime, model, place, runtime_only=False)
-            best_exact = _best_reusable(exact, prompt)
-            chosen = None
-            if not fresh and best_exact and best_exact[0] >= SIMILAR_AT:
-                chosen = best_exact[1]
-            elif full and not fresh:
-                if best_exact:
-                    chosen = best_exact[1]
-                else:
-                    same_rt = _reusable_from_rows(rows, context["task"], registry, runtime, model, place,
-                                                  runtime_only=True)
-                    best_rt = _best_reusable(same_rt, prompt)
-                    if best_rt:
-                        chosen = best_rt[1]
+        if not once and not fresh:
+            chosen = _best_reusable(_reusable_from_rows(rows, registry, runtime, model, place), prompt, model, place)
             if chosen:
-                send(context, chosen, prompt, sleep=sleep, clock=clock)
+                send(context, chosen, prompt, sleep=sleep, clock=clock, lab=registry.labs.get(chosen))
                 registry.note(chosen, runtime, model, place, prompt)
                 return chosen, True
-        # A full Task with no idle delegated Lab to reuse: open in its continuation Task that has room, creating one
-        # only when none does, instead of waiting for a pane to free up.
+        full = _task_pane_count(rows, context["task"]) >= limit
         task = task_with_room(context, limit) if full else context["task"]
         run_id = _open(context, runtime, prompt, place, model, task=task)
         registry.note(run_id, runtime, model, place, prompt, once=once)
         return run_id, False
 
+
 def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None,
           task: str | None = None) -> str:
     args = ["task", "run", "--project", context["project"], "--task", task or context["task"],
-            "--runtime", f"lab-{runtime}", "--prompt-file", "-", "--submit"]
+            "--runtime", runtime, "--prompt-file", "-", "--submit"]
     if folder:
         args += ["--folder", folder]
     if model:
@@ -309,43 +330,49 @@ def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None
     result = _ade(context, args, stdin=prompt)
     run_id = ((result or {}).get("resolved") or {}).get("runId") if isinstance(result, dict) else None
     if not run_id:
-        raise WorkerError("The app opened no Lab.")
+        raise WorkerError("The app opened no worker terminal.")
     return str(run_id)
 
 
-def lab_row(context: dict[str, str], run_id: str) -> dict | None:
-    rows = _ade(context, ["session", "list", "--project", context["project"]])
-    for row in rows if isinstance(rows, list) else []:
-        if isinstance(row, dict) and row.get("lab") and row.get("runId") == run_id:
-            return row
-    return None
+def worker_row(context: dict[str, str], run_id: str, lab: dict | None = None) -> dict | None:
+    """The open session `run_id` started (a worker terminal, or a Lab an older worker opened)."""
+
+    if lab is None:
+        try:
+            with _Registry(_registry_path(context)) as registry:
+                lab = dict(registry.labs.get(run_id) or {})
+        except OSError:
+            lab = {}
+    return _row_for(_list_rows(context), run_id, lab)
+
 
 
 def send(context: dict[str, str], run_id: str, prompt: str, timeout: float = 30.0,
-         sleep=time.sleep, clock=time.monotonic) -> str:
-    """Type a follow-up into the same open Lab and submit it; its earlier turns stay in context. Returns once the
-    Lab shows the new turn (working, or a different answer), so a following `wait` never takes the previous answer."""
+         sleep=time.sleep, clock=time.monotonic, lab: dict | None = None) -> str:
+    """Type a follow-up into the same open worker terminal and submit it; its earlier turns stay in context. Returns
+    once it shows the new turn (working, or a different answer), so a following `wait` never takes the previous
+    answer. `lab` is the registry entry when the caller already holds the registry lock."""
 
     if not prompt.strip():
         raise WorkerError("The prompt is empty.")
-    row = lab_row(context, run_id)
+    row = worker_row(context, run_id, lab)
     session = (row or {}).get("sessionId")
     if not session:
-        raise WorkerError("That Lab is not open in this Project; start a new one.")
+        raise WorkerError("That worker is not open in this Project; start a new one.")
     before = (row or {}).get("reply")
     _ade(context, ["session", "send", "--project", context["project"], "--session", str(session),
                    "--prompt-file", "-", "--submit", "--wait-seconds", "30"], stdin=prompt)
     began = clock()
     while clock() - began < timeout:
-        now = lab_row(context, run_id) or {}
+        now = worker_row(context, run_id, lab) or {}
         if now.get("state") != "idle" or now.get("reply") != before:
             return str(run_id)
         sleep(1.0)
-    raise WorkerError("The follow-up was typed but the Lab shows no new turn; look at the Lab.")
+    raise WorkerError("The follow-up was typed but the worker shows no new turn; look at its terminal.")
 
 
 def full_reply(context: dict[str, str], row: dict) -> str:
-    """The Lab's whole last answer through `session read`; the row's own `reply` (cut by the list at about 12,000
+    """The worker's whole last answer through `session read`; the row's own `reply` (cut by the list at about 12,000
     characters) when the app has no such command yet or the read gives nothing."""
 
     listed = str(row.get("reply") or "")
@@ -360,14 +387,15 @@ def full_reply(context: dict[str, str], row: dict) -> str:
     if not isinstance(whole, str) or not whole.strip():
         return listed
     if read.get("replyTruncated"):
-        print("The Lab's answer is longer than the app returns; its end is cut (read the rest in the Lab).",
+        print("The worker's answer is longer than the app returns; its end is cut (read the rest in its terminal).",
               file=sys.stderr)
     return whole
 
 
 def close_if_once(context: dict[str, str], run_id: str, row: dict) -> bool:
-    """Closes the Lab when `start --once` opened it, now that its answer is in hand. A failed close is only reported:
-    the answer is still returned and the Lab stays open (and marked one-off) for the next `wait` or the user."""
+    """Closes the worker when `start --once` opened it, now that its answer is in hand; every other worker stays open
+    and idle for its next turn. A failed close is only reported: the answer is still returned and the worker stays
+    open (and marked one-off) for the next `wait` or the user."""
 
     try:
         with _Registry(_registry_path(context)) as registry:
@@ -379,23 +407,23 @@ def close_if_once(context: dict[str, str], run_id: str, row: dict) -> bool:
             registry.labs.pop(run_id, None)
         return True
     except (WorkerError, OSError, subprocess.SubprocessError) as error:
-        print(f"The one-off Lab stays open (close it in the app): {error}", file=sys.stderr)
+        print(f"The one-off worker stays open (close it in the app): {error}", file=sys.stderr)
         return False
 
 
 def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep, clock=time.monotonic) -> str:
-    """The Lab's whole answer once a turn ends; a pending question is reported once and waited out. A one-off Lab
-    (`start --once`) is closed right after its answer is read."""
+    """The worker's whole answer once a turn ends; a pending question is reported once and waited out. A one-off
+    worker (`start --once`) is closed right after its answer is read; any other stays open and idle."""
 
     began = clock()
     missing_since: float | None = None
     told = ""
     while clock() - began < timeout:
-        row = lab_row(context, run_id)
+        row = worker_row(context, run_id)
         if row is None:
             missing_since = missing_since if missing_since is not None else clock()
             if clock() - missing_since >= GONE_AFTER_SECONDS:
-                raise WorkerError("The Lab is no longer open in this Task.")
+                raise WorkerError("The worker is no longer open in this Project.")
         else:
             missing_since = None
             if row.get("state") == "idle" and row.get("reply"):
@@ -404,32 +432,32 @@ def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep,
                 return reply
             attention = (row.get("attention") or {}).get("text") if row.get("state") == "waiting" else ""
             if attention and attention != told:
-                print(f"The Lab waits for an answer (answer it in the Lab or the CEO Room): {attention}",
+                print(f"The worker waits for an answer (answer it in its terminal or the CEO Room): {attention}",
                       file=sys.stderr)
                 told = attention
         sleep(POLL_SECONDS)
-    raise WorkerError(f"No answer within {int(timeout)} seconds; the Lab keeps working (run wait again).")
+    raise WorkerError(f"No answer within {int(timeout)} seconds; the worker keeps working (run wait again).")
 
 
 def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="moru-hook worker", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="action", required=True)
-    begin = sub.add_parser("start", help="open a Lab with the prompt and print its runId")
+    begin = sub.add_parser("start", help="give the prompt to an idle worker terminal, or open one, and print its runId")
     begin.add_argument("--runtime", required=True, choices=RUNTIMES)
     begin.add_argument("--prompt-file", required=True, help="a file, or - for stdin")
-    begin.add_argument("--folder", help="a folder inside the Project for the Lab to work in")
-    begin.add_argument("--model", help="the Lab's model, e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon-high")
-    begin.add_argument("--fresh", action="store_true", help="open a new Lab instead of reusing a finished one")
+    begin.add_argument("--folder", help="a folder inside the Project for the worker to work in")
+    begin.add_argument("--model", help="the worker's model, e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon-high")
+    begin.add_argument("--fresh", action="store_true", help="open a new worker terminal instead of reusing an idle one")
     begin.add_argument("--once", action="store_true",
-                       help="a one-off Lab (a check, an analysis): always new, never reused, closed once wait returns "
+                       help="a one-off worker (a check, an analysis): always new, never reused, closed once wait returns "
                             "its answer")
-    follow = sub.add_parser("wait", help="print the Lab's answer once it ends a turn")
+    follow = sub.add_parser("wait", help="print the worker's answer once it ends a turn")
     follow.add_argument("--run", required=True)
     follow.add_argument("--timeout", type=float, default=3600.0)
-    more = sub.add_parser("send", help="give the same open Lab a follow-up (cheaper than a new Lab)")
+    more = sub.add_parser("send", help="give the same open worker a follow-up (cheaper than a new one)")
     more.add_argument("--run", required=True)
     more.add_argument("--prompt-file", required=True, help="a file, or - for stdin")
-    look = sub.add_parser("status", help="print the Lab's session row")
+    look = sub.add_parser("status", help="print the worker's session row")
     look.add_argument("--run", required=True)
     args = parser.parse_args(argv)
     try:
@@ -450,7 +478,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         elif args.action == "wait":
             print(wait(context, args.run, args.timeout))
         else:
-            print(json.dumps(lab_row(context, args.run), ensure_ascii=False))
+            print(json.dumps(worker_row(context, args.run), ensure_ascii=False))
     except (WorkerError, OSError, subprocess.SubprocessError) as error:
         print(f"moru-hook worker: {error}", file=sys.stderr)
         return 1

@@ -1,4 +1,4 @@
-"""Inside the Moru app, delegated agents open as visible Labs: what the pre-tool gate refuses and lets through."""
+"""Inside the Moru app, delegated agents open as visible agent terminals: what the pre-tool gate refuses and lets through."""
 
 from __future__ import annotations
 
@@ -140,7 +140,7 @@ class VisibleWorkerGateTests(unittest.TestCase):
                 code, out = _decide(payload)
             self.assertEqual(0, code)
             self.assertEqual("deny", _decision_of(out))
-            self.assertIn("visible Lab", _reason(out))
+            self.assertIn("visible agent terminal", _reason(out))
             outside = {**base, "MORU_SESSION_ID": "", "MORU_ADE_BIN": ""}
             with patch.dict(os.environ, outside, clear=False):
                 _, plain = _decide(payload)

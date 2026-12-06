@@ -32,7 +32,7 @@ _BASELINE_COMMAND_RE = re.compile(
     r"(?:workflow\.py.*route|workflow\s+route).*triage.*(?:--advisory|--request-classified)"
 )
 _EDIT_TOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit"
-# Subagent tools reach the gate so a Moru app session opens them as visible Labs (moru_visible_workers).
+# Subagent tools reach the gate so a Moru app session opens them as visible agent terminals (moru_visible_workers).
 _SUBAGENT_TOOL_MATCHER = "Agent|Task|Workflow"
 _PRETOOL_GATE_MATCHER = f"{_EDIT_TOOL_MATCHER}|Bash|{_SUBAGENT_TOOL_MATCHER}"
 _CONTINUATION_POST_TOOL_MATCHER = f"{_EDIT_TOOL_MATCHER}|Bash"

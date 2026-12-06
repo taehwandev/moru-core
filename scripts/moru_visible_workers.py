@@ -1,4 +1,4 @@
-"""Inside the Moru app, delegated agents open as visible Labs instead of hidden processes.
+"""Inside the Moru app, delegated agents open as visible agent terminals instead of hidden processes.
 
 owner: VisibleWorkers; allowed imports: Python stdlib only;
 forbidden imports: workflow mutators, subprocess execution, network;
@@ -9,7 +9,7 @@ verification: python3 -m unittest tests.test_moru_visible_workers.
 A session the Moru app started carries MORU_SESSION_ID and MORU_ADE_BIN. There, an in-process subagent
 (Claude's Agent/Task/Workflow tools, Codex's spawn_agent family, AGY's invoke_subagent/run_subagent) or an agent CLI sent to the background (`agy -p … &`, `nohup codex exec …`,
 Bash run_in_background) would run where the user cannot see it, so the gate refuses it and names
-`moru-hook worker start`, which opens the same work as a Lab window in the session's own Task.
+`moru-hook worker start`, which opens the same work as an agent terminal in the session's own Task (or gives it to an idle one it opened).
 The same holds when the agent CLI sits inside a script the backgrounded command runs (`zsh run.sh neon &`,
 `./write.sh brief.md` with run_in_background): the script file is read and checked the same way.
 MORU_ALLOW_BACKGROUND_AGENTS=1 lifts the rule for a run the user asked to keep hidden.
@@ -86,7 +86,7 @@ def _scripts_run_agents(command: str, cwd: Path) -> bool:
 
 
 def _worker() -> str:
-    """The Lab worker as a command that runs with any installed launcher (``moru-hook worker`` needs a fresh one)."""
+    """The worker as a command that runs with any installed launcher (``moru-hook worker`` needs a fresh one)."""
 
     return f"python3 {Path(__file__).resolve().parent / 'agent_lab_worker.py'}"
 
@@ -94,18 +94,18 @@ def _worker() -> str:
 def _message(what: str) -> str:
     run = _worker()
     return (
-        f"{what} would run hidden from the Moru app. Open it as a visible Lab in this Task instead: "
+        f"{what} would run hidden from the Moru app. Open it as a visible agent terminal in this Task instead: "
         f"`{run} start --runtime <claude|codex|agy|grok> --prompt-file <file|-> [--folder <dir>] [--once]` "
-        f"prints its runId; `{run} wait --run <runId>` returns its whole answer (and closes a `--once` Lab: use "
+        f"prints its runId; `{run} wait --run <runId>` returns its whole answer (and closes a `--once` worker: use "
         "`--once` for a one-off check or analysis that gets no follow-up); until the work is fully done, give the "
-        f"same Lab its follow-ups with `{run} send --run <runId> --prompt-file <file|->` (a continued session costs "
+        f"same worker its follow-ups with `{run} send --run <runId> --prompt-file <file|->` (a continued session costs "
         "less than a new one). "
         "Use MORU_ALLOW_BACKGROUND_AGENTS=1 only when the user asks for a hidden run."
     )
 
 
 def applies(environ: Mapping[str, str]) -> bool:
-    """True inside a Moru app session that can open Labs, unless the user lifted the rule."""
+    """True inside a Moru app session that can open worker terminals, unless the user lifted the rule."""
 
     return (bool(environ.get("MORU_SESSION_ID", "").strip()) and bool(environ.get("MORU_ADE_BIN", "").strip())
             and environ.get("MORU_ALLOW_BACKGROUND_AGENTS") != "1")
