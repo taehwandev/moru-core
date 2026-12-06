@@ -48,6 +48,9 @@ def try_native() -> int | None:
 
 
 def main() -> int:
+    if os.environ.get(NATIVE_ATTEMPT) == "1":
+        # Tell the outer direct invocation to run its own Python fallback.
+        return 125
     if not MANIFEST.exists():
         print(f"missing manifest: {MANIFEST}", file=sys.stderr)
         return 1
@@ -122,8 +125,5 @@ def git_head(source_root: Path) -> str:
 
 
 if __name__ == "__main__":
-    if __package__ == "" and os.environ.get(NATIVE_ATTEMPT) == "1":
-        # The native alias declined and re-entered through the Python launcher.
-        raise SystemExit(125)
     native_code = try_native() if __package__ is None else None
     raise SystemExit(main() if native_code is None else native_code)
