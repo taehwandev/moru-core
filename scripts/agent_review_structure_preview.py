@@ -44,6 +44,17 @@ def structure_review_preview(project: Path) -> list[str]:
     warnings = structure.get("warnings") or []
     if not failures and not warnings and changed_count <= DEFAULT_CHANGED_PATH_LIMIT:
         return []
+    reply = NativeProbe.request("--completion-probe", "structure-report", {
+        "mode": "advisory",
+        "changed_count": changed_count,
+        "path_limit": DEFAULT_CHANGED_PATH_LIMIT,
+        "item_limit": PREVIEW_ITEM_LIMIT,
+        "failures": failures,
+        "warnings": warnings,
+    })
+    lines = reply.get("lines") if reply else None
+    if isinstance(lines, list) and all(isinstance(line, str) for line in lines):
+        return lines
     return _advisory_lines(changed_count, failures, warnings)
 
 

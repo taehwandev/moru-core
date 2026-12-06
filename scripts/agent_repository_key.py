@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 from support.git_read_scope import stable_read
@@ -57,7 +58,7 @@ def repository_key(project: Path) -> str:
 
 
 def _repository_key(project: Path) -> str:
-    fast = _fast_git_common_dir(project)
+    fast = _fast_git_common_dir(project) if shutil.which("git") else None
     if fast is not None:
         return hashlib.sha256(fast.encode("utf-8")).hexdigest()[:24]
     try:

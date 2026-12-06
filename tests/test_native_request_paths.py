@@ -137,9 +137,13 @@ class NativeRequestPathTests(unittest.TestCase):
 
     def test_complex_request_grammar_and_environment_keep_python_replay(self):
         spaced = self.project_at("with spaces")
-        requests = [f"'{spaced}'", f'"{spaced}"', str(spaced).replace(" ", "\\ "),
-            "$MORU_NATIVE_PATH_TEST", f"`{self.target}`", f"x\u00a0{self.target}",
-            f"x\x1c{self.target}", "~definitely_missing_moru_native_path_user"]
+        native_requests = [f"'{spaced}'", f'"{spaced}"', str(spaced).replace(" ", "\\ "),
+                           f"`{self.target}`", "$MORU_NATIVE_PATH_TEST"]
+        for request in native_requests:
+            with self.subTest(request=request):
+                self.parity(request)
+        requests = [f"x\u00a0{self.target}", f"x\x1c{self.target}",
+                    "~definitely_missing_moru_native_path_user"]
         for request in requests:
             with self.subTest(request=request):
                 self.assertEqual(result(self.call(request, backend="python")), result(self.call(request)))

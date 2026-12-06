@@ -238,7 +238,7 @@ class NativePretoolFileTests(unittest.TestCase):
             try:
                 for alias in ("claude-pretool-gate", "codex-pretool-gate"):
                     with self.subTest(name=name, alias=alias):
-                        command = name + " verify"
+                        command = "./" + name + " verify"
                         baseline = invoke(self.launcher, self.base, self.project, alias,
                                           request(self.project, command), backend="python")
                         self.assertTrue(baseline.stdout, "fixture must exercise the launcher policy")
@@ -298,7 +298,7 @@ class NativePretoolFileTests(unittest.TestCase):
         (self.project / "cat").symlink_to(self.launcher)
         for alias in ("claude-pretool-gate", "codex-pretool-gate"):
             with self.subTest(alias=alias):
-                payload = request(other, "cat verify")
+                payload = request(other, "./cat verify")
                 baseline = invoke(self.launcher, self.base, self.project, alias, payload, backend="python")
                 native = invoke(self.launcher, self.base, self.project, alias, payload)
                 self.assertTrue(baseline.stdout)

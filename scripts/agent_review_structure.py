@@ -15,7 +15,7 @@ from agent_review_generated_attrs import (
     linguist_generated_path,
 )
 from agent_android_action_boundary import AndroidActionBoundary
-from agent_command_runtime import run_command as review_runtime_command
+from agent_command_runtime import clean_output, run_command as review_runtime_command
 from agent_review_purpose import (
     GENERIC_PACKAGE_PARTS,
     MAX_PUBLIC_TOP_LEVEL_OWNERS,
@@ -1275,6 +1275,8 @@ def _batch_git_show_head(project: Path, candidates: list[str]) -> tuple[list[str
     """Read multiple HEAD:<path> blobs in one git cat-file --batch subprocess."""
     import subprocess
 
+    if any("\n" in path for path in candidates):
+        return None
     stdin_bytes = "".join(f"HEAD:{path}\n" for path in candidates).encode("utf-8")
     try:
         done = subprocess.run(
@@ -1317,9 +1319,9 @@ def _batch_git_show_head(project: Path, candidates: list[str]) -> tuple[list[str
         try:
             text = blob.decode("utf-8")
         except UnicodeDecodeError:
-            text = blob.decode("utf-8", errors="replace")
+            return None
         paths.append(path)
-        sources.append(text.splitlines())
+        sources.append(clean_output(text).splitlines())
     return paths, sources
 
 

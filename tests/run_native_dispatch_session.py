@@ -14,6 +14,15 @@ import tempfile
 def main():
     if sys.argv[1:3] != ['-m', 'unittest']:
         raise SystemExit('expected -m unittest followed by test selectors')
+    # Hosted and local shells differ in their site hooks and macOS bootstrap
+    # encoding. Exercise the same known profile before Python initializes.
+    cf_encoding = '__CF_USER_TEXT_ENCODING'
+    missing_encoding = sys.platform == 'darwin' and not os.environ.get(cf_encoding)
+    if not sys.flags.no_site or missing_encoding:
+        bootstrap = dict(os.environ)
+        if missing_encoding:
+            bootstrap[cf_encoding] = f'0x{os.getuid():X}:0x0:0x0'
+        os.execve(sys.executable, [sys.executable, '-S', '-B', *sys.argv], bootstrap)
     root = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(root / 'scripts'), str(root / 'tests')]
     safe = {'PYTHONUTF8', 'PYTHONCOERCECLOCALE', 'PYTHONDONTWRITEBYTECODE', 'PYTHONNOUSERSITE'}

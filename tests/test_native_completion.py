@@ -1820,7 +1820,7 @@ class NativeCompletionTests(unittest.TestCase):
         self.assertEqual(["a.py", "a.py", "a.py:1", "tests/test_example.py"],
                          [message.split(" ", 1)[0] for message in reference["failures"]])
         self.assertIn("per-file addition limit is 6", reference["failures"][-1])
-        self.assertTrue(reference["warnings"][0].startswith("b.py "))
+        self.assertIn("b.py is not valid UTF-8; manual structure review required", reference["warnings"])
 
     def test_structure_brace_declarations_match_legacy_grammar(self):
         path = Path("source.ts")
@@ -3664,7 +3664,7 @@ class NativeCompletionTests(unittest.TestCase):
                             self.assertEqual(rejected, run.evidence.read_bytes() if run.evidence.exists() else None)
                             self.assertEqual(before[1], path.read_bytes())
 
-    def test_legacy_local_settlement_launcher_needs_git_but_no_python_or_registry(self):
+    def test_legacy_local_settlement_launcher_requires_completed_binding_and_effect(self):
         def git(*args):
             return subprocess.run(["git", "-C", str(self.project), *args], check=True,
                                   capture_output=True, text=True, env=self.env, timeout=5).stdout.strip()
@@ -3680,7 +3680,10 @@ class NativeCompletionTests(unittest.TestCase):
         run = self.project / ".moru" / "runs" / ("a" * 32)
         run.mkdir(parents=True)
         evidence = run / "preflight.json"
-        evidence.write_bytes(b"{}\n")
+        envelope = {"authority": "envelope", "schema_valid": True,
+                    "failures": [], "effective_effect": "read"}
+        preflight = {"route": {"request_classification": {"intent_envelope": envelope}}}
+        evidence.write_text(json.dumps(preflight))
         receipt = run / "pending-publication.json"
         checkpoint = "publication.commit"
         integration = "publication.integrate/main"
@@ -3706,6 +3709,20 @@ class NativeCompletionTests(unittest.TestCase):
             self.assertEqual(expected, launcher(action))
             self.assertEqual(before, receipt.read_bytes())
 
+        refused("publication settlement requires an exact completed run for this project")
+        from agent_run_registry import register_run, transition_run
+
+        with patch.dict(os.environ, self.env, clear=True):
+            register_run(self.project, evidence, {"command": "commit"}, {"request": "fixture"})
+            refused("publication settlement requires an exact completed run for this project")
+            transition_run(self.project, evidence, "completed")
+        refused("publication checkpoint is outside the run's admitted effect")
+        envelope["effective_effect"] = "git_write"
+        evidence.write_text(json.dumps(preflight))
+        record = json.loads(before)
+        record["evidence_sha256"] = hashlib.sha256(evidence.read_bytes()).hexdigest()
+        receipt.write_text(json.dumps(record))
+        before = receipt.read_bytes()
         refused("local integration requires a bound staged-content proof", integration)
         refused("HEAD has not advanced from the finished commit base")
         file.write_text("reviewed\n")
@@ -3723,7 +3740,6 @@ class NativeCompletionTests(unittest.TestCase):
         self.assertNotIn("local_delivery", record)
         self.assertEqual(f"HEAD {head} descends from {base}", record["items"][0]["observation"])
         self.assertEqual("pending", record["items"][1]["state"])
-        self.assertFalse((self.project / ".moru" / "run-registry.json").exists())
 
     def test_pending_publication_partition_preserves_admitted_effect_and_original_items(self):
         opaque = object()

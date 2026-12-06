@@ -938,7 +938,7 @@ class NativeDocTranscriptTests(unittest.TestCase):
                 "read-delivery-manifest", {"path": str(evidence.parent)})))
 
     def test_both_delivery_callers_use_native_manifest_after_admission(self):
-        action_cases = ("_deliver", "_compaction")
+        action_cases = ("_deliver", "_closeout")
         for name in action_cases:
             with self.subTest(caller=name):
                 fixture = delivery_fixtures.DeliveryTests()

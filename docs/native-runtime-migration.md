@@ -6,13 +6,13 @@ type: ai-generated
 
 # Native runtime migration inventory
 
-Track **72 execution units**: **33 primary runtime units plus 39 ancillary
+Track **73 execution units**: **33 primary runtime units plus 40 ancillary
 direct CLIs**. Preserve the original 56 row IDs. Units 65 and 66 track the app
 worker and headless sub-run CLIs. The exact current main-guard
 coverage check found additional owned entrypoints, now appended as 57–64;
 their Python sources were already included in the full migration Goal.
 Units 67–72 cover the Grok hook and status line, context bundle and finish
-status, visible Lab worker CLI, and Claude scope firewall.
+status, visible Lab worker CLI, and Claude scope firewall. Unit 73 covers the unified Claude prompt hook.
 At baseline
 `1a61f4be`, the stable launcher exposed 45 alias names backed by 28 distinct
 Python entry scripts. Add one common launcher and the checkout-identity unit:
@@ -75,8 +75,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 51 of 72 units. Fifty
-are partial and one needs revalidation. Another 20 are planned and one has an
+The ledger records native implementation coverage for 51 of 73 units. Fifty
+are partial and one needs revalidation. Another 21 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -202,7 +202,7 @@ and compatibility remain Python; these helpers add no inventory unit.
 
 ## Ancillary direct CLI coverage
 
-These 39 entries include
+These 40 entries include
 tools now exposed through installed aliases. The full Goal selects all owned
 implementations for conversion. Their existing runtime effects still need the
 appropriate invocation authority; the migration does not authorize device
@@ -250,6 +250,8 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 70 | `scripts/agent_finish_status.py` | Direct Python CLI | Python retained | Read and render project finish evidence for the selected run. |
 | 71 | `scripts/agent_lab_worker.py` | worker; direct Python CLI | Python retained | Open, reuse, send to and observe visible Lab sessions through the existing app boundary. |
 | 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Python retained | Enforce the existing write scope, path restrictions and verdict contract. |
+
+| 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Python retained | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |
 
 ## Delivery order
 

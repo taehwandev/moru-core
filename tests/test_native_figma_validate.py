@@ -1178,14 +1178,17 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
             self.assertEqual(result(expected), result(self.call(args, PATH=str(self.empty_path))))
 
     def test_surrogate_and_exception_boundaries_defer_without_partial_output(self):
-        cases = [b'"\\ud800"']
-        for value in ([], {}):
-            payload = _valid_v4_summary()
-            payload["assetCandidates"] = [{"id": value}]
-            cases.append(json.dumps(payload).encode())
-        for content in cases:
-            self.summary.write_bytes(content)
-            self.assert_deferred([str(self.summary)])
+        args = [str(self.summary)]
+        self.summary.write_bytes(b'"\\ud800"')
+        self.assert_deferred(args)
+        for bad_id in ([], {}):
+            with self.subTest(bad_id=bad_id):
+                payload = _valid_v4_summary()
+                payload["assetCandidates"] = [{"id": bad_id}]
+                self.summary.write_text(json.dumps(payload))
+                expected = self.call(args, backend="python")
+                self.assertEqual(1, expected.returncode)
+                self.assertEqual(result(expected), result(self.call(args, PATH=str(self.empty_path))))
 
     def assert_deferred(self, args):
         expected = self.call(args, backend="python")

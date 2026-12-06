@@ -157,7 +157,10 @@ def check_retention_report(native, entry, base, project, env):
         apply = invoke("--keep=0", "--apply", MORU_HOOK_SOFT_FAIL=soft)
         assert (apply.returncode, apply.stdout) == (127, b""), apply
     relative = invoke("--project", ".")
-    assert (relative.returncode, relative.stdout) == (127, b""), relative
+    expected_relative = (b"runs: .moru/runs\n"
+                         b"finished: 2  unfinished: 0  abandoned: 0  orphaned: 0\n"
+                         b"keeping the newest 2 finished; removable: 0\nnothing to remove\n")
+    assert (relative.returncode, relative.stdout, relative.stderr) == (0, expected_relative, b""), relative
     after = snapshot()
     assert set(before) == set(after)
     for name, (metadata, body) in before.items():

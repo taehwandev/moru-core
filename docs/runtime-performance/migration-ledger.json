@@ -20,7 +20,8 @@
       61,
       67,
       68,
-      72
+      72,
+      73
     ],
     "state_and_observability": [
       6,
@@ -1005,9 +1006,29 @@
       "entry_aliases": "Opt-in Claude PreToolUse hook",
       "remaining": "Port existing opt-in write scope and path checks, preserving verdicts and failures.",
       "verification": {}
+    },
+    {
+      "id": "scripts/claude_prompt_hook.py",
+      "inventory_id": 73,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "claude-prompt-hook; direct Python CLI",
+      "remaining": "Port combined advisory routing and mailbox delivery while preserving each callback's behavior.",
+      "verification": {}
     }
   ],
   "unmigrated_python_sources": [
+    "scripts/agent_doc_delivery_guard.py",
+    "scripts/agent_exhaustive_scope.py",
+    "scripts/agent_goal_usage.py",
+    "scripts/agent_incremental_finish.py",
+    "scripts/agent_input_normalizer.py",
+    "scripts/agent_lead_delegate.py",
+    "scripts/agent_lead_keyword.py",
+    "scripts/agent_shared_memory_bridge.py",
+    "scripts/claude_bash_plain_readers.py",
+    "scripts/claude_prompt_hook.py",
+    "scripts/figma-handoff/figma_nodes_batch.py",
     "scripts/agent_context_bundle.py",
     "scripts/agent_finish_status.py",
     "scripts/agent_lab_worker.py",

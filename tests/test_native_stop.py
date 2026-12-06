@@ -162,6 +162,7 @@ class NativeStopTests(unittest.TestCase):
         other.mkdir()
         (other / ".moru").mkdir()
         markers(other, closed=False)
+        (other / ".moru/claude-pretool-gate/synthetic-stop.edited").touch()
         index = self.base / "state/claude-session-projects/synthetic-stop"
         index.parent.mkdir(parents=True)
         index.write_text(str(other) + "\n")

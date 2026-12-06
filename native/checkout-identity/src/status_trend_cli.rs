@@ -50,7 +50,8 @@ impl StatusOptions<'_> {
                 "[-h]",
                 "[--project PROJECT]",
                 "[--validate]",
-                "[--efficiency-trends]",
+                "[--efficiency-trends | --goal-usage ROLLOUT]",
+                "[--work-type {unknown,fix,feature,refactor,review,validation}]",
                 "[--all-projects]",
                 "[--workspace-root WORKSPACE_ROOT]",
                 "[--month MONTH]",
@@ -66,6 +67,14 @@ impl StatusOptions<'_> {
                 (
                     "--efficiency-trends",
                     "report content-free run efficiency and cohort trends",
+                ),
+                (
+                    "--goal-usage ROLLOUT",
+                    "report aggregate Codex Goal turn usage from one local rollout",
+                ),
+                (
+                    "--work-type {unknown,fix,feature,refactor,review,validation}",
+                    "operator-supplied cohort for --goal-usage",
                 ),
                 (
                     "--all-projects",

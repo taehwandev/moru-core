@@ -178,15 +178,11 @@ def _deliver(payload: dict, evidence: Path, read_in_context, closeout: bool, *, 
         # A reuse proof carries no time; compaction may have evicted it.
         reuse = {} if plan["had_previous"] else required_doc_reuse(evidence)
         reused = set(reuse.get("reused") or [])
-        takeaway_note = ""
-        compacted = bool(reused) and _compacted_before(transcript)
-        if compacted:
-            takeaways = list(reuse.get("takeaways") or [])
-            if takeaways:
-                # Replay compact recorded takeaways instead of re-dumping up to 9KB of full markdown.
-                takeaway_note = _format_reused_takeaways(takeaways)
-            else:
-                reused = set()
+        takeaways = list(reuse.get("takeaways") or []) if reused else []
+        # The native delivery path already checks compaction for plain reuse.
+        # Only read it here when the outcome can require Python takeaway rendering.
+        compacted = _compacted_before(transcript) if takeaways else None
+        takeaway_note = _format_reused_takeaways(takeaways) if compacted else ""
         if agy and not takeaway_note:
             from support.native_doc_transcript import agy_prepared_delivery
 
@@ -194,6 +190,10 @@ def _deliver(payload: dict, evidence: Path, read_in_context, closeout: bool, *, 
                                          MAX_INLINE_DOC_BYTES, MAX_DELIVERY_BYTES, reused=reused)
             if text is not None:
                 return text
+        if compacted is None:
+            compacted = bool(reused) and _compacted_before(transcript)
+        if compacted and not takeaways:
+            reused = set()
         docs = [doc for doc in docs if doc not in reused]
         texts = _read_docs(rules, docs)
         read = (read_in_context or _read_in_context)(transcript, rules, texts)

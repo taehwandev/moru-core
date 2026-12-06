@@ -125,7 +125,7 @@ class NativeWorkspaceDiscoveryTests(unittest.TestCase):
         self.assertEqual(["registry", "cwd", "workspace_group", "search_root"], chosen["sources"])
         self.assertEqual(["launch", "suite", "app", "sample-app", "desktop", "other"], chosen["aliases"])
         self.assertEqual(["registry alias or project name matched request", "current working directory is inside a project",
-            "workspace group member alias matched request", "workspace group alias matched request",
+            "workspace group alias matched request",
             "project marker found under configured search root", "candidate name appeared in request"], chosen["reasons"])
 
     def test_member_paths_expand_variables_home_relative_files_and_symlinks(self):
@@ -180,14 +180,15 @@ class NativeWorkspaceDiscoveryTests(unittest.TestCase):
                 self.write([group])
                 self.assertEqual(result(self.call(backend="python")), result(self.call()))
                 self.assertEqual(127, self.call(PATH=str(self.empty)).returncode)
-        # Python's any() does not lowercase unused aliases after an exact match.
+        # Alias deduplication also needs case folding after an exact group-name match.
         self.write([self.group(aliases=["ΟΣ"])])
-        self.parity()
+        self.assertEqual(result(self.call(backend="python")), result(self.call()))
+        self.assertEqual(127, self.call(PATH=str(self.empty)).returncode)
         self.write([self.group()])
         self.parity(str(self.web))
-        for request in ("'suite'", "ΟΣ"):
-            self.assertEqual(result(self.call(request, backend="python")), result(self.call(request)))
-            self.assertEqual(127, self.call(request, PATH=str(self.empty)).returncode)
+        self.parity("'suite'")
+        self.assertEqual(result(self.call("ΟΣ", backend="python")), result(self.call("ΟΣ")))
+        self.assertEqual(127, self.call("ΟΣ", PATH=str(self.empty)).returncode)
 
 
 if __name__ == "__main__":

@@ -37,6 +37,27 @@ fn descriptor_inventory_keeps_live_owned_fd_and_filters_stdio() {
 
 #[test]
 fn gate_spawn_closes_inherited_flock_without_closing_new_exec_error_pipe() {
+    // Concurrent test subprocesses can briefly inherit this process's lock
+    // between fork and exec, even though the descriptor is close-on-exec.
+    const ISOLATED: &str = "MORU_TEST_GUARDIAN_FLOCK_ISOLATED";
+    if std::env::var_os(ISOLATED).is_none() {
+        let test = concat!(
+            module_path!(),
+            "::gate_spawn_closes_inherited_flock_without_closing_new_exec_error_pipe"
+        );
+        let test = test.split_once("::").unwrap().1;
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(ISOLATED, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+        return;
+    }
     let f = Fixture::new();
     let path = f.0.join("execution.lock");
     let file = File::create(&path).unwrap();

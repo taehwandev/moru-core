@@ -19,11 +19,11 @@ class NativeMigrationLedgerTests(unittest.TestCase):
             if len(cells) == 5 and cells[0].isdigit():
                 expected[int(cells[0])] = cells[1].strip("`")
         units = self.ledger["units"]
-        self.assertEqual(72, len(expected))
+        self.assertEqual(73, len(expected))
         self.assertEqual(expected, {row["inventory_id"]: row["id"] for row in units})
         self.assertEqual(len(units), len({row["id"] for row in units}))
         self.assertEqual(33, sum(row["kind"] == "primary" for row in units))
-        self.assertEqual(39, sum(row["kind"] == "ancillary" for row in units))
+        self.assertEqual(40, sum(row["kind"] == "ancillary" for row in units))
         self.assertEqual(sorted(expected), sorted(n for wave in self.ledger["waves"].values() for n in wave))
 
     def test_each_direct_python_entrypoint_has_a_migration_unit(self):

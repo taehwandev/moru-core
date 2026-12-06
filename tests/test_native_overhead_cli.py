@@ -273,8 +273,7 @@ class NativeOverheadCliTests(unittest.TestCase):
             '{"hook":"start","timings":{"hook_total":NaN}}\n'
             '{"hook":"start","timings":{"hook_total":1}}\n'
         )
-        fallback=self.invoke(self.args())
-        self.assertEqual((127,b""),(fallback.returncode,fallback.stdout))
+        self.parity(self.args())
 
     def test_output_files_use_native_writer_in_reference_order(self):
         self.write(self.projects/"p/a.jsonl",[message("a")])

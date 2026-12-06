@@ -195,12 +195,13 @@ class NativeNextVerificationTests(unittest.TestCase):
         self.parity(self.fake_git(body='read path; if [ -n "$path" ]; then printf "\\377"; else printf "?? empty.py\\n"; fi'),
                     input_bytes=b"from-input.py\n", input_file=True, native=False)
 
-    def test_later_preflight_failure_rewinds_successful_git_input(self):
+    def test_invalid_preflight_keeps_native_verification_for_consumed_git_input(self):
         invalid = self.base / "invalid-preflight.json"
         invalid.write_text("{")
         binary = self.fake_git(body='read path; if [ -n "$path" ]; then printf "?? valid.py\\n"; else printf "\\377"; fi')
-        self.parity(binary, input_bytes=b"from-input.py\n", input_file=True, native=False,
-                    extra_args=("--evidence", str(invalid)), expected_code=0)
+        verification = self.parity(binary, input_bytes=b"from-input.py\n", input_file=True,
+                                   extra_args=("--evidence", str(invalid)), expected_code=0)
+        self.assertIsNone(verification)
 
     def test_unproven_python_encoding_defers(self):
         self.parity(self.fake_git(b"?? a.py\n"), native=False, utf8=False, locale="en_US.ISO8859-1")

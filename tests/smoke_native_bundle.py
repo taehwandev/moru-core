@@ -911,8 +911,10 @@ def smoke(archive):
                             "events.json": {"events": [{"event_type": "run.started"}]}}.items():
             (state / name).write_text(json.dumps(value))
         args = [str(entry), "agent-os-status", "--project", str(status_project)]
-        missing = subprocess.run(args, capture_output=True, env=env, cwd=status_project, timeout=8)
-        assert missing.returncode == 127 and not (state / ".state.lock.lock").exists(), missing
+        initial = subprocess.run(args, capture_output=True, env=env, cwd=status_project, timeout=8)
+        assert initial.returncode == 0 and not initial.stderr, initial
+        assert (state / ".state.lock.lock").is_file(), initial
+        assert json.loads(initial.stdout)["active_runs"] == 1, initial
         checks += 1
         for validated in (False, True):
             argv = [*args, *(["--validate"] if validated else [])]

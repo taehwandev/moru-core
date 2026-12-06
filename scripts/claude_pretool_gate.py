@@ -3500,6 +3500,8 @@ def decide_with_auto_start(payload: dict) -> int:
             except Exception as error:  # noqa: BLE001 - fall back to the first verdict
                 _gate_internal_error(error, "the automatic workflow start was skipped")
     if not run_id:
+        if code:
+            _learn_block(code)
         sys.stdout.write(buffer.getvalue())
         sys.stdout.flush()
         return verdict

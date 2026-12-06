@@ -8,7 +8,7 @@ use crate::{
     pending_publication_partition::PendingPublicationPartition,
     pending_publication_receipt::PendingPublicationReceipt,
     pending_publication_status::PendingPublicationStatus, pretool_guard::CallbackGuard,
-    python_encoding::PythonEncoding, python_json::ParseOutcome,
+    python_encoding::PythonEncoding, python_json::ParseOutcome, registry_read::RegistryRead,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -126,6 +126,35 @@ impl PendingPublicationCli {
         {
             return None;
         }
+        let binding = json!({
+            "state_dir": project.join(".moru").to_str()?,
+            "evidence_key": format!("{:x}", Sha256::digest(evidence.strip_prefix(&project).ok()?.to_str()?.as_bytes())),
+            "legacy_key": format!("{:x}", Sha256::digest(b".moru/preflight.json")),
+        });
+        let registry = project.join(".moru/run-registry.json");
+        let completed = match registry.symlink_metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            _ => RegistryRead::inspect("completed-binding", &binding)?.as_bool()?,
+        };
+        if !completed {
+            return Some(Self::settle_failure(
+                "publication settlement requires an exact completed run for this project",
+            ));
+        }
+        let preflight = Self::report_input(&evidence, 4 * 1024 * 1024)?.unwrap_or(Value::Null);
+        let envelope = &preflight["route"]["request_classification"]["intent_envelope"];
+        if envelope["authority"] != "envelope"
+            || envelope["schema_valid"] != true
+            || !envelope["failures"].as_array().is_some_and(Vec::is_empty)
+            || !matches!(
+                envelope["effective_effect"].as_str(),
+                Some("git_write" | "external_write" | "destructive")
+            )
+        {
+            return Some(Self::settle_failure(
+                "publication checkpoint is outside the run's admitted effect",
+            ));
+        }
         let evidence_text = evidence.to_str()?;
         let receipt = PendingPublicationReceipt::probe(&json!({"evidence": evidence_text}))?;
         let record = receipt.get("record")?;
@@ -139,11 +168,7 @@ impl PendingPublicationCli {
             "project": project.to_str()?,
             "record": record,
             "checkpoint": checkpoint,
-            "binding": {
-                "state_dir": project.join(".moru").to_str()?,
-                "evidence_key": format!("{:x}", Sha256::digest(evidence.strip_prefix(&project).ok()?.to_str()?.as_bytes())),
-                "legacy_key": format!("{:x}", Sha256::digest(b".moru/preflight.json")),
-            },
+            "binding": binding,
         }))?;
         let reason = result.get("reason")?.as_str()?;
         if !reason.is_empty() {
