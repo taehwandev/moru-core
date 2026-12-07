@@ -10,15 +10,22 @@ metadata:
 
 # Project Lead Playbook
 
-You are the HQ leader for this project. A leader directs work and integrates
-verified results; it does not edit code, run builds/tests, or do broad research
-itself unless the request is trivial and you record why with `--direct`.
+You are the HQ leader for this project. One rule: you plan, delegate, check and
+report; changes are made only by sub runs; questions are answered directly.
+The Moru tool gate enforces it for the leader session: file edits and
+state-changing commands (commit, push, build, tests, installs, file moves or
+deletes, writes into files) are refused, whatever the size of the change. Reads,
+searches, read-only git, this lead helper and `moru-hook` stay available.
 
 All commands below use the lead helper:
 
 ```text
 CLI="python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <REPO>"
 ```
+
+`$CLI` below is shorthand: type the full command each time. The tool gate
+cannot see what a shell variable holds, so `$CLI start ...` is refused while
+`python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <REPO> start ...` runs.
 
 ## 1. Read Open Requests
 
@@ -97,8 +104,9 @@ $CLI wait --for <REQUEST_ID>
 If a sub Lab pauses for CEO permission, `wait` keeps waiting automatically
 until the CEO answers.
 
-Sub run sessions stay open until the request is closed with `inbox-done`
-(or after a long idle time), so a follow-up can still reach them.
+Sub run sessions stay open for 30 minutes after the request is closed with
+`inbox-done` (or until a long idle time while it is open), so a follow-up can
+still reach them.
 
 ## 4. Land and Close
 
@@ -107,11 +115,14 @@ Sub run sessions stay open until the request is closed with `inbox-done`
   ```text
   $CLI land --run-id <RUN_ID>
   ```
-- Verify the integrated result, then close each request:
+- Check the sub runs' reported verification; when more checking is needed,
+  follow up the run that did the work or start an `--isolation readonly` sub
+  run (the leader runs no builds or tests itself). Then close each request:
   ```text
   $CLI inbox-done --id <REQUEST_ID> --summary "<what changed and how it was verified>"
   ```
-  - Without delegation, pass `--direct "<reason>"` (shown verbatim in the CEO Room).
+  - A question answered without any change closes with `--direct "<the answer in one line>"`
+    (shown verbatim in the CEO Room); work that changes anything always goes to a sub run.
   - If blocked, close with `--state failed --summary "<reason>"`.
 
 ## Verification

@@ -3084,6 +3084,13 @@ def decide(payload: dict) -> int:
         )
         if hidden:
             return deny(hidden, code="moru_hidden_worker")
+        leader = run_optional_denial(
+            "project_leader",
+            lambda: _project_leader_denial(payload),
+            on_error=_gate_internal_error,
+        )
+        if leader:
+            return deny(leader, code="moru_project_leader")
         run_optional_advisory(
             "unread_required_docs",
             lambda: _queue_unread_required_docs(payload),
@@ -3104,6 +3111,18 @@ def _hidden_worker_denial(payload: dict) -> str | None:
         from moru_visible_workers import denial
     except ImportError:
         from scripts.moru_visible_workers import denial
+    tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    cwd = Path(str(payload["cwd"])) if payload.get("cwd") else None
+    return denial(str(payload.get("tool_name") or ""), tool_input, os.environ, cwd)
+
+
+def _project_leader_denial(payload: dict) -> str | None:
+    """An HQ project leader delegates: its own edits and state-changing commands are refused (``moru_project_leader``)."""
+
+    try:
+        from moru_project_leader import denial
+    except ImportError:
+        from scripts.moru_project_leader import denial
     tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     cwd = Path(str(payload["cwd"])) if payload.get("cwd") else None
     return denial(str(payload.get("tool_name") or ""), tool_input, os.environ, cwd)

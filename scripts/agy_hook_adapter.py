@@ -40,6 +40,7 @@ from agy_hook_state import (
 )
 from agy_hook_verify import unverified_reminder, verify_in_session
 import agy_required_docs_hook
+from moru_project_leader import denial as project_leader_denial
 from moru_visible_workers import AGY_SUBAGENT_TOOLS, denial as hidden_worker_denial
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -354,6 +355,10 @@ def pre_tool(payload: dict) -> dict:
         tool, tool_input = EDIT_TOOLS[name], {"file_path": str(path)}
     else:
         return {"decision": "allow"}
+    # An HQ project leader only delegates; like the hidden-agent rule this holds even when the gate only advises.
+    leader = project_leader_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None)
+    if leader:
+        return {"decision": "deny", "reason": leader}
     claude = {"session_id": session_id(payload), "cwd": cwd, "tool_name": tool, "tool_input": tool_input,
               "hook_event_name": "PreToolUse"}
     out = parse_json(run_script("claude_pretool_gate.py", [], claude, cwd, {"MORU_PRETOOL_RUNTIME": RUNTIME}))

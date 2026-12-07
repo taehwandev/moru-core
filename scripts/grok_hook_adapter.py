@@ -224,6 +224,15 @@ def pre_tool(payload: dict) -> dict:
     name = str(payload.get("toolName") or payload.get("tool_name") or "")
     raw_input = payload.get("toolInput") if isinstance(payload.get("toolInput"), dict) else payload.get("tool_input")
     tool_input = raw_input if isinstance(raw_input, dict) else {}
+    # An HQ project leader only delegates; enforced even when the rest of the gate only advises.
+    mapped = claude_tool(name, tool_input)
+    if mapped is not None:
+        from moru_project_leader import denial as project_leader_denial
+
+        cwd = workspace(payload)
+        leader = project_leader_denial(mapped[0], mapped[1], os.environ, Path(cwd) if cwd else None)
+        if leader:
+            return {"decision": "deny", "reason": leader}
     decision, reason = gate_verdict(payload, name, tool_input)
     if decision in {"deny", "ask"}:
         if os.environ.get("MORU_GROK_GATE", "").strip().lower() == "strict":

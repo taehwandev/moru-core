@@ -449,8 +449,8 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     """Close one lead inbox request with its outcome for Moru Control to relay.
 
     A lead directs; it does not do the work itself. A request closes as done only when its work went to a sub run (see
-    `_sub_runs_for`) or to other open sessions (`handed_to`), or with `direct`, the reason the lead did it itself, which
-    the CEO Room shows. A failed request needs neither.
+    `_sub_runs_for`) or to other open sessions (`handed_to`), or with `direct`, the answer to a request that needed no
+    change (a lead never changes anything itself), which the CEO Room shows. A failed request needs neither.
     """
     if not _id_or_none(item_id) or not (_hq(project) / "lead-inbox" / f"{item_id}.json").is_file():
         raise ValueError("no such lead inbox item")
@@ -483,7 +483,7 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         raise ValueError(
             "this request was not handed out: start a sub run for it (`start --for <id> ...`), delegate to a member "
             "project (`delegate --for <id> --to <project> ...`), or pass the other open sessions you sent it to "
-            "(`--handed-to <session id>`); if you really did it yourself, say why with `--direct \"<reason>\"`")
+            "(`--handed-to <session id>`); a question answered without any change closes with `--direct \"<answer>\"`")
     # Kept exactly as written (line breaks included); only an over-long summary is cut, at its end.
     if len(summary) > MAX_SUMMARY_CHARS:
         summary = summary[:MAX_SUMMARY_CHARS - 1] + "\u2026"
@@ -571,7 +571,7 @@ def main(argv: list[str] | None = None) -> int:
     done.add_argument("--state", choices=DONE_STATES, default="done")
     done.add_argument("--handed-to", action="append", default=[], metavar="SESSION_ID",
                       help="another open session this request's work was sent to (repeatable)")
-    done.add_argument("--direct", help="why the lead did this request itself instead of handing it out")
+    done.add_argument("--direct", help="the answer, for a request that needed no change (changes go to sub runs)")
     args = parser.parse_args(argv)
     try:
         project = resolve_project(args.project)
