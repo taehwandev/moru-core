@@ -2616,6 +2616,7 @@ class _CallScope(NamedTuple):
 
 # A Bash line that only runs a scratch helper script; see _call_scope.
 SCRATCH_SCRIPT_KIND = "scratch_script"
+MERGED_WORKTREE_REMOVAL_KIND = "merged_worktree_removal"
 
 
 def _call_scope(payload: dict, tool: str, cwd: Path) -> _CallScope:
@@ -2639,7 +2640,8 @@ def _call_scope(payload: dict, tool: str, cwd: Path) -> _CallScope:
     command_cwd = _git_effective_cwd(tokens, effective_cwd)
     kind, detail = command_effect(tokens, syntax_is_simple, bash_command_kind(tokens, syntax_is_simple, effective_cwd))
     if syntax_is_simple and merged_worktree_removal(tokens, effective_cwd):
-        kind, detail = "bootstrap", ""
+        kind = "bootstrap" if {"-f", "--force"}.intersection(tokens) else MERGED_WORKTREE_REMOVAL_KIND
+        detail = ""
     command = bash_command(payload)
     # A helper script kept in the session scratchpad lands in no project, so
     # running it needs no run in any project -- unless the line visibly
@@ -3298,6 +3300,8 @@ def _decide(payload: dict) -> int:
         return allow()
     if tool in BASH_TOOLS:
         _settle_paused_runs_before_publication(payload, roots, command_cwd)
+    if tool in BASH_TOOLS and bash_kind == MERGED_WORKTREE_REMOVAL_KIND:
+        return _approve("This removes a verified clean, settled, merged linked worktree.")
     if tool in BASH_TOOLS and bash_kind in {"bootstrap", RUNTIME_CONTROL_KIND}:
         if bash_kind == RUNTIME_CONTROL_KIND:
             from claude_pretool_finish_readiness import finish_readiness_denial

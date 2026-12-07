@@ -188,6 +188,11 @@ class MergedCleanupWithoutRunTests(_Repository):
         _git(self.main, "add", "AGENTS.md")
         _git(self.main, "commit", "-qm", "workflow policy")
 
+    def test_plain_removal_of_settled_merged_worktree_is_approved(self) -> None:
+        _write_registry(self.task, "completed")
+        self.assertEqual("allow", self.decision(f"git worktree remove {self.task}")[0])
+        self.assertEqual("silent", self.decision(f"git worktree remove -f {self.task}")[0])
+
     def test_clean_merged_forced_removal_then_branch_delete_need_no_run(self) -> None:
         _write_registry(self.task, "completed")
         for command in (f"git worktree remove --force {self.task}",

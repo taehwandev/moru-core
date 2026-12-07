@@ -10,6 +10,17 @@ Use for requested cleanup of merged branches or stale worktrees. Deletion is
 destructive Git work: every target must pass the gates below; otherwise preserve
 and report it. Remote deletion requires an explicit request.
 
+## Default After Integration
+
+After a delivery is integrated and settled, clean up that delivery's own local
+worktree and branch by default without asking again. Apply the checks below
+before removing anything. Confirm integration against the authoritative target,
+record the branch tip, and run plain `git worktree remove` from the primary
+checkout followed by `git branch -d`. Verify that both entries are gone. Keep
+anything Git refuses, anything needed by active or unfinished work, and any
+ignored evidence needed for handoff or recovery. A request to keep a checkout
+takes precedence. Repository-wide cleanup remains scoped to the user's request.
+
 ## Inspect First
 
 1. Repo-local policy for integration and protected branches. Resolve the work

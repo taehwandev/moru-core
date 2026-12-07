@@ -144,6 +144,8 @@ From the main checkout, an exact `git worktree remove` (including `--force`)
 needs no run when the registered linked checkout is clean, has no unsettled
 run, and its HEAD is an ancestor of the main checkout's current branch.
 Unavailable checks grant no admission; dirty and unmerged checkouts are kept.
+Claude explicitly allows the plain, verified removal without a prompt. Forced
+removals still go through native permissions.
 Non-forced `git branch -d` retains its self-protecting admission: Git refuses
 unmerged branches. Forced branch deletion gains no such exemption.
 
