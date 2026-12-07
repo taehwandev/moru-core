@@ -34,13 +34,11 @@ Independent slices alone do not require delegation. Otherwise record the
 concrete serial reason. Map the selected execution primitive to the active runtime:
 Codex native workers, Claude Agent/Task workers, or the available
 Gemini/Antigravity/AGY agent runner. Inside a Moru app session (`MORU_SESSION_ID`
-and `MORU_ADE_BIN` set) every delegated agent opens as a visible agent terminal in
-the session's Task (an idle worker of the same runtime is reused first): `<MORU_LAUNCHER> worker start --runtime <claude|codex|agy|grok>
---prompt-file <file|-> [--once]` then `worker wait --run <runId>` (`--once` marks a one-off
-check or analysis: its terminal closes once `wait` returns the answer; any other
-worker stays open and idle for its next turn; or `python3
+and `MORU_ADE_BIN` set) every delegated agent runs through the tracked worker: a `claude`
+worker in the background, `codex`/`agy`/`grok` (or `--visible`) as a terminal in the session's Task: `<MORU_LAUNCHER> worker start --runtime <claude|codex|agy|grok>
+--prompt-file <file|-> [--once] [--visible]` then `worker wait --run <runId>` (or `worker send --run <runId>` to resume its conversation; or `python3
 <MORU_ROOT>/scripts/agent_lab_worker.py …` where the launcher predates it); the pre-tool gate
-refuses native subagents there (Claude Agent/Task/Workflow, Codex
+refuses untracked hidden subagents there (Claude Agent/Task/Workflow, Codex
 `spawn_agent`/`resume_agent`/`followup_task`/`send_input`, AGY
 `invoke_subagent`/`run_subagent`) and backgrounded agent CLI runs.
 

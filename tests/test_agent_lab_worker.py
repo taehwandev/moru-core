@@ -310,9 +310,11 @@ class LabWorkerTests(unittest.TestCase):
         prompt.write_text("verify the build", encoding="utf-8")
         out = io.StringIO()
         with redirect_stdout(out):
-            code = worker.main(["start", "--runtime", "agy", "--prompt-file", str(prompt), "--once"], environ=self.env)
+            code = worker.main(["start", "--runtime", "agy", "--prompt-file", str(prompt), "--once", "--visible"],
+                               environ=self.env)
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out.getvalue()), {"runId": "run-7", "runtime": "agy", "reused": False, "once": True})
+        self.assertEqual(json.loads(out.getvalue()),
+                         {"runId": "run-7", "runtime": "agy", "reused": False, "once": True, "mode": "visible"})
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             code = worker.main(["wait", "--run", "run-7", "--timeout", "60"], environ=self.env)
@@ -498,6 +500,136 @@ class LabWorkerTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Not a Moru app session", err.getvalue())
 
+    def test_background_worker_default_start_status_wait_send_resume_and_open(self) -> None:
+        root = Path(self.tmp.name)
+        work_dir = root / "work"
+        work_dir.mkdir()
+        fake_claude = root / "fake-claude.py"
+        calls_log = root / "claude-calls.jsonl"
+        fake_claude.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            f"log_path = {str(calls_log)!r}\n"
+            "args = sys.argv[1:]\n"
+            "prompt = sys.stdin.read()\n"
+            "with open(log_path, 'a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps({'cwd': os.getcwd(), 'args': args, 'prompt': prompt}) + '\\n')\n"
+            "cid = args[args.index('--resume') + 1] if '--resume' in args else 'conv-bg-777'\n"
+            "print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': cid}), flush=True)\n"
+            "print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Read'}]}}), flush=True)\n"
+            "reply = f'TURN2:{prompt.strip()}' if '--resume' in args else f'TURN1:{prompt.strip()}'\n"
+            "print(json.dumps({'type': 'result', 'subtype': 'success', 'session_id': cid, 'result': reply}), flush=True)\n",
+            encoding="utf-8",
+        )
+        fake_claude.chmod(fake_claude.stat().st_mode | stat.S_IEXEC)
+        prompt1 = root / "p1.txt"
+        prompt1.write_text("inspect module A", encoding="utf-8")
+        prompt2 = root / "p2.txt"
+        prompt2.write_text("now verify B", encoding="utf-8")
+        env = {
+            **self.env,
+            "MORU_LAB_WORKER_HOME": str(root / "bg-home"),
+            "MORU_WORKER_BIN_CLAUDE": str(fake_claude),
+        }
+
+        # Default `start` (no --visible) runs in tracked background mode without calling moru-ade.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = worker.main(["start", "--runtime", "claude", "--folder", str(work_dir), "--prompt-file", str(prompt1)],
+                               environ=env)
+        self.assertEqual(code, 0)
+        started = json.loads(out.getvalue())
+        self.assertEqual(started["mode"], "background")
+        run_id = started["runId"]
+        self.assertTrue(run_id.startswith("bgw-"))
+        self.assertFalse(self.state.exists(), "background default must not call moru-ade")
+
+        # `wait` returns the full first turn answer.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = worker.main(["wait", "--run", run_id, "--timeout", "15"], environ=env)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().strip(), "TURN1:inspect module A")
+
+        # `status` reports conversationId, state, lastStep, updatedAt, reply.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = worker.main(["status", "--run", run_id], environ=env)
+        self.assertEqual(code, 0)
+        st = json.loads(out.getvalue())
+        self.assertEqual(st["state"], "done")
+        self.assertEqual(st["conversationId"], "conv-bg-777")
+        self.assertEqual(st["reply"], "TURN1:inspect module A")
+        self.assertTrue(st["lastStep"] and st["updatedAt"])
+
+        # `send` to a finished background worker resumes the same conversationId.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = worker.main(["send", "--run", run_id, "--prompt-file", str(prompt2)], environ=env)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue()), {"runId": run_id, "sent": True, "mode": "background"})
+
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = worker.main(["wait", "--run", run_id, "--timeout", "15"], environ=env)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().strip(), "TURN2:now verify B")
+
+        # `open` reports the conversationId and exact resume command.
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = worker.main(["open", "--run", run_id], environ=env)
+        self.assertEqual(code, 0)
+        opened = json.loads(out.getvalue())
+        self.assertEqual(opened["conversationId"], "conv-bg-777")
+        self.assertEqual(opened["resumeCommand"], "claude --resume conv-bg-777")
+
+        calls = [json.loads(line) for line in calls_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("--resume", calls[0]["args"])
+        self.assertIn("--resume", calls[1]["args"])
+        self.assertEqual(calls[1]["args"][calls[1]["args"].index("--resume") + 1], "conv-bg-777")
+
+
+    def test_only_claude_defaults_to_background_other_runtimes_open_a_terminal(self) -> None:
+        prompt = Path(self.tmp.name) / "prompt.txt"
+        prompt.write_text("check the build", encoding="utf-8")
+        for runtime in ("codex", "agy", "grok"):
+            out = io.StringIO()
+            with self.subTest(runtime=runtime), redirect_stdout(out):
+                # A regression to background must not write outside the test or reach a real agent CLI.
+                env = {**self.env, "MORU_LAB_WORKER_HOME": str(Path(self.tmp.name) / "bg"),
+                       f"MORU_WORKER_BIN_{runtime.upper()}": "/nonexistent/agent"}
+                code = worker.main(["start", "--runtime", runtime, "--prompt-file", str(prompt), "--fresh"],
+                                   environ=env)
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(out.getvalue())["mode"], "visible")
+
+    def test_background_worker_drops_the_parent_session_identity(self) -> None:
+        from scripts.support import bg_worker
+        parent = {"PATH": "/usr/bin", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "parent",
+                  "CLAUDE_CODE_MESSAGING_SOCKET": "/s", "CLAUDE_CODE_MESSAGING_TOKEN": "t",
+                  "MORU_SESSION_ID": "parent", "MORU_SESSION_TOKEN": "secret", "MORU_RUN_ID": "r"}
+        child = bg_worker.child_environment(parent)
+        self.assertEqual(child["PATH"], "/usr/bin")
+        for key in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET",
+                    "CLAUDE_CODE_MESSAGING_TOKEN", "MORU_SESSION_TOKEN"):
+            self.assertNotIn(key, child)
+        self.assertEqual((child["MORU_SESSION_ID"], child["MORU_RUN_ID"]), ("", ""))
+
+    def test_background_worker_reports_refused_permissions_and_rejects_bad_run_ids(self) -> None:
+        from scripts.support import bg_worker, bg_worker_protocol
+        state = {"conversationId": None, "lastText": None, "result": None, "plain": [], "denials": []}
+        bg_worker_protocol.parse_stream_line("claude", json.dumps({
+            "type": "result", "result": "partly done", "session_id": "c1",
+            "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "make deploy"}}]}), state)
+        self.assertEqual(state["denials"][0]["tool_name"], "Bash")
+        answer = bg_worker._with_denials("partly done", state["denials"])
+        self.assertIn("partly done", answer)
+        self.assertIn("refused in the background for: Bash", answer)
+        self.assertFalse(bg_worker.is_bg_run("../etc"))
+        with self.assertRaises(ValueError):
+            bg_worker.run_dir("bgw-../../x")
 
 if __name__ == "__main__":
     unittest.main()

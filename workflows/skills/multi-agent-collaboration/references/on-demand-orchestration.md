@@ -36,9 +36,10 @@ is needed merely to name a persona.
    token, waiting, and integration cost. Parallel work retains the contract and
    ownership rules in [the collaboration reference](current-guidance.md).
    A Moru app session that owns an HQ project delegates through Moru Control;
-   with the Moru app each sub run opens as a visible terminal in the
-   requester's Task (from `MORU_PROJECT_ID`/`MORU_TASK_ID`) and closes when it
-   finishes. A run that HQ itself started cannot start an `agy` sub run, since
+   `claude` sub runs execute tracked in the background by default (recording
+   `conversationId`, progress, and full answer), while `codex`/`agy`/`grok` sub
+   runs stay as visible terminals in the project's single HQ Task until their
+   questions/permission asks reach the CEO Room. A run that HQ itself started cannot start an `agy` sub run, since
    `agy` always bypasses permissions; use `claude` or `codex` there. Read the requests the HQ secretary handed over
    with `python3 <MORU_ROOT>/scripts/agent_sub_run.py inbox`. The lead
    directs and does not do the work itself: hand each part to a sub run with

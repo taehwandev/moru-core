@@ -61,8 +61,9 @@ than three models available, record the gap and have the lead do the review.
 predates it). An HQ owner session delegates through the sub-run commands its
 bootstrap line names; the stages and briefs are the same.
 
-Inside the app each Lab of this card is a worker: a visible agent terminal in
-the session's Task.
+Inside the app a delegated `claude` worker runs tracked in the background
+(recording `conversationId`, progress, and full answer); `codex`/`agy`/`grok`
+workers, or `--visible`, open a terminal in the session's Task.
 
 - Continue the same work in the same worker with `send`: it keeps the context
   and costs less than a new one.

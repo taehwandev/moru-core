@@ -140,7 +140,8 @@ class VisibleWorkerGateTests(unittest.TestCase):
                 code, out = _decide(payload)
             self.assertEqual(0, code)
             self.assertEqual("deny", _decision_of(out))
-            self.assertIn("visible agent terminal", _reason(out))
+            self.assertIn("tracked background worker", _reason(out))
+            self.assertIn("agent_lab_worker.py start --runtime", _reason(out))
             outside = {**base, "MORU_SESSION_ID": "", "MORU_ADE_BIN": ""}
             with patch.dict(os.environ, outside, clear=False):
                 _, plain = _decide(payload)
@@ -182,6 +183,28 @@ class VisibleWorkerGateTests(unittest.TestCase):
                 with patch.dict(os.environ, {**base, "MORU_SESSION_ID": "", "MORU_ADE_BIN": ""}, clear=False):
                     _, plain = _decide(payload)
                 self.assertNotEqual("deny", _decision_of(plain), tool)
+
+
+    def test_tracked_background_worker_commands_are_allowed_and_untracked_hidden_runs_stay_refused(self) -> None:
+        for command, bg in [
+            ("python3 scripts/agent_lab_worker.py start --runtime claude --prompt-file -", False),
+            ("python3 scripts/agent_lab_worker.py start --runtime claude --prompt-file brief.md", True),
+            ("moru-hook worker start --runtime claude --prompt-file brief.md", True),
+            ("python3 scripts/agent_lab_worker.py wait --run bgw-123456789abc", True),
+            ("python3 scripts/agent_sub_run.py --project /tmp/repo start --for leadreq-1 --runtime claude --brief-file -", False),
+        ]:
+            with self.subTest(allowed=command, bg=bg):
+                self.assertIsNone(denial("Bash", bash(command, background=bg), MORU))
+        # Negative controls: untracked hidden runs are still refused.
+        for tool, tool_input in [
+            ("Agent", {"prompt": "hidden"}),
+            ("Bash", bash("nohup agy -p 'hidden' > out.log 2>&1 &")),
+            ("Bash", bash("claude -p 'hidden'", background=True)),
+        ]:
+            with self.subTest(refused=tool, tool_input=tool_input):
+                reason = denial(tool, tool_input, MORU)
+                self.assertIsNotNone(reason)
+                self.assertIn("tracked background worker", reason)
 
 
 if __name__ == "__main__":

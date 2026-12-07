@@ -32,11 +32,14 @@ import time
 from pathlib import Path
 
 if __package__:
+    from .support import bg_worker
     from .support.native_probe_transport import NativeProbe
 else:
+    from support import bg_worker
     from support.native_probe_transport import NativeProbe
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
+BACKGROUND_RUNTIMES = frozenset({"claude"})
 POLL_SECONDS = 5.0
 GONE_AFTER_SECONDS = 60.0
 
@@ -439,47 +442,99 @@ def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep,
     raise WorkerError(f"No answer within {int(timeout)} seconds; the worker keeps working (run wait again).")
 
 
+def open_worker(run_id: str, environ: dict[str, str] | None = None) -> dict:
+    """Inspect a tracked background worker and report how to open its conversation in a terminal."""
+    doc = bg_worker.status(run_id, environ=environ)
+    if doc is None:
+        raise WorkerError("That background worker was not found.")
+    cid = doc.get("conversationId") or doc.get("sessionId")
+    runtime = str(doc.get("runtime") or "")
+    resume_cmd = bg_worker.resume_command(runtime, cid)
+    return {
+        "runId": run_id,
+        "runtime": runtime,
+        "conversationId": cid,
+        "folder": doc.get("folder"),
+        "state": doc.get("state"),
+        "resumeCommand": resume_cmd,
+        "openedInApp": False,
+        "note": (
+            "moru-ade task run does not yet support --resume <conversation-id>; "
+            "run resumeCommand in a terminal in folder to continue this conversation visibly."
+            if resume_cmd else "No conversationId recorded yet; wait for the worker to initialize."
+        ),
+    }
+
+
 def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="moru-hook worker", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="action", required=True)
-    begin = sub.add_parser("start", help="give the prompt to an idle worker terminal, or open one, and print its runId")
+    begin = sub.add_parser("start", help="start a tracked background claude worker (codex/agy/grok, or --visible, open a terminal)")
     begin.add_argument("--runtime", required=True, choices=RUNTIMES)
     begin.add_argument("--prompt-file", required=True, help="a file, or - for stdin")
     begin.add_argument("--folder", help="a folder inside the Project for the worker to work in")
     begin.add_argument("--model", help="the worker's model, e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon-high")
-    begin.add_argument("--fresh", action="store_true", help="open a new worker terminal instead of reusing an idle one")
+    begin.add_argument("--visible", action="store_true", help="open a visible agent terminal in the Moru Task instead of running in the background")
+    begin.add_argument("--fresh", action="store_true", help="with --visible: open a new worker terminal instead of reusing an idle one")
     begin.add_argument("--once", action="store_true",
                        help="a one-off worker (a check, an analysis): always new, never reused, closed once wait returns "
                             "its answer")
     follow = sub.add_parser("wait", help="print the worker's answer once it ends a turn")
     follow.add_argument("--run", required=True)
     follow.add_argument("--timeout", type=float, default=3600.0)
-    more = sub.add_parser("send", help="give the same open worker a follow-up (cheaper than a new one)")
+    more = sub.add_parser("send", help="give the same worker a follow-up (resumes its conversation)")
     more.add_argument("--run", required=True)
     more.add_argument("--prompt-file", required=True, help="a file, or - for stdin")
-    look = sub.add_parser("status", help="print the worker's session row")
+    look = sub.add_parser("status", help="print the worker's status row")
     look.add_argument("--run", required=True)
+    vis = sub.add_parser("open", help="show how to open a background worker's conversation in a terminal")
+    vis.add_argument("--run", required=True)
     args = parser.parse_args(argv)
+    env = dict(os.environ if environ is None else environ)
     try:
-        context = _context(dict(os.environ if environ is None else environ))
         if args.action == "start":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
-            run_id, reused = start_or_reuse(context, args.runtime, prompt, args.folder, args.model, args.fresh,
-                                            args.once)
-            print(json.dumps({"runId": run_id, "runtime": args.runtime, "reused": reused, "once": args.once}))
+            # Claude first (owner decision 2026-12-07): codex/agy/grok keep a visible terminal until their
+            # questions and permission asks can reach someone from the background.
+            if args.visible or args.runtime not in BACKGROUND_RUNTIMES:
+                context = _context(env)
+                run_id, reused = start_or_reuse(context, args.runtime, prompt, args.folder, args.model, args.fresh,
+                                                args.once)
+                print(json.dumps({"runId": run_id, "runtime": args.runtime, "reused": reused, "once": args.once,
+                                  "mode": "visible"}))
+            else:
+                run_id = bg_worker.start(args.runtime, prompt, folder=args.folder, model=args.model, once=args.once,
+                                         environ=env)
+                print(json.dumps({"runId": run_id, "runtime": args.runtime, "reused": False, "once": args.once,
+                                  "mode": "background"}))
         elif args.action == "send":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
-            run_id = send(context, args.run, prompt)
-            with _Registry(_registry_path(context)) as registry:
-                if run_id in registry.labs:
-                    lab = registry.labs[run_id]
-                    registry.note(run_id, lab["runtime"], lab.get("model"), lab.get("folder"), prompt)
-            print(json.dumps({"runId": run_id, "sent": True}))
+            if bg_worker.is_bg_run(args.run, env):
+                run_id = bg_worker.send(args.run, prompt, environ=env)
+                print(json.dumps({"runId": run_id, "sent": True, "mode": "background"}))
+            else:
+                context = _context(env)
+                run_id = send(context, args.run, prompt)
+                with _Registry(_registry_path(context)) as registry:
+                    if run_id in registry.labs:
+                        lab = registry.labs[run_id]
+                        registry.note(run_id, lab["runtime"], lab.get("model"), lab.get("folder"), prompt)
+                print(json.dumps({"runId": run_id, "sent": True, "mode": "visible"}))
         elif args.action == "wait":
-            print(wait(context, args.run, args.timeout))
+            if bg_worker.is_bg_run(args.run, env):
+                print(bg_worker.wait(args.run, args.timeout, environ=env))
+            else:
+                context = _context(env)
+                print(wait(context, args.run, args.timeout))
+        elif args.action == "open":
+            print(json.dumps(open_worker(args.run, environ=env), ensure_ascii=False))
         else:
-            print(json.dumps(worker_row(context, args.run), ensure_ascii=False))
-    except (WorkerError, OSError, subprocess.SubprocessError) as error:
+            if bg_worker.is_bg_run(args.run, env):
+                print(json.dumps(bg_worker.status(args.run, environ=env), ensure_ascii=False))
+            else:
+                context = _context(env)
+                print(json.dumps(worker_row(context, args.run), ensure_ascii=False))
+    except (WorkerError, ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"moru-hook worker: {error}", file=sys.stderr)
         return 1
     return 0

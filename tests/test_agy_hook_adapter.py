@@ -84,7 +84,7 @@ class VisibleLabRuleTests(unittest.TestCase):
                 patch.dict(os.environ, self.MORU):
             verdict = adapter.pre_tool(self.call("codex exec 'fix the test'", daemon=True))
         self.assertEqual("deny", verdict["decision"])
-        self.assertIn("visible agent terminal", verdict["reason"])
+        self.assertIn("tracked background worker", verdict["reason"])
 
     def test_foreground_runs_and_sessions_outside_moru_reach_the_gate_as_before(self):
         seen = []

@@ -94,13 +94,15 @@ def _worker() -> str:
 def _message(what: str) -> str:
     run = _worker()
     return (
-        f"{what} would run hidden from the Moru app. Open it as a visible agent terminal in this Task instead: "
+        f"{what} would run untracked and hidden from Moru. Use the tracked background worker instead: "
         f"`{run} start --runtime <claude|codex|agy|grok> --prompt-file <file|-> [--folder <dir>] [--once]` "
-        f"prints its runId; `{run} wait --run <runId>` returns its whole answer (and closes a `--once` worker: use "
-        "`--once` for a one-off check or analysis that gets no follow-up); until the work is fully done, give the "
-        f"same worker its follow-ups with `{run} send --run <runId> --prompt-file <file|->` (a continued session costs "
-        "less than a new one). "
-        "Use MORU_ALLOW_BACKGROUND_AGENTS=1 only when the user asks for a hidden run."
+        "(a claude worker runs tracked in the background; codex/agy/grok, or `--visible`, open a terminal in this "
+        "Task). "
+        f"It prints its runId; `{run} status --run <runId>` shows progress and conversationId; "
+        f"`{run} wait --run <runId>` returns its whole answer; until the work is fully done, give the "
+        f"same worker its follow-ups with `{run} send --run <runId> --prompt-file <file|->` (resumes the same "
+        "conversation). "
+        "Use MORU_ALLOW_BACKGROUND_AGENTS=1 only when the user asks for an untracked hidden run."
     )
 
 
