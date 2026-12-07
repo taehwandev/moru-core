@@ -91,7 +91,12 @@ def _lookup_recovery(payload: dict, reason: str, code: str) -> str:
 
 
 class OperatorReview:
-    CODES = frozenset({"ticketed_product_branch", "unreadable_command_effect", "paused_run_refused"})
+    CODES = frozenset({
+        "ticketed_product_branch",
+        "unreadable_command_effect",
+        "paused_run_refused",
+        "hq_new_project_confirmation",
+    })
     MAX_AGE = 900
 
     @staticmethod

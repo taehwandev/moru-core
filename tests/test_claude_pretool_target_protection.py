@@ -293,6 +293,67 @@ class TargetProtectionTests(unittest.TestCase):
             if moru is not None:
                 self.assertIn(moru, gate.bash_target_project_roots(["touch", str(cli)], outside))
 
+    def test_moru_control_new_project_asks_permission_instead_of_hard_denying(self) -> None:
+        """Trusted `moru-control new-project` reads its own script and asks the operator instead of hard-denying."""
+        import io
+        import json
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            control = _opt_in_project(root / "moru-control")
+            _require_linked_worktree(control)
+            (control / "bin").mkdir()
+            (control / "src").mkdir()
+            cli = control / "bin" / "moru-control.mjs"
+            cli.write_text("// real cli\n", encoding="utf-8")
+            (control / "src" / "hq-new-project.mjs").write_text("// helper\n", encoding="utf-8")
+            (control / "package.json").write_text('{"name":"moru-control"}\n', encoding="utf-8")
+
+            hq = _opt_in_project(root / "moru-core")
+            _require_linked_worktree(hq)
+            outside = root / "outside"
+            outside.mkdir()
+
+            # 1) Running bin/moru-control.mjs reads it rather than treating moru-control as a write target.
+            cmd_tokens = ["node", str(cli), "new-project", "--hq-dir", str(outside), "--name", "demo-app", "--request", "hi"]
+            self.assertEqual([], gate.bash_target_project_roots(cmd_tokens, outside))
+
+            # 2) On Claude/AGY, a trusted single `new-project` command asks the user instead of hard-denying.
+            payload = {
+                "tool_name": "Bash",
+                "cwd": str(hq),
+                "session_id": "sess-new-project-ask",
+                "tool_input": {"command": f"node {cli} new-project --hq-dir {hq} --name demo-app --request hi"},
+            }
+            out = io.StringIO()
+            with redirect_stdout(out):
+                gate.decide(payload)
+            decision = json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"]
+            self.assertEqual("ask", decision)
+
+            # 3) Negative control: chained shell commands do not get the `new-project` ask fast-path.
+            chained = {
+                **payload,
+                "tool_input": {"command": f"node {cli} new-project --hq-dir {hq} --name demo-app --request hi && touch {hq}/x"},
+            }
+            out_chained = io.StringIO()
+            with redirect_stdout(out_chained):
+                gate.decide(chained)
+            chained_out = json.loads(out_chained.getvalue())["hookSpecificOutput"]
+            self.assertNotEqual("ask", chained_out.get("permissionDecision"))
+
+            # 4) Negative control: a fake moru-control.mjs without sibling src/hq-new-project.mjs is NOT trusted.
+            fake_proj = _opt_in_project(root / "fake-control")
+            _require_linked_worktree(fake_proj)
+            fake_dir = fake_proj / "bin"
+            fake_dir.mkdir(parents=True)
+            fake_cli = fake_dir / "moru-control.mjs"
+            fake_cli.write_text("// fake\n", encoding="utf-8")
+            fake_tokens = ["node", str(fake_cli), "new-project", "--hq-dir", str(outside), "--name", "demo-app", "--request", "hi"]
+            self.assertFalse(gate.is_moru_control_new_project(fake_tokens))
+            self.assertEqual([fake_proj.resolve()], gate.bash_target_project_roots(fake_tokens, outside))
+
     def test_a_target_the_filesystem_refuses_does_not_become_an_allow(self) -> None:
         """A crash in this gate is an allow, so it must not be reachable.
 

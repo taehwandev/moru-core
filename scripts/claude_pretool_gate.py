@@ -84,7 +84,7 @@ try:  # The gate must never fail to load; the import is only used for a message.
     from claude_bash_syntax import (
         command_segments, is_runtime_scratchpad, resolve_target, scratch_write_target, shell_keyword_command,
     )
-    from claude_bash_readonly import simple_command_kind
+    from claude_bash_readonly import is_moru_control_new_project, simple_command_kind
     from claude_worktree_gate import (
         BASH_TOOLS,
         MAIN_CHECKOUT_OVERRIDE_ENV,
@@ -633,7 +633,12 @@ def ask(reason: str, tokens: list[str] | None = None) -> int:
 # question to its conversation runtime; only a separately attested user answer
 # permits replay.
 OPERATOR_DECIDES = frozenset(
-    {"ticketed_product_branch", "unreadable_command_effect", "paused_run_refused"}
+    {
+        "ticketed_product_branch",
+        "unreadable_command_effect",
+        "paused_run_refused",
+        "hq_new_project_confirmation",
+    }
 )
 
 
@@ -3280,6 +3285,15 @@ def _decide(payload: dict) -> int:
             "Allow it if that is what you approved.",
             tokens=tokens,
         )
+    if tool in BASH_TOOLS and syntax_is_simple and is_moru_control_new_project(tokens):
+        reason = (
+            "Moru Control `new-project` creates a new repository under ~/git/<name>, "
+            "registers it in Moru HQ, and enqueues the initial request. "
+            "Allow if you approved creating this new project."
+        )
+        if runtime_name() == "codex":
+            return deny_or_ask(reason, "hq_new_project_confirmation", payload)
+        return ask(reason, tokens=tokens)
     if tool in BASH_TOOLS and bash_kind == SCRATCH_SCRIPT_KIND:
         return allow()
     if tool in BASH_TOOLS:

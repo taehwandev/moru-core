@@ -1309,6 +1309,9 @@ def _declared_read_indices(tokens: list[str], offset: int, cwd: Path | None = No
         # HQ owners run Moru's lead CLI by its path in the shared checkout; running it reads that script. Its writes
         # go to `--project` (the lead inbox, sub-run records), which stays judged as a write target.
         return [offset, offset + 1]
+    if _is_moru_control_cli(tokens):
+        # Running moru-control reads its own CLI script in the moru-control checkout rather than writing to it.
+        return [offset, offset + 1]
     outputs = git_diff_artifact_output(tokens)
     if outputs is not None:
         return [offset + index for index in range(len(tokens)) if index not in outputs]
@@ -1476,6 +1479,39 @@ def _is_hq_lead_cli(tokens: list[str]) -> bool:
     except (OSError, ValueError):
         return False
     return _is_trusted_moru_script(script, "agent_sub_run.py")
+
+
+def _is_moru_control_cli(tokens: list[str]) -> bool:
+    """Whether Node runs a real `bin/moru-control.mjs`, proved by its sibling `src/hq-new-project.mjs`."""
+
+    if len(tokens) < 2 or Path(tokens[0]).name not in {"node", "node.exe"}:
+        return False
+    try:
+        script = Path(tokens[1]).expanduser().resolve()
+    except (OSError, ValueError):
+        return False
+    if script.name != "moru-control.mjs" or script.parent.name != "bin":
+        return False
+    root = script.parent.parent
+    return (root / "src" / "hq-new-project.mjs").is_file() and (root / "package.json").is_file()
+
+
+def is_moru_control_new_project(tokens: list[str]) -> bool:
+    """Whether tokens invoke trusted `moru-control new-project`."""
+
+    if not _is_moru_control_cli(tokens):
+        return False
+    index = 2
+    while index < len(tokens):
+        token = tokens[index]
+        if token in {"--home", "--catalog-path"}:
+            index += 2
+            continue
+        if token.startswith(("--home=", "--catalog-path=")):
+            index += 1
+            continue
+        return token == "new-project"
+    return False
 
 
 def _is_lifecycle_hook_invocation(tokens: list[str]) -> bool:
