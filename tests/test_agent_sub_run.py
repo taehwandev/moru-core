@@ -747,6 +747,41 @@ class SubRunTests(unittest.TestCase):
         done_doc = json.loads((self.hq / "lead-inbox" / "leadreq-parent.done.json").read_text(encoding="utf-8"))
         self.assertEqual({"runs": [], "sessions": [], "projects": ["Moru"]}, done_doc["delegation"])
 
+    def test_safe_dir_refuses_symlinks_at_moru_hq_or_leaf_and_allows_real_dirs(self):
+        with tempfile.TemporaryDirectory(prefix="agent-sub-run-outside-") as outside_raw:
+            outside = Path(outside_raw)
+
+            # 1) Symlinked .moru ancestor is refused before creating anything inside it.
+            with tempfile.TemporaryDirectory(prefix="agent-sub-run-sym-moru-") as p1_raw:
+                p1 = Path(p1_raw)
+                (p1 / ".moru").symlink_to(outside)
+                with self.assertRaisesRegex(ValueError, "refusing symlinked directory"):
+                    sub._safe_dir(p1 / ".moru" / "hq" / "sub-requests")
+                self.assertFalse((outside / "hq").exists())
+
+            # 2) Symlinked .moru/hq ancestor is refused.
+            with tempfile.TemporaryDirectory(prefix="agent-sub-run-sym-hq-") as p2_raw:
+                p2 = Path(p2_raw)
+                (p2 / ".moru").mkdir()
+                (p2 / ".moru" / "hq").symlink_to(outside)
+                with self.assertRaisesRegex(ValueError, "refusing symlinked directory"):
+                    sub._safe_dir(p2 / ".moru" / "hq" / "sub-requests")
+                self.assertFalse((outside / "sub-requests").exists())
+
+            # 3) Symlinked leaf directory is refused.
+            with tempfile.TemporaryDirectory(prefix="agent-sub-run-sym-leaf-") as p3_raw:
+                p3 = Path(p3_raw)
+                (p3 / ".moru" / "hq").mkdir(parents=True)
+                (p3 / ".moru" / "hq" / "sub-requests").symlink_to(outside)
+                with self.assertRaisesRegex(ValueError, "refusing symlinked directory"):
+                    sub._safe_dir(p3 / ".moru" / "hq" / "sub-requests")
+
+            # 4) Normal non-symlinked .moru/hq/sub-requests succeeds even under macOS /var -> /private/var tmpdir.
+            with tempfile.TemporaryDirectory(prefix="agent-sub-run-real-") as p4_raw:
+                p4 = Path(p4_raw)
+                created = sub._safe_dir(p4 / ".moru" / "hq" / "sub-requests")
+                self.assertTrue(created.is_dir() and not created.is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()

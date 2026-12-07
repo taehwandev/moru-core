@@ -67,9 +67,22 @@ def _hq(project: Path) -> Path:
 
 def _safe_dir(path: Path) -> Path:
     """Create a 0700 directory chain under .moru/hq, refusing symlinks."""
-    path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if path.is_symlink() or path.resolve() != path.absolute().resolve():
-        raise ValueError(f"refusing symlinked directory: {path}")
+    parts = path.parts
+    if ".moru" in parts:
+        idx = len(parts) - 1 - parts[::-1].index(".moru")
+        current = Path(*parts[:idx]) if idx > 0 else Path(".")
+        tail = parts[idx:]
+    else:
+        current = path.parent
+        tail = (path.name,)
+    current.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for part in tail:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"refusing symlinked directory: {current}")
+        current.mkdir(exist_ok=True, mode=0o700)
+        if current.is_symlink() or not current.is_dir():
+            raise ValueError(f"refusing symlinked directory: {current}")
     return path
 
 
