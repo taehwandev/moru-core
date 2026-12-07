@@ -50,6 +50,12 @@ from agent_state_lock import project_state_lock, state_lock
 CHECKPOINT_KINDS = ("initial", "pre_mutation", "post_mutation", "decision", "lifecycle", "stop", "reconcile")
 PHASE_BY_KIND = {"initial": "scoped", "pre_mutation": "acting", "post_mutation": "acting"}
 ACTIVE_CHECKPOINT_STATES = {"running", "resuming"}
+# Where the owning session finds its own run when an edit's close never came:
+# the Stop hook parks an open run at `interrupted` (or `blocked`) at every turn
+# end, and a failed finish leaves `failed`. Reconciling a pending mutation from
+# there is the same session acknowledging its own effects; the session,
+# generation and owner checks below still refuse every other caller.
+PAUSED_RECONCILE_STATES = {"interrupted", "blocked", "failed"}
 # How recently a pending mutation must have started to be a parallel sibling
 # of this one rather than a mutation whose close never arrived.
 PARALLEL_MUTATION_WINDOW_SECONDS = 60
@@ -242,7 +248,8 @@ def _validate_reconciliation(project, rules, record, binding, base, work, phase)
     """Explicit recovery acknowledges observed state; it never grants authority."""
     identity = runtime_session()
     pending = (base.get("checkpoint") or {}).get("mutation_pending")
-    if (record.get("state") not in ({"reconcile_required"} | (ACTIVE_CHECKPOINT_STATES if pending else set()))
+    if (record.get("state") not in ({"reconcile_required"} | (
+            ACTIVE_CHECKPOINT_STATES | PAUSED_RECONCILE_STATES if pending else set()))
             or not identity.get("session_id")
             or not same_runtime_session(binding.get("runtime_session"), identity,
                                         resume_generation=int(record.get("resume_generation") or 0))):
@@ -350,7 +357,7 @@ def _write_owned_checkpoint(
         if current is None:
             raise ContinuationPacketError([failure("unknown_run", "/run_id")])
         allowed_states = (
-            {"completed"} if finalize_completed else {"reconcile_required", *ACTIVE_CHECKPOINT_STATES} if reconcile else ACTIVE_CHECKPOINT_STATES
+            {"completed"} if finalize_completed else {"reconcile_required", *ACTIVE_CHECKPOINT_STATES, *PAUSED_RECONCILE_STATES} if reconcile else ACTIVE_CHECKPOINT_STATES
         )
         if current.get("state") not in allowed_states:
             raise ContinuationPacketError([failure("run_not_active", "/run_id")])

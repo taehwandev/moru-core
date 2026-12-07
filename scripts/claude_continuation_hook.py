@@ -19,7 +19,7 @@ from agent_runtime_session import (
     is_run_local_continuation_evidence,
     resolve_runtime_evidence,
 )
-from support.global_state import is_project_state_dir, project_state_dir_target
+from support.global_state import is_project_state_dir, prefer_git_root, project_state_dir_target
 
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -345,9 +345,18 @@ def _event_project(payload: dict[str, Any]) -> Path | None:
         return None
     target = _target_path(payload, cwd)
     for start in (target.parent if target is not None else cwd, cwd):
-        for candidate in (start, *start.parents):
-            if _opts_in(candidate):
-                return candidate
+        # Same choice as the pre-tool gate's find_project_root: every opt-in
+        # ancestor, then the nearest Git root. Taking the nearest opt-in alone
+        # read a subdirectory with its own AGENTS.md (a writing workspace
+        # inside a vault repository) as the project, so the close looked for
+        # the run there, found none, and left the pre_mutation the gate had
+        # opened in the repository root pending forever -- finish then refused
+        # the run for an unresolved operation that had completed.
+        found = prefer_git_root(
+            [candidate for candidate in (start, *start.parents) if _opts_in(candidate)]
+        )
+        if found is not None:
+            return found
     return None
 
 

@@ -26,6 +26,7 @@ from support.claude_continuation_setup import (
 )
 from support.setup_config_files import read_json
 from test_agent_runtime_session import RuntimeFixture
+from test_agent_continuation_checkpoint import initialize_git
 
 
 def _payload(
@@ -174,6 +175,62 @@ class ClaudeMutationAdapterTests(unittest.TestCase):
                 [{"path": "src/module.py", "role": "modified"}],
                 fixture.packet()["work"]["changed_scope"],
             )
+
+    def test_a_new_file_under_an_opted_in_subdirectory_closes_in_the_repository_root(self) -> None:
+        # A leader session in another checkout created a file in a new folder
+        # of a writing workspace that carries its own AGENTS.md and .moru,
+        # inside the repository holding the run. The pre-tool gate prefers the
+        # Git root and opened the bracket there; the close resolved the nearest
+        # opt-in instead, found no run, and the pending never cleared.
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = RuntimeFixture(directory)
+            initialize_git(fixture.project)
+            nested = fixture.project / "writing"
+            (nested / ".moru").mkdir(parents=True)
+            (nested / "AGENTS.md").write_text("Use Moru here.\n", encoding="utf-8")
+            target = nested / "scripts" / "assets.py"
+            elsewhere = Path(directory) / "leader-cwd"
+            elsewhere.mkdir()
+            payload = {
+                "tool_name": "Write",
+                "tool_use_id": "toolu_nested",
+                "cwd": str(elsewhere),
+                "session_id": "old-session",
+                "tool_input": {"file_path": str(target)},
+            }
+            self.assertEqual(
+                fixture.project.resolve(),
+                claude_continuation_hook._event_project(payload).resolve(),
+            )
+            self.assertIsNone(ClaudeContinuationAdapter.pre_mutation(
+                {**payload, "hook_event_name": "PreToolUse"},
+                root=fixture.project, cwd=elsewhere, session_id="old-session"))
+            pending = fixture.packet()["checkpoint"]["mutation_pending"]
+            self.assertEqual(["writing/scripts/assets.py"], pending["paths"])
+            target.parent.mkdir()
+            target.write_text("value = 1\n", encoding="utf-8")
+
+            # Negative control: another session's close cannot settle this edit.
+            ClaudeContinuationAdapter.post_mutation(
+                {**payload, "hook_event_name": "PostToolUse", "session_id": "other-session"})
+            self.assertIsNotNone(fixture.packet()["checkpoint"]["mutation_pending"])
+
+            ClaudeContinuationAdapter.post_mutation({**payload, "hook_event_name": "PostToolUse"})
+            self.assertIsNone(fixture.packet()["checkpoint"]["mutation_pending"])
+
+    def test_an_opted_in_directory_outside_any_repository_still_stands(self) -> None:
+        # Without a Git root the nearest opt-in remains the project, as in the
+        # pre-tool gate: preferring the repository must not climb past it.
+        with tempfile.TemporaryDirectory() as directory:
+            outer = Path(directory) / "outer"
+            nested = outer / "writing"
+            (nested / ".moru").mkdir(parents=True)
+            (outer / ".moru").mkdir()
+            (nested / "AGENTS.md").write_text("Use Moru here.\n", encoding="utf-8")
+            (outer / "AGENTS.md").write_text("Use Moru here.\n", encoding="utf-8")
+            payload = {"cwd": str(directory),
+                       "tool_input": {"file_path": str(nested / "note.md")}}
+            self.assertEqual(nested.resolve(), claude_continuation_hook._event_project(payload).resolve())
 
     def test_the_documented_delegation_plan_may_be_written_but_other_state_may_not(self) -> None:
         # multi-agent-collaboration tells the parent to write this exact file before

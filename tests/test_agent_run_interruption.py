@@ -152,6 +152,57 @@ class RunInterruptionTests(unittest.TestCase):
             self.assertEqual([], packet['work']['verification'])
             self.assertFalse(list((run.project / '.moru').rglob('finish.json')))
 
+    def test_own_session_reconciles_a_pending_mutation_its_turn_end_paused(self):
+        # The Stop hook parks the run at `interrupted` at every turn end. A
+        # close that never arrived left a pending mutation, and the documented
+        # reconcile from the same session was refused because the run was not
+        # `reconcile_required` -- so finish was blocked with no recovery path.
+        for paused in ('interrupted', 'blocked', 'failed'):
+            with self.subTest(state=paused), tempfile.TemporaryDirectory() as directory:
+                run = Run(directory, packet=True)
+                run.checkpoint()
+                write_continuation_checkpoint(
+                    project=run.project, rules=run.project, run_id=run.run['run_id'],
+                    kind='pre_mutation', binding_path=run.evidence,
+                    mutation={'kind': 'create', 'paths': ['notes/new.txt'], 'tool_use_id': 'toolu_lost'})
+                (run.project / 'notes').mkdir()
+                (run.project / 'notes' / 'new.txt').write_text('written\n')
+                transition_run(run.project, run.evidence, paused)
+                before = continuation_path(run.project, run.run['run_id']).read_bytes()
+                work = {'objective': 'acknowledge the created file', 'verification': [],
+                        'changed_scope': [{'path': 'notes/new.txt', 'role': 'created'}]}
+                # Negative controls: a foreign session, and the owner without the
+                # pending path in its observed scope, are both still refused.
+                for identity, attempt in [({'runtime': 'codex', 'session_id': 'foreign'}, work),
+                                          (run.session, {**work, 'changed_scope': []})]:
+                    with patch('agent_continuation_checkpoint.runtime_session', return_value=identity):
+                        with self.assertRaises(ValueError):
+                            write_continuation_checkpoint(project=run.project, rules=run.project,
+                                run_id=run.run['run_id'], binding_path=run.evidence,
+                                kind='reconcile', phase='acting', work=attempt)
+                    self.assertEqual(before, continuation_path(run.project, run.run['run_id']).read_bytes())
+                    self.assertEqual(paused, run.state())
+                with patch('agent_continuation_checkpoint.runtime_session', return_value=run.session):
+                    write_continuation_checkpoint(project=run.project, rules=run.project,
+                        run_id=run.run['run_id'], binding_path=run.evidence,
+                        kind='reconcile', phase='acting', work=work)
+                packet = json.loads(continuation_path(run.project, run.run['run_id']).read_text())
+                self.assertIsNone(packet['checkpoint']['mutation_pending'])
+                self.assertEqual([], packet['work']['verification'])
+                self.assertEqual('running', run.state())
+
+    def test_a_paused_run_without_a_pending_mutation_is_not_reconcilable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Run(directory, packet=True)
+            run.checkpoint()
+            transition_run(run.project, run.evidence, 'interrupted')
+            with patch('agent_continuation_checkpoint.runtime_session', return_value=run.session):
+                with self.assertRaisesRegex(ValueError, 'reconcile requires'):
+                    write_continuation_checkpoint(project=run.project, rules=run.project,
+                        run_id=run.run['run_id'], binding_path=run.evidence, kind='reconcile',
+                        phase='acting', work={'objective': 'observe', 'verification': []})
+            self.assertEqual('interrupted', run.state())
+
     def test_reconcile_requires_own_session_and_empty_verification(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Run(directory, packet=True)
