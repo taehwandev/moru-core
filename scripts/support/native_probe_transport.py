@@ -113,6 +113,7 @@ def _process_environment(protocol, operation):
         "maintenance-report",
         "lab-continuation-task",
         "page-verify-source-packet", "page-verify-step-text", "page-verify-result-table",
+        "page-verify-project-fingerprint",
         "exhaustive-worktree-porcelain", "exhaustive-merged-branches", "exhaustive-manifest-batch",
         "loop-enrollment-config", "loop-unittest-observation",
         "loop-verify-scope", "loop-verify-restored",

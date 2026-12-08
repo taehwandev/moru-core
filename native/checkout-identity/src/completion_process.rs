@@ -36,6 +36,8 @@ mod app_worker_availability;
 mod dispatch_result_projection;
 #[path = "dispatch_verification_probe.rs"]
 mod dispatch_verification_probe;
+#[path = "page_verify_fingerprint.rs"]
+mod page_verify_fingerprint;
 #[path = "stage_timing_json.rs"]
 mod stage_timing_json;
 #[path = "handoff_timing_read.rs"]
@@ -498,6 +500,7 @@ impl CompletionProcess {
                 | "page-verify-step-text"
                 | "page-verify-result-table"),
             ) => crate::page_verify_offline::probe(operation, &payload),
+            Some("page-verify-project-fingerprint") => page_verify_fingerprint::probe(&payload),
             Some(
                 operation @ ("grok-session-totals"
                 | "grok-cached-windows"

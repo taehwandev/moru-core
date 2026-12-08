@@ -13,6 +13,24 @@ from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_project_fingerprint_uses_native_result_or_preserves_cached_digest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "dist").mkdir()
+            (root / "dist" / "index.html").write_bytes(b"page")
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify.project_fingerprint(root)
+            native = "a" * 64
+            for reply, digest in (({"fingerprint": native}, native),
+                                  ({"fingerprint": "invalid"}, expected), (None, expected)):
+                with (self.subTest(reply=reply),
+                      patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", return_value=reply) as request):
+                    self.assertEqual(digest, verify.project_fingerprint(root))
+                    request.assert_called_once_with("--completion-probe", "page-verify-project-fingerprint", {
+                        "project": str(root), "build_root": "dist",
+                    })
+
     def test_projection_callers_send_only_admitted_rows_and_fall_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
