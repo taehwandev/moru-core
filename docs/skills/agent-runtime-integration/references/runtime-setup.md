@@ -72,13 +72,19 @@ Validate the selected root with:
 <MORU_LAUNCHER> workflow validate
 ```
 
-Check runtime bridges, hooks, and permission allowlists with:
+Moru instructions reach every agent through the `moru` launcher
+([`moru-cli`](https://github.com/taehwandev/moru-cli)): install it, run
+`moru setup` once, then start agents with `moru` or
+`moru <claude|codex|agy|gemini|grok>`. It injects the Moru Core harness at
+launch, so nothing is written into global instruction files or target repos.
+
+Check runtime hooks and permission allowlists with:
 
 ```text
 <MORU_LAUNCHER> setup-agent-hooks --check
 ```
 
-If bridges, hooks, or permissions are missing, ask for approval to write
+If hooks or permissions are missing, ask for approval to write
 user-level runtime config, then run:
 
 ```text
@@ -86,7 +92,10 @@ user-level runtime config, then run:
 ```
 
 Without a `--runtime` selector, that one command configures every detected
-Claude, Codex, and AGY installation. Each managed merge is idempotent, so the
+Claude, Codex, AGY, and Grok installation. It writes no instruction bridge; it
+reports whether `moru` is installed and how to install it (advisory: `--check`
+does not fail on it), and points at the cleanup below when an older bridge block
+remains. Each managed merge is idempotent, so the
 same command is also the convenient repair path after updating Moru Core;
 merging or pulling the repository alone never rewrites user-level runtime
 settings.
@@ -126,11 +135,24 @@ in the [official configuration reference](https://learn.chatgpt.com/docs/config-
 (verified 2026-10-09 with Codex 0.161.0).
 
 A runtime-scoped check or repair validates and changes that runtime's managed
-bridge and permission rules only.
+hooks and permission rules only.
+
+Legacy bridge cleanup: earlier setups wrote a managed "Moru Core Runtime
+Bridge" block into `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
+`~/.gemini/GEMINI.md`, `~/.antigravity/AGENTS.md`, and
+`~/.grok/rules/moru-core.md`. With `moru` those instructions arrive twice.
+Preview and remove only those managed blocks (current, `BEGIN/END MANAGED
+RUNTIME BRIDGE`, and any `<name>-runtime-bridge` marker pair); every other byte
+stays, and the Moru-owned Grok rule file is deleted once empty:
+
+```text
+<MORU_LAUNCHER> setup-agent-hooks --cleanup-runtime-bridges --dry-run
+<MORU_LAUNCHER> setup-agent-hooks --cleanup-runtime-bridges
+```
 
 This setup is global because the Moru Core Python wrappers and graph-backed
 document routing are shared by every target repo. Keep it narrow: install or
-repair only Moru Core-managed bridge blocks and allow only
+repair only Moru Core-managed hooks and allow only
 Moru Core-managed entrypoints and suffix-aware runtime matchers. Do not
 broadly allow `python3`.
 
@@ -139,7 +161,7 @@ The per-runtime results of that setup are split by topic:
 - `docs/skills/agent-runtime-integration/references/runtime-hook-install.md` covers what it installs
   for Codex, Claude, and AGY: the Codex `Stop` hook, native agent roles,
   permission profile, launcher, mailbox entrypoint, status lines, the Spill
-  label bridge, and the managed instruction-file bridge block.
+  label bridge, and the legacy instruction-file bridge cleanup.
 - `docs/skills/agent-runtime-integration/references/runtime-write-isolation.md` covers the PreToolUse
   enforcement hooks, exact-session run evidence, worktree write isolation,
   Git and Bash permission boundaries, and shell mutation bracketing.

@@ -15,11 +15,26 @@ type: human-reviewed-needed
 - 모루 코어를 링크한 대상 저장소는 별도 복사본을 업데이트할 필요가 없습니다. 다음 에이전트 작업 때 선택된 모루 코어 root의 최신 파일을 다시 읽으면 됩니다.
 - 작업이 진행 중일 때 자동으로 pull하지 마세요. 지침이 중간에 바뀌면 작업 기준도 바뀝니다. 최신화는 작업 사이에 사람이 명시적으로 실행하는 것이 안전합니다.
 
+## `moru` 런처로 쓰기
+
+- 모루 지침은 이제 [`moru`](https://github.com/taehwandev/moru-cli) 런처가 에이전트를 켤 때 넣어 줍니다. `moru`를 설치하고(`moru-cli` README의 빠른 시작) `moru setup`을 한 번 실행한 뒤, `moru` 또는 `moru <claude|codex|agy|gemini|grok>`으로 에이전트를 시작합니다.
+- `moru setup`이 만든 `~/.moru/core` 복사본은 `moru update`로 최신화합니다. 직접 받은 checkout은 아래처럼 `git pull --ff-only`로 최신화합니다.
+- 최신화 뒤 `python3 scripts/setup-agent-hooks.py`를 다시 돌리면 훅과 권한만 고칩니다. `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.grok/rules`에는 더 이상 지침을 쓰지 않습니다.
+
+### 예전 브리지 설정 정리 (레거시)
+
+예전 설정은 각 에이전트의 전역 지침 파일에 "Moru Core Runtime Bridge" 블록을 넣었습니다. `moru`와 함께 쓰면 지침이 두 번 들어가므로, 먼저 미리 보고 모루가 관리하던 블록만 지웁니다. 파일의 나머지 내용은 한 바이트도 바뀌지 않습니다.
+
+```bash
+python3 scripts/setup-agent-hooks.py --cleanup-runtime-bridges --dry-run
+python3 scripts/setup-agent-hooks.py --cleanup-runtime-bridges
+```
+
 ## 경로 표기 원칙
 
 - Git에 커밋되는 `AGENTS.md`, `CLAUDE.md`, `CODEX.md`, `.agents/README.md`같은 repo-local 지침에는 `/Users/.../moru-core` 같은 개인 절대 경로를 넣지 마세요.
 - 개인 로컬 공유 설치는 환경변수 `${MORU_HOME}`으로 가리키고, 팀 고정 설치는 `.agents/moru-core` 같은 repo-relative 경로를 사용하세요.
-- 개인 절대 경로는 shell 환경변수 설정, 커밋하지 않는 사용자 전역 런타임 브리지, 또는 한 번만 붙여넣는 one-shot 프롬프트에서만 허용합니다.
+- 개인 절대 경로는 shell 환경변수 설정, 커밋하지 않는 로컬 설정(`~/.moru/moru-root` 등), 또는 한 번만 붙여넣는 one-shot 프롬프트에서만 허용합니다.
 - 기존에 커밋된 지침에서 개인 절대 경로를 발견하면 push 전에 portable reference로 바꿔야 합니다.
 
 ## 개인 로컬 설치 최신화

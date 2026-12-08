@@ -19,7 +19,7 @@ type: human-reviewed-needed
 
 ## 하는 일
 
-- **쓰던 도구를 그대로 씁니다**: Claude Code, Codex, Antigravity를 바꿀 필요 없이 짧은 연결 문구만 넣어 그대로 씁니다.
+- **쓰던 도구를 그대로 씁니다**: Claude Code, Codex, Antigravity, Gemini CLI, Grok Build를 `moru` 런처로 켜면 시작할 때 규칙이 함께 들어갑니다. 전역 에이전트 설정 파일에는 아무것도 쓰지 않습니다.
 - **할 일에 필요한 문서만 읽습니다**: 규칙 문서 20개를 매번 통째로 읽는 대신, 지금 맡긴 작업에 꼭 필요한 문서 몇 개만 골라 읽습니다.
 - **말뿐인 완료가 아니라 실제 확인 기록을 남깁니다**: 테스트, 코드 검토, 안전 점검을 실제로 통과했는지 로컬 기록으로 남긴 뒤에야 작업을 마무리합니다.
 - **프로젝트 규칙은 프로젝트에 둡니다**: 빌드·테스트 명령, 폴더 구조, 비밀키 관리 같은 프로젝트 고유 규칙은 각 저장소에 둡니다.
@@ -86,11 +86,25 @@ python3 scripts/agent-os-status.py --efficiency-trends --all-projects --month 20
 
 내 컴퓨터에 이미 받은 모루 코어가 있거나 팀 저장소에 연결된 복사본이 있다면 그대로 재사용합니다. 새로 받기 전에는 항상 사용자에게 먼저 물어봅니다.
 
+1. [`moru`](https://github.com/taehwandev/moru-cli) 런처를 설치합니다 (`moru-cli` README의 빠른 시작, 예: 그 저장소에서 `./scripts/install.sh --from-source`).
+2. `moru setup`을 한 번 실행합니다. 기본 에이전트를 고르고 모루 코어를 찾으며, 없으면 확인을 받은 뒤 `~/.moru/core`에 받아 둡니다. 이어서 에이전트가 부르는 훅과 권한을 설치합니다.
+3. `moru` 또는 `moru <claude|codex|agy|gemini|grok>`으로 에이전트를 시작합니다.
+
 ```bash
-git clone https://github.com/taehwandev/moru-core.git ~/.moru/core   # 개인 공유 설치 (1회)
-python3 ~/.moru/core/scripts/setup-agent-hooks.py                     # 에이전트 연결 설정
+moru setup
+python3 ~/.moru/core/scripts/setup-agent-hooks.py                     # 훅·권한·moru-hook 설치 (전역 지침 파일은 건드리지 않음)
+moru claude                                                           # 또는 moru, moru codex, moru agy ...
 <MORU_LAUNCHER> workflow validate
 <MORU_LAUNCHER> doctor --project <대상 저장소>                          # 연결 상태 점검 (읽기 전용)
+```
+
+모루 코어를 직접 받고 싶다면 `git clone https://github.com/taehwandev/moru-core.git ~/.moru/core`로 한 번만 받습니다.
+
+**예전 브리지 설정 정리 (레거시)**: 예전 설정은 `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.grok/rules`에 "Moru Core Runtime Bridge" 블록을 넣었습니다. `moru`와 함께 쓰면 지침이 두 번 들어가므로, 미리 보기 후 모루가 관리하던 블록만 지웁니다 (나머지 내용은 그대로).
+
+```bash
+python3 ~/.moru/core/scripts/setup-agent-hooks.py --cleanup-runtime-bridges --dry-run
+python3 ~/.moru/core/scripts/setup-agent-hooks.py --cleanup-runtime-bridges
 ```
 
 팀원들과 같은 버전을 고정해서 쓰고 싶다면 저장소 관리자와 상의해 서브모듈로 추가할 수도 있습니다.
@@ -112,7 +126,7 @@ npx skills add taehwandev/moru-core --list
 npx skills add taehwandev/moru-core --skill human-authored-writing
 ```
 
-모루 코어 업데이트는 작업 중이 아닐 때 `git pull --ff-only`와 `workflow validate`로 실행합니다. 자세한 방법은 [기존 설치 최신화 안내](docs/ko/update-moru.md)를 참고하세요.
+모루 코어 업데이트는 작업 중이 아닐 때 `moru update`(`moru setup`이 만든 복사본) 또는 `git pull --ff-only`와 `workflow validate`로 실행합니다. 자세한 방법은 [기존 설치 최신화 안내](docs/ko/update-moru.md)를 참고하세요.
 
 ## 내 프로젝트에 연결하기
 

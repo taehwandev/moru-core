@@ -229,7 +229,13 @@ index.md files exist, confirm the VibeGuard gate is passing, then continue with
 my original task.
 ```
 
-## Step 2: Optional User-Level Bridge Prompt
+## Step 2: Optional User-Level Bridge Prompt (Legacy)
+
+Prefer the `moru` launcher ([`moru-cli`](https://github.com/taehwandev/moru-cli)):
+install it, run `moru setup`, and start agents with `moru` or `moru <runtime>`;
+it injects these instructions at launch and `setup-agent-hooks` no longer writes
+bridge blocks. Use this prompt only on a machine that cannot run `moru`, and
+remove the block later with `<MORU_LAUNCHER> setup-agent-hooks --cleanup-runtime-bridges`.
 
 ```text
 Optional Step 2 - Register a user-level runtime bridge on this machine.

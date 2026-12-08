@@ -18,7 +18,7 @@ Moru Coreは、AIコーディングエージェントの作業手順と「完了
 
 ## 主な特徴
 
-- **いつものツールをそのまま使える**: Claude Code、Codex、Antigravityを乗り換える必要はなく、短い接続ブロックを足すだけでそのまま動きます。
+- **いつものツールをそのまま使える**: Claude Code、Codex、Antigravity、Gemini CLI、Grok Buildを `moru` ランチャーで起動すると、起動時にルールが渡されます。グローバルなエージェント設定ファイルには何も書き込みません。
 - **今の作業に必要な文書だけを読む**: 20個のルールファイルを毎回丸ごと読み込むのではなく、今回の作業に必要な数ファイルだけを選んで読みます。
 - **口先だけでなく、実際に確認してから完了にする**: テスト、コードレビュー、安全チェックを実際に通過した記録（JSON）が揃うまで作業を完了にしません。
 - **プロジェクト固有の設定はリポジトリに残す**: ビルド・テストコマンドやディレクトリ構成、秘密情報などは各リポジトリ側で管理します。
@@ -86,11 +86,25 @@ python3 scripts/agent-os-status.py --efficiency-trends --all-projects --month 20
 
 すでにマシン上にMoru Coreがある場合や、リポジトリにサブモジュールがある場合はそれをそのまま使います。新しくクローンする前には必ずユーザーに確認します。
 
+1. [`moru`](https://github.com/taehwandev/moru-cli) ランチャーをインストールします（`moru-cli` README のクイックスタート。例: そのリポジトリで `./scripts/install.sh --from-source`）。
+2. `moru setup` を一度実行します。既定のエージェントを選び、Moru Core を見つけます（無ければ確認のうえ `~/.moru/core` にクローン）。続けて、エージェントが呼び出すフックと権限をインストールします。
+3. `moru` または `moru <claude|codex|agy|gemini|grok>` でエージェントを起動します。
+
 ```bash
-git clone https://github.com/taehwandev/moru-core.git ~/.moru/core   # 個人用の共有インストール（初回のみ）
-python3 ~/.moru/core/scripts/setup-agent-hooks.py                     # エージェント接続の設定
+moru setup
+python3 ~/.moru/core/scripts/setup-agent-hooks.py                     # フック・権限・moru-hook の設定（グローバル指示ファイルには書き込まない）
+moru claude                                                           # または moru, moru codex, moru agy ...
 <MORU_LAUNCHER> workflow validate
 <MORU_LAUNCHER> doctor --project <対象リポジトリ>                      # 状態チェック（読み取り専用）
+```
+
+Moru Core を手動で用意する場合は `git clone https://github.com/taehwandev/moru-core.git ~/.moru/core` を一度だけ実行します。
+
+**旧ブリッジ設定の整理（レガシー）**: 以前のセットアップは `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.gemini/GEMINI.md`、`~/.grok/rules` に「Moru Core Runtime Bridge」ブロックを書き込んでいました。`moru` と併用すると指示が二重になるため、プレビューしてから Moru が管理するブロックだけを削除します（他の内容はそのまま）。
+
+```bash
+python3 ~/.moru/core/scripts/setup-agent-hooks.py --cleanup-runtime-bridges --dry-run
+python3 ~/.moru/core/scripts/setup-agent-hooks.py --cleanup-runtime-bridges
 ```
 
 ### `skills.sh`（`npx skills`）からのインストール
@@ -112,7 +126,7 @@ npx skills add taehwandev/moru-core --skill human-authored-writing
 git submodule add https://github.com/taehwandev/moru-core.git .agents/moru-core
 ```
 
-アップデートは作業の合間に `git pull --ff-only` と `workflow validate` で行います。
+アップデートは作業の合間に `moru update`（`moru setup` が作ったクローン）または `git pull --ff-only` と `workflow validate` で行います。
 
 ## プロジェクトへのつなぎ方
 

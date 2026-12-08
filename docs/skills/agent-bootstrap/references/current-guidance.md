@@ -218,13 +218,13 @@ For an explicit target repo, install its project permissions:
 python3 <MORU_ROOT>/scripts/setup-agent-hooks.py --target <TARGET_REPO>
 ```
 
-Then check runtime bridges, hooks, and permission allowlists:
+Then check runtime hooks and permission allowlists:
 
 ```bash
 python3 <MORU_ROOT>/scripts/setup-agent-hooks.py --check
 ```
 
-If the check reports missing bridges, hooks, or permissions, ask for approval
+If the check reports missing hooks or permissions, ask for approval
 before writing user-level runtime config, then run:
 
 ```bash
@@ -233,7 +233,7 @@ python3 <MORU_ROOT>/scripts/setup-agent-hooks.py
 
 The setup is global because the workflow router, graph-backed document routing,
 and evidence wrappers are shared across target repos. It must install or repair
-only Moru Core-managed bridge blocks and allow only the current
+only Moru Core-managed hooks and allow only the current
 Moru Core Python entrypoints by exact path, not broad `python3` execution:
 
 ```text
@@ -251,13 +251,15 @@ helper is present, Moru Core may wire safe workflow label hooks; when it is
 absent, setup should remove only Moru Core-managed Spill label hooks/env and
 leave normal Moru Core routing intact.
 
-For AGY/Antigravity, setup must also manage the user-level bridge in
-`~/.antigravity/AGENTS.md`. The bridge is fail-closed: if AGY cannot confirm the
-bridge or the project-root `AGENTS.md`, it must stop before routing, editing,
-testing, committing, or reporting completion and ask for bridge repair. The
-bridge must not mention setup, hook, permission, helper, label, or background
-metering details in normal conversation unless the user explicitly asks about
-that subsystem.
+Setup writes no instruction bridge into `~/.claude/CLAUDE.md`,
+`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.antigravity/AGENTS.md`, or
+`~/.grok/rules`. Agents receive Moru Core's instructions from the `moru`
+launcher ([`moru-cli`](https://github.com/taehwandev/moru-cli)): install it, run
+`moru setup` once, and start agents with `moru` or `moru <runtime>`. Setup
+reports whether `moru` is installed. When an earlier setup left a managed bridge
+block behind, preview and remove only those blocks with
+`setup-agent-hooks.py --cleanup-runtime-bridges --dry-run`, then without
+`--dry-run`.
 
 ## Connect The Target Repo
 
@@ -310,8 +312,9 @@ Before reporting success:
 
 - The selected Moru Core root exists.
 - `AGENTS.md` and `index.md` exist under that root.
-- `setup-agent-hooks.py --check` either passed or missing user-level bridges,
-  hooks, or permissions were installed after approval.
+- `setup-agent-hooks.py --check` either passed or missing hooks or permissions
+  were installed after approval, and `moru` is installed or the user was told
+  how to install it.
 - `agent-entry.py` or `project-discover.py` selects the target repo when the
   runtime starts outside it, or stops with `ambiguous` / `not_found`.
 - The VibeGuard gate ran with the selected Moru Core root as the rule

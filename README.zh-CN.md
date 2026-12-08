@@ -18,7 +18,7 @@ Moru Core 是为 AI 编程代理（Coding Agents）提供统一工作规范与�
 
 ## 它能做什么
 
-- **继续使用你顺手的工具**：无需更换 Claude Code、Codex 或 Antigravity，只需添加一小段连接说明即可直接工作。
+- **继续使用你顺手的工具**：用 `moru` 启动器启动 Claude Code、Codex、Antigravity、Gemini CLI 或 Grok Build，规则会在启动时注入，不会写入任何全局代理配置文件。
 - **只读当前任务需要的文档**：不再把 20 多篇规则文件一股脑塞进每次对话，而是只打开与当前任务相关的几篇必要文档。
 - **用真实检查记录代替口头“已检查”**：本地启动器会记录实际运行过的测试、代码审查与安全检查，全部通过后才允许结束任务。
 - **项目规则留在项目里**：构建命令、目录结构、业务策略与密钥配置都保存在各自的目标仓库中。
@@ -86,11 +86,25 @@ python3 scripts/agent-os-status.py --efficiency-trends --all-projects --month 20
 
 如果本机已经下载过 Moru Core 或仓库中已有子模块，请直接复用；下载新副本前会先征求你的同意。
 
+1. 安装 [`moru`](https://github.com/taehwandev/moru-cli) 启动器（见 `moru-cli` README 的快速开始，例如在该仓库中运行 `./scripts/install.sh --from-source`）。
+2. 运行一次 `moru setup`：选择默认代理并查找 Moru Core（若没有，确认后克隆到 `~/.moru/core`）。然后安装代理调用的钩子和权限。
+3. 用 `moru` 或 `moru <claude|codex|agy|gemini|grok>` 启动代理。
+
 ```bash
-git clone https://github.com/taehwandev/moru-core.git ~/.moru/core   # 个人共享安装（仅需一次）
-python3 ~/.moru/core/scripts/setup-agent-hooks.py                     # 配置代理连接与启动器
+moru setup
+python3 ~/.moru/core/scripts/setup-agent-hooks.py                     # 安装钩子、权限与 moru-hook（不写入全局指令文件）
+moru claude                                                           # 或 moru、moru codex、moru agy ...
 <MORU_LAUNCHER> workflow validate
 <MORU_LAUNCHER> doctor --project <目标仓库>                            # 检查连接状态（只读）
+```
+
+如需手动下载 Moru Core，只需运行一次 `git clone https://github.com/taehwandev/moru-core.git ~/.moru/core`。
+
+**清理旧版桥接设置（遗留）**：旧版设置会在 `~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`、`~/.gemini/GEMINI.md`、`~/.grok/rules` 中写入 "Moru Core Runtime Bridge" 区块。与 `moru` 一起使用会导致指令重复，请先预览，再只删除 Moru 管理的区块（其余内容保持不变）。
+
+```bash
+python3 ~/.moru/core/scripts/setup-agent-hooks.py --cleanup-runtime-bridges --dry-run
+python3 ~/.moru/core/scripts/setup-agent-hooks.py --cleanup-runtime-bridges
 ```
 
 ### 通过 `skills.sh`（`npx skills`）安装
@@ -112,7 +126,7 @@ npx skills add taehwandev/moru-core --skill human-authored-writing
 git submodule add https://github.com/taehwandev/moru-core.git .agents/moru-core
 ```
 
-日常更新请在任务间隙运行 `git pull --ff-only` 与 `workflow validate`。
+日常更新请在任务间隙运行 `moru update`（`moru setup` 创建的克隆）或 `git pull --ff-only` 与 `workflow validate`。
 
 ## 接入你的项目
 

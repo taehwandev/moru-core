@@ -9,7 +9,7 @@ type: human-reviewed-needed
 Use this when changing or diagnosing what `setup-agent-hooks` installs for each
 runtime: Codex and Claude hooks, native agent roles, the Codex permission
 profile, the stable launcher and mailbox entrypoint, status lines, the Spill
-label bridge, and the managed instruction-file bridge block. Setup modes and
+label bridge, and the legacy instruction-file bridge cleanup. Setup modes and
 the command itself are in
 `docs/skills/agent-runtime-integration/references/runtime-setup.md`.
 
@@ -220,13 +220,21 @@ and runtime env for that bridge. If the helper is absent, the setup removes
 only those Moru Core-managed Spill label hooks/env and keeps the Python
 wrapper permissions installed.
 
-For Codex, Claude, and Gemini/Antigravity/AGY, `setup-agent-hooks.py` manages a
-short user-level bridge block in the runtime's instruction file; `--check` reports it
-as missing when the block is absent or stale. The block must tell the runtime
-to identify the target project, open the project-root instruction file, route
-the current request, use `workflow-doc-surfaces.json` and the local document
-graph for document discovery, read the route's `required_docs`, and stop before
-routing, editing, testing, committing, or reporting completion when it cannot
-confirm the bridge or project-root instruction file. It must also keep setup,
-hook, permission, helper, label, and background metering details out of normal
-conversation unless the user explicitly asks about that subsystem.
+`setup-agent-hooks.py` no longer writes an instruction bridge block into any
+runtime's global instruction file: the `moru` launcher injects the Moru Core
+harness at launch (`claude --append-system-prompt`, `codex -c
+developer_instructions=...`, `agy`/`gemini -i` or a prepended `-p`, `grok
+--rules`). Setup reports a `moru / launcher` row (`ok` or `not_installed` with
+install guidance; advisory) and, when an older block remains, points at
+`--cleanup-runtime-bridges`, which removes only Moru's managed blocks
+(`scripts/support/runtime_bridge_cleanup.py`). The AGY preflight no longer
+fails on a missing `GEMINI.md`/`AGENTS.md` bridge. `scripts/support/runtime_bridge.py`
+keeps the canonical contract phrases and the legacy block shape for that
+cleanup and its tests; nothing installs them.
+
+Delegated background workers (`moru-hook worker start`) run
+`moru <runtime> -- <runtime args>` when the launcher resolves (`$MORU_CLI_BIN`,
+then `~/.local/bin/moru`, then `moru` on `PATH`), with the same flags, prompt
+transport, resume and permissions; without it they start the runtime directly
+and print one install hint. Visible workers open through the Moru app's
+`moru-ade task run`, which chooses the program itself.

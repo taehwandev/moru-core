@@ -23,7 +23,9 @@ stay short and always have the final say.
 ## What It Does
 
 - **Works in the tools you already use.** The same rules work across Claude
-  Code, Codex, and Antigravity/AGY through a short connection block.
+  Code, Codex, Antigravity/AGY, Gemini CLI, and Grok Build: start them with the
+  `moru` launcher and the rules arrive at launch, with nothing written into your
+  global agent files.
 - **Reads only what the task needs.** Instead of dumping 20 rule files into
   every prompt, the agent opens only the few documents relevant to the current
   task.
@@ -111,7 +113,35 @@ Reuse an existing checkout when one is on your machine or pinned in the repo. Do
 not clone a second copy unless the user approves it after being told which root
 was found.
 
-**1. Download Moru Core once.** For a personal shared install:
+**1. Install the `moru` launcher.** `moru` starts your agent with the Moru
+Core rules injected at launch. Install it from
+[`moru-cli`](https://github.com/taehwandev/moru-cli) (see its README Quick
+Start), for example from a checkout of that repository:
+
+```bash
+./scripts/install.sh --from-source
+```
+
+**2. Run `moru setup` once.** It picks your default agent and finds Moru Core
+(`MORU_CORE_ROOT`, `~/.moru/moru-root`, or `~/.moru/core`); interactive setup
+offers to clone Moru Core into `~/.moru/core` after you confirm. Then install
+the hooks and permissions the agents call:
+
+```bash
+moru setup
+python3 ~/.moru/core/scripts/setup-agent-hooks.py
+```
+
+The second command installs `~/.moru/bin/moru-hook` (shown as
+`<MORU_LAUNCHER>`), the `~/.moru/moru-root` pointer, the runtime hooks and
+permissions, and the `moru_*` helper roles. It writes no instructions into
+`~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, or
+`~/.grok/rules`, and tells you how to install `moru` when it is missing. Check
+or repair it anytime with `<MORU_LAUNCHER> setup-agent-hooks --check` and
+`<MORU_LAUNCHER> setup-agent-hooks`.
+
+**Optional: download Moru Core yourself.** `moru setup` can clone it for you;
+for a personal shared install by hand:
 
 ```bash
 git clone https://github.com/taehwandev/moru-core.git ~/.moru/core
@@ -124,24 +154,30 @@ it as a submodule after the repo owner approves:
 git submodule add https://github.com/taehwandev/moru-core.git .agents/moru-core
 ```
 
-**2. Set up the launcher and agent connections.**
+**3. Start your agent with `moru`.**
 
 ```bash
-python3 ~/.moru/core/scripts/setup-agent-hooks.py
+moru              # your default agent
+moru claude       # or: moru codex | moru agy | moru gemini | moru grok
+moru codex -- exec "Review this change"   # arguments after -- go to the agent
 ```
 
-This installs `~/.moru/bin/moru-hook` (shown as `<MORU_LAUNCHER>`), the
-`~/.moru/moru-root` pointer, and the short connection blocks for Codex, Claude,
-and AGY. You can check or repair the setup anytime with
-`<MORU_LAUNCHER> setup-agent-hooks --check` and
-`<MORU_LAUNCHER> setup-agent-hooks`.
+**Upgrading from the bridge setup (legacy).** Earlier setups wrote a
+"Moru Core Runtime Bridge" block into each agent's global instruction file. With
+`moru`, those instructions would arrive twice. Preview, then remove only those
+managed blocks (everything else in the files stays byte-for-byte):
+
+```bash
+python3 ~/.moru/core/scripts/setup-agent-hooks.py --cleanup-runtime-bridges --dry-run
+python3 ~/.moru/core/scripts/setup-agent-hooks.py --cleanup-runtime-bridges
+```
 
 For optional native checkout lookup and status rendering without installing
 Rust/Cargo on the receiving computer, use the [prebuilt bundle guide](docs/native-runtime-install.md).
 Installation bundles are available on [GitHub Releases](https://github.com/taehwandev/moru-core/releases/latest)
 without the seven-day CI artifact expiry. Python and Git remain required for the rest of Core.
 
-**3. Check that everything is ready.**
+**4. Check that everything is ready.**
 
 ```bash
 <MORU_LAUNCHER> workflow validate
@@ -165,7 +201,8 @@ npx skills add taehwandev/moru-core --skill human-authored-writing
 stay consistent during a run:
 
 ```bash
-cd ~/.moru/core && git pull --ff-only && <MORU_LAUNCHER> workflow validate
+moru update                      # fast-forwards the ~/.moru/core clone that moru setup made
+cd ~/.moru/core && git pull --ff-only && <MORU_LAUNCHER> workflow validate   # or your own checkout
 ```
 
 Connected repositories automatically use the updated rules without needing
@@ -252,11 +289,12 @@ machine. Details: [project memory and work cards](docs/project-memory.md).
 
 ## Supported Coding Agents & Companion Tools
 
-- **Codex** and **Antigravity/AGY** read `AGENTS.md` directly (AGY also gets a
-  `GEMINI.md` pointer).
-- **Claude Code** reads `CLAUDE.md`, which imports `AGENTS.md`.
-- Setup adds a short connection block to each tool's user settings and installs
-  the `moru_*` helper roles.
+- **Claude Code**, **Codex**, **Antigravity/AGY**, **Gemini CLI**, and **Grok
+  Build** start through [`moru`](https://github.com/taehwandev/moru-cli), which
+  injects the Moru Core rules at launch; each project's own `AGENTS.md` or
+  `CLAUDE.md` still has the final say.
+- Setup installs the runtime hooks, permissions, and the `moru_*` helper roles;
+  it no longer adds connection blocks to each tool's user settings.
 - **[VibeGuard](https://vibeguard.thdev.app/)** runs pre-edit and pre-finish
   safety and secret checks using Moru Core as its rule source.
 - **[Wikimap](https://github.com/dhha22/wikimap)** indexes Markdown sections
