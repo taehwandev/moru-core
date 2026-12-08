@@ -131,7 +131,7 @@ def _id_or_none(value: str | None) -> str | None:
 
 def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[str, str] | None = None,
                     wait_seconds: float = 10.0, poll: float = 0.2, isolation: str = "worktree",
-                    inbox_id: str | None = None) -> dict[str, Any]:
+                    inbox_id: str | None = None, terminal: bool = False) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it.
 
     `isolation` only records the choice; Moru Control creates any worktree. `inbox_id` names the lead inbox request
@@ -151,6 +151,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     req_id = f"subreq-{uuid.uuid4()}"
     request = {
         "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
+        "display": "terminal" if terminal else "background",
         "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
         "parentRunId": _id_or_none(environ.get("MORU_RUN_ID")),
         "moruTaskId": _id_or_none(environ.get("MORU_TASK_ID")) or _id_or_none(lead.get("taskId")),
@@ -523,6 +524,7 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--runtime", required=True, choices=RUNTIMES)
     start.add_argument("--isolation", choices=ISOLATIONS, default="worktree",
                        help="recorded for Moru Control, which creates any worktree (default worktree)")
+    start.add_argument("--terminal", action="store_true", help="open a terminal for work the owner should watch")
     start.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
     start.add_argument("--wait", type=float, default=10.0)
     start.add_argument("--for", dest="inbox_id", help="the lead inbox request this sub run works on")
@@ -578,7 +580,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.action == "start":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=max(0.0, args.wait),
-                                          isolation=args.isolation, inbox_id=args.inbox_id)
+                                          isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal)
         elif args.action == "followup":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait))

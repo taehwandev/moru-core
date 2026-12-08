@@ -609,6 +609,18 @@ class SubRunTests(unittest.TestCase):
         recorded = sorted(json.loads(p.read_text())["isolation"] for p in folder.glob("subreq-*.json"))
         self.assertEqual(["readonly", "shared", "worktree"], recorded)
 
+    def test_cli_start_records_display(self):
+        for flags, display in (([], "background"), (["--terminal"], "terminal")):
+            with self.subTest(display=display):
+                out = io.StringIO()
+                with patch("sys.stdin", io.StringIO("brief")), redirect_stdout(out), redirect_stderr(io.StringIO()):
+                    code = sub.main(["--project", str(self.project), "start", "--runtime", "claude",
+                                     "--brief-file", "-", "--wait", "0", *flags])
+                self.assertEqual(0, code)
+                req_id = json.loads(out.getvalue())["reqId"]
+                request = json.loads((self.hq / "sub-requests" / f"{req_id}.json").read_text())
+                self.assertEqual(display, request["display"])
+
     def test_cli_start_reads_the_brief_from_stdin(self):
         self.control_accepts(run_id="hqrun-cli")
         out = io.StringIO()
