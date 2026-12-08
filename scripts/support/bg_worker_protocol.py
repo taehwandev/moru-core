@@ -3,8 +3,12 @@
 
 owner: BgWorkerProtocol; allowed imports: Python stdlib only;
 forbidden imports: workflow mutators, subprocess execution, network;
-callers/tests: scripts/support/bg_worker.py, tests/test_agent_lab_worker.py;
-verification: python3 -m unittest tests.test_agent_lab_worker.
+callers/tests: scripts/support/bg_worker.py, scripts/agent_lab_worker.py, support.moru_launcher_check,
+tests/test_agent_lab_worker.py, tests/test_bg_worker_moru_launcher.py;
+verification: python3 -m unittest tests.test_agent_lab_worker tests.test_bg_worker_moru_launcher.
+
+Workers start through the `moru` launcher (`moru <runtime> -- <runtime args>`) when it resolves, else the runtime
+binary directly with the same arguments.
 """
 
 from __future__ import annotations
@@ -12,8 +16,36 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
+from functools import lru_cache
+from pathlib import Path
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
+MORU_INSTALL_HINT = (
+    "install moru (the Moru launcher) to start workers with the Moru Core harness: "
+    "see https://github.com/taehwandev/moru-cli (README, Quick Start); starting the runtime directly for now."
+)
+
+
+@lru_cache(maxsize=8)
+def _resolve_launcher(explicit: str, home: str, path: str) -> str | None:
+    def runnable(candidate: str) -> bool:
+        return bool(candidate) and os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+
+    if runnable(explicit):
+        return explicit
+    local = str(Path(home) / ".local" / "bin" / "moru") if home else ""
+    if runnable(local):
+        return local
+    return shutil.which("moru", path=path) if path else None
+
+
+def moru_launcher(environ: dict[str, str] | None = None) -> str | None:
+    """The `moru` launcher every worker starts through: $MORU_CLI_BIN, else ~/.local/bin/moru, else `moru` on PATH.
+    Resolved once per process (per distinct environment); None when it is not installed."""
+
+    env = os.environ if environ is None else environ
+    return _resolve_launcher(env.get("MORU_CLI_BIN", "").strip(), env.get("HOME", ""), env.get("PATH", ""))
 
 
 def clip(text: str, limit: int) -> str:
@@ -21,18 +53,19 @@ def clip(text: str, limit: int) -> str:
     return clean if len(clean) <= limit else f"{clean[:limit - 3]}..."
 
 
-def resume_command(runtime: str, conversation_id: str | None) -> str | None:
+def resume_command(runtime: str, conversation_id: str | None, launcher: str | None = None) -> str | None:
     if not conversation_id:
         return None
     quoted = shlex.quote(conversation_id)
+    prefix = f"moru {runtime} -- " if launcher else ""
     if runtime == "claude":
-        return f"claude --resume {quoted}"
+        return f"{prefix or 'claude '}--resume {quoted}"
     if runtime == "codex":
-        return f"codex resume {quoted}"
+        return f"{prefix or 'codex '}resume {quoted}"
     if runtime == "agy":
-        return f"agy --conversation {quoted}"
+        return f"{prefix or 'agy '}--conversation {quoted}"
     if runtime == "grok":
-        return f"grok --resume {quoted}"
+        return f"{prefix or 'grok '}--resume {quoted}"
     return None
 
 
@@ -44,8 +77,26 @@ def build_command(
     conversation_id: str | None = None,
     environ: dict[str, str] | None = None,
 ) -> tuple[list[str], str | None]:
+    """The worker's argv: `moru <runtime> --` + the runtime's own arguments when the launcher is installed, else the
+    runtime binary itself with the same arguments. An explicit MORU_WORKER_BIN_<RUNTIME> runs that binary directly."""
+
     env = os.environ if environ is None else environ
-    binary = env.get(f"MORU_WORKER_BIN_{runtime.upper()}", "").strip() or runtime
+    override = env.get(f"MORU_WORKER_BIN_{runtime.upper()}", "").strip()
+    cmd, stdin_text = _runtime_command(runtime, prompt, model=model, conversation_id=conversation_id)
+    launcher = None if override else moru_launcher(env)
+    if launcher:
+        return [launcher, runtime, "--", *cmd[1:]], stdin_text
+    return [override or runtime, *cmd[1:]], stdin_text
+
+
+def _runtime_command(
+    runtime: str,
+    prompt: str,
+    *,
+    model: str | None = None,
+    conversation_id: str | None = None,
+) -> tuple[list[str], str | None]:
+    binary = runtime
     if runtime == "claude":
         # A background worker has no screen to ask on: it runs with full permissions, as codex/agy workers do
         # (owner decision 2026-12-08). Moru's PreToolUse hooks still apply.
