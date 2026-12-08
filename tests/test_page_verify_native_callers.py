@@ -57,7 +57,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         self.assertEqual(output, call())
                         request.assert_called_once_with("--completion-probe", f"page-verify-{operation}", {"rows": rows})
 
-    def test_unverified_report_selects_rows_and_falls_back_on_invalid_plan(self):
+    def test_unverified_plan_selects_rows_and_falls_back_on_invalid_plan(self):
         rows = [
             {"id": "first", "verdict": "fail", "basis": "unverified", "reason": "missed"},
             {"id": "hidden", "verdict": "pass", "basis": "unverified"},
@@ -70,9 +70,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
             with (self.subTest(reply=reply),
                   patch.object(verify.NativeProbe, "available", return_value=True),
                   patch.object(verify.NativeProbe, "request", return_value=reply) as request):
-                summary = verify.reported_unverified_text(rows)
-                self.assertLess(summary.index("first"), summary.index("last"))
-                self.assertNotIn("hidden", summary)
+                self.assertEqual([rows[0], rows[2]], verify.unverified_items(rows))
                 request.assert_called_once_with("--completion-probe", "page-verify-unverified-plan", {
                     "rows": [[True, True], [False, True], [True, True]],
                 })
@@ -80,6 +78,29 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertEqual([], verify.unverified_items([]))
             self.assertEqual(4097, len(verify.unverified_items([rows[0]] * 4097)))
             request.assert_not_called()
+
+    def test_unverified_summary_uses_one_native_call_with_selected_rows(self):
+        rows = [
+            {"id": "first", "verdict": "fail", "basis": "unverified", "claim": "Moves"},
+            {"id": "hidden", "verdict": "pass", "basis": "unverified", "claim": "Other"},
+            {"id": "last", "verdict": "fail", "basis": "unverified", "reason": "Not seen"},
+        ]
+        for reply in ({"text": "Native summary"}, {"text": []}, {"text": ""}, None):
+            with (self.subTest(reply=reply),
+                  patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as request):
+                summary = verify.reported_unverified_text(rows)
+                if reply == {"text": "Native summary"}:
+                    self.assertEqual("Native summary", summary)
+                else:
+                    self.assertIn("- first: Moves (unverified)\n- last:  (Not seen)", summary)
+                    self.assertNotIn("hidden", summary)
+                request.assert_called_once_with("--completion-probe", "page-verify-unverified-plan", {
+                    "report_rows": [
+                        {"id": "first", "claim": "Moves", "reason": "unverified"},
+                        {"id": "last", "claim": "", "reason": "Not seen"},
+                    ],
+                })
 
     def test_cli_all_unverified_exits_unsuccessfully_without_observer_error(self):
         missed = {"id": "missed", "verdict": "fail", "basis": "unverified", "reason": "missing"}

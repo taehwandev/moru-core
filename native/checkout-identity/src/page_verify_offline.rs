@@ -24,6 +24,7 @@ mod projection;
 mod screenshot_sample;
 mod timeline;
 mod unverified_plan;
+mod unverified_report;
 
 type Row = Map<String, Value>;
 
@@ -43,6 +44,9 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             return feedback::lines(input.get("results")?.as_array()?, message);
         }
         "page-verify-unverified-plan" if input.len() == 1 => {
+            if let Some(rows) = input.get("report_rows") {
+                return unverified_report::render(rows.as_array()?);
+            }
             return unverified_plan::plan(input.get("rows")?.as_array()?);
         }
         "page-verify-menu-coverage" => return menu_coverage::flags(input),

@@ -140,7 +140,20 @@ def observer_error_reason(results: list[dict]) -> str:
 def reported_unverified_text(results: list[dict]) -> str:
     """Human-readable non-blocking summary of items that could not be confirmed."""
 
-    return _format_unverified_items(unverified_items(results))
+    items = [row for row in results if row.get("verdict") == "fail" and row.get("basis") == "unverified"]
+    if 0 < len(items) <= 1024 and NativeProbe.available():
+        rows = [
+            {"id": row["id"], "claim": row.get("claim", ""), "reason": row.get("reason", "unverified")}
+            for row in items
+        ]
+        if all(type(value) is str for row in rows for value in row.values()):
+            native = NativeProbe.request("--completion-probe", "page-verify-unverified-plan", {
+                "report_rows": rows,
+            })
+            if (isinstance(native, dict) and set(native) == {"text"}
+                    and type(native["text"]) is str and native["text"]):
+                return native["text"]
+    return _format_unverified_items(items)
 
 
 def _format_unverified_items(items: list[dict]) -> str:
