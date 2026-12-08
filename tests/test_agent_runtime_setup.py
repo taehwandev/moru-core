@@ -49,13 +49,11 @@ from agent_lesson_store import upsert_retrospective_candidate
 from agent_hook_runtime import hook_failure_policy, repair_context_failures
 import agent_skill_hooks
 from agent_preflight_runtime import (
-    AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES as PREFLIGHT_AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES,
     _claude_spill_warnings,
 )
 from agent_review_hook import review_hook, review_vibeguard_command, workflow_validate_failure_detail
 from agent_review_structure import structure_review
 from agent_vibeguard_cache import cached_vibeguard
-from support.agy_setup import AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES, _agy_runtime_bridge_block
 from support.claude_setup import (
     _PRETOOL_GATE_MATCHER,
     _merge_claude_pre_tool_gate,
@@ -80,7 +78,6 @@ from support.runtime_bridge import (
     RUNTIME_BRIDGE_GRAPH_PHRASES,
     RUNTIME_START_BRIDGE_PHRASE,
     runtime_bridge_block,
-    runtime_bridge_required_phrases,
     runtime_canonical_contract_block,
     runtime_canonical_contract_phrases,
 )
@@ -409,44 +406,26 @@ class RuntimeSetupTests(unittest.TestCase):
             "If discovery leaves the target ambiguous or unidentified, ask the user. An explicitly named new project path may be created and edited on not_found; read its instructions once present.",
             "Before project work, read the project-root instruction file for the active runtime when present; its absence does not block a newly created project.",
         ]
-        block = _agy_runtime_bridge_block(ROOT)
+        block = runtime_bridge_block(ROOT, "Antigravity", "AGENTS.md")
         canonical_phrases = runtime_canonical_contract_phrases("Antigravity", "AGENTS.md")
         canonical_block = runtime_canonical_contract_block(ROOT, "Antigravity", "AGENTS.md")
 
-        self.assertIn(RUNTIME_BRIDGE_POINTER_PHRASE, AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES)
-        self.assertIn(RUNTIME_BRIDGE_POINTER_PHRASE, PREFLIGHT_AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES)
         self.assertIn(RUNTIME_BRIDGE_POINTER_PHRASE, block)
         self.assertIn(RUNTIME_BRIDGE_SINGLE_OWNERSHIP_PHRASE, block)
         for phrase in required:
             self.assertIn(phrase, canonical_phrases)
             self.assertIn(phrase, canonical_block)
 
-    def test_agy_runtime_bridge_issue_checks_gemini_and_antigravity_bridges(self) -> None:
-        from agent_preflight_runtime import agy_runtime_bridge_issue
+    def test_agy_preflight_no_longer_requires_a_global_bridge(self) -> None:
+        # `moru agy` brings the instructions at launch; an AGY session without GEMINI.md/AGENTS.md blocks starts.
+        import agent_preflight_runtime
 
-        block = _agy_runtime_bridge_block(ROOT)
-        with tempfile.TemporaryDirectory() as temp_home:
-            home = Path(temp_home)
-            gemini_bridge = home / ".gemini" / "GEMINI.md"
-            agents_bridge = home / ".antigravity" / "AGENTS.md"
-            agents_bridge.parent.mkdir(parents=True)
-            agents_bridge.write_text(block, encoding="utf-8")
-
-            with patch("agent_preflight_runtime.Path.home", return_value=home), patch(
-                "agent_preflight_runtime.AGY_RUNTIME_BRIDGE_PATH", agents_bridge
-            ), patch(
-                "agent_preflight_runtime.AGY_GEMINI_RUNTIME_BRIDGE_PATH", gemini_bridge
-            ):
-                issue_missing_gemini = agy_runtime_bridge_issue(ROOT)
-                self.assertIn(str(gemini_bridge), issue_missing_gemini)
-
-                gemini_bridge.parent.mkdir(parents=True)
-                gemini_bridge.write_text("# Spill only\n", encoding="utf-8")
-                issue_incomplete_gemini = agy_runtime_bridge_issue(ROOT)
-                self.assertIn(str(gemini_bridge), issue_incomplete_gemini)
-
-                gemini_bridge.write_text(block, encoding="utf-8")
-                self.assertEqual("", agy_runtime_bridge_issue(ROOT))
+        with tempfile.TemporaryDirectory() as temp_home, patch(
+            "agent_preflight_runtime.Path.home", return_value=Path(temp_home)
+        ), patch("agent_preflight_runtime.active_runtime_label", return_value="antigravity"):
+            _warnings, failures = agent_preflight_runtime.check_agent_hooks(ROOT)
+        self.assertEqual([], failures)
+        self.assertFalse(hasattr(agent_preflight_runtime, "agy_runtime_bridge_issue"))
 
     def test_runtime_bridge_requires_graph_backed_document_routing(self) -> None:
         agy_block = runtime_canonical_contract_block(ROOT, "Antigravity", "AGENTS.md")

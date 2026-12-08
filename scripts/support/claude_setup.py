@@ -13,11 +13,6 @@ from support.permission_entries import (
 from support.claude_agent_setup import install_claude_agents
 from support.claude_ask_override_notice import notice_claude_ask_overrides
 from support.claude_continuation_setup import configure_claude_continuation
-from support.runtime_bridge import (
-    merge_runtime_bridge,
-    runtime_bridge_block,
-    runtime_bridge_required_phrases,
-)
 from support.global_state import global_state_dir
 from support.setup_config_files import merge_permissions_allow, quote, read_json, write_json
 
@@ -75,20 +70,7 @@ def configure_claude(
         " route triage --advisory --hook-stdin"
     )
 
-    bridge_target = Path.home() / ".claude" / "CLAUDE.md"
-    status = merge_runtime_bridge(
-        bridge_target,
-        dry_run,
-        block=runtime_bridge_block(root, "Claude", "CLAUDE.md"),
-        required_phrases=runtime_bridge_required_phrases("Claude", "CLAUDE.md"),
-    )
-    results.append({
-        "tool": "claude",
-        "hook": "runtime_bridge.CLAUDE",
-        "status": status,
-        "path": str(bridge_target),
-    })
-
+    # No ~/.claude/CLAUDE.md bridge: the `moru` launcher brings Moru's instructions at launch.
     if spill_available:
         status = _merge_claude_user_prompt_submit(target, baseline_cmd, dry_run)
     else:

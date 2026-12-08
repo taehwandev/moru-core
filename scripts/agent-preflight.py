@@ -24,7 +24,6 @@ from agent_runtime_session import cli_runtime_session_scope, runtime_session
 from agent_hook_gate_records import reset_and_record_preflight_gate
 from agent_preflight_runtime import (
     active_runtime_label,
-    agy_runtime_bridge_issue,
     check_agent_hooks,
 )
 from workflow_spill import write_spill_label
@@ -449,36 +448,6 @@ def request_intake(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def write_early_bridge_failure(
-    args: argparse.Namespace,
-    moru_root: Path,
-    project: Path,
-    rules: Path,
-    evidence_path: Path,
-    failure: str,
-) -> int:
-    evidence = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "moru_root": str(moru_root),
-        "project": str(project),
-        "rules": str(rules),
-        "request_intake": request_intake(args),
-        "early_runtime_bridge_failure": failure,
-    }
-    write_json(evidence_path, evidence)
-    print(f"Preflight evidence: {evidence_path}")
-    if not runtime_session():
-        # Silently writing an empty session leaves the Claude gate denying every
-        # edit later, far from the cause. Say it here, where start can be rerun.
-        print(
-            "WARNING: no runtime session id in this environment; the Claude edit gate "
-            "will deny edits until start runs with CLAUDE_CODE_SESSION_ID set.",
-            file=sys.stderr,
-        )
-    print(f"FAIL: {failure}", file=sys.stderr)
-    return 1
-
-
 def parse_route_payload(route_result: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     if route_result["returncode"] != 0:
         return None, ""
@@ -599,19 +568,6 @@ def _run_preflight_scoped(args: argparse.Namespace, moru_root: Path) -> int:
     rules = args.rules.resolve()
     evidence_path = resolve_evidence_path(args, project)
     read_only = effective_read_only(args.command, args.read_only)
-
-    early_bridge_failure = ""
-    if active_runtime_label() == "antigravity":
-        early_bridge_failure = agy_runtime_bridge_issue(moru_root)
-    if early_bridge_failure:
-        return write_early_bridge_failure(
-            args,
-            moru_root,
-            project,
-            rules,
-            evidence_path,
-            early_bridge_failure,
-        )
 
     git_status = run_command(["git", "status", "--short", "--untracked-files=all"], project)
     if is_git_status_review_only(project, git_status):

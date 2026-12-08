@@ -1,4 +1,4 @@
-"""Grok setup: hook file, rules bridge and config.toml merge preserve what Moru does not own."""
+"""Grok setup: hook file and config.toml merge preserve what Moru does not own; no rules bridge is written."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ class GrokSetupTests(unittest.TestCase):
 
     def test_dry_run_reports_and_writes_nothing(self):
         before = sorted(p.relative_to(self.home) for p in self.home.rglob("*"))
-        self.assertEqual({"hooks.moru-core": "missing", "runtime_bridge.rules": "missing",
+        self.assertEqual({"hooks.moru-core": "missing",
                           "config.compat.claude.hooks": "missing", "config.ui.status_line": "missing"},
                          self.configure(True))
         self.assertEqual(before, sorted(p.relative_to(self.home) for p in self.home.rglob("*")))
@@ -64,8 +64,8 @@ class GrokSetupTests(unittest.TestCase):
         self.assertIn("[compat.claude]\nhooks = false\n", config)
         self.assertIn('[ui.status_line]\ntype = "command"\ncommand = "\'/opt/moru/bin/moru-hook\' grok-statusline"\n'
                       'refresh_interval = 300\n', config)
-        bridge = (self.grok / "rules" / "moru-core.md").read_text()
-        self.assertIn("Grok reads AGENTS.md.", bridge)
+        # `moru grok` passes the instructions with --rules at launch; setup writes no rules file.
+        self.assertFalse((self.grok / "rules").exists())
         self.assertTrue((self.grok / "config.toml.moru-backup").is_file())
         self.assertEqual({"ok"}, set(self.configure(False).values()))
         self.assertEqual(config, (self.grok / "config.toml").read_text())

@@ -1,31 +1,17 @@
-"""Antigravity/AGY runtime bridge and permission setup."""
+"""Antigravity/AGY hook, status-line and permission setup."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from support.permission_entries import agy_legacy_permission_entries, agy_permission_entries
-from support.runtime_bridge import (
-    merge_runtime_bridge,
-    runtime_bridge_block,
-    runtime_bridge_required_phrases,
-)
 from support.setup_config_files import merge_permissions_allow, quote, read_json, write_json
 from support.stable_launcher import is_disposable_root, stable_launcher_path
 
-AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES = runtime_bridge_required_phrases("Antigravity", "AGENTS.md")
 AGY_HOOK_GROUP = "moru-core"
 AGY_DOCS_HOOK_SCRIPT = "agy_required_docs_hook.py"
 _STATUSLINE_ALIAS = "agy-statusline"
 _STATUSLINE_MARKER = "MORU_STATUSLINE=1"
-
-
-def agy_runtime_bridge_targets(home: Path | None = None) -> tuple[tuple[str, Path], ...]:
-    resolved_home = Path.home() if home is None else home
-    return (
-        ("runtime_bridge.GEMINI", resolved_home / ".gemini" / "GEMINI.md"),
-        ("runtime_bridge.AGENTS", resolved_home / ".antigravity" / "AGENTS.md"),
-    )
 
 
 def configure_agy(
@@ -36,16 +22,8 @@ def configure_agy(
     launcher_path: Path | None = None,
     spill_available: bool = True,
 ) -> list[dict]:
+    # No ~/.gemini/GEMINI.md or ~/.antigravity/AGENTS.md bridge: `moru agy` brings the instructions at launch.
     results = []
-    for hook_name, runtime_bridge_path in agy_runtime_bridge_targets():
-        status = _merge_agy_runtime_bridge(runtime_bridge_path, dry_run, root=root)
-        results.append({
-            "tool": "agy",
-            "hook": hook_name,
-            "status": status,
-            "path": str(runtime_bridge_path),
-        })
-
     if launcher_path is None:
         launcher_path = stable_launcher_path()
 
@@ -281,16 +259,3 @@ def _unquote(value: str) -> str:
     if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
         return value[1:-1].replace("'\\''", "'")
     return value
-
-
-def _merge_agy_runtime_bridge(target: Path, dry_run: bool, *, root: Path) -> str:
-    return merge_runtime_bridge(
-        target,
-        dry_run,
-        block=_agy_runtime_bridge_block(root),
-        required_phrases=AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES,
-    )
-
-
-def _agy_runtime_bridge_block(root: Path) -> str:
-    return runtime_bridge_block(root, "Antigravity", "AGENTS.md")

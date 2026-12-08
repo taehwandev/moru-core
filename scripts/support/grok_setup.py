@@ -1,6 +1,6 @@
-"""Grok Build runtime bridge, hook and status-line setup.
+"""Grok Build hook and status-line setup.
 
-Owner: Grok user-level setup. Allowed imports: support.native_probe_transport, support.runtime_bridge,
+Owner: Grok user-level setup. Allowed imports: support.native_probe_transport,
 support.setup_config_files, support.stable_launcher and stdlib. Forbidden imports:
 gate policy, lifecycle and registry modules. Callers/tests:
 support.setup_agent_hooks_impl (`--runtime grok`, or every run when ~/.grok exists);
@@ -10,8 +10,6 @@ What it writes, each preserving everything it does not own:
 - ``~/.grok/hooks/moru-core.json``: Moru's own hook file (other files in the folder
   stay untouched) routing UserPromptSubmit, PreToolUse, Stop and StopFailure through
   ``moru-hook grok-hook <event>`` with explicit timeouts.
-- ``~/.grok/rules/moru-core.md``: the runtime bridge pointer; Grok loads every
-  ``$GROK_HOME/rules/*.md`` as a home rule.
 - ``~/.grok/config.toml``: ``[compat.claude] hooks = false`` so Moru's Claude hooks
   do not also run under Grok with the Claude runtime label, and a
   ``[ui.status_line]`` command row unless another status line already holds it.
@@ -27,13 +25,9 @@ import re
 from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
-from support.runtime_bridge import merge_runtime_bridge, runtime_bridge_block, runtime_bridge_required_phrases
 from support.setup_config_files import BACKUP_SUFFIX, _atomic_write_bytes, quote, read_json, write_json
 from support.stable_launcher import stable_launcher_path
 
-GROK_RUNTIME_NAME = "Grok"
-GROK_INSTRUCTION_FILE = "AGENTS.md"
-GROK_RUNTIME_BRIDGE_REQUIRED_PHRASES = runtime_bridge_required_phrases(GROK_RUNTIME_NAME, GROK_INSTRUCTION_FILE)
 HOOK_FILE_NAME = "moru-core.json"
 STATUSLINE_ALIAS = "grok-statusline"
 STATUSLINE_REFRESH_SECONDS = 300
@@ -51,13 +45,9 @@ def configure_grok(dry_run: bool, *, root: Path, launcher_path: Path | None = No
     launcher = stable_launcher_path() if launcher_path is None else launcher_path
     base = grok_home(home)
     hooks_path = base / "hooks" / HOOK_FILE_NAME
-    bridge_path = base / "rules" / "moru-core.md"
     config_path = base / "config.toml"
     rows = [
         ("hooks.moru-core", hooks_path, merge_grok_hooks(hooks_path, grok_hooks_spec(launcher), dry_run)),
-        ("runtime_bridge.rules", bridge_path, merge_runtime_bridge(
-            bridge_path, dry_run, block=runtime_bridge_block(root, GROK_RUNTIME_NAME, GROK_INSTRUCTION_FILE),
-            required_phrases=GROK_RUNTIME_BRIDGE_REQUIRED_PHRASES)),
         ("config.compat.claude.hooks", config_path, merge_compat_claude_hooks(config_path, dry_run)),
         ("config.ui.status_line", config_path, merge_status_line(config_path, statusline_command(launcher), dry_run)),
     ]

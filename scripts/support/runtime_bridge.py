@@ -1,8 +1,12 @@
-"""User-level runtime bridge helpers for Moru Core setup."""
+"""Moru runtime contract phrases and the legacy runtime bridge block shape.
+
+Setup no longer writes bridge blocks into global instruction files: the `moru` launcher brings Moru's instructions
+at launch. The markers stay here so support.runtime_bridge_cleanup can find and remove blocks earlier setups wrote,
+and the phrases stay as the canonical contract checked against the shared docs.
+"""
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from support.stable_launcher import stable_launcher_path
@@ -11,16 +15,6 @@ RUNTIME_BRIDGE_BEGIN = "<!-- moru-runtime-bridge:start -->"
 RUNTIME_BRIDGE_END = "<!-- moru-runtime-bridge:end -->"
 LEGACY_RUNTIME_BRIDGE_BEGIN = "<!-- BEGIN MANAGED RUNTIME BRIDGE -->"
 LEGACY_RUNTIME_BRIDGE_END = "<!-- END MANAGED RUNTIME BRIDGE -->"
-# A managed block is identified by its marker, so renaming the marker orphans
-# every block written under the old one: setup stops recognizing it and appends
-# a second block beside it. Match the marker shape rather than a list of past
-# names, so a block from any earlier naming is removed without this file having
-# to carry that naming forward.
-SUPERSEDED_RUNTIME_BRIDGE_PATTERN = re.compile(
-    r"<!-- (?P<name>[a-z0-9-]+)-runtime-bridge:start -->[\s\S]*?"
-    r"<!-- (?P=name)-runtime-bridge:end -->\n?",
-    re.MULTILINE,
-)
 CODEX_DISPATCH_BRIDGE_PHRASE = (
     'Dispatch --execute only when isolation is explicitly '
     'required. A matching profile or unavailable parent profile information keeps work '
@@ -279,18 +273,8 @@ def runtime_canonical_contract_block(root: Path, runtime_name: str, instruction_
     ])
 
 
-def runtime_bridge_required_phrases(runtime_name: str, instruction_file: str) -> list[str]:
-    return [
-        RUNTIME_BRIDGE_POINTER_PHRASE,
-        RUNTIME_BRIDGE_START_PHRASE,
-        RUNTIME_RESEARCH_KEY_BRIDGE_PHRASE,
-        f"{runtime_name} reads {instruction_file}.",
-        RUNTIME_BRIDGE_SINGLE_OWNERSHIP_PHRASE,
-    ]
-
-
 def runtime_bridge_block(root: Path, runtime_name: str, instruction_file: str) -> str:
-    """Install a compact pointer block; detailed rules live in Moru Core docs."""
+    """The compact pointer block earlier setups wrote (legacy shape; nothing installs it now)."""
     return "\n".join([
         RUNTIME_BRIDGE_BEGIN,
         "## Moru Core Runtime Bridge",
@@ -305,59 +289,3 @@ def runtime_bridge_block(root: Path, runtime_name: str, instruction_file: str) -
         RUNTIME_BRIDGE_END,
         "",
     ])
-
-
-def merge_runtime_bridge(
-    target: Path,
-    dry_run: bool,
-    *,
-    block: str,
-    required_phrases: list[str],
-) -> str:
-    text = target.read_text() if target.exists() else ""
-    legacy_pattern = re.compile(
-        re.escape(LEGACY_RUNTIME_BRIDGE_BEGIN)
-        + r"[\s\S]*?"
-        + re.escape(LEGACY_RUNTIME_BRIDGE_END)
-        + r"\n?",
-        re.MULTILINE,
-    )
-    legacy_present = bool(legacy_pattern.search(text))
-    if legacy_present:
-        text = legacy_pattern.sub("", text)
-
-    def _drop_superseded(match: re.Match[str]) -> str:
-        # Keep the block that matches the marker in use; drop the rest.
-        return match.group(0) if match.group(0).startswith(RUNTIME_BRIDGE_BEGIN) else ""
-
-    superseded_text = SUPERSEDED_RUNTIME_BRIDGE_PATTERN.sub(_drop_superseded, text)
-    superseded_present = superseded_text != text
-    if superseded_present:
-        text = superseded_text
-    legacy_present = legacy_present or superseded_present
-    pattern = re.compile(
-        re.escape(RUNTIME_BRIDGE_BEGIN)
-        + r"[\s\S]*?"
-        + re.escape(RUNTIME_BRIDGE_END)
-        + r"\n?",
-        re.MULTILINE,
-    )
-    match = pattern.search(text)
-    if match:
-        if match.group(0) == block and not legacy_present:
-            return "ok"
-        if dry_run:
-            return "missing"
-        updated = text if match.group(0) == block else pattern.sub(block, text)
-    else:
-        missing = [phrase for phrase in required_phrases if phrase not in text]
-        if not missing:
-            return "ok"
-        if dry_run:
-            return "missing"
-        separator = "" if not text or text.endswith("\n") else "\n"
-        updated = f"{text}{separator}{block}"
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(updated)
-    return "installed"

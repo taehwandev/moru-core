@@ -14,7 +14,6 @@ from support.permission_entries import (
     claude_permission_entries,
     codex_prefix_rule_entries,
 )
-from support.runtime_bridge import runtime_bridge_required_phrases
 from support.stable_launcher import stable_launcher_issue
 
 
@@ -24,9 +23,6 @@ MANAGED_HOOK_RE = re.compile(
 ADVISORY_HOOK_RE = re.compile(
     r"(?:workflow\.py.*route|moru-hook.*workflow.*route).*triage.*--advisory"
 )
-AGY_GEMINI_RUNTIME_BRIDGE_PATH = Path.home() / ".gemini" / "GEMINI.md"
-AGY_RUNTIME_BRIDGE_PATH = Path.home() / ".antigravity" / "AGENTS.md"
-AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES = runtime_bridge_required_phrases("Antigravity", "AGENTS.md")
 
 
 def check_agent_hooks(moru_root: Path) -> tuple[list[str], list[str]]:
@@ -37,35 +33,13 @@ def check_agent_hooks(moru_root: Path) -> tuple[list[str], list[str]]:
 
     warnings.extend(_codex_warnings(moru_root))
     warnings.extend(_claude_warnings(moru_root, spill_available=spill_available))
-    agy_warnings = _agy_warnings(moru_root, spill_available=spill_available)
-    warnings.extend(agy_warnings)
-
-    agy_bridge_issue = agy_runtime_bridge_issue(moru_root)
-    if agy_bridge_issue and active_runtime_label() == "antigravity":
-        failures.append(agy_bridge_issue)
-    elif agy_bridge_issue and agy_warnings:
-        warnings.append(agy_bridge_issue)
-
+    warnings.extend(_agy_warnings(moru_root, spill_available=spill_available))
+    # No AGY bridge check: Moru instructions arrive through `moru agy` at launch, not a global GEMINI.md block.
     return warnings, failures
 
 
 def active_runtime_label(env: dict[str, str] | None = None) -> str:
     return detect_runtime(env)[0]
-
-
-def agy_runtime_bridge_issue(moru_root: Path) -> str:
-    # AGY CLI loads GEMINI.md as its global rule file; the SDK reads AGENTS.md.
-    for bridge_path in (AGY_GEMINI_RUNTIME_BRIDGE_PATH, AGY_RUNTIME_BRIDGE_PATH):
-        try:
-            text = bridge_path.read_text()
-        except OSError:
-            text = ""
-        if any(phrase not in text for phrase in AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES):
-            return (
-                "AGY runtime bridge is missing required fail-closed instructions at "
-                f"{bridge_path}. Run: python3 {moru_root / 'scripts' / 'setup-agent-hooks.py'}"
-            )
-    return ""
 
 
 def _codex_warnings(moru_root: Path) -> list[str]:

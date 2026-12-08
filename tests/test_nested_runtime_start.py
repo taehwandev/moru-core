@@ -38,7 +38,6 @@ class NestedRuntimeStartTests(unittest.TestCase):
             "PATH": os.environ["PATH"], "MORU_STATE_HOME": str(self.project / ".moru/state"),
             "CLAUDE_CODE_SESSION_ID": "parent-session",
         }, clear=True))
-        self.contexts.enter_context(patch("agent_preflight_runtime.agy_runtime_bridge_issue", return_value=""))
         # The real process tree of whoever runs the suite (Claude, Codex, AGY or a
         # terminal) must not decide identity; tests that need ancestry patch it.
         self.contexts.enter_context(patch.object(agent_run_owner, "runtime_ancestor", return_value=("", "")))
@@ -134,10 +133,10 @@ class NestedRuntimeStartTests(unittest.TestCase):
 
     def test_required_failure_reports_reason_and_leaves_only_the_retry(self):
         os.environ.update(MORU_AI_TOOL="agy", ANTIGRAVITY_CONVERSATION_ID="child-session")
-        with patch("agent_preflight_runtime.agy_runtime_bridge_issue", return_value="required AGY bridge unavailable"):
+        with patch("agent_preflight_runtime.check_agent_hooks", return_value=([], ["required AGY hook unavailable"])):
             code, details = self.call("start")
         self.assertNotEqual(0, code)
-        self.assertIn("required AGY bridge unavailable", details)
+        self.assertIn("required AGY hook unavailable", details)
         self.assertEqual(["cancelled"], self.states())
         self.assertEqual([], list((self.project / ".moru/runs").glob("*")))
         code, details = self.call("start")
@@ -151,15 +150,15 @@ class NestedRuntimeStartTests(unittest.TestCase):
         path.parent.mkdir()
         original = b'{"staged":"caller-owned"}\n'
         path.write_bytes(original)
-        with patch("agent_preflight_runtime.agy_runtime_bridge_issue", return_value="required AGY bridge unavailable"):
+        with patch("agent_preflight_runtime.check_agent_hooks", return_value=([], ["required AGY hook unavailable"])):
             code, details = self.call("start", "--evidence", str(path))
         self.assertNotEqual(0, code)
-        self.assertIn("required AGY bridge unavailable", details)
+        self.assertIn("required AGY hook unavailable", details)
         self.assertEqual(original, path.read_bytes())
         self.assertEqual(["cancelled"], self.states())
 
         fresh = path.parent / "runs" / ("a" * 32) / "preflight.json"
-        with patch("agent_preflight_runtime.agy_runtime_bridge_issue", return_value="required AGY bridge unavailable"):
+        with patch("agent_preflight_runtime.check_agent_hooks", return_value=([], ["required AGY hook unavailable"])):
             code, details = self.call("start", "--evidence", str(fresh))
         self.assertNotEqual(0, code)
         self.assertFalse(fresh.parent.exists())

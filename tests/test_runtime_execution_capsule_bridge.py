@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -16,10 +15,6 @@ from support.runtime_bridge import (
     CODEX_DISPATCH_BRIDGE_PHRASE,
     CODEX_NATIVE_APPROVAL_REUSE_BRIDGE_PHRASE,
     CODEX_OPERATOR_REVIEW_BRIDGE_PHRASES,
-    LEGACY_RUNTIME_BRIDGE_BEGIN,
-    LEGACY_RUNTIME_BRIDGE_END,
-    RUNTIME_BRIDGE_BEGIN,
-    RUNTIME_BRIDGE_END,
     RUNTIME_BRIDGE_POINTER_PHRASE,
     RUNTIME_BRIDGE_START_PHRASE,
     RUNTIME_RESEARCH_KEY_BRIDGE_PHRASE,
@@ -33,9 +28,7 @@ from support.runtime_bridge import (
     RUNTIME_LOOKUP_BRIDGE_PHRASE,
     CODEX_PERMISSION_EVIDENCE_BRIDGE_PHRASE,
     RUNTIME_START_BRIDGE_PHRASE,
-    merge_runtime_bridge,
     runtime_bridge_block,
-    runtime_bridge_required_phrases,
     runtime_canonical_contract_block,
     runtime_canonical_contract_phrases,
 )
@@ -76,24 +69,6 @@ class RuntimeExecutionCapsuleBridgeTests(unittest.TestCase):
             self.assertIn(guarantee, detail)
         for runtime, entry in (("Claude", "CLAUDE.md"), ("Antigravity", "AGENTS.md")):
             self.assertNotIn("auto_review", runtime_canonical_contract_block(ROOT, runtime, entry))
-
-    def test_native_review_guidance_refresh_preserves_user_policy(self):
-        current = runtime_bridge_block(ROOT, "Codex", "AGENTS.md")
-        legacy = runtime_canonical_contract_block(ROOT, "Codex", "AGENTS.md").replace(
-            CODEX_NATIVE_APPROVAL_REUSE_BRIDGE_PHRASE,
-            "For authorized tests/builds, reuse native prefix approvals.",
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "AGENTS.md"
-            prefix = "Personal policy: ask before new deployment targets.\n"
-            suffix = "Other integration must remain enabled.\n"
-            target.write_text(prefix + legacy + suffix)
-            kwargs = dict(block=current, required_phrases=runtime_bridge_required_phrases("Codex", "AGENTS.md"))
-            self.assertEqual("missing", merge_runtime_bridge(target, True, **kwargs))
-            self.assertEqual(prefix + legacy + suffix, target.read_text())
-            self.assertEqual("installed", merge_runtime_bridge(target, False, **kwargs))
-            self.assertEqual(prefix + current + suffix, target.read_text())
-            self.assertEqual("ok", merge_runtime_bridge(target, False, **kwargs))
 
     def test_missing_native_review_guidance_is_detected(self):
         with patch("support.runtime_bridge.CODEX_NATIVE_APPROVAL_REUSE_BRIDGE_PHRASE",
@@ -151,24 +126,7 @@ class RuntimeExecutionCapsuleBridgeTests(unittest.TestCase):
                           "Each unsupported constituent", "Never retry it without explicit approval"):
             self.assertIn(guarantee, block)
 
-    def test_operator_guidance_refresh_preserves_user_rules_and_is_idempotent(self):
-        current = runtime_bridge_block(ROOT, "Codex", "AGENTS.md")
-        old = runtime_canonical_contract_block(ROOT, "Codex", "AGENTS.md")
-        for phrase in CODEX_OPERATOR_REVIEW_BRIDGE_PHRASES:
-            old = old.replace(f"- {phrase}\n", "")
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "AGENTS.md"
-            prefix, suffix = "Personal rules\n", "Other integration\n"
-            target.write_text(prefix + old + suffix)
-            kwargs = dict(block=current, required_phrases=runtime_bridge_required_phrases("Codex", "AGENTS.md"))
-            self.assertEqual("missing", merge_runtime_bridge(target, True, **kwargs))
-            self.assertEqual(prefix + old + suffix, target.read_text())
-            self.assertEqual("installed", merge_runtime_bridge(target, False, **kwargs))
-            self.assertEqual(prefix + current + suffix, target.read_text())
-            self.assertEqual("ok", merge_runtime_bridge(target, False, **kwargs))
-
     def test_operator_choices_refresh_without_cli_consent_or_sandbox_bypass(self):
-        current = runtime_bridge_block(ROOT, "Codex", "AGENTS.md")
         canonical = runtime_canonical_contract_block(ROOT, "Codex", "AGENTS.md")
         for guarantee in (
             "Prefer an available approval-capable structured choice tool",
@@ -179,27 +137,10 @@ class RuntimeExecutionCapsuleBridgeTests(unittest.TestCase):
             "request native sandbox escalation through the execution tool",
         ):
             self.assertIn(guarantee, canonical)
-        legacy = canonical.replace(
-            CODEX_OPERATOR_REVIEW_BRIDGE_PHRASES[0],
-            "Codex operator decisions: use a structured choice tool only if permitted; "
-            "otherwise ask the user to run an approval command.",
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "AGENTS.md"
-            prefix = "Personal policy: ask before publication.\n"
-            suffix = "Other runtime integration stays enabled.\n"
-            target.write_text(prefix + legacy + suffix)
-            kwargs = dict(block=current, required_phrases=runtime_bridge_required_phrases("Codex", "AGENTS.md"))
-            self.assertEqual("missing", merge_runtime_bridge(target, True, **kwargs))
-            self.assertEqual(prefix + legacy + suffix, target.read_text())
-            self.assertEqual("installed", merge_runtime_bridge(target, False, **kwargs))
-            self.assertEqual(prefix + current + suffix, target.read_text())
-            self.assertEqual("ok", merge_runtime_bridge(target, False, **kwargs))
         for runtime, entry in (("Claude", "CLAUDE.md"), ("Antigravity", "AGENTS.md")):
             self.assertNotIn("request_user_input_async", runtime_canonical_contract_block(ROOT, runtime, entry))
 
     def test_codex_bridge_refresh_teaches_explicit_worktree_target_without_permission_bypass(self):
-        current = runtime_bridge_block(ROOT, "Codex", "AGENTS.md")
         canonical = runtime_canonical_contract_block(ROOT, "Codex", "AGENTS.md")
         lines = [line for line in canonical.splitlines() if "exec_command.workdir" in line]
         self.assertEqual(1, len(lines))
@@ -208,15 +149,6 @@ class RuntimeExecutionCapsuleBridgeTests(unittest.TestCase):
         self.assertIn('cd "<worktree>" && <command>', guidance)
         self.assertIn("does not grant sandbox permission", guidance)
         self.assertNotIn(guidance, runtime_canonical_contract_block(ROOT, "Claude", "CLAUDE.md"))
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "AGENTS.md"
-            prefix, suffix = "Personal rules\n", "Other integration\n"
-            target.write_text(prefix + canonical.replace(guidance + "\n", "") + suffix)
-            kwargs = dict(block=current, required_phrases=runtime_bridge_required_phrases("Codex", "AGENTS.md"))
-            self.assertEqual("missing", merge_runtime_bridge(target, True, **kwargs))
-            self.assertEqual("installed", merge_runtime_bridge(target, False, **kwargs))
-            self.assertEqual(prefix + current + suffix, target.read_text())
-            self.assertEqual("ok", merge_runtime_bridge(target, False, **kwargs))
 
     def test_installed_bridges_exempt_stateless_lookup_before_tracked_lifecycle(self) -> None:
         for runtime, filename in (("Codex", "AGENTS.md"), ("Claude", "CLAUDE.md")):
@@ -242,7 +174,6 @@ class RuntimeExecutionCapsuleBridgeTests(unittest.TestCase):
         self.assertIn("never instruct the user to approve an unconfirmed dialog", phrase)
 
     def test_permission_and_checkpoint_guidance_refreshes_without_changing_user_rules(self):
-        current = runtime_bridge_block(ROOT, "Codex", "AGENTS.md")
         canonical = runtime_canonical_contract_block(ROOT, "Codex", "AGENTS.md")
         self.assertIn("env KEY=value <runner>", canonical)
         self.assertIn("Checkpoint with --work-file <path>", canonical)
@@ -250,58 +181,6 @@ class RuntimeExecutionCapsuleBridgeTests(unittest.TestCase):
         approval_line = next(line for line in canonical.splitlines()
                              if "env KEY=value <runner>" in line)
         self.assertNotIn(approval_line, runtime_canonical_contract_block(ROOT, "Claude", "CLAUDE.md"))
-        old = canonical.replace(approval_line + "\n", "").replace(
-            "Checkpoint with --work-file <path>", "Checkpoint with --work-stdin")
-        with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / "AGENTS.md"
-            prefix = "Personal policy: ask for publication.\n"
-            suffix = "Other integration stays enabled.\n"
-            target.write_text(prefix + old + suffix)
-            kwargs = dict(block=current, required_phrases=runtime_bridge_required_phrases("Codex", "AGENTS.md"))
-            self.assertEqual("missing", merge_runtime_bridge(target, True, **kwargs))
-            self.assertEqual(prefix + old + suffix, target.read_text())
-            self.assertEqual("installed", merge_runtime_bridge(target, False, **kwargs))
-            self.assertEqual(prefix + current + suffix, target.read_text())
-            self.assertEqual("ok", merge_runtime_bridge(target, False, **kwargs))
-
-    def test_unmarked_legacy_instructions_cannot_hide_missing_reading_contract(self) -> None:
-        for runtime, filename in (("Codex", "AGENTS.md"), ("Claude", "CLAUDE.md"),
-                                  ("Antigravity", "AGENTS.md")):
-            with self.subTest(runtime=runtime), tempfile.TemporaryDirectory() as directory:
-                target = Path(directory) / filename
-                current = runtime_bridge_block(ROOT, runtime, filename)
-                canonical = runtime_canonical_contract_block(ROOT, runtime, filename)
-                legacy = "\n".join(
-                    line for line in canonical.splitlines()
-                    if line not in (RUNTIME_BRIDGE_BEGIN, RUNTIME_BRIDGE_END)
-                    and RUNTIME_READING_BRIDGE_PHRASE not in line
-                ) + "\n"
-                target.write_text(legacy, encoding="utf-8")
-                kwargs = dict(block=current,
-                              required_phrases=runtime_bridge_required_phrases(runtime, filename))
-                self.assertEqual("missing", merge_runtime_bridge(target, True, **kwargs))
-                self.assertEqual(legacy, target.read_text())
-                self.assertEqual("installed", merge_runtime_bridge(target, False, **kwargs))
-                self.assertEqual(legacy + current, target.read_text())
-                self.assertEqual("ok", merge_runtime_bridge(target, False, **kwargs))
-
-    def test_existing_runtime_bridge_gets_reading_rule_without_user_content_loss(self) -> None:
-        for runtime, filename in (("Codex", "AGENTS.md"), ("Claude", "CLAUDE.md"),
-                                  ("Antigravity", "AGENTS.md")):
-            with self.subTest(runtime=runtime), tempfile.TemporaryDirectory() as directory:
-                target = Path(directory) / filename
-                current = runtime_bridge_block(ROOT, runtime, filename)
-                canonical = runtime_canonical_contract_block(ROOT, runtime, filename)
-                old = "\n".join(line for line in canonical.split("\n")
-                                if "Need-Driven Reading Contract" not in line)
-                target.write_text("User-owned rule\n" + old, encoding="utf-8")
-                kwargs = dict(block=current,
-                              required_phrases=runtime_bridge_required_phrases(runtime, filename))
-                self.assertEqual("missing", merge_runtime_bridge(target, True, **kwargs))
-                self.assertEqual("User-owned rule\n" + old, target.read_text())
-                self.assertEqual("installed", merge_runtime_bridge(target, False, **kwargs))
-                self.assertEqual("User-owned rule\n" + current, target.read_text())
-                self.assertEqual("ok", merge_runtime_bridge(target, False, **kwargs))
 
     def test_all_runtime_bridges_share_start_and_capsule_contract(self) -> None:
         for runtime_name, instruction_file in (
@@ -491,150 +370,6 @@ class RuntimeExecutionCapsuleBridgeTests(unittest.TestCase):
                 self.assertIn("Enter the writable lifecycle before an authorized edit", block)
                 self.assertIn("each tracked user-visible task", block)
                 self.assertNotIn("each normal user-visible task", block)
-
-    def test_codex_refresh_replaces_premature_cancellation_rule_idempotently(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target = Path(temp_dir) / "AGENTS.md"
-            current = runtime_bridge_block(ROOT, "Codex", "AGENTS.md")
-            stale = runtime_canonical_contract_block(ROOT, "Codex", "AGENTS.md").replace(
-                CODEX_APPROVAL_WAIT_BRIDGE_PHRASE,
-                "Wait once for at most 15 seconds; terminate the cell before any retry.",
-            )
-            prefix = "# Personal rules\nPreserve already authorized commit and PR work.\n"
-            suffix = "# Unrelated integration\nKeep this configuration.\n"
-            target.write_text(prefix + stale + suffix)
-            kwargs = dict(block=current, required_phrases=runtime_bridge_required_phrases("Codex", "AGENTS.md"))
-            self.assertEqual("missing", merge_runtime_bridge(target, True, **kwargs))
-            self.assertEqual(prefix + stale + suffix, target.read_text())
-            self.assertEqual("installed", merge_runtime_bridge(target, False, **kwargs))
-            self.assertEqual(prefix + current + suffix, target.read_text())
-            self.assertEqual("ok", merge_runtime_bridge(target, False, **kwargs))
-            self.assertEqual(prefix + current + suffix, target.read_text())
-
-    def test_managed_bridge_refresh_preserves_surrounding_runtime_instructions(self) -> None:
-        for runtime_name, instruction_file in (
-            ("Codex", "AGENTS.md"),
-            ("Claude", "CLAUDE.md"),
-            ("Antigravity", "AGENTS.md"),
-        ):
-            with self.subTest(runtime=runtime_name), tempfile.TemporaryDirectory() as temp_dir:
-                target = Path(temp_dir) / instruction_file
-                target.write_text(
-                    "# user-owned before\n\n"
-                    f"{RUNTIME_BRIDGE_BEGIN}\n"
-                    "stale installer-managed bridge\n"
-                    f"{RUNTIME_BRIDGE_END}\n\n"
-                    "# user-owned after\n",
-                    encoding="utf-8",
-                )
-
-                status = merge_runtime_bridge(
-                    target,
-                    dry_run=False,
-                    block=runtime_bridge_block(ROOT, runtime_name, instruction_file),
-                    required_phrases=runtime_bridge_required_phrases(runtime_name, instruction_file),
-                )
-
-                updated = target.read_text(encoding="utf-8")
-                self.assertEqual("installed", status)
-                self.assertIn("# user-owned before", updated)
-                self.assertIn("# user-owned after", updated)
-                self.assertNotIn("stale installer-managed bridge", updated)
-                self.assertEqual(1, updated.count(RUNTIME_BRIDGE_BEGIN))
-                self.assertEqual(1, updated.count(RUNTIME_BRIDGE_END))
-                self.assertIn(RUNTIME_BRIDGE_POINTER_PHRASE, updated)
-                self.assertIn(RUNTIME_BRIDGE_SINGLE_OWNERSHIP_PHRASE, updated)
-
-    def test_managed_bridge_removes_legacy_managed_block_without_touching_user_content(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target = Path(temp_dir) / "CLAUDE.md"
-            current = runtime_bridge_block(ROOT, "Claude", "CLAUDE.md")
-            target.write_text(
-                "# user-owned before\n\n"
-                f"{LEGACY_RUNTIME_BRIDGE_BEGIN}\n"
-                "legacy direct workflow.py and agent-preflight.py instructions\n"
-                f"{LEGACY_RUNTIME_BRIDGE_END}\n\n"
-                f"{current}"
-                "# user-owned after\n",
-                encoding="utf-8",
-            )
-
-            self.assertEqual(
-                "missing",
-                merge_runtime_bridge(
-                    target,
-                    dry_run=True,
-                    block=current,
-                    required_phrases=runtime_bridge_required_phrases("Claude", "CLAUDE.md"),
-                ),
-            )
-            self.assertEqual(
-                "installed",
-                merge_runtime_bridge(
-                    target,
-                    dry_run=False,
-                    block=current,
-                    required_phrases=runtime_bridge_required_phrases("Claude", "CLAUDE.md"),
-                ),
-            )
-
-            updated = target.read_text(encoding="utf-8")
-            self.assertIn("# user-owned before", updated)
-            self.assertIn("# user-owned after", updated)
-            self.assertNotIn(LEGACY_RUNTIME_BRIDGE_BEGIN, updated)
-            self.assertNotIn("legacy direct workflow.py", updated)
-            self.assertEqual(1, updated.count(RUNTIME_BRIDGE_BEGIN))
-
-    def test_managed_bridge_replaces_block_written_under_a_superseded_marker(self) -> None:
-        # Renaming the marker used to orphan the previous block: the search
-        # missed it and appended a second bridge beside it, leaving the runtime
-        # reading two conflicting sets of instructions.
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target = Path(temp_dir) / "CLAUDE.md"
-            current = runtime_bridge_block(ROOT, "Claude", "CLAUDE.md")
-            target.write_text(
-                "# user-owned before\n\n"
-                "<!-- oldname-runtime-bridge:start -->\n"
-                "## Oldname Runtime Bridge\n"
-                "- instructions written under the previous marker\n"
-                "<!-- oldname-runtime-bridge:end -->\n\n"
-                "# user-owned after\n",
-                encoding="utf-8",
-            )
-
-            self.assertEqual(
-                "installed",
-                merge_runtime_bridge(
-                    target,
-                    dry_run=False,
-                    block=current,
-                    required_phrases=runtime_bridge_required_phrases("Claude", "CLAUDE.md"),
-                ),
-            )
-
-            updated = target.read_text(encoding="utf-8")
-            self.assertIn("# user-owned before", updated)
-            self.assertIn("# user-owned after", updated)
-            self.assertNotIn("oldname-runtime-bridge", updated)
-            self.assertNotIn("instructions written under the previous marker", updated)
-            self.assertEqual(1, updated.count(RUNTIME_BRIDGE_BEGIN))
-
-    def test_managed_bridge_keeps_current_block_untouched_when_already_correct(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            target = Path(temp_dir) / "CLAUDE.md"
-            current = runtime_bridge_block(ROOT, "Claude", "CLAUDE.md")
-            target.write_text(f"# user-owned\n\n{current}", encoding="utf-8")
-
-            self.assertEqual(
-                "ok",
-                merge_runtime_bridge(
-                    target,
-                    dry_run=False,
-                    block=current,
-                    required_phrases=runtime_bridge_required_phrases("Claude", "CLAUDE.md"),
-                ),
-            )
-            self.assertEqual(1, target.read_text(encoding="utf-8").count(RUNTIME_BRIDGE_BEGIN))
 
     def test_templates_use_one_start_and_direct_required_docs(self) -> None:
         repo_template = (ROOT / "templates" / "repo-agents-routing.md").read_text()

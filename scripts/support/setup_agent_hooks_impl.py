@@ -30,11 +30,8 @@ from support.permission_entries import (
     codex_prefix_rule_entries,
 )
 from support.project_type_detection import detect_project_permissions
-from support.runtime_bridge import (
-    merge_runtime_bridge,
-    runtime_bridge_block,
-    runtime_bridge_required_phrases,
-)
+from support.moru_launcher_check import moru_launcher_result, print_launcher_notices
+from support.runtime_bridge_cleanup import cleanup_runtime_bridges, print_cleanup
 from support.setup_config_files import (
     merge_codex_prefix_rules,
     merge_permissions_allow,
@@ -64,7 +61,7 @@ def main() -> None:
 
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Configure AI runtime bridges, hooks, and permissions for Moru Core."
+        description="Configure AI runtime hooks and permissions for Moru Core (instructions come from `moru`)."
     )
     parser.add_argument(
         "--refresh-project-guidance", action="append", type=Path, default=[],
@@ -74,6 +71,13 @@ def _argument_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="Show what would change without writing files.",
+    )
+    parser.add_argument(
+        "--cleanup-runtime-bridges",
+        action="store_true",
+        help="Remove only the legacy Moru runtime bridge blocks from ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, "
+             "~/.gemini/GEMINI.md, ~/.antigravity/AGENTS.md and ~/.grok/rules/moru-core.md; "
+             "with --dry-run, print what would be removed.",
     )
     parser.add_argument(
         "--check",
@@ -95,7 +99,7 @@ def _argument_parser() -> argparse.ArgumentParser:
         action="append",
         choices=("agy", "claude", "codex", "grok"),
         default=[],
-        help="Limit user-level runtime bridge setup to one or more runtimes.",
+        help="Limit user-level runtime hook setup to one or more runtimes.",
     )
     parser.add_argument(
         "--reset-codex-permission-default",
@@ -127,6 +131,11 @@ def _main() -> None:
     if args.reset_codex_permission_default:
         _reset_codex_default(args, parser)
         return
+    if args.cleanup_runtime_bridges:
+        if args.target or args.github_projects or args.runtime or args.check or args.profile:
+            parser.error("--cleanup-runtime-bridges combines only with --dry-run")
+        print_cleanup(cleanup_runtime_bridges(args.dry_run), args.dry_run)
+        return
 
     dry_run = args.dry_run or args.check
     selected_runtimes = set(args.runtime)
@@ -149,6 +158,7 @@ def _main() -> None:
     )
     if launcher_configured:
         results += ensure_stable_launcher(ROOT, dry_run)
+        results.append(moru_launcher_result())
     if launcher_configured and not selected_runtimes:
         results += configure_maintenance_scheduler(ROOT, dry_run)
 
@@ -199,6 +209,7 @@ def _main() -> None:
         results.append(install_core_checklist(Path(args.target), ROOT, dry_run=dry_run))
 
     print_results(results, dry_run)
+    print_launcher_notices(results)
     fail_if_setup_incomplete(args, results)
 
 
@@ -305,7 +316,7 @@ def fail_if_setup_incomplete(args: argparse.Namespace, results: list[dict]) -> N
         else:
             print(
                 "\nRun `python3 scripts/setup-agent-hooks.py` to install or refresh "
-                "missing or stale bridges, hooks, permissions, or agent roles.",
+                "missing or stale hooks, permissions, or agent roles.",
                 file=sys.stderr,
             )
         raise SystemExit(1)
@@ -357,13 +368,6 @@ def configure_codex(dry_run: bool, *, root: Path, enable_auto_review: bool = Fal
     if enable_auto_review:
         _check_codex_approval_setup(config_target)
     agent_results = install_codex_agents(root, Path.home() / ".codex" / "agents", dry_run)
-    bridge_target = Path.home() / ".codex" / "AGENTS.md"
-    bridge_status = merge_runtime_bridge(
-        bridge_target,
-        dry_run,
-        block=runtime_bridge_block(root, "Codex", "AGENTS.md"),
-        required_phrases=runtime_bridge_required_phrases("Codex", "AGENTS.md"),
-    )
     rules_target = Path.home() / ".codex" / "rules" / "default.rules"
     scripts_dir = root / "scripts"
     rules_status = merge_codex_prefix_rules(
@@ -401,12 +405,6 @@ def configure_codex(dry_run: bool, *, root: Path, enable_auto_review: bool = Fal
     )
     _notice_moru_permission_default(config_target)
     return agent_results + [
-        {
-            "tool": "codex",
-            "hook": "runtime_bridge.AGENTS",
-            "status": bridge_status,
-            "path": str(bridge_target),
-        },
         {
             "tool": "codex",
             "hook": "rules.MoruCorePython",
