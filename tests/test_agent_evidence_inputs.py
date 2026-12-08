@@ -41,6 +41,43 @@ class EvidenceInputsTests(unittest.TestCase):
             git(module, "commit", "-q", "-am", "two")
             self.assertNotEqual(first, EvidenceInputs.capture(root, ["games"]))
 
+    def test_uninitialized_submodule_uses_recorded_commit_and_plain_empty_dir_is_refused(self):
+        import shutil
+        import subprocess
+
+        def git(cwd, *args):
+            return subprocess.run(
+                ["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t",
+                 "-c", "protocol.file.allow=always", *args],
+                check=True, capture_output=True, text=True,
+            ).stdout
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            source = base / "games-src"
+            source.mkdir()
+            git(source, "init", "-q")
+            (source / "index.html").write_text("one")
+            git(source, "add", ".")
+            git(source, "commit", "-q", "-m", "one")
+            root = base / "site"
+            root.mkdir()
+            git(root, "init", "-q")
+            git(root, "submodule", "add", "-q", str(source), "games")
+            git(root, "commit", "-q", "-m", "add games")
+            checked_out = EvidenceInputs.capture(root, ["games"])
+
+            # A fresh linked worktree leaves the submodule as an empty directory.
+            shutil.rmtree(root / "games")
+            (root / "games").mkdir()
+            self.assertEqual(checked_out, EvidenceInputs.capture(root, ["games"]))
+            self.assertEqual(64, len(EvidenceInputs.capture(root, [])))
+
+            # Negative control: an empty directory Git does not record as a submodule is not an input.
+            (root / "empty").mkdir()
+            with self.assertRaisesRegex(ValueError, "regular files"):
+                EvidenceInputs.capture(root, ["empty"])
+
     def test_read_access_time_change_does_not_invalidate_capture(self):
         self._capture_with_stat_change("st_atime_ns", succeeds=True)
 

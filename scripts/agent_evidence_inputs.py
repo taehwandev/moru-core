@@ -20,6 +20,24 @@ _STAT_HASH_CACHE: dict[tuple[object, ...], str] = {}
 _STAT_HASH_CACHE_LIMIT = 8_000
 
 
+def _uninitialized_gitlink(root: Path, relative: str, path: Path) -> str:
+    """Commit the index records for a submodule that was never checked out here, else ''.
+
+    A fresh linked worktree leaves submodules as empty directories; their identity is the
+    recorded commit, the same value a clean checked-out submodule reports as HEAD.
+    """
+    if any(path.iterdir()):
+        return ""
+    try:
+        entry = git_output(root, "ls-files", "--stage", "--", relative).strip()
+    except RuntimeError:
+        return ""
+    fields = entry.split("\t", 1)[0].split()
+    if len(fields) == 3 and fields[0] == "160000" and "\n" not in entry:
+        return fields[1]
+    return ""
+
+
 class EvidenceInputs:
     """Hash declared files, or every non-ignored project file, without Git writes."""
 
@@ -76,6 +94,11 @@ class EvidenceInputs:
             if stat.S_ISDIR(before.st_mode) and path != root and (path / ".git").exists():
                 digest.update(json.dumps([relative, "gitlink", EvidenceInputs._clean_gitlink(path)]).encode())
                 continue
+            if stat.S_ISDIR(before.st_mode) and path != root:
+                recorded = _uninitialized_gitlink(root, relative, path)
+                if recorded:
+                    digest.update(json.dumps([relative, "gitlink", recorded]).encode())
+                    continue
             if not stat.S_ISREG(before.st_mode):
                 raise ValueError("input paths must name regular files, not directories or submodules")
             total += before.st_size
