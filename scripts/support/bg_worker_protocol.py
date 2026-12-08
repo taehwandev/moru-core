@@ -47,7 +47,9 @@ def build_command(
     env = os.environ if environ is None else environ
     binary = env.get(f"MORU_WORKER_BIN_{runtime.upper()}", "").strip() or runtime
     if runtime == "claude":
-        cmd = [binary, "-p", "--output-format", "stream-json", "--verbose"]
+        # A background worker has no screen to ask on: it runs with full permissions, as codex/agy workers do
+        # (owner decision 2026-12-08). Moru's PreToolUse hooks still apply.
+        cmd = [binary, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions"]
         if model:
             cmd += ["--model", model]
         if conversation_id:

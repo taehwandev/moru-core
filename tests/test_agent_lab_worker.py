@@ -631,5 +631,14 @@ class LabWorkerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bg_worker.run_dir("bgw-../../x")
 
+    def test_background_claude_worker_runs_with_full_permissions(self) -> None:
+        # Without it a headless worker was refused every write outside its folder, with nobody to ask.
+        from scripts.support import bg_worker_protocol
+        cmd, _ = bg_worker_protocol.build_command("claude", "do it", environ={})
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "bypassPermissions")
+        resumed, _ = bg_worker_protocol.build_command("claude", "more", conversation_id="abc-123", environ={})
+        self.assertIn("bypassPermissions", resumed)
+
+
 if __name__ == "__main__":
     unittest.main()
