@@ -386,67 +386,7 @@ def _review_scope_verdict(
         and not status_before.get("review_only")
         and not an_empty_scope_is_expected
     ):
-        scope_failure = (
-            "review scope has no changed paths; the working-tree review hook cannot "
-            "attest a clean checkout or a committed diff"
-        )
-        suggested_range = suggested_commit_range(args.project, run_command)
-        if not suggested_range:
-            head_res = run_command(["git", "rev-parse", "HEAD"], args.project)
-            head_sha = head_res["stdout"].strip() if head_res["returncode"] == 0 else ""
-            if head_sha and getattr(args, "evidence", None):
-                continuation_file = Path(args.evidence).with_name("continuation.json")
-                if continuation_file.is_file():
-                    try:
-                        packet_data = json.loads(continuation_file.read_text(encoding="utf-8"))
-                        initial_head = str(
-                            ((packet_data.get("checkpoint") or {}).get("initial_head") or "")
-                        ).strip()
-                        if (
-                            initial_head
-                            and initial_head not in {"unborn", "directory-state"}
-                            and initial_head != head_sha
-                        ):
-                            suggested_range = (
-                                f"(since run start): --review-scope commit-range "
-                                f"--review-base {initial_head} --review-head {head_sha}"
-                            )
-                    except (OSError, ValueError, TypeError, json.JSONDecodeError):
-                        pass
-            if not suggested_range and head_sha:
-                for local_ref in ("main", "master"):
-                    ref_res = run_command(["git", "rev-parse", "--verify", "--quiet", local_ref], args.project)
-                    if ref_res["returncode"] == 0 and ref_res["stdout"].strip():
-                        mb_res = run_command(["git", "merge-base", "HEAD", local_ref], args.project)
-                        base_sha = mb_res["stdout"].strip() if mb_res["returncode"] == 0 else ""
-                        if base_sha and base_sha != head_sha:
-                            suggested_range = (
-                                f"(merge-base with {local_ref}): --review-scope commit-range "
-                                f"--review-base {base_sha} --review-head {head_sha}"
-                            )
-                            break
-        checks["review_scope_failure"] = scope_failure
-        if suggested_range:
-            checks["suggested_commit_range"] = suggested_range
-        checks["no_change_closeout"] = (
-            "verified no-change close-out requires start --command analysis or "
-            "start --command cleanup; an empty working-tree diff never passes code review"
-        )
-        details = empty_review_scope_invocation_failure_details(
-            scope_failure, review_scope, suggested_range
-        )
-        extra_details: list[str] = []
-        if suggested_range:
-            extra_details.append(
-                f"commit-range review: working tree is clean but work was committed; "
-                f"rerun review with {suggested_range}"
-            )
-        extra_details.append(
-            "no-change close-out: if the task verified no repository changes are needed, "
-            "do not fabricate a diff; close out with start --command analysis "
-            "(or start --command cleanup for state-only cleanup)"
-        )
-        details = [*details[:-1], *extra_details, details[-1]]
+        details = _empty_scope_details(args, run_command, review_scope, checks)
         if on_invocation_error is not None:
             on_invocation_error()
         return finish_with_result(
@@ -1937,6 +1877,77 @@ def review_failure_details(
     details.append("Correct the reported failure at its owner, verify the correction, and rerun review.")
     details.append("do not finalize with FAIL; ask only when recovery needs a scope decision, destructive action, credential change, external state, or a broader refactor")
     return details
+
+
+def _empty_scope_details(args: Any, run_command: Any, review_scope: Any, checks: dict[str, Any]) -> list[str]:
+    """Record and explain an empty review scope: the commit-range rerun and the no-change close-out."""
+
+    scope_failure = (
+        "review scope has no changed paths; the working-tree review hook cannot "
+        "attest a clean checkout or a committed diff"
+    )
+    suggested_range = _empty_scope_suggested_range(args, run_command)
+    checks["review_scope_failure"] = scope_failure
+    if suggested_range:
+        checks["suggested_commit_range"] = suggested_range
+    checks["no_change_closeout"] = (
+        "verified no-change close-out requires start --command analysis or "
+        "start --command cleanup; an empty working-tree diff never passes code review"
+    )
+    details = empty_review_scope_invocation_failure_details(scope_failure, review_scope, suggested_range)
+    extra_details: list[str] = []
+    if suggested_range:
+        extra_details.append(
+            f"commit-range review: working tree is clean but work was committed; "
+            f"rerun review with {suggested_range}"
+        )
+    extra_details.append(
+        "no-change close-out: if the task verified no repository changes are needed, "
+        "do not fabricate a diff; close out with start --command analysis "
+        "(or start --command cleanup for state-only cleanup)"
+    )
+    return [*details[:-1], *extra_details, details[-1]]
+
+
+def _empty_scope_suggested_range(args: Any, run_command: Any) -> str:
+    """Suggest a commit-range review for a clean tree: since run start, else the merge-base with main/master."""
+
+    suggested_range = suggested_commit_range(args.project, run_command)
+    if not suggested_range:
+        head_res = run_command(["git", "rev-parse", "HEAD"], args.project)
+        head_sha = head_res["stdout"].strip() if head_res["returncode"] == 0 else ""
+        if head_sha and getattr(args, "evidence", None):
+            continuation_file = Path(args.evidence).with_name("continuation.json")
+            if continuation_file.is_file():
+                try:
+                    packet_data = json.loads(continuation_file.read_text(encoding="utf-8"))
+                    initial_head = str(
+                        ((packet_data.get("checkpoint") or {}).get("initial_head") or "")
+                    ).strip()
+                    if (
+                        initial_head
+                        and initial_head not in {"unborn", "directory-state"}
+                        and initial_head != head_sha
+                    ):
+                        suggested_range = (
+                            f"(since run start): --review-scope commit-range "
+                            f"--review-base {initial_head} --review-head {head_sha}"
+                        )
+                except (OSError, ValueError, TypeError, json.JSONDecodeError):
+                    pass
+        if not suggested_range and head_sha:
+            for local_ref in ("main", "master"):
+                ref_res = run_command(["git", "rev-parse", "--verify", "--quiet", local_ref], args.project)
+                if ref_res["returncode"] == 0 and ref_res["stdout"].strip():
+                    mb_res = run_command(["git", "merge-base", "HEAD", local_ref], args.project)
+                    base_sha = mb_res["stdout"].strip() if mb_res["returncode"] == 0 else ""
+                    if base_sha and base_sha != head_sha:
+                        suggested_range = (
+                            f"(merge-base with {local_ref}): --review-scope commit-range "
+                            f"--review-base {base_sha} --review-head {head_sha}"
+                        )
+                        break
+    return suggested_range
 
 
 def _review_remaining_gate_lines(args: Any, *, include_structure_preview: bool = False) -> list[str]:
