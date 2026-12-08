@@ -51,6 +51,8 @@ _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
 MAX_JSON_BYTES = 256 * 1024
 MAX_PROMPT_CHARS = 20000
 ISOLATIONS = ("worktree", "readonly", "shared")
+EFFECTS = ("read", "local_write", "git_write", "external_write", "destructive")
+_EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
 DONE_STATES = ("done", "failed")
 MAX_SUMMARY_CHARS = 4000
 BYPASS_RUNTIMES = ("agy",)
@@ -129,13 +131,50 @@ def _id_or_none(value: str | None) -> str | None:
     return value if value and _ID_RE.fullmatch(value) else None
 
 
+def _validate_target(target: Path | str | None) -> str | None:
+    if target is None:
+        return None
+    raw = str(target)
+    if not raw.strip() or "\x00" in raw:
+        raise ValueError("target must be a valid directory path")
+    resolved = Path(raw).expanduser().resolve()
+    if not resolved.is_dir():
+        raise ValueError(f"--target must be an existing directory: {resolved}")
+    return str(resolved)
+
+
+def _validate_request_effects(
+    isolation: str, requested_effect: str | None, approved_effect: str | None
+) -> tuple[str | None, str | None]:
+    if requested_effect is not None and requested_effect not in _EFFECT_RANK:
+        raise ValueError(f"requested_effect must be one of {', '.join(EFFECTS)}")
+    if approved_effect is not None and approved_effect not in _EFFECT_RANK:
+        raise ValueError(f"approved_effect must be one of {', '.join(EFFECTS)}")
+    if isolation == "readonly":
+        if requested_effect is not None and requested_effect != "read":
+            raise ValueError(f"readonly sub run cannot request effect `{requested_effect}`")
+        if approved_effect is not None and approved_effect != "read":
+            raise ValueError(f"readonly sub run cannot approve effect `{approved_effect}`")
+        return "read", "read"
+    req_eff = requested_effect or "local_write"
+    if approved_effect is not None and _EFFECT_RANK[approved_effect] > _EFFECT_RANK[req_eff]:
+        raise ValueError(f"approved_effect `{approved_effect}` cannot widen requested_effect `{req_eff}`")
+    if _EFFECT_RANK[req_eff] >= _EFFECT_RANK["git_write"]:
+        if approved_effect is None or _EFFECT_RANK[approved_effect] < _EFFECT_RANK[req_eff]:
+            raise ValueError(f"effect `{req_eff}` requires explicit --approved-effect for this request")
+    return requested_effect, approved_effect
+
+
 def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[str, str] | None = None,
                     wait_seconds: float = 10.0, poll: float = 0.2, isolation: str = "worktree",
-                    inbox_id: str | None = None, terminal: bool = False) -> dict[str, Any]:
+                    inbox_id: str | None = None, terminal: bool = False,
+                    target: Path | str | None = None, requested_effect: str | None = None,
+                    approved_effect: str | None = None, command: str | None = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it.
 
     `isolation` only records the choice; Moru Control creates any worktree. `inbox_id` names the lead inbox request
-    this sub run works on, so closing that request shows it was handed out.
+    this sub run works on, so closing that request shows it was handed out. `target` names the execution target repo
+    separately from the requesting `project`.
     """
     environ = dict(os.environ) if environ is None else environ
     if runtime not in RUNTIMES:
@@ -147,18 +186,25 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     if runtime in BYPASS_RUNTIMES and any((environ.get(name) or "").strip() for name in HQ_RUN_ENV):
         raise ValueError(f"an HQ-started run cannot start an {runtime} sub run (it always bypasses permissions); "
                          "use claude or codex")
+    target_repo = _validate_target(target)
+    req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
     request = {
         "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
         "display": "terminal" if terminal else "background",
+        "requestingProject": str(project),
         "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
         "parentRunId": _id_or_none(environ.get("MORU_RUN_ID")),
         "moruTaskId": _id_or_none(environ.get("MORU_TASK_ID")) or _id_or_none(lead.get("taskId")),
         "requestedAt": _now(),
     }
     optional = {"moruProjectId": _id_or_none(environ.get("MORU_PROJECT_ID")),
-                "parentHqRunId": _id_or_none(environ.get("MORU_HQ_ATTEMPT_RUN_ID"))}
+                "parentHqRunId": _id_or_none(environ.get("MORU_HQ_ATTEMPT_RUN_ID")),
+                "targetRepo": target_repo,
+                "requestedEffect": req_eff,
+                "approvedEffect": app_eff,
+                "moruCommand": _id_or_none(command)}
     request.update({key: value for key, value in optional.items() if value})
     if not request["moruTaskId"]:
         del request["moruTaskId"]
@@ -210,9 +256,12 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     request = {
         "schema": 1, "reqId": req_id, "runtime": status.get("runtime") or original.get("runtime"), "prompt": prompt,
         "isolation": original.get("isolation") or "worktree", "previousRunId": last,
+        "requestingProject": str(project),
         "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
         "requestedAt": _now(),
     }
+    if original.get("targetRepo") and isinstance(original.get("targetRepo"), str):
+        request["targetRepo"] = original["targetRepo"]
     if _id_or_none(original.get("inboxId")):
         request["inboxId"] = original["inboxId"]
     folder = _safe_dir(_hq(project) / "sub-requests")
@@ -314,26 +363,27 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     chain = set(run_chain(project, run_id))
     record = next((r for r in (_read(path) for path in sorted(folder.glob("subreq-*.processed.json"))) if r
                    and r.get("runId") in chain), None) if folder.is_dir() else None
-    worktrees = (project / ".moru" / "worktrees").resolve()
+    target_root = Path(str((record or {}).get("targetRepo") or project)).resolve()
+    worktrees = (target_root / ".moru" / "worktrees").resolve()
     work_dir = Path(str((record or {}).get("workDir") or "")).resolve() if record and record.get("workDir") else None
     branch = str((record or {}).get("branch") or "")
     if work_dir is None or work_dir.parent != worktrees or not work_dir.is_dir() or not branch.startswith("hq/"):
         raise ValueError(f"run {run_id} has no worktree to land (a readonly or shared run edits nothing apart)")
-    base = _git(project, "merge-base", "HEAD", branch).decode().strip()
+    base = _git(target_root, "merge-base", "HEAD", branch).decode().strip()
     _git(work_dir, "add", "-A", "--", ".", ":(exclude).moru")
     patch = _git(work_dir, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru")
     files = [line for line in _git(work_dir, "diff", "--cached", "--name-status", base, "--", ".",
                                    ":(exclude).moru").decode().splitlines() if line.strip()]
     if patch.strip():
         try:
-            _git(project, "apply", "--whitespace=nowarn", "-", stdin=patch)
+            _git(target_root, "apply", "--whitespace=nowarn", "-", stdin=patch)
         except RuntimeError as error:
             raise RuntimeError(f"the sub run's changes do not apply to the project as it is now; nothing was changed "
                                f"({error})") from None
     removed = False
     if remove:
-        _git(project, "worktree", "remove", "--force", str(work_dir))
-        _git(project, "branch", "-D", branch)
+        _git(target_root, "worktree", "remove", "--force", str(work_dir))
+        _git(target_root, "branch", "-D", branch)
         removed = True
     return {"runId": run_id, "landed": bool(patch.strip()), "files": files, "worktreeRemoved": removed}
 
@@ -515,7 +565,7 @@ def _native_read(project: Path, operation: str, expected: type, **arguments: Any
     return None
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Sub runs and inbox for a Moru project lead.")
     parser.add_argument("--project", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -528,6 +578,23 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
     start.add_argument("--wait", type=float, default=10.0)
     start.add_argument("--for", dest="inbox_id", help="the lead inbox request this sub run works on")
+    start.add_argument("--target", type=Path, help="execution target repo path when distinct from --project")
+    start.add_argument("--requested-effect", choices=EFFECTS, help="requested Moru effect ceiling for this sub run")
+    start.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this request only")
+    start.add_argument("--command", dest="moru_command", help="Moru workflow route for the sub run")
+    pref = sub.add_parser("preflight", help="start a session-bound Moru run for an HQ sub run before the worker runs")
+    pref.add_argument("--target", type=Path, required=True)
+    pref.add_argument("--work-dir", type=Path, required=True)
+    pref.add_argument("--rules", type=Path, required=True)
+    pref.add_argument("--runtime", required=True, choices=RUNTIMES)
+    pref.add_argument("--isolation", choices=ISOLATIONS, default="worktree")
+    pref.add_argument("--req-id")
+    pref.add_argument("--hq-run-id")
+    pref.add_argument("--session-id")
+    pref.add_argument("--requested-effect", choices=EFFECTS)
+    pref.add_argument("--approved-effect", choices=EFFECTS)
+    pref.add_argument("--command", dest="moru_command")
+    pref.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
     follow = sub.add_parser("followup", help="send a follow-up to the sub run that did the earlier part of the same "
                                              "request: its open session and worktree go on (refused when it is gone)")
     follow.add_argument("--run", "--run-id", dest="run_id", required=True)
@@ -574,13 +641,29 @@ def main(argv: list[str] | None = None) -> int:
     done.add_argument("--handed-to", action="append", default=[], metavar="SESSION_ID",
                       help="another open session this request's work was sent to (repeatable)")
     done.add_argument("--direct", help="the answer, for a request that needed no change (changes go to sub runs)")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
     try:
         project = resolve_project(args.project)
         if args.action == "start":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=max(0.0, args.wait),
-                                          isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal)
+                                          isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
+                                          target=args.target, requested_effect=args.requested_effect,
+                                          approved_effect=args.approved_effect, command=args.moru_command)
+        elif args.action == "preflight":
+            brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
+            import agent_sub_run_preflight as preflight
+            result = preflight.prepare_sub_run_preflight(
+                requesting_project=project, target_repo=args.target, work_dir=args.work_dir,
+                rules=args.rules, runtime=args.runtime, prompt=brief, isolation=args.isolation,
+                req_id=args.req_id, hq_run_id=args.hq_run_id, session_id=args.session_id,
+                requested_effect=args.requested_effect, approved_effect=args.approved_effect,
+                command=args.moru_command,
+            )
         elif args.action == "followup":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait))

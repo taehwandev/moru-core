@@ -52,12 +52,14 @@ $CLI intake --request-file -
 Choose the right target for each unit of work. Pass every brief on stdin with
 `--brief-file -` (sessions cannot write under `.moru/`).
 
-- **Sub Lab (same project):**
+- **Sub Lab (same project or registered target repo):**
   ```text
-  $CLI start --for <REQUEST_ID> --runtime <claude|codex|agy> [--isolation readonly] --brief-file -
+  $CLI start --for <REQUEST_ID> --runtime <claude|codex|agy> [--isolation readonly] [--target <TARGET_REPO>] --brief-file -
   ```
   - Writing sub Labs default to `--isolation worktree` (one isolated worktree per run).
   - Read-only research or verification sub Labs use `--isolation readonly`.
+  - Pass `--target <TARGET_REPO>` when the execution target is a registered member repo separate from the requesting project; HQ validates target, worktree `cwd`, and approved scope before starting and refuses mismatches.
+  - Sub runs receive a session-bound Moru preflight run for the current request's target and approved effect (never inherited from earlier runs) before their first tool call.
   - Sub runs default to the background for all runtimes. Pass `--terminal`
     only for a loop or long-running work the owner should watch.
     Every sub run's state, summary and final answer land in `runs/<RUN_ID>/`.

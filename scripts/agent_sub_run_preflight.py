@@ -1,0 +1,256 @@
+"""Prepare a session-bound Moru Core run for an HQ sub run before the worker starts.
+
+Owner: pre-start session-bound Moru preflight helper for HQ sub runs.
+Allowed imports: Python standard library only.
+Forbidden imports: claude_pretool_*, finish/gate validators, provider runtimes.
+Callers/tests: scripts/agent_sub_run.py, Moru Control sub-run launcher;
+tests/test_agent_sub_run_preflight.py.
+Verification: PYTHONPATH=tests:scripts python3 -m unittest tests/test_agent_sub_run_preflight.py.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+from typing import Any
+
+EFFECTS = ("read", "local_write", "git_write", "external_write", "destructive")
+EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
+APPROVAL_REQUIRED_FROM = "git_write"
+ISOLATIONS = ("worktree", "readonly", "shared")
+READONLY_ROUTES = frozenset({"review", "triage"})
+RUNTIME_MAP = {"claude": "claude", "codex": "codex", "agy": "antigravity", "antigravity": "antigravity"}
+RUNTIME_SESSION_ENV = {
+    "claude": "CLAUDE_CODE_SESSION_ID",
+    "codex": "CODEX_THREAD_ID",
+    "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
+}
+_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
+_SLUG_BAD_RE = re.compile(r"[^a-z0-9-]+")
+_INHERITED_ENV_KEYS = (
+    "MORU_AI_TOOL", "MORU_SESSION_ID", "MORU_RUN_ID", "MORU_WORKER_EVIDENCE",
+    "MORU_WORKER_RESERVATION_TOKEN", "MORU_PARENT_EVIDENCE_READONLY",
+    "MORU_CAPABILITY_ENFORCEMENT", "MORU_SUB_RUN_EVIDENCE", "MORU_CORE_RUN_ID",
+    "MORU_HQ_APPROVED_EFFECT", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "AGY_CONVERSATION_ID",
+    "GROK_SESSION_ID", "GEMINI_SESSION_ID",
+)
+
+
+def _safe_intent(req_id: str, explicit: str | None = None) -> str:
+    slug = _SLUG_BAD_RE.sub("-", (explicit or f"hq-{req_id}").strip().lower()).strip("-")[:48]
+    return slug if len(slug) >= 3 else "hq-sub-run"
+
+
+def _resolve_effects(
+    isolation: str, requested_effect: str | None, approved_effect: str | None, command: str | None,
+) -> tuple[str, str, str]:
+    """Validate and resolve (route_command, requested_effect, approved_effect) without widening."""
+    if isolation not in ISOLATIONS:
+        raise ValueError(f"isolation must be one of {', '.join(ISOLATIONS)}")
+    if requested_effect is not None and requested_effect not in EFFECT_RANK:
+        raise ValueError(f"unsupported requested_effect: {requested_effect}")
+    if approved_effect is not None and approved_effect not in EFFECT_RANK:
+        raise ValueError(f"unsupported approved_effect: {approved_effect}")
+    if isolation == "readonly":
+        if requested_effect is not None and requested_effect != "read":
+            raise ValueError(f"readonly sub run cannot request effect `{requested_effect}`")
+        if approved_effect is not None and approved_effect != "read":
+            raise ValueError(f"readonly sub run cannot approve effect `{approved_effect}`")
+        route = command or "review"
+        if route not in READONLY_ROUTES:
+            raise ValueError(f"readonly sub run cannot use writable route `{route}`")
+        return route, "read", "read"
+    req_eff = requested_effect or "local_write"
+    if approved_effect is not None and EFFECT_RANK[approved_effect] > EFFECT_RANK[req_eff]:
+        raise ValueError(f"approved_effect `{approved_effect}` cannot widen requested_effect `{req_eff}`")
+    if EFFECT_RANK[req_eff] >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
+        if approved_effect is None or EFFECT_RANK[approved_effect] < EFFECT_RANK[req_eff]:
+            raise ValueError(f"effect `{req_eff}` requires explicit approval in the current request")
+        app_eff = approved_effect
+    else:
+        app_eff = approved_effect or req_eff
+    return (command or "feature"), req_eff, app_eff
+
+
+def _verify_target_and_workdir(
+    target_repo: Path, work_dir: Path, isolation: str, req_id: str | None
+) -> tuple[Path, Path]:
+    resolved_target = target_repo.expanduser().resolve()
+    resolved_work = work_dir.expanduser().resolve()
+    if not resolved_target.is_dir():
+        raise ValueError(f"target_repo does not exist: {resolved_target}")
+    if not resolved_work.is_dir():
+        raise ValueError(f"work_dir does not exist: {resolved_work}")
+    if isolation == "worktree":
+        worktrees_root = resolved_target / ".moru" / "worktrees"
+        if req_id and resolved_work != worktrees_root / f"hq-{req_id}":
+            raise ValueError(f"work_dir ({resolved_work}) disagrees with target worktree ({worktrees_root / f'hq-{req_id}'})")
+        if not req_id and resolved_work.parent != worktrees_root:
+            raise ValueError(f"work_dir ({resolved_work}) is not a worktree under target ({worktrees_root})")
+    elif resolved_work != resolved_target:
+        raise ValueError(f"work_dir ({resolved_work}) disagrees with target_repo ({resolved_target})")
+    return resolved_target, resolved_work
+
+
+def _clean_start_env(
+    moru_runtime: str, session_id: str, hq_run_id: str | None, req_id: str | None,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    env = dict(os.environ if base_env is None else base_env)
+    for key in _INHERITED_ENV_KEYS:
+        env.pop(key, None)
+    # Declare the child sub run's own runtime and session so parent ancestry never leaks in.
+    env["MORU_AI_TOOL"] = moru_runtime
+    if moru_runtime in RUNTIME_SESSION_ENV:
+        env[RUNTIME_SESSION_ENV[moru_runtime]] = session_id
+    if hq_run_id:
+        env["MORU_HQ_ATTEMPT_RUN_ID"] = hq_run_id
+    if req_id:
+        env["MORU_HQ_SUB_REQUEST_ID"] = req_id
+    return env
+
+
+def _parse_start_output(stdout: str) -> tuple[str | None, Path | None]:
+    run_id: str | None = None
+    evidence: Path | None = None
+    for line in stdout.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- run id:"):
+            run_id = stripped.split(":", 1)[1].strip()
+        elif stripped.startswith("- evidence:"):
+            evidence = Path(stripped.split(":", 1)[1].strip())
+    return run_id, evidence
+
+
+def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
+    """Prepend the bound Moru preflight context so the worker uses this exact run."""
+    return "\n".join([
+        "[Moru Sub-Run Preflight]",
+        f"- Target repo: {handoff['targetRepo']}",
+        f"- Work directory (cwd): {handoff['workDir']}",
+        f"- Moru run id: {handoff['coreRunId']}",
+        f"- Bound preflight evidence: {handoff['evidencePath']}",
+        f"- Session id: {handoff['sessionId']}",
+        f"- Approved effect: {handoff['approvedEffect']} (do not exceed without approval)",
+        "Moru start is already bound for this target and session; proceed directly and run review/finish on this run before reporting completion.",
+        "",
+        prompt,
+    ])
+
+
+def prepare_sub_run_preflight(
+    *, requesting_project: Path, target_repo: Path, work_dir: Path, rules: Path, runtime: str,
+    prompt: str, isolation: str = "worktree", req_id: str | None = None, hq_run_id: str | None = None,
+    session_id: str | None = None, requested_effect: str | None = None, approved_effect: str | None = None,
+    command: str | None = None, intent: str | None = None, target_summary: str | None = None,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Start a session-bound Moru run for an HQ sub run and return worker env + prompt."""
+    moru_runtime = RUNTIME_MAP.get(runtime.strip().lower())
+    if not moru_runtime:
+        raise ValueError(f"unsupported runtime: {runtime}")
+    if not prompt.strip():
+        raise ValueError("prompt must be non-empty")
+    resolved_req_project = requesting_project.expanduser().resolve()
+    resolved_target, resolved_work = _verify_target_and_workdir(target_repo, work_dir, isolation, req_id)
+    resolved_rules = rules.expanduser().resolve()
+    hook_script = resolved_rules / "scripts" / "agent-hook.py"
+    if not hook_script.is_file():
+        raise ValueError(f"agent-hook.py not found under rules root: {resolved_rules}")
+    route_cmd, req_eff, app_eff = _resolve_effects(isolation, requested_effect, approved_effect, command)
+    bound_session_id = session_id.strip() if session_id else str(uuid.uuid4())
+    if not _ID_RE.fullmatch(bound_session_id):
+        raise ValueError("invalid session_id")
+
+    argv = [
+        sys.executable, str(hook_script), "start",
+        "--project", str(resolved_work), "--rules", str(resolved_rules), "--command", route_cmd,
+        "--request", " ".join(prompt.strip().splitlines()[:3])[:400],
+        "--intent", _safe_intent(req_id or "sub-run", intent),
+        "--target-summary", (target_summary or f"{resolved_target.name} ({isolation})").strip()[:120],
+        "--requested-effect", req_eff, "--runtime", moru_runtime, "--runtime-session-id", bound_session_id,
+    ]
+    if isolation == "readonly":
+        argv.append("--read-only")
+    if EFFECT_RANK[req_eff] >= EFFECT_RANK[APPROVAL_REQUIRED_FROM]:
+        argv.extend(["--approved-effect", app_eff])
+
+    done = subprocess.run(
+        argv, cwd=resolved_work,
+        env=_clean_start_env(moru_runtime, bound_session_id, hq_run_id, req_id, base_env),
+        capture_output=True, text=True, timeout=90,
+    )
+    if done.returncode != 0:
+        raise RuntimeError(f"Moru sub-run start failed (exit {done.returncode}): {(done.stderr or done.stdout or 'unknown').strip()[:400]}")
+
+    core_run_id, evidence_path = _parse_start_output(done.stdout)
+    if not core_run_id or evidence_path is None or not evidence_path.is_file():
+        raise RuntimeError("Moru sub-run start did not emit a valid bound preflight evidence path")
+    resolved_evidence = evidence_path.resolve()
+    if (resolved_work / ".moru" / "runs").resolve() not in resolved_evidence.parents:
+        raise RuntimeError(f"preflight evidence ({resolved_evidence}) is outside work_dir ({resolved_work})")
+    payload = json.loads(resolved_evidence.read_text(encoding="utf-8"))
+    stamped = payload.get("runtime_session") if isinstance(payload, dict) else None
+    if not isinstance(stamped, dict) or stamped.get("session_id") != bound_session_id:
+        raise RuntimeError("preflight evidence session binding does not match requested session_id")
+    if Path(str(payload.get("project") or "")).resolve() != resolved_work:
+        raise RuntimeError("preflight evidence project does not match work_dir")
+
+    handoff = {
+        "coreRunId": core_run_id, "evidencePath": str(resolved_evidence),
+        "sessionId": bound_session_id, "runtime": moru_runtime,
+        "requestingProject": str(resolved_req_project), "targetRepo": str(resolved_target),
+        "workDir": str(resolved_work), "route": route_cmd,
+        "requestedEffect": req_eff, "approvedEffect": app_eff,
+        "env": {
+            "MORU_SUB_RUN_EVIDENCE": str(resolved_evidence),
+            "MORU_CORE_RUN_ID": core_run_id,
+            "MORU_SUB_RUN_SESSION_ID": bound_session_id,
+            "MORU_HQ_REQUESTING_PROJECT": str(resolved_req_project),
+            "MORU_HQ_TARGET_REPO": str(resolved_target),
+            "MORU_HQ_APPROVED_EFFECT": app_eff,
+        },
+    }
+    handoff["prompt"] = format_worker_prompt(prompt, handoff)
+    return handoff
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Prepare session-bound Moru preflight for an HQ sub run.")
+    for flag, kw in (
+        ("--requesting-project", {"type": Path, "required": True}),
+        ("--target", {"type": Path, "required": True}), ("--work-dir", {"type": Path, "required": True}),
+        ("--rules", {"type": Path, "required": True}), ("--runtime", {"required": True, "choices": tuple(RUNTIME_MAP)}),
+        ("--isolation", {"choices": ISOLATIONS, "default": "worktree"}),
+        ("--req-id", {}), ("--hq-run-id", {}), ("--session-id", {}),
+        ("--requested-effect", {"choices": EFFECTS}), ("--approved-effect", {"choices": EFFECTS}),
+        ("--command", {}), ("--intent", {}), ("--target-summary", {}),
+        ("--brief-file", {"required": True, "help": "brief file, or - for stdin"}),
+    ):
+        parser.add_argument(flag, **kw)
+    args = parser.parse_args(argv)
+    try:
+        prompt = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
+        result = prepare_sub_run_preflight(
+            requesting_project=args.requesting_project, target_repo=args.target, work_dir=args.work_dir,
+            rules=args.rules, runtime=args.runtime, prompt=prompt, isolation=args.isolation,
+            req_id=args.req_id, hq_run_id=args.hq_run_id, session_id=args.session_id,
+            requested_effect=args.requested_effect, approved_effect=args.approved_effect,
+            command=args.command, intent=args.intent, target_summary=args.target_summary,
+        )
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        print(f"sub-run preflight failed: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

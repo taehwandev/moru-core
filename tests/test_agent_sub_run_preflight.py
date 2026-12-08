@@ -1,0 +1,276 @@
+"""Tests for HQ sub-run target separation and session-bound Moru preflight."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import agent_sub_run as sub  # noqa: E402
+import agent_sub_run_preflight as preflight  # noqa: E402
+
+
+def _init_git_repo(repo: Path) -> None:
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+    (repo / "README.md").write_text("# test\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+
+class SubRunTargetRequestTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.project = base / "requesting"
+        self.target = base / "target"
+        self.project.mkdir()
+        self.target.mkdir()
+        self.hq = self.project / ".moru" / "hq"
+
+    def _accept_first(self, run_id="hqrun-1"):
+        def worker():
+            folder = self.hq / "sub-requests"
+            for _ in range(200):
+                reqs = [p for p in folder.glob("subreq-*.json")
+                        if not p.name.endswith((".processed.json", ".failed.json"))] if folder.is_dir() else []
+                if reqs:
+                    stem = reqs[0].name[:-len(".json")]
+                    (folder / f"{stem}.processed.json").write_text(
+                        json.dumps({"runId": run_id, "targetRepo": str(self.target)}), encoding="utf-8"
+                    )
+                    return
+                time.sleep(0.02)
+        t = threading.Thread(target=worker)
+        t.start()
+        self.addCleanup(t.join)
+
+    def test_request_sub_run_writes_requesting_project_and_target_separately(self):
+        self._accept_first()
+        res = sub.request_sub_run(
+            self.project, "claude", "Update member repo.",
+            target=self.target, requested_effect="local_write",
+            environ={}, wait_seconds=3, poll=0.02,
+        )
+        self.assertEqual("accepted", res["state"])
+        saved = json.loads((self.hq / "sub-requests" / f"{res['reqId']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(str(self.project), saved["requestingProject"])
+        self.assertEqual(str(self.target), saved["targetRepo"])
+        self.assertEqual("local_write", saved["requestedEffect"])
+        self.assertNotIn("approvedEffect", saved)
+
+    def test_request_sub_run_refuses_unapproved_or_widened_effects(self):
+        with self.assertRaisesRegex(ValueError, "readonly sub run cannot request"):
+            sub.request_sub_run(self.project, "claude", "Check", isolation="readonly", requested_effect="local_write")
+        with self.assertRaisesRegex(ValueError, "requires explicit --approved-effect"):
+            sub.request_sub_run(self.project, "claude", "Commit", requested_effect="git_write")
+        with self.assertRaisesRegex(ValueError, "cannot widen"):
+            sub.request_sub_run(
+                self.project, "claude", "Edit",
+                requested_effect="local_write", approved_effect="git_write",
+            )
+
+    def test_followup_preserves_target_without_inheriting_prior_approved_effect(self):
+        run_dir = self.hq / "runs" / "hqrun-prev"
+        run_dir.mkdir(parents=True)
+        (run_dir / "status.json").write_text(json.dumps({
+            "runId": "hqrun-prev", "origin": "lead_sub", "runtime": "claude",
+            "state": "done", "sessionId": "sess-1",
+        }), encoding="utf-8")
+        sub_dir = self.hq / "sub-requests"
+        sub_dir.mkdir(parents=True)
+        (sub_dir / "subreq-prev.processed.json").write_text(json.dumps({
+            "reqId": "subreq-prev", "runId": "hqrun-prev", "runtime": "claude",
+            "isolation": "worktree", "targetRepo": str(self.target),
+            "requestedEffect": "git_write", "approvedEffect": "git_write",
+        }), encoding="utf-8")
+        self._accept_first(run_id="hqrun-next")
+        res = sub.request_followup(self.project, "hqrun-prev", "Follow up check", environ={}, wait_seconds=3, poll=0.02)
+        saved = json.loads((sub_dir / f"{res['reqId']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(str(self.project), saved["requestingProject"])
+        self.assertEqual(str(self.target), saved["targetRepo"])
+        self.assertNotIn("approvedEffect", saved, "follow-up must never inherit approvedEffect from earlier run")
+        self.assertNotIn("requestedEffect", saved)
+
+    def test_land_run_applies_patch_to_target_repo_when_worktree_lives_in_target(self):
+        _init_git_repo(self.target)
+        req_id = "subreq-land-target"
+        work_dir = self.target / ".moru" / "worktrees" / f"hq-{req_id}"
+        subprocess.run(
+            ["git", "worktree", "add", "-b", f"hq/{req_id}", str(work_dir), "HEAD"],
+            cwd=self.target, check=True, capture_output=True,
+        )
+        (work_dir / "hello.txt").write_text("from target worktree\n", encoding="utf-8")
+        run_dir = self.hq / "runs" / "hqrun-land-1"
+        run_dir.mkdir(parents=True)
+        (run_dir / "status.json").write_text(json.dumps({
+            "runId": "hqrun-land-1", "origin": "lead_sub", "runtime": "claude", "state": "done",
+        }), encoding="utf-8")
+        sub_dir = self.hq / "sub-requests"
+        sub_dir.mkdir(parents=True)
+        (sub_dir / f"{req_id}.processed.json").write_text(json.dumps({
+            "reqId": req_id, "runId": "hqrun-land-1", "targetRepo": str(self.target),
+            "workDir": str(work_dir), "branch": f"hq/{req_id}",
+        }), encoding="utf-8")
+
+        landed = sub.land_run(self.project, "hqrun-land-1", remove=True)
+        self.assertTrue(landed["landed"])
+        self.assertTrue(landed["worktreeRemoved"])
+        self.assertEqual("from target worktree\n", (self.target / "hello.txt").read_text(encoding="utf-8"))
+        self.assertFalse((self.project / "hello.txt").exists())
+
+
+class SubRunPreflightTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.requesting = base / "requesting"
+        self.target = base / "target"
+        self.requesting.mkdir()
+        self.target.mkdir()
+        _init_git_repo(self.target)
+        self.req_id = "subreq-00000000-0000-4000-8000-000000000901"
+        self.work_dir = self.target / ".moru" / "worktrees" / f"hq-{self.req_id}"
+        subprocess.run(
+            ["git", "worktree", "add", "-b", f"hq/{self.req_id}", str(self.work_dir), "HEAD"],
+            cwd=self.target, check=True, capture_output=True,
+        )
+
+    def test_prepare_sub_run_preflight_binds_session_target_and_strips_inherited_env(self):
+        poisoned_env = dict(os.environ)
+        poisoned_env.update({
+            "MORU_SESSION_ID": "inherited-parent-session",
+            "MORU_RUN_ID": "inherited-parent-run",
+            "CLAUDE_SESSION_ID": "inherited-claude-session",
+            "MORU_WORKER_EVIDENCE": "/tmp/stale/preflight.json",
+            "MORU_HQ_APPROVED_EFFECT": "destructive",
+        })
+        handoff = preflight.prepare_sub_run_preflight(
+            requesting_project=self.requesting,
+            target_repo=self.target,
+            work_dir=self.work_dir,
+            rules=ROOT,
+            runtime="claude",
+            prompt="Add unit test coverage for target preflight.",
+            isolation="worktree",
+            req_id=self.req_id,
+            hq_run_id="hqrun-bind-1",
+            session_id="sub-sess-exact-1",
+            base_env=poisoned_env,
+        )
+        self.assertEqual("sub-sess-exact-1", handoff["sessionId"])
+        self.assertEqual("local_write", handoff["approvedEffect"])
+        self.assertEqual(str(self.work_dir), handoff["workDir"])
+        evidence = Path(handoff["evidencePath"])
+        self.assertTrue(evidence.is_file())
+        self.assertIn((self.work_dir / ".moru" / "runs").resolve(), evidence.parents)
+        self.assertEqual(str(evidence), handoff["env"]["MORU_SUB_RUN_EVIDENCE"])
+        self.assertIn(str(evidence), handoff["prompt"])
+        self.assertIn(handoff["coreRunId"], handoff["prompt"])
+
+        payload = json.loads(evidence.read_text(encoding="utf-8"))
+        self.assertEqual("sub-sess-exact-1", payload["runtime_session"]["session_id"])
+        self.assertEqual("claude", payload["runtime_session"]["runtime"])
+        self.assertEqual(str(self.work_dir), str(Path(payload["project"]).resolve()))
+
+        registry = json.loads((self.work_dir / ".moru" / "run-registry.json").read_text(encoding="utf-8"))
+        matching = [r for r in registry["runs"] if r.get("run_id") == handoff["coreRunId"]]
+        self.assertEqual(1, len(matching))
+        self.assertEqual("hqrun-bind-1", matching[0].get("hq_run_id"))
+
+    def test_prepare_sub_run_preflight_readonly_starts_review_read_run(self):
+        handoff = preflight.prepare_sub_run_preflight(
+            requesting_project=self.requesting,
+            target_repo=self.target,
+            work_dir=self.target,
+            rules=ROOT,
+            runtime="codex",
+            prompt="Audit configuration read-only.",
+            isolation="readonly",
+            req_id="subreq-ro-1",
+            hq_run_id="hqrun-ro-1",
+            session_id="sub-sess-ro-1",
+        )
+        self.assertEqual("read", handoff["requestedEffect"])
+        self.assertEqual("read", handoff["approvedEffect"])
+        self.assertEqual("review", handoff["route"])
+        self.assertTrue(Path(handoff["evidencePath"]).is_file())
+
+    def test_prepare_sub_run_preflight_negative_controls(self):
+        # 1. work_dir disagrees with target_repo
+        with self.assertRaisesRegex(ValueError, "work_dir.*disagrees with target worktree"):
+            preflight.prepare_sub_run_preflight(
+                requesting_project=self.requesting,
+                target_repo=self.requesting,
+                work_dir=self.work_dir,
+                rules=ROOT,
+                runtime="claude",
+                prompt="Edit.",
+                isolation="worktree",
+                req_id=self.req_id,
+            )
+        # 2. readonly rejects mutating effect and writable route
+        with self.assertRaisesRegex(ValueError, "readonly sub run cannot request"):
+            preflight.prepare_sub_run_preflight(
+                requesting_project=self.requesting,
+                target_repo=self.target,
+                work_dir=self.target,
+                rules=ROOT,
+                runtime="claude",
+                prompt="Edit.",
+                isolation="readonly",
+                requested_effect="local_write",
+            )
+        with self.assertRaisesRegex(ValueError, "readonly sub run cannot use writable route"):
+            preflight.prepare_sub_run_preflight(
+                requesting_project=self.requesting,
+                target_repo=self.target,
+                work_dir=self.target,
+                rules=ROOT,
+                runtime="claude",
+                prompt="Edit.",
+                isolation="readonly",
+                command="feature",
+            )
+        # 3. unapproved effect above local_write is refused
+        with self.assertRaisesRegex(ValueError, "requires explicit approval"):
+            preflight.prepare_sub_run_preflight(
+                requesting_project=self.requesting,
+                target_repo=self.target,
+                work_dir=self.work_dir,
+                rules=ROOT,
+                runtime="claude",
+                prompt="Commit.",
+                isolation="worktree",
+                req_id=self.req_id,
+                requested_effect="git_write",
+            )
+        # 4. approved_effect cannot widen requested_effect
+        with self.assertRaisesRegex(ValueError, "cannot widen"):
+            preflight.prepare_sub_run_preflight(
+                requesting_project=self.requesting,
+                target_repo=self.target,
+                work_dir=self.work_dir,
+                rules=ROOT,
+                runtime="claude",
+                prompt="Edit.",
+                isolation="worktree",
+                req_id=self.req_id,
+                requested_effect="local_write",
+                approved_effect="git_write",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
