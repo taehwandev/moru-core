@@ -56,20 +56,21 @@ def build_command(
             cmd += ["--resume", conversation_id]
         return cmd, prompt
     if runtime == "codex":
+        # Full access like the claude worker; `exec resume` has no --sandbox flag, so it is set through -c.
         cmd = [binary, "exec"]
         if conversation_id:
-            cmd += ["resume", "--json"]
+            cmd += ["resume", "--json", "-c", 'sandbox_mode="danger-full-access"']
             if model:
                 cmd += ["-m", model]
             cmd += [conversation_id, "-"]
         else:
-            cmd += ["--json"]
+            cmd += ["--json", "--sandbox", "danger-full-access"]
             if model:
                 cmd += ["-m", model]
             cmd += ["-"]
         return cmd, prompt
     if runtime == "agy":
-        cmd = [binary, "--output-format", "stream-json"]
+        cmd = [binary, "--output-format", "stream-json", "--dangerously-skip-permissions"]
         if model:
             cmd += ["--model", model]
         if conversation_id:

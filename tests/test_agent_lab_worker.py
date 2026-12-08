@@ -591,10 +591,21 @@ class LabWorkerTests(unittest.TestCase):
         self.assertEqual(calls[1]["args"][calls[1]["args"].index("--resume") + 1], "conv-bg-777")
 
 
-    def test_only_claude_defaults_to_background_other_runtimes_open_a_terminal(self) -> None:
+    def test_codex_and_agy_background_workers_run_with_full_access(self) -> None:
+        # Owner decision 2026-12-08: delegated workers of every runtime run in the background, never asking.
+        from scripts.support import bg_worker_protocol
+        self.assertTrue({"claude", "codex", "agy"} <= worker.BACKGROUND_RUNTIMES)
+        cmd, _ = bg_worker_protocol.build_command("codex", "do it", environ={})
+        self.assertEqual(cmd[cmd.index("--sandbox") + 1], "danger-full-access")
+        resumed, _ = bg_worker_protocol.build_command("codex", "more", conversation_id="c-1", environ={})
+        self.assertIn('sandbox_mode="danger-full-access"', resumed)
+        agy, _ = bg_worker_protocol.build_command("agy", "do it", environ={})
+        self.assertIn("--dangerously-skip-permissions", agy)
+
+    def test_grok_still_opens_a_terminal(self) -> None:
         prompt = Path(self.tmp.name) / "prompt.txt"
         prompt.write_text("check the build", encoding="utf-8")
-        for runtime in ("codex", "agy", "grok"):
+        for runtime in ("grok",):
             out = io.StringIO()
             with self.subTest(runtime=runtime), redirect_stdout(out):
                 # A regression to background must not write outside the test or reach a real agent CLI.

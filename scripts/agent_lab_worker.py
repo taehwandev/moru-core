@@ -39,7 +39,7 @@ else:
     from support.native_probe_transport import NativeProbe
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
-BACKGROUND_RUNTIMES = frozenset({"claude"})
+BACKGROUND_RUNTIMES = frozenset({"claude", "codex", "agy"})
 POLL_SECONDS = 5.0
 GONE_AFTER_SECONDS = 60.0
 
@@ -469,7 +469,7 @@ def open_worker(run_id: str, environ: dict[str, str] | None = None) -> dict:
 def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="moru-hook worker", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="action", required=True)
-    begin = sub.add_parser("start", help="start a tracked background claude worker (codex/agy/grok, or --visible, open a terminal)")
+    begin = sub.add_parser("start", help="start a tracked background worker (claude/codex/agy; grok or --visible opens a terminal)")
     begin.add_argument("--runtime", required=True, choices=RUNTIMES)
     begin.add_argument("--prompt-file", required=True, help="a file, or - for stdin")
     begin.add_argument("--folder", help="a folder inside the Project for the worker to work in")
