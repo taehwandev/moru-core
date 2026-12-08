@@ -182,7 +182,8 @@ guidance. For Codex that is the project-root `AGENTS.md`. A new directory need
 not contain instructions before its first files are authored; the current
 request and shared guidance apply until the project provides its own. An
 absent instruction file is not a reason to stop; an existing file that cannot
-be read, or an unconfirmed runtime bridge, is.
+be read is. Moru instructions arrive through the `moru` launcher at launch;
+never write them into global agent files or target repos.
 
 For multi-repo products, keep the first selected repo as the primary acceptance
 boundary. Before writing another repo, checkpoint the primary repo, secondary

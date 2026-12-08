@@ -14,7 +14,11 @@ Gemini/Antigravity/AGY, or another AI coding agent runtime.
 Moru Core should be consumed through a small bridge, not copied wholesale:
 
 1. Reusable library: one Moru Core root.
-2. Runtime bridge: repo-local instructions or a pasted prompt.
+2. Runtime bridge: the `moru` launcher, which injects the Moru harness when it
+   starts a runtime (`moru claude`, `moru codex`, `moru agy`, `moru grok`).
+   Repo-local instructions or a pasted prompt cover runtimes started without
+   it. Global bridge blocks in user agent files are legacy; remove them with
+   `setup-agent-hooks.py --cleanup-runtime-bridges`.
 3. Task route: `scripts/workflow.py` output for the current task.
 4. Safety gate: current VibeGuard application flow using Moru Core as the
    rule source.

@@ -6,7 +6,7 @@ type: ai-generated
 
 # Runtime Collaboration
 
-Read only for the condition named by the runtime bridge, not as an extra startup reading list. Paths below are relative to <MORU_ROOT>. Current user authority and project instructions prevail.
+Read only for the condition named by the Moru harness or runtime instructions, not as an extra startup reading list. Paths below are relative to <MORU_ROOT>. Current user authority and project instructions prevail.
 
 At each parent-to-worker boundary, run Moru Core agent-hook.py handoff; it lazily creates the provider-neutral, content-free execution capsule for that worker and validates it once.
 

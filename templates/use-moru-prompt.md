@@ -51,7 +51,7 @@ Rules:
    the project instruction document that runtime is configured to load.
    If you are Antigravity and a present project-root AGENTS.md cannot be read,
    stop before routing, editing, testing, committing, or reporting completion
-   and ask for bridge repair. Its absence does not block a new project.
+   and say which file could not be read. Its absence does not block a new project.
    Do not mention setup, hook, permission, helper, label, or background metering
    details in normal conversation unless I explicitly ask about that subsystem.
    If a response exposed those background details, do not finish with an
@@ -67,8 +67,9 @@ Rules:
    committed repo-local instruction files, use a portable root reference such
    as ${MORU_HOME} or a repo-relative pinned path like
    .agents/moru-core; do not commit a personal absolute path. Full local
-   paths are acceptable only in this one-shot prompt, shell env setup, or
-   uncommitted user-level runtime bridges.
+   paths are acceptable only in this one-shot prompt or shell env setup.
+   Prefer starting the runtime with the `moru` launcher, which injects Moru
+   Core at launch, over writing user-level bridge files.
 4. VibeGuard is required. Before editing documentation, code, config,
    dependency, data, deployment, or credential surfaces, inspect existing
    VibeGuard files and agent instructions. If they already exist, ask the
