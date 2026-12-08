@@ -598,6 +598,84 @@ class OwnerCompareAndSwapTests(unittest.TestCase):
 
             self.assertEqual(["unknown_run"], [item["rule"] for item in raised.exception.failures])
 
+    def test_owner_changed_reports_exited_owner_state_real_ledger_and_one_next_action(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            original = fixture.checkpoint("initial")
+            fixture.rewrite_owner({"pid": 999_999, "start_token": "gone-session"})
+
+            with patch.object(checkpoint_module, "owner_is_gone", return_value=True):
+                with self.assertRaises(ContinuationPacketError) as raised:
+                    fixture.checkpoint("decision")
+
+            item = raised.exception.failures[0]
+            expected_ledger = str((fixture.binding_path.parent / "gate-evidence.json").resolve())
+            self.assertEqual("owner_changed", item["rule"])
+            self.assertIn("exited", item["owner_state"])
+            self.assertEqual(expected_ledger, item["ledger_path"])
+            self.assertIn(f"--continue-from {fixture.run_id}", item["next_action"])
+            self.assertIn(expected_ledger, str(raised.exception))
+            self.assertEqual(1, str(raised.exception).count("next_action="))
+            self.assertEqual(original, fixture.packet())
+
+    def test_owner_changed_preserves_live_owner_protection_and_never_suggests_takeover(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            original = fixture.checkpoint("initial")
+            fixture.rewrite_owner({"pid": 424242, "start_token": "live-session"})
+
+            with patch.object(checkpoint_module, "owner_is_gone", return_value=False):
+                with self.assertRaises(ContinuationPacketError) as raised:
+                    fixture.checkpoint("decision")
+
+            item = raised.exception.failures[0]
+            expected_ledger = str((fixture.binding_path.parent / "gate-evidence.json").resolve())
+            self.assertEqual("owner_changed", item["rule"])
+            self.assertIn("alive", item["owner_state"])
+            self.assertEqual(expected_ledger, item["ledger_path"])
+            self.assertIn("live owner", item["next_action"])
+            self.assertNotIn("--continue-from", item["next_action"])
+            self.assertNotIn("reconcile", item["next_action"])
+            self.assertEqual(original, fixture.packet())
+
+    def test_reconcile_refusals_report_owner_state_real_ledger_and_one_next_action(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory)
+            fixture.checkpoint("initial")
+            expected_ledger = str((fixture.binding_path.parent / "gate-evidence.json").resolve())
+
+            with patch.object(
+                checkpoint_module,
+                "runtime_session",
+                return_value={"runtime": "codex", "session_id": "other-session"},
+            ):
+                with self.assertRaises(ValueError) as raised:
+                    fixture.checkpoint("reconcile", phase="acting", work={"objective": "x", "verification": []})
+
+            message = str(raised.exception)
+            self.assertIn("owner_state=", message)
+            self.assertIn(f"ledger_path={expected_ledger}", message)
+            self.assertEqual(1, message.count("next_action="))
+
+            # Negative control: missing changed_scope paths still refuses and names exact next action.
+            fixture.checkpoint("pre_mutation", mutation={"kind": "update", "paths": ["src/app.py"]})
+            with patch.object(
+                checkpoint_module,
+                "runtime_session",
+                return_value={"runtime": "codex", "session_id": "test-session"},
+            ), patch.object(checkpoint_module, "same_runtime_session", return_value=True):
+                with self.assertRaises(ValueError) as missing_scope:
+                    fixture.checkpoint(
+                        "reconcile",
+                        phase="acting",
+                        work={"objective": "Observed edit", "verification": [], "changed_scope": []},
+                    )
+            scope_message = str(missing_scope.exception)
+            self.assertIn("owner_state=", scope_message)
+            self.assertIn(f"ledger_path={expected_ledger}", scope_message)
+            self.assertIn("src/app.py", scope_message)
+            self.assertEqual(1, scope_message.count("next_action="))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -59,9 +59,10 @@ def work_completion_failures(project: Path, evidence: Path) -> list[str]:
     delivery = route.get("command") != "commit"
     if delivery and scope_unreconciled(preflight, packet):
         from support.stable_launcher import stable_launcher_path
+        objective_hint = _bounded_objective_candidate(preflight) or "Describe the verified outcome"
         command = shlex.join([str(stable_launcher_path()), "checkpoint", "--project", str(project),
                               "--evidence", str(evidence), "--checkpoint-kind", "decision",
-                              "--work-json", '{"objective":"Describe the verified outcome"}'])
+                              "--work-json", json.dumps({"objective": objective_hint})])
         failures.append("requested scope has not been reconciled; supply the bounded outcome: " + command)
     # A declared publication the run's effect already admits is finish-deferred and
     # stays owed in the pending-publication record; any other item still blocks.
@@ -93,40 +94,73 @@ def scope_unreconciled(preflight: dict, packet: dict) -> bool:
     return (not work.get("acceptance_criteria")
             and work.get("objective") in (None, "", f"{route.get('command')} workflow"))
 
-def reconcile_reviewed_scope(project: Path, rules: Path, evidence: Path) -> bool:
-    """Fill only an initial placeholder after an authenticated review. Preserve all open work."""
-    from agent_continuation_checkpoint import write_continuation_checkpoint
+def _bounded_objective_candidate(preflight: dict) -> str | None:
+    """Derive one bounded single-line objective from admitted start intake."""
     from agent_continuation_fields import MAX_TEXT, prose
+    import unicodedata
+
+    route = preflight.get("route") or {}
+    envelope = (route.get("request_classification") or {}).get("intent_envelope") or {}
+    argv = (preflight.get("route_command") or {}).get("command") or []
+    candidate = envelope.get("target_summary")
+    if not candidate and "--target-summary" in argv:
+        idx = argv.index("--target-summary")
+        if idx + 1 < len(argv):
+            candidate = argv[idx + 1]
+    if not candidate and "--intent-envelope" in argv:
+        idx = argv.index("--intent-envelope")
+        if idx + 1 < len(argv):
+            try:
+                parsed = json.loads(argv[idx + 1])
+            except (TypeError, ValueError, json.JSONDecodeError):
+                parsed = None
+            if isinstance(parsed, dict):
+                candidate = parsed.get("target_summary")
+    if not candidate:
+        candidate = (preflight.get("request_intake") or {}).get("request")
+    if not isinstance(candidate, str) or not candidate.strip():
+        return None
+    normalized = unicodedata.normalize("NFC", " ".join(candidate.split()))
+    if len(normalized) > MAX_TEXT:
+        normalized = normalized[: MAX_TEXT - 3].rstrip() + "..."
+    errors: list[dict[str, str]] = []
+    prose(normalized, "/work/objective", errors, MAX_TEXT)
+    if errors:
+        return None
+    return normalized
+
+
+def reconcile_reviewed_scope(project: Path, rules: Path, evidence: Path) -> bool:
+    """Fill only an initial placeholder after verified route gates. Preserve all open work."""
+    from agent_continuation_checkpoint import write_continuation_checkpoint
     from agent_gate_evidence import merge_gate_evidence_from_ledger
     from agent_review_attestation import REVIEW_HOOK_GATE, ReviewAttestation
 
     preflight = read_json_object(evidence)
     route = preflight.get("route") or {}
     packet = bound_work_packet(project, evidence)
-    if not packet or not scope_unreconciled(preflight, packet) or REVIEW_HOOK_GATE not in route.get("gates", []):
+    if not packet or not scope_unreconciled(preflight, packet):
         return False
     work = packet["work"]
     if (work.get("remaining_work") or work.get("blockers") or packet["phase"] in {"blocked", "reconcile_required"}
             or packet["checkpoint"].get("mutation_pending")
             or any(row.get("result") != "success" for row in work.get("verification", []))):
         return False
+    route_gates = list(route.get("gates", []))
     gates, ledger = merge_gate_evidence_from_ledger(route=route, evidence_path=evidence)
-    if REVIEW_HOOK_GATE not in gates or ReviewAttestation.failures(
-        project=project, rules=rules, evidence_path=evidence, route=route,
-        ledger_fields=ledger["entry_fields"].get(REVIEW_HOOK_GATE, {}),
-        ledger_source=ledger["sources"].get(REVIEW_HOOK_GATE, ""),
-    ):
-        return False
-    argv = (preflight.get("route_command") or {}).get("command") or []
-    objective = (preflight.get("request_intake") or {}).get("request")
-    if "--intent-envelope" in argv:
-        envelope = json.loads(argv[argv.index("--intent-envelope") + 1])
-        if not isinstance(envelope, dict):
+    if REVIEW_HOOK_GATE in route_gates:
+        if REVIEW_HOOK_GATE not in gates or ReviewAttestation.failures(
+            project=project, rules=rules, evidence_path=evidence, route=route,
+            ledger_fields=ledger["entry_fields"].get(REVIEW_HOOK_GATE, {}),
+            ledger_source=ledger["sources"].get(REVIEW_HOOK_GATE, ""),
+        ):
             return False
-        objective = envelope.get("target_summary") or objective
-    errors = []
-    prose(objective, "/work/objective", errors, MAX_TEXT)
-    if errors:
+    else:
+        non_retro_gates = [gate for gate in route_gates if gate != "retrospective check"]
+        if not non_retro_gates or any(gate not in gates for gate in non_retro_gates):
+            return False
+    objective = _bounded_objective_candidate(preflight)
+    if not objective:
         return False
     write_continuation_checkpoint(project=project, rules=rules, run_id=evidence.parent.name,
                                   kind="decision", binding_path=evidence, work={"objective": objective})
