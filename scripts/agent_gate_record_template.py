@@ -70,6 +70,42 @@ _NOT_RECORDED = {
 }
 
 
+def remaining_gate_requirement_lines(remaining: list[str], loaded_skills: Iterable[str]) -> list[str]:
+    """Summarize each remaining gate's required fields, loaded slugs, and enums."""
+
+    from agent_finish_gate_learning_validators import CAUSAL_RETROSPECTIVE_FIELDS, MEMORY_DECISION_FIELDS
+
+    lines = [f"Remaining route gates: {remaining}"]
+    loaded_list = sorted(loaded_skills)
+    for gate in remaining:
+        if gate in _NOT_RECORDED:
+            lines.append(_NOT_RECORDED[gate])
+            continue
+        extra = (*CAUSAL_RETROSPECTIVE_FIELDS, *MEMORY_DECISION_FIELDS[:2]) if gate == "retrospective check" else ()
+        names = list(dict.fromkeys([*FIELD_REQUIREMENTS.get(gate, ()), *extra]))
+        if not names:
+            continue
+        enums = gate_field_enums(gate)
+        rendered_fields: list[str] = []
+        for name in names:
+            if name in enums:
+                rendered_fields.append(f"{name} ({'|'.join(enums[name])})")
+            elif gate == "retrospective check" and name == "skills_checked" and loaded_list:
+                rendered_fields.append(f"skills_checked (loaded: {', '.join(loaded_list)})")
+            elif gate == "retrospective check" and name == "memory_decision":
+                rendered_fields.append("memory_decision (stored|not_needed)")
+            else:
+                rendered_fields.append(name)
+        suffix = (
+            " (or structured counts: executed, passed, failed, skipped, exit_code; "
+            "passed>0, failed=0, exit_code=0 passes with some skipped)"
+            if gate == "tests"
+            else ""
+        )
+        lines.append(f"Required fields for {gate}: {', '.join(rendered_fields)}{suffix}")
+    return lines
+
+
 def remaining_gate_template_lines(remaining: list[str], loaded_skills: Iterable[str]) -> list[str]:
     """One copyable record per remaining gate, plus the gates nobody records by hand."""
 
@@ -87,6 +123,12 @@ def remaining_gate_template_lines(remaining: list[str], loaded_skills: Iterable[
             lines.append(_NOT_RECORDED[gate])
             continue
         lines.append(gate_record_template(gate))
+        if gate == "tests":
+            lines.append(
+                "tests: structured count fields executed, passed, failed, skipped, exit_code are "
+                "accepted instead of or alongside result (passed>0, failed=0, exit_code=0 passes "
+                "even with skipped>0; all skipped, failed>0, or nonzero exit_code fails)"
+            )
         if gate == "retrospective check" and loaded_skills:
             lines.append("retrospective check: skills_checked takes this run's loaded skills: "
                          + ", ".join(sorted(loaded_skills)))
@@ -106,8 +148,9 @@ def gate_value_hints(gate: str, failures: list[str], loaded_skills: Iterable[str
     if gate == "tests":
         return [
             'tests: put the falsifiable part in fields.result -- a count or exit status such as '
-            '"result":"1163 tests passed, 0 failures" -- or the exact command in fields.check '
-            'such as "check":"python3 -m unittest discover -s tests"'
+            '"result":"1163 tests passed, 0 failures" -- or pass structured counts '
+            'executed/passed/failed/skipped/exit_code (passed>0, failed=0, exit_code=0), '
+            'or the exact command in fields.check such as "check":"python3 -m unittest discover -s tests"'
         ]
     if gate != "retrospective check":
         return []

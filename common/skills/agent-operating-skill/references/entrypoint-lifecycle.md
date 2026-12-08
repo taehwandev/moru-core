@@ -126,10 +126,20 @@ For tracked work:
    useful. Routine phase transitions need none, and an unchanged follow-up
    reuses the existing start and gate records.
 7. Follow every route gate and record structured evidence using the exact gate
-   names and required fields. Record only the gates the active route lists;
-   never manufacture a generic gate or submit a hook-owned review through
-   `gate-batch`. Batch only gates that are simultaneously ready. Human-visible
-   and machine-readable gate status is only `🐱🟢 SUCCESS` or `🐱🔴 FAIL`.
+   names and required fields. Invoke each hook (`start`, `gate`, `gate-batch`,
+   `review`, `finish`, `checkpoint`) as one standalone command with its
+   installed absolute `<MORU_LAUNCHER>` path and structured flags—never chain
+   hooks with `&&`/`;` or wrap them in shell variables, subshells, or
+   `bash -c`. Plain single-command invocations with absolute paths avoid the
+   publication-safety wrapper refusal while keeping publication checks intact.
+   Record only the gates the active route lists; never manufacture a generic
+   gate or submit a hook-owned review through `gate-batch`. Batch only gates
+   that are simultaneously ready. For the `tests` gate, structured count fields
+   (`executed`, `passed`, `failed`, `skipped`, `exit_code`) are accepted
+   instead of or alongside `result` (`passed > 0`, `failed = 0`, `exit_code = 0`
+   passes with some skipped tests; all skipped, any failure, or nonzero exit is
+   refused). Human-visible and machine-readable gate status is only
+   `🐱🟢 SUCCESS` or `🐱🔴 FAIL`.
 8. Run the review hook once, and only when the active route requires it, with
    the active evidence path and all requested review, docs, boundary, structure,
    and side-effect evidence. Do not rerun a passed hook while the route and
@@ -139,10 +149,13 @@ For tracked work:
    record only the gates actually missing; never call `finish` to discover
    them. Run `finish` once before the final report, commit, release, or
    handoff.
-   A successful `gate-batch` already reports this comparison as
-   `Remaining route gates`; reuse that snapshot while the route and ledger are
-   unchanged instead of issuing a separate ledger-dump command. An empty list
-   is not final validation: `finish` still checks evidence and freshness.
+   `start`, `gate`, `gate-batch`, and `review` report `Remaining route gates`
+   with each gate's required fields (including canonical loaded skill slugs and
+   closed enums for `retrospective check`) plus any changed files crossing the
+   300/500-line structure-review limits with path and line counts; reuse that
+   snapshot while the route and ledger are unchanged instead of issuing a
+   separate ledger-dump command. An empty list is not final validation: `finish`
+   still checks evidence and freshness.
 
 The authoritative mechanics, schemas, recovery rules, and command forms live in
 `workflows/skills/scripted-agent-workflow/references/current-guidance.md`,

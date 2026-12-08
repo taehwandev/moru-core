@@ -244,10 +244,12 @@ def _review_may_start(
     if prerequisite_failures:
         if on_invocation_error is not None:
             on_invocation_error()
+        prereq_details = review_prerequisite_failure_details(prerequisite_failures)
+        prereq_details.extend(_review_remaining_gate_lines(args, include_structure_preview=True))
         return finish_with_result(
             "review",
             False,
-            review_prerequisite_failure_details(prerequisite_failures),
+            prereq_details,
             args.output,
             checks,
             args.repair_cycle,
@@ -673,6 +675,7 @@ def _review_verdict(
         from agent_intake_context import IntakeContext
         details.extend(IntakeContext.review_note(args.project,
             args.evidence or project_state_dir_target(args.project) / "preflight.json"))
+        details.extend(_review_remaining_gate_lines(args))
     if not failures and (note := (checks.get("vibeguard") or {}).get("review_note")):
         details.append(note)
     if not failures and checks.get("reported_findings"):
@@ -1880,6 +1883,34 @@ def review_failure_details(
     details.append("Correct the reported failure at its owner, verify the correction, and rerun review.")
     details.append("do not finalize with FAIL; ask only when recovery needs a scope decision, destructive action, credential change, external state, or a broader refactor")
     return details
+
+
+def _review_remaining_gate_lines(args: Any, *, include_structure_preview: bool = False) -> list[str]:
+    """Preview the bound run's remaining gates, required fields, and optional structure preview."""
+
+    evidence_path = args.evidence if args.evidence else project_state_dir_target(args.project) / "preflight.json"
+    try:
+        preflight = json.loads(evidence_path.read_text(encoding="utf-8"))
+        route = preflight.get("route") or {}
+        gates = route.get("gates") or []
+        if not isinstance(gates, list) or not all(isinstance(gate, str) for gate in gates):
+            return []
+        evidence, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=evidence_path)
+        if diagnostics.get("warnings"):
+            return []
+        remaining = [gate for gate in gates if not evidence.get(gate)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    from agent_gate_record_template import remaining_gate_requirement_lines
+    from agent_route_state import required_docs_for_route
+    from agent_skill_catalog import skill_ids_from_doc_paths
+
+    loaded = skill_ids_from_doc_paths(required_docs_for_route(route) or [])
+    lines = remaining_gate_requirement_lines(remaining, loaded)
+    if include_structure_preview and "review hook" in remaining:
+        from agent_review_structure_preview import structure_review_preview
+        lines.extend(structure_review_preview(Path(args.project)))
+    return lines
 
 
 def review_prerequisite_failure_details(failures: list[str]) -> list[str]:

@@ -317,6 +317,7 @@ def structure_review(
         run_command, subject_run_command, review_commits, result, policy,
     )
     files = [row for _, _, row in file_checks]
+    result["structure_review_files"] = _structure_review_files(files)
     _attach_block_baselines(source_root, files, subject_run_command, baselines)
     path_metadata = discovery["path_metadata"]
     file_findings, source_layout = _file_findings(files, source_layout={
@@ -496,6 +497,7 @@ def _structure_result(
         "scope": STRUCTURE_REVIEW_SCOPE_NOTE,
         "warnings": [],
         "failures": list(discovery["command_errors"]),
+        "structure_review_files": [],
         "boundary_note_requirements": [],
         "net_deletion_limit": REVIEW_NET_DELETION_LIMIT,
         "net_deletions": net_deletions,
@@ -1659,6 +1661,34 @@ def _file_findings(
     return findings, None
 
 
+def _structure_review_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """List changed files crossing the 300/500-line thresholds with exact counts."""
+
+    entries: list[dict[str, Any]] = []
+    for row in files:
+        line_count = int(row.get("line_count") or 0)
+        max_lines = int(row.get("max_file_lines") or REVIEW_SOURCE_FILE_LINE_LIMIT)
+        warn_lines = int(row.get("review_warning_file_lines") or REVIEW_FILE_REVIEW_WARNING_LIMIT)
+        metadata = row.get("metadata") or {}
+        status = str(metadata.get("status") or "")
+        added_lines = metadata.get("additions")
+        if added_lines is None:
+            added_lines = line_count if status == "A" else 0
+        if line_count > max_lines:
+            threshold = max_lines
+        elif line_count > warn_lines:
+            threshold = warn_lines
+        else:
+            continue
+        entries.append({
+            "path": str(row["path"]),
+            "line_count": line_count,
+            "limit": threshold,
+            "added_lines": int(added_lines),
+        })
+    return entries
+
+
 def _check_file_size(
     path: Path | str,
     line_count: int,
@@ -1717,7 +1747,7 @@ def _check_file_size(
         )
     if status != "A" and line_count > max_file_lines and added_lines > 0:
         result["warnings"].append(
-            f"{path} is already over {max_file_lines} lines and adds {added_lines} line(s); "
+            f"{path} is already over {max_file_lines} lines ({line_count} lines) and adds {added_lines} line(s); "
             "structure-review evidence is required and the new responsibility should be extracted "
             "when it expands the public owner surface"
         )

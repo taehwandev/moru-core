@@ -42,23 +42,30 @@ def structure_review_preview(project: Path) -> list[str]:
     changed_count = len((structure.get("discovery") or {}).get("path_metadata") or {})
     failures = structure.get("failures") or []
     warnings = structure.get("warnings") or []
-    if not failures and not warnings and changed_count <= DEFAULT_CHANGED_PATH_LIMIT:
+    review_files = structure.get("structure_review_files") or []
+    if not failures and not warnings and not review_files and changed_count <= DEFAULT_CHANGED_PATH_LIMIT:
         return []
-    reply = NativeProbe.request("--completion-probe", "structure-report", {
-        "mode": "advisory",
-        "changed_count": changed_count,
-        "path_limit": DEFAULT_CHANGED_PATH_LIMIT,
-        "item_limit": PREVIEW_ITEM_LIMIT,
-        "failures": failures,
-        "warnings": warnings,
-    })
-    lines = reply.get("lines") if reply else None
-    if isinstance(lines, list) and all(isinstance(line, str) for line in lines):
-        return lines
-    return _advisory_lines(changed_count, failures, warnings)
+    if not review_files:
+        reply = NativeProbe.request("--completion-probe", "structure-report", {
+            "mode": "advisory",
+            "changed_count": changed_count,
+            "path_limit": DEFAULT_CHANGED_PATH_LIMIT,
+            "item_limit": PREVIEW_ITEM_LIMIT,
+            "failures": failures,
+            "warnings": warnings,
+        })
+        lines = reply.get("lines") if reply else None
+        if isinstance(lines, list) and all(isinstance(line, str) for line in lines):
+            return lines
+    return _advisory_lines(changed_count, failures, warnings, review_files)
 
 
-def _advisory_lines(changed_count: int, failures: list[str], warnings: list[str]) -> list[str]:
+def _advisory_lines(
+    changed_count: int,
+    failures: list[str],
+    warnings: list[str],
+    review_files: list[dict[str, object]] = (),
+) -> list[str]:
     lines: list[str] = []
     if changed_count > DEFAULT_CHANGED_PATH_LIMIT:
         lines.append(
@@ -68,10 +75,21 @@ def _advisory_lines(changed_count: int, failures: list[str], warnings: list[str]
         )
     if failures:
         lines.append(f"Review preview: structure review will fail on {_summary(failures)}; fix before review.")
-    if warnings:
+    if warnings or review_files:
+        files_note = (
+            " Structure-review files: "
+            + ", ".join(
+                f"{item['path']} ({item['line_count']} lines, >{item['limit']})"
+                for item in review_files
+            )
+            + "."
+            if review_files
+            else ""
+        )
+        reason = f" because {_summary(warnings)}" if warnings else ""
         lines.append(
-            "Review preview: review will require --structure-review-evidence because "
-            f"{_summary(warnings)}. In it, state per file whether the change expands its public "
+            "Review preview: review will require --structure-review-evidence"
+            f"{reason}.{files_note} In it, state per file whether the change expands its public "
             "owner surface and why the code stays there."
         )
     return lines

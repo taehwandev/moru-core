@@ -185,10 +185,18 @@ _ZERO_ERROR_NOUN = (
 )
 _KO_ZERO_ERROR_NOUN = r"(?:오류|에러|실패|경고|결함|문제|위반|이슈|크래시)"
 _KO_FAIL_NOUN = r"(?:오류|에러|실패|결함|크래시)"
+_TEST_HARD_NEGATION_RE = re.compile(
+    r"\b(?:never|nothing\s+ran|not\s+loaded|did\s+not\s+run|didn't\s+run)\b"
+)
 _TEST_NEGATION_RE = re.compile(
     r"\b(?:never|nothing\s+ran|not\s+loaded|did\s+not\s+run|didn't\s+run)\b"
     r"|(?<!\b0\s)\bskipped\b"
 )
+STRUCTURED_TEST_FIELDS = ("executed", "passed", "failed", "skipped", "exit_code")
+_STRUCTURED_TEST_FIELD_RE = re.compile(
+    r"\b(executed|passed|failed|skipped|exit_code)\s*=\s*([^\s;,]+)"
+)
+_INT_RE = re.compile(r"^-?\d+$")
 _TEST_FAILING_OR_ZERO_RE = re.compile(
     r"(?:exit|return|returncode|status|rc)\s*(?:code|status)?\s*[:=]?\s*[1-9]\d*\b"
     r"|(?<![0-9.-])\b[1-9]\d*\s+(?:failures?|failed|errors?)\b"
@@ -297,7 +305,62 @@ def _has_falsifiable_result(text: str) -> bool:
     return has_success_ratio
 
 
-def validate_tests(evidence: str) -> list[str]:
+def _parse_structured_test_fields(
+    evidence: str, fields: dict[str, object] | None = None
+) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    if fields:
+        for name in STRUCTURED_TEST_FIELDS:
+            raw = fields.get(name)
+            if raw is not None and str(raw).strip():
+                parsed[name] = str(raw).strip()
+    if parsed:
+        return parsed
+    for match in _STRUCTURED_TEST_FIELD_RE.finditer(evidence):
+        parsed[match.group(1).lower()] = match.group(2).strip()
+    return parsed
+
+
+def _validate_structured_test_fields(
+    structured: dict[str, str], evidence: str
+) -> list[str]:
+    missing = [name for name in STRUCTURED_TEST_FIELDS if not structured.get(name)]
+    if missing:
+        return [
+            "tests structured evidence requires executed, passed, failed, skipped, and exit_code; "
+            f"missing: {', '.join(missing)}"
+        ]
+    counts: dict[str, int] = {}
+    for name in STRUCTURED_TEST_FIELDS:
+        raw = structured[name]
+        if not _INT_RE.match(raw):
+            return [f"tests structured field {name} must be an integer, got {raw!r}"]
+        counts[name] = int(raw)
+    if any(counts[name] < 0 for name in ("executed", "passed", "failed", "skipped")):
+        return ["tests structured counts (executed, passed, failed, skipped) cannot be negative"]
+    if counts["exit_code"] != 0 or counts["failed"] > 0:
+        return [TESTS_FAILING_OR_ZERO_EVIDENCE]
+    if counts["executed"] <= 0 or counts["passed"] <= 0:
+        return [TESTS_FAILING_OR_ZERO_EVIDENCE]
+    if counts["passed"] + counts["failed"] > counts["executed"]:
+        return [
+            "tests structured counts are inconsistent: passed + failed exceeds executed"
+        ]
+    remainder = _STRUCTURED_TEST_FIELD_RE.sub("", evidence.lower())
+    _, has_failing_ratio = _ratio_verdict(remainder)
+    if (
+        _TEST_HARD_NEGATION_RE.search(remainder)
+        or _TEST_FAILING_OR_ZERO_RE.search(remainder)
+        or has_failing_ratio
+    ):
+        return [TESTS_FAILING_OR_ZERO_EVIDENCE]
+    return []
+
+
+def validate_tests(evidence: str, *, fields: dict[str, object] | None = None) -> list[str]:
+    structured = _parse_structured_test_fields(evidence, fields)
+    if structured:
+        return _validate_structured_test_fields(structured, evidence)
     text = evidence.lower()
     if not text:
         return []

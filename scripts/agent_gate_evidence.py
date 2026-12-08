@@ -89,6 +89,8 @@ FIELD_REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "tests": ("check", "result"),
 }
 
+STRUCTURED_TEST_FIELDS = ("executed", "passed", "failed", "skipped", "exit_code")
+
 AMBIGUITY_BLOCKER_STATUSES = ("none", "resolved")
 AMBIGUITY_DECISIONS = ("proceed",)
 ALIGNMENT_BRIEF_CHECKPOINTS = ("user_visible_before_edits",)
@@ -825,7 +827,15 @@ def _render_tests(
 ) -> tuple[str, list[str]]:
     """Render recorded evidence for the 'tests' gate."""
 
-    return f"test/check run: {fields['check']}; result: {fields['result']}", []
+    parts = [f"test/check run: {fields['check']}"]
+    for name in STRUCTURED_TEST_FIELDS:
+        value = fields.get(name, "").strip()
+        if value:
+            parts.append(f"{name}={value}")
+    result = fields.get("result", "").strip()
+    if result:
+        parts.append(f"result: {result}")
+    return "; ".join(parts), []
 
 
 # One renderer per gate, because that is what the chain this replaced was:
@@ -888,6 +898,17 @@ def missing_structured_gate_fields(
 
     if gate in PROSE_COMPATIBLE_STRUCTURED_GATES and evidence.strip():
         return []
+
+    if gate == "tests":
+        missing = ["check"] if not fields.get("check", "").strip() else []
+        has_structured = any(fields.get(name, "").strip() for name in STRUCTURED_TEST_FIELDS)
+        if has_structured:
+            missing.extend(
+                name for name in STRUCTURED_TEST_FIELDS if not fields.get(name, "").strip()
+            )
+        elif not fields.get("result", "").strip():
+            missing.append("result")
+        return missing
 
     missing = [
         field
