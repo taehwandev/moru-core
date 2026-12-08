@@ -41,7 +41,7 @@ from agent_gate_evidence import (
     read_gate_evidence_ledger,
 )
 from agent_route_state import route_fingerprint
-from agent_run_owner import process_owner
+from agent_run_owner import is_recorded_owner, owner_is_gone, process_owner
 from agent_runtime_session import runtime_session, same_runtime_session
 from agent_run_registry import read_registry_state, registry_path
 from agent_state_lock import project_state_lock, state_lock
@@ -244,26 +244,133 @@ def _baseline_for(
     return {"states": kept["states"], "path_boundaries": boundaries}
 
 
+def _owner_state_summary(record: dict[str, Any]) -> tuple[str, bool]:
+    owner = record.get("owner") or {}
+    run_state = str(record.get("state") or "unknown")
+    if not is_recorded_owner(owner):
+        return f"unrecorded (run_state={run_state})", False
+    pid = owner.get("pid")
+    if owner_is_gone(owner):
+        return f"exited (pid={pid}, run_state={run_state})", False
+    return f"alive (pid={pid}, run_state={run_state})", True
+
+
+def _ledger_path(project: Path, run_id: str) -> str:
+    return str(
+        gate_evidence_path_for_preflight(
+            continuation_path(project, run_id).with_name("preflight.json")
+        )
+    )
+
+
+def _owner_changed_error(
+    project: Path, run_id: str, record: dict[str, Any]
+) -> ContinuationPacketError:
+    owner_state, is_live = _owner_state_summary(record)
+    ledger_path = _ledger_path(project, run_id)
+    next_action = (
+        "wait for the live owner to finish or start a fresh run in a separate worktree"
+        if is_live
+        else f"start a fresh run with --continue-from {run_id}"
+    )
+    item = {
+        **failure("owner_changed", "/run_id"),
+        "owner_state": owner_state,
+        "ledger_path": ledger_path,
+        "next_action": next_action,
+    }
+    error = ContinuationPacketError([item])
+    error.args = (
+        f"owner_changed at /run_id; owner_state={owner_state}; "
+        f"ledger_path={ledger_path}; next_action={next_action}",
+    )
+    return error
+
+
+def _reconcile_refusal(
+    project: Path,
+    run_id: str,
+    record: dict[str, Any],
+    reason: str,
+    next_action: str,
+) -> ValueError:
+    owner_state, _ = _owner_state_summary(record)
+    ledger_path = _ledger_path(project, run_id)
+    return ValueError(
+        f"{reason}; owner_state={owner_state}; ledger_path={ledger_path}; "
+        f"next_action={next_action}"
+    )
+
+
 def _validate_reconciliation(project, rules, record, binding, base, work, phase):
     """Explicit recovery acknowledges observed state; it never grants authority."""
     identity = runtime_session()
     pending = (base.get("checkpoint") or {}).get("mutation_pending")
-    if (record.get("state") not in ({"reconcile_required"} | (
-            ACTIVE_CHECKPOINT_STATES | PAUSED_RECONCILE_STATES if pending else set()))
-            or not identity.get("session_id")
-            or not same_runtime_session(binding.get("runtime_session"), identity,
-                                        resume_generation=int(record.get("resume_generation") or 0))):
-        raise ValueError("reconcile requires this session's exact reconcile_required run or pending mutation")
+    run_id = str(record.get("run_id") or base.get("run_id") or "")
+    _, is_live = _owner_state_summary(record)
+    session_matches = bool(
+        identity.get("session_id")
+        and same_runtime_session(
+            binding.get("runtime_session"),
+            identity,
+            resume_generation=int(record.get("resume_generation") or 0),
+        )
+    )
+    allowed_state = record.get("state") in (
+        {"reconcile_required"}
+        | (ACTIVE_CHECKPOINT_STATES | PAUSED_RECONCILE_STATES if pending else set())
+    )
+    if not allowed_state or not session_matches:
+        if not session_matches:
+            next_action = (
+                "wait for the live owner to finish or start a fresh run in a separate worktree"
+                if is_live
+                else f"start a fresh run with --continue-from {run_id}"
+            )
+        elif record.get("state") in {"completed", "cancelled"}:
+            next_action = f"start a fresh run with --continue-from {run_id}"
+        else:
+            next_action = (
+                "no pending mutation needs reconciliation; continue with "
+                "checkpoint --checkpoint-kind decision or the next required gate"
+            )
+        raise _reconcile_refusal(
+            project,
+            run_id,
+            record,
+            "reconcile requires this session's exact reconcile_required run or pending mutation",
+            next_action,
+        )
     if not work.get("objective") or work.get("verification") != [] or phase not in {"acting", "blocked"}:
-        raise ValueError("reconcile requires observed work via --work-file or --work-stdin, verification: [], and phase acting or blocked")
+        raise _reconcile_refusal(
+            project,
+            run_id,
+            record,
+            "reconcile requires observed work via --work-file or --work-stdin, verification: [], and phase acting or blocked",
+            "rerun checkpoint --checkpoint-kind reconcile with --phase acting, a non-empty objective, and verification: []",
+        )
     if pending:
         required = set(pending.get("paths") or []) | set(MutationCheckpointState._scope_paths(
             (base.get("work") or {}).get("changed_scope")))
-        if not required.issubset(MutationCheckpointState._scope_paths(work.get("changed_scope"))):
-            raise ValueError("reconcile requires changed_scope acknowledging every pending and previously changed path")
+        missing = sorted(required - set(MutationCheckpointState._scope_paths(work.get("changed_scope"))))
+        if missing:
+            raise _reconcile_refusal(
+                project,
+                run_id,
+                record,
+                "reconcile requires changed_scope acknowledging every pending and previously changed path",
+                f"rerun checkpoint --checkpoint-kind reconcile with changed_scope including {', '.join(missing)}",
+            )
     drift = verify_drift(project, rules, base, required_doc_records=binding_required_docs(binding))
     if "required_docs" in drift.get("changed_signals", []):
-        raise ValueError("required guidance changed: refresh the same action with start --evidence before reconciliation")
+        preflight_path = continuation_path(project, run_id).with_name("preflight.json")
+        raise _reconcile_refusal(
+            project,
+            run_id,
+            record,
+            "required guidance changed: refresh the same action with start --evidence before reconciliation",
+            f"run start --evidence {preflight_path} before rerunning checkpoint --checkpoint-kind reconcile",
+        )
 
 
 def first_unfinished_checkpoint(binding_path: Path, *, run_state: str = "") -> str | None:
@@ -333,7 +440,7 @@ def _owned_run(project: Path, run_id: str) -> dict[str, Any]:
     if record is None:
         raise ContinuationPacketError([failure("unknown_run", "/run_id")])
     if (record.get("owner") or {}) != (process_owner() or {}):
-        raise ContinuationPacketError([failure("owner_changed", "/run_id")])
+        raise _owner_changed_error(project, run_id, record)
     return dict(record)
 
 
@@ -362,7 +469,7 @@ def _write_owned_checkpoint(
         if current.get("state") not in allowed_states:
             raise ContinuationPacketError([failure("run_not_active", "/run_id")])
         if (current.get("owner") or {}) != (expected.get("owner") or {}):
-            raise ContinuationPacketError([failure("owner_changed", "/run_id")])
+            raise _owner_changed_error(project, run_id, current)
         if int(current.get("resume_generation") or 0) != int(
             expected.get("resume_generation") or 0
         ):

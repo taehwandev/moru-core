@@ -267,3 +267,45 @@ class WorkCompletionTests(unittest.TestCase):
         self.assertIn("missing required gate evidence", result.stdout)
         self.assertIn("review hook", result.stdout)
         self.assertNotEqual("completed", self.run.state())
+
+    def test_reconcile_reviewed_scope_normalizes_multiline_request_and_target_summary(self):
+        from agent_work_completion import bound_work_packet, reconcile_reviewed_scope
+
+        self.run.binding["request_intake"]["request"] = "Line one\nLine two   with spacing"
+        self.run.binding["route_command"] = {
+            "command": ["workflow.py", "route", "--target-summary", "Bounded HQ target summary"]
+        }
+        run = self.record_review_for_placeholder()
+        self.assertTrue(reconcile_reviewed_scope(run.project, run.project, run.evidence))
+        self.assertEqual(
+            "Bounded HQ target summary",
+            bound_work_packet(run.project, run.evidence)["work"]["objective"],
+        )
+
+    def test_reconcile_reviewed_scope_accepts_non_review_route_only_when_gates_passed(self):
+        from agent_gate_evidence import reset_gate_evidence_ledger
+        from agent_work_completion import bound_work_packet, reconcile_reviewed_scope
+
+        run = self.run
+        run.route["command"] = "cleanup"
+        run.route["gates"] = ["cleanup verification", "retrospective check"]
+        run.binding["agent_run_id"] = run.run["run_id"]
+        run.evidence.write_text(json.dumps(run.binding))
+        write_continuation_checkpoint(
+            project=run.project, rules=run.project, run_id=run.run["run_id"],
+            binding_path=run.evidence, kind="decision", work={"objective": "cleanup workflow", "remaining_work": []},
+        )
+        reset_gate_evidence_ledger(run.evidence, run.binding)
+        # Negative control: missing gate evidence must still refuse reconciliation.
+        self.assertFalse(reconcile_reviewed_scope(run.project, run.project, run.evidence))
+        self.assertTrue(any("scope has not been reconciled" in x for x in self.finish_failures()))
+
+        record_gate_evidence(
+            evidence_path=run.evidence, preflight=run.binding,
+            gate="cleanup verification", status="SUCCESS", evidence="Verified clean post-state",
+        )
+        self.assertTrue(reconcile_reviewed_scope(run.project, run.project, run.evidence))
+        self.assertEqual(
+            run.intake["request"],
+            bound_work_packet(run.project, run.evidence)["work"]["objective"],
+        )
