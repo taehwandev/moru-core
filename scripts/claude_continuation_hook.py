@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -107,7 +108,7 @@ class ClaudeContinuationAdapter:
             evidence,
             "pre_mutation",
             mutation={"kind": kind, "paths": [relative],
-                      **({"tool_use_id": payload["tool_use_id"]} if payload.get("tool_use_id") else {})},
+                      **_edit_operation(payload, relative)},
         )
 
     @staticmethod
@@ -121,18 +122,19 @@ class ClaudeContinuationAdapter:
         tool_name = payload.get("tool_name")
         if tool_name not in EDIT_TOOLS and tool_name != "Bash":
             return None
-        root = _event_project(payload)
         session_id = str(payload.get("session_id") or "")
-        if root is None or not session_id:
+        if not session_id:
+            return None
+        if tool_name in EDIT_TOOLS:
+            _observe_edit_post_tool(payload, session_id)
+            return None
+        root = _event_project(payload)
+        if root is None:
             return None
         evidence = _session_evidence(root, session_id)
         if not is_run_local_continuation_evidence(root, evidence):
             return None
-        if tool_name in EDIT_TOOLS:
-            _checkpoint(root, evidence, "post_mutation",
-                        mutation={"tool_use_id": payload.get("tool_use_id")})
-        elif tool_name == "Bash":
-            _observe_bash_post_tool(payload, root, evidence)
+        _observe_bash_post_tool(payload, root, evidence)
         return None
 
     @staticmethod
@@ -180,6 +182,41 @@ class ClaudeContinuationAdapter:
             reason = ClaudeContinuationAdapter.post_mutation(payload)
             return {"decision": "block", "reason": reason} if reason else None
         return None
+
+
+def _edit_operation(payload: dict[str, Any], relative: str) -> dict[str, str]:
+    tool_id = payload.get("tool_use_id")
+    if not isinstance(tool_id, str) or not tool_id:
+        return {}
+    # Each pending edit owns its own target, even when sibling edits share
+    # the same baseline and their declared paths are merged.
+    key = json.dumps([tool_id, payload.get("tool_name"), relative])
+    return {"tool_use_id": hashlib.sha256(key.encode("ascii")).hexdigest()}
+
+
+def _observe_edit_post_tool(payload: dict[str, Any], session_id: str) -> None:
+    # Use the gate's lexical and resolved target ownership. A cwd fallback
+    # could look up a different run when this edit crosses project boundaries.
+    from claude_pretool_gate import _edit_target_roots
+
+    try:
+        cwd = Path(str(payload.get("cwd") or os.getcwd())).resolve()
+        target = _target_path(payload, cwd)
+        if target is None:
+            return
+        roots = _edit_target_roots([(target, True)])
+        if not roots:
+            return
+        root = roots[0]
+        relative = target.resolve().relative_to(root).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return
+    operation = _edit_operation(payload, relative)
+    if not operation:
+        return
+    evidence = _session_evidence(root, session_id)
+    if is_run_local_continuation_evidence(root, evidence):
+        _checkpoint(root, evidence, "post_mutation", mutation=operation)
 
 
 def _observe_bash_post_tool(payload: dict[str, Any], root: Path, evidence: Path) -> None:

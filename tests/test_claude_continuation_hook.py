@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
@@ -14,6 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import claude_continuation_hook
+import claude_pretool_gate as gate
 from claude_continuation_hook import ClaudeContinuationAdapter
 from agent_continuation_checkpoint import write_continuation_checkpoint
 from agent_run_registry import register_run, registry_path
@@ -99,6 +101,69 @@ def _second_session_run(
 
 
 class ClaudeMutationAdapterTests(unittest.TestCase):
+    def test_cross_project_alias_closes_only_the_admitted_edit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+            "os.environ", {"MORU_CLAUDE_GATE": "1"}, clear=True
+        ):
+            parent = Path(directory).resolve()
+            fixture = RuntimeFixture(str(parent))
+            leader = RuntimeFixture(str(parent / "leader"), session_id="leader-session")
+            target = fixture.project / "src" / "module.py"
+            alias = parent / "alias.py"
+            alias.symlink_to(target)
+            payload = {
+                **_payload(fixture, event="PreToolUse"),
+                "cwd": str(leader.project),
+                "tool_input": {"file_path": str(alias)},
+            }
+
+            with patch("sys.stdout", new_callable=io.StringIO) as output:
+                gate.decide({**payload, "session_id": "leader-session"})
+            self.assertIn('"permissionDecision": "deny"', output.getvalue())
+            self.assertIsNone(fixture.packet()["checkpoint"]["mutation_pending"])
+            self.assertIsNone(leader.packet()["checkpoint"]["mutation_pending"])
+
+            with patch("sys.stdout", new_callable=io.StringIO):
+                gate.decide(payload)
+            self.assertEqual(["src/module.py"], fixture.packet()["checkpoint"]["mutation_pending"]["paths"])
+            post = {**payload, "hook_event_name": "PostToolUse"}
+            target.write_text("value = 2\n", encoding="utf-8")
+
+            for invalid in (
+                {"tool_use_id": "unknown-tool"},
+                {"tool_use_id": None},
+                {"session_id": "leader-session"},
+            ):
+                with self.subTest(invalid=invalid):
+                    ClaudeContinuationAdapter.run({**post, **invalid})
+                    self.assertIsNotNone(fixture.packet()["checkpoint"]["mutation_pending"])
+
+            ClaudeContinuationAdapter.run(post)
+            self.assertIsNone(fixture.packet()["checkpoint"]["mutation_pending"])
+            self.assertEqual([{"path": "src/module.py", "role": "modified"}],
+                             fixture.packet()["work"]["changed_scope"])
+            generation = fixture.packet()["generation"]
+            ClaudeContinuationAdapter.run(post)
+            self.assertEqual(generation, fixture.packet()["generation"])
+            self.assertIsNone(leader.packet()["checkpoint"]["mutation_pending"])
+            self.assertEqual([], leader.packet()["work"]["changed_scope"])
+
+    def test_post_receipt_for_a_different_path_leaves_the_operation_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = RuntimeFixture(directory)
+            payload = _payload(fixture, event="PreToolUse")
+            self.assertIsNone(ClaudeContinuationAdapter.pre_mutation(
+                payload, root=fixture.project, cwd=fixture.project, session_id="old-session"))
+            target = Path(payload["tool_input"]["file_path"])
+            target.write_text("value = 2\n", encoding="utf-8")
+            post = {**payload, "hook_event_name": "PostToolUse"}
+            ClaudeContinuationAdapter.run({
+                **post, "tool_input": {"file_path": str(target.with_name("other.py"))},
+            })
+            self.assertIsNotNone(fixture.packet()["checkpoint"]["mutation_pending"])
+            ClaudeContinuationAdapter.run(post)
+            self.assertIsNone(fixture.packet()["checkpoint"]["mutation_pending"])
+
     def test_moru_project_opts_in_and_protects_state_paths(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)

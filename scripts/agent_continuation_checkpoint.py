@@ -116,9 +116,9 @@ def _write_continuation_checkpoint(
     base = _base_packet(project, run_id, kind)
     tool_id = (mutation or {}).get("tool_use_id")
     previous = (base.get("checkpoint") or {}).get("mutation_pending") or {}
-    if (kind == "post_mutation" and "tool_use_ids" in previous
-            and tool_id not in previous["tool_use_ids"]
-            and (tool_id or previous.get("outstanding", 1) <= len(previous["tool_use_ids"]))):
+    previous_ids = previous.get("tool_use_ids", [])
+    if (kind == "post_mutation" and tool_id not in previous_ids
+            and (tool_id or previous.get("outstanding", 1) <= len(previous_ids))):
         raise ContinuationPacketError([failure("unknown_mutation_tool", "/checkpoint/mutation_pending")])
     if kind == "pre_mutation" and tool_id and tool_id in previous.get("tool_use_ids", []):
         return base
