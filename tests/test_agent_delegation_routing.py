@@ -28,7 +28,6 @@ from support.runtime_bridge import (
     RUNTIME_BRIDGE_POINTER_PHRASE,
     RUNTIME_NATIVE_DELEGATION_PHRASES,
     runtime_bridge_block,
-    runtime_bridge_required_phrases,
     runtime_canonical_contract_block,
     runtime_canonical_contract_phrases,
 )

@@ -50,20 +50,17 @@ from agent_lesson_store import upsert_retrospective_candidate
 from agent_hook_runtime import hook_failure_policy, repair_context_failures
 import agent_skill_hooks
 from agent_preflight_runtime import (
-    AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES as PREFLIGHT_AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES,
     _claude_spill_warnings,
 )
 from agent_review_hook import review_hook, review_vibeguard_command, workflow_validate_failure_detail
 from agent_review_structure import structure_review
 from agent_vibeguard_cache import cached_vibeguard
-from support.agy_setup import AGY_RUNTIME_BRIDGE_REQUIRED_PHRASES, _agy_runtime_bridge_block
 from support.claude_setup import _merge_claude_user_prompt_submit
 from support.permission_entries import agy_permission_entries, claude_permission_entries, codex_prefix_rule_entries
 from support.runtime_bridge import (
     CODEX_DISPATCH_BRIDGE_PHRASE,
     RUNTIME_BRIDGE_GRAPH_PHRASES,
     runtime_bridge_block,
-    runtime_bridge_required_phrases,
 )
 from support.stable_launcher import stable_launcher_path
 from workflow_catalog import COMMANDS, CONCERNS, SPILL_ACTION_LABELS
