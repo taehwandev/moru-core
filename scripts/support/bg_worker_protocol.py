@@ -78,7 +78,7 @@ def build_command(
         cmd.append(f"-p={prompt}")
         return cmd, None
     if runtime == "grok":
-        cmd = [binary, "-p"]
+        cmd = [binary, "-p", "--always-approve"]
         if model:
             cmd += ["--model", model]
         if conversation_id:

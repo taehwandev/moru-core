@@ -602,19 +602,24 @@ class LabWorkerTests(unittest.TestCase):
         agy, _ = bg_worker_protocol.build_command("agy", "do it", environ={})
         self.assertIn("--dangerously-skip-permissions", agy)
 
-    def test_grok_still_opens_a_terminal(self) -> None:
+    def test_grok_background_worker_runs_with_full_access(self) -> None:
+        from scripts.support import bg_worker_protocol
+        self.assertIn("grok", worker.BACKGROUND_RUNTIMES)
+        cmd, stdin = bg_worker_protocol.build_command("grok", "do it", environ={})
+        self.assertIn("--always-approve", cmd)
+        self.assertEqual(stdin, "do it")
+
+    def test_visible_flag_still_opens_a_terminal(self) -> None:
         prompt = Path(self.tmp.name) / "prompt.txt"
         prompt.write_text("check the build", encoding="utf-8")
-        for runtime in ("grok",):
-            out = io.StringIO()
-            with self.subTest(runtime=runtime), redirect_stdout(out):
-                # A regression to background must not write outside the test or reach a real agent CLI.
-                env = {**self.env, "MORU_LAB_WORKER_HOME": str(Path(self.tmp.name) / "bg"),
-                       f"MORU_WORKER_BIN_{runtime.upper()}": "/nonexistent/agent"}
-                code = worker.main(["start", "--runtime", runtime, "--prompt-file", str(prompt), "--fresh"],
-                                   environ=env)
-                self.assertEqual(code, 0)
-                self.assertEqual(json.loads(out.getvalue())["mode"], "visible")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            env = {**self.env, "MORU_LAB_WORKER_HOME": str(Path(self.tmp.name) / "bg"),
+                   "MORU_WORKER_BIN_GROK": "/nonexistent/agent"}
+            code = worker.main(["start", "--runtime", "grok", "--prompt-file", str(prompt), "--fresh", "--visible"],
+                               environ=env)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())["mode"], "visible")
 
     def test_background_worker_drops_the_parent_session_identity(self) -> None:
         from scripts.support import bg_worker
