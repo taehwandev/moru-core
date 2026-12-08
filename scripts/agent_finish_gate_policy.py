@@ -107,6 +107,7 @@ def validate_gate_evidence(
     route: dict[str, object] | None = None,
     allowed_skill_ids: set[str] | None = None,
     project: Path | None = None,
+    gate_fields: dict[str, dict[str, object]] | None = None,
 ) -> list[str]:
     failures: list[str] = []
     required = set(required_gates)
@@ -181,7 +182,12 @@ def validate_gate_evidence(
     if REVIEW_READINESS_GATE in required:
         failures.extend(validate_review_readiness_evidence(gate_evidence.get(REVIEW_READINESS_GATE, "")))
     if TEST_GATE in required:
-        failures.extend(validate_tests(gate_evidence.get(TEST_GATE, "")))
+        failures.extend(
+            validate_tests(
+                gate_evidence.get(TEST_GATE, ""),
+                fields=(gate_fields or {}).get(TEST_GATE),
+            )
+        )
     if CYCLE_CONTRACT_GATE in required:
         failures.extend(validate_cycle_contract(gate_evidence.get(CYCLE_CONTRACT_GATE, "")))
     if BOUNDARY_PLAN_GATE in required:

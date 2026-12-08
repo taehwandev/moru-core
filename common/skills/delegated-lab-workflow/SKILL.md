@@ -97,8 +97,12 @@ Answer: write the full report to <file>; reply with a short summary and that pat
 ```
 
 Implementer briefs also carry the tracked `start` command for their worktree
-and the closing `gate-batch`, `review` and `finish`. Pass the requester's words
-as given; do not widen them into extra goals.
+and the closing `gate-batch`, `review` and `finish`. Call each hook as one
+standalone command with its installed absolute `<MORU_LAUNCHER>` path and
+structured flags—no shell chains (`&&`, `;`), subshells, or variable/`bash -c`
+wrappers—which avoids the publication-safety wrapper refusal without weakening
+publication checks. Pass the requester's words as given; do not widen them into
+extra goals.
 
 ## Ownership Split
 

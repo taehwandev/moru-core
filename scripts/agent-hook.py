@@ -691,6 +691,11 @@ def _hook_summary_from_preflight(path: Path) -> list[str]:
     lines.extend(_closeout_gate_lines(gates, reused=guidance_reused))
     lines.extend(_gate_batch_guidance_lines(gates, guidance_reused))
     lines.extend(_structured_gate_field_lines(gates, route, reused=guidance_reused))
+    if "review hook" in gates:
+        raw_project = str(payload.get("project") or "").strip()
+        if raw_project:
+            from agent_review_structure_preview import structure_review_preview
+            lines.extend(structure_review_preview(Path(raw_project)))
     if "retrospective check" in gates:
         from agent_block_lessons import retrospective_guidance_line
         lines.extend(filter(None, [retrospective_guidance_line(payload.get("global_lessons") or {})]))
@@ -984,6 +989,12 @@ def _structured_gate_field_lines(
                      "Never copy old records as fresh evidence.")
     for gate, fields in required:
         lines.append(f"  {gate}: {_rendered_fields(gate, fields)}")
+        if gate == "tests":
+            lines.append(
+                "    structured counts (optional alternative to or alongside result): "
+                "executed, passed, failed, skipped, exit_code (passed>0, failed=0, exit_code=0 "
+                "passes with some skipped; all skipped, failed>0, or exit_code!=0 fails)."
+            )
         if gate == "retrospective check":
             lines.extend(f"    {hint}" for hint in gate_value_hints(gate, ["outcome", "observation"]))
         if gate in {"documentation", "documentation impact"}:
@@ -997,11 +1008,23 @@ def _structured_gate_field_lines(
         if gate == "work surface resolution":
             lines.append("    evidence chain: include the literal -> separator from anchor to verified owner.")
         if gate == "retrospective check":
+            from agent_route_state import required_docs_for_route
+            from agent_skill_catalog import skill_ids_from_doc_paths
+            loaded_slugs = sorted(skill_ids_from_doc_paths(required_docs_for_route(route) or [])) if route else []
+            loaded_note = (
+                f"loaded for this run: {', '.join(loaded_slugs)}"
+                if loaded_slugs
+                else "such as agent_operating_skill"
+            )
             if (route or {}).get('retrospective_contract') == 'compact_v1':
                 lines.append(
                     '    compact_v1: add learning_decision naming the observed check/owner and result; '
                     'no_reusable_gap needs no separate memory decision. reusable_gap retains full '
                     'causal_v1 and memory evidence; explicit memory claims are always verified.'
+                )
+                lines.append(
+                    f"    skills_checked: use canonical skill slugs ({loaded_note}), "
+                    "not file paths; include a skill actually loaded by this run."
                 )
                 continue
             lines.append(
@@ -1024,7 +1047,7 @@ def _structured_gate_field_lines(
                 "required; applicability/source-path options: docs/project-memory.md."
             )
             lines.append(
-                "    skills_checked: use canonical skill slugs such as agent_operating_skill, "
+                f"    skills_checked: use canonical skill slugs ({loaded_note}), "
                 "not file paths; include a skill actually loaded by this run."
             )
             lines.append(

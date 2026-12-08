@@ -29,6 +29,7 @@ from agent_gate_record_template import (
     GateRecordRejected,
     gate_record_template,
     gate_value_hints,
+    remaining_gate_requirement_lines,
     remaining_gate_template_lines,
 )
 from agent_finish_gate_policy import MULTI_AGENT_GATE, validate_gate_evidence
@@ -185,12 +186,14 @@ def gate_hook(args: argparse.Namespace) -> int:
         details.extend(_auto_bridge_retrospective_if_needed(args, [entry]))
         from agent_completion_checks import quality_notes
         details.extend(quality_notes([entry]))
+    progress = _gate_progress(args)
+    details.extend(_remaining_gate_requirement_lines(args, progress))
     return finish_with_result(
         "gate",
         True,
         details,
         args.output,
-        {"gate_evidence": entry},
+        {"gate_evidence": entry, "gate_progress": progress},
         args.repair_cycle,
     )
 
@@ -230,16 +233,7 @@ def gate_batch_hook(args: argparse.Namespace) -> int:
     from agent_completion_checks import quality_notes
     details.extend(quality_notes(entries))
     progress = _gate_progress(args)
-    if progress["remaining_gates"] is None:
-        details.append("Remaining route gates: unavailable; inspect the ledger before finish.")
-    else:
-        details.append(f"Remaining route gates: {progress['remaining_gates']}")
-        details.append("Snapshot; finish still validates evidence/freshness.")
-        if (
-            "review hook" in progress["remaining_gates"]
-            and set(progress["remaining_gates"]) <= {"review hook", "commit readiness", "retrospective check"}
-        ):
-            details.extend(structure_review_preview(args.project))
+    details.extend(_remaining_gate_requirement_lines(args, progress))
     return finish_with_result(
         "gate-batch",
         True,
@@ -248,6 +242,25 @@ def gate_batch_hook(args: argparse.Namespace) -> int:
         {"gate_evidence": entries, "gate_progress": progress},
         args.repair_cycle,
     )
+
+
+def _remaining_gate_requirement_lines(args: argparse.Namespace, progress: dict[str, Any]) -> list[str]:
+    """Print remaining gates, each gate's required fields, and any structure-review preview."""
+
+    remaining = progress.get("remaining_gates")
+    if remaining is None:
+        return ["Remaining route gates: unavailable; inspect the ledger before finish."]
+    loaded: set[str] = set()
+    try:
+        route = json.loads(preflight_evidence_path(args).read_text(encoding="utf-8")).get("route") or {}
+        loaded = skill_ids_from_doc_paths(required_docs_for_route(route) or [])
+    except (OSError, ValueError, KeyError, TypeError):
+        loaded = set()
+    lines = remaining_gate_requirement_lines(remaining, loaded)
+    lines.append("Snapshot; finish still validates evidence/freshness.")
+    if "review hook" in remaining:
+        lines.extend(structure_review_preview(args.project))
+    return lines
 
 
 def gate_template_hook(args: argparse.Namespace) -> int:
@@ -497,6 +510,10 @@ def _normalize_gate_record_fields(gate: str, fields: dict[Any, Any]) -> dict[str
             # and land that placeholder in the ledger. Dropping it keeps both
             # paths on the same answer: a null field is an absent field.
             continue
+        if gate == "tests" and str(key) in {"executed", "passed", "failed", "skipped", "exit_code"}:
+            if type(value) is int:
+                normalized[str(key)] = str(value)
+                continue
         if not isinstance(value, str):
             kind = _json_type_name(value)
             raise ValueError(
