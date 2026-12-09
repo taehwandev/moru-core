@@ -209,18 +209,22 @@ def resolve_runtime_evidence(
     """
 
     found = _resolve_runtime_evidence(project, session, states, latest_of_several=latest_of_several)
-    if found is not None or states is not None:
+    if states is not None:
         return found
     identity = session or runtime_session()
     runtime = str(identity.get("runtime") or "")
     session_id = str(identity.get("session_id") or "")
     if not runtime or not session_id:
-        return None
-    from agent_sub_run_rebind import rebind_sub_run_evidence
+        return found
+    from agent_sub_run_rebind import adopt_sub_run_owner_for_session, rebind_sub_run_evidence
 
-    if rebind_sub_run_evidence(project, runtime, session_id, normalize=_normalize_runtime_name) is None:
-        return None
-    return _resolve_runtime_evidence(project, session, states, latest_of_several=latest_of_several)
+    if found is None:
+        if rebind_sub_run_evidence(project, runtime, session_id, normalize=_normalize_runtime_name) is None:
+            return None
+        found = _resolve_runtime_evidence(project, session, states, latest_of_several=latest_of_several)
+    if found is not None and os.environ.get("MORU_SUB_RUN_EVIDENCE"):
+        adopt_sub_run_owner_for_session(project, found, runtime, session_id, normalize=_normalize_runtime_name)
+    return found
 
 
 def _resolve_runtime_evidence(

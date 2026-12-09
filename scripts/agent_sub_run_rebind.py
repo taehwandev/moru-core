@@ -6,8 +6,8 @@ runtime actually reports on its first hook call.
 Allowed imports: standard library; lazily agent_execution_capsule_state,
 agent_gate_evidence, agent_continuation_checkpoint (the same writers
 bind_resumed_runtime_session uses).
-Forbidden imports: claude_pretool_* gates, provider runtimes, agent_run_registry
-writes.
+Forbidden imports: claude_pretool_* gates, provider runtimes; registry writes
+only through agent_run_registry.adopt_sub_run_owner (lazy).
 Callers/tests: agent_runtime_session.resolve_runtime_evidence,
 agent_sub_run_preflight.py (writes the binding marker);
 tests/test_agent_sub_run_rebind.py.
@@ -27,6 +27,13 @@ no run rebinds that evidence to its session when, and only when:
 - the evidence is still bound to the placeholder for the same runtime;
 - no earlier rebind claimed it (``sub-run-rebind.claim`` is created
   exclusively, so a second session can never take the run over).
+
+Owner adoption: ``start`` ran under the orchestrator, so the registry records
+the orchestrator's process as run owner and the worker's own ``checkpoint`` /
+``finish`` would fail as ``owner_changed``. ``adopt_sub_run_owner_for_session``
+lets the worker whose session is the one bound in the evidence (after any
+rebind) take over the owner once per run (``sub-run-owner.claim``), under the
+same project/cwd/marker checks. Any other session never adopts.
 """
 
 from __future__ import annotations
@@ -41,6 +48,7 @@ EVIDENCE_ENV = "MORU_SUB_RUN_EVIDENCE"
 SESSION_ENV = "MORU_SUB_RUN_SESSION_ID"
 BINDING_NAME = "sub-run-binding.json"
 CLAIM_NAME = "sub-run-rebind.claim"
+OWNER_CLAIM_NAME = "sub-run-owner.claim"
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -51,12 +59,14 @@ def _read(path: Path) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def write_binding_marker(evidence: Path, *, placeholder: str, work_dir: Path, runtime: str) -> Path:
-    """Record (preflight helper side) that this evidence may be rebound once from ``placeholder``."""
+def write_binding_marker(evidence: Path, *, placeholder: str, work_dir: Path, runtime: str,
+                         rebind: bool = True) -> Path:
+    """Record (preflight helper side) the sub-run binding; ``rebind`` allows one rebind from ``placeholder``."""
 
     marker = evidence.parent / BINDING_NAME
     marker.write_text(json.dumps({
         "schema": 1, "placeholderSessionId": placeholder, "workDir": str(work_dir.resolve()), "runtime": runtime,
+        "rebind": bool(rebind),
     }), encoding="utf-8")
     return marker
 
@@ -78,7 +88,7 @@ def _eligible(project: Path, session_id: str, env: Mapping[str, str], cwd: Path,
     if here != project and project not in here.parents:
         return None
     marker = _read(evidence.parent / BINDING_NAME)
-    if marker.get("placeholderSessionId") != placeholder:
+    if marker.get("placeholderSessionId") != placeholder or marker.get("rebind", True) is not True:
         return None
     if Path(str(marker.get("workDir") or "/nonexistent")).resolve() != project:
         return None
@@ -145,3 +155,50 @@ def rebind_sub_run_evidence(
             pass
         return None
     return evidence
+
+
+def adopt_sub_run_owner_for_session(
+    project: Path, evidence: Path, runtime: str, session_id: str, *, normalize: Callable[[object], str],
+    environ: Mapping[str, str] | None = None, cwd: Path | None = None,
+) -> bool:
+    """Let the worker session bound to this Control-prepared evidence become the run owner, once."""
+
+    env = os.environ if environ is None else environ
+    raw = str(env.get(EVIDENCE_ENV) or "").strip()
+    if not raw or not session_id or not Path(raw).is_absolute():
+        return False
+    project = project.resolve()
+    evidence = evidence.resolve()
+    if Path(raw).resolve() != evidence or evidence.parent.parent != (project / ".moru" / "runs").resolve():
+        return False
+    here = (cwd or Path.cwd()).resolve()
+    if here != project and project not in here.parents:
+        return False
+    marker = _read(evidence.parent / BINDING_NAME)
+    if Path(str(marker.get("workDir") or "/nonexistent")).resolve() != project:
+        return False
+    payload = _read(evidence)
+    bound = payload.get("runtime_session")
+    if Path(str(payload.get("project") or "/nonexistent")).resolve() != project:
+        return False
+    if not isinstance(bound, dict) or bound.get("session_id") != session_id:
+        return False
+    if normalize(bound.get("runtime")) != normalize(runtime):
+        return False
+    if (evidence.parent / OWNER_CLAIM_NAME).exists():
+        return False
+    from agent_run_registry import adopt_sub_run_owner
+
+    try:
+        fd = os.open(evidence.parent / OWNER_CLAIM_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({"sessionId": session_id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, handle)
+    if adopt_sub_run_owner(project, evidence):
+        return True
+    try:
+        (evidence.parent / OWNER_CLAIM_NAME).unlink()
+    except OSError:
+        pass
+    return False

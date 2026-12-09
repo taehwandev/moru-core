@@ -99,7 +99,7 @@ class SubRunRebindTests(unittest.TestCase):
         handoff = self._prepare(self.repo, rebind=False)
         evidence = Path(handoff["evidencePath"])
         env = {"MORU_SUB_RUN_EVIDENCE": str(evidence), "MORU_SUB_RUN_SESSION_ID": PLACEHOLDER}
-        self.assertFalse((evidence.parent / BINDING_NAME).exists())
+        self.assertFalse(json.loads((evidence.parent / BINDING_NAME).read_text(encoding="utf-8"))["rebind"])
         self.assertIsNone(self._resolve(self.repo, "codex", "thread-actual", env, self.repo))
 
         handoff = self._prepare(self.repo)
@@ -110,6 +110,79 @@ class SubRunRebindTests(unittest.TestCase):
         self.assertIsNone(self._resolve(self.repo, "claude", "thread-actual", env, self.repo))
         self.assertIsNone(self._resolve(self.repo, "codex", "thread-actual", {}, self.repo))
         self.assertEqual(PLACEHOLDER, self._session_of(evidence))
+
+
+class SubRunOwnerAdoptionTests(unittest.TestCase):
+    """owner_changed@/run_id: the worker, not the orchestrator that ran `start`, must own its run."""
+
+    FOREIGN = {"pid": 2, "start_token": "foreign-orchestrator"}
+    setUp = SubRunRebindTests.setUp
+    _prepare = SubRunRebindTests._prepare
+    _resolve = SubRunRebindTests._resolve
+
+    def _registry(self, repo: Path) -> tuple[Path, dict]:
+        from agent_state_read import registry_path
+        path = registry_path(repo)
+        return path, json.loads(path.read_text(encoding="utf-8"))
+
+    def _set_owner(self, repo: Path, owner: dict, state: str | None = None) -> None:
+        path, payload = self._registry(repo)
+        run = payload["runs"][-1]
+        run["owner"] = owner
+        if state:
+            run["state"] = state
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def _owner(self, repo: Path) -> dict:
+        return self._registry(repo)[1]["runs"][-1]["owner"]
+
+    def _worker(self, rebind: bool = False):
+        handoff = self._prepare(self.repo, runtime="claude", rebind=rebind)
+        evidence = Path(handoff["evidencePath"])
+        env = {"MORU_SUB_RUN_EVIDENCE": str(evidence), "MORU_SUB_RUN_SESSION_ID": PLACEHOLDER}
+        self._set_owner(self.repo, self.FOREIGN)
+        return evidence, env
+
+    def test_bound_worker_adopts_ownership_once_and_checkpoint_owner_check_passes(self):
+        from agent_continuation_checkpoint import _owned_run, ContinuationPacketError
+        from agent_run_owner import process_owner
+        if not process_owner():
+            self.skipTest("host cannot identify a process owner")
+        evidence, env = self._worker()
+        run_id = json.loads(evidence.read_text(encoding="utf-8"))["agent_run_id"]
+        os.chdir(self.repo)
+        with self.assertRaises(ContinuationPacketError) as refused:
+            _owned_run(self.repo, run_id)
+        self.assertIn("owner_changed", str(refused.exception))
+        found = self._resolve(self.repo, "claude", PLACEHOLDER, env, self.repo)
+        self.assertEqual(evidence.resolve(), found.resolve())
+        self.assertEqual(process_owner(), self._owner(self.repo))
+        self.assertEqual(run_id, _owned_run(self.repo, run_id)["run_id"])
+        self.assertTrue((evidence.parent / "sub-run-owner.claim").is_file())
+
+    def test_unrelated_session_cwd_or_env_never_takes_the_owner(self):
+        evidence, env = self._worker()
+        self.assertIsNone(self._resolve(self.repo, "claude", "thread-intruder", env, self.repo))
+        self._resolve(self.repo, "claude", PLACEHOLDER, {}, self.repo)
+        self._resolve(self.repo, "claude", PLACEHOLDER, env, self.other)
+        self.assertEqual(self.FOREIGN, self._owner(self.repo))
+        self.assertFalse((evidence.parent / "sub-run-owner.claim").exists())
+
+    def test_adoption_is_claimed_once_so_a_later_process_cannot_steal_it(self):
+        from agent_run_owner import process_owner
+        if not process_owner():
+            self.skipTest("host cannot identify a process owner")
+        evidence, env = self._worker()
+        self._resolve(self.repo, "claude", PLACEHOLDER, env, self.repo)
+        self._set_owner(self.repo, self.FOREIGN)
+        self._resolve(self.repo, "claude", PLACEHOLDER, env, self.repo)
+        self.assertEqual(self.FOREIGN, self._owner(self.repo))
+
+    def test_settled_run_is_not_adopted(self):
+        evidence, env = self._worker()
+        self._set_owner(self.repo, self.FOREIGN, state="cancelled")
+        self._resolve(self.repo, "claude", PLACEHOLDER, env, self.repo)
+        self.assertEqual(self.FOREIGN, self._owner(self.repo))
 
 
 if __name__ == "__main__":

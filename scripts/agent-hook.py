@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -46,6 +47,7 @@ from agent_hook_gate_records import (
 from agent_hook_resume import add_resume_arguments, resume_hook
 from agent_hook_runtime import (
     REVIEW_CHANGED_PATH_LIMIT,
+    directory_or_new_child,
     existing_directory,
     existing_path,
     finish_with_result,
@@ -1945,7 +1947,15 @@ def _add_common_arguments(parser: argparse.ArgumentParser) -> None:
             "repair-verify",
         ),
     )
-    parser.add_argument("--project", type=existing_directory, default=Path.cwd())
+    parser.add_argument("--project", type=directory_or_new_child, default=Path.cwd())
+    parser.add_argument(
+        "--create-project",
+        action="store_true",
+        help=(
+            "start only: create --project (a new child of an existing directory) and "
+            "git-init it; needs a writable, non-read-only effect approved in this start"
+        ),
+    )
     parser.add_argument("--rules", type=existing_directory, default=ROOT)
     parser.add_argument(
         "--output",
@@ -2390,6 +2400,7 @@ def _parse_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
         argv = [arg.replace("--gate", "--gate-name", 1) if arg == "--gate" or arg.startswith("--gate=")
                 else arg for arg in argv]
     args = parser.parse_args(argv)
+    _materialize_new_project(parser, args)
     if getattr(args, "retrospective_record", None) is not None and args.hook != "finish":
         parser.error("--retrospective-record is only valid for finish")
     if args.from_plan and (args.hook != "gate-batch" or args.gate_template or args.gate_record or args.gate_json):
@@ -2397,6 +2408,35 @@ def _parse_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     if args.test_selector and args.hook != 'verify':
         parser.error('--test-selector is only valid for verify')
     return args
+
+
+_CREATE_PROJECT_EFFECTS = frozenset({"local_write", "git_write", "external_write"})
+
+
+def _materialize_new_project(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Create a not-yet-existing `--project` only for an approved writable start.
+
+    Without this a user-approved new repository is a deadlock: `start` needs the
+    project to exist and the pre-tool gate refuses `mkdir` before a start. Every
+    other case keeps the old refusal: another hook, no `--create-project`,
+    `--read-only`, a missing/read effect, or a prohibited write effect.
+    """
+
+    if args.project.is_dir():
+        return
+    refusal = f"expected a directory: {args.project}"
+    if args.hook != "start" or not args.create_project:
+        parser.error(refusal + (" (new projects need `start --create-project`)" if args.hook == "start" else ""))
+    effects = {str(getattr(args, name, "") or "").strip() for name in ("requested_effect", "approved_effect")}
+    granted = effects & _CREATE_PROJECT_EFFECTS
+    prohibited = set(getattr(args, "prohibited_effect", []) or [])
+    if args.read_only or not granted or granted & prohibited:
+        parser.error(refusal + " (--create-project needs a non-read-only start with an approved write effect)")
+    try:
+        args.project.mkdir()
+    except OSError as error:
+        parser.error(f"cannot create project {args.project}: {error}")
+    subprocess.run(["git", "init", "-q", "-b", "main", str(args.project)], capture_output=True, check=False)
 
 
 def _lifecycle_evidence_error(args: argparse.Namespace) -> str:

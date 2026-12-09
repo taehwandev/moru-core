@@ -297,6 +297,22 @@ def existing_directory(value: str) -> Path:
     return path
 
 
+def directory_or_new_child(value: str) -> Path:
+    """Accept an existing directory, or a not-yet-created child of an existing one.
+
+    Whether a new child is allowed depends on the hook, `--create-project` and
+    the approved effect, none of which the argparse type can see; the caller
+    re-checks after parsing (`agent-hook.py::_materialize_new_project`).
+    """
+
+    path = existing_path(value)
+    if path.is_dir():
+        return path
+    if path.exists() or path.parent == path or not path.parent.is_dir():
+        raise argparse.ArgumentTypeError(f"expected a directory: {value}")
+    return path
+
+
 def repair_cycle(value: str) -> int:
     cycle = int(value)
     if cycle < 0 or cycle > REPAIR_CYCLE_LIMIT:

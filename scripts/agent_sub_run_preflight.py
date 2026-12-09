@@ -210,11 +210,10 @@ def prepare_sub_run_preflight(
     if Path(str(payload.get("project") or "")).resolve() != resolved_work:
         raise RuntimeError("preflight evidence project does not match work_dir")
 
-    if rebind_to_runtime_session:
-        from agent_sub_run_rebind import write_binding_marker
+    from agent_sub_run_rebind import write_binding_marker
 
-        write_binding_marker(resolved_evidence, placeholder=bound_session_id, work_dir=resolved_work,
-                             runtime=moru_runtime)
+    write_binding_marker(resolved_evidence, placeholder=bound_session_id, work_dir=resolved_work,
+                         runtime=moru_runtime, rebind=bool(rebind_to_runtime_session))
     handoff = {
         "rebind": bool(rebind_to_runtime_session),
         "coreRunId": core_run_id, "evidencePath": str(resolved_evidence),
