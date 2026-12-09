@@ -326,8 +326,11 @@ tests alone; those require an observed service response within user scope.
 Codex:
 
 - Prefer repo-local `AGENTS.md` plus the routing block.
-- Start Codex with the selected target repo as the primary workspace:
-  `codex -C <TARGET_REPO>`.
+- Start Codex through the `moru` launcher from inside the selected target repo:
+  `cd <TARGET_REPO> && moru codex` (or `moru codex --harness -- <args>` for
+  headless workers). Deliberate raw judge calls that intentionally invoke a
+  runtime CLI directly without the Moru Core harness are limited to
+  `scripts/agent_review_acp.py` and `scripts/page_verify/verify_backend.py`.
 - When continuing a session started outside its task worktree, use
   `git -C "<worktree>" <args>` for Git or
   `cd "<worktree>" && <command>` for other shell commands. Use an absolute,
@@ -341,7 +344,7 @@ Codex:
   location denial; do not restart its workflow or create another worktree.
   This compatibility path does not grant sandbox access, suppress native
   approval, or permit commands that explicitly target a protected checkout.
-- Add `--add-dir <MORU_ROOT>` only when the task must include the
+- Pass `-- --add-dir <MORU_ROOT>` only when the task must include the
   shared Moru Core root in the session workspace, such as maintaining
   Moru Core itself or editing shared runtime bridge files.
 - Do not expect `AGENTS.md` or `.codex/rules` to change sandbox roots; they

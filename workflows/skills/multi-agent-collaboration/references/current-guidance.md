@@ -380,7 +380,8 @@ whole result, plus:
 ## Long-Running Multi-Runtime Builds
 
 Use when a script, not a live parent session, runs several headless writers
-(`claude -p`, `codex exec`, `agy -p`) in phases over separate worktrees with
+(`moru claude --harness -- -p ...`, `moru codex --harness -- exec ...`,
+`moru agy --harness -- -p ...`, or `<MORU_LAUNCHER> worker start`) in phases over separate worktrees with
 path ownership, for example a planner plus parallel owners plus ticket rounds.
 
 - Brief each writer as headless: no one will answer a question, so it takes the
@@ -389,7 +390,7 @@ path ownership, for example a planner plus parallel owners plus ticket rounds.
   question. Check each worktree for its own run record after the phase; a
   writer without one skipped the lifecycle and its result is unverified.
 - Liveness: measure idle time from the writer's own start and from its event
-  stream when it has one (`codex exec --json` command events), never from old
+  stream when it has one (`moru codex --harness -- exec --json` command events), never from old
   file mtimes. Kill only after a long idle window, log it, and treat the phase
   result as unverified rather than finished.
 - Exit: a writer may finish its work and never exit. Tell writers to stop the

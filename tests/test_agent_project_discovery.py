@@ -275,8 +275,8 @@ class AgentProjectDiscoveryTests(unittest.TestCase):
             self.assertEqual(str(project.resolve()), runtime_launch["primary_workspace"])
             self.assertEqual(str(ROOT), runtime_launch["moru_root"])
             commands = [item["command"] for item in runtime_launch["commands"]]
-            self.assertTrue(any(command.startswith("codex -C ") for command in commands))
-            self.assertTrue(any("--add-dir" in command and str(ROOT) in command for command in commands))
+            self.assertTrue(any(command.startswith("cd ") and command.endswith(" && moru codex") for command in commands))
+            self.assertTrue(any("&& moru codex -- --add-dir " in command and str(ROOT) in command for command in commands))
             self.assertIn("runtime_launch:", format_entry_text(manifest))
 
     def test_workspace_group_alias_reports_primary_candidates_without_guessing(self) -> None:

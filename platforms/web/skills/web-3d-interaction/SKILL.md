@@ -122,9 +122,10 @@ properties unverified rather than inferring polish from source code.
    unit, scale or reference between phases; an end state that disagrees with its
    status text). Fix the findings you can reproduce or that the code plainly
    shows, rerun the affected check, and report the rest as open. Start the
-   reviewer before claiming it is unavailable: a subagent, or a separate CLI
-   run in read-only mode (for example `codex exec --sandbox read-only` or
-   `claude -p` with edit tools denied). Only a failed attempt counts; report
+   reviewer before claiming it is unavailable: a subagent, `<MORU_LAUNCHER> worker start`,
+   or a separate CLI run in read-only mode (for example
+   `moru codex --harness -- exec --sandbox read-only` or
+   `moru claude --harness -- -p` with edit tools denied, run in the target directory). Only a failed attempt counts; report
    the command tried and its error. The author's own review does not replace
    this step.
 
