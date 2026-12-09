@@ -131,6 +131,25 @@ class ProjectBootstrapTests(unittest.TestCase):
                         f"mkdir -p {self.target} && touch {self.target}/code.py"):
             self.assertEqual("mutating", self.kind(command))
 
+    def test_chained_bootstrap_points_to_the_new_project_and_remains_denied(self):
+        source = self.workspace / "source"
+        source.mkdir()
+        (source / ".git").mkdir()
+        (source / "AGENTS.md").write_text("Uses moru-hook.\n")
+        mkdir = f"mkdir {self.target}"
+        output = io.StringIO()
+        with patch.dict(os.environ, {"MORU_PRETOOL_RUNTIME": "antigravity",
+                                    "MORU_STATE_HOME": str(self.workspace / "state")}, clear=True), \
+                patch.object(pretool, "throwaway_checkout", return_value=False), redirect_stdout(output):
+            pretool.decide({"tool_name": "Bash", "cwd": str(self.workspace), "session_id": "derived-project",
+                            "tool_input": {"command": f"{mkdir} && cp -R {source}/tool/. {self.target}/"}})
+        decision = json.loads(output.getvalue())["hookSpecificOutput"]
+        self.assertEqual("deny", decision["permissionDecision"])
+        reason = decision["permissionDecisionReason"]
+        self.assertIn(f"Run `{mkdir}` by itself", reason)
+        self.assertIn(f"--project {self.target} --rules", reason)
+        self.assertFalse(self.target.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

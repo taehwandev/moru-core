@@ -1117,8 +1117,10 @@ def entry_denial(
         suffix += _integration.fast_forward_head_hint(
             bash_invocation(payload, command_cwd)[1], command_cwd
         )
+    reason = _project_bootstrap_entry_reason(root, payload, command_cwd) if command else ""
     return deny_or_ask(
-        deny_reason(root, session_id, tool, cwd_roots) + suffix + _start_after_write_note(command),
+        (reason or deny_reason(root, session_id, tool, cwd_roots))
+        + suffix + _start_after_write_note(command),
         "paused_run_refused" if paused else "workflow_entry_missing",
         payload,
     )
@@ -1137,6 +1139,36 @@ def _failed_session_evidence(root: Path, session_id: str) -> Path | None:
 
 
 _WORKFLOW_START_WORD = re.compile(r"(?:moru-hook|agent-hook\.py[\"']?)\s+start\b")
+
+
+def _project_bootstrap_entry_reason(root: Path, payload: dict, cwd: Path) -> str:
+    """Point a chained project bootstrap at the future project, before any writes run."""
+    from shlex import quote
+
+    from claude_project_bootstrap import project_directory_bootstrap
+
+    _, tokens, simple = bash_invocation(payload, cwd)
+    if simple or (root / ".git").exists():
+        return ""
+    for segment in command_segments(tokens) or []:
+        command = shell_keyword_command(segment)
+        if project_directory_bootstrap(command):
+            target = Path(command[-1])
+            try:
+                owned = _owning_project(target) == root
+            except UnresolvableTarget:
+                continue
+            if root in target.parents and owned:
+                mkdir = " ".join(quote(token) for token in command)
+                return (
+                    "Moru Core: the new project does not exist and this command also "
+                    f"does work that requires workflow entry. Run `{mkdir}` by itself. "
+                    f"Then run `{quote(str(stable_launcher_path()))} start "
+                    f"--project {quote(str(target))} --rules <MORU_ROOT> "
+                    f"--command <route> --request \"<user request>\" {WORK_START_ARGS}` "
+                    "with the approved scope before copying files or committing."
+                )
+    return ""
 
 
 def _start_after_write_note(command: str) -> str:
@@ -1644,12 +1676,9 @@ def workflow_start_target_root(tokens: list[str], effective_cwd: Path) -> Path |
     to the start keeps its own ``mutating`` verdict and never reaches here.
     """
 
-    target = effective_cwd
-    for index, token in enumerate(tokens):
-        if token == "--project" and index + 1 < len(tokens):
-            raw = Path(tokens[index + 1]).expanduser()
-            target = raw if raw.is_absolute() else effective_cwd / raw
-            break
+    projects = _start_option_values(tokens, "--project")
+    # argparse uses the last occurrence, including the --project=PATH spelling.
+    target = effective_cwd / Path(projects[-1]).expanduser() if projects else effective_cwd
     try:
         resolved = target.resolve()
     except OSError:

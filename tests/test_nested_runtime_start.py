@@ -92,6 +92,21 @@ class NestedRuntimeStartTests(unittest.TestCase):
         self.assertEqual(["running", "completed"], self.states())
         self.assertEqual(parent, hook.preflight_evidence_path(Namespace(hook="finish", evidence=None, project=self.project)))
 
+    def test_agy_starts_a_second_repository_without_replacing_the_first_run(self):
+        os.environ.update(MORU_AI_TOOL="agy", ANTIGRAVITY_CONVERSATION_ID="child-session")
+        code, details = self.call("start")
+        self.assertEqual(0, code, details)
+        source = self.project
+        source_evidence = hook.preflight_evidence_path(Namespace(hook="finish", evidence=None, project=source))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self, "project", Path(tmp).resolve()):
+            subprocess.run(["git", "init", "-q", str(self.project)], check=True, timeout=10)
+            code, details = self.call("start", route="writing")
+            self.assertEqual(0, code, details)
+            evidence = hook.preflight_evidence_path(Namespace(hook="finish", evidence=None, project=self.project))
+            self.assertEqual(self.project / ".moru/runs", evidence.parent.parent)
+            self.assertEqual(runtime_session(), json.loads(evidence.read_text())["runtime_session"])
+        self.assertEqual(source_evidence, hook.preflight_evidence_path(Namespace(hook="finish", evidence=None, project=source)))
+
     def test_markerless_sibling_processes_and_pid_reuse_do_not_collide(self):
         # Two tool shells in the same runtime, a sibling AGY, then a reused
         # PID. The hook can see process names and birth times but no child IDs.

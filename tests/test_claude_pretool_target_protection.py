@@ -25,6 +25,7 @@ if str(ROOT / "tests") not in sys.path:
 from test_claude_pretool_gate import (
     gate,
     _decide,
+    _decision_of,
     _opt_in_project,
     _reason,
     _require_linked_worktree,
@@ -91,6 +92,28 @@ class TargetProtectionTests(unittest.TestCase):
                     "tool_input": {"command": command},
                 })
             self.assertEqual((0, ""), (code, out))
+
+    def test_start_uses_the_same_project_as_argparse_from_another_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = _opt_in_project(base / "source")
+            target = _opt_in_project(base / "derived")
+            _require_linked_worktree(source)
+            (target / ".git").mkdir()
+            launcher = ROOT / "scripts/agent-hook.py"
+            for command, expected in (
+                (f"{launcher} start --project {target}", "allow"),
+                (f"{launcher} start --project={target}", "allow"),
+                (f"{launcher} start --project={target} --project={source}", "deny"),
+                (f"git -C {target} commit -m setup", "deny"),
+                (f"git -C {target} push origin main", "deny"),
+            ):
+                with self.subTest(command=command), patch.dict(os.environ, {
+                    "MORU_PRETOOL_RUNTIME": "antigravity", "MORU_STATE_HOME": str(base / "state")
+                }):
+                    _, out = _decide({"tool_name": "Bash", "cwd": str(source),
+                                      "session_id": "derived-project", "tool_input": {"command": command}})
+                    self.assertEqual(expected, _decision_of(out))
 
     def test_a_write_named_by_absolute_path_reaches_the_protected_checkout(
         self,
