@@ -36,14 +36,14 @@ is needed merely to name a persona.
    token, waiting, and integration cost. Parallel work retains the contract and
    ownership rules in [the collaboration reference](current-guidance.md).
    A Moru app session that owns an HQ project delegates through Moru Control;
-   `claude` sub runs execute tracked in the background by default (recording
-   `conversationId`, progress, and full answer), while `codex`/`agy`/`grok` sub
-   runs stay as visible terminals in the project's single HQ Task until their
-   questions/permission asks reach the CEO Room. A run that HQ itself started cannot start an `agy` sub run, since
+   `claude`, `codex`, and `agy` sub runs execute tracked in the background by
+   default (recording `conversationId`, progress, and full answer; pass
+   `--visible` to open a visible terminal in the project's single HQ Task until
+   its questions/permission asks reach the CEO Room). A run that HQ itself started cannot start an `agy` sub run, since
    `agy` always bypasses permissions; use `claude` or `codex` there. Read the requests the HQ secretary handed over
    with `python3 <MORU_ROOT>/scripts/agent_sub_run.py inbox`. The lead
    directs and does not do the work itself: hand each part to a sub run with
-   `start --for <id> --runtime <claude|codex|agy|grok> --brief-file -
+   `start --for <id> --runtime <claude|codex|agy> --brief-file -
    [--isolation worktree|readonly|shared]` (default `worktree`; Moru Control
    creates it; use the runtime the operator names) or to another open session
    with `hand --for <id> --session <session id> --brief-file -` (that session
@@ -77,8 +77,9 @@ expected output, and stop condition. Pass the necessary instructions and
 required-doc takeaways through the existing valid handoff; keep raw search
 results and logs in the worker context. With a valid handoff brief, workers do
 not re-read `AGENTS.md`, `SKILL.md`, `preflight.json`, or `required_docs`. For
-CLI helper invocations (`codex exec -o <result> ... > <log> 2>&1` or redirected
-`claude -p`), spool intermediate `stdout`/`stderr` to run-local files and return
+CLI helper invocations (`moru codex --harness -- exec -o <result> ... > <log> 2>&1`,
+redirected `moru claude --harness -- -p ...`, or `<MORU_LAUNCHER> worker start`),
+spool intermediate `stdout`/`stderr` to run-local files and return
 only the bounded `worker_result_v1` summary (`<= 4096` bytes, preserving
 `blockers` and spilling long details to a local artifact). The lead integrates
 bounded findings.

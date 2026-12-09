@@ -1,6 +1,6 @@
 """Choose a recorded task and navigate to its exact Codex conversation.
 
-Owner: task-to-session navigation. Imports: work-card reads and subprocess.
+Owner: task-to-session navigation. Imports: work-card reads, shared moru launcher resolver, subprocess.
 Forbidden: session-file edits, work authorization, run resume, or auto-selection.
 Caller: work-cards resume; tests: test_agent_work_card_resume.
 """
@@ -13,6 +13,7 @@ from subprocess import run as _run
 from uuid import UUID
 
 from agent_work_cards import WORK_ID_RE, list_cards
+from support.bg_worker_protocol import require_moru_launcher
 from support.global_state import project_state_dir_target
 
 
@@ -58,6 +59,11 @@ def resume_task(project: Path) -> int:
     if not selection.isascii() or not selection.isdecimal() or not 1 <= int(selection) <= len(options):
         raise ValueError("choose a number from the displayed task list")
     _card, session = options[int(selection) - 1]
-    # Run in the selected repository, even when a card's old worktree is gone.
+    launcher = require_moru_launcher()
+    # Run in the selected repository through the moru launcher so Moru Core harness applies.
     # The conversation and native permission flow decide subsequent actions.
-    return _run(["codex", "resume", session], cwd=project, check=False).returncode
+    return _run(
+        [launcher, "codex", "--harness", "--", "resume", session],
+        cwd=project,
+        check=False,
+    ).returncode

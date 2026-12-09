@@ -34,12 +34,28 @@ class WorkCardResumeTests(unittest.TestCase):
                         runtime="codex", session_id=OTHER_SESSION)
         output = io.StringIO()
         with mock.patch("sys.stdout", output), mock.patch("builtins.input", return_value="2"), \
+                mock.patch.object(resume, "require_moru_launcher", return_value="/opt/bin/moru"), \
                 mock.patch.object(resume, "_run") as launch:
             launch.return_value.returncode = 7
             self.assertEqual(7, cards._main(["--project", str(self.project), "resume"]))
         self.assertIn("1. top bar", output.getvalue())
         self.assertIn("2. portfolio image [done", output.getvalue())
-        launch.assert_called_once_with(["codex", "resume", SESSION], cwd=self.project.resolve(), check=False)
+        launch.assert_called_once_with(
+            ["/opt/bin/moru", "codex", "--harness", "--", "resume", SESSION],
+            cwd=self.project.resolve(),
+            check=False,
+        )
+
+    def test_missing_launcher_refuses_without_spawning(self) -> None:
+        cards.open_card(self.project, WORK_A, summary="portfolio image", command="bugfix",
+                        runtime="codex", session_id=SESSION)
+        with mock.patch("sys.stdout"), mock.patch("builtins.input", return_value="1"), \
+                mock.patch.object(resume, "require_moru_launcher", side_effect=FileNotFoundError("Install moru")), \
+                mock.patch.object(resume, "_run") as launch:
+            with self.assertRaises(FileNotFoundError) as raised:
+                resume.resume_task(self.project)
+        self.assertIn("Install moru", str(raised.exception))
+        launch.assert_not_called()
 
     def test_cancel_invalid_and_eof_never_launch_a_session(self) -> None:
         cards.open_card(self.project, WORK_A, summary="work", command="task", runtime="codex", session_id=SESSION)
@@ -60,9 +76,14 @@ class WorkCardResumeTests(unittest.TestCase):
         cards.open_card(worktree, WORK_A, summary="work", command="task", runtime="codex", session_id=SESSION)
         self._git("worktree", "remove", str(worktree))
         with mock.patch("sys.stdout"), mock.patch("builtins.input", return_value="1"), \
+                mock.patch.object(resume, "require_moru_launcher", return_value="/opt/bin/moru"), \
                 mock.patch.object(resume, "_run") as launch:
             resume.resume_task(self.project)
-        launch.assert_called_once_with(["codex", "resume", SESSION], cwd=self.project, check=False)
+        launch.assert_called_once_with(
+            ["/opt/bin/moru", "codex", "--harness", "--", "resume", SESSION],
+            cwd=self.project,
+            check=False,
+        )
 
     def test_legacy_binding_requires_evidence_for_that_exact_work(self) -> None:
         cards.open_card(self.project, WORK_A, summary="old", command="task")
@@ -95,17 +116,43 @@ class WorkCardResumeTests(unittest.TestCase):
     def test_real_cli_selects_the_recorded_session_without_changing_work_state(self) -> None:
         cards.open_card(self.project, WORK_A, summary="portfolio image", command="bugfix",
                         runtime="codex", session_id=SESSION)
-        executable = self.root / "bin" / "codex"
+        executable = self.root / "bin" / "moru"
         executable.parent.mkdir()
         executable.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
                               "print(json.dumps({'args': sys.argv[1:], 'cwd': os.getcwd()}))\n")
         executable.chmod(0o700)
-        environment = {**os.environ, "PATH": str(executable.parent) + os.pathsep + os.environ["PATH"]}
+        environment = {
+            **os.environ,
+            "MORU_CLI_BIN": "",
+            "HOME": str(self.root / "no-home"),
+            "PATH": str(executable.parent) + os.pathsep + os.environ["PATH"],
+        }
         result = subprocess.run([sys.executable, str(Path(cards.__file__)), "resume"],
                                 cwd=self.project, env=environment, input="1\n", text=True,
                                 capture_output=True, check=False)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("1. portfolio image", result.stdout)
-        self.assertIn(json.dumps({"args": ["resume", SESSION], "cwd": str(self.project.resolve())}),
-                      result.stdout)
+        self.assertIn(
+            json.dumps({"args": ["codex", "--harness", "--", "resume", SESSION], "cwd": str(self.project.resolve())}),
+            result.stdout,
+        )
         self.assertEqual("active", cards.list_cards(self.project)[0]["state"])
+
+    def test_real_cli_refuses_when_moru_launcher_missing(self) -> None:
+        cards.open_card(self.project, WORK_A, summary="portfolio image", command="bugfix",
+                        runtime="codex", session_id=SESSION)
+        empty_bin = self.root / "empty-bin"
+        empty_bin.mkdir()
+        git_bin = os.path.realpath(subprocess.check_output(["which", "git"], text=True).strip())
+        (empty_bin / "git").symlink_to(git_bin)
+        environment = {
+            **os.environ,
+            "MORU_CLI_BIN": "",
+            "HOME": str(self.root / "no-home"),
+            "PATH": str(empty_bin),
+        }
+        result = subprocess.run([sys.executable, str(Path(cards.__file__)), "resume"],
+                                cwd=self.project, env=environment, input="1\n", text=True,
+                                capture_output=True, check=False)
+        self.assertEqual(2, result.returncode)
+        self.assertIn("Install moru", result.stderr)

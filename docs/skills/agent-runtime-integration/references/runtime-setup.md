@@ -263,17 +263,17 @@ runtime starts from `~`, a workspace parent, or a different repo, first run
 `agent-entry.py`; when it returns `selected`, start or relaunch the runtime with
 the selected target project as the primary workspace.
 
-For Codex, use the selected repo as `-C`:
+For Codex, launch through `moru` from inside the selected repo:
 
 ```text
-codex -C <TARGET_REPO>
+cd <TARGET_REPO> && moru codex
 ```
 
-When the current task may also edit or run shared Moru Core files, add the
-selected Moru Core root explicitly:
+When the current task may also edit or run shared Moru Core files, pass the
+selected Moru Core root explicitly after `--`:
 
 ```text
-codex -C <TARGET_REPO> --add-dir <MORU_ROOT>
+cd <TARGET_REPO> && moru codex -- --add-dir <MORU_ROOT>
 ```
 
 Use `--add-dir` only for additional roots that belong in the current session's

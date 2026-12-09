@@ -43,6 +43,8 @@ Apply the Need-Driven Reading Contract; bounded direct search first, `index.md` 
 
 Consume `parallel_execution.delegation_policy`; delegate only for concrete benefit with explicit ownership. Parent owns ledger, integration review, and finish. Incremental work: 300 added lines, 4 owners, 1 public owner per commit unless stricter; budgets split work into sequential commits in the same turn, never end it early (tests have wider budgets; initial full builds use functional/visual checks; max 25 owned paths). Every added runtime file in an existing multi-role package or new boundary needs `owner: ...; allowed imports: ...; forbidden imports: ...; callers/tests: ...; verification: ...`. [Collaboration & review details](common/skills/agent-operating-skill/references/collaboration-review.md#review-boundaries).
 
+Start or resume every external Claude, Codex, AGY, or Grok worker for Moru-managed work through `moru <runtime> --harness -- <args>` in the worker's target directory; if the launcher is unavailable, stop before spawning.
+
 ## Failure, Recovery, And Source Control
 
 Required gate failure is `🐱🔴 FAIL`. Fix task/evidence/environment causes first. For an evidenced Moru Core defect or verified `reusable_gap`, use `retrospective_repair_verify_resume`: fix in a linked worktree, verify with the nearest test (plus a negative control for gate fixes) and `workflow validate`, then resume. Stop if it recurs, repair is unsafe/ambiguous, ownership is uncertain, or verification fails.

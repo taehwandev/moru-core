@@ -219,21 +219,21 @@ def _runtime_launch_guidance(selected: ProjectCandidate, runtime: str) -> dict[s
         commands = [
             {
                 "label": "target project only",
-                "command": f"codex -C {quote(str(project))}",
+                "command": f"cd {quote(str(project))} && moru codex",
             },
         ]
         if project != ROOT:
             commands.append(
                 {
                     "label": "target project plus Moru Core",
-                    "command": f"codex -C {quote(str(project))} --add-dir {quote(str(ROOT))}",
+                    "command": f"cd {quote(str(project))} && moru codex -- --add-dir {quote(str(ROOT))}",
                 }
             )
         guidance["commands"] = commands
         guidance["notes"] = [
             *guidance["notes"],
-            "For Codex, use --add-dir only for additional directories that must be in the session workspace.",
-            "If using codex exec outside a git repo, add --skip-git-repo-check only after confirming that directory is an intentional workspace router.",
+            "For Codex, pass --add-dir after `--` only for additional directories that must be in the session workspace.",
+            "If using moru codex --harness -- exec outside a git repo, add --skip-git-repo-check only after confirming that directory is an intentional workspace router.",
         ]
         if project == ROOT:
             guidance["notes"].append("The selected project is Moru Core itself, so an extra --add-dir for the same root is unnecessary.")

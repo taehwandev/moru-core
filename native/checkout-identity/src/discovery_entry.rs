@@ -36,18 +36,21 @@ fn launch(project: &str, root: &str, runtime: &str) -> Value {
         let project_arg = VerificationSelectors::sh_quote(project);
         let mut commands = vec![json!({
             "label": "target project only",
-            "command": format!("codex -C {project_arg}"),
+            "command": format!("cd {project_arg} && moru codex"),
         })];
         if project != root {
             commands.push(json!({
                 "label": "target project plus Moru Core",
-                "command": format!("codex -C {project_arg} --add-dir {}", VerificationSelectors::sh_quote(root)),
+                "command": format!(
+                    "cd {project_arg} && moru codex -- --add-dir {}",
+                    VerificationSelectors::sh_quote(root)
+                ),
             }));
         }
         result["commands"] = json!(commands);
         notes.extend([
-            "For Codex, use --add-dir only for additional directories that must be in the session workspace.",
-            "If using codex exec outside a git repo, add --skip-git-repo-check only after confirming that directory is an intentional workspace router.",
+            "For Codex, pass --add-dir after `--` only for additional directories that must be in the session workspace.",
+            "If using moru codex --harness -- exec outside a git repo, add --skip-git-repo-check only after confirming that directory is an intentional workspace router.",
         ]);
         if project == root {
             notes.push("The selected project is Moru Core itself, so an extra --add-dir for the same root is unnecessary.");
@@ -57,4 +60,21 @@ fn launch(project: &str, root: &str, runtime: &str) -> Value {
     }
     result["notes"] = json!(notes);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launch;
+
+    #[test]
+    fn codex_launch_uses_moru_codex_inside_target_repo() {
+        let guidance = launch("/tmp/my app", "/opt/moru-core", "codex");
+        let commands = guidance["commands"].as_array().unwrap();
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0]["command"], "cd '/tmp/my app' && moru codex");
+        assert_eq!(
+            commands[1]["command"],
+            "cd '/tmp/my app' && moru codex -- --add-dir /opt/moru-core"
+        );
+    }
 }

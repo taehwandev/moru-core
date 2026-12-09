@@ -232,9 +232,10 @@ fails on a missing `GEMINI.md`/`AGENTS.md` bridge. `scripts/support/runtime_brid
 keeps the canonical contract phrases and the legacy block shape for that
 cleanup and its tests; nothing installs them.
 
-Delegated background workers (`moru-hook worker start`) run
-`moru <runtime> -- <runtime args>` when the launcher resolves (`$MORU_CLI_BIN`,
-then `~/.local/bin/moru`, then `moru` on `PATH`), with the same flags, prompt
-transport, resume and permissions; without it they start the runtime directly
-and print one install hint. Visible workers open through the Moru app's
-`moru-ade task run`, which chooses the program itself.
+Delegated background workers (`moru-hook worker start`) always run through
+`moru <runtime> --harness -- <runtime args>` by resolving the launcher
+(`$MORU_CLI_BIN`, then `~/.local/bin/moru`, then `moru` on `PATH`), with the
+same flags, prompt transport, resume and permissions; when the launcher is
+missing, managed workers refuse to spawn and print the install hint instead of
+falling back to a raw runtime binary. Visible workers open through the Moru
+app's `moru-ade task run`, which chooses the program itself.
