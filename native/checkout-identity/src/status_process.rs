@@ -4,6 +4,7 @@
 //! Callers/tests: native launcher; generated native status and consumer tests.
 //! Verification: canonical output and lock/contention/source/CLI fallback parity.
 use crate::{
+    long_run_status::LongRunStatus,
     pretool_guard::CallbackGuard, status_snapshot::StatusSnapshot, status_state::StatusState,
     status_trend_cli::StatusOptions,
 };
@@ -69,6 +70,9 @@ fn snapshot(launcher: &OsString, args: &[OsString], prepared_only: bool) -> Opti
     }
     let project = project.canonicalize().ok()?;
     CallbackGuard::root(launcher, "agent-os-status")?;
+    if options.long_runs {
+        return LongRunStatus::render(&project);
+    }
     let captured = StatusSnapshot::capture_time()?;
     // The direct probe only reads prepared state. The normal alias retains
     // its existing ability to initialize local locks.

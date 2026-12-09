@@ -85,6 +85,7 @@ mod local_cli_help;
 mod local_delivery_observation;
 mod local_delivery_prepare;
 mod local_delivery_search;
+mod long_run_status;
 mod mailbox_process;
 mod observed_tests;
 mod pretool_guard_layers;

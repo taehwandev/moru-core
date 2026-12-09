@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import runpy
 from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
@@ -15,6 +16,14 @@ import agent_shell_run as runner
 
 
 class ShellRunTests(unittest.TestCase):
+    def test_long_runs_uses_native_status_when_the_probe_handles_it(self):
+        script = runpy.run_path(str(SCRIPTS / "agent-os-status.py"))
+        main = script["main"]
+        with patch.object(sys, "argv", ["agent-os-status.py", "--long-runs"]), \
+                patch.dict(main.__globals__, {"_native_cli": lambda argv: 0,
+                                              "show_long_runs": self.fail}):
+            self.assertEqual(0, main())
+
     def test_child_phase_survives_exit_and_notification_failure_preserves_result(self):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder).resolve()

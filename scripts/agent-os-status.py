@@ -129,6 +129,9 @@ def main() -> int:
     parser.add_argument("--codex-db", type=Path, default=None, help="override Codex state_5.sqlite path")
     args = parser.parse_args()
     if args.long_runs:
+        native = _native_cli(sys.argv[1:])
+        if native is not None:
+            return native
         show_long_runs(args.project)
         return 0
     if args.goal_usage is not None:

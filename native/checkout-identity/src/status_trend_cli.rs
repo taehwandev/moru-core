@@ -103,6 +103,7 @@ impl StatusOptions<'_> {
 #[derive(Default)]
 pub(crate) struct StatusOptions<'a> {
     pub(crate) validated: bool,
+    pub(crate) long_runs: bool,
     pub(crate) efficiency_trends: bool,
     pub(crate) project: Option<&'a str>,
     all: bool,
@@ -113,10 +114,11 @@ pub(crate) struct StatusOptions<'a> {
 }
 
 impl<'a> StatusOptions<'a> {
-    const FLAGS: [&'static str; 9] = [
+    const FLAGS: [&'static str; 10] = [
         "--help",
         "--project",
         "--validate",
+        "--long-runs",
         "--efficiency-trends",
         "--all-projects",
         "--workspace-root",
@@ -142,12 +144,13 @@ impl<'a> StatusOptions<'a> {
             }
             match key {
                 "--help" => return None,
-                "--efficiency-trends" | "--validate" | "--all-projects" => {
+                "--efficiency-trends" | "--long-runs" | "--validate" | "--all-projects" => {
                     if attached.is_some() {
                         return None;
                     }
                     match key {
                         "--efficiency-trends" => options.efficiency_trends = true,
+                        "--long-runs" => options.long_runs = true,
                         "--validate" => options.validated = true,
                         _ => options.all = true,
                     }
@@ -169,6 +172,9 @@ impl<'a> StatusOptions<'a> {
                 "--month" => options.month = value,
                 _ => return None,
             }
+        }
+        if options.long_runs && options.efficiency_trends {
+            return None;
         }
         Some(options)
     }
