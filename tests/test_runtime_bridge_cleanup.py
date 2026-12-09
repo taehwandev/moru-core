@@ -90,7 +90,7 @@ class RuntimeBridgeCleanupTests(unittest.TestCase):
         missing = moru_launcher_result({"HOME": str(self.home), "PATH": str(self.home / "none")})
         self.assertEqual("not_installed", missing["status"])
         self.assertIn("moru setup", missing["hint"])
-        self.assertIn("github.com/taehwandev/moru-cli", missing["hint"])
+        self.assertIn("github.com/getmoru/moru-cli", missing["hint"])
         moru = self.home / ".local" / "bin" / "moru"
         moru.parent.mkdir(parents=True)
         moru.write_text("#!/bin/sh\n", encoding="utf-8")

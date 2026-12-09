@@ -86,7 +86,7 @@ python3 scripts/agent-os-status.py --efficiency-trends --all-projects --month 20
 
 내 컴퓨터에 이미 받은 모루 코어가 있거나 팀 저장소에 연결된 복사본이 있다면 그대로 재사용합니다. 새로 받기 전에는 항상 사용자에게 먼저 물어봅니다.
 
-1. [`moru`](https://github.com/taehwandev/moru-cli) 런처를 설치합니다 (`moru-cli` README의 빠른 시작, 예: 그 저장소에서 `./scripts/install.sh --from-source`).
+1. [`moru`](https://github.com/getmoru/moru-cli) 런처를 설치합니다 (`moru-cli` README의 빠른 시작, 예: 그 저장소에서 `./scripts/install.sh --from-source`).
 2. `moru setup`을 한 번 실행합니다. 기본 에이전트를 고르고 모루 코어를 찾으며, 없으면 확인을 받은 뒤 `~/.moru/core`에 받아 둡니다. 이어서 에이전트가 부르는 훅과 권한을 설치합니다.
 3. `moru` 또는 `moru <claude|codex|agy|gemini|grok>`으로 에이전트를 시작합니다.
 
@@ -131,7 +131,7 @@ npx skills add taehwandev/moru-core --skill human-authored-writing
 ## 내 프로젝트에 연결하기
 
 1. 프로젝트에 이미 있는 `AGENTS.md`, `CLAUDE.md`, `CODEX.md` 파일을 먼저 확인합니다.
-2. [연결 템플릿](templates/repo-agents-routing.md)의 짧은 안내 문구를 에이전트가 읽는 파일(가급적 `AGENTS.md`)에 추가합니다.
+2. 에이전트는 `moru`로 실행합니다. `moru`가 모루 지침을 직접 넣어 주므로 프로젝트에 안내 문구를 커밋할 필요가 없습니다. `moru` 없이 실행하는 런타임에만 [연결 템플릿](templates/repo-agents-routing.md)의 짧은 안내 문구를 에이전트가 읽는 파일(가급적 `AGENTS.md`)에 추가합니다.
 3. Git에 커밋되는 파일에는 내 개인 폴더 경로 대신 `<MORU_ROOT>`, `${MORU_HOME}`, `.agents/moru-core`처럼 어디서나 동작하는 경로 표기를 씁니다.
 4. VibeGuard(모루 가드)가 모루 코어 규칙을 기준으로 안전 점검을 돌리도록 연결합니다.
 

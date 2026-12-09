@@ -73,7 +73,7 @@ Validate the selected root with:
 ```
 
 Moru instructions reach every agent through the `moru` launcher
-([`moru-cli`](https://github.com/taehwandev/moru-cli)): install it, run
+([`moru-cli`](https://github.com/getmoru/moru-cli)): install it, run
 `moru setup` once, then start agents with `moru` or
 `moru <claude|codex|agy|gemini|grok>`. It injects the Moru Core harness at
 launch, so nothing is written into global instruction files or target repos.
@@ -341,8 +341,16 @@ repo, secondary/source-of-truth repo, chosen mode, and cross-repo verification.
 
 ## Long-Lived Repo Setup
 
-For repos that will keep using Moru Core, add a short routing block to the
-instruction file each agent runtime reads:
+Agents started through the `moru` launcher receive the Moru harness directly,
+so a repo needs no committed routing block. Do not add one by default; with
+`moru` its instructions arrive twice. When an existing repo carries a managed
+`BEGIN/END MANAGED MORU CORE ROUTING` (or `POINTER`, or legacy `TAO AGENT OS`)
+block, remove only that block, keep every repo-owned line, and keep
+`CLAUDE.md`/`GEMINI.md` importing `AGENTS.md`.
+
+The rest of this section applies only when the user explicitly wants a repo to
+carry Moru routing for runtimes started without `moru`. In that case, add a
+short routing block to the instruction file each agent runtime reads:
 
 - Codex-style runtimes: `AGENTS.md`.
 - Claude-style runtimes: `CLAUDE.md`.

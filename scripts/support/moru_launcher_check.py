@@ -17,7 +17,7 @@ from support.runtime_bridge_cleanup import files_with_bridge_blocks
 
 MORU_INSTALL_GUIDE = (
     "`moru` is not installed. Moru Core instructions now reach Claude, Codex, AGY, Gemini and Grok only through the "
-    "`moru` launcher. Install it from https://github.com/taehwandev/moru-cli (README, Quick Start: "
+    "`moru` launcher. Install it from https://github.com/getmoru/moru-cli (README, Quick Start: "
     "`./scripts/install.sh --from-source`), run `moru setup` once, then start agents with `moru` or "
     "`moru <claude|codex|agy|gemini|grok>`."
 )

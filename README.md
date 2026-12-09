@@ -115,7 +115,7 @@ was found.
 
 **1. Install the `moru` launcher.** `moru` starts your agent with the Moru
 Core rules injected at launch. Install it from
-[`moru-cli`](https://github.com/taehwandev/moru-cli) (see its README Quick
+[`moru-cli`](https://github.com/getmoru/moru-cli) (see its README Quick
 Start), for example from a checkout of that repository:
 
 ```bash
@@ -213,7 +213,9 @@ commits of their own. Release notes live in
 
 1. Read the project's existing `AGENTS.md`, `CLAUDE.md`, `CODEX.md`, or
    `.agents/` instructions first.
-2. Add the short routing block from
+2. Start agents through `moru`; it injects the Moru harness, so the project
+   needs no committed routing block. Only for runtimes started without `moru`,
+   add the short block from
    [`templates/repo-agents-routing.md`](templates/repo-agents-routing.md) to the
    file your agent reads (preferring `AGENTS.md`).
 3. Keep committed paths portable: use `<MORU_ROOT>`, `${MORU_HOME}`, or a
@@ -290,7 +292,7 @@ machine. Details: [project memory and work cards](docs/project-memory.md).
 ## Supported Coding Agents & Companion Tools
 
 - **Claude Code**, **Codex**, **Antigravity/AGY**, **Gemini CLI**, and **Grok
-  Build** start through [`moru`](https://github.com/taehwandev/moru-cli), which
+  Build** start through [`moru`](https://github.com/getmoru/moru-cli), which
   injects the Moru Core rules at launch; each project's own `AGENTS.md` or
   `CLAUDE.md` still has the final say.
 - Setup installs the runtime hooks, permissions, and the `moru_*` helper roles;

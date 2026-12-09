@@ -86,7 +86,7 @@ python3 scripts/agent-os-status.py --efficiency-trends --all-projects --month 20
 
 すでにマシン上にMoru Coreがある場合や、リポジトリにサブモジュールがある場合はそれをそのまま使います。新しくクローンする前には必ずユーザーに確認します。
 
-1. [`moru`](https://github.com/taehwandev/moru-cli) ランチャーをインストールします（`moru-cli` README のクイックスタート。例: そのリポジトリで `./scripts/install.sh --from-source`）。
+1. [`moru`](https://github.com/getmoru/moru-cli) ランチャーをインストールします（`moru-cli` README のクイックスタート。例: そのリポジトリで `./scripts/install.sh --from-source`）。
 2. `moru setup` を一度実行します。既定のエージェントを選び、Moru Core を見つけます（無ければ確認のうえ `~/.moru/core` にクローン）。続けて、エージェントが呼び出すフックと権限をインストールします。
 3. `moru` または `moru <claude|codex|agy|gemini|grok>` でエージェントを起動します。
 
@@ -131,7 +131,7 @@ git submodule add https://github.com/taehwandev/moru-core.git .agents/moru-core
 ## プロジェクトへのつなぎ方
 
 1. プロジェクトにすでにある `AGENTS.md`、`CLAUDE.md`、`CODEX.md` などの指示ファイルを先に確認します。
-2. [`templates/repo-agents-routing.md`](templates/repo-agents-routing.md) の短い案内ブロックをエージェントが読むファイル（優先は `AGENTS.md`）に追記します。
+2. エージェントは `moru` で起動します。`moru` が Moru の指示を直接注入するため、プロジェクトに案内ブロックをコミットする必要はありません。`moru` を使わずに起動するランタイムの場合のみ、[`templates/repo-agents-routing.md`](templates/repo-agents-routing.md) の短い案内ブロックをエージェントが読むファイル（優先は `AGENTS.md`）に追記します。
 3. コミットするファイルには個人の絶対パスを書かず、`<MORU_ROOT>`、`${MORU_HOME}`、`.agents/moru-core` などの共通表記を使います。
 4. VibeGuard（Moru Guard）のルールソースとしてMoru Coreを指定します。
 
