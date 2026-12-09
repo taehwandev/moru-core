@@ -17,7 +17,7 @@ type: human-reviewed-needed
 
 ## `moru` 런처로 쓰기
 
-- 모루 지침은 이제 [`moru`](https://github.com/taehwandev/moru-cli) 런처가 에이전트를 켤 때 넣어 줍니다. `moru`를 설치하고(`moru-cli` README의 빠른 시작) `moru setup`을 한 번 실행한 뒤, `moru` 또는 `moru <claude|codex|agy|gemini|grok>`으로 에이전트를 시작합니다.
+- 모루 지침은 이제 [`moru`](https://github.com/getmoru/moru-cli) 런처가 에이전트를 켤 때 넣어 줍니다. `moru`를 설치하고(`moru-cli` README의 빠른 시작) `moru setup`을 한 번 실행한 뒤, `moru` 또는 `moru <claude|codex|agy|gemini|grok>`으로 에이전트를 시작합니다.
 - `moru setup`이 만든 `~/.moru/core` 복사본은 `moru update`로 최신화합니다. 직접 받은 checkout은 아래처럼 `git pull --ff-only`로 최신화합니다.
 - 최신화 뒤 `python3 scripts/setup-agent-hooks.py`를 다시 돌리면 훅과 권한만 고칩니다. `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.grok/rules`에는 더 이상 지침을 쓰지 않습니다.
 

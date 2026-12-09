@@ -231,7 +231,7 @@ my original task.
 
 ## Step 2: Optional User-Level Bridge Prompt (Legacy)
 
-Prefer the `moru` launcher ([`moru-cli`](https://github.com/taehwandev/moru-cli)):
+Prefer the `moru` launcher ([`moru-cli`](https://github.com/getmoru/moru-cli)):
 install it, run `moru setup`, and start agents with `moru` or `moru <runtime>`;
 it injects these instructions at launch and `setup-agent-hooks` no longer writes
 bridge blocks. Use this prompt only on a machine that cannot run `moru`, and

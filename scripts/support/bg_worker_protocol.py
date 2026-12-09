@@ -23,7 +23,7 @@ from pathlib import Path
 RUNTIMES = ("claude", "codex", "agy", "grok")
 MORU_INSTALL_HINT = (
     "install moru (the Moru launcher) to start workers with the Moru Core harness: "
-    "see https://github.com/taehwandev/moru-cli (README, Quick Start); starting the runtime directly for now."
+    "see https://github.com/getmoru/moru-cli (README, Quick Start); starting the runtime directly for now."
 )
 
 

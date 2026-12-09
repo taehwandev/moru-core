@@ -86,7 +86,7 @@ python3 scripts/agent-os-status.py --efficiency-trends --all-projects --month 20
 
 如果本机已经下载过 Moru Core 或仓库中已有子模块，请直接复用；下载新副本前会先征求你的同意。
 
-1. 安装 [`moru`](https://github.com/taehwandev/moru-cli) 启动器（见 `moru-cli` README 的快速开始，例如在该仓库中运行 `./scripts/install.sh --from-source`）。
+1. 安装 [`moru`](https://github.com/getmoru/moru-cli) 启动器（见 `moru-cli` README 的快速开始，例如在该仓库中运行 `./scripts/install.sh --from-source`）。
 2. 运行一次 `moru setup`：选择默认代理并查找 Moru Core（若没有，确认后克隆到 `~/.moru/core`）。然后安装代理调用的钩子和权限。
 3. 用 `moru` 或 `moru <claude|codex|agy|gemini|grok>` 启动代理。
 
@@ -131,7 +131,7 @@ git submodule add https://github.com/taehwandev/moru-core.git .agents/moru-core
 ## 接入你的项目
 
 1. 先查看项目中现有的 `AGENTS.md`、`CLAUDE.md`、`CODEX.md` 等说明文件。
-2. 将 [`templates/repo-agents-routing.md`](templates/repo-agents-routing.md) 中的简短连接块添加到代理读取的入口文件（优先推荐 `AGENTS.md`）。
+2. 通过 `moru` 启动代理。`moru` 会直接注入 Moru 指令，因此项目无需提交连接块。仅对不经 `moru` 启动的运行时，才将 [`templates/repo-agents-routing.md`](templates/repo-agents-routing.md) 中的简短连接块添加到代理读取的入口文件（优先推荐 `AGENTS.md`）。
 3. 提交到 Git 的文件中请使用 `<MORU_ROOT>`、`${MORU_HOME}` 或 `.agents/moru-core` 等通用路径，不要写死个人电脑的绝对路径。
 4. 使用 Moru Core 作为规则源运行 VibeGuard（Moru Guard）安全检查。
 

@@ -254,7 +254,7 @@ leave normal Moru Core routing intact.
 Setup writes no instruction bridge into `~/.claude/CLAUDE.md`,
 `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.antigravity/AGENTS.md`, or
 `~/.grok/rules`. Agents receive Moru Core's instructions from the `moru`
-launcher ([`moru-cli`](https://github.com/taehwandev/moru-cli)): install it, run
+launcher ([`moru-cli`](https://github.com/getmoru/moru-cli)): install it, run
 `moru setup` once, and start agents with `moru` or `moru <runtime>`. Setup
 reports whether `moru` is installed. When an earlier setup left a managed bridge
 block behind, preview and remove only those blocks with
@@ -304,7 +304,9 @@ block behind, preview and remove only those blocks with
    start or gate evidence is non-compliant. Human-visible status should use
    only `🐱🟢 SUCCESS` and `🐱🔴 FAIL` badges. Do not report a third gate state.
 
-Use `templates/repo-agents-routing.md` as the routing block source.
+Agents started through `moru` need no committed routing block. Only when the
+user wants routing for runtimes started without `moru`, use
+`templates/repo-agents-routing.md` as the routing block source.
 
 ## Verify
 
