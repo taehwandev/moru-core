@@ -659,6 +659,14 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertIn("cannot start an agy sub run", err.getvalue())
 
+    def test_grok_sub_runs_are_requested_like_the_others_but_never_by_an_hq_started_run(self):
+        result = sub.request_sub_run(self.project, "grok", "x", wait_seconds=0, environ={})
+        request = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
+        self.assertEqual("grok", request["runtime"])
+        with self.assertRaisesRegex(ValueError, "HQ-started run cannot start an grok"):
+            sub.request_sub_run(self.project, "grok", "x", environ={"MORU_HQ_ATTEMPT_RUN_ID": "hqrun-parent"},
+                                wait_seconds=0)
+
     def test_live_delegation_status_batches_only_match_flags_and_preserves_precedence(self):
         import agent_lead_delegate as delegate
 

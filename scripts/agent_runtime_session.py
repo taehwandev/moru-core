@@ -199,6 +199,37 @@ def resolve_runtime_evidence(
     *,
     latest_of_several: bool = False,
 ) -> Path | None:
+    """Resolve one exact run, rebinding a Control-prepared sub-run preflight once.
+
+    A fresh Codex, Antigravity or Grok HQ sub run picks its own session id, so
+    Moru Control bound its preflight to a placeholder before start. When this
+    session matches no active run, agent_sub_run_rebind may move that exact
+    evidence (same project and cwd, never another repo's) to this session once;
+    the lookup then runs again and still needs an exact active binding.
+    """
+
+    found = _resolve_runtime_evidence(project, session, states, latest_of_several=latest_of_several)
+    if found is not None or states is not None:
+        return found
+    identity = session or runtime_session()
+    runtime = str(identity.get("runtime") or "")
+    session_id = str(identity.get("session_id") or "")
+    if not runtime or not session_id:
+        return None
+    from agent_sub_run_rebind import rebind_sub_run_evidence
+
+    if rebind_sub_run_evidence(project, runtime, session_id, normalize=_normalize_runtime_name) is None:
+        return None
+    return _resolve_runtime_evidence(project, session, states, latest_of_several=latest_of_several)
+
+
+def _resolve_runtime_evidence(
+    project: Path,
+    session: dict[str, str] | None = None,
+    states: "frozenset[str] | None" = None,
+    *,
+    latest_of_several: bool = False,
+) -> Path | None:
     """Resolve one exact run in ``states`` from its runtime session binding.
 
     The registry intentionally stores no local path.  Continuation-capable runs
