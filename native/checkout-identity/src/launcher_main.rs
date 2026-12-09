@@ -185,6 +185,8 @@ mod route_advisory_markdown;
 mod review_packet_output;
 mod review_packet_snapshot;
 mod scoped_review_digest;
+mod shell_run_process;
+mod shell_run_state;
 mod decision_response;
 mod workflow_offline_score;
 mod workflow_wikimap_rank;
@@ -295,6 +297,7 @@ fn local_usage_probe(launcher: &OsString, args: &[OsString]) -> Option<i32> {
 
 fn direct_dispatch(launcher: &OsString, args: &[OsString]) -> Option<i32> {
     Some(match args.first().and_then(|arg| arg.to_str())? {
+        "--shell-run-v1" => shell_run_process::ShellRunProcess::run(launcher, &args[1..]),
         "--goal-rollout-usage-probe" | "--finish-context-usage-probe" => {
             local_usage_probe(launcher, args).unwrap_or(125)
         }

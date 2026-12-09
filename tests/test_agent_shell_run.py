@@ -16,6 +16,21 @@ import agent_shell_run as runner
 
 
 class ShellRunTests(unittest.TestCase):
+    def test_supported_native_phase_execs_only_after_capability_check(self):
+        argv = ["step", "/local/run", "checking"]
+        for token in (b"shell-run-v1\n", b""):
+            probe = subprocess.CompletedProcess([], 0, token, b"")
+            with (patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}),
+                  patch.object(Path, "is_file", return_value=True),
+                  patch.object(subprocess, "run", return_value=probe) as check,
+                  patch.object(os, "execve") as execute):
+                runner.execute_native(argv)
+                self.assertEqual(["--shell-run-v1", "step-capability"], check.call_args.args[0][-2:])
+                if token:
+                    self.assertEqual(argv, execute.call_args.args[1][-3:])
+                else:
+                    execute.assert_not_called()
+
     def test_long_runs_uses_native_status_when_the_probe_handles_it(self):
         script = runpy.run_path(str(SCRIPTS / "agent-os-status.py"))
         main = script["main"]
@@ -32,6 +47,7 @@ class ShellRunTests(unittest.TestCase):
             argv = ["agent_shell_run.py", "run", "--project", folder, "--name", "comparison",
                     "--quota-exit-code", "77", "--", sys.executable, "-c", child, *command, "argv-canary"]
             with patch.object(sys, "argv", argv), patch.object(sys, "platform", "darwin"), \
+                    patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}), \
                     patch.object(subprocess, "run", side_effect=OSError) as notification, redirect_stdout(io.StringIO()):
                 self.assertEqual(77, runner.main())
             notification.assert_called_once()

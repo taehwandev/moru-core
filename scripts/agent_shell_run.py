@@ -115,6 +115,25 @@ def start_detached():
     return 0
 
 
+def execute_native(argv):
+    """Replace the Python process only after an effect-free capability check."""
+    if os.environ.get("MORU_LAUNCHER_BACKEND", "auto") not in {"auto", "rust"}:
+        return
+    launcher = Path.home() / ".moru/bin/moru-hook"
+    binary = launcher.with_name("moru-hook-native")
+    if not binary.is_file():
+        return
+    env = {**os.environ, "MORU_HOME": str(Path(__file__).resolve().parents[1])}
+    command = [str(binary), str(launcher), "--shell-run-v1"]
+    try:
+        probe = subprocess.run([*command, f"{argv[0]}-capability"], env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if probe.returncode == 0 and probe.stdout == b"shell-run-v1\n" and not probe.stderr:
+        os.execve(binary, [*command, *argv], env)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="action", required=True)
@@ -132,6 +151,7 @@ def main():
             if (not re.fullmatch("[0-9a-f]{32}", folder.name)
                     or folder.parent.parts[-2:] != (".moru", "shell-runs") or folder.resolve() != folder):
                 parser.error("step must run inside a wrapped command")
+            execute_native(["step", str(folder), args.name])
             update(folder / "status.json", phase=args.name)
             return 0
         if args.command[:1] == ["--"]:
