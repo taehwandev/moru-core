@@ -1725,6 +1725,62 @@ class KoreanParticleRequestMatchingTests(unittest.TestCase):
                     route["reference_docs"],
                 )
 
+    def test_small_change_ui_alignment_clipping_and_polish_require_visual_skills(self) -> None:
+        for request_text in (
+            "이런 뱃지 정렬도 안맞고 잘려 보여",
+            "Fix badge vertical centering and descender clipping",
+            "툴팁 라벨이 테두리에 겹쳐서 정렬 수정해줘",
+        ):
+            with self.subTest(kind="alignment", request=request_text):
+                route = resolve_docs(
+                    "small-change",
+                    None,
+                    [],
+                    request_classified=True,
+                    request_text=request_text,
+                )
+                self.assertIn(
+                    required_doc("common/skills/ui-visual-verification/SKILL.md"),
+                    route["required_docs"],
+                )
+
+        for request_text in (
+            "여기 뜨는 팝오버 UI 조정좀 해줘 뭔가 디테일이 없다",
+            "Polish the status popover visual hierarchy and detail",
+        ):
+            with self.subTest(kind="polish", request=request_text):
+                route = resolve_docs(
+                    "small-change",
+                    None,
+                    [],
+                    request_classified=True,
+                    request_text=request_text,
+                )
+                self.assertIn(
+                    required_doc("common/skills/ui-visual-verification/SKILL.md"),
+                    route["required_docs"],
+                )
+                self.assertIn(
+                    required_doc("common/skills/minimal-visual-design/SKILL.md"),
+                    route["required_docs"],
+                )
+
+        non_ui_route = resolve_docs(
+            "small-change",
+            None,
+            [],
+            request_classified=True,
+            request_text="Fix retry timeout in HTTP client",
+        )
+        self.assertNotIn(
+            required_doc("common/skills/ui-visual-verification/SKILL.md"),
+            non_ui_route["required_docs"],
+        )
+        self.assertNotIn(
+            required_doc("common/skills/minimal-visual-design/SKILL.md"),
+            non_ui_route["required_docs"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
