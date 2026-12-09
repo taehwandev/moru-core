@@ -275,20 +275,20 @@ impl NextAdvice {
         );
         let mut templates = vec![format!("Remaining route gates: {gate_repr}")];
         for gate in gates {
-            templates.push(
-                if let Some(t) = contract["gates"]
-                    .get(gate)
-                    .and_then(|v| v["template"].as_str())
-                {
-                    t.to_owned()
-                } else {
-                    format!(
-                        "fill-in template for {gate}: {}",
-                        serde_json::to_string(&json!({"gate":gate,"status":"SUCCESS","fields":{}}))
-                            .ok()?
-                    )
-                },
-            );
+            if let Some(lines) = contract["gates"]
+                .get(gate)
+                .and_then(|v| v["template_lines"].as_array())
+            {
+                for line in lines {
+                    templates.push(line.as_str()?.to_owned());
+                }
+            } else {
+                templates.push(format!(
+                    "fill-in template for {gate}: {}",
+                    serde_json::to_string(&json!({"gate":gate,"status":"SUCCESS","fields":{}}))
+                        .ok()?
+                ));
+            }
             if gate == "retrospective check" && !skills.is_empty() {
                 templates.push(format!(
                     "{}{}",

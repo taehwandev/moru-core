@@ -51,7 +51,7 @@ def emit(output):
         enums = gate_field_enums(gate)
         gates[gate] = {
             "fields": {name: _placeholder(gate, name, enums) for name in names},
-            "template": remaining_gate_template_lines([gate], [])[1],
+            "template_lines": remaining_gate_template_lines([gate], [])[1:],
         }
     review_gates = list(GATE_REQUIRED_REVIEW_EVIDENCE)
     reviews = []
