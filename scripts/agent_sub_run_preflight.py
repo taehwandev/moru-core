@@ -25,11 +25,12 @@ EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
 APPROVAL_REQUIRED_FROM = "git_write"
 ISOLATIONS = ("worktree", "readonly", "shared")
 READONLY_ROUTES = frozenset({"review", "triage"})
-RUNTIME_MAP = {"claude": "claude", "codex": "codex", "agy": "antigravity", "antigravity": "antigravity"}
+RUNTIME_MAP = {"claude": "claude", "codex": "codex", "agy": "antigravity", "antigravity": "antigravity", "grok": "grok"}
 RUNTIME_SESSION_ENV = {
     "claude": "CLAUDE_CODE_SESSION_ID",
     "codex": "CODEX_THREAD_ID",
     "antigravity": "ANTIGRAVITY_CONVERSATION_ID",
+    "grok": "GROK_SESSION_ID",
 }
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
 _SLUG_BAD_RE = re.compile(r"[^a-z0-9-]+")
@@ -137,7 +138,8 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
         f"- Work directory (cwd): {handoff['workDir']}",
         f"- Moru run id: {handoff['coreRunId']}",
         f"- Bound preflight evidence: {handoff['evidencePath']}",
-        f"- Session id: {handoff['sessionId']}",
+        f"- Session id: {handoff['sessionId']}" + (
+            " (placeholder; your first Moru hook binds this run to your own session)" if handoff.get("rebind") else ""),
         f"- Approved effect: {handoff['approvedEffect']} (do not exceed without approval)",
         "Moru start is already bound for this target and session; proceed directly and run review/finish on this run before reporting completion.",
         "",
@@ -150,9 +152,14 @@ def prepare_sub_run_preflight(
     prompt: str, isolation: str = "worktree", req_id: str | None = None, hq_run_id: str | None = None,
     session_id: str | None = None, requested_effect: str | None = None, approved_effect: str | None = None,
     command: str | None = None, intent: str | None = None, target_summary: str | None = None,
-    base_env: dict[str, str] | None = None,
+    base_env: dict[str, str] | None = None, rebind_to_runtime_session: bool = False,
 ) -> dict[str, Any]:
-    """Start a session-bound Moru run for an HQ sub run and return worker env + prompt."""
+    """Start a session-bound Moru run for an HQ sub run and return worker env + prompt.
+
+    ``rebind_to_runtime_session``: ``session_id`` is a placeholder because the runtime picks its own id at start
+    (fresh Codex/Antigravity/Grok). The evidence then carries a binding marker so the worker's first hook rebinds it
+    to the reported session once (agent_sub_run_rebind.py).
+    """
     moru_runtime = RUNTIME_MAP.get(runtime.strip().lower())
     if not moru_runtime:
         raise ValueError(f"unsupported runtime: {runtime}")
@@ -203,7 +210,13 @@ def prepare_sub_run_preflight(
     if Path(str(payload.get("project") or "")).resolve() != resolved_work:
         raise RuntimeError("preflight evidence project does not match work_dir")
 
+    if rebind_to_runtime_session:
+        from agent_sub_run_rebind import write_binding_marker
+
+        write_binding_marker(resolved_evidence, placeholder=bound_session_id, work_dir=resolved_work,
+                             runtime=moru_runtime)
     handoff = {
+        "rebind": bool(rebind_to_runtime_session),
         "coreRunId": core_run_id, "evidencePath": str(resolved_evidence),
         "sessionId": bound_session_id, "runtime": moru_runtime,
         "requestingProject": str(resolved_req_project), "targetRepo": str(resolved_target),
@@ -233,6 +246,8 @@ def main(argv: list[str] | None = None) -> int:
         ("--requested-effect", {"choices": EFFECTS}), ("--approved-effect", {"choices": EFFECTS}),
         ("--command", {}), ("--intent", {}), ("--target-summary", {}),
         ("--brief-file", {"required": True, "help": "brief file, or - for stdin"}),
+        ("--rebind-to-runtime-session", {"action": "store_true",
+                                         "help": "--session-id is a placeholder; the worker's first hook rebinds once"}),
     ):
         parser.add_argument(flag, **kw)
     args = parser.parse_args(argv)
@@ -244,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
             req_id=args.req_id, hq_run_id=args.hq_run_id, session_id=args.session_id,
             requested_effect=args.requested_effect, approved_effect=args.approved_effect,
             command=args.command, intent=args.intent, target_summary=args.target_summary,
+            rebind_to_runtime_session=args.rebind_to_runtime_session,
         )
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub-run preflight failed: {error}", file=sys.stderr)

@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-RUNTIMES = ("claude", "codex", "agy")
+RUNTIMES = ("claude", "codex", "agy", "grok")
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
 MAX_JSON_BYTES = 256 * 1024
 MAX_PROMPT_CHARS = 20000
@@ -55,7 +55,8 @@ EFFECTS = ("read", "local_write", "git_write", "external_write", "destructive")
 _EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
 DONE_STATES = ("done", "failed")
 MAX_SUMMARY_CHARS = 4000
-BYPASS_RUNTIMES = ("agy",)
+# agy and grok run with every tool auto-approved, so an HQ-started run never starts one.
+BYPASS_RUNTIMES = ("agy", "grok")
 HQ_RUN_ENV = ("MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID")
 
 
