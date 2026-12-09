@@ -123,15 +123,17 @@ def execute_native(argv):
     binary = launcher.with_name("moru-hook-native")
     if not binary.is_file():
         return
-    env = {**os.environ, "MORU_HOME": str(Path(__file__).resolve().parents[1])}
     command = [str(binary), str(launcher), "--shell-run-v1"]
     try:
-        probe = subprocess.run([*command, f"{argv[0]}-capability"], env=env, stdin=subprocess.DEVNULL,
+        pointer = launcher.parents[1] / "moru-root"
+        if Path(pointer.read_text().strip()).resolve() != Path(__file__).resolve().parents[1]:
+            return
+        probe = subprocess.run([*command, f"{argv[0]}-capability"], stdin=subprocess.DEVNULL,
                                capture_output=True, timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
         return
     if probe.returncode == 0 and probe.stdout == b"shell-run-v1\n" and not probe.stderr:
-        os.execve(binary, [*command, *argv], env)
+        os.execv(binary, [*command, *argv])
 
 
 def main():
@@ -160,6 +162,9 @@ def main():
             parser.error("provide a command and a positive timeout if used")
         if args.quota_exit_code is not None and not 1 <= args.quota_exit_code <= 255:
             parser.error("quota exit code must be in 1..255")
+        if args.project.is_dir() and (args.timeout or 0) <= 0xffffffff:
+            execute_native([args.action, str(args.project), args.name, str(args.timeout or 0),
+                            str(args.quota_exit_code or 0), *args.command])
         return start_detached() if args.action == "start" else run(args)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")

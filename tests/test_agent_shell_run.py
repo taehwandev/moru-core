@@ -16,20 +16,27 @@ import agent_shell_run as runner
 
 
 class ShellRunTests(unittest.TestCase):
-    def test_supported_native_phase_execs_only_after_capability_check(self):
-        argv = ["step", "/local/run", "checking"]
-        for token in (b"shell-run-v1\n", b""):
-            probe = subprocess.CompletedProcess([], 0, token, b"")
-            with (patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}),
-                  patch.object(Path, "is_file", return_value=True),
-                  patch.object(subprocess, "run", return_value=probe) as check,
-                  patch.object(os, "execve") as execute):
-                runner.execute_native(argv)
-                self.assertEqual(["--shell-run-v1", "step-capability"], check.call_args.args[0][-2:])
-                if token:
-                    self.assertEqual(argv, execute.call_args.args[1][-3:])
-                else:
-                    execute.assert_not_called()
+    def test_native_exec_requires_matching_source_and_action_capability(self):
+        for action in ("step", "start", "run"):
+            for source, token in ((SCRIPTS.parent, b"shell-run-v1\n"),
+                                  (SCRIPTS.parent, b""), (Path("/other"), b"shell-run-v1\n")):
+                argv = [action, "/local/run", "a literal argument"]
+                probe = subprocess.CompletedProcess([], 0, token, b"")
+                with (self.subTest(action=action, source=source, token=token),
+                      patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "auto"}),
+                      patch.object(Path, "is_file", return_value=True),
+                      patch.object(Path, "read_text", return_value=str(source)),
+                      patch.object(subprocess, "run", return_value=probe) as check,
+                      patch.object(os, "execv") as execute):
+                    runner.execute_native(argv)
+                    if source != SCRIPTS.parent:
+                        check.assert_not_called()
+                    else:
+                        self.assertEqual(["--shell-run-v1", f"{action}-capability"], check.call_args.args[0][-2:])
+                    if source == SCRIPTS.parent and token:
+                        self.assertEqual(argv, execute.call_args.args[1][-3:])
+                    else:
+                        execute.assert_not_called()
 
     def test_long_runs_uses_native_status_when_the_probe_handles_it(self):
         script = runpy.run_path(str(SCRIPTS / "agent-os-status.py"))

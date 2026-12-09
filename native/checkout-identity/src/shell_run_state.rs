@@ -1,6 +1,6 @@
-//! owner: shell-run status records; allowed imports: atomic sibling I/O,
+//! owner: shell-run status and private log storage; allowed imports: atomic sibling I/O,
 //! UTC clock and JSON; forbidden imports: child process control and notifications;
-//! callers/tests: shell-run phase command and shell-run fixtures; verification: locked atomic updates and modes.
+//! callers/tests: shell-run supervisor and shell-run fixtures; verification: locked atomic updates and modes.
 
 use crate::{atomic_sibling::AtomicSibling, overhead_clock::OverheadClock};
 use serde_json::{json, Value};
@@ -9,15 +9,39 @@ use std::{
     fs::File,
     io::{self, Read},
     os::fd::AsRawFd,
-    path::Path,
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
 pub(crate) struct ShellRunState {
+    pub(crate) folder: PathBuf,
     directory: File,
 }
 
 impl ShellRunState {
+    pub(crate) fn create(project: &Path) -> io::Result<Self> {
+        let moru = project.canonicalize()?.join(".moru");
+        let parent = moru.join("shell-runs");
+        for root in [&moru, &parent] {
+            AtomicSibling::open_or_create_directory(root, 0o700).ok_or_else(invalid)??;
+        }
+        let root = AtomicSibling::open_directory_result(&parent)?;
+        let name = nonce()?;
+        let c_name = CString::new(name.as_str()).map_err(io::Error::other)?;
+        if unsafe { libc::mkdirat(root.as_raw_fd(), c_name.as_ptr(), 0o700) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let directory = AtomicSibling::open_relative_result(
+            &root,
+            &c_name,
+            libc::O_RDONLY | libc::O_DIRECTORY,
+        )?;
+        Ok(Self {
+            folder: parent.join(name),
+            directory,
+        })
+    }
+
     pub(crate) fn open(folder: &Path) -> io::Result<Self> {
         let name = folder
             .file_name()
@@ -35,8 +59,21 @@ impl ShellRunState {
             return Err(invalid());
         }
         Ok(Self {
+            folder: folder.into(),
             directory: AtomicSibling::open_directory_result(folder)?,
         })
+    }
+
+    pub(crate) fn initialize(&self, name: &str) -> io::Result<File> {
+        let flags = libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY;
+        let log =
+            AtomicSibling::open_relative_with_mode(&self.directory, c"output.log", flags, 0o600)?;
+        let started = now()?;
+        self.write(
+            json!({"name": name, "state": "starting", "startedAt": started, "updatedAt": started,
+                          "log": "output.log", "ownerPid": std::process::id()}),
+        )?;
+        Ok(log)
     }
 
     pub(crate) fn update(&self, fields: Value) -> io::Result<()> {
@@ -72,11 +109,11 @@ impl ShellRunState {
             .as_object_mut()
             .ok_or_else(invalid)?
             .extend(fields.as_object().ok_or_else(invalid)?.clone());
+        record["updatedAt"] = json!(now()?);
         self.write(record)
     }
 
-    fn write(&self, mut record: Value) -> io::Result<()> {
-        record["updatedAt"] = json!(now()?);
+    fn write(&self, record: Value) -> io::Result<()> {
         let temp =
             CString::new(format!(".status.json.{}.tmp", nonce()?)).map_err(io::Error::other)?;
         AtomicSibling::Private.replace(
