@@ -13,6 +13,33 @@ from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_effect_log_uses_native_counts_and_recovers_from_invalid_reply(self):
+        results = [
+            {"id": "pass", "verdict": "pass", "claim": "unused"},
+            {"id": "first", "verdict": "fail", "basis": "unverified"},
+            {"id": "second", "verdict": "fail"},
+        ]
+        fallback = {"pass": 1, "contradicted": 1, "unverified": 1, "unchecked": 0}
+        for reply, counts in (
+            ({"counts": [1, 0, 2, 0], "failing": ["first", "second"]},
+             {"pass": 1, "contradicted": 0, "unverified": 2, "unchecked": 0}),
+            ({"counts": [1, True, 1, 0], "failing": ["first", "second"]}, fallback),
+            (None, fallback),
+        ):
+            with (self.subTest(reply=reply),
+                  tempfile.TemporaryDirectory() as tmp,
+                  patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as request):
+                log = Path(tmp) / "effect.jsonl"
+                with patch.dict("os.environ", {"MORU_VERIFY_EFFECT_LOG": str(log)}):
+                    verify.log_round([], results, False, 12)
+                entry = json.loads(log.read_text())
+                self.assertEqual(counts, entry["counts"])
+                self.assertEqual(["first", "second"], entry["failing"])
+                request.assert_called_once_with("--completion-probe", "page-verify-effect-summary", {
+                    "rows": [[None, None], ["unverified", "first"], ["contradicted", "second"]],
+                })
+
     def test_project_fingerprint_uses_native_result_or_preserves_cached_digest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

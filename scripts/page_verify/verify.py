@@ -310,18 +310,52 @@ def basic_results(items: list[dict], evidence: dict, failing: list[dict]) -> lis
     return results
 
 
+_ROUND_BUCKETS = ("pass", "contradicted", "unverified", "unchecked")
+
+
+def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
+    if not 0 < len(results) <= 1024 or not NativeProbe.available():
+        return None
+    rows = []
+    for result in results:
+        if result.get("verdict") == "pass":
+            rows.append([None, None])
+        else:
+            basis = result.get("basis", "contradicted")
+            item_id = result.get("id")
+            if result.get("verdict") != "fail" or type(basis) is not str or type(item_id) is not str:
+                return None
+            rows.append([basis, item_id])
+    reply = NativeProbe.request("--completion-probe", "page-verify-effect-summary", {"rows": rows})
+    if type(reply) is not dict or set(reply) != {"counts", "failing"}:
+        return None
+    counts, failing = reply["counts"], reply["failing"]
+    if (type(counts) is list and len(counts) == len(_ROUND_BUCKETS)
+            and all(type(count) is int and count >= 0 for count in counts)
+            and sum(counts) == len(results)
+            and type(failing) is list and len(failing) == len(results) - counts[0]
+            and all(type(item_id) is str for item_id in failing)):
+        return dict(zip(_ROUND_BUCKETS, counts)), failing
+    return None
+
+
 def log_round(items: list[dict], results: list[dict], judged: bool, seconds: float) -> None:
     """One local line per check, so the person can see what a judge found and what it cost, and decide to keep it."""
 
     import time
 
     settings = judge_settings()
-    counts = {"pass": 0, "contradicted": 0, "unverified": 0, "unchecked": 0}
-    for r in results:
-        counts["pass" if r["verdict"] == "pass" else r.get("basis", "contradicted")] += 1
+    summary = _native_round_summary(results)
+    if summary is None:
+        counts = dict.fromkeys(_ROUND_BUCKETS, 0)
+        for r in results:
+            counts["pass" if r["verdict"] == "pass" else r.get("basis", "contradicted")] += 1
+        failing = [r["id"] for r in results if r["verdict"] == "fail"]
+    else:
+        counts, failing = summary
     line = {"at": time.strftime("%Y-%m-%dT%H:%M:%S"), "judged": judged, "backend": settings["backend"] if judged else "none",
             "model": settings["model"], "seconds": round(seconds), "counts": counts,
-            "failing": [r["id"] for r in results if r["verdict"] == "fail"]}
+            "failing": failing}
     path = Path(os.environ.get("MORU_VERIFY_EFFECT_LOG") or Path.home() / ".moru" / "verify-effect.jsonl")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

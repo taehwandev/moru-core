@@ -496,6 +496,7 @@ impl CompletionProcess {
                 | "page-verify-menu-coverage"
                 | "page-verify-pointer-occlusion"
                 | "page-verify-unverified-plan"
+                | "page-verify-effect-summary"
                 | "page-verify-source-packet"
                 | "page-verify-step-text"
                 | "page-verify-result-table"),

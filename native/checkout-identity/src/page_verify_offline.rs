@@ -13,6 +13,7 @@ mod checklist;
 mod citation;
 mod code_citation;
 mod combine;
+mod effect_summary;
 mod feedback;
 pub(crate) mod floor;
 mod input_reach;
@@ -31,6 +32,9 @@ type Row = Map<String, Value>;
 pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let input = payload.as_object()?;
     let rows = match operation {
+        "page-verify-effect-summary" if input.len() == 1 => {
+            return effect_summary::summarize(input.get("rows")?.as_array()?);
+        }
         "page-verify-source-packet" | "page-verify-step-text" | "page-verify-result-table" => {
             return projection::render(operation, payload);
         }
