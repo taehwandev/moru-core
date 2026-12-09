@@ -1,0 +1,55 @@
+import io
+import json
+import os
+from contextlib import redirect_stdout
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import agent_shell_run as runner
+
+
+class ShellRunTests(unittest.TestCase):
+    def test_child_phase_survives_exit_and_notification_failure_preserves_result(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve()
+            command = [sys.executable, str(SCRIPTS / "agent_shell_run.py"), "step", "measuring"]
+            child = "import subprocess,sys; subprocess.run(sys.argv[1:-1],check=True); sys.exit(77)"
+            argv = ["agent_shell_run.py", "run", "--project", folder, "--name", "comparison",
+                    "--quota-exit-code", "77", "--", sys.executable, "-c", child, *command, "argv-canary"]
+            with patch.object(sys, "argv", argv), patch.object(sys, "platform", "darwin"), \
+                    patch.object(subprocess, "run", side_effect=OSError) as notification, redirect_stdout(io.StringIO()):
+                self.assertEqual(77, runner.main())
+            notification.assert_called_once()
+            self.assertEqual("/usr/bin/osascript", notification.call_args.args[0][0])
+            path, = project.glob(".moru/shell-runs/*/status.json")
+            state = json.loads(path.read_bytes())
+            self.assertEqual(("quota_limited", "measuring", 77), (state["state"], state["phase"], state["exitCode"]))
+            self.assertNotIn("argv-canary", path.read_text())
+            self.assertEqual(0o600, path.stat().st_mode & 0o777)
+            self.assertEqual(0o600, (path.parent / state["log"]).stat().st_mode & 0o777)
+
+    def test_list_reads_existing_hq_records_and_never_finalizes_stale_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / ".moru/hq/runs"
+            records = {"limited": {"state": "failed", "quotaLimited": True}, "failed": {"state": "failed"},
+                       "old": {"state": "running"}, "finished": {"state": "done"}}
+            for name, fields in records.items():
+                path = root / name / "status.json"
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps({**fields, "updatedAt": "2020-01-01T00:00:00Z", "lastStep": "private text"}))
+            link = root / "alias"
+            os.symlink(root / "old", link)
+            before = (root / "old/status.json").read_bytes()
+            result = subprocess.run([sys.executable, SCRIPTS / "agent-os-status.py", "--project", folder, "--long-runs"],
+                                    capture_output=True, text=True, check=True)
+            for name, label in {"limited": "사용 한도 중단", "old": "확인 필요", "failed": "실패", "finished": "완료"}.items():
+                self.assertIn(f"HQ\t{label}\t{name}\t", result.stdout)
+            self.assertNotIn("alias", result.stdout)
+            self.assertNotIn("private text", result.stdout)
+            self.assertEqual(before, (root / "old/status.json").read_bytes())

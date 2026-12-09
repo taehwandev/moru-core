@@ -45,12 +45,17 @@ checkpoints for routine progress and resume state for interruption, changed
 scope or handoff. Continue independent work while waiting.
 Wait on the existing handle only when its result is needed.
 
-Before a final response, reconcile the full user-requested scope against the
-actual result. Continue any authorized, independent work that remains; a passing
-hook, completed subset, user question, or pending decision on one item does not
-complete the rest. Distinguish uninvestigated work from a verified blocker and
-report partial results as partial. Retain earlier authorization unless changed or
-revoked; do not narrow the original scope to the last approved subset.
+For multi-minute shell jobs, launch from the project root with
+`python3 <MORU_ROOT>/scripts/agent_shell_run.py start --name NAME -- COMMAND`
+(Moru Core: this checkout). Immediately send the user the status command
+`python3 <MORU_ROOT>/scripts/agent-os-status.py --long-runs` and explain macOS
+notifies on completion/failure. Do not poll. Suggest a new chat for unrelated work.
+
+Before reporting, reconcile the full user-requested scope against results.
+Continue any authorized, independent work that remains despite a passed hook,
+finished subset, question or pending decision. Distinguish unchecked work from
+verified blockers. Report partials. Retain authority unless changed or revoked;
+do not narrow the original scope to the last approved subset.
 
 With native support, map multiple outcomes to stable IDs, owners, observing
 gates and artifacts in optional `work.requirements`. Keep IDs across action
@@ -59,39 +64,34 @@ continuations; advance revisions on change. See
 Coverage checks mapped files/gates, not omitted requirements or semantic truth.
 Judge outcomes against actual observing results; coverage grants no authority.
 
-The prompt hook delivers this once per session and on change; it grants no authority.
+The prompt hook delivers this per session/revision without granting authority.
 
 ## Proportionate Execution
 
-Choose the smallest route covering effect, owner and risk. Content publication
-needs external-write authority, safety checks and readback, not unrelated code
-tests/builds. Use workspace tools (`read_file`, `write_file`, `edit_file`,
-`run_command`) to complete authorized in-scope work from repo evidence; preserve
-safety refusals, permission boundaries, and stop conditions.
+Match route to effect, owner and risk. Publication needs external-write authority,
+safety checks and readback. Skip unrelated builds/tests. Use workspace tools
+(`read_file`, `write_file`, `edit_file`, `run_command`) within repo evidence,
+authority, safety refusals and stop conditions.
 
-Prepare repo records before review/finish; later ids, URLs and times belong in
-operational evidence unless tracked records are required. A receipt alone never
-justifies another start/review/finish. Never create a journal, dummy diff, test,
-worktree move or second task just to feed a gate. Report a manifest conflict; do
-not fake a pass.
+Prepare repo records before review/finish. Keep later IDs, URLs and times in
+operational evidence unless tracking is required. Receipts alone never justify
+repeating hooks. Never create journals, diffs, tests, worktree moves or tasks
+to feed a gate. Report manifest conflicts.
 
 Parallel slices: one worktree and `start` each; when merged, remove it and
 `git branch -d`.
 
 ## Execution Round Trips
 
-Batch independent reads and ready gates. Start the next bounded action as soon
-as its prerequisites pass. Surface blockers when they change the next action.
-Keep dependent mutations and approvals sequential.
+Batch independent reads and ready gates. Act once prerequisites pass. Surface
+blockers affecting the next action. Sequence dependent mutations and approvals.
 
-Resolved installation/procedural work may use a same-model `low` native worker
-when benefit exceeds coordination cost per `references/runtime-collaboration.md`;
-short commands stay inline. Hooks own mechanical admission/checks and print
-fields; agents own scope, truthful evidence and next action. Do not duplicate
-checks or read validators.
+Settled installs/procedures may use a same-model `low` native worker per
+`references/runtime-collaboration.md` when worth coordinating; keep short commands
+inline. Hooks own admission, checks and fields. Agents own scope, evidence and
+next action. Never duplicate checks or read validators.
 
 ## Read
 
-- `references/current-guidance.md` only for unresolved lifecycle/evidence rules:
-  hook rejection, goal reuse, isolation setup, adapter contracts, read sizing or
-  latency claims.
+- `references/current-guidance.md` for unresolved hook rejection, goal reuse,
+  isolation, adapter contracts, read sizing or latency claims.

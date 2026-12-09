@@ -29,7 +29,7 @@ For tracked work use the installed launcher once (never repeat a passed start/ro
 3. **Gates & VibeGuard:** Batch simultaneously ready gates (`🐱🟢 SUCCESS` / `🐱🔴 FAIL`). Reuse matching start/review VibeGuard audits; audit manually if skipped/untracked or strict publication needs it.
 4. **Closeout:** Checkpoint only for interruption, material change, or handoff (for multi-outcome work, checkpoint bounded scope and `remaining_work` before edits; finish rejects unfinished delivery). Run `review` once if required, then `finish` before report/commit/release/handoff.
 
-Shortcuts: `small-change` (1 owner, <=4 files), `writing` (`editorial`), `test` (no-edit rebuild/restart check). [Lifecycle details](common/skills/agent-operating-skill/references/entrypoint-lifecycle.md).
+Shortcuts: `small-change` (1 owner, <=4 files), `writing` (`editorial`), `test` (no-edit rebuild/restart check). For shell jobs lasting minutes, follow this checkout's [long-run instructions](common/skills/agent-operating-skill/SKILL.md#live-session-continuity). [Lifecycle details](common/skills/agent-operating-skill/references/entrypoint-lifecycle.md).
 
 ## Request Safety, Documents, And Memory
 

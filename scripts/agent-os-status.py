@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -59,11 +60,64 @@ def _native_goal_report(rollout: Path, work_type: str) -> dict | None:
     return None
 
 
+def show_long_runs(project: Path) -> None:
+    from agent_sub_run import _read
+
+    project = project.resolve()
+    labels = {"starting": "시작 중", "running": "실행 중", "done": "완료", "failed": "실패",
+              "timed_out": "시간 초과", "quota_limited": "사용 한도 중단", "stopped": "중단",
+              "permission_needed": "권한 필요", "decision_needed": "결정 필요"}
+    rows = []
+    now = datetime.now(timezone.utc)
+    roots = [("셸", project / ".moru/shell-runs", 45), ("HQ", project / ".moru/hq/runs", 300)]
+    if (project / ".git").is_file():
+        from claude_worktree_gate import git_common_dir
+
+        common = git_common_dir(project)
+        if common and common.name == ".git" and common.parent != project:
+            roots.append(("HQ", common.parent / ".moru/hq/runs", 300))
+    for source, root, stale_seconds in roots:
+        if not root.is_dir() or root.resolve() != root:
+            continue
+        for folder in root.iterdir():
+            if folder.is_symlink() or not folder.is_dir() or not folder.name.isprintable():
+                continue
+            doc = _read(folder / "status.json") or {}
+            state = doc.get("state")
+            status = labels.get(state, "확인 필요") if isinstance(state, str) else "확인 필요"
+            stamp = doc.get("updatedAt") or doc.get("startedAt")
+            try:
+                updated = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                age = (now - updated).total_seconds()
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                updated, age = None, float("inf")
+            if state == "failed" and doc.get("quotaLimited") is True:
+                status = "사용 한도 중단"
+            elif state in ("starting", "running") and age >= stale_seconds:
+                status = "확인 필요"
+            name = folder.name
+            if source == "셸":
+                name = " · ".join(s for s in (doc.get("name"), doc.get("phase"))
+                                  if isinstance(s, str) and s.isprintable()) or name
+            log = folder / ("output.log" if source == "셸" else "events.ndjson")
+            when = updated.astimezone(timezone.utc).isoformat(timespec="seconds") if updated else "—"
+            started = doc.get("startedAt")
+            started = started if isinstance(started, str) and started.isprintable() else "—"
+            rows.append((when, f"{source}\t{status}\t{name}\t{started}\t{when}\t{os.path.relpath(log, project)}"))
+    if rows:
+        print("종류\t상태\t실행 / 단계\t시작\t마지막 갱신\t로그")
+        for _, line in sorted(rows, reverse=True):
+            print(line)
+    else:
+        print("기록된 긴 실행이 없습니다.")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Show Moru Core runtime status")
     parser.add_argument("--project", type=Path, default=Path.cwd())
     parser.add_argument("--validate", action="store_true", help="validate the external status contract")
     reports = parser.add_mutually_exclusive_group()
+    reports.add_argument("--long-runs", action="store_true", help="list shell and HQ runs, flagging stale updates")
     reports.add_argument("--efficiency-trends", action="store_true", help="report content-free run efficiency and cohort trends")
     reports.add_argument("--goal-usage", type=Path, metavar="ROLLOUT", help="report aggregate Codex Goal turn usage from one local rollout")
     parser.add_argument("--work-type", choices=("unknown", "fix", "feature", "refactor", "review", "validation"), default="unknown",
@@ -74,6 +128,9 @@ def main() -> int:
     parser.add_argument("--spill-db", type=Path, default=None, help="override Spill events.sqlite3 path")
     parser.add_argument("--codex-db", type=Path, default=None, help="override Codex state_5.sqlite path")
     args = parser.parse_args()
+    if args.long_runs:
+        show_long_runs(args.project)
+        return 0
     if args.goal_usage is not None:
         from agent_goal_usage import goal_usage
 

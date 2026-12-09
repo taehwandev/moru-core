@@ -50,7 +50,7 @@ impl StatusOptions<'_> {
                 "[-h]",
                 "[--project PROJECT]",
                 "[--validate]",
-                "[--efficiency-trends | --goal-usage ROLLOUT]",
+                "[--long-runs | --efficiency-trends | --goal-usage ROLLOUT]",
                 "[--work-type {unknown,fix,feature,refactor,review,validation}]",
                 "[--all-projects]",
                 "[--workspace-root WORKSPACE_ROOT]",
@@ -64,6 +64,10 @@ impl StatusOptions<'_> {
                 ("-h, --help", "show this help message and exit"),
                 ("--project PROJECT", ""),
                 ("--validate", "validate the external status contract"),
+                (
+                    "--long-runs",
+                    "list shell and HQ runs, flagging stale updates",
+                ),
                 (
                     "--efficiency-trends",
                     "report content-free run efficiency and cohort trends",
