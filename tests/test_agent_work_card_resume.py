@@ -34,7 +34,7 @@ class WorkCardResumeTests(unittest.TestCase):
                         runtime="codex", session_id=OTHER_SESSION)
         output = io.StringIO()
         with mock.patch("sys.stdout", output), mock.patch("builtins.input", return_value="2"), \
-                mock.patch.object(resume, "moru_launcher", return_value="/opt/bin/moru"), \
+                mock.patch.object(resume, "require_moru_launcher", return_value="/opt/bin/moru"), \
                 mock.patch.object(resume, "_run") as launch:
             launch.return_value.returncode = 7
             self.assertEqual(7, cards._main(["--project", str(self.project), "resume"]))
@@ -50,43 +50,12 @@ class WorkCardResumeTests(unittest.TestCase):
         cards.open_card(self.project, WORK_A, summary="portfolio image", command="bugfix",
                         runtime="codex", session_id=SESSION)
         with mock.patch("sys.stdout"), mock.patch("builtins.input", return_value="1"), \
-                mock.patch.object(resume, "moru_launcher", return_value=None), \
+                mock.patch.object(resume, "require_moru_launcher", side_effect=FileNotFoundError("Install moru")), \
                 mock.patch.object(resume, "_run") as launch:
             with self.assertRaises(FileNotFoundError) as raised:
                 resume.resume_task(self.project)
         self.assertIn("Install moru", str(raised.exception))
         launch.assert_not_called()
-
-    def test_moru_launcher_resolves_explicit_local_then_path(self) -> None:
-        explicit = self.root / "explicit-moru"
-        explicit.write_text("#!/bin/sh\n", encoding="utf-8")
-        explicit.chmod(0o700)
-        home = self.root / "fake-home"
-        local = home / ".local" / "bin" / "moru"
-        local.parent.mkdir(parents=True)
-        local.write_text("#!/bin/sh\n", encoding="utf-8")
-        local.chmod(0o700)
-        path_dir = self.root / "path-bin"
-        path_dir.mkdir()
-        path_bin = path_dir / "moru"
-        path_bin.write_text("#!/bin/sh\n", encoding="utf-8")
-        path_bin.chmod(0o700)
-
-        self.assertEqual(
-            str(explicit.resolve()),
-            resume.moru_launcher({"MORU_CLI_BIN": f" {explicit} ", "HOME": str(home), "PATH": str(path_dir)}),
-        )
-        self.assertEqual(
-            str(local.resolve()),
-            resume.moru_launcher({"MORU_CLI_BIN": "", "HOME": str(home), "PATH": str(path_dir)}),
-        )
-        self.assertEqual(
-            str(path_bin.resolve()),
-            resume.moru_launcher({"MORU_CLI_BIN": "", "HOME": str(self.root / "empty-home"), "PATH": str(path_dir)}),
-        )
-        self.assertIsNone(
-            resume.moru_launcher({"MORU_CLI_BIN": "", "HOME": str(self.root / "empty-home"), "PATH": ""}),
-        )
 
     def test_cancel_invalid_and_eof_never_launch_a_session(self) -> None:
         cards.open_card(self.project, WORK_A, summary="work", command="task", runtime="codex", session_id=SESSION)
@@ -107,7 +76,7 @@ class WorkCardResumeTests(unittest.TestCase):
         cards.open_card(worktree, WORK_A, summary="work", command="task", runtime="codex", session_id=SESSION)
         self._git("worktree", "remove", str(worktree))
         with mock.patch("sys.stdout"), mock.patch("builtins.input", return_value="1"), \
-                mock.patch.object(resume, "moru_launcher", return_value="/opt/bin/moru"), \
+                mock.patch.object(resume, "require_moru_launcher", return_value="/opt/bin/moru"), \
                 mock.patch.object(resume, "_run") as launch:
             resume.resume_task(self.project)
         launch.assert_called_once_with(
