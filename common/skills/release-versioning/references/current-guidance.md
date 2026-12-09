@@ -106,9 +106,14 @@ Every repo that uses calendar or custom versioning must document:
 ## Rules
 
 - Do not mix `YY.MM.N` and `YY.WW.N` for the same artifact.
+- Default Moru weekly CalVer convention: use `vYY.WW.N` (with a leading `v`,
+  e.g. `v26.50.0`) for Git release tags, and `YY.WW.N` (without a leading `v`,
+  e.g. `26.50.0`) for package/app/formula metadata (`Cargo.toml`, `package.json`,
+  Homebrew `version`, store display versions). Never default a new project or
+  release to `0.1.0` unless the repository explicitly declares SemVer.
 - Do not use four-digit years for date-based release tags. `2026.27.1` and
-  `v2026.27.1` are wrong when the scheme is CalVer; use `26.27.1` or
-  `v26.27.1`.
+  `v2026.27.1` are wrong when the scheme is CalVer; use `v26.27.1` for Git tags
+  and `26.27.1` for package metadata.
 - The first released artifact for a week is `.0`; the next is `.1`. The next
   week resets to `.0`. Failed builds, failed deployments and unpublished
   artifacts do not advance this count.
