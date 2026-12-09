@@ -32,6 +32,12 @@ mod pending_publication_packet;
 mod review_doc_metadata;
 #[path = "app_worker_availability.rs"]
 mod app_worker_availability;
+#[path = "managed_worker_launch.rs"]
+mod managed_worker_launch;
+#[path = "managed_worker_raw_cli.rs"]
+mod managed_worker_raw_cli;
+#[path = "worker_executable.rs"]
+mod worker_executable;
 #[path = "dispatch_result_projection.rs"]
 mod dispatch_result_projection;
 #[path = "dispatch_verification_probe.rs"]
@@ -522,6 +528,8 @@ impl CompletionProcess {
                 | "exhaustive-manifest-batch"),
             ) => exhaustive_scope::decide(operation, &payload),
             Some("app-worker-available") => app_worker_availability::availability(&payload),
+            Some("managed-worker-launcher") => managed_worker_launch::launcher(&payload),
+            Some("managed-worker-raw-cli") => managed_worker_raw_cli::raw_cli(&payload),
             Some(operation @ ("dispatch-packet-status" | "dispatch-recovery-message")) => {
                 dispatch_result_projection::project(operation, &payload)
             }

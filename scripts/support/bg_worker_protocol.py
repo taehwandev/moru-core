@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Command building and stream-json parsing for tracked background workers.
 
-owner: BgWorkerProtocol; allowed imports: Python stdlib only;
+owner: BgWorkerProtocol; allowed imports: Python stdlib and guarded native JSON probe;
 forbidden imports: workflow mutators, subprocess execution, network;
 callers/tests: scripts/support/bg_worker.py, scripts/agent_lab_worker.py, support.moru_launcher_check,
 tests/test_agent_lab_worker.py, tests/test_bg_worker_moru_launcher.py;
@@ -18,6 +18,11 @@ import shlex
 import shutil
 from functools import lru_cache
 from pathlib import Path
+
+try:
+    from .native_probe_transport import NativeProbe
+except ImportError:
+    from native_probe_transport import NativeProbe
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
 MORU_INSTALL_HINT = (
@@ -48,6 +53,16 @@ def moru_launcher(environ: dict[str, str] | None = None) -> str | None:
 
 
 def require_moru_launcher(environ: dict[str, str] | None = None) -> str:
+    env = os.environ if environ is None else environ
+    reply = NativeProbe.request("--completion-probe", "managed-worker-launcher", {
+        "explicit": env.get("MORU_CLI_BIN", "").strip(), "home": env.get("HOME", ""), "path": env.get("PATH", ""),
+    })
+    if isinstance(reply, dict):
+        launcher = reply.get("launcher")
+        if isinstance(launcher, str) and Path(launcher).is_absolute():
+            return launcher
+        if "launcher" in reply and launcher is None:
+            raise FileNotFoundError(MORU_INSTALL_HINT)
     launcher = moru_launcher(environ)
     if not launcher:
         raise FileNotFoundError(MORU_INSTALL_HINT)

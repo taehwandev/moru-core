@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.moru_visible_workers import denial
+from scripts.moru_visible_workers import NativeProbe, denial
 from tests.test_claude_pretool_gate import STATE_HOME_ENV, _decide, _decision_of, _reason
 
 MORU = {"MORU_SESSION_ID": "SESSION-1", "MORU_ADE_BIN": "/Apps/Moru.app/Contents/Helpers/moru-ade"}
@@ -19,6 +19,17 @@ def bash(command: str, background: bool = False) -> dict:
 
 
 class VisibleWorkerRuleTests(unittest.TestCase):
+    def test_rust_direct_decision_and_compatibility_decline_both_guard_launches(self) -> None:
+        env = {"MORU_HARNESS_MODE": "injected"}
+        with patch.object(NativeProbe, "request", side_effect=[{"raw": True}, None]) as native:
+            for _ in range(2):
+                self.assertIn("Moru launcher", denial("Bash", bash("grok -p 'check'"), env))
+        self.assertEqual(2, native.call_count)
+        self.assertEqual(
+            ("--completion-probe", "managed-worker-raw-cli", {"command": "grok -p ''"}),
+            native.call_args.args,
+        )
+
     def test_managed_workers_require_moru_at_each_nested_shell_boundary(self) -> None:
         runtimes = ("claude", "codex", "agy", "grok")
         with tempfile.TemporaryDirectory() as folder:

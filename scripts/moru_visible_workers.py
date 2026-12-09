@@ -1,6 +1,6 @@
 """Inside the Moru app, delegated agents open as visible agent terminals instead of hidden processes.
 
-owner: VisibleWorkers; allowed imports: Python stdlib only;
+owner: VisibleWorkers; allowed imports: Python stdlib and guarded native JSON probe;
 forbidden imports: workflow mutators, subprocess execution, network;
 callers/tests: claude_pretool_gate.decide (Claude and Codex), agy_hook_adapter.pre_tool,
 tests/test_moru_visible_workers.py;
@@ -20,6 +20,11 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from pathlib import Path
+
+try:
+    from support.native_probe_transport import NativeProbe
+except ImportError:
+    from scripts.support.native_probe_transport import NativeProbe
 
 # Tools that start or hand work to an in-process subagent the Moru app cannot show, per runtime:
 # Claude Code (Agent/Task, and Workflow, which fans out many hidden subagents), Codex's native multi-agent
@@ -45,6 +50,8 @@ _RAW_AGENT = re.compile(
     r"(?:[^\s;&|()'\"/]+/|/)*(claude|codex|agy(?:-real)?|grok)(?=\s|$|[;&|)])"
     r"(?!\s+(?:--help|-h|--version|-V|execpolicy)(?:\s|$|[;&|)]))"
 )
+_MANAGED_CLI = frozenset({"claude", "codex", "agy", "agy-real", "grok"})
+_COMMAND_PREFIX = frozenset({"exec", "nohup", "setsid", "env", "command", "time", "timeout", "then", "do"})
 # Sent to the background: nohup/setsid/disown, or a single `&` (not `&&`) ending a command.
 _BACKGROUND = re.compile(r"\b(?:nohup|setsid|disown)\b|(?<!&)&(?!&)\s*(?:$|[);\n]|\s)")
 # Quoted text and here-document bodies are data (a script, a message, a file being written), not commands -- unless
@@ -91,6 +98,20 @@ def _scripts_run_agents(command: str, cwd: Path, pattern: re.Pattern = _AGENT_TU
     return False
 
 
+def _raw_agent_command(command: str) -> bool:
+    # The common direct form can use Rust. Shell chains and script inspection
+    # retain the compatibility path, as do older installations.
+    words = command.split(None, 1)
+    if words and len(command) <= 4096:
+        head = words[0]
+        wrapped = head in _COMMAND_PREFIX or "=" in head
+        if Path(head).name in _MANAGED_CLI or (wrapped and any(name in command for name in _MANAGED_CLI)):
+            reply = NativeProbe.request("--completion-probe", "managed-worker-raw-cli", {"command": command})
+            if isinstance(reply, dict) and reply.get("raw") is True:
+                return True
+    return _RAW_AGENT.search(command) is not None
+
+
 def _worker() -> str:
     """The worker as a command that runs with any installed launcher (``moru-hook worker`` needs a fresh one)."""
 
@@ -127,7 +148,7 @@ def denial(
     working_dir = cwd or Path.cwd()
     command = _shell_text(str(tool_input.get("command") or "")) if tool_name == "Bash" else ""
     if command and environ.get("MORU_HARNESS_MODE") == "injected" and (
-        _RAW_AGENT.search(command) or _scripts_run_agents(command, working_dir, _RAW_AGENT)
+        _raw_agent_command(command) or _scripts_run_agents(command, working_dir, _RAW_AGENT)
     ):
         return (
             "Start the agent through the Moru launcher in the target checkout: "

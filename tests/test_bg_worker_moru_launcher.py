@@ -6,6 +6,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import agent_lab_worker as worker
 from scripts.support import bg_worker_protocol as protocol
@@ -93,6 +94,14 @@ class MoruLauncherCommandTests(unittest.TestCase):
                 for session in (None, "existing"):
                     with self.assertRaisesRegex(FileNotFoundError, "Install moru"):
                         protocol.build_command(runtime, "do it", conversation_id=session, environ={})
+
+    def test_managed_worker_uses_the_native_launcher_result(self) -> None:
+        with patch.object(protocol.NativeProbe, "request", return_value={"launcher": "/fixture/moru"}) as probe:
+            command, _ = protocol.build_command("grok", "review", environ={"PATH": "/fixture/bin"})
+        self.assertEqual(["/fixture/moru", "grok", "--harness", "--"], command[:4])
+        probe.assert_called_once_with("--completion-probe", "managed-worker-launcher", {
+            "explicit": "", "home": "", "path": "/fixture/bin",
+        })
 
 
 if __name__ == "__main__":
