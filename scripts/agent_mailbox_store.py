@@ -27,11 +27,14 @@ _MAX_SCAN_RUNS = 64
 _MAX_TTL_SECONDS = 7 * 24 * 60 * 60
 _RUN_ID = re.compile(r"^[0-9a-f]{32}$")
 _MESSAGE_ID = re.compile(r"^[0-9a-f]{32}$")
+_MORU_SESSION_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_KINDS = frozenset({"opinion", "review", "task", "result"})
 _PACKET_FIELDS = {
     "schema_version", "message_id", "project_fingerprint", "source_run_id",
     "evidence_fingerprint", "sender", "recipient", "kind", "body",
     "created_at", "expires_at",
 }
+_OPTIONAL_PACKET_FIELDS = {"moru_session_id"}
 _RUNTIME_ALIASES = {
     "agy": "antigravity",
     "antigravity": "antigravity",
@@ -64,9 +67,11 @@ class MailboxStore:
         kind: str,
         body: str,
         ttl_seconds: int,
+        moru_session_id: str | None = None,
     ) -> dict[str, object]:
-        sender = _runtime(sender)
+        sender = _sender(sender)
         recipient = _runtime(recipient)
+        target_session = _moru_session_id(moru_session_id)
         _validate_content(kind, body, ttl_seconds)
         run_id, evidence_fingerprint = _source_binding(self.project, self.evidence_path)
         now = _aware(self._clock())
@@ -83,6 +88,8 @@ class MailboxStore:
             "created_at": now.isoformat(),
             "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
         }
+        if target_session:
+            packet["moru_session_id"] = target_session
         _require_local_path(self.project, self.root)
         inbox = self.root / "runs" / run_id / "inbox" / recipient
         inbox.mkdir(parents=True, exist_ok=True)
@@ -216,8 +223,8 @@ def _source_binding(project: Path, evidence_path: Path | None) -> tuple[str, str
 
 
 def _validate_content(kind: str, body: str, ttl_seconds: int) -> None:
-    if kind not in {"opinion", "review", "task"}:
-        raise ValueError("mailbox kind must be opinion, review, or task")
+    if kind not in _KINDS:
+        raise ValueError("mailbox kind must be opinion, review, task, or result")
     if not body.strip():
         raise ValueError("mailbox body must be provided on stdin")
     if len(body.encode("utf-8")) > _MAX_BODY_BYTES:
@@ -279,7 +286,11 @@ def _read_packet(path: Path, project: Path, run_id: str, recipient: str) -> dict
 
 
 def _validate_packet(packet: object, project: Path, run_id: str, recipient: str, message_id: str) -> None:
-    if not isinstance(packet, dict) or set(packet) != _PACKET_FIELDS or packet.get("schema_version") != 1:
+    if (
+        not isinstance(packet, dict)
+        or not (_PACKET_FIELDS <= set(packet) <= (_PACKET_FIELDS | _OPTIONAL_PACKET_FIELDS))
+        or packet.get("schema_version") != 1
+    ):
         raise ValueError("local agent mailbox packet uses an unsupported schema")
     if packet.get("project_fingerprint") != _project_fingerprint(project):
         raise ValueError("local agent mailbox packet belongs to a different project")
@@ -287,8 +298,12 @@ def _validate_packet(packet: object, project: Path, run_id: str, recipient: str,
         raise ValueError("local agent mailbox packet belongs to a different Moru run")
     if packet.get("message_id") != message_id or not _MESSAGE_ID.fullmatch(message_id):
         raise ValueError("local agent mailbox packet has an invalid message id")
-    if packet.get("recipient") != recipient or _runtime(str(packet.get("sender") or "")) == "":
+    if packet.get("recipient") != recipient or _sender(str(packet.get("sender") or "")) == "":
         raise ValueError("local agent mailbox packet has an invalid runtime binding")
+    if "moru_session_id" in packet:
+        raw_session = packet.get("moru_session_id")
+        if not isinstance(raw_session, str) or not _moru_session_id(raw_session):
+            raise ValueError("local agent mailbox packet has an invalid moru_session_id")
     if not is_sha256(packet.get("evidence_fingerprint")):
         raise ValueError("local agent mailbox packet has an invalid evidence binding")
     _validate_content(str(packet.get("kind") or ""), str(packet.get("body") or ""), 1)
@@ -374,6 +389,24 @@ def _runtime(value: str) -> str:
     if not selected:
         raise ValueError("runtime must be agy, antigravity, claude, codex, or grok")
     return selected
+
+
+def _sender(value: str) -> str:
+    cleaned = value.strip().lower()
+    if cleaned == "hq":
+        return "hq"
+    return _runtime(value)
+
+
+def _moru_session_id(value: str | None) -> str:
+    if value is None:
+        return ""
+    cleaned = value.strip()
+    if not cleaned:
+        return ""
+    if not _MORU_SESSION_ID.fullmatch(cleaned):
+        raise ValueError("moru_session_id must be 1-128 ASCII identifier characters")
+    return cleaned
 
 
 def _project_fingerprint(project: Path) -> str:

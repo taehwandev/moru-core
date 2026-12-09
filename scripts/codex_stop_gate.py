@@ -105,12 +105,26 @@ def closeout_reason(root: Path, evidence: Path) -> str:
     )
 
 
+def _targeted_mailbox_reason(payload: dict) -> str:
+    """Deliver session-targeted mailbox packets once at turn end; always fails open."""
+    if not os.environ.get("MORU_SESSION_ID", "").strip():
+        return ""
+    try:
+        from agent_mailbox_hook import deliver_targeted_for_stop
+
+        return deliver_targeted_for_stop(payload, "codex")
+    except Exception:  # noqa: BLE001 - stop mailbox delivery must fail open
+        return ""
+
+
 def decide(payload: dict) -> int:
     if not gate_enabled() or resolve_runtime_evidence is None:
         return allow()
     session_id = str(payload.get("session_id") or "").strip()
     if not session_id:
         return allow()
+    if reason := _targeted_mailbox_reason(payload):
+        return continue_closeout(reason)
     try:
         cwd = Path(str(payload.get("cwd") or os.getcwd())).resolve()
         root = find_project_root(cwd)

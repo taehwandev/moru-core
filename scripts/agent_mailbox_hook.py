@@ -214,6 +214,43 @@ def deliver_mailbox_text(project: Path | None, runtime: str, session_id: str) ->
         return ""
 
 
+def deliver_targeted_for_stop(payload: dict, runtime: str) -> str:
+    """Claim session-targeted packets at turn end; mark delivered and return context, or ''."""
+    if runtime not in _RUNTIMES:
+        return ""
+    try:
+        delivery = _delivery(payload, runtime)
+        if delivery is None:
+            return ""
+        packets = delivery.claim(targeted_only=True)
+        sibling_deliveries: list[tuple[object, list[dict]]] = []
+        try:
+            from agent_mailbox_delivery import SessionDelivery
+            from agent_shared_memory_bridge import resolve_group_and_siblings
+            _, siblings = resolve_group_and_siblings(delivery.project)
+            for sib in siblings:
+                sib_delivery = SessionDelivery(sib, runtime, delivery.session_id)
+                sib_packets = sib_delivery.claim(targeted_only=True)
+                if sib_packets:
+                    sibling_deliveries.append((sib_delivery, sib_packets))
+                    packets.extend(sib_packets)
+        except Exception:  # noqa: BLE001 - sibling lookup must never suppress primary delivery
+            pass
+        if not packets:
+            return ""
+        primary_ids = [
+            str(p["message_id"]) for p in packets
+            if not any(p in sib_pkts for _, sib_pkts in sibling_deliveries)
+        ]
+        if primary_ids:
+            delivery.mark_delivered(primary_ids)
+        for sib_delivery, sib_packets in sibling_deliveries:
+            sib_delivery.mark_delivered([str(p["message_id"]) for p in sib_packets])
+        return _context(packets)
+    except Exception:  # noqa: BLE001 - stop mailbox delivery must always fail open
+        return ""
+
+
 def acknowledge(payload: dict, runtime: str) -> int:
     delivery = _delivery(payload, runtime)
     if delivery is not None:

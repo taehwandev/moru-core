@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -30,7 +31,7 @@ class SessionDeliveryTests(unittest.TestCase):
         environment = patch.dict(os.environ, {"MORU_STATE_HOME": str(self.root / "state")})
         environment.start()
         self.addCleanup(environment.stop)
-        self.now = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        self.now = datetime.now(timezone.utc)
         self.store = ReferenceMailboxStore(self.project, clock=lambda: self.now)
         self.guidance = self.root / "guidance.md"
         self.guidance.write_text("## Live Session Continuity\n\nKeep passed checks.\n\n## Other\n")
@@ -210,6 +211,209 @@ class SessionDeliveryTests(unittest.TestCase):
         with patch.object(sys, "argv", ["agent_mailbox_hook.py", "deliver", "--runtime", "claude"]), \
                 patch.object(sys, "stdin", io.StringIO("not json")):
             self.assertEqual(0, hook.main())
+
+
+class HQSessionTargetedMailboxTests(unittest.TestCase):
+    TARGET_UUID = "DC1A9763-0BC5-4FF5-9420-F91A90977BAA"
+    OTHER_UUID = "11111111-2222-3333-4444-555555555555"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.project = self.root / "project"
+        (self.project / ".git").mkdir(parents=True)
+        environment = patch.dict(os.environ, {"MORU_STATE_HOME": str(self.root / "state")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.now = datetime.now(timezone.utc)
+        self.store = ReferenceMailboxStore(self.project, clock=lambda: self.now)
+
+    def _send(self, *, recipient="claude", sender="hq", kind="result", body="서브 실행 완료\n2줄 요약",
+              moru_session_id=None, ttl_seconds=7 * 24 * 60 * 60):
+        return self.store.enqueue(
+            sender=sender,
+            recipient=recipient,
+            kind=kind,
+            body=body,
+            ttl_seconds=ttl_seconds,
+            moru_session_id=moru_session_id,
+        )
+
+    def test_cli_send_supports_hq_result_moru_session_and_korean_multiline_body(self):
+        body = "[HQ 서브 완료]\n프로젝트: moru-core\n결과: 성공"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/agent-mailbox.py"),
+                "send",
+                "--project", str(self.project),
+                "--to", "claude",
+                "--to-moru-session", self.TARGET_UUID,
+                "--sender", "hq",
+                "--kind", "result",
+                "--ttl-seconds", "604800",
+                "--json",
+            ],
+            input=body.encode("utf-8"),
+            capture_output=True,
+            env={**os.environ, "MORU_STATE_HOME": str(self.root / "state")},
+            check=False,
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr.decode("utf-8", errors="replace"))
+        packet = json.loads(proc.stdout.decode("utf-8"))
+        self.assertEqual("hq", packet["sender"])
+        self.assertEqual("claude", packet["recipient"])
+        self.assertEqual("result", packet["kind"])
+        self.assertEqual(self.TARGET_UUID, packet["moru_session_id"])
+        self.assertEqual(body, packet["body"])
+        self.assertEqual(32, len(packet["message_id"]))
+
+    def test_targeted_packet_claimed_only_by_matching_moru_session_case_insensitive(self):
+        targeted = self._send(moru_session_id=self.TARGET_UUID)
+        untargeted = self._send(sender="codex", kind="task", body="ordinary note")
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MORU_SESSION_ID", None)
+            claimed_no_env = SessionDelivery(self.project, "claude", "s-no-env", clock=lambda: self.now).claim()
+        self.assertEqual([untargeted["message_id"]], [p["message_id"] for p in claimed_no_env])
+
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.OTHER_UUID}):
+            claimed_other = SessionDelivery(self.project, "claude", "s-other", clock=lambda: self.now).claim()
+        self.assertEqual([], claimed_other)
+
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.TARGET_UUID.lower()}):
+            claimed_match = SessionDelivery(self.project, "claude", "s-match", clock=lambda: self.now).claim()
+        self.assertEqual([targeted["message_id"]], [p["message_id"] for p in claimed_match])
+
+    def test_manual_receive_respects_moru_session_targeting(self):
+        self.now = datetime.now(timezone.utc)
+        targeted = self._send(moru_session_id=self.TARGET_UUID)
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.OTHER_UUID, "CLAUDE_CODE_SESSION_ID": "s-other"}):
+            self.assertEqual([], AgentMailbox(self.project, ROOT).receive("claude"))
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.TARGET_UUID.lower(), "CLAUDE_CODE_SESSION_ID": "s-match"}):
+            received = AgentMailbox(self.project, ROOT).receive("claude")
+        self.assertEqual([targeted["message_id"]], [p["message_id"] for p in received])
+
+    def test_prompt_submit_deliver_mailbox_text_respects_moru_session(self):
+        targeted = self._send(recipient="antigravity", moru_session_id=self.TARGET_UUID, body="AGY 결과")
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.OTHER_UUID}):
+            self.assertEqual("", hook.deliver_mailbox_text(self.project, "antigravity", "agy-other"))
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.TARGET_UUID}):
+            text = hook.deliver_mailbox_text(self.project, "antigravity", "agy-match")
+        self.assertIn(targeted["message_id"], text)
+        self.assertIn("AGY 결과", text)
+
+    def _run_claude_stop(self, payload: dict, env: dict[str, str]) -> dict:
+        import claude_stop_gate
+
+        buf = io.StringIO()
+        with patch.dict(os.environ, env, clear=False), \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                redirect_stdout(buf):
+            self.assertEqual(0, claude_stop_gate.main())
+        raw = buf.getvalue().strip()
+        return json.loads(raw) if raw else {}
+
+    def test_claude_stop_gate_blocks_once_for_targeted_and_never_for_untargeted(self):
+        self._send(sender="codex", kind="task", body="untargeted")
+        payload = {"session_id": "claude-lead-1", "cwd": str(self.project), "stop_hook_active": False}
+        env = {"MORU_SESSION_ID": self.TARGET_UUID, "MORU_STOP_RUNTIME": "claude"}
+
+        # Untargeted packet must never block Stop.
+        self.assertEqual({}, self._run_claude_stop(payload, env))
+
+        targeted = self._send(moru_session_id=self.TARGET_UUID, body="HQ 결과 도착")
+        first = self._run_claude_stop(payload, env)
+        self.assertEqual("block", first.get("decision"))
+        self.assertIn(f"message_id={targeted['message_id']}", first.get("reason", ""))
+        self.assertIn("from=hq kind=result", first.get("reason", ""))
+        self.assertIn("HQ 결과 도착", first.get("reason", ""))
+
+        # Second Stop acknowledges the delivered packet and does not block again.
+        second = self._run_claude_stop({**payload, "stop_hook_active": True}, env)
+        self.assertEqual({}, second)
+        self.assertEqual(1, self.store.status("claude")["acked"])
+
+    def test_claude_stop_gate_fails_open_when_targeted_delivery_errors(self):
+        self._send(moru_session_id=self.TARGET_UUID, body="HQ 결과")
+        payload = {"session_id": "claude-lead-err", "cwd": str(self.project), "stop_hook_active": False}
+        env = {"MORU_SESSION_ID": self.TARGET_UUID, "MORU_STOP_RUNTIME": "claude"}
+        with patch.object(SessionDelivery, "mark_delivered", side_effect=OSError("disk full")):
+            self.assertEqual({}, self._run_claude_stop(payload, env))
+
+    def test_codex_stop_gate_blocks_once_for_targeted_even_without_active_run(self):
+        import codex_stop_gate
+
+        self._send(recipient="codex", sender="codex", kind="task", body="untargeted codex")
+        payload = {"session_id": "codex-lead-1", "cwd": str(self.project), "stop_hook_active": False}
+        env = {"MORU_SESSION_ID": self.TARGET_UUID}
+
+        def run_codex_stop(p):
+            buf = io.StringIO()
+            with patch.dict(os.environ, env, clear=False), \
+                    patch.object(sys, "stdin", io.StringIO(json.dumps(p))), \
+                    redirect_stdout(buf):
+                self.assertEqual(0, codex_stop_gate.main())
+            raw = buf.getvalue().strip()
+            return json.loads(raw) if raw else {}
+
+        self.assertEqual({}, run_codex_stop(payload))
+
+        targeted = self._send(recipient="codex", moru_session_id=self.TARGET_UUID, body="Codex HQ 결과")
+        first = run_codex_stop(payload)
+        self.assertEqual("block", first.get("decision"))
+        self.assertIn(targeted["message_id"], first.get("reason", ""))
+        self.assertIn("Codex HQ 결과", first.get("reason", ""))
+
+        second = run_codex_stop({**payload, "stop_hook_active": True})
+        self.assertEqual({}, second)
+        self.assertEqual(1, self.store.status("codex")["acked"])
+
+    def test_agy_stop_adapter_continues_once_for_targeted_and_acknowledges(self):
+        import agy_hook_adapter
+
+        self._send(recipient="antigravity", sender="codex", kind="task", body="untargeted agy")
+        payload = {
+            "conversationId": "agy-lead-1",
+            "workspacePaths": [str(self.project)],
+            "executionNum": 0,
+        }
+        env = {"MORU_SESSION_ID": self.TARGET_UUID}
+        with patch.dict(os.environ, env, clear=False):
+            self.assertEqual({}, agy_hook_adapter.stop(payload))
+
+        targeted = self._send(recipient="antigravity", moru_session_id=self.TARGET_UUID, body="AGY HQ 결과")
+        with patch.dict(os.environ, env, clear=False):
+            first = agy_hook_adapter.stop(payload)
+            self.assertEqual("continue", first.get("decision"))
+            self.assertIn(targeted["message_id"], first.get("reason", ""))
+            self.assertIn("AGY HQ 결과", first.get("reason", ""))
+
+            second = agy_hook_adapter.stop({**payload, "executionNum": 1})
+            self.assertEqual({}, second)
+        self.assertEqual(1, self.store.status("antigravity")["acked"])
+
+    def test_crashed_turn_targeted_packet_redelivered_after_lease_expiry(self):
+        targeted = self._send(moru_session_id=self.TARGET_UUID, body="durable HQ result")
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.TARGET_UUID}):
+            first = SessionDelivery(self.project, "claude", "crashed-turn", clock=lambda: self.now)
+            claimed = first.claim(targeted_only=True)
+            self.assertEqual([targeted["message_id"]], [p["message_id"] for p in claimed])
+            first.mark_delivered([targeted["message_id"]])
+            # Session crashes before acknowledge; same or replacement session waits until lease expires.
+            replacement = SessionDelivery(self.project, "claude", "replacement-turn", clock=lambda: self.now)
+            self.assertEqual([], replacement.claim(targeted_only=True))
+
+            self.now += timedelta(seconds=LEASE_SECONDS + 1)
+            redelivered = replacement.claim(targeted_only=True)
+            self.assertEqual([targeted["message_id"]], [p["message_id"] for p in redelivered])
+
+        # Even after lease expiry, a different MORU_SESSION_ID cannot steal it.
+        self.now += timedelta(seconds=LEASE_SECONDS + 1)
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.OTHER_UUID}):
+            other = SessionDelivery(self.project, "claude", "other-terminal", clock=lambda: self.now)
+            self.assertEqual([], other.claim(targeted_only=True))
 
 
 if __name__ == "__main__":

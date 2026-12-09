@@ -17,6 +17,7 @@ redelivery from a new message. Acknowledging is idempotent.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -50,6 +51,20 @@ def _live(lease: dict, now: datetime) -> bool:
         return False
 
 
+def packet_moru_session_id(packet: dict) -> str:
+    raw = packet.get("moru_session_id")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def matches_moru_session(packet: dict, current_moru_session_id: str | None) -> bool:
+    """Untargeted packets match every session; targeted packets require a matching MORU_SESSION_ID."""
+    target = packet_moru_session_id(packet)
+    if not target:
+        return True
+    current = (current_moru_session_id or "").strip()
+    return bool(current) and target.lower() == current.lower()
+
+
 def leased_elsewhere(lease_dir: Path, packet: dict, session_id: str, now: datetime) -> bool:
     """Whether another session holds a live lease on this packet."""
 
@@ -67,6 +82,7 @@ class SessionDelivery:
         session_id: str,
         *,
         clock: Callable[[], datetime] | None = None,
+        moru_session_id: str | None = None,
     ) -> None:
         if not session_id:
             raise ValueError("mailbox delivery needs a runtime session id")
@@ -74,10 +90,18 @@ class SessionDelivery:
         self.runtime = _runtime(runtime)
         self.session_id = session_id
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._moru_session_id = moru_session_id
 
-    def claim(self, *, limit: int = 8) -> list[dict[str, object]]:
+    def claim(self, *, limit: int = 8, targeted_only: bool = False) -> list[dict[str, object]]:
         """Lease up to `limit` messages this session may show now."""
 
+        current_moru_session = (
+            self._moru_session_id
+            if self._moru_session_id is not None
+            else os.environ.get("MORU_SESSION_ID", "")
+        )
+        if targeted_only and not current_moru_session.strip():
+            return []
         claimed: list[dict[str, object]] = []
         now = _aware(self._clock())
         for store in _stores(self.project, self._clock):
@@ -86,6 +110,10 @@ class SessionDelivery:
             with state_lock(store.lock_path):
                 lease_dir = store.lease_dir(self.runtime)
                 for _path, _receipt, packet in store.pending(self.runtime):
+                    if targeted_only and not packet_moru_session_id(packet):
+                        continue
+                    if not matches_moru_session(packet, current_moru_session):
+                        continue
                     lease_path = lease_dir / f"{packet['message_id']}.json"
                     lease = _read_lease(lease_path)
                     if lease and _live(lease, now):

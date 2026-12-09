@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from agent_execution_capsule_state import capsule_path_for_evidence, read_json_object as read_execution_capsule
@@ -19,15 +20,19 @@ def validate_execution_capsule(capsule, project, rules, evidence_path, route):
 
 
 def _held_elsewhere(store, runtime: str):
-    """Skip messages another session was handed by the delivery hook."""
+    """Skip messages another session was handed by the delivery hook or targeted elsewhere."""
     from datetime import datetime, timezone
 
-    from agent_mailbox_delivery import leased_elsewhere
+    from agent_mailbox_delivery import leased_elsewhere, matches_moru_session
 
     session_id = str(runtime_session().get("session_id") or "")
+    moru_session_id = os.environ.get("MORU_SESSION_ID", "").strip()
     lease_dir = store.lease_dir(runtime)
     now = datetime.now(timezone.utc)
-    return lambda packet: leased_elsewhere(lease_dir, packet, session_id, now)
+    return lambda packet: (
+        leased_elsewhere(lease_dir, packet, session_id, now)
+        or not matches_moru_session(packet, moru_session_id)
+    )
 
 
 class AgentMailbox:
@@ -46,6 +51,7 @@ class AgentMailbox:
         ttl_seconds: int = 24 * 60 * 60,
         evidence_path: Path | None = None,
         sender: str = "",
+        moru_session_id: str | None = None,
     ) -> dict[str, object]:
         if evidence_path is not None:
             evidence = evidence_path.expanduser().resolve()
@@ -62,6 +68,7 @@ class AgentMailbox:
             kind=kind,
             body=body,
             ttl_seconds=ttl_seconds,
+            moru_session_id=moru_session_id,
         )
 
     def receive(self, runtime: str, *, limit: int = 8) -> list[dict[str, object]]:

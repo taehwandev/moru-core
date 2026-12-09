@@ -10,8 +10,9 @@ from pathlib import Path
 from agent_execution_capsule_state import atomic_write_json
 from agent_mailbox_store import (
     _MAX_ACKS, _MAX_BODY_BYTES, _MAX_PENDING, _MAX_TTL_SECONDS, _MESSAGE_ID,
-    _aware, _expired, _json_files, _parse_time, _require_local_path, _runtime,
-    _validate_content, quarantine_packet, _preserve_delivery,
+    _OPTIONAL_PACKET_FIELDS, _aware, _expired, _json_files, _moru_session_id,
+    _parse_time, _require_local_path, _runtime, _sender, _validate_content,
+    quarantine_packet, _preserve_delivery,
 )
 from agent_project_memory import repository_key
 from agent_state_lock import state_lock
@@ -41,19 +42,16 @@ class ReferenceMailboxStore:
             raise RuntimeError(error)
         self._check_path(self.root)
 
-    def enqueue(self, *, sender: str, recipient: str, kind: str,
-                body: str, ttl_seconds: int) -> dict[str, object]:
-        sender, recipient = _runtime(sender), _runtime(recipient)
+    def enqueue(self, *, sender: str, recipient: str, kind: str, body: str,
+                ttl_seconds: int, moru_session_id: str | None = None) -> dict[str, object]:
+        sender, recipient = _sender(sender), _runtime(recipient)
+        target_session = _moru_session_id(moru_session_id)
         _validate_content(kind, body, ttl_seconds)
         self._writable()
         now = _aware(self._clock())
-        packet = {
-            "schema_version": 2, "message_id": uuid.uuid4().hex,
-            "repository_id": self.repository_id,
-            "sender": sender, "recipient": recipient, "kind": kind,
-            "body": body.strip(), "created_at": now.isoformat(),
-            "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
-        }
+        packet = _reference_packet(
+            self.repository_id, sender, recipient, kind, body, now, ttl_seconds, target_session
+        )
         inbox = self.root / "inbox" / recipient
         self._check_path(inbox)
         inbox.mkdir(parents=True, exist_ok=True)
@@ -135,6 +133,22 @@ class ReferenceMailboxStore:
         return _read_reference_packet(path, self.repository_id, recipient)
 
 
+def _reference_packet(
+    repository_id: str, sender: str, recipient: str, kind: str, body: str,
+    now: datetime, ttl_seconds: int, target_session: str,
+) -> dict[str, object]:
+    packet: dict[str, object] = {
+        "schema_version": 2, "message_id": uuid.uuid4().hex,
+        "repository_id": repository_id,
+        "sender": sender, "recipient": recipient, "kind": kind,
+        "body": body.strip(), "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
+    }
+    if target_session:
+        packet["moru_session_id"] = target_session
+    return packet
+
+
 def _deliverable(store: ReferenceMailboxStore, recipient: str) -> list[tuple[Path, Path, dict[str, object]]]:
     """Valid, unexpired, unreceipted packets; quarantine and prune the rest."""
     store._check_path(store.root)
@@ -182,13 +196,21 @@ def _read_reference_packet(path: Path, repository_id: str, recipient: str) -> di
         raise ValueError("local agent mailbox packet is malformed") from error
     fields = {"schema_version", "message_id", "repository_id", "sender", "recipient",
               "kind", "body", "created_at", "expires_at"}
-    if not isinstance(packet, dict) or set(packet) != fields or packet["schema_version"] != 2:
+    if (
+        not isinstance(packet, dict)
+        or not (fields <= set(packet) <= (fields | _OPTIONAL_PACKET_FIELDS))
+        or packet["schema_version"] != 2
+    ):
         raise ValueError("local agent mailbox packet uses an unsupported schema")
     if packet["repository_id"] != repository_id or packet["recipient"] != recipient:
         raise ValueError("local agent mailbox packet has an invalid repository/runtime binding")
     if packet["message_id"] != path.stem or not _MESSAGE_ID.fullmatch(path.stem):
         raise ValueError("local agent mailbox packet has an invalid message id")
-    _runtime(str(packet["sender"]))
+    _sender(str(packet["sender"]))
+    if "moru_session_id" in packet:
+        raw_session = packet.get("moru_session_id")
+        if not isinstance(raw_session, str) or not _moru_session_id(raw_session):
+            raise ValueError("local agent mailbox packet has an invalid moru_session_id")
     if not isinstance(packet["body"], str):
         raise ValueError("mailbox body must be text")
     _validate_content(str(packet["kind"]), packet["body"], 1)

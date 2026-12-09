@@ -335,6 +335,18 @@ def _pending_publication(root: Path, session_id: str, runtime: str = "claude") -
     return pending_session_reason(root, {"runtime": runtime, "session_id": session_id})
 
 
+def _targeted_mailbox_reason(payload: dict, runtime: str) -> str:
+    """Deliver session-targeted mailbox packets once at turn end; always fails open."""
+    if not os.environ.get("MORU_SESSION_ID", "").strip():
+        return ""
+    try:
+        from agent_mailbox_hook import deliver_targeted_for_stop
+
+        return deliver_targeted_for_stop(payload, runtime)
+    except Exception:  # noqa: BLE001 - stop mailbox delivery must fail open
+        return ""
+
+
 def gate_enabled() -> bool:
     return os.environ.get("MORU_CLAUDE_STOP_GATE", "").strip() != "0"
 
@@ -350,6 +362,8 @@ def decide(payload: dict) -> int:
     if not session_id:
         return allow()
     runtime = _stop_runtime()
+    if reason := _targeted_mailbox_reason(payload, runtime):
+        return block(reason)
     from agent_mailbox_task import continuation_reason
     reason = continuation_reason(payload, runtime)
     if reason:
@@ -407,7 +421,7 @@ def main() -> int:
 def _acknowledge_mailbox(payload: dict) -> None:
     """Commit mailbox messages this turn was shown; never affects the verdict."""
     runtime = _stop_runtime()
-    if runtime not in {"claude", "codex"}:
+    if runtime not in {"claude", "codex", "antigravity"}:
         return
     try:
         from agent_mailbox_hook import acknowledge

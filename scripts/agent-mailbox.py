@@ -24,8 +24,9 @@ def main() -> int:
     send.add_argument("--rules", type=Path, default=_DEFAULT_RULES)
     send.add_argument("--evidence", type=Path, help="Explicit execution handoff; requires a valid parent capsule.")
     send.add_argument("--to", required=True, choices=_RUNTIMES)
+    send.add_argument("--to-moru-session", default="", help="Target one Moru terminal session id (MORU_SESSION_ID).")
     send.add_argument("--sender", default="")
-    send.add_argument("--kind", choices=("opinion", "review", "task"), default="review")
+    send.add_argument("--kind", choices=("opinion", "review", "task", "result"), default="review")
     send.add_argument("--ttl-seconds", type=int, default=24 * 60 * 60)
     send.add_argument("--json", action="store_true")
 
@@ -55,6 +56,7 @@ def main() -> int:
                 ttl_seconds=args.ttl_seconds,
                 evidence_path=args.evidence,
                 sender=args.sender,
+                moru_session_id=args.to_moru_session or None,
             )
             _print_send(result, args.json)
         elif args.command == "receive":
