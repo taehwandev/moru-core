@@ -3,13 +3,17 @@
 //! callers/tests: resume child; PATH/errno/FD process parity and byte-path unit tests.
 //! Reference: CPython v3.9.6 Modules/_posixsubprocess.c child_exec search loop.
 use std::{
-    ffi::{CString, OsStr},
+    env,
+    ffi::{CString, OsStr, OsString},
     fs, io,
     os::unix::{ffi::OsStrExt, process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command},
     ptr,
 };
+
+const MORU_INSTALL_HINT: &str = "Install moru to start workers with the Moru Core harness: \
+    see https://github.com/getmoru/moru-cli (README, Quick Start).";
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
@@ -24,19 +28,41 @@ pub(crate) struct CardResumeExec;
 
 impl CardResumeExec {
     pub(crate) fn spawn(project: &Path, session: &str) -> io::Result<Child> {
-        let path =
-            std::env::var_os("PATH").unwrap_or_else(|| env!("MORU_PYTHON_DEFAULT_PATH").into());
-        let candidates = Self::candidates(&path)?;
-        let program = CString::new("codex").unwrap();
+        let explicit = env::var_os("MORU_CLI_BIN");
+        let home = env::var_os("HOME");
+        let path = env::var_os("PATH");
+        Self::spawn_with_env(
+            project,
+            session,
+            explicit.as_deref(),
+            home.as_deref(),
+            path.as_deref(),
+        )
+    }
+
+    pub(crate) fn spawn_with_env(
+        project: &Path,
+        session: &str,
+        explicit: Option<&OsStr>,
+        home: Option<&OsStr>,
+        path: Option<&OsStr>,
+    ) -> io::Result<Child> {
+        let launcher = Self::resolve_launcher(explicit, home, path)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, MORU_INSTALL_HINT))?;
+        let program = CString::new(launcher.as_os_str().as_bytes())
+            .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+        let runtime = CString::new("codex").unwrap();
+        let harness = CString::new("--harness").unwrap();
+        let separator = CString::new("--").unwrap();
         let action = CString::new("resume").unwrap();
         let session =
             CString::new(session).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
         // The input reader is joined before this call. Snapshot while the parent
         // descriptor table is quiescent; Rust creates its error pipe afterwards.
         let descriptors = Self::descriptors()?;
-        let mut command = Command::new("codex");
+        let mut command = Command::new(&launcher);
         command
-            .arg("resume")
+            .args(["codex", "--harness", "--", "resume"])
             .arg(OsStr::from_bytes(session.as_bytes()))
             .current_dir(project);
         unsafe {
@@ -56,44 +82,86 @@ impl CardResumeExec {
                 }
                 let argv = [
                     program.as_ptr(),
+                    runtime.as_ptr(),
+                    harness.as_ptr(),
+                    separator.as_ptr(),
                     action.as_ptr(),
                     session.as_ptr(),
                     ptr::null(),
                 ];
                 let environment = Self::environment();
-                let mut first = 0;
-                let mut last = libc::ENOENT;
-                for candidate in &candidates {
-                    libc::execve(candidate.as_ptr(), argv.as_ptr(), environment);
-                    last = Self::errno();
-                    if first == 0 && last != libc::ENOENT && last != libc::ENOTDIR {
-                        first = last;
-                    }
-                }
+                libc::execve(program.as_ptr(), argv.as_ptr(), environment);
                 // Always fail on return: std's execvp (including implicit shell
-                // handling of ENOEXEC) must never run after this search.
-                Err(io::Error::from_raw_os_error(if first != 0 {
-                    first
-                } else {
-                    last
-                }))
+                // handling of ENOEXEC) must never run.
+                Err(io::Error::from_raw_os_error(Self::errno()))
             });
         }
         command.spawn()
     }
 
-    fn candidates(path: &OsStr) -> io::Result<Vec<CString>> {
-        path.as_bytes()
-            .split(|byte| *byte == b':')
-            .map(|directory| {
-                let mut candidate = directory.to_vec();
-                if !candidate.is_empty() && !candidate.ends_with(b"/") {
-                    candidate.push(b'/');
+    pub(crate) fn resolve_launcher(
+        explicit: Option<&OsStr>,
+        home: Option<&OsStr>,
+        path: Option<&OsStr>,
+    ) -> Option<PathBuf> {
+        if let Some(raw) = explicit {
+            let trimmed = Self::trim_os_str(raw);
+            if !trimmed.is_empty() {
+                let candidate = PathBuf::from(&trimmed);
+                if Self::is_runnable(&candidate) {
+                    return Some(fs::canonicalize(&candidate).unwrap_or(candidate));
                 }
-                candidate.extend_from_slice(b"codex");
-                CString::new(candidate).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))
-            })
-            .collect()
+            }
+        }
+        if let Some(home) = home.filter(|value| !value.is_empty()) {
+            let local = Path::new(home).join(".local").join("bin").join("moru");
+            if Self::is_runnable(&local) {
+                return Some(fs::canonicalize(&local).unwrap_or(local));
+            }
+        }
+        let path = path.filter(|value| !value.is_empty())?;
+        for directory in path.as_bytes().split(|byte| *byte == b':') {
+            let mut candidate = directory.to_vec();
+            if !candidate.is_empty() && !candidate.ends_with(b"/") {
+                candidate.push(b'/');
+            }
+            candidate.extend_from_slice(b"moru");
+            let candidate = PathBuf::from(OsStr::from_bytes(&candidate));
+            if Self::is_runnable(&candidate) {
+                return Some(fs::canonicalize(&candidate).unwrap_or(candidate));
+            }
+        }
+        None
+    }
+
+    fn trim_os_str(value: &OsStr) -> OsString {
+        if let Some(text) = value.to_str() {
+            return OsString::from(text.trim());
+        }
+        let bytes = value.as_bytes();
+        let start = bytes
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .unwrap_or(bytes.len());
+        let end = bytes
+            .iter()
+            .rposition(|byte| !byte.is_ascii_whitespace())
+            .map(|index| index + 1)
+            .unwrap_or(start);
+        OsStr::from_bytes(&bytes[start..end]).to_os_string()
+    }
+
+    fn is_runnable(candidate: &Path) -> bool {
+        let Ok(metadata) = fs::metadata(candidate) else {
+            return false;
+        };
+        if !metadata.is_file() {
+            return false;
+        }
+        let Ok(path) = CString::new(candidate.as_os_str().as_bytes()) else {
+            return false;
+        };
+        unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
     }
 
     fn descriptors() -> io::Result<Vec<libc::c_int>> {
