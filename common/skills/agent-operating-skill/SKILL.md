@@ -83,8 +83,8 @@ Parallel slices: one worktree and `start` each; when merged, remove it and
 
 ## Execution Round Trips
 
-Batch independent reads and ready gates. Act once prerequisites pass. Surface
-blockers affecting the next action. Sequence dependent mutations and approvals.
+Batch independent reads and ready gates. Launch a new CLI worker in its checkout
+via `moru <runtime> --harness -- …`. Report blockers and sequence dependent actions.
 
 Settled installs/procedures may use a same-model `low` native worker per
 `references/runtime-collaboration.md` when worth coordinating; keep short commands

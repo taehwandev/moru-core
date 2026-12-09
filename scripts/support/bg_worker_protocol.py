@@ -7,8 +7,7 @@ callers/tests: scripts/support/bg_worker.py, scripts/agent_lab_worker.py, suppor
 tests/test_agent_lab_worker.py, tests/test_bg_worker_moru_launcher.py;
 verification: python3 -m unittest tests.test_agent_lab_worker tests.test_bg_worker_moru_launcher.
 
-Workers start through the `moru` launcher (`moru <runtime> -- <runtime args>`) when it resolves, else the runtime
-binary directly with the same arguments.
+Managed workers require the `moru` launcher. A deliberate runtime binary override is a raw launch.
 """
 
 from __future__ import annotations
@@ -22,8 +21,8 @@ from pathlib import Path
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
 MORU_INSTALL_HINT = (
-    "install moru (the Moru launcher) to start workers with the Moru Core harness: "
-    "see https://github.com/getmoru/moru-cli (README, Quick Start); starting the runtime directly for now."
+    "Install moru to start workers with the Moru Core harness: "
+    "see https://github.com/getmoru/moru-cli (README, Quick Start)."
 )
 
 
@@ -46,6 +45,13 @@ def moru_launcher(environ: dict[str, str] | None = None) -> str | None:
 
     env = os.environ if environ is None else environ
     return _resolve_launcher(env.get("MORU_CLI_BIN", "").strip(), env.get("HOME", ""), env.get("PATH", ""))
+
+
+def require_moru_launcher(environ: dict[str, str] | None = None) -> str:
+    launcher = moru_launcher(environ)
+    if not launcher:
+        raise FileNotFoundError(MORU_INSTALL_HINT)
+    return str(Path(launcher).resolve())
 
 
 def clip(text: str, limit: int) -> str:
@@ -77,16 +83,14 @@ def build_command(
     conversation_id: str | None = None,
     environ: dict[str, str] | None = None,
 ) -> tuple[list[str], str | None]:
-    """The worker's argv: `moru <runtime> --` + the runtime's own arguments when the launcher is installed, else the
-    runtime binary itself with the same arguments. An explicit MORU_WORKER_BIN_<RUNTIME> runs that binary directly."""
+    """Keep the runtime arguments intact and require the harness for managed launches."""
 
     env = os.environ if environ is None else environ
     override = env.get(f"MORU_WORKER_BIN_{runtime.upper()}", "").strip()
     cmd, stdin_text = _runtime_command(runtime, prompt, model=model, conversation_id=conversation_id)
-    launcher = None if override else moru_launcher(env)
-    if launcher:
-        return [launcher, runtime, "--", *cmd[1:]], stdin_text
-    return [override or runtime, *cmd[1:]], stdin_text
+    if override:
+        return [override, *cmd[1:]], stdin_text
+    return [require_moru_launcher(env), runtime, "--harness", "--", *cmd[1:]], stdin_text
 
 
 def _runtime_command(

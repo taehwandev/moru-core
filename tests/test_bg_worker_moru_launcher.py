@@ -1,12 +1,10 @@
-"""Background workers start through the `moru` launcher, falling back to the runtime binary."""
+"""Managed background workers require and request the Moru harness."""
 
 from __future__ import annotations
 
-import io
 import stat
 import tempfile
 import unittest
-from contextlib import redirect_stderr
 from pathlib import Path
 
 from scripts import agent_lab_worker as worker
@@ -33,13 +31,13 @@ class MoruLauncherCommandTests(unittest.TestCase):
 
     def _pair(self, runtime: str, **kwargs: object) -> tuple[tuple[list[str], str | None], tuple[list[str], str | None]]:
         with_moru = protocol.build_command(runtime, "do it", environ={"MORU_CLI_BIN": str(self.moru)}, **kwargs)
-        direct = protocol.build_command(runtime, "do it", environ={}, **kwargs)
+        direct = protocol.build_command(runtime, "do it", environ={f"MORU_WORKER_BIN_{runtime.upper()}": runtime}, **kwargs)
         return with_moru, direct
 
     def _assert_wrapped(self, runtime: str, **kwargs: object) -> None:
         (wrapped, wrapped_stdin), (direct, direct_stdin) = self._pair(runtime, **kwargs)
         self.assertEqual(direct[0], runtime)
-        self.assertEqual(wrapped, [str(self.moru), runtime, "--", *direct[1:]])
+        self.assertEqual(wrapped, [str(self.moru.resolve()), runtime, "--harness", "--", *direct[1:]])
         self.assertEqual(wrapped_stdin, direct_stdin)
 
     def test_claude_starts_and_resumes_through_moru(self) -> None:
@@ -53,7 +51,7 @@ class MoruLauncherCommandTests(unittest.TestCase):
         self._assert_wrapped("codex", model="gpt-x")
         self._assert_wrapped("codex", conversation_id="c-1")
         (cmd, _), _ = self._pair("codex", conversation_id="c-1")
-        self.assertEqual(cmd[3:6], ["exec", "resume", "--json"])
+        self.assertEqual(cmd[4:7], ["exec", "resume", "--json"])
 
     def test_agy_starts_through_moru_with_the_prompt_in_argv(self) -> None:
         self._assert_wrapped("agy", conversation_id="g-1")
@@ -87,15 +85,14 @@ class MoruLauncherCommandTests(unittest.TestCase):
         self.assertEqual(protocol.resume_command("codex", "c1", str(self.moru)), "moru codex -- resume c1")
         self.assertEqual(protocol.resume_command("claude", "c1"), "claude --resume c1")
 
-    def test_a_missing_launcher_gives_one_hint_and_still_starts(self) -> None:
-        err = io.StringIO()
-        with redirect_stderr(err):
-            worker.hint_without_launcher("claude", {"HOME": str(self.root / "none"), "PATH": str(self.root / "none")})
-        self.assertEqual(err.getvalue().count("install moru"), 1)
-        err = io.StringIO()
-        with redirect_stderr(err):
-            worker.hint_without_launcher("claude", {"MORU_CLI_BIN": str(self.moru)})
-        self.assertEqual(err.getvalue(), "")
+    def test_missing_launcher_blocks_managed_starts_and_resumes_for_every_runtime(self) -> None:
+        for runtime in protocol.RUNTIMES:
+            with self.subTest(runtime=runtime):
+                with self.assertRaisesRegex(FileNotFoundError, "Install moru"):
+                    worker.validate_background_launcher(runtime, {})
+                for session in (None, "existing"):
+                    with self.assertRaisesRegex(FileNotFoundError, "Install moru"):
+                        protocol.build_command(runtime, "do it", conversation_id=session, environ={})
 
 
 if __name__ == "__main__":

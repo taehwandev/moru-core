@@ -39,6 +39,12 @@ _AGENT_TURN = re.compile(
     r"|(?:^|[\s;(&|/`])grok\b[^;&|\n]*?\s(?:-p|--single|--prompt-file|--prompt-json)\b"
     r"|(?:^|[\s;(&|/`])codex\s+exec\b"
 )
+_RAW_AGENT = re.compile(
+    r"(?:^|[;|&()\n])\s*(?:(?:exec|nohup|setsid|env|command|time|then|do)\s+"
+    r"|timeout\s+\S+\s+|[A-Za-z_]\w*=[^\s;&|]*\s+)*"
+    r"(?:[^\s;&|()'\"/]+/|/)*(claude|codex|agy(?:-real)?|grok)(?=\s|$|[;&|)])"
+    r"(?!\s+(?:--help|-h|--version|-V|execpolicy)(?:\s|$|[;&|)]))"
+)
 # Sent to the background: nohup/setsid/disown, or a single `&` (not `&&`) ending a command.
 _BACKGROUND = re.compile(r"\b(?:nohup|setsid|disown)\b|(?<!&)&(?!&)\s*(?:$|[);\n]|\s)")
 # Quoted text and here-document bodies are data (a script, a message, a file being written), not commands -- unless
@@ -64,7 +70,7 @@ def _shell_text(command: str) -> str:
     return _QUOTED.sub("''", _HEREDOC.sub("<<DATA\n", command))
 
 
-def _scripts_run_agents(command: str, cwd: Path) -> bool:
+def _scripts_run_agents(command: str, cwd: Path, pattern: re.Pattern = _AGENT_TURN) -> bool:
     """True when a script file this command runs contains an agent CLI turn (read up to 64 KiB, text only)."""
 
     for match in _SCRIPT_RUN.finditer(command):
@@ -80,7 +86,7 @@ def _scripts_run_agents(command: str, cwd: Path) -> bool:
             continue
         if b"\0" in data:
             continue
-        if _AGENT_TURN.search(_shell_text(data.decode("utf-8", "replace"))):
+        if pattern.search(_shell_text(data.decode("utf-8", "replace"))):
             return True
     return False
 
@@ -118,6 +124,16 @@ def denial(
 ) -> str | None:
     """The reason to refuse this call, or None when it may run as asked."""
 
+    working_dir = cwd or Path.cwd()
+    command = _shell_text(str(tool_input.get("command") or "")) if tool_name == "Bash" else ""
+    if command and environ.get("MORU_HARNESS_MODE") == "injected" and (
+        _RAW_AGENT.search(command) or _scripts_run_agents(command, working_dir, _RAW_AGENT)
+    ):
+        return (
+            "Start the agent through the Moru launcher in the target checkout: "
+            "`moru <claude|codex|agy|grok> --harness -- <runtime args>`. "
+            "Use the existing Moru session handoff when continuing an open worker."
+        )
     if not applies(environ):
         return None
     if tool_name in AGY_SUBAGENT_TOOLS:
@@ -134,11 +150,10 @@ def denial(
         return _message("A Workflow run of subagents" if tool_name == "Workflow" else f"A {tool_name} subagent")
     if tool_name != "Bash":
         return None
-    command = _shell_text(str(tool_input.get("command") or ""))
     if not (tool_input.get("run_in_background") is True or _BACKGROUND.search(command)):
         return None
     if _AGENT_TURN.search(command):
         return _message("A background agent CLI run")
-    if _scripts_run_agents(command, cwd or Path.cwd()):
+    if _scripts_run_agents(command, working_dir):
         return _message("A background script that runs an agent CLI")
     return None

@@ -33,11 +33,11 @@ from pathlib import Path
 
 if __package__:
     from .support import bg_worker
-    from .support.bg_worker_protocol import MORU_INSTALL_HINT, moru_launcher
+    from .support.bg_worker_protocol import moru_launcher, require_moru_launcher
     from .support.native_probe_transport import NativeProbe
 else:
     from support import bg_worker
-    from support.bg_worker_protocol import MORU_INSTALL_HINT, moru_launcher
+    from support.bg_worker_protocol import moru_launcher, require_moru_launcher
     from support.native_probe_transport import NativeProbe
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
@@ -444,12 +444,9 @@ def wait(context: dict[str, str], run_id: str, timeout: float, sleep=time.sleep,
     raise WorkerError(f"No answer within {int(timeout)} seconds; the worker keeps working (run wait again).")
 
 
-def hint_without_launcher(runtime: str, environ: dict[str, str]) -> None:
-    """One stderr line when a background worker starts its runtime directly because `moru` is not installed; the
-    launch itself goes on."""
-
-    if not environ.get(f"MORU_WORKER_BIN_{runtime.upper()}", "").strip() and moru_launcher(environ) is None:
-        print(f"moru-hook worker: {MORU_INSTALL_HINT}", file=sys.stderr)
+def validate_background_launcher(runtime: str, environ: dict[str, str]) -> None:
+    if not environ.get(f"MORU_WORKER_BIN_{runtime.upper()}", "").strip():
+        require_moru_launcher(environ)
 
 
 def open_worker(run_id: str, environ: dict[str, str] | None = None) -> dict:
@@ -514,7 +511,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
                 print(json.dumps({"runId": run_id, "runtime": args.runtime, "reused": reused, "once": args.once,
                                   "mode": "visible"}))
             else:
-                hint_without_launcher(args.runtime, env)
+                validate_background_launcher(args.runtime, env)
                 run_id = bg_worker.start(args.runtime, prompt, folder=args.folder, model=args.model, once=args.once,
                                          environ=env)
                 print(json.dumps({"runId": run_id, "runtime": args.runtime, "reused": False, "once": args.once,
@@ -522,7 +519,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
         elif args.action == "send":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
             if bg_worker.is_bg_run(args.run, env):
-                hint_without_launcher(str((bg_worker.status(args.run, environ=env) or {}).get("runtime") or ""), env)
+                validate_background_launcher(str((bg_worker.status(args.run, environ=env) or {}).get("runtime") or ""), env)
                 run_id = bg_worker.send(args.run, prompt, environ=env)
                 print(json.dumps({"runId": run_id, "sent": True, "mode": "background"}))
             else:

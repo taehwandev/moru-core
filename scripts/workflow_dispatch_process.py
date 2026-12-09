@@ -93,7 +93,7 @@ def _guardian_command(guardian, path, command, environment, state):
             if plan is not None else legacy)
 
 
-def run_worker(command, *, env, stdout, project, task, execution_key=None, before_start=None):
+def run_worker(command, *, env, stdout, project, task, execution_key=None, before_start=None, working_dir=None):
     if not owns_task(project, task):
         return subprocess.CompletedProcess(command, 130)
     payload = json.dumps({'command': command, 'env': dict(env)}).encode() + b'\n'
@@ -107,7 +107,7 @@ def run_worker(command, *, env, stdout, project, task, execution_key=None, befor
         guardian = Path(__file__).with_name('workflow_dispatch_guardian.py')
         proc = subprocess.Popen(_guardian_command(guardian, path, command, env, state),
             stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.STDOUT,
-            pass_fds=(lock,), close_fds=True, start_new_session=True)
+            pass_fds=(lock,), close_fds=True, start_new_session=True, cwd=working_dir)
         try:
             proc.stdin.write(payload)
             proc.stdin.flush()  # Keep the only write end alive until exit/cancel.

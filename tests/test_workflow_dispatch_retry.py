@@ -28,12 +28,14 @@ class DispatchRetryTests(unittest.TestCase):
             manifest = {"execution_mode": "child", "handoff_state": {}, "work_profile": {},
                         "command": "task", "request": "review", "work_kind": "analysis",
                         "project": str(project), "sandbox_mode": "read-only"}
-            with patch("workflow_dispatch_launch.prepare_launch_handoff", return_value=prepared):
+            with (patch("workflow_dispatch_launch.prepare_launch_handoff", return_value=prepared),
+                  patch("workflow_dispatch_launch.require_moru_launcher",
+                        return_value=str(project / "missing-worker"))):
                 with self.assertRaisesRegex(RuntimeError, "Unable to start the delegated Codex worker"):
                     execute_dispatch_manifest(
                         manifest, runner=None, execution_capsule_state=lambda *a, **k: {},
                         isolated_worker_evidence=lambda *a, **k: project,
-                        codex_argv=lambda *a, **k: [str(project / "missing-worker")],
+                        codex_argv=lambda *a, **k: ["codex", "exec", "review"],
                         build_handoff_prompt=lambda *a, **k: "review")
             self.assertEqual("failed", self.latest(project)["state"])
             packet = json.loads(Path(worker_output_paths(prepared)["result_path"]).read_text())

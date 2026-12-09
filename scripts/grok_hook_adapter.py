@@ -228,11 +228,14 @@ def pre_tool(payload: dict) -> dict:
     mapped = claude_tool(name, tool_input)
     if mapped is not None:
         from moru_project_leader import denial as project_leader_denial
+        from moru_visible_workers import denial as worker_launch_denial
 
         cwd = workspace(payload)
-        leader = project_leader_denial(mapped[0], mapped[1], os.environ, Path(cwd) if cwd else None)
-        if leader:
-            return {"decision": "deny", "reason": leader}
+        workdir = Path(cwd) if cwd else None
+        for rule in (project_leader_denial, worker_launch_denial):
+            reason = rule(mapped[0], mapped[1], os.environ, workdir)
+            if reason:
+                return {"decision": "deny", "reason": reason}
     decision, reason = gate_verdict(payload, name, tool_input)
     if decision in {"deny", "ask"}:
         if os.environ.get("MORU_GROK_GATE", "").strip().lower() == "strict":

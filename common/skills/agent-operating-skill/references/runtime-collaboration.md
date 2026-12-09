@@ -134,10 +134,19 @@ blocking; Moru cannot clear or override it on the user's behalf.
 
 ## Compact Worker Transport And Return Contract
 
+Launch a new Moru-managed CLI session from the intended checkout using
+`moru <claude|codex|agy|grok> --harness -- <runtime args>`. For an interactive
+session, use `moru <runtime>`. A noninteractive worker launch must stop if the
+launcher is missing. A direct runtime override is an explicit raw session and
+must never be selected automatically by managed dispatch. Inherit the existing
+harness for native child calls. Send a follow-up to its selected existing
+session through Moru, without opening another CLI.
+
 When a ready and valid handoff capsule is provided, the worker must use the
 bounded handoff view and must not re-read parent `preflight.json`,
 `gate-evidence.json`, `AGENTS.md`, `SKILL.md`, or `required_docs`. When invoking
-a CLI worker (`codex exec`, `claude -p`, or `workflow.py dispatch --execute`),
+a CLI worker (`moru codex --harness -- exec`, `moru claude --harness -- -p`, or
+`workflow.py dispatch --execute`),
 spool intermediate worker `stdout`/`stderr` to a run-local log file
 (`worker-stream.log`) and capture the final message separately (`codex exec -o
 <last-message-file> ... > <stream-log> 2>&1`) so intermediate tool transcripts

@@ -17,6 +17,7 @@ from agent_gate_evidence import gate_evidence_path_for_preflight
 from agent_run_registry import latest_run_id
 from agent_ipc import emit_event, emit_heartbeat, emit_worker_failure, emit_worker_result
 from agent_scheduler import claim_task, choose_capacity, enqueue_task, heartbeat_task, retry_task, resume_task, transition_task
+from support.bg_worker_protocol import require_moru_launcher
 from support.global_state import project_state_dir_target
 from support.native_probe_transport import NativeProbe
 from agent_worker_evidence import create_worker_reservation, worker_reservation_matches
@@ -72,6 +73,7 @@ def execute_dispatch_manifest(
     profile = manifest.get("work_profile")
     if not isinstance(handoff, Mapping) or not isinstance(profile, Mapping):
         raise ValueError("Dispatch manifest is missing handoff state or work profile")
+    launcher = require_moru_launcher() if runner is None else None
     project = Path(str(manifest["project"])).resolve()
     worker_checkout = None
     if manifest.get("worker_owned_verification") is True:
@@ -149,7 +151,7 @@ def execute_dispatch_manifest(
 
     try:
         return _run_scheduled_worker(
-            argv,
+            [launcher, "codex", "--harness", "--", *argv[1:]],
             lambda command: _run_spooled_worker(command, prepared, task_context["task"], worktree_path, project=project),
             project,
             scheduler_task,
@@ -166,9 +168,12 @@ def _run_spooled_worker(command, prepared, task, worktree_path, *, project):
     with open(stream_log_path, "a", encoding="utf-8") as stream_log:
         offset = stream_log.buffer.tell()
         try:
+            working_dir = Path(worktree_path) if worktree_path else project
             environment = worker_environment(prepared, task, worktree_path=worktree_path)
+            environment["MORU_PROJECT_ROOT"] = str(working_dir)
             proc = run_worker(command, env=environment, stdout=stream_log,
                               project=project, task=task,
+                              working_dir=working_dir,
                               execution_key=str(Path(worker_output_paths(prepared)["result_path"]).resolve()),
                               before_start=lambda: prepare_worker_output_dir(prepared, clear_stale=True))
         except OSError as error:

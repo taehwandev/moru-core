@@ -20,10 +20,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__:
-    from .bg_worker_protocol import (MORU_INSTALL_HINT, RUNTIMES, build_command, clip, moru_launcher, parse_stream_line,
+    from .bg_worker_protocol import (RUNTIMES, build_command, clip, parse_stream_line,
                                      resume_command)
 else:
-    from bg_worker_protocol import (MORU_INSTALL_HINT, RUNTIMES, build_command, clip, moru_launcher, parse_stream_line,
+    from bg_worker_protocol import (RUNTIMES, build_command, clip, parse_stream_line,
                                     resume_command)
 
 BG_PREFIX = "bgw-"
@@ -36,6 +36,7 @@ _PARENT_SESSION_ENV = (
     "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_CHILD_SESSION",
     "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_EXECPATH",
     "MORU_SESSION_TOKEN",
+    "MORU_PROJECT_ROOT",
 )
 
 
@@ -230,9 +231,8 @@ def _execute_turn(run_id: str) -> int:
 
     try:
         cmd, stdin_text = build_command(runtime, prompt, model=doc.get("model"), conversation_id=conversation_id)
-        doc["launcher"] = cmd[0] if len(cmd) > 2 and cmd[1:3] == [runtime, "--"] else None
-        if doc["launcher"] is None and moru_launcher() is None:
-            doc["hint"] = MORU_INSTALL_HINT
+        doc["launcher"] = cmd[0] if cmd[1:4] == [runtime, "--harness", "--"] else None
+        doc.pop("hint", None)
         # stderr goes to a file: an undrained pipe would block the runtime while stdout is still being read.
         stderr_file = (folder_path / "stderr.log").open("w+", encoding="utf-8")
         proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

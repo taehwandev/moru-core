@@ -269,6 +269,9 @@ def routed_areas(route: dict) -> set[str]:
 class WorkflowDispatchTests(unittest.TestCase):
     def setUp(self) -> None:
         self._old_state_home = os.environ.get("MORU_STATE_HOME")
+        launcher = patch("workflow_dispatch_launch.require_moru_launcher", return_value="/fixture/moru")
+        launcher.start()
+        self.addCleanup(launcher.stop)
 
     def tearDown(self) -> None:
         if self._old_state_home is None:
@@ -651,6 +654,9 @@ class WorkflowDispatchTests(unittest.TestCase):
         # Isolation binds the worker to a real git worktree, not the shared checkout.
         self.assertTrue(environment["MORU_WORKER_WORKTREE"].endswith(manifest["worktree_path"].rsplit("/", 1)[-1]))
         launched_argv = launch.call_args.args[0]
+        self.assertEqual(["/fixture/moru", "codex", "--harness", "--", "exec"], launched_argv[:5])
+        self.assertEqual(Path(manifest["worktree_path"]), launch.call_args.kwargs["working_dir"])
+        self.assertEqual(manifest["worktree_path"], environment["MORU_PROJECT_ROOT"])
         self.assertEqual(manifest["worktree_path"], launched_argv[launched_argv.index("--cd") + 1])
         self.assertNotIn("--skip-git-repo-check", launched_argv)
         self.assertIn(
@@ -973,7 +979,7 @@ class WorkflowDispatchTests(unittest.TestCase):
                 ]
             )
 
-            with patch("workflow.execute_dispatch_manifest", return_value=23) as execute:
+            with patch("workflow_dispatch.execute_dispatch_manifest", return_value=23) as execute:
                 self.assertEqual(23, print_dispatch(args))
 
         execute.assert_called_once()
@@ -986,8 +992,8 @@ class WorkflowDispatchTests(unittest.TestCase):
                 "--parent-model", "gpt-6.1-sol", "--parent-reasoning-effort", "high",
                 "--parent-sandbox-mode", "workspace-write",
             ])
-            with patch("workflow.build_dispatch_manifest", return_value={"execution_mode": "native"}) as build:
-                with patch("workflow.print_dispatch_manifest"):
+            with patch("workflow_dispatch.build_dispatch_manifest", return_value={"execution_mode": "native"}) as build:
+                with patch("workflow_dispatch.print_dispatch_manifest"):
                     self.assertEqual(0, print_dispatch(args))
             self.assertEqual("mechanical", build.call_args.kwargs["execution_phase"])
             self.assertEqual("gpt-6.1-sol", build.call_args.kwargs["parent_model"])
@@ -1016,7 +1022,7 @@ class WorkflowDispatchTests(unittest.TestCase):
             stdout = io.StringIO()
             with (
                 patch(
-                    "workflow.finalize_worker_worktree",
+                    "agent_worktree_integration.finalize_worker_worktree",
                     return_value=finalization,
                 ) as finalize,
                 redirect_stdout(stdout),
@@ -1051,7 +1057,7 @@ class WorkflowDispatchTests(unittest.TestCase):
             ]
         )
 
-        with patch("workflow.execute_dispatch_manifest") as execute:
+        with patch("workflow_dispatch.execute_dispatch_manifest") as execute:
             self.assertEqual(2, _print_dispatch(args))
 
         execute.assert_not_called()
@@ -1129,8 +1135,8 @@ class WorkflowDispatchTests(unittest.TestCase):
                 ]
             )
 
-            with patch("workflow.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
-                with patch("workflow.execute_dispatch_manifest", return_value=0):
+            with patch("workflow_dispatch.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
+                with patch("workflow_dispatch.execute_dispatch_manifest", return_value=0):
                     self.assertEqual(0, print_dispatch(args))
 
             self.assertEqual(parent_route, build.call_args.kwargs["route"])
@@ -1179,8 +1185,8 @@ class WorkflowDispatchTests(unittest.TestCase):
                 ]
             )
 
-            with patch("workflow.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
-                with patch("workflow.execute_dispatch_manifest", return_value=0):
+            with patch("workflow_dispatch.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
+                with patch("workflow_dispatch.execute_dispatch_manifest", return_value=0):
                     self.assertEqual(0, print_dispatch(args))
 
             self.assertFalse(build.call_args.kwargs["parent_context_reusable"])
@@ -1235,7 +1241,7 @@ class WorkflowDispatchTests(unittest.TestCase):
                 ]
             )
 
-            with patch("workflow.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
+            with patch("workflow_dispatch.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
                 self.assertEqual(0, print_dispatch(args))
 
             self.assertFalse(build.call_args.kwargs["parent_context_reusable"])
@@ -1289,7 +1295,7 @@ class WorkflowDispatchTests(unittest.TestCase):
                 ]
             )
 
-            with patch("workflow.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
+            with patch("workflow_dispatch.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
                 self.assertEqual(0, print_dispatch(args))
 
             self.assertFalse(build.call_args.kwargs["parent_context_reusable"])
@@ -1352,12 +1358,12 @@ class WorkflowDispatchTests(unittest.TestCase):
                     ]
                 )
 
-            with patch("workflow.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
+            with patch("workflow_dispatch.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
                 self.assertEqual(0, print_dispatch(dispatch_args(request, classification)))
             self.assertTrue(build.call_args.kwargs["parent_context_reusable"])
             self.assertEqual(parent_route, build.call_args.kwargs["route"])
 
-            with patch("workflow.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
+            with patch("workflow_dispatch.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
                 self.assertEqual(
                     0,
                     print_dispatch(
@@ -1373,7 +1379,7 @@ class WorkflowDispatchTests(unittest.TestCase):
             )
 
             different_evidence = "answered direct question; separate actionable clear-exact setup"
-            with patch("workflow.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
+            with patch("workflow_dispatch.build_dispatch_manifest", return_value={"execution_mode": "child"}) as build:
                 self.assertEqual(0, print_dispatch(dispatch_args(request, different_evidence)))
             self.assertFalse(build.call_args.kwargs["parent_context_reusable"])
 
@@ -1531,6 +1537,25 @@ class _SchedulerFailureOnWorktreeBindTestCase(unittest.TestCase):
         "invalidation_reasons": ["stale"],
         "phase": "ready",
     }
+
+    def setUp(self) -> None:
+        launcher = patch("workflow_dispatch_launch.require_moru_launcher", return_value="/fixture/moru")
+        launcher.start()
+        self.addCleanup(launcher.stop)
+
+    def test_missing_moru_launcher_stops_before_creating_worker_state(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project = Path(temp_dir) / "project"
+            _init_git_repo(project)
+            manifest = build_dispatch_manifest(
+                "feature", "Implement the planned change", project,
+                route={"required_docs": [], "gates": []}, isolation_required=True)
+            with patch("workflow_dispatch_launch.require_moru_launcher",
+                       side_effect=FileNotFoundError("Install moru")):
+                with self.assertRaisesRegex(FileNotFoundError, "Install moru"):
+                    execute_dispatch_manifest(manifest)
+            self.assertFalse((project / ".moru" / "scheduler.json").exists())
+            self.assertFalse(Path(manifest["worktree_path"]).exists())
 
     def test_bind_failure_transitions_task_to_failed_and_propagates(self) -> None:
         from agent_worktree_session import WorktreeSessionError

@@ -152,7 +152,7 @@ class DispatchVerificationTests(unittest.TestCase):
 
                 def argv(*args, output_last_message, **kwargs):
                     self.assertIn(selector, args[3])
-                    return [str(output_last_message)]
+                    return ["codex", "exec", "-o", str(output_last_message)]
 
                 def process(command, *, env, **kwargs):
                     self.assertEqual(str(child), env['MORU_WORKER_WORKTREE'])
@@ -167,10 +167,12 @@ class DispatchVerificationTests(unittest.TestCase):
                         self.assertEqual(0, worker.run([selector]))
                     if scenario == 'stale':
                         worker.write_test('self.assertTrue(False)')
-                    Path(command[0]).write_text('{"status":"ok"}')
+                    self.assertEqual(["/fixture/moru", "codex", "--harness", "--", "exec"], command[:5])
+                    Path(command[command.index("-o") + 1]).write_text('{"status":"ok"}')
                     return subprocess.CompletedProcess(command, 0)
 
-                with patch('workflow_dispatch_launch.run_worker', side_effect=process):
+                with (patch('workflow_dispatch_launch.run_worker', side_effect=process),
+                      patch('workflow_dispatch_launch.require_moru_launcher', return_value='/fixture/moru')):
                     self.assertEqual(expected, execute_dispatch_manifest(
                         manifest, runner=None, execution_capsule_state=lambda *a, **k: self.fail(
                             "worker-owned verification must not reuse the parent capsule"),

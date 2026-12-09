@@ -595,17 +595,18 @@ class LabWorkerTests(unittest.TestCase):
         # Owner decision 2026-12-08: delegated workers of every runtime run in the background, never asking.
         from scripts.support import bg_worker_protocol
         self.assertTrue({"claude", "codex", "agy"} <= worker.BACKGROUND_RUNTIMES)
-        cmd, _ = bg_worker_protocol.build_command("codex", "do it", environ={})
+        env = {"MORU_WORKER_BIN_CODEX": "codex", "MORU_WORKER_BIN_AGY": "agy"}
+        cmd, _ = bg_worker_protocol.build_command("codex", "do it", environ=env)
         self.assertEqual(cmd[cmd.index("--sandbox") + 1], "danger-full-access")
-        resumed, _ = bg_worker_protocol.build_command("codex", "more", conversation_id="c-1", environ={})
+        resumed, _ = bg_worker_protocol.build_command("codex", "more", conversation_id="c-1", environ=env)
         self.assertIn('sandbox_mode="danger-full-access"', resumed)
-        agy, _ = bg_worker_protocol.build_command("agy", "do it", environ={})
+        agy, _ = bg_worker_protocol.build_command("agy", "do it", environ=env)
         self.assertIn("--dangerously-skip-permissions", agy)
 
     def test_grok_background_worker_runs_with_full_access(self) -> None:
         from scripts.support import bg_worker_protocol
         self.assertIn("grok", worker.BACKGROUND_RUNTIMES)
-        cmd, stdin = bg_worker_protocol.build_command("grok", "do it", environ={})
+        cmd, stdin = bg_worker_protocol.build_command("grok", "do it", environ={"MORU_WORKER_BIN_GROK": "grok"})
         self.assertIn("--always-approve", cmd)
         self.assertEqual(stdin, "do it")
 
@@ -650,9 +651,10 @@ class LabWorkerTests(unittest.TestCase):
     def test_background_claude_worker_runs_with_full_permissions(self) -> None:
         # Without it a headless worker was refused every write outside its folder, with nobody to ask.
         from scripts.support import bg_worker_protocol
-        cmd, _ = bg_worker_protocol.build_command("claude", "do it", environ={})
+        env = {"MORU_WORKER_BIN_CLAUDE": "claude"}
+        cmd, _ = bg_worker_protocol.build_command("claude", "do it", environ=env)
         self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "bypassPermissions")
-        resumed, _ = bg_worker_protocol.build_command("claude", "more", conversation_id="abc-123", environ={})
+        resumed, _ = bg_worker_protocol.build_command("claude", "more", conversation_id="abc-123", environ=env)
         self.assertIn("bypassPermissions", resumed)
 
 

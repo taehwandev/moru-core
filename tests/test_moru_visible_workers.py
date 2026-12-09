@@ -19,6 +19,28 @@ def bash(command: str, background: bool = False) -> dict:
 
 
 class VisibleWorkerRuleTests(unittest.TestCase):
+    def test_managed_workers_require_moru_at_each_nested_shell_boundary(self) -> None:
+        runtimes = ("claude", "codex", "agy", "grok")
+        with tempfile.TemporaryDirectory() as folder:
+            cwd = Path(folder)
+            script = cwd / "nested.sh"
+            for parent in runtimes:
+                env = {"MORU_HARNESS_MODE": "injected", "MORU_PRETOOL_RUNTIME": parent}
+                for child in runtimes:
+                    with self.subTest(parent=parent, child=child):
+                        args = "exec 'check'" if child == "codex" else "-p 'check'"
+                        raw = f"{child} {args}"
+                        wrapped = f"moru {child} --harness -- {args}"
+                        self.assertIn("Moru launcher", denial("Bash", bash(raw), env, cwd))
+                        self.assertIn("Moru launcher", denial("Bash", bash(f"cd . && env X=1 /bin/{raw}"), env, cwd))
+                        self.assertIsNone(denial("Bash", bash(wrapped), env, cwd))
+                        self.assertIsNone(denial("Bash", bash(f"{child} --version"), env, cwd))
+                        self.assertIsNone(denial("Bash", bash(f"echo '{child} -p check'"), env, cwd))
+                        script.write_text(raw + "\n")
+                        self.assertIn("Moru launcher", denial("Bash", bash("sh nested.sh"), env, cwd))
+                        script.write_text(wrapped + "\n")
+                        self.assertIsNone(denial("Bash", bash("sh nested.sh"), env, cwd))
+
     def test_hidden_agents_are_refused_inside_a_moru_session(self) -> None:
         for tool, tool_input in [
             ("Agent", {"prompt": "review"}),

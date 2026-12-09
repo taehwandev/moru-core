@@ -61,6 +61,13 @@ class HomeCase(unittest.TestCase):
 
 
 class ToolTranslationTests(HomeCase):
+    def test_grok_refuses_a_raw_agy_child_even_with_the_advisory_gate(self):
+        with patch.dict(os.environ, {"MORU_HARNESS_MODE": "injected", "MORU_GROK_GATE": ""}):
+            with patch.object(adapter, "run_script", side_effect=AssertionError("must stop before shared dispatch")):
+                verdict = adapter.pre_tool(pre_tool_payload("run_terminal_command", {"command": "agy -p review"}))
+        self.assertEqual("deny", verdict["decision"])
+        self.assertIn("Moru launcher", verdict["reason"])
+
     def test_grok_tools_map_to_claude_shapes(self):
         self.assertEqual(("Bash", {"command": "cat hello.txt"}),
                          adapter.claude_tool("run_terminal_command", {"command": "cat hello.txt", "description": "x"}))
