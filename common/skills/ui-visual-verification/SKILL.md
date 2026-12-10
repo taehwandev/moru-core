@@ -5,6 +5,8 @@ keyflow_id: sys_common_ui_visual_verification_md_skill
 status: stable
 type: ai-generated
 required_contract: core
+requires:
+  - common/skills/minimal-visual-design/SKILL.md
 metadata:
   internal: true
 ---

@@ -90,10 +90,12 @@ class Web3DReadingTests(unittest.TestCase):
                            surface_paths=["scripts/workflow_route.py"])
         self.assertNotIn(SKILL, route["required_docs"])
 
-    def test_quality_companion_does_not_force_a_quiet_aesthetic(self):
+    def test_quality_companion_requires_the_visual_baseline(self):
+        # The baseline is mandatory for UI; its Stop If drops the quiet
+        # restraint for expressive work but keeps tells and the detail pass.
         route = self.route(FIRST_REQUEST)
         self.assertFalse(route["missing"])
-        self.assertNotIn("common/skills/minimal-visual-design/SKILL.md", route["required_docs"])
+        self.assertIn("common/skills/minimal-visual-design/SKILL.md", route["required_docs"])
 
     def test_effect_guidance_reaches_the_entry_manifest_before_edits(self):
         cases = (

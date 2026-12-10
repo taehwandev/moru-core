@@ -594,6 +594,7 @@ class WorkflowDocSurfacesTests(unittest.TestCase):
         self.assertIn("platforms/web/skills/figma-to-web/SKILL.md", docs)
         self.assertEqual(
             ["common/nodes/ui-state-render-boundary.md",
+             "common/skills/minimal-visual-design/SKILL.md",
              "platforms/web/skills/web-react-ui/SKILL.md"],
             rules["doc_sets"]["web_react_ui"],
         )
@@ -1650,7 +1651,8 @@ class KoreanParticleRequestMatchingTests(unittest.TestCase):
                         "common/skills/ui-visual-verification/SKILL.md",
                         surface_route["required_docs"],
                     )
-                    self.assertNotIn(
+                    # The visual baseline is mandatory for every UI surface.
+                    self.assertIn(
                         "common/skills/minimal-visual-design/SKILL.md",
                         surface_route["required_docs"],
                     )
@@ -1664,7 +1666,7 @@ class KoreanParticleRequestMatchingTests(unittest.TestCase):
                     )
                     self.assertIn(
                         "common/skills/minimal-visual-design/SKILL.md",
-                        ui_concern_route["reference_docs"],
+                        ui_concern_route["required_docs"],
                     )
 
                     concern_route = resolve_docs(
@@ -1690,6 +1692,37 @@ class KoreanParticleRequestMatchingTests(unittest.TestCase):
                         "common/skills/ui-visual-verification/SKILL.md",
                         concern_route["required_docs"],
                     )
+
+    def test_plain_ui_requests_require_the_visual_baseline_and_backend_does_not(self) -> None:
+        design = "common/skills/minimal-visual-design/SKILL.md"
+        for command, platform, request_text, paths in (
+            ("feature", "web", "설정 페이지 만들어줘", ["src/pages/Settings.tsx"]),
+            ("feature", "web", "Build a pricing page", ["src/app/pricing/page.tsx"]),
+            ("bugfix", "web", "버튼 패딩 고쳐줘", ["src/components/Button.tsx"]),
+            ("feature", "android", "홈 화면 리디자인", ["app/src/main/java/x/ui/HomeScreen.kt"]),
+        ):
+            with self.subTest(request=request_text):
+                route = resolve_docs(
+                    command,
+                    platform,
+                    infer_concerns_from_request(request_text),
+                    request_classified=True,
+                    request_text=request_text,
+                    surface_paths=paths,
+                    project_root=ROOT,
+                )
+                self.assertIn(design, route["required_docs"])
+
+        backend = resolve_docs(
+            "bugfix",
+            "web",
+            [],
+            request_classified=True,
+            request_text="API 타임아웃 고쳐줘",
+            surface_paths=["src/server/api.ts"],
+            project_root=ROOT,
+        )
+        self.assertNotIn(design, backend["required_docs"])
 
     def test_backend_or_negated_quality_requests_never_infer_visual_polish_from_words(self) -> None:
         for request_text in (
