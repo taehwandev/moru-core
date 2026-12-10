@@ -1713,16 +1713,33 @@ class KoreanParticleRequestMatchingTests(unittest.TestCase):
                 )
                 self.assertIn(design, route["required_docs"])
 
-        backend = resolve_docs(
-            "bugfix",
-            "web",
-            [],
-            request_classified=True,
-            request_text="API 타임아웃 고쳐줘",
-            surface_paths=["src/server/api.ts"],
-            project_root=ROOT,
-        )
-        self.assertNotIn(design, backend["required_docs"])
+        for request_text in ("팀 설정 페이지를 HTML/CSS로 만들어줘", "카드 패딩 맞춰줘"):
+            with self.subTest(unresolved_platform=request_text):
+                route = resolve_docs(
+                    "feature",
+                    None,
+                    infer_concerns_from_request(request_text),
+                    request_classified=True,
+                    request_text=request_text,
+                    project_root=ROOT,
+                )
+                self.assertIn(design, route["required_docs"])
+
+        for platform, request_text, paths in (
+            ("web", "API 타임아웃 고쳐줘", ["src/server/api.ts"]),
+            (None, "API 페이지네이션 추가해줘", []),
+        ):
+            with self.subTest(backend=request_text):
+                backend = resolve_docs(
+                    "bugfix",
+                    platform,
+                    [],
+                    request_classified=True,
+                    request_text=request_text,
+                    surface_paths=paths,
+                    project_root=ROOT,
+                )
+                self.assertNotIn(design, backend["required_docs"])
 
     def test_backend_or_negated_quality_requests_never_infer_visual_polish_from_words(self) -> None:
         for request_text in (

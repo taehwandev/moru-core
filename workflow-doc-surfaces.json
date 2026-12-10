@@ -1100,7 +1100,7 @@
         "\\b(?:ui|ux|landing\\s*page|web\\s*page|web\\s*site|dashboard|front-?end|responsive|mobile[- ]friendly)\\b",
         "\\b(?:create|build|make|design|polish|style|restyle)\\b.{0,40}\\b(?:page|screen|layout|form|button|modal|menu|card)s?\\b",
         "\\b(?:fix|adjust|tweak|align)\\b.{0,40}\\b(?:padding|layout|button|modal|menu|card)s?\\b",
-        "화면|랜딩|대시보드|반응형|레이아웃|디자인|버튼|UI"
+        "화면|랜딩|대시보드|반응형|레이아웃|디자인|버튼|UI|페이지(?!네이션)|패딩|여백|모달|카드"
       ],
       "docs": ["common/skills/ui-visual-verification/SKILL.md"],
       "reason": "Visible interface work needs rendered-state verification whatever the platform is or whether a project exists yet; selection follows the request, not a detected platform."
