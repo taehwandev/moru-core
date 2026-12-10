@@ -20,6 +20,13 @@ SESSION_ENV_VARS = (
     *STRICT_SESSION_ENV_VARS,
     ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
     ("grok", "GROK_SESSION_ID"),
+    # Muse Code exposes no session ID to hooks as an env var (unverified
+    # 2026-12-10), so no new MUSE_SESSION_ID is invented. The launcher
+    # declares the child with MORU_AI_TOOL=muse and MORU_CLI_SESSION_ID as
+    # the session ID. MORU_CLI_SESSION_ID is set for every runtime, so this
+    # entry only resolves through the explicit MORU_AI_TOOL check in
+    # detect_runtime -- without it, the fallthrough below never returns muse.
+    ("muse", "MORU_CLI_SESSION_ID"),
 )
 # Runtimes whose process can be named by PID plus birth time when no ID reaches a child shell.
 PROCESS_IDENTITY_RUNTIMES = ("antigravity", "grok")
