@@ -20,6 +20,7 @@ SESSION_ENV_VARS = (
     *STRICT_SESSION_ENV_VARS,
     ("antigravity", "ANTIGRAVITY_CONVERSATION_ID"),
     ("grok", "GROK_SESSION_ID"),
+    ("muse", "MUSE_SESSION_ID"),
 )
 # Runtimes whose process can be named by PID plus birth time when no ID reaches a child shell.
 PROCESS_IDENTITY_RUNTIMES = ("antigravity", "grok")
@@ -53,6 +54,8 @@ def detect_runtime(env: Mapping[str, str] | None = None) -> tuple[str, str]:
     """
     values = os.environ if env is None else env
     ids = {name: values.get(key, "").strip() for name, key in SESSION_ENV_VARS}
+    if ids["muse"]:
+        ids["muse"] = values.get("MUSE_THREAD_ID", "").strip() or ids["muse"]
     explicit = values.get("MORU_AI_TOOL", "").strip().lower()
     if explicit == "agy":
         explicit = "antigravity"
@@ -70,6 +73,8 @@ def detect_runtime(env: Mapping[str, str] | None = None) -> tuple[str, str]:
             return ancestor, ids[ancestor] or process_id
     if explicit in (*ids, "openai", "gemini"):
         return explicit, ids.get(explicit, "")
+    if ids["muse"]:
+        return "muse", ids["muse"]
     if ids["antigravity"]:
         return "antigravity", ids["antigravity"]
     if ids["grok"]:

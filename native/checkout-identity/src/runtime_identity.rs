@@ -11,6 +11,11 @@ impl RuntimeIdentity {
         let agy = Self::value("ANTIGRAVITY_CONVERSATION_ID")?;
         let grok = Self::value("GROK_SESSION_ID")?;
         let explicit = Self::value("MORU_AI_TOOL")?.to_lowercase();
+        // Muse's native thread/session identity belongs to the Python resolver.
+        // A probe that cannot preserve it must defer, rather than inherit Codex or Claude.
+        if explicit == "muse" || !Self::value("MUSE_SESSION_ID")?.is_empty() {
+            return None;
+        }
         // The Python reference chooses the nearest recognized ancestor before
         // consulting launcher hints or inherited environment IDs.
         if let Some((runtime, pid_identity)) = Self::ancestor() {

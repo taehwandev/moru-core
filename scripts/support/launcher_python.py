@@ -60,6 +60,7 @@ SCRIPT_ALIASES = {
     "agy-hook": "agy_hook_adapter.py",
     "grok-statusline": "grok_statusline.py",
     "grok-hook": "grok_hook_adapter.py",
+    "muse-hook": "muse_hook_adapter.py",
     "doctor": "agent_doctor.py",
     "next": "agent_next_action.py",
     "context-bundle": "agent_context_bundle.py",

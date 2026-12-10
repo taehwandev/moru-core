@@ -13,6 +13,21 @@ label bridge, and the legacy instruction-file bridge cleanup. Setup modes and
 the command itself are in
 `docs/skills/agent-runtime-integration/references/runtime-setup.md`.
 
+## Muse Code
+
+Muse Code 1.4.28 and later accept the system instructions that the `moru muse`
+launcher injects. Install the opt-in hooks and named roles with
+`<MORU_LAUNCHER> setup-agent-hooks --runtime muse`. Setup uses the Muse
+configuration directory (`$XDG_CONFIG_HOME/muse` or `~/.config/muse`) and
+preserves unrelated settings. Preview with `--dry-run` and check with `--check`.
+
+The PreToolUse hook routes supported shell and file mutations through the
+shared workflow gate, and Stop checks finish evidence for the same native
+session or child thread. Muse retains its own tool approvals and sandbox.
+Run headless sessions as `moru muse -- exec <prompt>`. The echo provider
+does not accept appended system instructions, so use `--no-harness` for
+an echo-only launch check.
+
 ## Codex And Claude Installs
 
 For Codex, the same setup also merges one Moru Core-owned `Stop` hook into

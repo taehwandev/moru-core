@@ -230,7 +230,10 @@ def _darwin_process_info(pid: int) -> tuple[int, str, str]:
 @functools.lru_cache(maxsize=1)
 def runtime_ancestor() -> tuple[str, str]:
     """Nearest recognized runtime executable and a hook-independent process identity."""
-    names = {"agy": "antigravity", "agy-real": "antigravity", "codex": "codex", "claude": "claude", "grok": "grok"}
+    names = {
+        "agy": "antigravity", "agy-real": "antigravity", "codex": "codex",
+        "claude": "claude", "grok": "grok", "muse": "muse",
+    }
     pid = os.getppid()
     for _ in range(32):
         if pid <= 1:
@@ -247,6 +250,8 @@ def runtime_ancestor() -> tuple[str, str]:
                 break
         # Grok installs a platform binary (grok-macos-aarch64) behind its `grok` link.
         runtime = names.get(name) or ("grok" if name.startswith(("grok-macos", "grok-linux")) else "")
+        if not runtime and name.startswith("muse-bin-"):
+            runtime = "muse"
         if runtime:
             return runtime, f"pid-{pid}-{birth}"
         pid = parent
