@@ -113,19 +113,28 @@ def _claim(evidence: Path, session_id: str) -> bool:
     return True
 
 
-def _write(project: Path, evidence: Path, payload: dict[str, Any]) -> None:
-    from agent_continuation_checkpoint import write_continuation_checkpoint
+def _write_binding(evidence: Path, payload: dict[str, Any]) -> None:
     from agent_execution_capsule_state import atomic_write_json
     from agent_gate_evidence import bind_gate_evidence_to_capsule, resync_gate_evidence_ledger
 
     atomic_write_json(evidence, payload)
     resync_gate_evidence_ledger(evidence, payload)
     bind_gate_evidence_to_capsule(evidence_path=evidence, preflight=payload)
+
+
+def _write_checkpoint(project: Path, evidence: Path, payload: dict[str, Any]) -> None:
+    from agent_continuation_checkpoint import write_continuation_checkpoint
+
     run_id = str(payload.get("agent_run_id") or evidence.parent.name)
     write_continuation_checkpoint(
         project=project, rules=Path(str(payload.get("rules") or project)).resolve(), run_id=run_id,
         kind="lifecycle", binding_path=evidence,
     )
+
+
+def _write(project: Path, evidence: Path, payload: dict[str, Any]) -> None:
+    _write_binding(evidence, payload)
+    _write_checkpoint(project, evidence, payload)
 
 
 def rebind_sub_run_evidence(
@@ -145,12 +154,25 @@ def rebind_sub_run_evidence(
     bound = dict(payload["runtime_session"])
     payload["runtime_session"] = {**bound, "session_id": session_id}
     payload["sub_run_rebind"] = {"from": bound["session_id"], "to": session_id}
+    resolved_project = project.resolve()
     try:
-        _write(project.resolve(), evidence, payload)
+        from agent_execution_capsule_state import atomic_write_json
+
+        atomic_write_json(evidence, payload)
+        # Adopt registry ownership and stamp its new resume_generation before resyncing
+        # gate-evidence or writing the lifecycle checkpoint; both enforce registry owner.
+        adopted = adopt_sub_run_owner_for_session(
+            resolved_project, evidence, runtime, session_id, normalize=normalize, environ=env, cwd=cwd,
+        )
+        if not adopted:
+            _write(resolved_project, evidence, payload)
     except Exception:
         # A failed rebind leaves the placeholder binding and keeps the claim: the run fails closed.
         try:
-            _write(project.resolve(), evidence, previous)
+            from agent_execution_capsule_state import atomic_write_json
+
+            atomic_write_json(evidence, previous)
+            _write(resolved_project, evidence, previous)
         except Exception:  # noqa: BLE001 - restoring is best effort; the claim already blocks a second rebind
             pass
         return None
@@ -195,7 +217,12 @@ def adopt_sub_run_owner_for_session(
         return False
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump({"sessionId": session_id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, handle)
-    if adopt_sub_run_owner(project, evidence):
+    adopted = adopt_sub_run_owner(project, evidence)
+    if adopted is not None:
+        new_generation = int(adopted.get("resume_generation") or 0)
+        updated = json.loads(json.dumps(payload))
+        updated["runtime_session"] = {**bound, "resume_generation": new_generation}
+        _write(project, evidence, updated)
         return True
     try:
         (evidence.parent / OWNER_CLAIM_NAME).unlink()

@@ -159,6 +159,16 @@ class SubRunOwnerAdoptionTests(unittest.TestCase):
         self.assertEqual(process_owner(), self._owner(self.repo))
         self.assertEqual(run_id, _owned_run(self.repo, run_id)["run_id"])
         self.assertTrue((evidence.parent / "sub-run-owner.claim").is_file())
+        # Post-adoption: preflight resume_generation must match the bumped registry generation
+        # so the very next pre-tool gate lookup keeps resolving the same session.
+        reg_gen = int(self._registry(self.repo)[1]["runs"][-1].get("resume_generation") or 0)
+        pf_gen = int(json.loads(evidence.read_text(encoding="utf-8"))["runtime_session"].get("resume_generation") or 0)
+        self.assertGreaterEqual(reg_gen, 1)
+        self.assertEqual(reg_gen, pf_gen)
+        resolved_again = self._resolve(self.repo, "claude", PLACEHOLDER, env, self.repo)
+        self.assertIsNotNone(resolved_again)
+        self.assertEqual(evidence.resolve(), resolved_again.resolve())
+        self.assertIsNone(self._resolve(self.repo, "claude", "claude-intruder", env, self.repo))
 
     def test_unrelated_session_cwd_or_env_never_takes_the_owner(self):
         evidence, env = self._worker()
@@ -183,6 +193,50 @@ class SubRunOwnerAdoptionTests(unittest.TestCase):
         self._set_owner(self.repo, self.FOREIGN, state="cancelled")
         self._resolve(self.repo, "claude", PLACEHOLDER, env, self.repo)
         self.assertEqual(self.FOREIGN, self._owner(self.repo))
+
+    def test_rebind_runtimes_adopt_foreign_owner_before_lifecycle_checkpoint(self):
+        """Codex, Antigravity, and Grok workers (rebind=True) start under a foreign orchestrator owner."""
+        from agent_continuation_checkpoint import _owned_run
+        from agent_run_owner import process_owner
+        if not process_owner():
+            self.skipTest("host cannot identify a process owner")
+        for runtime in ("codex", "antigravity", "grok"):
+            with self.subTest(runtime=runtime):
+                handoff = self._prepare(self.repo, runtime=runtime, rebind=True)
+                evidence = Path(handoff["evidencePath"])
+                env = {"MORU_SUB_RUN_EVIDENCE": str(evidence), "MORU_SUB_RUN_SESSION_ID": PLACEHOLDER}
+                self._set_owner(self.repo, self.FOREIGN)
+                run_id = json.loads(evidence.read_text(encoding="utf-8"))["agent_run_id"]
+                actual_session = f"{runtime}-worker-session-1"
+
+                found = self._resolve(self.repo, runtime, actual_session, env, self.repo)
+                self.assertIsNotNone(found, f"{runtime} sub-run rebind failed under foreign orchestrator owner")
+                self.assertEqual(evidence.resolve(), found.resolve())
+                self.assertEqual(actual_session, json.loads(evidence.read_text(encoding="utf-8"))["runtime_session"]["session_id"])
+                self.assertEqual(process_owner(), self._owner(self.repo))
+                self.assertEqual(run_id, _owned_run(self.repo, run_id)["run_id"])
+                self.assertTrue((evidence.parent / CLAIM_NAME).is_file())
+                self.assertTrue((evidence.parent / "sub-run-owner.claim").is_file())
+                reg_gen = int(self._registry(self.repo)[1]["runs"][-1].get("resume_generation") or 0)
+                pf_gen = int(json.loads(evidence.read_text(encoding="utf-8"))["runtime_session"].get("resume_generation") or 0)
+                self.assertGreaterEqual(reg_gen, 1)
+                self.assertEqual(reg_gen, pf_gen)
+                resolved_again = self._resolve(self.repo, runtime, actual_session, env, self.repo)
+                self.assertIsNotNone(resolved_again)
+                self.assertEqual(evidence.resolve(), resolved_again.resolve())
+                # Negative control: a second intruder session can neither rebind nor take ownership.
+                self.assertIsNone(self._resolve(self.repo, runtime, f"{runtime}-intruder", env, self.repo))
+
+    def test_settled_rebind_run_fails_closed_under_foreign_owner(self):
+        handoff = self._prepare(self.repo, runtime="codex", rebind=True)
+        evidence = Path(handoff["evidencePath"])
+        env = {"MORU_SUB_RUN_EVIDENCE": str(evidence), "MORU_SUB_RUN_SESSION_ID": PLACEHOLDER}
+        self._set_owner(self.repo, self.FOREIGN, state="cancelled")
+        found = self._resolve(self.repo, "codex", "codex-late-worker", env, self.repo)
+        self.assertIsNone(found)
+        self.assertEqual(PLACEHOLDER, json.loads(evidence.read_text(encoding="utf-8"))["runtime_session"]["session_id"])
+        self.assertEqual(self.FOREIGN, self._owner(self.repo))
+        self.assertFalse((evidence.parent / "sub-run-owner.claim").exists())
 
 
 if __name__ == "__main__":

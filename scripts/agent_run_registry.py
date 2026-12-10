@@ -448,7 +448,7 @@ def resume_run_for_closeout(
     return target
 
 
-def adopt_sub_run_owner(project: Path, evidence_path: Path) -> bool:
+def adopt_sub_run_owner(project: Path, evidence_path: Path) -> dict[str, Any] | None:
     """Hand an active sub-run's recorded owner to the calling runtime process.
 
     ``start`` for an HQ sub run executes under the orchestrator, so the run
@@ -456,27 +456,29 @@ def adopt_sub_run_owner(project: Path, evidence_path: Path) -> bool:
     actually checkpoints and finishes it is a different process tree. The caller
     (agent_sub_run_rebind) proves the worker identity and allows this once per
     run; this function only swaps the owner on an active record and bumps the
-    resume generation so a stale writer cannot overwrite the new owner.
+    resume generation so a stale writer cannot overwrite the new owner. Returns
+    the updated registry record so the caller can stamp the new generation into
+    preflight/continuation evidence, or None when refused.
     """
 
     new_owner = process_owner()
     if not new_owner:
-        return False
+        return None
     path = registry_path(project)
     with project_state_lock(project), state_lock(path):
         payload = _read_registry(path)
         candidates = [run for run in payload["runs"] if _matches_evidence(run, project, evidence_path)]
         if not candidates:
-            return False
+            return None
         target = candidates[-1]
         if target.get("state") not in ACTIVE_RUN_STATES:
-            return False
+            return None
         if target.get("owner") != new_owner:
             target["owner"] = new_owner
             target["resume_generation"] = int(target.get("resume_generation") or 0) + 1
             target["updated_at"] = datetime.now(timezone.utc).isoformat()
             _write_registry(path, payload)
-    return True
+        return dict(target)
 
 
 def paused_run_is_owned(run: dict[str, Any]) -> bool:
