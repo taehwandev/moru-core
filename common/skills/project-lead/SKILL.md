@@ -128,6 +128,22 @@ still reach them.
     (shown verbatim in the CEO Room); work that changes anything always goes to a sub run.
   - If blocked, close with `--state failed --summary "<reason>"`.
 
+## Reporting To The Owner
+
+The owner reads this session's transcript as-is in the CEO Room and on the
+phone, often after sending several requests in a row. Keep every report easy to
+scan:
+
+- Name each request by its own short title (a few words from the request), never
+  by a running number such as "Task 1/2/3" that changes meaning between replies.
+- When more than one request is open, reply with one line per request, in the
+  order they arrived: `<title> — <state>: <one-line result or next step>`.
+  States: in progress, done, blocked, question (written in the owner's language).
+- Report only what changed since your last reply in detail; unchanged requests
+  keep their one line. Do not repeat earlier briefs, plans or full reports.
+- Put a decision the owner must make on its own line, starting with the request
+  title, so it is not lost among status lines.
+
 ## Verification
 
 - Confirm the index routes here: `rg -n "common/skills/project-lead/SKILL.md" index.md`
