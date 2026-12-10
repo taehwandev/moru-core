@@ -11,13 +11,14 @@ metadata:
 
 # Minimal Visual Design
 
-Use when building, restyling, or polishing a screen, landing page, product
-story, or component whose visual and interaction detail matters across Web,
-iOS, Android Compose, Flutter, KMP, or Desktop/Application surfaces, and the
-result should look refined and high-craft rather than developer-default. Do not
-use it to decide token or component ownership; that is
-`common/skills/design-system/SKILL.md`. A repository's existing design system,
-brand guide, or Figma source always wins over this card.
+Mandatory baseline for every screen, landing page, product story, or
+component an agent builds, restyles, or polishes on Web, iOS, Android Compose,
+Flutter, KMP, or Desktop/Application surfaces. It is not opt-in polish: the
+result must not look AI-generated or developer-default. Do not use it to decide
+token or component ownership; that is `common/skills/design-system/SKILL.md`.
+A repository's design system, brand guide, or Figma source wins on tokens,
+colors, and type; `## Generic Tells`, `## Padding And Insets`, and the detail
+pass below still apply on top of it.
 
 ## Read
 
@@ -33,7 +34,8 @@ micro-detail rules:
 - `## Product & Scrollytelling Stages`, `## Scaled UI & Interactive Proof`, and
   `## System Architecture & Product Cards` when building landing pages,
   sticky canvas stories, or embedded product showcases.
-- `## Generic Tells` when reviewing a draft for default or AI-looking choices.
+- `## Generic Tells` and `## Detail Pass` before reporting any UI work, to
+  remove AI-looking defaults and padding, edge, and rhythm mismatches.
 - `## Sources` for the evidence behind each rule.
 
 Open `references/platform-craft-matrix.md` on demand and read **only the section
@@ -70,6 +72,10 @@ recipes and falsifying checks.
 7. Remove every border, divider, badge, icon, and animation that carries no
    meaning, but keep the padding that frames content. Then check the result
    rendered, including the content-to-edge measurement.
+8. Run the detail pass (`## Detail Pass` in the reference) on the rendered
+   screen: padding parity between siblings, shared left edges, vertical
+   rhythm, icon/text alignment, radius family, and state coverage. Every miss
+   is a defect to fix before reporting, not a note.
 
 ## Do Not
 
@@ -100,9 +106,10 @@ recipes and falsifying checks.
 ## Stop If
 
 - The repository already owns a design system or brand guide that conflicts:
-  follow it and report the conflict instead of overriding it.
-- The request needs a bold, maximal, or brand-expressive direction; this card's
-  restraint is the wrong baseline.
+  follow it for tokens and report the conflict; the generic-tell, padding, and
+  detail-pass rules still apply.
+- The request needs a bold, maximal, or brand-expressive direction: drop this
+  card's restraint, but still remove generic tells and pass the detail pass.
 
 ## Verification
 
@@ -119,7 +126,10 @@ recipes and falsifying checks.
   inset/IME check, hit-target minimum, and empty/error recovery).
 - Verify that scaled UI frames remain legible (`>= 0.55x` desktop scale) and
   their interactive controls respond to pointer and keyboard input.
-- Walk `## Generic Tells` against the rendered screen and fix each hit.
+- Walk `## Generic Tells` against the rendered screen and fix each hit; a
+  remaining tell blocks the completion report.
+- Walk `## Detail Pass` on the rendered screen; a remaining padding mismatch,
+  misaligned edge, or off-scale value blocks the completion report.
 - Check text contrast and visible focus on interactive elements.
 
 ## Report

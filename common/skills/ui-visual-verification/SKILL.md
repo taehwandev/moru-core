@@ -26,7 +26,7 @@ The core below is the required contract. Open `references/current-guidance.md` o
 - `## Comparison Oracle And Evidence Budget` for before/after, regression or motion claims.
 - `## Figma parity gate` for the parity measurement list when a design frame is the requirement.
 - `## Existing Surface Detail Audit` for the per-screen audit checklist when raising the quality of, polishing, or QAing an existing app or screen.
-- `common/skills/minimal-visual-design/SKILL.md` (and the active target platform section of `common/skills/minimal-visual-design/references/platform-craft-matrix.md`) when building, restyling, or raising visual craft on a UI surface without a conflicting repo design system.
+- `common/skills/minimal-visual-design/SKILL.md` (and the active target platform section of `common/skills/minimal-visual-design/references/platform-craft-matrix.md`) for every UI surface built, restyled, or polished; a repo design system overrides its tokens, not its generic-tell, padding, or detail-pass rules.
 
 ## Must
 
@@ -38,6 +38,7 @@ The core below is the required contract. Open `references/current-guidance.md` o
 - Every control, setting and state field has a visible effect and the persistence users expect; wire or remove state that is stored but never rendered, or reset when the screen closes.
 - Hiding or replacing system chrome must keep system navigation working on every stacked screen (edge swipe back, predictive back, sheet dismiss); only a real device or simulator gesture proves it.
 - Check micro-detail craft: zero layout shift on hover/async/numeric changes (`tabular-nums` / `.monospacedDigit()`), single-owner safe-area/IME inset consumption without double padding, unclipped text at `AX5` / `fontScale 2.0` / `textScaler 2.0`, concentric nested radii, actionable recovery in empty/error states, and measured content-to-edge padding and page gutter (text or icons touching a painted edge or the mobile screen edge fail).
+- Run the minimal-visual-design `## Detail Pass` and `## Generic Tells` on the rendered screen: mismatched padding between sibling surfaces of the same type, content off the column's shared left edge, off-scale spacing, or a default AI look (indigo/violet accent, purple gradient, identical icon cards) fails.
 - Check keyboard focus, screen-reader labels, hit targets, visible focus; measured text overlap (a label or caption covering other text or a control fails) or unexpected resize; same result from every entry point; state updating after actions, retries, refreshes, navigation.
 - Hover-only reveal (`:hover`/`group-hover`/`focus-within`) is never the sole way to open an actionable menu or control: require a tap/click toggle with outside-tap/escape close, verified at a touch/mobile viewport.
 - Use repo-local tooling first and the strongest practical evidence: interaction tests, semantic assertions, screenshot/geometry checks, manual smoke only when automation cannot observe it. Load `common/skills/accessibility-i18n/SKILL.md` for text, forms, numbers, units, localization, focus or screen readers.

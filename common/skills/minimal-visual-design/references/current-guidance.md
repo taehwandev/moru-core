@@ -116,6 +116,16 @@ Defaults, on the 4px scale (CSS px; map to pt/dp):
 | Toolbar or app bar | 8 vertical, 16 horizontal (matching the gutter) |
 | Section rhythm | 48-64 between sections, 16-24 inside a group |
 
+- **Padding parity**: surfaces of the same type on one screen use the same
+  padding token. Two sibling cards, rows, buttons, inputs, or sections with
+  different insets are a defect unless a density change is intended and named.
+  Mixed literal values (`p-3` next to `p-4`, `14px` next to `16px`) are a tell.
+- **One left edge per column**: headings, body text, list rows, inputs, and
+  card content in the same column start on the same x. A section whose content
+  starts 4-8px off its neighbours is a defect, not a nuance.
+- **Header, body, footer share the inset**: a card or dialog header, body, and
+  actions row use the same horizontal padding; a divider never resets it.
+
 Measure, do not trust the stylesheet: on the rendered screen the nearest text
 or icon box sits at least 8px from the painted edge of a control and at least
 12px from a card, panel, dialog or row, and mobile body text sits at least 16px
@@ -282,6 +292,28 @@ replace each one found:
 - centered body text in long paragraphs
 - arbitrary spacing values that are not on the scale
 - placeholder copy such as "Lorem ipsum" or "Welcome to your dashboard"
+
+## Detail Pass
+
+Run on the rendered screen before reporting any UI work. Each failed item is a
+defect to fix, not a note:
+
+1. **Padding parity**: list each surface type on the screen and its measured
+   inset; same type, same value.
+2. **Edges**: every text block, row, input, and card content in a column
+   starts on the column's left edge; button right edges and trailing values
+   align.
+3. **Rhythm**: every gap and inset is on the 4px scale; space inside a group
+   is smaller than space between groups, and repeated groups use the same gap.
+4. **Alignment**: icons sit centered on the text's cap height, labels and
+   values share a baseline, and the icon-to-label gap is the same everywhere.
+5. **Radius and depth**: one radius family, concentric nested radii, at most
+   two shadow levels, borders only where they carry meaning.
+6. **Text**: no orphaned word in headings, no truncated label without a wrap or
+   tooltip, tabular numbers, secondary text by color not size.
+7. **States**: hover, pressed, focus, disabled, empty, loading, and error each
+   have a designed look; none is the framework default.
+8. **Tells**: walk `## Generic Tells`; zero remaining.
 
 Copy is part of the visual result: write short, plain, sentence-case labels
 and specific button text such as "Save changes" instead of "Submit".
