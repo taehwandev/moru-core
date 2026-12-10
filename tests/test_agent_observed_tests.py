@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
@@ -71,6 +72,7 @@ class AgentObservedTestsCase(unittest.TestCase):
             "grep -r eslint .",
             "cat tsc.log",
             "pytest || true",
+            "true || pytest",
             "pytest; exit 0",
             "pytest\necho ok",
             "pytest --version",
@@ -259,6 +261,33 @@ class AgentObservedTestsCase(unittest.TestCase):
     def test_claude_setup_continuation_matcher_includes_bash(self) -> None:
         self.assertIn("Bash", _CONTINUATION_POST_TOOL_MATCHER.split("|"))
         self.assertNotIn("Bash", _EDIT_TOOL_MATCHER.split("|"))
+
+
+    def test_finish_promotes_observed_pass_in_standard_profile_only_when_current(self) -> None:
+        def finish_evidence(ledger: dict) -> dict:
+            gates, failures = {}, []
+            with patch.dict("os.environ", {"MORU_WORKFLOW_PROFILE": "standard"}):
+                enforce_observed_test_execution(
+                    route={"gates": ["tests"]}, project=self.project, evidence_path=self.evidence,
+                    gate_evidence=gates, gate_evidence_ledger=ledger, failures=failures,
+                )
+            return gates
+
+        self.assertNotIn("tests", finish_evidence({}))
+        (self.project / "test_app.py").write_text(
+            "import unittest\n\nclass TestApp(unittest.TestCase):\n"
+            "    def test_value(self):\n        import app\n        self.assertEqual(1, app.x)\n",
+            encoding="utf-8",
+        )
+        run = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover"],
+                             cwd=self.project, capture_output=True)
+        self.assertEqual(0, run.returncode)
+        self.assertIn(b"Ran 1 test", run.stderr)
+        record_observed_shell_result(self.evidence, "python3 -m unittest discover", run.returncode, project=self.project)
+        self.assertIn("tests", finish_evidence({}))
+        self.assertNotIn("tests", finish_evidence({"failed_gates": {"tests": {}}}))
+        (self.project / "app.py").write_text("x = 2\n", encoding="utf-8")
+        self.assertNotIn("tests", finish_evidence({}))
 
 
 if __name__ == "__main__":

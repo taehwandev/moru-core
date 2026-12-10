@@ -111,6 +111,8 @@ from agent_runtime_session import (
     settle_superseded_session_runs,
 )
 from agent_transfer_cancel import (
+    ABANDONED,
+    abandon_run,
     cancel_no_change_run,
     cancel_transferred_run,
     cancellation_receipt_failure,
@@ -1108,6 +1110,12 @@ def _finish_preconditions(args: argparse.Namespace) -> int | None:
             invocation_error=True,
         )
     if transferred_cancellation is not None:
+        if transferred_cancellation.get("reason") == ABANDONED:
+            return finish_with_result(
+                "finish", False, ["this run was explicitly abandoned; no completion was recorded"],
+                args.output, {"cancellation": transferred_cancellation}, args.repair_cycle,
+                invocation_error=True,
+            )
         return finish_with_result(
             "finish",
             True,
@@ -1775,8 +1783,19 @@ def _resume_run_for_closeout(args: argparse.Namespace) -> None:
     """
     try:
         evidence_path = args.evidence or project_state_dir_target(args.project) / "preflight.json"
-        payload = json.loads(evidence_path.read_text(encoding="utf-8"))
         current_session = runtime_session()
+        if os.environ.get("MORU_SUB_RUN_EVIDENCE") == str(evidence_path.resolve()) and current_session:
+            from agent_sub_run_rebind import adopt_sub_run_owner_for_session, rebind_sub_run_evidence
+            from agent_runtime_session import _normalize_runtime_name
+
+            runtime, session_id = current_session["runtime"], current_session["session_id"]
+            if rebind_sub_run_evidence(
+                args.project, runtime, session_id, normalize=_normalize_runtime_name,
+            ) is None:
+                adopt_sub_run_owner_for_session(
+                    args.project, evidence_path, runtime, session_id, normalize=_normalize_runtime_name,
+                )
+        payload = json.loads(evidence_path.read_text(encoding="utf-8"))
         recorded_session = payload.get("runtime_session") or {}
         same_runtime_session = bool(
             current_session.get("runtime")
@@ -2234,6 +2253,10 @@ def _add_cancel_arguments(parser: argparse.ArgumentParser) -> None:
             "once the checkout is clean and its packet records no changed scope"
         ),
     )
+    cancel.add_argument(
+        "--abandon-reason",
+        help="record why the exact run is being abandoned without completion; requires a clean checkout",
+    )
 
 
 def _add_skill_feedback_arguments(parser: argparse.ArgumentParser) -> None:
@@ -2539,11 +2562,13 @@ def _run_cancel_hook(
     changed nothing, which is two different stories about one run.
     """
 
-    if bool(args.replacement_evidence) == bool(args.no_change_evidence):
+    abandon = (args.abandon_reason or "").strip()
+    if sum(map(bool, (args.replacement_evidence, args.no_change_evidence, abandon))) != 1:
         parser.error(
             "cancel requires exactly one of --replacement-evidence, when a "
             "completed run in another checkout of this repository replaced this "
-            "one, or --no-change-evidence, when this run correctly produced no diff"
+            "one, --no-change-evidence, when this run correctly produced no diff, "
+            "or --abandon-reason, when the run is being stopped without completion"
         )
     unresolved = _bind_cancelled_run_evidence(args)
     if unresolved:
@@ -2554,7 +2579,9 @@ def _run_cancel_hook(
     # A transfer is admitted only once the replacement completed, so this run's
     # work is done even when the replacement began as separate work.
     transferred = bool(args.replacement_evidence)
-    status = cancel_transferred_run(args) if transferred else cancel_no_change_run(args)
+    status = abandon_run(args) if abandon else (
+        cancel_transferred_run(args) if transferred else cancel_no_change_run(args)
+    )
     if status == 0:
         settle_work_card(args.project, args.evidence, "done" if transferred else "cancelled")
     return status
@@ -3241,7 +3268,7 @@ def _dispatch_hook(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         # or it would revive the very record whose evidence path it needs to claim.
         # `resume` is skipped for the opposite reason: a heartbeat is a registry
         # write, and `resume --list` promises to leave the registry byte-identical.
-        if args.hook != "start":
+        if args.hook != "start" and not (args.hook == "cancel" and args.abandon_reason):
             _refresh_run_heartbeat(args)
         if args.hook == "cancel":
             return _run_cancel_hook(parser, args)

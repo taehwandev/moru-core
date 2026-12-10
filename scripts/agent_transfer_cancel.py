@@ -33,6 +33,7 @@ SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 TRANSFERRED = "transferred_to_completed_linked_worktree"
 NO_CHANGE = "no_change_required"
+ABANDONED = "abandoned_without_completion"
 # How long a run held by another live process must be idle before a
 # no-change close may settle it without that process.
 FOREIGN_OWNER_IDLE_SECONDS = 30 * 60
@@ -40,7 +41,7 @@ FOREIGN_OWNER_IDLE_SECONDS = 30 * 60
 # A transfer names the run that finished the work instead. Nothing finished a
 # no-change run, so it names no replacement; what it names instead is the two
 # observations that make "nothing changed" checkable rather than asserted.
-CANCEL_REASONS = frozenset({TRANSFERRED, NO_CHANGE})
+CANCEL_REASONS = frozenset({TRANSFERRED, NO_CHANGE, ABANDONED})
 
 
 def cancellation_receipt_failure(
@@ -63,6 +64,8 @@ def cancellation_receipt_failure(
         )
 
     required = ["source_run_id"]
+    if reason == ABANDONED:
+        required.append("operator_reason")
     if reason == TRANSFERRED:
         required.append("replacement_run_id")
     for field in required:
@@ -368,6 +371,42 @@ def cancel_no_change_run(args: Any) -> int:
         require_owner=not (idle or owner_dead),
         run_precondition=unchanged_no_change_run,
         allow_dirty=untouched is True,
+    )
+
+
+def abandon_run(args: Any) -> int:
+    """Archive an explicitly abandoned run without claiming its deliverable or gates passed."""
+    evidence = args.evidence
+    restored = restore_missing_receipt(args, evidence)
+    if restored is not None:
+        return restored
+    run = registered_run(args.project, evidence)
+    if run is None:
+        return finish_with_result(
+            "cancel", False, ["no registered run is bound to this evidence path"],
+            args.output, {}, args.repair_cycle, invocation_error=True,
+        )
+
+    def unchanged_owner(current: dict) -> str | None:
+        if any(current.get(key) != run.get(key) for key in (
+            "owner", "resume_generation", "request_fingerprint", "started_at", "updated_at",
+        )):
+            return "source run changed after abandonment was requested"
+        if owner_dead and not foreign_owner_death_is_proven(current):
+            return "source run's recorded owner is no longer provably gone"
+        return None
+
+    owner_dead = foreign_owner_death_is_proven(run)
+    return _settle_cancellation(
+        args, evidence,
+        {
+            "schema_version": 1, "status": "cancelled", "reason": ABANDONED,
+            "operator_reason": args.abandon_reason.strip(), "source_run_id": run["run_id"],
+            "request_fingerprint": run.get("request_fingerprint") or "",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+        ["run abandoned with its existing evidence preserved; no completion was recorded"],
+        require_owner=not owner_dead, run_precondition=unchanged_owner,
     )
 
 

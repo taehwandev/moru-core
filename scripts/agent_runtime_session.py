@@ -221,8 +221,8 @@ def resolve_runtime_evidence(
     if found is None:
         if rebind_sub_run_evidence(project, runtime, session_id, normalize=_normalize_runtime_name) is None:
             return None
-        found = _resolve_runtime_evidence(project, session, states, latest_of_several=latest_of_several)
-    if found is not None and os.environ.get("MORU_SUB_RUN_EVIDENCE"):
+        return _resolve_runtime_evidence(project, session, states, latest_of_several=latest_of_several)
+    if os.environ.get("MORU_SUB_RUN_EVIDENCE"):
         adopt_sub_run_owner_for_session(project, found, runtime, session_id, normalize=_normalize_runtime_name)
     return found
 

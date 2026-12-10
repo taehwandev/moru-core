@@ -145,6 +145,27 @@ class AgentRunRegistryTests(unittest.TestCase):
                 current = agent_run_registry.registered_run(project, evidence)
                 self.assertEqual(settled, current["state"])
 
+    def test_ownerless_closeout_adopts_only_exact_bound_session_and_generation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            run_id = "a" * 32
+            evidence = project / ".moru" / "runs" / run_id / "preflight.json"
+            evidence.parent.mkdir(parents=True)
+            new_owner = {"pid": 55, "start_token": "worker"}
+            runtime = {"runtime": "codex", "session_id": "same"}
+            with patch("agent_run_registry.process_owner", return_value={}):
+                register_run(project, evidence, {"command": "task"}, {})
+            for session, generation, adopted in (("other", 0, False), ("same", 1, False), ("same", 0, True)):
+                evidence.write_text(json.dumps({
+                    "project": str(project), "agent_run_id": run_id,
+                    "runtime_session": {**runtime, "resume_generation": generation},
+                }), encoding="utf-8")
+                with patch("agent_run_registry.process_owner", return_value=new_owner), \
+                        patch("agent_runtime_session.runtime_session", return_value={**runtime, "session_id": session}):
+                    record = resume_run_for_closeout(project, evidence, run_id=run_id, same_runtime_session=True)
+                self.assertEqual(new_owner if adopted else {}, record["owner"])
+                self.assertEqual(int(adopted), record["resume_generation"])
+
     def test_same_runtime_closeout_reclaims_a_proven_dead_owner(self) -> None:
         """A process replacement must not strand the same runtime session."""
 

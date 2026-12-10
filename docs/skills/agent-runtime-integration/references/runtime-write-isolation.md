@@ -95,6 +95,12 @@ open run cannot hold an opaque command executing outside its checkout; known
 publications, commands executing inside it, other projects' own workflow entry,
 main-checkout edit gates and dirty/unmerged worktree removal guards remain.
 
+Use `cancel --evidence <RUN_PREFLIGHT> --abandon-reason "<reason>"` when the
+operator explicitly closes a run without claiming a deliverable. The hook
+requires a clean checkout and refuses a run with another live process owner.
+It preserves prior evidence and records the reason on a cancelled receipt.
+An abandoned receipt cannot satisfy finish or stand in for a completed run.
+
 ## Worktree Write Isolation
 
 For a repository that requires linked worktrees, isolation governs writes, not

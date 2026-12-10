@@ -21,6 +21,9 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_review_hook  # noqa: E402
+from agent_continuation_checkpoint import write_continuation_checkpoint  # noqa: E402
+from agent_execution_capsule import create_preflight_snapshot  # noqa: E402
+from agent_run_registry import register_run  # noqa: E402
 from agent_review_subjects import empty_review_scope_invocation_failure_details  # noqa: E402
 
 
@@ -37,6 +40,33 @@ def _run_cmd(command: list[str], cwd: Path) -> dict[str, object]:
 
 
 class EmptyReviewScopeHintTests(unittest.TestCase):
+    def test_no_change_scope_proves_clean_initial_head_and_rejects_new_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            self._init_repo(project)
+            evidence = project / ".moru" / "runs" / ("a" * 32) / "preflight.json"
+            evidence.parent.mkdir(parents=True)
+            (project / ".git" / "info" / "exclude").write_text(".moru/\n", encoding="utf-8")
+            route = {"command": "small-change", "gates": ["review hook"]}
+            intake = {"request": "Check merged state"}
+            run = register_run(project, evidence, route, intake)
+            evidence.write_text(json.dumps({
+                "project": str(project), "agent_run_id": run["run_id"], "route": route,
+                "git_status": {"returncode": 0, "stdout": ""},
+                "execution_snapshot": create_preflight_snapshot(ROOT, route, intake),
+            }), encoding="utf-8")
+            write_continuation_checkpoint(
+                project=project, rules=ROOT, run_id=run["run_id"], kind="initial", binding_path=evidence,
+                work={"objective": "Check merged state"},
+            )
+            args = SimpleNamespace(project=project, evidence=evidence)
+            clean = {"returncode": 0, "stdout": ""}
+            self.assertTrue(agent_review_hook._verified_no_change_scope(args, clean))
+            self.assertFalse(agent_review_hook._verified_no_change_scope(args, {**clean, "stdout": "?? app.py"}))
+            (project / "README.md").write_text("changed\n", encoding="utf-8")
+            _git(project, "commit", "-am", "source change")
+            self.assertFalse(agent_review_hook._verified_no_change_scope(args, clean))
+
     def test_the_refusal_names_the_repo_hygiene_route(self) -> None:
         details = empty_review_scope_invocation_failure_details(
             "review scope has no changed paths", "working-tree"

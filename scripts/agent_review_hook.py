@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from agent_finish_gate_policy import validate_gate_evidence
+from agent_continuation_mutation_state import no_mutation_evidence
+from agent_execution_capsule_state import read_json_object
+from agent_run_registry import registered_run
 from agent_gate_evidence import (
     incomplete_gate_evidence_failures,
     merge_gate_evidence_from_ledger,
@@ -361,6 +364,17 @@ def _review_scope_verdict(
         or clean_integration_scope
         or local_config_scope
     )
+    if review_scope == "no-change":
+        if _verified_no_change_scope(args, full_status_before):
+            checks["no_change_scope"] = {"accepted": True, "reason": "unchanged HEAD and no run mutations"}
+            return None
+        if on_invocation_error is not None:
+            on_invocation_error()
+        return finish_with_result(
+            "review", False,
+            ["no-change review requires clean start and current Git status, unchanged HEAD, and no recorded mutations"],
+            args.output, checks, args.repair_cycle, invocation_error=True,
+        )
     if status_before["returncode"] != 0 and not status_before.get("review_only"):
         failures.append("git status failed")
     elif full_status_before["returncode"] != 0 and not full_status_before.get("review_only"):
@@ -435,6 +449,17 @@ def _review_scope_verdict(
     else:
         pass
     return None
+
+
+def _verified_no_change_scope(args: Any, status: dict[str, Any]) -> bool:
+    if not args.evidence or review_pathspec(args) or status.get("returncode") != 0 or status.get("stdout", "").strip():
+        return False
+    run = registered_run(args.project, args.evidence)
+    initial = read_json_object(args.evidence).get("git_status") or {}
+    return bool(
+        run and initial.get("returncode") == 0 and not initial.get("stdout", "").strip()
+        and no_mutation_evidence(args.project, run["run_id"]) is True
+    )
 
 
 def _run_review_checks(
@@ -793,6 +818,8 @@ def review_hook(
     # Validators and VibeGuard just ran; every later state read must see what
     # they left, not an answer from before them.
     invalidate_worktree_reads()
+    if review_scope == "no-change" and not _verified_no_change_scope(args, git_status(args.project)[0]):
+        failures.append("the no-change review subject changed while the review hook was running")
     reuse.complete(checks, failures)
 
     return _review_verdict(
@@ -922,21 +949,12 @@ def record_review_prerequisite_readiness(
         route=route,
         evidence_path=evidence_path,
     )
-    if (
-        "tests" in prerequisite_gates
-        and not gate_evidence.get("tests")
-        and not diagnostics.get("has_observed_test_attempt")
-    ):
-        from workflow_core_profile import is_core_profile
+    from agent_observed_tests import enforce_observed_test_execution
 
-        if is_core_profile():
-            from agent_observed_tests import promote_observed_test_evidence
-
-            promoted, promote_errors = promote_observed_test_evidence(evidence_path, Path(args.project))
-            if promoted:
-                gate_evidence["tests"] = promoted
-            elif promote_errors:
-                failures.extend(f"review prerequisites: {err}" for err in promote_errors)
+    enforce_observed_test_execution(
+        route={"gates": prerequisite_gates}, project=args.project, evidence_path=evidence_path,
+        gate_evidence=gate_evidence, gate_evidence_ledger=diagnostics, failures=failures,
+    )
     missing_gates = [gate for gate in prerequisite_gates if not gate_evidence.get(gate)]
     checks["review_prerequisite_gates"] = prerequisite_gates
     checks["review_prerequisite_missing"] = missing_gates
@@ -1902,9 +1920,9 @@ def _empty_scope_details(args: Any, run_command: Any, review_scope: Any, checks:
             f"rerun review with {suggested_range}"
         )
     extra_details.append(
-        "no-change close-out: if the task verified no repository changes are needed, "
-        "do not fabricate a diff; close out with start --command analysis "
-        "(or start --command cleanup for state-only cleanup)"
+        "no-change close-out: rerun with --review-scope no-change if this run has "
+        "clean Git status, unchanged HEAD and no mutations. Use start --command analysis "
+        "for future investigations or start --command cleanup for state-only cleanup."
     )
     return [*details[:-1], *extra_details, details[-1]]
 

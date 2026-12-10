@@ -43,6 +43,28 @@ from agent_transfer_cancel import (
 
 
 class CancellationReceiptValidationTests(unittest.TestCase):
+    def test_abandon_preserves_evidence_without_a_continuation_packet(self):
+        with TransferFixture(complete_replacement=False, replacement_request="same request") as fixture:
+            args = Namespace(
+                project=fixture.source, evidence=fixture.source_evidence,
+                abandon_reason="Request withdrawn with no verified deliverable", output=None, repair_cycle=0,
+            )
+            original = args.evidence.read_bytes()
+            dirty = args.project / "uncommitted.txt"
+            dirty.write_text("preserve me", encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                self.assertNotEqual(0, transfer_cancel.abandon_run(args))
+            self.assertEqual("running", registered_run(args.project, args.evidence)["state"])
+            self.assertEqual("preserve me", dirty.read_text(encoding="utf-8"))
+            dirty.unlink()
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(0, transfer_cancel.abandon_run(args))
+            run = registered_run(args.project, args.evidence)
+            self.assertEqual("cancelled", run["state"])
+            self.assertEqual(transfer_cancel.ABANDONED, run["cancellation"]["reason"])
+            self.assertEqual(args.abandon_reason, run["cancellation"]["operator_reason"])
+            self.assertEqual(original, args.evidence.read_bytes())
+
     def valid_receipt(self) -> dict[str, object]:
         return {
             "schema_version": 1,

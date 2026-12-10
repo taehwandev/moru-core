@@ -159,6 +159,10 @@ def is_test_or_check_command(command: str) -> bool:
     segments = _split_shell_segments(command.strip()) if command.strip() else None
     if not segments:
         return False
+    # A successful shell result can come from the left side without running
+    # the test at all (for example, `true || pytest`).
+    if any(operator == "||" for _, operator in segments):
+        return False
     if len(segments) <= 128 and NativeProbe.available():
         facts = [
             {"test": _segment_is_test_command(tokens), "pipefail": _enables_pipefail(tokens),
@@ -412,9 +416,10 @@ def enforce_observed_test_execution(
     if TEST_GATE not in (route.get("gates") or []):
         return
     if TEST_GATE not in gate_evidence:
-        from workflow_core_profile import is_core_profile
-
-        if not is_core_profile() or gate_evidence_ledger.get("has_observed_test_attempt"):
+        if gate_evidence_ledger.get("has_observed_test_attempt") or any(
+            TEST_GATE in (gate_evidence_ledger.get(field) or {})
+            for field in ("failed_gates", "invalid_statuses", "missing_fields")
+        ):
             return
         promoted, promote_failures = promote_observed_test_evidence(evidence_path, project)
         if promoted:

@@ -90,10 +90,14 @@ def _eligible(project: Path, session_id: str, env: Mapping[str, str], cwd: Path,
     marker = _read(evidence.parent / BINDING_NAME)
     if marker.get("placeholderSessionId") != placeholder or marker.get("rebind", True) is not True:
         return None
+    if normalize(marker.get("runtime")) != normalize(runtime):
+        return None
     if Path(str(marker.get("workDir") or "/nonexistent")).resolve() != project:
         return None
     payload = _read(evidence)
-    if Path(str(payload.get("project") or "/nonexistent")).resolve() != project:
+    if (Path(str(payload.get("project") or "/nonexistent")).resolve() != project
+            or payload.get("agent_run_id") != evidence.parent.name
+            or evidence.name != "preflight.json"):
         return None
     bound = payload.get("runtime_session")
     if not isinstance(bound, dict) or bound.get("session_id") != placeholder:
@@ -103,38 +107,28 @@ def _eligible(project: Path, session_id: str, env: Mapping[str, str], cwd: Path,
     return evidence, payload
 
 
-def _claim(evidence: Path, session_id: str) -> bool:
+def _claim(path: Path, session_id: str) -> bool:
     try:
-        fd = os.open(evidence.parent / CLAIM_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
-        return False
+        return _read(path).get("sessionId") == session_id
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump({"sessionId": session_id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, handle)
     return True
 
 
-def _write_binding(evidence: Path, payload: dict[str, Any]) -> None:
+def _write(project: Path, evidence: Path, payload: dict[str, Any]) -> None:
+    from agent_continuation_checkpoint import write_continuation_checkpoint
     from agent_execution_capsule_state import atomic_write_json
     from agent_gate_evidence import bind_gate_evidence_to_capsule, resync_gate_evidence_ledger
 
     atomic_write_json(evidence, payload)
     resync_gate_evidence_ledger(evidence, payload)
     bind_gate_evidence_to_capsule(evidence_path=evidence, preflight=payload)
-
-
-def _write_checkpoint(project: Path, evidence: Path, payload: dict[str, Any]) -> None:
-    from agent_continuation_checkpoint import write_continuation_checkpoint
-
-    run_id = str(payload.get("agent_run_id") or evidence.parent.name)
     write_continuation_checkpoint(
-        project=project, rules=Path(str(payload.get("rules") or project)).resolve(), run_id=run_id,
-        kind="lifecycle", binding_path=evidence,
+        project=project, rules=Path(str(payload.get("rules") or project)).resolve(),
+        run_id=payload["agent_run_id"], kind="lifecycle", binding_path=evidence,
     )
-
-
-def _write(project: Path, evidence: Path, payload: dict[str, Any]) -> None:
-    _write_binding(evidence, payload)
-    _write_checkpoint(project, evidence, payload)
 
 
 def rebind_sub_run_evidence(
@@ -144,39 +138,53 @@ def rebind_sub_run_evidence(
     """Rebind the Control-provided evidence to ``session_id`` once; the evidence path, or None when not eligible."""
 
     env = os.environ if environ is None else environ
-    eligible = _eligible(project, session_id, env, cwd or Path.cwd(), normalize, runtime)
+    here = cwd or Path.cwd()
+    eligible = _eligible(project, session_id, env, here, normalize, runtime)
     if eligible is None:
         return None
-    evidence, payload = eligible
-    if not _claim(evidence, session_id):
-        return None
-    previous = json.loads(json.dumps(payload))
-    bound = dict(payload["runtime_session"])
-    payload["runtime_session"] = {**bound, "session_id": session_id}
-    payload["sub_run_rebind"] = {"from": bound["session_id"], "to": session_id}
-    resolved_project = project.resolve()
+    from agent_state_lock import state_lock
+
+    evidence, _ = eligible
+    with state_lock(evidence.parent / OWNER_CLAIM_NAME):
+        eligible = _eligible(project, session_id, env, here, normalize, runtime)
+        if eligible is None or not _claim(evidence.parent / CLAIM_NAME, session_id):
+            return None
+        _, payload = eligible
+        return evidence if _complete_handoff(project.resolve(), evidence, payload, session_id) else None
+
+
+def _complete_handoff(project: Path, evidence: Path, payload: dict[str, Any], session_id: str) -> bool:
+    from agent_execution_capsule_state import atomic_write_json
+    from agent_run_registry import adopt_sub_run_owner
+
+    bound = payload["runtime_session"]
+    generation = bound.get("resume_generation", 0)
+    if type(generation) is not int or generation < 0:
+        return False
+    owner_claim = evidence.parent / OWNER_CLAIM_NAME
+    retry = owner_claim.exists()
+    if retry and _read(owner_claim).get("sessionId") != session_id:
+        return False
+    adopted = adopt_sub_run_owner(
+        project, evidence, payload["agent_run_id"], generation, retry_only=retry,
+    )
+    if adopted is None or not _claim(owner_claim, session_id):
+        return False
+    updated = {**payload, "runtime_session": {
+        **bound, "session_id": session_id, "resume_generation": adopted,
+    }}
+    if bound["session_id"] != session_id:
+        updated["sub_run_rebind"] = {"from": bound["session_id"], "to": session_id}
     try:
-        from agent_execution_capsule_state import atomic_write_json
-
-        atomic_write_json(evidence, payload)
-        # Adopt registry ownership and stamp its new resume_generation before resyncing
-        # gate-evidence or writing the lifecycle checkpoint; both enforce registry owner.
-        adopted = adopt_sub_run_owner_for_session(
-            resolved_project, evidence, runtime, session_id, normalize=normalize, environ=env, cwd=cwd,
-        )
-        if not adopted:
-            _write(resolved_project, evidence, payload)
+        _write(project, evidence, updated)
     except Exception:
-        # A failed rebind leaves the placeholder binding and keeps the claim: the run fails closed.
+        # Keep the claim and restore the original session stamp for an exact retry.
         try:
-            from agent_execution_capsule_state import atomic_write_json
-
-            atomic_write_json(evidence, previous)
-            _write(resolved_project, evidence, previous)
-        except Exception:  # noqa: BLE001 - restoring is best effort; the claim already blocks a second rebind
+            atomic_write_json(evidence, payload)
+        except OSError:
             pass
-        return None
-    return evidence
+        return False
+    return True
 
 
 def adopt_sub_run_owner_for_session(
@@ -191,41 +199,33 @@ def adopt_sub_run_owner_for_session(
         return False
     project = project.resolve()
     evidence = evidence.resolve()
-    if Path(raw).resolve() != evidence or evidence.parent.parent != (project / ".moru" / "runs").resolve():
+    if (Path(raw).resolve() != evidence or evidence.name != "preflight.json"
+            or evidence.parent.parent != (project / ".moru" / "runs").resolve()):
         return False
     here = (cwd or Path.cwd()).resolve()
     if here != project and project not in here.parents:
         return False
     marker = _read(evidence.parent / BINDING_NAME)
-    if Path(str(marker.get("workDir") or "/nonexistent")).resolve() != project:
+    placeholder = str(env.get(SESSION_ENV) or "").strip()
+    if (not placeholder or marker.get("placeholderSessionId") != placeholder
+            or Path(str(marker.get("workDir") or "/nonexistent")).resolve() != project
+            or normalize(marker.get("runtime")) != normalize(runtime)):
         return False
-    payload = _read(evidence)
-    bound = payload.get("runtime_session")
-    if Path(str(payload.get("project") or "/nonexistent")).resolve() != project:
-        return False
-    if not isinstance(bound, dict) or bound.get("session_id") != session_id:
-        return False
-    if normalize(bound.get("runtime")) != normalize(runtime):
-        return False
-    if (evidence.parent / OWNER_CLAIM_NAME).exists():
-        return False
-    from agent_run_registry import adopt_sub_run_owner
 
-    try:
-        fd = os.open(evidence.parent / OWNER_CLAIM_NAME, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return False
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump({"sessionId": session_id, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, handle)
-    adopted = adopt_sub_run_owner(project, evidence)
-    if adopted is not None:
-        new_generation = int(adopted.get("resume_generation") or 0)
-        updated = json.loads(json.dumps(payload))
-        updated["runtime_session"] = {**bound, "resume_generation": new_generation}
-        _write(project, evidence, updated)
-        return True
-    try:
-        (evidence.parent / OWNER_CLAIM_NAME).unlink()
-    except OSError:
-        pass
-    return False
+    from agent_state_lock import state_lock
+
+    with state_lock(evidence.parent / OWNER_CLAIM_NAME):
+        payload = _read(evidence)
+        bound = payload.get("runtime_session")
+        if (payload.get("project") != str(project) or payload.get("agent_run_id") != evidence.parent.name
+                or not isinstance(bound, dict) or bound.get("session_id") != session_id
+                or normalize(bound.get("runtime")) != normalize(runtime)):
+            return False
+        if marker.get("rebind", True):
+            if payload.get("sub_run_rebind") != {"from": placeholder, "to": session_id}:
+                return False
+        elif session_id != placeholder:
+            return False
+        if (evidence.parent / OWNER_CLAIM_NAME).exists():
+            return False
+        return _complete_handoff(project, evidence, payload, session_id)

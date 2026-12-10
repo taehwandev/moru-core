@@ -84,6 +84,27 @@ class SubRunRebindTests(unittest.TestCase):
         found = self._resolve(self.repo, "grok", "grok-session-1", env, self.repo)
         self.assertEqual(Path(handoff["evidencePath"]).resolve(), found.resolve())
 
+    def test_existing_claim_recovers_checkpoint_for_its_original_worker_only(self):
+        from agent_continuation_checkpoint import _owned_run
+        from agent_run_registry import registered_run, registry_path
+
+        handoff = self._prepare(self.repo)
+        evidence = Path(handoff["evidencePath"])
+        registry = registry_path(self.repo)
+        payload = json.loads(registry.read_text(encoding="utf-8"))
+        payload["runs"][0]["owner"] = {}
+        registry.write_text(json.dumps(payload), encoding="utf-8")
+        (evidence.parent / CLAIM_NAME).write_text(json.dumps({"sessionId": "worker"}), encoding="utf-8")
+        env = handoff["env"]
+        owner = {"pid": 123, "start_token": "worker-start"}
+        with mock.patch("agent_run_registry.process_owner", return_value=owner), \
+                mock.patch("agent_continuation_checkpoint.process_owner", return_value=owner):
+            self.assertIsNone(self._resolve(self.repo, "codex", "intruder", env, self.repo))
+            self.assertEqual({}, registered_run(self.repo, evidence)["owner"])
+            self.assertEqual(evidence, self._resolve(self.repo, "codex", "worker", env, self.repo))
+            self.assertEqual(owner, _owned_run(self.repo, handoff["coreRunId"])["owner"])
+            self.assertEqual(1, registered_run(self.repo, evidence)["resume_generation"])
+
     def test_evidence_from_another_cwd_or_repo_is_rejected(self):
         handoff = self._prepare(self.other)
         evidence = Path(handoff["evidencePath"])
@@ -236,6 +257,19 @@ class SubRunOwnerAdoptionTests(unittest.TestCase):
         self.assertIsNone(found)
         self.assertEqual(PLACEHOLDER, json.loads(evidence.read_text(encoding="utf-8"))["runtime_session"]["session_id"])
         self.assertEqual(self.FOREIGN, self._owner(self.repo))
+        self.assertFalse((evidence.parent / "sub-run-owner.claim").exists())
+
+    def test_rebind_refuses_to_adopt_from_a_stale_generation(self):
+        handoff = self._prepare(self.repo)
+        evidence = Path(handoff["evidencePath"])
+        registry, payload = self._registry(self.repo)
+        payload["runs"][-1].update(owner=self.FOREIGN, resume_generation=2)
+        registry.write_text(json.dumps(payload), encoding="utf-8")
+        prior_binding = evidence.read_bytes()
+
+        self.assertIsNone(self._resolve(self.repo, "codex", "worker", handoff["env"], self.repo))
+        self.assertEqual(self.FOREIGN, self._owner(self.repo))
+        self.assertEqual(prior_binding, evidence.read_bytes())
         self.assertFalse((evidence.parent / "sub-run-owner.claim").exists())
 
 

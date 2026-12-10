@@ -430,9 +430,16 @@ def resume_run_for_closeout(
             return None
         if not _canonical_evidence_available(project, target):
             return None
+        owner = target.get("owner")
         owner_matches = _closeout_owner_matches(target)
-        if not owner_matches:
-            if not same_runtime_session or not owner_death_is_proven(target.get("owner")):
+        recover_unowned = (
+            not is_recorded_owner(owner)
+            and same_runtime_session
+            and bool(process_owner())
+            and _matches_unowned_closeout_session(project, evidence_path, target)
+        )
+        if not owner_matches or recover_unowned:
+            if not recover_unowned and not (same_runtime_session and owner_death_is_proven(owner)):
                 return None
             new_owner = process_owner()
             if not new_owner:
@@ -448,37 +455,50 @@ def resume_run_for_closeout(
     return target
 
 
-def adopt_sub_run_owner(project: Path, evidence_path: Path) -> dict[str, Any] | None:
-    """Hand an active sub-run's recorded owner to the calling runtime process.
+def _matches_unowned_closeout_session(project: Path, evidence: Path, run: dict[str, Any]) -> bool:
+    """Recover an absent process owner only from the exact current runtime binding."""
+    from agent_runtime_session import runtime_session, same_runtime_session
 
-    ``start`` for an HQ sub run executes under the orchestrator, so the run
-    records the orchestrator's process as owner while the worker runtime that
-    actually checkpoints and finishes it is a different process tree. The caller
-    (agent_sub_run_rebind) proves the worker identity and allows this once per
-    run; this function only swaps the owner on an active record and bumps the
-    resume generation so a stale writer cannot overwrite the new owner. Returns
-    the updated registry record so the caller can stamp the new generation into
-    preflight/continuation evidence, or None when refused.
-    """
+    expected = project_state_dir_target(project) / "runs" / run["run_id"] / "preflight.json"
+    if evidence.resolve() != expected.resolve():
+        return False
+    payload = read_json_object(evidence)
+    return (
+        payload.get("agent_run_id") == run["run_id"]
+        and payload.get("project") == str(project.resolve())
+        and same_runtime_session(
+            payload.get("runtime_session"), runtime_session(),
+            resume_generation=int(run.get("resume_generation") or 0),
+        )
+    )
 
-    new_owner = process_owner()
-    if not new_owner:
+
+def adopt_sub_run_owner(
+    project: Path, evidence: Path, run_id: str, generation: int, *, retry_only: bool = False,
+) -> int | None:
+    """Advance the exact active claim authorized by the HQ handoff."""
+    owner = process_owner()
+    if not is_recorded_owner(owner):
         return None
     path = registry_path(project)
     with project_state_lock(project), state_lock(path):
         payload = _read_registry(path)
-        candidates = [run for run in payload["runs"] if _matches_evidence(run, project, evidence_path)]
-        if not candidates:
-            return None
-        target = candidates[-1]
-        if target.get("state") not in ACTIVE_RUN_STATES:
-            return None
-        if target.get("owner") != new_owner:
-            target["owner"] = new_owner
-            target["resume_generation"] = int(target.get("resume_generation") or 0) + 1
-            target["updated_at"] = datetime.now(timezone.utc).isoformat()
+        for run in reversed(payload["runs"]):
+            if run["run_id"] != run_id or not _matches_evidence(run, project, evidence):
+                continue
+            current = int(run.get("resume_generation") or 0)
+            if run.get("state") not in ACTIVE_RUN_STATES:
+                return None
+            if run.get("owner") == owner and current in (generation, generation + 1):
+                return current
+            if retry_only or current != generation:
+                return None
+            run["owner"] = owner
+            run["resume_generation"] = current + 1
+            run["updated_at"] = datetime.now(timezone.utc).isoformat()
             _write_registry(path, payload)
-        return dict(target)
+            return current + 1
+    return None
 
 
 def paused_run_is_owned(run: dict[str, Any]) -> bool:

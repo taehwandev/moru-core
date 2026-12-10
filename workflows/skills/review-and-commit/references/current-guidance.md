@@ -213,6 +213,11 @@ context; do not rediscover development guidance just because a diff exists.
      the attestation binds the clean checkout and current runtime state through
      finish. Do not manufacture a diff, reuse this scope for source changes, or
      attest another session's cleanup.
+   - **The run had no source changes.** Use `--review-scope no-change` and
+     cite the verified outcome in the review evidence. The hook requires clean
+     start and current Git status, unchanged HEAD, and a continuation packet
+     with no pending or recorded mutation or changed path. Tests, review
+     evidence, and any remaining finish requirements still apply.
    - **The run is explicitly read-only and inspects existing source files.** A
      clean checkout has no diff, but the route may still require review evidence
      for the inspected boundary. Use `--review-scope pathspec` with one or more

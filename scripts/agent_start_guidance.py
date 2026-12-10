@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Iterable
 
 REVIEW_SCOPE_CHOICES: tuple[str, ...] = (
-    "working-tree", "pathspec", "repo-hygiene", "local-config", "commit-range",
+    "working-tree", "pathspec", "no-change", "repo-hygiene", "local-config", "commit-range",
 )
 REVIEW_SCOPES_NEEDING_PATH = frozenset({"pathspec", "local-config"})
 REVIEW_RANGE_SCOPE = "commit-range"
