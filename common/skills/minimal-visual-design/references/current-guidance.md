@@ -132,6 +132,13 @@ value. Use the content-to-edge check in
 - Add one accent hue with 5-7 steps. Reserve it for primary actions, links,
   selection, and focus. Status colors (success, warning, danger) appear only
   for status.
+- Derive the accent from the product, brand, or subject matter, never from
+  habit. Indigo, violet, and purple (roughly OKLCH hue 260-320, e.g. Tailwind
+  `indigo`/`violet`/`purple`, `#6366f1`, `#8b5cf6`) are the default AI-generated
+  accent and read as unbranded; do not use them unless the brand or the user
+  asks for them. When nothing anchors the choice, prefer a near-black or
+  tinted-neutral primary, or a grounded hue such as deep green, teal, ink blue,
+  rust, or amber, and say in the report why that hue fits.
 - Generate ramps in a perceptual space such as OKLCH or LCH so steps at the
   same lightness look equally light across hues and themes.
 - Define themes from a few inputs (base neutral, accent, contrast) rather than
@@ -256,6 +263,8 @@ matching platform section in
 Review the rendered screen against these default or AI-looking choices and
 replace each one found:
 
+- an indigo, violet, or purple accent (buttons, links, focus rings, badges,
+  chart series) chosen by default rather than by the brand
 - a purple-to-blue gradient hero, glowing blobs, or glassmorphism used as
   decoration rather than contrast backing over a live canvas
 - a grid of identical cards with the same radius, shadow, and icon-in-circle,

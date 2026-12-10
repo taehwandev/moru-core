@@ -65,7 +65,8 @@ recipes and falsifying checks.
    the reading column, keep scaled UI recreations above the legibility floor
    (`>= 0.55x` scale on desktop) with at least one real interactive affordance,
    and show system topology (`01 -> 02 -> 03`) before uniform spec cards.
-6. Add the accent last, only on actions, selection, and status.
+6. Add the accent last, only on actions, selection, and status; derive its
+   hue from the product or brand, not the indigo/violet default.
 7. Remove every border, divider, badge, icon, and animation that carries no
    meaning, but keep the padding that frames content. Then check the result
    rendered, including the content-to-edge measurement.
@@ -75,6 +76,8 @@ recipes and falsifying checks.
 - Do not reach for the framework default look: stacked cards with identical
   radius and shadow, a gradient hero, and bold text everywhere.
 - Do not use pure black text, pure gray, or more than one saturated hue.
+- Do not default the accent to indigo, violet, or purple; pick it from the
+  brand or subject, or stay near-neutral, unless the user or brand asks for it.
 - Do not separate every group with a border; use space or a background step.
 - Do not paint a fill, border or shadow without inner padding, leave mobile
   content flush to the screen edge, or drop existing padding in a polish or
