@@ -94,7 +94,9 @@ Rules:
   painted edge.
 - **Rows align to the container**: list rows and the first and last table
   columns use the same horizontal inset as their card or page, so text lines up
-  on one edge.
+  on one edge. Same-type siblings (cards, rows, buttons, a card's header, body
+  and actions) share one padding value; mixed literals such as `p-3` beside
+  `p-4` are a defect.
 - **Polish and refactor keep padding**: a cleanup that removes wrappers,
   borders or decoration keeps the padding that framed the content, or says in
   the report why it changed. "Remove what carries no meaning" never applies to
@@ -116,16 +118,6 @@ Defaults, on the 4px scale (CSS px; map to pt/dp):
 | Toolbar or app bar | 8 vertical, 16 horizontal (matching the gutter) |
 | Section rhythm | 48-64 between sections, 16-24 inside a group |
 
-- **Padding parity**: surfaces of the same type on one screen use the same
-  padding token. Two sibling cards, rows, buttons, inputs, or sections with
-  different insets are a defect unless a density change is intended and named.
-  Mixed literal values (`p-3` next to `p-4`, `14px` next to `16px`) are a tell.
-- **One left edge per column**: headings, body text, list rows, inputs, and
-  card content in the same column start on the same x. A section whose content
-  starts 4-8px off its neighbours is a defect, not a nuance.
-- **Header, body, footer share the inset**: a card or dialog header, body, and
-  actions row use the same horizontal padding; a divider never resets it.
-
 Measure, do not trust the stylesheet: on the rendered screen the nearest text
 or icon box sits at least 8px from the painted edge of a control and at least
 12px from a card, panel, dialog or row, and mobile body text sits at least 16px
@@ -142,13 +134,10 @@ value. Use the content-to-edge check in
 - Add one accent hue with 5-7 steps. Reserve it for primary actions, links,
   selection, and focus. Status colors (success, warning, danger) appear only
   for status.
-- Derive the accent from the product, brand, or subject matter, never from
-  habit. Indigo, violet, and purple (roughly OKLCH hue 260-320, e.g. Tailwind
-  `indigo`/`violet`/`purple`, `#6366f1`, `#8b5cf6`) are the default AI-generated
-  accent and read as unbranded; do not use them unless the brand or the user
-  asks for them. When nothing anchors the choice, prefer a near-black or
-  tinted-neutral primary, or a grounded hue such as deep green, teal, ink blue,
-  rust, or amber, and say in the report why that hue fits.
+- Derive the accent from the product or brand. Indigo, violet, and purple
+  (OKLCH hue about 260-320, Tailwind `indigo`/`violet`) are the AI default;
+  use them only on request. With no anchor, use a tinted near-black or a
+  grounded hue (deep green, teal, ink blue, rust, amber).
 - Generate ramps in a perceptual space such as OKLCH or LCH so steps at the
   same lightness look equally light across hues and themes.
 - Define themes from a few inputs (base neutral, accent, contrast) rather than
@@ -273,8 +262,7 @@ matching platform section in
 Review the rendered screen against these default or AI-looking choices and
 replace each one found:
 
-- an indigo, violet, or purple accent (buttons, links, focus rings, badges,
-  chart series) chosen by default rather than by the brand
+- an indigo, violet, or purple accent not chosen by the brand
 - a purple-to-blue gradient hero, glowing blobs, or glassmorphism used as
   decoration rather than contrast backing over a live canvas
 - a grid of identical cards with the same radius, shadow, and icon-in-circle,
@@ -292,28 +280,6 @@ replace each one found:
 - centered body text in long paragraphs
 - arbitrary spacing values that are not on the scale
 - placeholder copy such as "Lorem ipsum" or "Welcome to your dashboard"
-
-## Detail Pass
-
-Run on the rendered screen before reporting any UI work. Each failed item is a
-defect to fix, not a note:
-
-1. **Padding parity**: list each surface type on the screen and its measured
-   inset; same type, same value.
-2. **Edges**: every text block, row, input, and card content in a column
-   starts on the column's left edge; button right edges and trailing values
-   align.
-3. **Rhythm**: every gap and inset is on the 4px scale; space inside a group
-   is smaller than space between groups, and repeated groups use the same gap.
-4. **Alignment**: icons sit centered on the text's cap height, labels and
-   values share a baseline, and the icon-to-label gap is the same everywhere.
-5. **Radius and depth**: one radius family, concentric nested radii, at most
-   two shadow levels, borders only where they carry meaning.
-6. **Text**: no orphaned word in headings, no truncated label without a wrap or
-   tooltip, tabular numbers, secondary text by color not size.
-7. **States**: hover, pressed, focus, disabled, empty, loading, and error each
-   have a designed look; none is the framework default.
-8. **Tells**: walk `## Generic Tells`; zero remaining.
 
 Copy is part of the visual result: write short, plain, sentence-case labels
 and specific button text such as "Save changes" instead of "Submit".
