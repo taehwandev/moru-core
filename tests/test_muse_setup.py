@@ -139,5 +139,70 @@ class MuseLauncherHookTests(unittest.TestCase):
                 self.assertEqual(expected, specific.get("permissionDecision"))
 
 
+class MuseToolPolicyTests(unittest.TestCase):
+    """Muse 1.4.28 tool ids: mutating ones reach the gate or are denied; an unknown mutating name never runs ungated."""
+
+    def decide(self, tool, tool_input=None, session="s-1"):
+        import muse_hook_adapter  # noqa: PLC0415 - scripts/ is on sys.path above
+
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input or {}, "cwd": str(ROOT)}
+        if session:
+            payload["session_id"] = session
+        gated = []
+
+        def gate(script, sent, runtime_key):
+            gated.append(sent)
+            return {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "gate saw it"}}
+
+        with patch.object(muse_hook_adapter, "_run_gate", gate):
+            verdict = muse_hook_adapter._pre_tool(payload)
+        return verdict.get("hookSpecificOutput", {}).get("permissionDecision"), gated
+
+    def test_shell_and_file_tools_reach_the_gate_as_the_shared_tools(self):
+        for tool, tool_input, shared in (
+            ("shell", {"command": "rm -rf build"}, "Bash"), ("bash", {"command": "ls"}, "Bash"),
+            ("powershell", {"command": "Remove-Item x"}, "Bash"), ("execute_command", {"command": "make"}, "Bash"),
+            ("bash_input", {"input": "git push\n"}, "Bash"), ("write_file", {"path": "a.txt"}, "Write"),
+            ("edit_file", {"path": "a.txt"}, "Edit"), ("multi_edit", {"path": "a.txt"}, "Edit"),
+            ("Write", {"path": "a.txt"}, "Write"), ("apply_patch", "*** Begin Patch", "ApplyPatch"),
+        ):
+            with self.subTest(tool=tool):
+                decision, gated = self.decide(tool, tool_input)
+                self.assertEqual("deny", decision)
+                self.assertEqual([shared], [sent["tool_name"] for sent in gated])
+        _, gated = self.decide("bash_input", {"input": "git push\n"})
+        self.assertEqual("git push\n", gated[0]["tool_input"]["command"])
+
+    def test_unknown_or_unreadable_mutating_tools_are_denied_without_the_gate(self):
+        for tool, tool_input in (("code_exec", {"code": "workspace.write_file('a', 'b')"}),
+                                 ("image_generation", {"prompt": "a cat"}), ("mcp__github__create_issue", {}),
+                                 ("delete_everything", {}), ("bash_input", {"session": "t1"})):
+            with self.subTest(tool=tool):
+                decision, gated = self.decide(tool, tool_input)
+                self.assertEqual("deny", decision)
+                self.assertEqual([], gated)
+        # A gated tool still needs Muse's session id.
+        self.assertEqual(("deny", []), self.decide("shell", {"command": "ls"}, session=None))
+
+    def test_read_only_and_session_tools_pass_and_a_tool_naming_a_file_is_gated(self):
+        for tool in ("read_file", "search", "web_fetch", "read_skill", "monitor", "subagent_wait", "add_memory",
+                     "create_goal", "cron_create", "subagent_spawn", "workflow", "mcp__github__get_issue"):
+            with self.subTest(tool=tool):
+                self.assertEqual((None, []), self.decide(tool, {"query": "x"}))
+        # Negative control: an unknown tool that names a file is checked as a write of that file, not passed.
+        decision, gated = self.decide("artifact", {"path": "report.md"})
+        self.assertEqual("deny", decision)
+        self.assertEqual([("Write", "report.md")], [(sent["tool_name"], sent["tool_input"]["file_path"]) for sent in gated])
+
+    def test_read_only_roles_have_no_shell_and_say_so(self):
+        for name in ("moru-explorer", "moru-reviewer"):
+            text = (ROOT / "templates" / "muse-agents" / f"{name}.md.template").read_text()
+            disallowed = text.split("disallowedTools: [", 1)[1].split("]", 1)[0].split(", ")
+            with self.subTest(role=name):
+                self.assertTrue({"shell", "bash", "bash_input", "powershell", "exec_command", "code_exec",
+                                 "write_file", "edit_file", "apply_patch"} <= set(disallowed))
+                self.assertNotIn("Use Bash", text)
+
+
 if __name__ == "__main__":
     unittest.main()

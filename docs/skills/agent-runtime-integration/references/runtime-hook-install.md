@@ -21,9 +21,16 @@ launcher injects. Install the opt-in hooks and named roles with
 configuration directory (`$XDG_CONFIG_HOME/muse` or `~/.config/muse`) and
 preserves unrelated settings. Preview with `--dry-run` and check with `--check`.
 
-The PreToolUse hook routes supported shell and file mutations through the
-shared workflow gate, and Stop checks finish evidence for the same native
-session or child thread. Muse retains its own tool approvals and sandbox.
+The PreToolUse hook routes Muse's shell tools (`shell`, `bash`, `powershell`,
+`exec_command`, text typed by `bash_input`) and file tools (`write_file`,
+`edit_file`, `multi_edit`, `apply_patch`) through the shared workflow gate.
+Read-only tools and Muse's own session tools (memory, goals, schedules,
+subagents) pass; any tool naming a `path` is gated as a write of it. Code mode
+(`code_exec`) and any other tool whose name does not read as read-only are
+denied, so a new Muse tool never mutates ungated. Stop checks finish evidence
+for the same native session or child thread. The explorer and reviewer roles
+disallow every shell and file tool. Muse retains its own tool approvals and
+sandbox.
 Run headless sessions as `moru muse -- exec <prompt>`. The echo provider
 does not accept appended system instructions, so use `--no-harness` for
 an echo-only launch check.

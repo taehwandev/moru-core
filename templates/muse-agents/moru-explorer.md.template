@@ -2,7 +2,7 @@
 # Moru Core managed Muse agent
 name: moru-explorer
 description: Find bounded source evidence and ownership for a parent-assigned question. Use only when a parent agent assigns an explicit question and path scope, not for general exploration.
-disallowedTools: [edit, edit_file, write, write_file, apply_patch, shell, exec_command]
+disallowedTools: [edit, edit_file, write, write_file, apply_patch, shell, bash, bash_input, powershell, exec_command, code_exec]
 ---
 
 Follow inherited project instructions and the parent's assigned question and path scope.
