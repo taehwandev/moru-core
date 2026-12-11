@@ -124,6 +124,9 @@ def expand_required_doc_matches(
     """
 
     seeds = _seed_docs(root, seed_docs)
+    native = _required_walk(root, seeds, max_depth, max_docs, include_verification)
+    if native is not None:
+        return native
     seen = set(seeds)
     queue: list[tuple[str, int]] = [(seed, 0) for seed in seeds]
     matches: list[dict[str, object]] = []
@@ -162,6 +165,65 @@ _PROMOTION_REASONS = {
     "frontmatter:refines": "Refined parent node frontmatter",
     VERIFICATION_RELATION: "Verification node frontmatter for review work",
 }
+
+
+def _required_walk(
+    root: Path, seeds: list[str], max_depth: int, max_docs: int, include_verification: bool,
+) -> list[dict[str, object]] | None:
+    """A source index refers to a seed or an earlier result in BFS order."""
+    if not (
+        0 < len(seeds) <= 128 and root.is_absolute()
+        and type(max_depth) is int and 0 < max_depth <= 16
+        and type(max_docs) is int and 0 < max_docs <= 128
+        and type(include_verification) is bool
+        and all(_relative_markdown(seed) for seed in seeds)
+    ):
+        return None
+    reply = NativeProbe.request("--workflow-query-probe", "doc-graph-required-walk", {
+        "root": str(root), "seeds": seeds, "max_depth": max_depth,
+        "max_docs": max_docs, "include_verification": include_verification,
+    })
+    rows = reply.get("rows") if type(reply) is dict and set(reply) == {"rows"} else None
+    if type(rows) is not list or len(rows) > max_docs:
+        return None
+    sources = [(seed, 0) for seed in seeds]
+    seen = set(seeds)
+    matches = []
+    previous = 0
+    try:
+        resolved = root.resolve()
+        for row in rows:
+            if type(row) is not list or len(row) != 3:
+                return None
+            index, relation, target = row
+            if (
+                type(index) is not int or not previous <= index < len(sources)
+                or type(relation) is not str or relation not in _PROMOTION_REASONS
+                or (relation == VERIFICATION_RELATION and not include_verification)
+                or not _relative_markdown(target) or target in seen
+            ):
+                return None
+            source, depth = sources[index]
+            path = resolved / target
+            if depth >= max_depth or path.resolve(strict=True) != path or not path.is_file():
+                return None
+            previous = index
+            seen.add(target)
+            sources.append((target, depth + 1))
+            matches.append({
+                "path": target, "source": source, "depth": depth + 1,
+                "relation": relation, "reason": _PROMOTION_REASONS[relation], "weight": 80,
+            })
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return matches
+
+
+def _relative_markdown(name: object) -> bool:
+    return (
+        type(name) is str and "\0" not in name and Path(name).suffix == ".md"
+        and not any(part in ("", ".", "..") for part in name.split("/"))
+    )
 
 
 def _seed_docs(root: Path, seed_docs: Iterable[str]) -> list[str]:

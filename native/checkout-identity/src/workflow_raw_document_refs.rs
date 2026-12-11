@@ -7,6 +7,9 @@ use crate::doc_transcript::DocTranscript;
 use serde_json::{json, Value};
 use std::path::Path;
 
+#[path = "workflow_doc_graph_walk.rs"]
+pub(super) mod walk;
+
 pub(crate) fn extract(input: &Value) -> Option<Value> {
     if input.get("paths").is_some() {
         return graph_rows(input);

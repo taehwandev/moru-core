@@ -86,6 +86,55 @@ class NodeRelationExpansionTest(unittest.TestCase):
             set(graph_required_docs(matches)),
         )
 
+    def test_required_walk_batches_seeds_and_all_levels_without_python_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = self._project(directory)
+            shell, scope = "kmp/nodes/shell.md", "kmp/nodes/scope.md"
+            base, review = "android/nodes/base.md", "kmp/nodes/shell-review.md"
+            (root / scope).write_text(_node(requires="leaf.md," + shell), encoding="utf-8")
+            (root / base).write_text(_node(refines="leaf.md"), encoding="utf-8")
+            (root / "leaf.md").write_text(_node(), encoding="utf-8")
+            seeds = [shell, shell, base]
+            options = dict(max_depth=2, max_docs=3, include_verification=True)
+            with patch("workflow_doc_graph.NativeProbe.request", return_value=None):
+                expected = expand_required_doc_matches(root, seeds, **options)
+            rows = [[0, "frontmatter:requires", scope], [0, "frontmatter:verified_by", review],
+                    [1, "frontmatter:refines", "leaf.md"]]
+            with patch("workflow_doc_graph.NativeProbe.request", return_value={"rows": rows}) as probe, \
+                    patch.object(Path, "read_text", side_effect=AssertionError("walk ran twice")):
+                self.assertEqual(expected, expand_required_doc_matches(root, iter(seeds), **options))
+            probe.assert_called_once_with("--workflow-query-probe", "doc-graph-required-walk", {
+                "root": str(root), "seeds": [shell, base], **options,
+            })
+            rows = [[0, "frontmatter:requires", scope], [0, "frontmatter:refines", base],
+                    [1, "frontmatter:requires", "leaf.md"]]
+            with patch("workflow_doc_graph.NativeProbe.request", return_value={"rows": rows}):
+                matches = expand_required_doc_matches(root, [shell])
+            self.assertEqual([1, 1, 2], [match["depth"] for match in matches])
+            self.assertEqual(scope, matches[-1]["source"])
+
+    def test_required_walk_declines_malformed_or_ineligible_edges_atomically(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = self._project(directory)
+            seeds = ["kmp/nodes/shell.md"]
+            edge = [0, "frontmatter:requires", "kmp/nodes/scope.md"]
+            with patch("workflow_doc_graph.NativeProbe.request", return_value=None):
+                expected = expand_required_doc_matches(root, seeds)
+            for rows in (
+                False, [None], [edge, edge], [[True, *edge[1:]]], [[1, *edge[1:]]],
+                [[0, "frontmatter:verified_by", "kmp/nodes/shell-review.md"]],
+                [[0, "frontmatter:related", edge[2]]], [[0, edge[1], seeds[0]]],
+                [[0, edge[1], "../secret.md"]], [[0, edge[1], "missing.md"]],
+            ):
+                with self.subTest(rows=rows), patch(
+                    "workflow_doc_graph.NativeProbe.request", return_value={"rows": rows}
+                ):
+                    self.assertEqual(expected, expand_required_doc_matches(root, seeds))
+            with patch("workflow_doc_graph.NativeProbe.request") as probe:
+                self.assertEqual([], expand_required_doc_matches(root, seeds, max_depth=0))
+                self.assertEqual([], expand_required_doc_matches(root, [], max_docs=1))
+                probe.assert_not_called()
+
     def test_required_projection_sends_only_admitted_relation_flags(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = self._project(directory)

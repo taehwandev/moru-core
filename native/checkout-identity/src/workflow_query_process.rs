@@ -124,6 +124,7 @@ impl WorkflowQueryProcess {
                         | "raw-document-refs"
                         | "surface-rules-schema"
                         | "doc-graph-required-rows"
+                        | "doc-graph-required-walk"
                         | "doc-modal-digest"
                         | "doc-first-seen"
                         | "catalog-supported-values"
@@ -187,6 +188,7 @@ impl WorkflowQueryProcess {
                     "static-spill-label-coverage" => spill_label_coverage::validate(&payload),
                     "raw-document-refs" => raw_document_refs::extract(&payload),
                     "doc-graph-required-rows" => doc_graph_projection::required_rows(&payload),
+                    "doc-graph-required-walk" => raw_document_refs::walk::expand(&payload),
                     "surface-rules-schema" => surface_rules_schema::validate(&payload),
                     "kmp-project-nested-layout" => {
                         kmp_project_layout::has_nested_common_main(&payload)
