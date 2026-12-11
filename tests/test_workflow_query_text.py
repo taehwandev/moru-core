@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from argparse import Namespace
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import io
 import json
 import os
@@ -139,6 +139,68 @@ class WorkflowQueryMetadataTests(unittest.TestCase):
                         [("가.md", first_score, first_facets),
                          ("b.md", 1080, ["facet", "first", "second"]), ("plain.md", 499, [])],
                     )
+
+
+class WorkflowWikimapBatchTests(unittest.TestCase):
+    def setUp(self):
+        import workflow_search as search
+
+        self.search = search
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "scripts").mkdir()
+        for path in ("가.md", "b.md", "last.md", "scripts/excluded.md"):
+            (self.root / path).write_text("# Title\nBody", encoding="utf-8")
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(search, "CONCERNS", {"policy": ("가.md", "b.md", "missing.md")}))
+        stack.enter_context(patch.object(search, "facet_docs", side_effect=lambda name: (
+            {"b.md", "last.md", "scripts/excluded.md"} if name == "facet" else set()
+        )))
+        self.args = (self.root, [
+            {"path": "scripts/excluded.md"}, {"path": "b.md", "line": 7},
+            {"path": "b.md", "line": 8}, {"path": "last.md"},
+        ], ["facet", "policy", "facet"], {"가.md": 30}, -1)
+        with patch.object(search.NativeProbe, "available", return_value=False), patch.object(
+            search.NativeProbe, "request", return_value=None,
+        ):
+            self.expected = search._wikimap_results(*self.args)
+        self.rows = [{**row, "matched_facets": []} for row in self.expected]
+        stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+
+    def test_rank_and_facet_ordinals_share_one_admitted_batch(self):
+        self.assertEqual([(row["path"], row["matched_facets"]) for row in self.expected], [
+            ("가.md", ["policy"]), ("b.md", ["facet", "policy", "facet"]),
+        ])
+        for slots in ([[1], [0, 1, 2]], [[], [2]]):
+            with self.subTest(slots=slots), patch.object(self.search.NativeProbe, "request", return_value={
+                "results": [dict(row) for row in self.rows], "slots": slots,
+            }) as request:
+                result = self.search._wikimap_results(*self.args)
+                request.assert_called_once()
+                protocol, operation, payload = request.call_args.args
+                self.assertEqual((protocol, operation), ("--workflow-query-probe", "rank-wikimap"))
+                self.assertEqual(payload["facet_paths"], [
+                    ["b.md", "last.md"], ["b.md", "가.md"], ["b.md", "last.md"],
+                ])
+                self.assertEqual(result, [
+                    {**row, "matched_facets": [self.args[2][i] for i in ids]}
+                    for row, ids in zip(self.expected, slots)
+                ])
+
+    def test_rank_declines_legacy_replies_and_invalid_slots_keep_python_result(self):
+        for reply in (
+            None,
+            {"results": [dict(row) for row in self.rows]},
+            {"results": self.rows, "slots": [[1], [0, 0]]},
+            {"results": self.rows, "slots": [[1], [True]]},
+            {"results": [{"path": "scripts/excluded.md"}], "slots": [[]]},
+        ):
+            with self.subTest(reply=reply), patch.object(
+                self.search.NativeProbe, "request", side_effect=[reply, None],
+            ):
+                self.assertEqual(self.search._wikimap_results(*self.args), self.expected)
 
 
 class WorkflowQueryTextTests(unittest.TestCase):

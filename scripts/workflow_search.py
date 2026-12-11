@@ -394,9 +394,8 @@ def _wikimap_results(
     max_results: int,
 ) -> List[Dict[str, object]]:
     descriptions = _parse_index_descriptions(root)
-    native = _native_wikimap_results(root, matches, doc_boosts, max_results, descriptions)
+    native = _native_wikimap_results(root, matches, doc_boosts, max_results, descriptions, matched_facets)
     if native is not None:
-        _project_wikimap_facets(native, matched_facets)
         return native
     documents: dict[str, Dict[str, object]] = {}
     results: List[Dict[str, object]] = []
@@ -448,12 +447,18 @@ def _project_wikimap_facets(results, names):
         "members": members,
     })
     slots = reply["slots"] if reply is not None and set(reply) == {"slots"} else None
-    if _valid_facet_slots(slots, len(results), len(names)):
-        for row, ids in zip(results, slots):
-            row["matched_facets"] = [names[index] for index in ids]
+    if _apply_facet_slots(results, names, slots):
         return
     for row in results:
         row["matched_facets"] = [name for name, paths in zip(names, facets) if row["path"] in paths]
+
+
+def _apply_facet_slots(results, names, slots):
+    if not _valid_facet_slots(slots, len(results), len(names)):
+        return False
+    for row, ids in zip(results, slots):
+        row["matched_facets"] = [names[index] for index in ids]
+    return True
 
 
 def _valid_facet_slots(slots, row_count, facet_count):
@@ -465,7 +470,7 @@ def _valid_facet_slots(slots, row_count, facet_count):
     )
 
 
-def _native_wikimap_results(root, matches, doc_boosts, max_results, descriptions):
+def _native_wikimap_results(root, matches, doc_boosts, max_results, descriptions, matched_facets):
     if not NativeProbe.available() or type(matches) not in (list, tuple) or any(
         type(match) is not dict or type(match.get("path")) is not str for match in matches
     ):
@@ -476,19 +481,33 @@ def _native_wikimap_results(root, matches, doc_boosts, max_results, descriptions
         item = _document_item(root, path, descriptions)
         if item is not None:
             documents[path] = item
-    native = NativeProbe.request("--workflow-query-probe", "rank-wikimap", {
+    payload = {
         "matches": matches,
         "documents": documents,
         "boosts": doc_boosts,
         "rank_base": WIKIMAP_RANK_BASE_SCORE,
         "policy_base": POLICY_FACET_BASE_SCORE,
         "limit": max_results,
-    })
-    results = native["results"] if native is not None and set(native) == {"results"} else None
+    }
+    if matched_facets:
+        payload["facet_paths"] = [
+            sorted(facet_docs(name).union(CONCERNS.get(name, ())).intersection(documents))
+            for name in matched_facets
+        ]
+    native = NativeProbe.request("--workflow-query-probe", "rank-wikimap", payload)
+    if native is None or set(native) not in ({"results"}, {"results", "slots"}):
+        return None
+    results = native["results"]
     if type(results) is list and all(
         type(row) is dict and type(row.get("path")) is str and row["path"] in documents
         for row in results
     ) and len({row["path"] for row in results}) == len(results):
+        if "slots" in native:
+            if not matched_facets or not _apply_facet_slots(results, matched_facets, native["slots"]):
+                return None
+        else:
+            # Older launchers rank successfully but require the separate projection.
+            _project_wikimap_facets(results, matched_facets)
         return results
     return None
 

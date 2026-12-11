@@ -153,9 +153,7 @@ impl WorkflowQueryProcess {
                 .ok()
                 .and_then(|payload| match args[1].to_str()? {
                     "render-text" => Self::format(&payload).map(|text| json!({"text": text})),
-                    "rank-wikimap" => {
-                        WikimapRank::rank(&payload).map(|results| json!({"results": results}))
-                    }
+                    "rank-wikimap" => WikimapRank::rank(&payload),
                     "score-offline" => {
                         OfflineScore::batch(&payload).map(|scores| json!({"scores": scores}))
                     }
