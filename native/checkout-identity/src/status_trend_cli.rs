@@ -44,20 +44,25 @@ impl StatusOptions<'_> {
         if !(72..=512).contains(&columns) {
             return None;
         }
+        // Newer argparse wraps between the members of the exclusive report group.
+        let group: &[&str] = if env!("MORU_ARGPARSE_SPLIT_GROUPS") == "1" {
+            &["[--long-runs |", "--efficiency-trends |", "--goal-usage ROLLOUT]"]
+        } else {
+            &["[--long-runs | --efficiency-trends | --goal-usage ROLLOUT]"]
+        };
+        let mut parts = vec!["[-h]", "[--project PROJECT]", "[--validate]"];
+        parts.extend_from_slice(group);
+        parts.extend_from_slice(&[
+            "[--work-type {unknown,fix,feature,refactor,review,validation}]",
+            "[--all-projects]",
+            "[--workspace-root WORKSPACE_ROOT]",
+            "[--month MONTH]",
+            "[--spill-db SPILL_DB]",
+            "[--codex-db CODEX_DB]",
+        ]);
         Some(ArgparseHelp::help(
             "agent-os-status.py",
-            &[
-                "[-h]",
-                "[--project PROJECT]",
-                "[--validate]",
-                "[--long-runs | --efficiency-trends | --goal-usage ROLLOUT]",
-                "[--work-type {unknown,fix,feature,refactor,review,validation}]",
-                "[--all-projects]",
-                "[--workspace-root WORKSPACE_ROOT]",
-                "[--month MONTH]",
-                "[--spill-db SPILL_DB]",
-                "[--codex-db CODEX_DB]",
-            ],
+            &parts,
             "Show Moru Core runtime status",
             env!("MORU_ARGPARSE_OPTIONS_TITLE"),
             &[

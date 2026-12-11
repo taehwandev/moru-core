@@ -258,6 +258,18 @@ def _resume_flush_error():
         os.close(outgoing)
 
 
+def _argparse_splits_groups():
+    """Newer argparse wraps a mutually exclusive usage group between members."""
+    parser = argparse.ArgumentParser(
+        prog="p", add_help=False,
+        formatter_class=lambda prog: argparse.HelpFormatter(prog, width=24))
+    group = parser.add_mutually_exclusive_group()
+    for name in ("--aaaa", "--bbbb", "--cccc"):
+        group.add_argument(name, action="store_true")
+    usage = re.sub(r"\x1b\[[0-9;]*m", "", parser.format_usage())
+    return any(line.rstrip().endswith("|") for line in usage.splitlines())
+
+
 def emit(output):
     emit_argparse_contract()
     emit_python_text(output.parent / "python_text_contract.rs")
@@ -272,6 +284,7 @@ def emit(output):
     if hasattr(argparse.HelpFormatter, "_get_actions_usage_parts"):
         behavior_layout = "grouped" if behavior_layout == "modern" else ""
     print("cargo:rustc-env=MORU_BEHAVIOR_HELP_LAYOUT=" + behavior_layout)
+    print("cargo:rustc-env=MORU_ARGPARSE_SPLIT_GROUPS=" + str(int(_argparse_splits_groups())))
     integer_limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
     print("cargo:rustc-env=MORU_PYTHON_INT_MAX_STR_DIGITS=" + str(integer_limit))
     integer_error = ""
