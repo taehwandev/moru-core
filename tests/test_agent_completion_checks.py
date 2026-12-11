@@ -185,7 +185,8 @@ class CompletionIntegrationTests(unittest.TestCase):
         entry = {"gate": "tests", "status": "SUCCESS", "fields": {"check": "echo passed", "result": "1 test passed"}}
         self.assertIn("fixed-output", quality_notes([entry])[0])
         args = SimpleNamespace(field=[], gate_name="tests", gate_evidence="", source="runtime", status="SUCCESS",
-                               output=None, repair_cycle=0, project=self.run.project)
+                               output=None, repair_cycle=0, project=self.run.project,
+                               evidence=self.run.evidence)
         with patch.object(hooks, "record_hook_gate", return_value=entry), \
              patch.object(hooks, "_auto_bridge_retrospective_if_needed", return_value=[]), \
              patch.object(hooks, "finish_with_result", return_value=0) as finish:
