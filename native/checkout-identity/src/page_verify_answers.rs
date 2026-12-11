@@ -1,0 +1,183 @@
+//! owner: offline checklist and judgement answer batches; allowed imports: JSON, collections and page verdict helpers;
+//! forbidden imports: prompts, browser, filesystem, providers and network;
+//! callers/tests: derive_checklist, judge_loaded, judge_code and test_page_verify_answer_batches;
+//! verification: ordered coverage, duplicate IDs, grounded failures and Python fallback.
+
+use crate::page_verify_offline;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+
+pub(super) fn probe(payload: &Value) -> Option<Value> {
+    let answer = payload.get("answer")?.as_str()?;
+    let ids = payload.get("ids")?.as_array()?;
+    if answer.len() > 65_536 || ids.is_empty() || ids.len() > 128 {
+        return None;
+    }
+    // As in parse_array, consume the first '[' through the last ']' even inside prose.
+    let block = answer.get(answer.find('[')?..=answer.rfind(']')?)?;
+    let raw: Vec<Value> = serde_json::from_str(block).ok()?;
+    if raw.len() > 1024 || !ids.iter().all(Value::is_string) {
+        return None;
+    }
+    match (payload.get("kind")?.as_str()?, payload.as_object()?.len()) {
+        ("checklist", 3) => checklist(ids, raw),
+        ("code", 3) => adjudicate(ids, &raw, None),
+        ("screen", 6) => adjudicate(ids, &raw, Some(payload)),
+        _ => None,
+    }
+}
+
+fn checklist(ids: &[Value], raw: Vec<Value>) -> Option<Value> {
+    let cleaned = page_verify_offline::probe("page-verify-checklist-items", &json!({"items":raw}))?;
+    let derived = cleaned.get("rows")?.as_array()?;
+    let seen: HashSet<_> = derived
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    let generic: Vec<_> = ids
+        .iter()
+        .enumerate()
+        .filter_map(|(i, id)| (!seen.contains(id.as_str()?)).then_some(i))
+        .collect();
+    Some(json!({"generic": generic, "derived": derived}))
+}
+
+fn text<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(""),
+        Some(value) => value.as_str(),
+    }
+}
+
+fn clipped(text: &str, limit: usize) -> String {
+    text.chars().take(limit).collect()
+}
+
+fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Value> {
+    let mut by_id = HashMap::new();
+    for row in raw {
+        if let Some(id) = row.get("id").filter(|id| !id.is_null()) {
+            by_id.insert(id.as_str()?, row);
+        }
+    }
+    let mut rows = Vec::with_capacity(ids.len());
+    let mut citations = Vec::with_capacity(ids.len());
+    for id in ids {
+        let answer = by_id.get(id.as_str()?).copied().unwrap_or(&Value::Null);
+        let verdict = match text(answer, "verdict")? {
+            v @ ("pass" | "fail") => v,
+            _ => "unobserved",
+        };
+        let mut reason = text(answer, "reason")?;
+        if screen.is_some() && reason.is_empty() {
+            reason = "the judge gave no answer for this item";
+        }
+        let limit = if screen.is_some() { 400 } else { 300 };
+        let mut row = json!({"id":id, "verdict":verdict, "reason":clipped(reason, limit)});
+        let citation = if screen.is_some() {
+            text(answer, "contradicting_step")?
+        } else {
+            let cited = text(answer, "evidence")?;
+            row["evidence"] = json!(clipped(cited, 300));
+            cited
+        };
+        // Test the original evidence before truncating the displayed quote.
+        citations.push(if verdict == "fail" { citation } else { "" });
+        rows.push(row);
+    }
+    ground(rows, citations, screen)
+}
+
+fn ground(mut rows: Vec<Value>, citations: Vec<&str>, screen: Option<&Value>) -> Option<Value> {
+    let (error, result) = if let Some(context) = screen {
+        let error = text(context, "observer_error")?;
+        if !context.as_object()?.contains_key("observer_error") || error.len() > 4096 {
+            return None;
+        }
+        let flags = page_verify_offline::probe(
+            "page-verify-citation-flags",
+            &json!({
+                "citations":citations, "labels": context.get("labels")?,
+                "has_timeline": context.get("has_timeline")?,
+            }),
+        )?;
+        (error, flags)
+    } else {
+        (
+            "",
+            page_verify_offline::probe(
+                "page-verify-code-citation-flags",
+                &json!({"citations":citations}),
+            )?,
+        )
+    };
+    let flags = result.get("flags")?.as_array()?;
+    if flags.len() != rows.len() {
+        return None;
+    }
+    for (row, flag) in rows.iter_mut().zip(flags) {
+        if !error.is_empty() {
+            row["verdict"] = json!("unobserved");
+            row["reason"] = json!(format!("observer failed: {error}"));
+        } else if row["verdict"] == "fail" && !flag.as_bool()? {
+            row["verdict"] = json!("unobserved");
+            if screen.is_some() {
+                let reason = row["reason"].as_str()?;
+                let message =
+                    format!("downgraded: a fail needs a contradicting step; judge said: {reason}");
+                row["reason"] = json!(clipped(&message, 400));
+            }
+        }
+    }
+    Some(json!({"rows":rows}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checklist_merges_after_normalization_and_declines_invalid_arrays() {
+        let mut input = json!({"kind":"checklist","ids":["loads-clean","other"],
+            "answer":"text [{\"id\":\"Loads Clean\",\"claim\":\"Chosen\"}]!"});
+        let plan = probe(&input).unwrap();
+        assert_eq!(plan["generic"], json!([1]));
+        assert_eq!(plan["derived"][0]["id"], "loads-clean");
+        input["answer"] = json!("[] []");
+        assert!(probe(&input).is_none());
+    }
+
+    #[test]
+    fn screen_uses_last_answer_and_downgrades_invented_steps() {
+        let answers = json!([{"id":"a","verdict":"pass"},
+            {"id":"a","verdict":"fail","contradicting_step":"unknown","reason":"no"},
+            {"id":"b","verdict":"fail","contradicting_step":"timeline@3s"}]);
+        let mut input = json!({"kind":"screen","ids":["a","b","missing"],"answer":answers.to_string(),
+                               "has_timeline":true,"labels":[],"observer_error":null});
+        let rows = probe(&input).unwrap();
+        assert_eq!(rows["rows"][0]["verdict"], "unobserved");
+        assert!(rows["rows"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("downgraded"));
+        assert_eq!(rows["rows"][1]["verdict"], "fail");
+        assert_eq!(rows["rows"][2]["verdict"], "unobserved");
+        input["observer_error"] = json!("broken");
+        assert_eq!(
+            probe(&input).unwrap()["rows"][1]["reason"],
+            "observer failed: broken"
+        );
+    }
+
+    #[test]
+    fn code_checks_entire_citation_and_declines_unicode_syntax() {
+        let request = |quoted: &str| {
+            let replies = json!([{"id":"a","verdict":"fail","evidence":quoted}]);
+            probe(&json!({"kind":"code","ids":["a"],"answer":replies.to_string()}))
+        };
+        let result = request(&format!("{} app.js:3", "x".repeat(300))).unwrap();
+        assert_eq!(result["rows"][0]["verdict"], "fail");
+        assert_eq!(result["rows"][0]["evidence"], "x".repeat(300));
+        assert!(request("화면.ts:٢").is_none());
+    }
+}

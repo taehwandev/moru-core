@@ -8,6 +8,7 @@ import re
 
 from verify_backend import chat
 from verify_evidence import native_flags, native_rows
+from support.native_probe_transport import NativeProbe
 
 DERIVE_MODEL = os.environ.get("MORU_VERIFY_DERIVE_MODEL", "openai/gpt-5.4")
 GENERIC_ITEMS = [
@@ -61,17 +62,21 @@ def parse_array(text: str) -> list:
 _EVIDENCE_KINDS = {"screenshots", "text", "console", "code"}
 
 
+def _valid_derived(rows) -> bool:
+    return type(rows) is list and len(rows) <= 10 and all(
+        type(row) is dict and set(row) == {"id", "claim", "phase", "evidence", "source"}
+        and all(type(row[key]) is str for key in ("id", "claim", "phase"))
+        and row["source"] == "derived"
+        and type(row["evidence"]) is list and row["evidence"]
+        and all(type(kind) is str and kind in _EVIDENCE_KINDS for kind in row["evidence"])
+        for row in rows
+    )
+
+
 def clean_items(raw: list) -> list[dict]:
     if type(raw) is list and raw:
         native = native_rows("page-verify-checklist-items", {"items": raw})
-        if native is not None and len(native) <= 10 and all(
-            set(row) == {"id", "claim", "phase", "evidence", "source"}
-            and all(type(row[key]) is str for key in ("id", "claim", "phase"))
-            and row["source"] == "derived"
-            and type(row["evidence"]) is list and row["evidence"]
-            and all(type(kind) is str and kind in _EVIDENCE_KINDS for kind in row["evidence"])
-            for row in native
-        ):
+        if _valid_derived(native):
             return native
     items = []
     for entry in raw:
@@ -125,6 +130,18 @@ def ensure_menu_items(request: str, items: list[dict]) -> list[dict]:
 
 
 def derive_checklist(request: str, *, ask=chat) -> list[dict]:
-    derived = clean_items(parse_array(ask(DERIVE_MODEL, DERIVE_PROMPT.format(request=request))))
+    answer = ask(DERIVE_MODEL, DERIVE_PROMPT.format(request=request))
+    if type(answer) is str and len(answer) <= 65_536 and NativeProbe.available():
+        plan = NativeProbe.request("--completion-probe", "page-verify-answers", {
+            "kind": "checklist", "answer": answer, "ids": [item["id"] for item in GENERIC_ITEMS],
+        })
+        if type(plan) is dict and set(plan) == {"generic", "derived"} and _valid_derived(plan["derived"]):
+            keep = plan["generic"]
+            if (type(keep) is list and len(keep) <= len(GENERIC_ITEMS)
+                    and len(keep) + len(plan["derived"]) >= len(GENERIC_ITEMS)
+                    and all(type(i) is int and 0 <= i < len(GENERIC_ITEMS) for i in keep)
+                    and keep == sorted(set(keep))):
+                return ensure_menu_items(request, [*(GENERIC_ITEMS[i] for i in keep), *plan["derived"]])
+    derived = clean_items(parse_array(answer))
     seen = {item["id"] for item in derived}
     return ensure_menu_items(request, [*(item for item in GENERIC_ITEMS if item["id"] not in seen), *derived])

@@ -110,6 +110,7 @@ def _process_environment(protocol, operation):
         "page-verify-screenshot-sample",
         "page-verify-timeline-text", "page-verify-code-citation-flags",
         "page-verify-checklist-items", "page-verify-observer-error",
+        "page-verify-answers", "page-verify-shell-scope", "page-verify-output",
         "page-verify-failure-lines", "page-verify-menu-coverage", "page-verify-pointer-occlusion",
         "page-verify-unverified-plan",
         "page-verify-effect-summary",

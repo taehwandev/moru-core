@@ -1,0 +1,67 @@
+"""Whole-round page reports, using in-memory captured checks."""
+
+import unittest
+from unittest.mock import patch
+
+from test_page_verify import verify
+import agy_hook_verify as hook
+
+
+class PageOutputBatchTests(unittest.TestCase):
+    def setUp(self):
+        available = patch.object(verify.NativeProbe, "available", return_value=True)
+        available.start()
+        self.addCleanup(available.stop)
+        self.rows = [{"id": "item", "claim": "Visible", "verdict": "fail", "reason": "missing",
+                      "basis": "unverified"}]
+
+    def test_unchecked_round_skips_later_probes_when_complete(self):
+        items = [{"id": "a"}, {"id": "b"}]
+        failures = [{"id": "a", "verdict": "fail", "reason": why} for why in ("first", "last")]
+        expected = [{**failures[-1], "basis": "contradicted"},
+                    {"id": "b", "verdict": "fail", "basis": "unchecked",
+                     "reason": "not checked yet: a basic check failed, fix that first"}]
+        for reply in ({"rows": expected}, None, {"rows": expected[::-1]}, {"rows": [{}]}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                               reply if op == "page-verify-output" else None) as send):
+                self.assertEqual(expected, verify._skipped_round(items, failures, {}))
+                if reply == {"rows": expected}:
+                    send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                        "mode": "skipped", "items": items, "failures": failures,
+                        "invisible_blockers": [], "probed": False,
+                    })
+
+    def test_cli_table_disclosure_and_exit_share_one_probe(self):
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = (verify.render(self.rows), verify.reported_unverified_text(self.rows), 1)
+        success = {"table": expected[0], "summary": expected[1], "failed": True}
+        for reply in (success, None, {**success, "failed": 0}, {**success, "table": ""}):
+            with (self.subTest(reply=reply),
+                  patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                               reply if op == "page-verify-output" else None) as send):
+                self.assertEqual(expected, verify._cli_output(self.rows))
+                if reply == success:
+                    send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                        "mode": "cli", "rows": self.rows,
+                    })
+
+    def test_session_notice_uses_one_precedence_decision_or_falls_back(self):
+        for basis, reason, slot in (("unverified", "missing", 2),
+                                    ("unverified", "observer failed: error", 1),
+                                    ("contradicted", "blocked", 0)):
+            rows = [{**self.rows[0], "reason": reason, "basis": basis}]
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = (verify.remaining_text(rows), verify.observer_error_reason(rows),
+                            verify.reported_unverified_text(rows) if slot == 2 else "")
+            self.assertTrue(expected[slot])
+            success = {"feedback": expected[0], "observer": expected[1], "summary": expected[2]}
+            for reply in (success, None, {"feedback": "x", "observer": "y", "summary": ""}):
+                with (self.subTest(reply=reply),
+                      patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                                   reply if op == "page-verify-output" else None) as send):
+                    self.assertEqual(expected, hook._session_notice(verify, rows, True))
+                    if reply == success:
+                        send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                            "mode": "final", "rows": rows,
+                        })

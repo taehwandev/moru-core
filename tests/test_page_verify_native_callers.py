@@ -281,12 +281,18 @@ class OfflineProbeCallerTests(unittest.TestCase):
                    {"id": "pass", "verdict": "pass", "evidence": ""}]
         for reply in ({"flags": [True, False]}, None, {"flags": [True, 0]}, {"flags": [True]}):
             with (self.subTest(reply=reply),
-                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                  patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", side_effect=[None, reply]) as request):
                 result = verify.judge_code(items, "fixture source", ask=lambda *a, **k: json.dumps(answers))
                 self.assertEqual(["fail", "unobserved", "pass"], [row["verdict"] for row in result.values()])
-                request.assert_called_once_with("--completion-probe", "page-verify-code-citation-flags", {
-                    "citations": [answers[0]["evidence"], answers[1]["evidence"]],
-                })
+                self.assertEqual(request.call_args_list, [
+                    call("--completion-probe", "page-verify-answers", {
+                        "kind": "code", "ids": ["line", "bare", "pass"], "answer": json.dumps(answers),
+                    }),
+                    call("--completion-probe", "page-verify-code-citation-flags", {
+                        "citations": [answers[0]["evidence"], answers[1]["evidence"]],
+                    }),
+                ])
         unicode_answer = {**answers[0], "evidence": "화면.ts:٢ code"}
         with patch.object(verify_evidence.NativeProbe, "request", return_value=None):
             self.assertEqual("fail", verify.judge_code(
@@ -329,12 +335,16 @@ class OfflineProbeCallerTests(unittest.TestCase):
         for reply in ({"flags": [True, False, True]}, None, {"flags": [True]}, {"flags": [True, 0, True]}):
             with (self.subTest(reply=reply),
                   patch.object(verify_evidence.NativeProbe, "available", return_value=True),
-                  patch.object(verify_evidence.NativeProbe, "request", side_effect=[None, reply]) as request):
+                  patch.object(verify_evidence.NativeProbe, "request", side_effect=[None, None, reply]) as request):
                 self.assertEqual(expected, verify.judge_loaded(
                     items, evidence, {}, ask=lambda *args, **kwargs: json.dumps(answers)))
                 self.assertEqual(request.call_args_list, [
                     call("--completion-probe", "page-verify-step-text", {
                         "rows": [{"label": "initial", "seconds": "0", "text": "", "overflow": None}],
+                    }),
+                    call("--completion-probe", "page-verify-answers", {
+                        "kind": "screen", "ids": ["captured", "invented", "passed"], "answer": json.dumps(answers),
+                        "labels": ["initial"], "has_timeline": False, "observer_error": None,
                     }),
                     call("--completion-probe", "page-verify-citation-flags", {
                         "labels": ["initial"], "has_timeline": False,

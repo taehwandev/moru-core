@@ -44,8 +44,14 @@ mod dispatch_result_projection;
 mod dispatch_plan;
 #[path = "dispatch_verification_probe.rs"]
 mod dispatch_verification_probe;
+#[path = "page_verify_answers.rs"]
+mod page_verify_answers;
 #[path = "page_verify_fingerprint.rs"]
 mod page_verify_fingerprint;
+#[path = "page_verify_output.rs"]
+mod page_verify_output;
+#[path = "page_verify_scope.rs"]
+mod page_verify_scope;
 #[path = "stage_timing_json.rs"]
 mod stage_timing_json;
 #[path = "handoff_timing_read.rs"]
@@ -511,6 +517,9 @@ impl CompletionProcess {
                 | "page-verify-step-text"
                 | "page-verify-result-table"),
             ) => crate::page_verify_offline::probe(operation, &payload),
+            Some("page-verify-answers") => page_verify_answers::probe(&payload),
+            Some("page-verify-output") => page_verify_output::probe(&payload),
+            Some("page-verify-shell-scope") => page_verify_scope::probe(&payload),
             Some("page-verify-project-fingerprint") => page_verify_fingerprint::probe(&payload),
             Some(
                 operation @ ("grok-session-totals"

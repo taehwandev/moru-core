@@ -268,16 +268,32 @@ def verify_project(project: Path, request: str, out: Path, *, viewport: str = "d
     if not judged:
         results = finalize(basic_results(items, evidence, failing), evidence)
     elif failing:
-        by_id = {r["id"]: r for r in failing}
-        results = finalize([by_id.get(i["id"]) or {**i, "verdict": "fail", "basis": "unchecked",
-                                                   "reason": "not checked yet: a basic check failed, fix that first"}
-                            for i in items], evidence)
+        results = _skipped_round(items, failing, evidence)
     else:
         results = finalize(judge_any(items, out / "evidence", collect_source(project)), evidence)
     log_round(items, results, judged, time.time() - started)
     (out / "report.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     (out / "report.md").write_text(render(results), encoding="utf-8")
     return items, results
+
+
+def _skipped_round(items: list[dict], failing: list[dict], evidence: dict) -> list[dict]:
+    """A basic failure suppresses judging. Pointer evidence still settles independently."""
+    if 0 < len(items) <= 128 and len(failing) <= 512 and NativeProbe.available():
+        rows = native_rows("page-verify-output", {
+            "mode": "skipped", "items": items, "failures": failing,
+            "invisible_blockers": invisible_blockers(evidence), "probed": bool(evidence.get("inputProbes")),
+        })
+        if rows and len(rows) == len(items) and all(
+            row.get("id") == item["id"] and row.get("verdict") in ("pass", "fail")
+            and type(row.get("reason")) is str and (row["verdict"] == "fail" or item["id"] == "input-reaches-controls")
+            for row, item in zip(rows, items)
+        ):
+            return rows
+    by_id = {r["id"]: r for r in failing}
+    return finalize([by_id.get(i["id"]) or {**i, "verdict": "fail", "basis": "unchecked",
+                                            "reason": "not checked yet: a basic check failed, fix that first"}
+                     for i in items], evidence)
 
 
 def basic_results(items: list[dict], evidence: dict, failing: list[dict]) -> list[dict]:
@@ -396,6 +412,22 @@ def render(results: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _cli_output(results: list[dict]) -> tuple[str, str, int]:
+    if 0 < len(results) <= 1024 and NativeProbe.available():
+        rows = [{k: row[k] for k in ("id", "claim", "verdict", "basis", "reason") if k in row}
+                for row in results]
+        reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": "cli", "rows": rows})
+        if (type(reply) is dict and set(reply) == {"table", "summary", "failed"}
+                and type(reply["table"]) is str and reply["table"]
+                and type(reply["summary"]) is str and type(reply["failed"]) is bool):
+            return reply["table"], reply["summary"], int(reply["failed"])
+    table = render(results)
+    indices, all_unverified = _unverified_plan(results)
+    summary = _format_unverified_items([results[index] for index in indices])
+    failed = bool(blocking_failures(results) or observer_error_reason(results) or all_unverified)
+    return table, summary, int(failed)
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--url", required=True)
@@ -413,15 +445,12 @@ def main(argv: list[str]) -> int:
     results = finalize(judge_any(items, args.out / "evidence"),
                        json.loads((args.out / "evidence" / "observations.json").read_text(encoding="utf-8")))
     (args.out / "report.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
-    (args.out / "report.md").write_text(render(results), encoding="utf-8")
-    print(render(results))
-    unverified_indices, all_unverified = _unverified_plan(results)
-    unverified_summary = _format_unverified_items([results[index] for index in unverified_indices])
+    table, unverified_summary, status = _cli_output(results)
+    (args.out / "report.md").write_text(table, encoding="utf-8")
+    print(table)
     if unverified_summary:
         print("\n" + unverified_summary)
-    if blocking_failures(results) or observer_error_reason(results) or all_unverified:
-        return 1
-    return 0
+    return status
 
 
 if __name__ == "__main__":

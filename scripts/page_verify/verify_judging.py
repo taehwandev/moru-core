@@ -152,6 +152,32 @@ def observation_step_text(steps: list[dict]) -> str:
     )
 
 
+def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[dict] | None:
+    if (type(answer) is not str or len(answer) > 65_536 or not 0 < len(items) <= 128
+            or not NativeProbe.available()):
+        return None
+    ids = [item["id"] for item in items]
+    if not all(type(key) is str for key in ids):
+        return None
+    rows = native_rows("page-verify-answers", {"kind": kind, "answer": answer, "ids": ids, **context})
+    if rows is None or len(rows) != len(ids):
+        return None
+    keys = {"id", "verdict", "reason", "evidence"} if kind == "code" else {"id", "verdict", "reason"}
+    for row, key in zip(rows, ids):
+        if (set(row) != keys or not all(type(value) is str for value in row.values())
+                or row["id"] != key or row["verdict"] not in VERDICTS):
+            return None
+        if kind == "code":
+            if len(row["reason"]) > 300 or len(row["evidence"]) > 300:
+                return None
+        elif context["observer_error"]:
+            if row["verdict"] != "unobserved" or row["reason"] != f"observer failed: {context['observer_error']}":
+                return None
+        elif len(row["reason"]) > 400:
+            return None
+    return rows
+
+
 def judge_loaded(items: list[dict], evidence: dict, images: dict[str, str], *, ask=chat) -> list[dict]:
     steps = evidence.get("steps", [])
     text = JUDGE_PROMPT.format(
@@ -166,10 +192,15 @@ def judge_loaded(items: list[dict], evidence: dict, images: dict[str, str], *, a
         for step in select_steps(steps):
             content.append({"type": "text", "text": f"Screenshot: {step['label']}"})
             content.append(image_part(images[step["screenshot"]]))
-    answers = {a.get("id"): a for a in parse_array(ask(JUDGE_MODEL, content, max_tokens=4000)) if isinstance(a, dict)}
+    reply = ask(JUDGE_MODEL, content, max_tokens=4000)
     labels = [step["label"] for step in steps]
-    known = set(labels)
     has_timeline = bool(evidence.get("timeline"))
+    rows = _answer_rows("screen", items, reply, labels=labels, has_timeline=has_timeline,
+                        observer_error=evidence.get("observerError"))
+    if rows is not None:
+        return [{**item, **row} for item, row in zip(items, rows)]
+    answers = {a.get("id"): a for a in parse_array(reply) if isinstance(a, dict)}
+    known = set(labels)
     results = []
     citations = []
     for item in items:
@@ -284,7 +315,11 @@ def judge_code(items: list[dict], source: str, *, ask=chat) -> dict[str, dict]:
         return {}
     text = CODE_JUDGE_PROMPT.format(
         items=json.dumps([{"id": i["id"], "claim": i["claim"]} for i in chosen], indent=1), source=source)
-    answers = {a.get("id"): a for a in parse_array(ask(JUDGE_MODEL, text, max_tokens=3000)) if isinstance(a, dict)}
+    reply = ask(JUDGE_MODEL, text, max_tokens=3000)
+    rows = _answer_rows("code", chosen, reply)
+    if rows is not None:
+        return {row["id"]: {key: row[key] for key in ("verdict", "reason", "evidence")} for row in rows}
+    answers = {a.get("id"): a for a in parse_array(reply) if isinstance(a, dict)}
     results = {}
     failures = {}
     for item in chosen:

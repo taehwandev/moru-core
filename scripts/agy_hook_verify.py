@@ -13,6 +13,7 @@ from pathlib import Path
 
 from agy_hook_state import (
     MARKER_DIR, SCRIPTS, already_delivered, load_state, save_state, session_id, verification_state_path, workspace)
+from support.native_probe_transport import NativeProbe
 
 RUNTIME = "antigravity"
 
@@ -204,6 +205,9 @@ def _changed_repo_paths(project: Path) -> list[str] | None:
 def _out_of_scope_shell_paths(changed: list[str] | None, owned: list[str]) -> list[str]:
     if not changed or not owned:
         return []
+    native = _native_shell_scope(changed, owned)
+    if native is not None:
+        return [item for item, role in zip(changed, native[0]) if role == "outside"]
     return [
         item for item in changed
         if _is_page_shell_path(item) and not _path_matches_owned_scope(item, owned)
@@ -231,6 +235,25 @@ def _page_shell_excluded_by_request(request: str) -> bool:
 _APP_ENTRY_STEMS = frozenset({"index", "main", "app"})
 
 
+def _native_shell_scope(changed: list[str], owned: list[str]) -> tuple[list[str], bool] | None:
+    if (not changed or len(changed) > 4096 or len(owned) > 128 or not NativeProbe.available()
+            or not all(type(path) is str and path.isascii() for path in (*changed, *owned))):
+        return None
+    result = NativeProbe.request("--completion-probe", "page-verify-shell-scope", {
+        "changed": changed, "owned": owned,
+        "shell": sorted(_PAGE_SHELL_EXTENSIONS), "web": sorted(_WEB_SOURCE_EXTENSIONS),
+        "excluded": sorted(_NON_SHELL_ROOTS), "entries": sorted(_APP_ENTRY_STEMS),
+    })
+    if type(result) is not dict or set(result) != {"rows", "owns_shell"}:
+        return None
+    rows, owns_shell = result["rows"], result["owns_shell"]
+    if (type(rows) is list and len(rows) == len(changed) and type(owns_shell) is bool
+            and all(role in ("other", "script", "entry", "outside") for role in rows)
+            and (owned or (not owns_shell and "outside" not in rows))):
+        return rows, owns_shell
+    return None
+
+
 def _is_explicit_shell_or_entry(rel_path: str) -> bool:
     normalized = rel_path.replace("\\", "/").lstrip("./")
     if not normalized:
@@ -250,6 +273,13 @@ def _should_verify_interactive_page(project: Path, request: str) -> bool:
 
     changed = _changed_repo_paths(project)
     owned = _explicit_owned_paths(request)
+    native = _native_shell_scope(changed or [], owned)
+    if native is not None:
+        roles, owns_shell = native
+        if "outside" in roles or "entry" in roles:
+            return True
+        excluded = _PAGE_SHELL_OUTSIDE_RE.search(request) or (owned and not owns_shell)
+        return "script" in roles and not excluded
     shell_excluded = _page_shell_excluded_by_request(request)
     if changed:
         shell_changed = [item for item in changed if _is_page_shell_path(item)]
@@ -258,13 +288,8 @@ def _should_verify_interactive_page(project: Path, request: str) -> bool:
         # Any page-shell change outside explicitly owned paths is an ownership
         # violation and must still be verified rather than silently skipped.
         if owned:
-            out_of_scope = _out_of_scope_shell_paths(changed, owned)
-            if out_of_scope:
+            if any(not _path_matches_owned_scope(item, owned) for item in shell_changed):
                 return True
-            owned_shell = [item for item in shell_changed if _path_matches_owned_scope(item, owned)]
-            if shell_excluded:
-                return any(_is_explicit_shell_or_entry(item) for item in owned_shell)
-            return True
         if shell_excluded:
             return any(_is_explicit_shell_or_entry(item) for item in shell_changed)
         return True
@@ -306,6 +331,23 @@ def _reported_unverified_from_results(verify_module, results: list[dict]) -> str
         + "\n".join(lines)
         + "\nDo not claim these items passed; state them plainly as unverified in your final report."
     )
+
+
+def _session_notice(verify, results: list[dict], last_check: bool) -> tuple[str, str, str]:
+    """Choose exactly one notice. Delivery markers remain local to the stop hook."""
+    if 0 < len(results) <= 1024 and NativeProbe.available():
+        rows = [{k: row[k] for k in ("id", "claim", "verdict", "basis", "reason") if k in row}
+                for row in results]
+        reply = NativeProbe.request("--completion-probe", "page-verify-output", {
+            "mode": "final" if last_check else "retry", "rows": rows,
+        })
+        if (type(reply) is dict and set(reply) == {"feedback", "observer", "summary"}
+                and all(type(text) is str for text in reply.values()) and sum(map(bool, reply.values())) <= 1):
+            return reply["feedback"], reply["observer"], reply["summary"]
+    feedback = verify.remaining_text(results) if last_check else verify.feedback_text(results)
+    observer = "" if feedback else _observer_error_from_results(verify, results)
+    summary = "" if feedback or observer else _reported_unverified_from_results(verify, results)
+    return feedback, observer, summary
 
 
 def verify_in_session(payload: dict) -> tuple[bool, dict]:
@@ -369,24 +411,16 @@ def verify_in_session(payload: dict) -> tuple[bool, dict]:
                 shutil.rmtree(out, ignore_errors=True)
         # Before the last allowed check the failures go back for a fix; after it they are reported, once.
         last_check = rounds >= VERIFY_MAX_ROUNDS
-        feedback = verify.remaining_text(results) if last_check else verify.feedback_text(results)
-        non_blocking_report = False
-        if not feedback:
-            obs_err = _observer_error_from_results(verify, results)
-            if obs_err:
-                non_blocking_report = True
-                if not already_delivered(session_id(payload), obs_err, "verify-crash"):
-                    feedback = (
-                        f"The independent check of the page could not verify ({obs_err}). "
-                        "Nothing was independently verified: do not call the page verified, "
-                        "and say so plainly in your final report."
-                    )
-            else:
-                unverified_note = _reported_unverified_from_results(verify, results)
-                if unverified_note:
-                    non_blocking_report = True
-                    if not already_delivered(session_id(payload), unverified_note, "verify-unverified"):
-                        feedback = unverified_note
+        feedback, obs_err, unverified_note = _session_notice(verify, results, last_check)
+        non_blocking_report = bool(obs_err or unverified_note)
+        if obs_err and not already_delivered(session_id(payload), obs_err, "verify-crash"):
+            feedback = (
+                f"The independent check of the page could not verify ({obs_err}). "
+                "Nothing was independently verified: do not call the page verified, "
+                "and say so plainly in your final report."
+            )
+        elif unverified_note and not already_delivered(session_id(payload), unverified_note, "verify-unverified"):
+            feedback = unverified_note
         if not verify.judge_configured():
             feedback = (feedback + "\n\n" if feedback else "") + NOT_JUDGED_NOTE if (
                 feedback or not already_delivered(session_id(payload), NOT_JUDGED_NOTE, "not-judged")) else ""
