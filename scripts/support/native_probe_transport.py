@@ -94,6 +94,7 @@ def _process_environment(protocol, operation):
         "app-worker-available", "managed-worker-launcher", "managed-worker-raw-cli",
         "skill-backlog-summary", "stage-timing-json", "handoff-timing-count",
         "org-status-report", "agent-entry-report",
+        "status-trend-snapshot",
         "workspace-project-manifest",
         "marketing-funnel-stage", "marketing-bot-score",
         "marketing-copy-claims", "marketing-keyword-templates",

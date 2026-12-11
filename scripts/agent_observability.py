@@ -79,12 +79,22 @@ def efficiency_trend_snapshot(
 ) -> dict[str, Any]:
     """Build a content-free cohort and rolling trend summary across Moru runs."""
     resolved_projects = [Path(project).expanduser().resolve() for project in projects]
+    spill_db = (spill_db or DEFAULT_SPILL_DB).expanduser()
+    codex_db = (codex_db or DEFAULT_CODEX_DB).expanduser()
+    month = month.strip()
+    if NativeProbe.available() and spill_db.is_absolute() and codex_db.is_absolute():
+        # Keep run identifiers and individual events inside the local reader.
+        summary = NativeProbe.request("--completion-probe", "status-trend-snapshot", {
+            "projects": list(map(str, resolved_projects)), "month": month,
+            "spill_db": str(spill_db), "codex_db": str(codex_db),
+        })
+        if _valid_trend_snapshot(summary, month, len(resolved_projects)):
+            return {"captured_at": datetime.now(timezone.utc).isoformat(), **summary}
     raw_runs = _collect_runs(resolved_projects)
     session_ids = {run["session_id"] for run in raw_runs if run["session_id"]}
-    codex_threads = _load_codex_threads((codex_db or DEFAULT_CODEX_DB).expanduser(), session_ids)
+    codex_threads = _load_codex_threads(codex_db, session_ids)
     spill_ids = {run["spill_run_id"] for run in raw_runs if run["spill_run_id"]}
-    spill_events = _load_spill_events((spill_db or DEFAULT_SPILL_DB).expanduser(), spill_ids)
-    month = month.strip()
+    spill_events = _load_spill_events(spill_db, spill_ids)
     bound_runs = _bind_run_metrics(raw_runs, spill_events, codex_threads, month=month)
     summary = _native_trend_report(bound_runs, month, len(resolved_projects))
     if summary is None:
@@ -100,6 +110,32 @@ _TREND_REPORT_KEYS = _TREND_GROUP_KEYS | {
     "schema_version", "month_filter", "project_count", "total_runs", "session_bound_runs",
     "spill_matched_runs", "binding_coverage_ratio", "fresh_runs", "continuation_runs",
 }
+
+
+def _valid_trend_snapshot(report: dict | None, month: str, project_count: int) -> bool:
+    if type(report) is not dict or set(report) != _TREND_REPORT_KEYS:
+        return False
+    counts = _TREND_REPORT_KEYS - _TREND_GROUP_KEYS - {"month_filter", "binding_coverage_ratio"}
+    if (any(type(report[key]) is not int or report[key] < 0 for key in counts)
+            or report["schema_version"] != 1 or report["project_count"] != project_count
+            or report["month_filter"] != (month or "all")
+            or type(report["binding_coverage_ratio"]) not in (float, int)
+            or not 0 <= report["binding_coverage_ratio"] <= 1):
+        return False
+    # A mismatched reader must not expose extra fields inside aggregate rows.
+    cohort = {"runtime", "model", "reasoning_effort", "same_work_mode"}
+    groups = {"cohorts": cohort, "period_trends": cohort | {"period"}, "route_cohorts": {"route", "same_work_mode"}}
+    metrics = {"run_count", "completed_runs", "turns_p50", "turns_p90", "turns_mean",
+               "weighted_tokens_m_p50", "weighted_tokens_m_p90", "weighted_tokens_m_mean",
+               "avg_required_docs", "avg_reused_gates", "reasoning_tokens_per_turn"}
+    for group, labels in groups.items():
+        rows = report[group]
+        if type(rows) is not list or not all(
+            type(row) is dict and set(row) == labels | metrics and all(type(row[k]) is str for k in labels)
+            and all(type(row[k]) in (int, float) for k in metrics) for row in rows
+        ):
+            return False
+    return True
 
 
 def _native_trend_report(bound_runs: list[dict[str, Any]], month: str, project_count: int) -> dict | None:

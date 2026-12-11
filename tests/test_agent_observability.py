@@ -17,6 +17,72 @@ from agent_observability import _bind_run_metrics, _trend_groups, discover_gover
 from agent_run_registry import register_run
 from agent_scheduler import enqueue_task
 from native_pretool_support import environment, prepare
+from support.native_probe_transport import NativeProbe, _process_environment
+
+
+class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_one_request_for_normal_and_multi_project_reports(self) -> None:
+        from agent_observability import _trend_report_reference
+
+        base = ROOT.resolve()
+        matched = {
+            "runtime": "codex", "session_id": "private", "route": "task", "state": "completed",
+            "turns": 2, "weighted_tokens": 42, "reasoning_tokens": 3, "required_docs_count": 4,
+            "reused_gate_count": 1, "model": "sample", "same_work_mode": "fresh",
+            "period_bucket": "2026-10-W1", "reasoning_effort": "high",
+        }
+        for projects in ([base], [base / "z", base, base / "z"]):
+            with patch.object(NativeProbe, "available", return_value=False):
+                expected = _trend_report_reference([matched], "2026-10", len(projects))
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value=expected,
+            ) as probe, patch("agent_observability._collect_runs", side_effect=AssertionError("second scan")):
+                result = efficiency_trend_snapshot(
+                    iter(projects), month=" 2026-10 ", spill_db=base / "spill", codex_db=base / "codex",
+                )
+            self.assertTrue(result.pop("captured_at"))
+            self.assertEqual(expected, result)
+            self.assertNotIn("private", json.dumps(result))
+            probe.assert_called_once_with("--completion-probe", "status-trend-snapshot", {
+                "projects": list(map(str, projects)), "month": "2026-10",
+                "spill_db": str(base / "spill"), "codex_db": str(base / "codex"),
+            })
+
+    def test_decline_or_malformed_report_uses_existing_project_reader(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}), patch.object(
+                NativeProbe, "request", side_effect=AssertionError("forced Python"),
+            ):
+                expected = efficiency_trend_snapshot([project])
+            expected.pop("captured_at")
+            for reply in (None, {**expected, "schema_version": True}, {**expected, "project_count": 0},
+                          {**expected, "cohorts": [{"session_id": "private"}]}):
+                with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                    NativeProbe, "request", side_effect=[reply, {"runs": []}, expected],
+                ) as probe:
+                    result = efficiency_trend_snapshot([project])
+                result.pop("captured_at")
+                self.assertEqual(expected, result)
+                self.assertEqual(["status-trend-snapshot", "status-trend-metadata", "status-trend-report"],
+                                 [call.args[1] for call in probe.call_args_list])
+
+    def test_snapshot_environment_is_isolated(self) -> None:
+        with patch.dict(os.environ, {"HOME": str(ROOT), "UNRELATED": "excluded"}, clear=True):
+            env = _process_environment("--completion-probe", "status-trend-snapshot")
+            self.assertEqual({"HOME", "MORU_HOME"}, set(env))
+            os.environ["PYTHONPATH"] = str(ROOT)
+            self.assertIsNone(_process_environment("--completion-probe", "status-trend-snapshot"))
+
+    def test_relative_database_override_keeps_original_path_resolution(self) -> None:
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", side_effect=[{"runs": []}, None],
+        ) as probe, patch("agent_observability._load_spill_events", return_value={}) as read_spill:
+            report = efficiency_trend_snapshot([ROOT], spill_db=Path("relative.sqlite"))
+        self.assertEqual(0, report["total_runs"])
+        read_spill.assert_called_once_with(Path("relative.sqlite"), set())
+        self.assertEqual(["status-trend-metadata", "status-trend-report"],
+                         [call.args[1] for call in probe.call_args_list])
 
 
 class AgentObservabilityTests(unittest.TestCase):
@@ -178,6 +244,8 @@ class AgentObservabilityTests(unittest.TestCase):
             with patch.dict(os.environ, {**env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
                 report = efficiency_trend_snapshot(discovered, spill_db=spill_db, codex_db=codex_db, month="2026-10")
             with patch.dict(os.environ, env, clear=True), patch(
+                "agent_observability._collect_runs", side_effect=AssertionError("native snapshot batch declined"),
+            ), patch(
                 "agent_observability._trend_groups_reference", side_effect=AssertionError("native declined"),
             ), patch(
                 "agent_observability._trend_window_reference", side_effect=AssertionError("native window declined"),

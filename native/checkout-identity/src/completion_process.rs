@@ -318,6 +318,8 @@ mod status_trend_sqlite;
 pub(crate) mod status_trend_projects;
 #[path = "status_trend_pipeline.rs"]
 pub(crate) mod status_trend_pipeline;
+#[path = "status_trend_snapshot.rs"]
+mod status_trend_snapshot;
 #[path = "status_trend_route.rs"]
 mod status_trend_route;
 #[path = "status_trend_binding.rs"]
@@ -680,6 +682,7 @@ impl CompletionProcess {
             Some("status-trend-windows") => status_trend_windows::TrendWindows::bind(&payload),
             Some("status-trend-db" | "status-trend-db-utc") => status_trend_sqlite::TrendSqlite::read(&payload),
             Some("status-trend-report") => status_trends::StatusTrends::report(&payload),
+            Some("status-trend-snapshot") => status_trend_snapshot::snapshot(&payload),
             Some("status-trend-projects") => status_trend_projects::discover(&payload),
             Some("status-trend-metadata") => status_trend_run_files::read(&payload).and_then(|rows| status_trend_metadata::project(&rows)),
             Some("status-trend-binding") => status_trend_binding::TrendBinding::bind(&payload),
