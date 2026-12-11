@@ -172,7 +172,9 @@ def _process_environment(protocol, operation):
     isolated_registry = protocol == "--registry-read-probe" and operation in {
         "lesson-summary-records", "lesson-summary-group", "lesson-candidate-snapshot",
     }
-    isolated_memory = (protocol, operation) == ("--memory-probe", "shared-bucket-recall")
+    isolated_memory = protocol == "--memory-probe" and operation in {
+        "shared-bucket-recall", "experience-evaluate",
+    }
     isolated_cards = (protocol, operation) == ("--cards-probe", "resume-menu")
     if (
         isolated_completion or isolated_setup or isolated_workflow_query

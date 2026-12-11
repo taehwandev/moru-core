@@ -230,16 +230,20 @@ def _native_metrics(observations):
 
 def _metrics_response(result, count):
     fields = {"case_count", "retrieval_case_count", "total_payload_characters", "metrics", "cases"}
-    if type(result) is dict and set(result) == fields and result["case_count"] == count:
+    if (type(result) is dict and set(result) == fields
+            and type(result["case_count"]) is int and result["case_count"] == count
+            and type(result["metrics"]) is dict and type(result["cases"]) is list
+            and len(result["cases"]) == count and all(type(row) is dict for row in result["cases"])):
         return result
     return None
 
 
-def _native_recall_metrics(engine, cases, records):
+def _native_recall_metrics(engine, cases, records, *, prepare_on=None):
     from support.native_probe_transport import NativeProbe
 
-    observed_on = date.today()
-    result = NativeProbe.request("--memory-probe", "experience-recall-metrics", {
+    observed_on = date.today() if prepare_on is None else prepare_on
+    operation = "experience-recall-metrics" if prepare_on is None else "experience-evaluate"
+    result = NativeProbe.request("--memory-probe", operation, {
         "unicode": unicodedata.unidata_version, "today": observed_on.isoformat(),
         "records": records, "cases": cases,
         "limits": {"items": engine.MAX_RECALL_ITEMS, "chars": engine.MAX_RECALL_CHARS,
@@ -253,12 +257,15 @@ def _native_recall_metrics(engine, cases, records):
 
 def evaluate(engine: ModuleType, fixture: dict[str, Any], project: Path, *, native: bool = False) -> dict[str, Any]:
     today = date.today()
-    records = _evaluation_records(engine, fixture["records"], today, native=native)
-    cases = fixture["cases"]
-    metrics = _native_recall_metrics(engine, cases, records) if native else None
+    items, cases = fixture["records"], fixture["cases"]
+    metrics = _native_recall_metrics(engine, cases, items, prepare_on=today) if native else None
     if metrics is None:
-        compute = _native_metrics if native else _python_metrics
-        metrics = compute(_observe(engine, cases, project, records))
+        # Keep separate probes for older launchers and unsupported batches.
+        records = _evaluation_records(engine, items, today, native=native)
+        metrics = _native_recall_metrics(engine, cases, records) if native else None
+        if metrics is None:
+            compute = _native_metrics if native else _python_metrics
+            metrics = compute(_observe(engine, cases, project, records))
     return {"schema_version": 1, "synthetic": True, "evaluation_date": today.isoformat(),
             "measurement": "rendered retrieval only; listing cases and applicability judgments are excluded from retrieval metrics",
             **metrics}

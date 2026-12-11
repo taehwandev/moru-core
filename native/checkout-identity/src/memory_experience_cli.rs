@@ -1,7 +1,7 @@
 //! owner: offline experience evaluator launcher; allowed imports: existing
 //! fixture/record/report owners, source and encoding guard, local date and hash;
-//! forbidden imports: stores, providers or writes. Callers/tests: stable alias
-//! and Python-free CLI parity, with original argv retained on fallback.
+//! forbidden imports: stores, providers or writes; callers/tests: stable alias
+//! and private memory probe; verification: test_agent_experience_eval.py.
 use super::{
     experience::ExperienceMetrics, experience_fixture::ExperienceFixture,
     experience_records::ExperienceRecords, memory_local_date::local_date,
@@ -84,12 +84,9 @@ impl ExperienceCli {
 
     fn render(root: &Path, fixture_path: &Path, fixture: &Value) -> Option<String> {
         let today = local_date()?;
-        let prepared = ExperienceRecords::evaluate(&json!({
-            "today": today, "records": fixture.get("records")?,
-        }))?;
-        let report = ExperienceMetrics::recall(&json!({
+        let report = Self::evaluate(json!({
             "today": today, "unicode": MemoryTerms::version(),
-            "records": prepared.get("records")?, "cases": fixture.get("cases")?,
+            "records": fixture.get("records")?, "cases": fixture.get("cases")?,
             "limits": {
                 "items": env!("MORU_EXPERIENCE_MAX_RECALL_ITEMS").parse::<u64>().ok()?,
                 "chars": env!("MORU_EXPERIENCE_MAX_RECALL_CHARS").parse::<u64>().ok()?,
@@ -111,6 +108,19 @@ impl ExperienceCli {
         let mut output = OverheadReportText::json(&result)?;
         output.push('\n');
         Some(output)
+    }
+
+    pub(super) fn evaluate(mut payload: Value) -> Option<Value> {
+        if payload.as_object()?.len() != 5
+            || payload.get("unicode")?.as_str()? != MemoryTerms::version()
+        {
+            return None;
+        }
+        let mut input = json!({"today": payload.get("today")?});
+        input["records"] = payload.get_mut("records")?.take();
+        let mut prepared = ExperienceRecords::evaluate(&input)?;
+        payload["records"] = prepared.get_mut("records")?.take();
+        ExperienceMetrics::recall(&payload)
     }
 
     pub(super) fn input_provenance(payload: &Value) -> Option<Value> {

@@ -68,6 +68,8 @@ impl MemoryProcess {
                     store_profiles::evaluate(operation, payload)
                 } else if operation == "experience-metrics" {
                     experience::ExperienceMetrics::evaluate(&payload)
+                } else if operation == "experience-evaluate" {
+                    experience_cli::ExperienceCli::evaluate(payload)
                 } else if operation == "experience-recall-metrics" {
                     experience::ExperienceMetrics::recall(&payload)
                 } else if operation == "experience-fixture" {

@@ -132,6 +132,64 @@ class ExperienceEvaluationTests(unittest.TestCase):
         (engine_dir / "agent_project_memory.py").write_text("MARKER = 'historical fixture'\n", encoding="utf-8")
         self.assertEqual(evaluator.load_engine(engine_dir).MARKER, "historical fixture")
 
+    def test_eval_batch_prepares_records_and_scores_all_cases_in_one_request(self):
+        with patch.object(sys, "path", [str(evaluator.SCRIPTS), *sys.path]):
+            from support.native_probe_transport import NativeProbe
+
+        engine = self.engine(["0000000000000001"])
+        engine.MAX_RECALL_ITEMS, engine.MAX_RECALL_CHARS, engine.MAX_PREVIOUS_CHARS = 2, 500, 40
+        self.fixture["records"][0].update(review_in_days=0, body="검증 🚀")
+        self.fixture["cases"].append({"id": "all", "category": "listing", "expected_relevant": []})
+        fixture = self.load()
+        original = copy.deepcopy(fixture)
+        with patch.object(NativeProbe, "request") as request:
+            expected = evaluator.evaluate(engine, fixture, ROOT)
+            request.assert_not_called()
+            request.return_value = {key: expected[key] for key in (
+                "case_count", "retrieval_case_count", "total_payload_characters", "metrics", "cases")}
+            with patch.object(evaluator, "_evaluation_records", side_effect=AssertionError("separate preparation")):
+                actual = evaluator.evaluate(engine, fixture, ROOT, native=True)
+        request.assert_called_once_with("--memory-probe", "experience-evaluate", {
+            "unicode": evaluator.unicodedata.unidata_version, "today": expected["evaluation_date"],
+            "records": original["records"], "cases": original["cases"],
+            "limits": {"items": 2, "chars": 500, "previous": 40},
+        })
+        self.assertEqual(json.dumps(expected), json.dumps(actual))
+        self.assertEqual(original, fixture)
+
+    def test_eval_batch_decline_bad_reply_and_date_change_preserve_fallbacks(self):
+        with patch.object(sys, "path", [str(evaluator.SCRIPTS), *sys.path]):
+            from support.native_probe_transport import NativeProbe
+
+        engine = self.engine([])
+        engine.MAX_RECALL_ITEMS, engine.MAX_RECALL_CHARS, engine.MAX_PREVIOUS_CHARS = 1, 100, 20
+        fixture = self.load()
+        today, tomorrow = date(2024, 2, 29), date(2024, 3, 1)
+        with patch.object(evaluator, "date") as clock:
+            clock.today.return_value = today
+            expected = evaluator.evaluate(engine, fixture, ROOT)
+        stale = {"case_count": 1, "retrieval_case_count": 1, "total_payload_characters": 0,
+                 "metrics": {}, "cases": [{"id": "stale"}]}
+        for reply, after in ((None, today), (dict(stale, case_count=2), today),
+                             (dict(stale, cases=None), today), (stale, tomorrow)):
+            with (self.subTest(reply=reply, after=after), patch.object(evaluator, "date") as clock,
+                  patch.object(NativeProbe, "available", return_value=False),
+                  patch.object(NativeProbe, "request", side_effect=[reply, None, None]) as request):
+                clock.today.side_effect = [today, after, after, after]
+                self.assertEqual(expected, evaluator.evaluate(engine, fixture, ROOT, native=True))
+                self.assertEqual(["experience-evaluate", "experience-records", "experience-recall-metrics"],
+                                 [args.args[1] for args in request.call_args_list])
+                self.assertEqual(after.isoformat(), request.call_args.args[2]["today"])
+
+    def test_eval_batch_isolates_environment(self):
+        with patch.object(sys, "path", [str(evaluator.SCRIPTS), *sys.path]):
+            from support.native_probe_transport import _process_environment
+        with patch.dict(os.environ, {"HOME": self.directory.name, "UNRELATED": "omitted"}, clear=True):
+            env = _process_environment("--memory-probe", "experience-evaluate")
+            self.assertEqual({"HOME", "MORU_HOME"}, set(env))
+            os.environ["PYTHONPATH"] = "unsupported"
+            self.assertIsNone(_process_environment("--memory-probe", "experience-evaluate"))
+
     def test_default_cli_native_metrics_match_python_report_bytes(self):
         from native_launcher_support import NATIVE
         from native_pretool_support import environment, prepare
@@ -147,6 +205,7 @@ class ExperienceEvaluationTests(unittest.TestCase):
                 self.assertEqual(0, evaluator.main([]))
         with patch.dict(os.environ, env, clear=True), redirect_stdout(native_output):
             with (patch.object(evaluator, "_python_metrics", side_effect=AssertionError("native metrics missing")),
+                  patch.object(evaluator, "_evaluation_records", side_effect=AssertionError("separate preparation")),
                   patch.object(evaluator, "_python_records", side_effect=AssertionError("native records missing")),
                   patch.object(evaluator, "_observe", side_effect=AssertionError("native batch missing")),
                   patch.object(evaluator, "_validate_fixture", side_effect=AssertionError("native validation missing"))):
