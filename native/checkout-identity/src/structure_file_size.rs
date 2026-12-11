@@ -131,7 +131,7 @@ impl StructureFileSize {
         }
         if !added_file && lines > max_file && added > 0 {
             warnings.push(format!(
-                "{path} is already over {max_file} lines and adds {added} line(s); \
+                "{path} is already over {max_file} lines ({lines} lines) and adds {added} line(s); \
                  structure-review evidence is required and the new responsibility should be extracted \
                  when it expands the public owner surface"
             ));
