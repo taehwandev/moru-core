@@ -96,6 +96,7 @@ def _process_environment(protocol, operation):
         "workspace-project-manifest",
         "marketing-funnel-stage", "marketing-bot-score",
         "marketing-copy-claims", "marketing-keyword-templates",
+        "marketing-profile-ledger",
         "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
         "grok-setup-keep-statusline", "grok-setup-table-conflict",
         "grok-window-display", "grok-statusline-batch",

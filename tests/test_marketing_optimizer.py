@@ -71,6 +71,54 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertIn("42", prof["verified_numbers"])
             self.assertIn("14", prof["verified_numbers"])
 
+    def test_discovery_projects_large_numeric_ledgers_without_sending_project_text(self):
+        defaults = self.mod.ARCHETYPES["saas"]["defaults"]["verified_numbers"]
+        tokens = ["1,234.50", "1234.50", "10", "007", "0.50"] + [str(i) for i in range(90)]
+        numbers = defaults + [token.replace(",", "") for token in tokens]
+        expected = sorted(set(numbers))[:60]
+        selected = [numbers.index(value) for value in expected]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "README.md").write_text(
+                "# PrivateProfile\n\n| saas | metrics |\n| --- | --- |\n" + " ".join(tokens),
+                encoding="utf-8",
+            )
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                fallback = self.mod.resolve_profile(project=tmp)
+            self.assertEqual(fallback["verified_numbers"], expected)
+            self.assertTrue(fallback["signals"]["verifiable_numeric_table"])
+            receipt = {"schema_version": 1, "result": {"selected": selected}}
+            done = subprocess.CompletedProcess([], 0, json.dumps(receipt).encode(), b"")
+            with (patch.dict("os.environ", {"OPENROUTER_API_KEY": "synthetic-key"}, clear=True),
+                  patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch("support.marketing_catalog.sorted", create=True, side_effect=AssertionError("fallback")),
+                  patch("subprocess.run", return_value=done) as run):
+                self.assertEqual(self.mod.resolve_profile(project=tmp), fallback)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-2:], ["--completion-probe", "marketing-profile-ledger"])
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"defaults": defaults, "tokens": tokens})
+            self.assertNotIn("OPENROUTER_API_KEY", run.call_args.kwargs["env"])
+
+    def test_discovery_ledger_falls_back_on_invalid_projection_and_unbounded_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            readme = Path(tmp) / "README.md"
+            body = "saas " + " ".join(str(i) for i in range(75))
+            readme.write_text(body, encoding="utf-8")
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.resolve_profile(project=tmp)
+            for reply in (None, {"selected": [True]}, {"selected": [9999]}, {"selected": []},
+                          {"selected": [0, 0]}, {"selected": [0, 1]}, {"selected": list(range(61))}):
+                with (self.subTest(reply=reply),
+                      patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe):
+                    self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                    probe.assert_called_once()
+            with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch.object(self.mod.NativeProbe, "request") as probe):
+                for text in ("saas 42", body + " ٤٢", body + " " + "9" * 33, "saas " + "1 " * 4097):
+                    readme.write_text(text, encoding="utf-8")
+                    self.mod.resolve_profile(project=tmp)
+                probe.assert_not_called()
+
     def test_diagnose_bottleneck_respects_archetype_thresholds(self):
         code_ecom, _ = self.mod.diagnose_bottleneck(
             {"landing_view": 200, "value_engaged": 60, "activation_click": 20, "account_connected": 15},

@@ -543,6 +543,7 @@ impl CompletionProcess {
                 operation @ ("marketing-funnel-stage"
                 | "marketing-bot-score"
                 | "marketing-copy-claims"
+                | "marketing-profile-ledger"
                 | "marketing-keyword-templates"),
             ) => marketing_decisions::probe(operation, &payload),
             Some(

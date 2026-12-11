@@ -4,7 +4,7 @@
 //! verification: bounded numeric and categorical DTOs, decision precedence, and Python fallback.
 
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     if payload.as_object()?.len() != 2 {
@@ -24,6 +24,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             Some(json!({"scores": [on_score, off_score]}))
         }
         "marketing-copy-claims" => copy_claims(payload),
+        "marketing-profile-ledger" => profile_ledger(payload),
         "marketing-keyword-templates" => keyword_templates(payload),
         _ => None,
     }
@@ -72,6 +73,40 @@ fn number_token(value: &Value) -> Option<&str> {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || byte == b'.'))
     .then_some(token)
+}
+
+fn profile_ledger(payload: &Value) -> Option<Value> {
+    let defaults = payload.get("defaults")?.as_array()?;
+    let tokens = payload.get("tokens")?.as_array()?;
+    if !(1..=60).contains(&defaults.len()) || tokens.len() > 4096 {
+        return None;
+    }
+    let mut ledger = BTreeMap::new();
+    for (index, value) in defaults.iter().enumerate() {
+        ledger
+            .entry(number_token(value)?.to_owned())
+            .or_insert(index);
+    }
+    // The first occurrence identifies each distinct spelling after grouping commas
+    // are removed. Keep the lexicographically smallest 60 without parsing floats.
+    for (index, value) in tokens.iter().enumerate() {
+        let raw = value.as_str()?;
+        if raw.is_empty()
+            || raw.len() > 32
+            || !raw
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'.'))
+        {
+            return None;
+        }
+        ledger
+            .entry(raw.replace(',', ""))
+            .or_insert(defaults.len() + index);
+        if ledger.len() > 60 {
+            ledger.pop_last();
+        }
+    }
+    Some(json!({"selected": ledger.into_values().collect::<Vec<_>>()}))
 }
 
 fn copy_claims(payload: &Value) -> Option<Value> {
@@ -143,6 +178,28 @@ mod tests {
             funnel_stage_projection(&json!({"counts": [[100, 25, 7, 2]], "thresholds": []})),
             None,
         );
+    }
+
+    #[test]
+    fn profile_ledger_keeps_exact_decimal_spelling_first_indices_and_lexical_cap() {
+        let input =
+            json!({"defaults": ["5", "10"], "tokens": ["1,234.50", "1234.50", "5", "5.0", "007"]});
+        assert_eq!(
+            probe("marketing-profile-ledger", &input),
+            Some(json!({"selected": [6, 1, 2, 0, 5]}))
+        );
+        let tokens: Vec<_> = (0..100).rev().map(|i| format!("{i:02}")).collect();
+        let expected: Vec<_> = (41..=100).rev().collect();
+        assert_eq!(
+            profile_ledger(&json!({"defaults": ["999"], "tokens": tokens})),
+            Some(json!({"selected": expected}))
+        );
+        for tokens in [json!(["٤٢"]), json!(["text"]), json!(vec!["1"; 4097])] {
+            assert_eq!(
+                profile_ledger(&json!({"defaults": ["5"], "tokens": tokens})),
+                None
+            );
+        }
     }
 
     #[test]

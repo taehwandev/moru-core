@@ -6,7 +6,7 @@ import json
 import re
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, List, Optional, Sequence
 
 from support.native_probe_transport import NativeProbe
 
@@ -128,6 +128,30 @@ def build_demo_funnel_variants(archetype: str = "saas") -> List[Dict[str, Any]]:
     ]
 
 
+def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
+    tokens = re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text)
+    # Only batch inventories large enough to exceed the public 60-number cap.
+    if (type(defaults) is list and 0 < len(defaults) <= 60 and len(defaults) + len(tokens) > 60
+            and len(tokens) <= 4096 and NativeProbe.available()
+            and all(type(v) is str and re.fullmatch(r"[0-9.]{1,32}", v) for v in defaults)
+            and all(v.isascii() and len(v) <= 32 for v in tokens)):
+        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
+            "defaults": defaults, "tokens": tokens,
+        })
+        selected = reply["selected"] if type(reply) is dict and set(reply) == {"selected"} else None
+        boundary = len(defaults)
+        if (type(selected) is list and 0 < len(selected) <= 60
+                and all(type(i) is int and 0 <= i < boundary + len(tokens) for i in selected)):
+            # Keep the verified values tied to actual input, even on a malformed reply.
+            values = [defaults[i] if i < boundary else tokens[i - boundary].replace(",", "") for i in selected]
+            if (all(a < b for a, b in zip(values, values[1:]))
+                    and all(v in values or (len(values) == 60 and v > values[-1]) for v in defaults)):
+                return values
+    numbers = set(defaults)
+    numbers.update(raw.replace(",", "") for raw in tokens)
+    return sorted(numbers)[:60]
+
+
 def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     root = project_dir.resolve()
     readme_text = ""
@@ -168,9 +192,7 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         if not any(skip in u for skip in ("127.0.0.1", "localhost", "schema.org", "nodejs.org"))
     ]
     primary_url = urls[0] if urls else defaults["url"]
-    nums: Set[str] = set(defaults["verified_numbers"])
-    for raw in re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", readme_text):
-        nums.add(raw.replace(",", ""))
+    nums = _profile_ledger(readme_text, defaults["verified_numbers"])
     paragraphs = [
         ln.strip() for ln in readme_text.splitlines()
         if ln.strip() and not ln.strip().startswith(("#", "-", "|", "`", ">", "[", "!"))
@@ -209,7 +231,7 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         "pain": defaults["pain"], "benefit": paragraphs[0][:180] if paragraphs else defaults["benefit"],
         "competitor": defaults["competitor"], "not_for": defaults["not_for"],
         "url": primary_url,
-        "verified_numbers": sorted(nums)[:60],
+        "verified_numbers": nums,
         "signals": {
             "entity_definition": bool(paragraphs),
             "decision_boundaries": has_not_for,
