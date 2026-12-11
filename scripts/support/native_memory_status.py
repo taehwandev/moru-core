@@ -2,7 +2,7 @@
 
 Owner: NativeMemoryStatus. Allowed: stdlib/NativeMemory/NativeProbe.
 Forbidden: hashing/ranking/store writes/providers. Caller: project-memory status.
-Verification: test_native_memory_status and transported memory probes.
+Verification: test_native_memory_status, test_native_memory_status_batch and transported probes.
 """
 from pathlib import Path
 import unicodedata
@@ -13,13 +13,53 @@ from support.native_probe_transport import NativeProbe
 
 class NativeMemoryStatus:
     @staticmethod
+    def attach_sources(project, pairs, status, trusted):
+        """Batch adjacent CLI results only when two or more probes can be fused."""
+        output, blobs = [], {}
+        while len(output) < len(pairs):
+            start = len(output)
+            groups, pending = [], set()
+            if trusted:
+                for record, _ in pairs[start:start + 4]:
+                    files = record.get("source_files")
+                    if not NativeMemoryStatus._files(files):
+                        break
+                    fresh = {f["path"] for f in files if f["path"] not in blobs} - pending
+                    # Four 2-second Git reads fit the existing 10-second transport.
+                    if not fresh or len(pending) + len(fresh) > 4:
+                        break
+                    pending.update(fresh)
+                    groups.append(files)
+            batch = None
+            if len(groups) > 1:
+                batch = NativeMemoryStatus._request(project, groups, blobs)
+                # A legacy probe can still handle individual rows.
+                if batch is None:
+                    trusted = False
+            for offset in range(len(groups) or 1):
+                record, previous = pairs[start + offset]
+                evidence = status(project, record, blobs) if batch is None else batch[offset]
+                output.append({**record, **previous, **evidence})
+        return output
+
+    @staticmethod
+    def _files(files):
+        return (type(files) is list and 1 <= len(files) <= 4
+                and all(type(f) is dict and set(f) == {"path", "blob"}
+                        and type(f["path"]) is str and type(f["blob"]) is str for f in files))
+
+    @staticmethod
     def evaluate(project, files, blobs):
-        if (type(project) is not type(Path()) or type(files) is not list or not 1 <= len(files) <= 4
-                or type(blobs) is not dict
-                or any(type(key) is not str for key in blobs)
-                or any(type(f) is not dict or set(f) != {"path", "blob"}
-                       or type(f["path"]) is not str or type(f["blob"]) is not str for f in files)):
+        if (type(blobs) is not dict or any(type(key) is not str for key in blobs)
+                or not NativeMemoryStatus._files(files)):
             return None
+        return NativeMemoryStatus._request(project, [files], blobs)
+
+    @staticmethod
+    def _request(project, groups, blobs):
+        if type(project) is not type(Path()):
+            return None
+        files = [f for group in groups for f in group]
         paths = {f["path"] for f in files}
         cached = {path: blobs[path] for path in paths if path in blobs}
         # A cache-only record needs no process or filesystem admission. Keep
@@ -36,9 +76,11 @@ class NativeMemoryStatus:
             # source-loop iterations. Preserve that admission in the caller.
             if root != project:
                 return None
-            result = NativeProbe.request("--memory-probe", "source-status",
-                {"unicode":unicodedata.unidata_version,"root":str(root),
-                 "files":files,"blobs":cached,"stdin_eof":True,"encoding":"utf-8"})
+            payload = {"unicode":unicodedata.unidata_version,"root":str(root),
+                       "files":files,"blobs":cached,"stdin_eof":True,"encoding":"utf-8"}
+            if len(groups) > 1:
+                payload["sizes"] = list(map(len, groups))
+            result = NativeProbe.request("--memory-probe", "source-status", payload)
         except (OSError, ValueError, RuntimeError):
             return None
         if type(result) is not dict or set(result) not in ({"blobs", "result"}, {"blobs", "decode_error"}):
@@ -62,9 +104,14 @@ class NativeMemoryStatus:
                 raise error
             return None
         status = result["result"]
-        if status is not None and (len(added) != len(pending)
-                                  or not NativeMemoryStatus._valid(status, [f["path"] for f in files])):
-            return None
+        if len(groups) > 1 and status is None and len(added) == len(pending):
+            return None  # A partial result must leave at least one pending read.
+        if status is not None:
+            rows = [status] if len(groups) == 1 else status
+            if (len(added) != len(pending) or type(rows) is not list or len(rows) != len(groups)
+                    or any(not NativeMemoryStatus._valid(row, [f["path"] for f in group])
+                           for row, group in zip(rows, groups))):
+                return None
         blobs.update(added)
         return status
 

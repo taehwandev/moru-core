@@ -1,13 +1,15 @@
-//! owner: MemoryStatus; allowed imports: JSON/MemorySource/MemoryTerms;
+//! owner: MemoryStatus; allowed imports: std/JSON/MemorySource/MemoryTerms;
 //! forbidden imports: writes, providers, lifecycle authority; callers/tests:
 //! memory status probe; verification: cache/error ordering and source oracles.
 use crate::{memory_source::MemorySource, memory_terms::MemoryTerms};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 
 pub(crate) struct MemoryStatus;
 impl MemoryStatus {
     pub(crate) fn evaluate(payload: &Value) -> Option<Value> {
-        if payload.as_object()?.len() != 6
+        let sizes = payload.get("sizes");
+        if payload.as_object()?.len() != 6 + usize::from(sizes.is_some())
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
             || payload.get("stdin_eof")?.as_bool()? != true
             || payload.get("encoding")?.as_str()? != "utf-8"
@@ -17,7 +19,7 @@ impl MemoryStatus {
         let root = payload.get("root")?.as_str()?;
         let files = payload.get("files")?.as_array()?;
         let mut cache = payload.get("blobs")?.as_object()?.clone();
-        if !(1..=4).contains(&files.len())
+        if !(1..=16).contains(&files.len())
             || !files.iter().all(|item| {
                 item.as_object().is_some_and(|m| m.len() == 2)
                     && item.get("path").is_some_and(Value::is_string)
@@ -29,6 +31,22 @@ impl MemoryStatus {
         {
             return None;
         }
+        let groups = if let Some(sizes) = sizes {
+            // Bound the full batch to the original probe's four Git reads.
+            let pending: HashSet<_> = files
+                .iter()
+                .filter_map(|file| file["path"].as_str())
+                .filter(|path| !cache.contains_key(*path))
+                .collect();
+            if pending.len() > 4 {
+                return None;
+            }
+            Some(Self::groups(files, sizes)?)
+        } else if files.len() <= 4 {
+            None
+        } else {
+            return None;
+        };
         let mut added = Map::new();
         for file in files {
             let path = file["path"].as_str()?;
@@ -49,8 +67,35 @@ impl MemoryStatus {
             added.insert(path.to_owned(), json!(blob));
             cache.insert(path.to_owned(), json!(blob));
         }
-        Some(json!({"blobs":added,"result":Self::aggregate(files, &cache)?}))
+        let result = match groups {
+            Some(rows) => Value::Array(
+                rows.into_iter()
+                    .map(|row| Self::aggregate(row, &cache))
+                    .collect::<Option<_>>()?,
+            ),
+            None => Self::aggregate(files, &cache)?,
+        };
+        Some(json!({"blobs":added,"result":result}))
     }
+
+    fn groups<'a>(mut files: &'a [Value], sizes: &Value) -> Option<Vec<&'a [Value]>> {
+        let sizes = sizes.as_array()?;
+        if !(2..=4).contains(&sizes.len()) {
+            return None;
+        }
+        let mut groups = Vec::new();
+        for size in sizes {
+            let len = usize::try_from(size.as_u64()?).ok()?;
+            if !(1..=4).contains(&len) || len > files.len() {
+                return None;
+            }
+            let (row, rest) = files.split_at(len);
+            groups.push(row);
+            files = rest;
+        }
+        files.is_empty().then_some(groups)
+    }
+
     fn aggregate(files: &[Value], cache: &Map<String, Value>) -> Option<Value> {
         let mut unavailable = false;
         let mut changed = false;
@@ -133,5 +178,47 @@ mod tests {
             invalid[field] = value;
             assert!(MemoryStatus::evaluate(&invalid).is_none(), "{field}");
         }
+    }
+
+    #[test]
+    fn batch_keeps_row_boundaries_and_shared_evidence() {
+        let mut request = payload(
+            json!([{"path":"a","blob":"now"},{"path":"b","blob":"old"},
+                   {"path":"a","blob":"old"},{"path":"b","blob":"old"}]),
+            json!({"a":"now","b":""}),
+        );
+        request["sizes"] = json!([1, 2, 1]);
+        let rows = MemoryStatus::evaluate(&request).unwrap();
+        assert_eq!(rows["blobs"], json!({}));
+        assert_eq!(rows["result"][0], json!({"source_status":"unchanged"}));
+        assert_eq!(rows["result"][1]["source_status"], "changed");
+        assert_eq!(rows["result"][1]["unverified_sources"], json!(["b", "a"]));
+        assert_eq!(rows["result"][2]["source_status"], "unavailable");
+    }
+
+    #[test]
+    fn batch_declines_invalid_partitions_and_excess_hashes() {
+        let files = json!([{"path":"a","blob":"x"},{"path":"b","blob":"x"},
+                          {"path":"c","blob":"x"},{"path":"d","blob":"x"},{"path":"e","blob":"x"}]);
+        let mut request = payload(files, json!({"a":"x","b":"x","c":"x","d":"x","e":"x"}));
+        for sizes in json!([
+            null,
+            [5],
+            [1, 1],
+            [2, 4],
+            [1, 1, 1, 1, 1],
+            [0, 5],
+            [true, 4]
+        ])
+        .as_array()
+        .unwrap()
+        {
+            request["sizes"] = sizes.clone();
+            assert!(MemoryStatus::evaluate(&request).is_none());
+        }
+        request["sizes"] = json!([2, 3]);
+        assert!(MemoryStatus::evaluate(&request).is_some());
+        request["blobs"] = json!({});
+        assert!(MemoryStatus::evaluate(&request).is_none());
     }
 }

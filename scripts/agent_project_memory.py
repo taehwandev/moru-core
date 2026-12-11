@@ -761,13 +761,13 @@ def _cli_recall(project, args):
         selected = store_profile("recall", store_dir(project),
             scope=args.scope, today=date.today().isoformat(),
             context=" ".join((args.request, args.target_summary, *args.target_path)))
-    blobs = {}
     if (type(selected) is dict and set(selected) == {"items"} and type(selected["items"]) is list
             and all(type(item) is list and len(item) == 2 and all(type(part) is dict for part in item)
                     for item in selected["items"])):
-        return [{**record, **previous, **_source_status(project, record, blobs)}
-                for record, previous in selected["items"]]
-    records = scan_records(project)[0]
+        from support.native_memory_status import NativeMemoryStatus
+        return NativeMemoryStatus.attach_sources(project, selected["items"], _source_status,
+            _context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"]))
+    records, blobs = scan_records(project)[0], {}
     by_id = {record["id"]: record for record in records}
     return [{**record, **_previously(record, by_id), **_source_status(project, record, blobs)}
             for record in _recall(project, args.scope, records=records, request=args.request,
