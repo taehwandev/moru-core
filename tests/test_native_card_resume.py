@@ -38,8 +38,12 @@ class NativeCardResumeTests(unittest.TestCase):
         self.python_bin = self.base/"reference-python"
         self.python_bin.mkdir()
         (self.python_bin/"python3").symlink_to(sys.executable)
-        self.codex = self.bin/"codex"
-        self.codex.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" >> "$MORU_TEST_RESUME_RECORD"\n'
+        self.launcher = self.bin/"moru"
+        self.launcher.write_text('#!/bin/sh\n'
+            '[ "$#" -eq 5 ] && [ "$1" = codex ] && [ "$2" = --harness ] && '
+            '[ "$3" = -- ] && [ "$4" = resume ] || exit 97\n'
+            'shift 3\n'
+            'printf "%s\\n" "$PWD" "$@" >> "$MORU_TEST_RESUME_RECORD"\n'
             'if [ -n "${MORU_TEST_RESUME_FD:-}" ]; then\n'
             ' if [ -e "/dev/fd/$MORU_TEST_RESUME_FD" ]; then state=open; else state=closed; fi\n'
             ' printf "fd:%s\\n" "$state" >> "$MORU_TEST_RESUME_RECORD"\nfi\n'
@@ -51,7 +55,7 @@ class NativeCardResumeTests(unittest.TestCase):
             'if [ "${MORU_TEST_RESUME_SIGNAL:-}" = PIPE ]; then kill -PIPE "$$"; fi\n'
             'if [ "${MORU_TEST_RESUME_SIGNAL:-}" = XFSZ ]; then kill -XFSZ "$$"; fi\n'
             'exit "${MORU_TEST_RESUME_EXIT:-0}"\n')
-        self.codex.chmod(0o755)
+        self.launcher.chmod(0o755)
 
     def seed(self, count=2, version=3, direct=True):
         if self.database.exists(): self.database.unlink()
@@ -169,46 +173,45 @@ class NativeCardResumeTests(unittest.TestCase):
         self.assertEqual(0,result[0])
         self.assertEqual(str(self.project),effect.decode().splitlines()[0])
 
-    def test_provider_missing_denied_and_child_signal_match_without_fallback(self):
+    def test_launcher_missing_denied_and_child_signal_match_without_fallback(self):
         self.seed(1)
         result,effect=self.parity(MORU_TEST_RESUME_SIGNAL="TERM")
         self.assertEqual(241,result[0]); self.assertIsNotNone(effect)
-        self.codex.chmod(0o600)
+        self.launcher.chmod(0o600)
+        self.assert_launcher_required()
+        self.launcher.unlink()
+        bare_codex = self.bin/"codex"
+        bare_codex.write_text('#!/bin/sh\nprintf "unexpected-direct-codex\\n" >> "$MORU_TEST_RESUME_RECORD"\n')
+        bare_codex.chmod(0o755)
+        self.assert_launcher_required()
+
+    def assert_launcher_required(self):
         result,effect=self.parity()
-        self.assertEqual(2,result[0]); self.assertIn(b"Permission denied: 'codex'",result[2]); self.assertIsNone(effect)
-        self.codex.write_text('printf "unexpected-shell-fallback\\n" >> "$MORU_TEST_RESUME_RECORD"\n')
-        self.codex.chmod(0o755)
-        result,effect=self.parity()
-        self.assertEqual(2,result[0]); self.assertIn(b"Exec format error: 'codex'",result[2]); self.assertIsNone(effect)
-        self.codex.unlink()
-        result,effect=self.parity()
-        self.assertEqual(2,result[0]); self.assertIn(b"No such file or directory: 'codex'",result[2]); self.assertIsNone(effect)
+        self.assertEqual(2,result[0])
+        self.assertIn(b"Install moru",result[2])
+        self.assertIsNone(effect)
 
     def test_existing_soft_fail_convention_applies_to_provider_status(self):
         self.seed(1)
         result,effect=self.parity(MORU_TEST_RESUME_EXIT="7",MORU_HOOK_SOFT_FAIL="1")
         self.assertEqual(0,result[0]); self.assertIn(SESSION.encode(),effect)
 
-    def test_path_search_tries_later_candidates_and_preserves_first_meaningful_errno(self):
+    def test_launcher_search_skips_nonexecutables_and_never_retries_a_failed_exec(self):
         self.seed(1)
         first=self.base/"first-path-candidate"; first.mkdir()
-        candidate=first/"codex"
+        candidate=first/"moru"
         candidate.write_text('printf "unexpected-first-shell\\n" >> "$MORU_TEST_RESUME_RECORD"\n')
-        candidate.chmod(0o755)
-        def compare():
-            expected=self.call(native=False,PATH=str(first)+os.pathsep+self.environment(False)["PATH"])
-            self.assertEqual(expected,self.call(native=True,PATH=str(first)+os.pathsep+self.environment(True)["PATH"]))
-            return expected
-        result,effect=compare()
-        self.assertEqual(0,result[0]); self.assertNotIn(b"unexpected",effect)
-        candidate.chmod(0o600)
-        self.assertEqual(0,compare()[0][0])
-        candidate.chmod(0o755); self.codex.chmod(0o600)
-        result,effect=compare()
-        self.assertEqual(2,result[0]); self.assertIn(b"Exec format error",result[2]); self.assertIsNone(effect)
-        candidate.unlink()
-        result,effect=compare()
-        self.assertEqual(2,result[0]); self.assertIn(b"Permission denied",result[2]); self.assertIsNone(effect)
+        for native in (False,True):
+            path=str(first)+os.pathsep+self.environment(native)["PATH"]
+            candidate.chmod(0o600)
+            result,effect=self.call(native=native,PATH=path)
+            self.assertEqual(0,result[0])
+            self.assertEqual([str(self.project),"resume",SESSION],effect.decode().splitlines())
+            candidate.chmod(0o755)
+            result,effect=self.call(native=native,PATH=path)
+            self.assertEqual(2,result[0])
+            self.assertIn(b"Exec format error",result[2])
+            self.assertIsNone(effect)
 
     def test_provider_does_not_inherit_extra_open_descriptors(self):
         self.seed(1)
