@@ -710,9 +710,11 @@ impl CompletionProcess {
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
             Some("structure-move-matching") => structure_move_matching::StructureMoveMatching::compare(&payload),
             Some("structure-merge-baseline") => structure_merge_baseline::StructureMergeBaseline::classify(&payload),
-            Some(operation @ ("review-doc-path-roles" | "review-doc-frontmatter")) => {
-                review_doc_metadata::classify(operation, &payload)
-            }
+            Some(
+                operation @ ("review-doc-path-roles"
+                | "review-doc-frontmatter"
+                | "review-doc-frontmatter-batch"),
+            ) => review_doc_metadata::classify(operation, &payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
             Some("structure-action-delta") => structure_action_delta::StructureActionDelta::classify(&payload),
             Some("kotlin-literal-mask") => kotlin_literal_mask::KotlinLiteralMask::mask(&payload),

@@ -81,28 +81,53 @@ def documentation_paths(metadata: dict) -> tuple[list[str], list[str]]:
     return changed, sorted(removed)
 
 
-def _frontmatter_issues(values: dict[str, str]) -> tuple[list[str], list[str]]:
+def _python_frontmatter_issues(values: dict[str, str]) -> dict[str, list[str]]:
     absent = [key for key in REQUIRED_FRONTMATTER_KEYS if not values.get(key)]
     if absent:
-        return absent, []
-    vocabulary = FRONTMATTER_VALUES["status"] | FRONTMATTER_VALUES["type"]
-    status = values.get("status")
-    kind = values.get("type")
-    reply = NativeProbe.request("--completion-probe", "review-doc-frontmatter", {
-        "status": status if status in vocabulary else None,
-        "kind": kind if kind in vocabulary else None,
-        "identifier": bool(KEYFLOW_ID.match(values.get("keyflow_id", ""))),
-    })
-    invalid = reply.get("invalid") if reply else None
-    if not (
-        isinstance(invalid, list)
-        and all(isinstance(key, str) and key in REQUIRED_FRONTMATTER_KEYS for key in invalid)
+        return {"absent": absent}
+    invalid = [key for key, allowed in FRONTMATTER_VALUES.items() if values[key] not in allowed]
+    if not KEYFLOW_ID.match(values["keyflow_id"]):
+        invalid.append("keyflow_id")
+    return {"invalid": invalid}
+
+
+def _valid_frontmatter_result(values: dict[str, str], result: object) -> bool:
+    if not isinstance(result, dict):
+        return False
+    if not all(values.get(key) for key in REQUIRED_FRONTMATTER_KEYS):
+        return result == {"absent": [key for key in REQUIRED_FRONTMATTER_KEYS if not values.get(key)]}
+    invalid = result.get("invalid")
+    return (
+        set(result) == {"invalid"} and isinstance(invalid, list)
         and invalid == [key for key in ("status", "type", "keyflow_id") if key in invalid]
-    ):
-        invalid = [key for key, allowed in FRONTMATTER_VALUES.items() if values[key] not in allowed]
-        if not KEYFLOW_ID.match(values["keyflow_id"]):
-            invalid.append("keyflow_id")
-    return [], invalid
+    )
+
+
+def _frontmatter_issues(cards: list[dict[str, str]]) -> list[dict[str, list[str]]]:
+    """Send only vocabulary tokens and identifier validity, never arbitrary field values."""
+    if len(cards) > 4096 or not cards:
+        return [_python_frontmatter_issues(values) for values in cards]
+    vocabulary = FRONTMATTER_VALUES["status"] | FRONTMATTER_VALUES["type"] | {""}
+    rows = []
+    for values in cards:
+        status, kind = values.get("status", ""), values.get("type", "")
+        identifier = values.get("keyflow_id")
+        rows.append({
+            "status": status if status in vocabulary else None,
+            "kind": kind if kind in vocabulary else None,
+            "identifier": bool(KEYFLOW_ID.match(identifier)) if identifier else None,
+        })
+    if len(rows) == 1:
+        if not all(cards[0].get(key) for key in REQUIRED_FRONTMATTER_KEYS):
+            return [_python_frontmatter_issues(cards[0])]
+        results = [NativeProbe.request("--completion-probe", "review-doc-frontmatter", rows[0])]
+    else:
+        reply = NativeProbe.request("--completion-probe", "review-doc-frontmatter-batch", {"rows": rows})
+        results = reply["rows"] if isinstance(reply, dict) and set(reply) == {"rows"} else None
+    if (isinstance(results, list) and len(results) == len(cards)
+            and all(_valid_frontmatter_result(card, result) for card, result in zip(cards, results))):
+        return results
+    return [_python_frontmatter_issues(values) for values in cards]
 
 
 def doc_reference_failures(
@@ -203,6 +228,7 @@ def _native_link_texts(project: Path, paths: list[str]) -> list[str | None]:
 def _frontmatter_failures(project: Path, changed: list[str]) -> list[str]:
     missing: list[str] = []
     unreadable: list[str] = []
+    records: list[tuple[str, dict[str, str] | None]] = []
     for relative in changed:
         if relative.startswith(VENDORED_TREES):
             continue
@@ -212,20 +238,26 @@ def _frontmatter_failures(project: Path, changed: list[str]) -> list[str]:
             continue
         match = FRONTMATTER.match(text)
         if match is None:
-            missing.append(f"{relative} (no frontmatter block)")
+            records.append((relative, None))
             continue
         # A key with nothing after the colon satisfied "the key is present" and
         # told the reader nothing, so the value has to be there too.
         values = {}
         for line in match.group(1).splitlines():
             entry = FRONTMATTER_ENTRY.match(line)
-            if entry:
+            if entry and entry.group(1) in REQUIRED_FRONTMATTER_KEYS:
                 values[entry.group(1)] = entry.group(2).strip().strip("\"'")
-        absent, invalid = _frontmatter_issues(values)
-        if absent:
-            missing.append(f"{relative} (missing or empty {', '.join(absent)})")
+        records.append((relative, values))
+    issues = iter(_frontmatter_issues([values for _, values in records if values is not None]))
+    for relative, values in records:
+        if values is None:
+            missing.append(f"{relative} (no frontmatter block)")
             continue
-        for key in invalid:
+        result = next(issues)
+        if "absent" in result:
+            missing.append(f"{relative} (missing or empty {', '.join(result['absent'])})")
+            continue
+        for key in result["invalid"]:
             if key == "keyflow_id":
                 missing.append(f"{relative} (keyflow_id: {values[key]!r} is not a lowercase identifier)")
             else:

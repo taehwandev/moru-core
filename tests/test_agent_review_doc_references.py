@@ -287,18 +287,7 @@ class DocReferenceCheckTests(unittest.TestCase):
             [], doc_reference_failures(self.project, [], ["common/skills/a/moved.md"])
         )
 
-
-def _tracked(*paths: str):
-    """Stand in for the hook's tracked Markdown discovery command."""
-
-    def run(command, project):  # noqa: ANN001 - mirrors CommandRunner
-        return {"returncode": 0, "stdout": "\0".join(paths)}
-
-    return run
-
     def test_review_metadata_probes_receive_only_prepared_facts(self) -> None:
-        from unittest.mock import patch
-
         for marker in (
             "index.md",
             "scripts/workflow.py",
@@ -344,6 +333,85 @@ def _tracked(*paths: str):
             return_value={"roles": [True, 0], "invalid": ["type", "status"]},
         ):
             self.assertEqual(expected, review())
+
+    def test_frontmatter_batch_keeps_order_precedence_and_private_values(self) -> None:
+        valid = self.write("docs/ok.md", "")
+        invalid = self.write(
+            "docs/invalid.md", "---\nkeyflow_id: Private Name\nstatus: planning\ntype: Private\n---\n",
+            frontmatter=False,
+        )
+        absent = self.write(
+            "docs/missing.md", "---\nkeyflow_id: ''\nstatus: Private\ntype:\n---\n",
+            frontmatter=False,
+        )
+        paths = [
+            valid, invalid, self.write("docs/plain.md", "", frontmatter=False), absent,
+            ".moru/skills/example.md", "docs/unreadable.md", valid,
+        ]
+
+        def check():
+            return doc_reference_failures(self.project, paths, [])
+
+        ok = {"invalid": []}
+        wrong = {"invalid": ["status", "type", "keyflow_id"]}
+        missing = {"absent": ["keyflow_id", "type"]}
+        with patch("agent_review_doc_references.NativeProbe.available", return_value=False):
+            with patch("agent_review_doc_references.NativeProbe.request", return_value=None):
+                expected = check()
+            self.assertIn("docs/unreadable.md", expected[0])
+            self.assertIn("missing or empty keyflow_id, type", expected[-1])
+            self.assertLess(expected[-1].index("Private Name"), expected[-1].index("no frontmatter"))
+            self.assertLess(expected[-1].index("no frontmatter"), expected[-1].index("missing or empty"))
+            with (
+                patch("agent_review_doc_references.NativeProbe.request", return_value={
+                    "rows": [ok, wrong, missing, ok],
+                }) as request,
+                patch("agent_review_doc_references._python_frontmatter_issues",
+                      side_effect=AssertionError("discarded valid native result")),
+            ):
+                self.assertEqual(expected, check())
+            complete = {"status": "stable", "kind": "human-reviewed-needed", "identifier": True}
+            request.assert_called_once_with("--completion-probe", "review-doc-frontmatter-batch", {
+                "rows": [
+                    complete, {"status": "planning", "kind": None, "identifier": False},
+                    {"status": None, "kind": "", "identifier": None}, complete,
+                ],
+            })
+            malformed = (
+                [ok, ok], [ok, ok, ok, ok], [ok, ok, missing, False],
+                [ok, ok, missing, {"invalid": ["type", "status"]}],
+                [ok, ok, {"absent": ["type"]}, ok],
+            )
+            replies = [{"rows": rows} for rows in malformed]
+            replies.extend([["not a dict"], {"rows": [ok, ok, missing, ok], "extra": True}])
+            for reply in replies:
+                with self.subTest(reply=reply), patch(
+                    "agent_review_doc_references.NativeProbe.request", return_value=reply,
+                ):
+                    self.assertEqual(expected, check())
+
+    def test_oversize_frontmatter_uses_python_without_per_file_calls(self) -> None:
+        with (
+            patch("agent_review_doc_references.NativeProbe.available", return_value=False),
+            patch("agent_review_doc_references.NativeProbe.request") as request,
+            patch("agent_review_doc_references._read", return_value=(
+                FRONTMATTER.replace("stable", "invalid"), None,
+            )),
+        ):
+            failures = doc_reference_failures(self.project, ["doc.md"] * 4097, [])
+        request.assert_not_called()
+        self.assertEqual(1, len(failures))
+        self.assertIn("status: 'invalid'", failures[0])
+        self.assertIn("(+4089 more)", failures[0])
+
+
+def _tracked(*paths: str):
+    """Stand in for the hook's tracked Markdown discovery command."""
+
+    def run(command, project):  # noqa: ANN001 - mirrors CommandRunner
+        return {"returncode": 0, "stdout": "\0".join(paths)}
+
+    return run
 
 
 class HookPassesTheRightPathsTests(unittest.TestCase):

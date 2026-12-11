@@ -9,6 +9,7 @@ pub(super) fn classify(operation: &str, payload: &Value) -> Option<Value> {
     match operation {
         "review-doc-path-roles" => path_roles(payload),
         "review-doc-frontmatter" => frontmatter(payload),
+        "review-doc-frontmatter-batch" => frontmatter_batch(payload),
         _ => None,
     }
 }
@@ -47,4 +48,65 @@ fn frontmatter(payload: &Value) -> Option<Value> {
         invalid.push("keyflow_id");
     }
     Some(json!({"invalid": invalid}))
+}
+
+fn frontmatter_batch(payload: &Value) -> Option<Value> {
+    if payload.as_object()?.len() != 1 {
+        return None;
+    }
+    let cards = payload.get("rows")?.as_array()?;
+    if !(2..=4096).contains(&cards.len()) {
+        return None;
+    }
+    let mut results = Vec::with_capacity(cards.len());
+    for card in cards {
+        if card.as_object()?.len() != 3 {
+            return None;
+        }
+        let mut absent = Vec::new();
+        match card.get("identifier")? {
+            Value::Null => absent.push("keyflow_id"),
+            Value::Bool(_) => {}
+            _ => return None,
+        }
+        // Empty tokens are missing, null tokens are nonempty but outside the vocabulary.
+        for (field, key) in [("status", "status"), ("kind", "type")] {
+            match card.get(field)? {
+                Value::String(value) if value.is_empty() => absent.push(key),
+                Value::String(_) | Value::Null => {}
+                _ => return None,
+            }
+        }
+        results.push(if absent.is_empty() {
+            frontmatter(card)?
+        } else {
+            json!({"absent": absent})
+        });
+    }
+    Some(json!({"rows": results}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_fields_suppress_invalid_values_in_that_card_only() {
+        let cards = json!({"rows": [
+            {"status": null, "kind": "", "identifier": null},
+            {"status": "planning", "kind": null, "identifier": false},
+            {"status": "stable", "kind": "planning", "identifier": true},
+        ]});
+        assert_eq!(
+            frontmatter_batch(&cards),
+            Some(json!({"rows": [
+                {"absent": ["keyflow_id", "type"]},
+                {"invalid": ["status", "type", "keyflow_id"]},
+                {"invalid": []},
+            ]}))
+        );
+        let mut malformed = cards;
+        malformed["rows"][2]["kind"] = json!(false);
+        assert_eq!(frontmatter_batch(&malformed), None);
+    }
 }
