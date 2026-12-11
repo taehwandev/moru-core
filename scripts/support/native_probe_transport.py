@@ -90,6 +90,7 @@ def _process_environment(protocol, operation):
         "finish-console-report", "finish-friction-report", "hq-finish-from-signals",
         "input-normalizer-intent-slug", "input-normalizer-decision-source-alias",
         "review-doc-path-roles", "review-doc-frontmatter",
+        "structure-declaration-batch",
         "app-worker-available", "managed-worker-launcher", "managed-worker-raw-cli",
         "skill-backlog-summary", "stage-timing-json", "handoff-timing-count",
         "org-status-report", "agent-entry-report",

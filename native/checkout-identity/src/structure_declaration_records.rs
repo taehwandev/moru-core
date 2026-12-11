@@ -26,6 +26,25 @@ struct Header<'a> {
 }
 
 impl StructureDeclarationRecords {
+    pub(super) fn batch(mut input: Value) -> Option<Value> {
+        let Value::Array(files) = input.get_mut("files")?.take() else {
+            return None;
+        };
+        // The source reader admits 256 paths, each with at most one baseline.
+        if !(2..=512).contains(&files.len()) || input.get("mode")? != "declarations" {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(files.len());
+        for mut file in files {
+            // Keep the common Unicode and role rules and move each source into
+            // the same scanner used by the single-file operation.
+            input["suffix"] = file.get_mut("suffix")?.take();
+            input["lines"] = file.get_mut("lines")?.take();
+            rows.push(Self::scan(&input).unwrap_or(Value::Null));
+        }
+        Some(json!({"rows": rows}))
+    }
+
     pub(super) fn scan(input: &Value) -> Option<Value> {
         let suffix = input.get("suffix")?.as_str()?;
         let typescript = matches!(suffix, ".ts" | ".tsx");

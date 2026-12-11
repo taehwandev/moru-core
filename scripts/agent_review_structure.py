@@ -21,6 +21,7 @@ from agent_review_purpose import (
     MAX_PUBLIC_TOP_LEVEL_OWNERS,
     MAX_TOP_LEVEL_OWNERS,
     MIXED_ROLE_BLOCKS,
+    _declaration_batch,
     _owner_input_findings,
     _owner_review_input,
     native_review_baselines,
@@ -392,6 +393,11 @@ def _collect_file_and_owner_checks(
         ]
         revision = review_commits[0] if review_commits is not None else "HEAD"
         baselines = native_review_baselines(project, revision, baseline_paths, path_metadata)
+    declarations = _declaration_batch(
+        (path, lines, baselines.get(path))
+        for path, (lines, is_test) in zip(active_paths, source_rows)
+        if isinstance(lines, list) and not (test_exempt_path(path) if is_test is None else is_test)
+    )
     max_file_lines = policy["max_file_lines"]
     max_block_lines = policy["max_block_lines"]
     max_added_lines = policy["max_added_lines"]
@@ -428,10 +434,12 @@ def _collect_file_and_owner_checks(
         }
         if not is_test_path:
             baseline_text = baselines.get(relative)
+            current = declarations.get((relative, False))
+            previous = declarations.get((relative, True))
             owner_checks.append(_owner_review_input(
                 relative,
-                top_level_type_declarations(relative, lines),
-                previous_top_level_type_declarations(
+                current if current is not None else top_level_type_declarations(relative, lines),
+                previous if previous is not None else previous_top_level_type_declarations(
                     source_root, relative, path_metadata, subject_run_command,
                     baseline_text=baseline_text,
                 ),

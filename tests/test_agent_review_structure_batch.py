@@ -1,0 +1,104 @@
+"""Owner discovery batches already admitted current and baseline source."""
+
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import agent_review_structure as structure
+from agent_review_purpose import top_level_type_declarations
+from support.native_probe_transport import _process_environment
+
+
+class StructureDeclarationBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.source = {
+            Path("widget.py"): (["class One:", "    pass", "class Two: pass"], False),
+            Path("tests/test_sample.py"): (["class Skip: pass"], True),
+            Path("bad.rs"): (False, False),
+            Path("panel.tsx"): (["export type Props = {};", "export function Panel(p: Props) {}"], None),
+            Path("empty.rs"): ([], False),
+        }
+        self.baselines = {Path("widget.py"): "class One:\r\n    pass\r\n", Path("empty.rs"): False}
+        self.files = [
+            {"suffix": ".py", "lines": self.source[Path("widget.py")][0]},
+            {"suffix": ".py", "lines": ["class One:", "    pass"]},
+            {"suffix": ".ts", "lines": self.source[Path("panel.tsx")][0]},
+            {"suffix": ".rs", "lines": []},
+        ]
+        self.calls = []
+
+    def collect(self, reply):
+        def request(protocol, operation, payload):
+            self.calls.append(operation)
+            if operation == "structure-declaration-batch":
+                self.assertEqual("--completion-probe", protocol)
+                self.assertEqual(self.files, payload["files"])
+                self.assertEqual("declarations", payload["mode"])
+                return reply
+            return None
+
+        outcome = {"failures": [], "warnings": [], "test_exempt_paths": [], "strict_checked_paths": []}
+        with patch.object(structure, "_review_source_batch", return_value=list(self.source.values())), \
+                patch.object(structure, "native_review_baselines", return_value=self.baselines), \
+                patch.object(structure.NativeProbe, "request", side_effect=request):
+            _, owners, _ = structure._collect_file_and_owner_checks(
+                Path("."), Path("."), list(self.source), {"panel.tsx": {"status": "A"}},
+                structure.review_runtime_command, self.fail, None, outcome,
+                {"max_file_lines": 500, "max_block_lines": 120, "max_added_lines": 300, "creative_paths": []},
+            )
+        return owners, outcome
+
+    def records(self):
+        rows = []
+        with patch.object(structure.NativeProbe, "request", return_value=None):
+            for file in self.files:
+                records = top_level_type_declarations(Path("test" + file["suffix"]), file["lines"])
+                row = {"records": records}
+                if file["suffix"] == ".ts":
+                    row["references"] = [sorted(record.pop("references")) for record in records]
+                    row["lines"] = file["lines"]
+                rows.append(row)
+        return rows
+
+    def test_one_probe_matches_scalar_owners_including_references_and_empty_rows(self):
+        expected = self.collect(None)
+        self.assertEqual(4, self.calls.count("structure-declaration-records"))
+        self.calls.clear()
+        self.assertEqual(expected, self.collect({"rows": self.records()}))
+        self.assertEqual(["structure-declaration-batch"], self.calls)
+
+    def test_declined_or_malformed_row_only_retries_that_source(self):
+        expected = self.collect(None)
+        for index, invalid in ((1, None), (0, {"records": [{}]}), (2, {"records": [], "lines": 0})):
+            with self.subTest(index=index):
+                self.calls.clear()
+                rows = self.records()
+                rows[index] = invalid
+                self.assertEqual(expected, self.collect({"rows": rows}))
+                self.assertEqual(1, self.calls.count("structure-declaration-records"))
+
+    def test_truncated_reply_cannot_suppress_findings(self):
+        expected = self.collect(None)
+        self.calls.clear()
+        self.assertEqual(expected, self.collect({"rows": self.records()[:-1]}))
+        self.assertEqual(4, self.calls.count("structure-declaration-records"))
+
+    def test_missing_typescript_references_rechecks_that_source(self):
+        expected = self.collect(None)
+        self.calls.clear()
+        rows = self.records()
+        del rows[2]["references"]
+        self.assertEqual(expected, self.collect({"rows": rows}))
+        self.assertEqual(1, self.calls.count("structure-declaration-records"))
+
+    def test_single_scan_keeps_existing_route(self):
+        self.source = {Path("empty.rs"): ([], False)}
+        self.collect(None)
+        self.assertEqual(["structure-declaration-records"], self.calls)
+
+    def test_batch_transport_uses_isolated_environment(self):
+        with patch.dict(os.environ, {"UNRELATED": "ignored"}, clear=True):
+            env = _process_environment("--completion-probe", "structure-declaration-batch")
+        self.assertIn("MORU_HOME", env)
+        self.assertNotIn("UNRELATED", env)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -157,12 +157,55 @@ def native_review_baselines(
     return {path: text for path, text in zip(existing, rows) if isinstance(text, str) or text is False}
 
 
+def _declaration_options() -> dict[str, Any]:
+    return {
+        "mode": "declarations", "unicode": unicodedata.unidata_version, "rules": ROLE_PATTERNS,
+        "function_excluded": sorted(FUNCTION_ROLE_EXCLUDED_PATTERNS),
+    }
+
+
 def _native_declaration_scan(suffix: str, lines: list[str]) -> dict[str, Any] | None:
     return NativeProbe.request("--completion-probe", "structure-declaration-records", {
-        "suffix": suffix, "mode": "declarations", "lines": lines,
-        "unicode": unicodedata.unidata_version, "rules": ROLE_PATTERNS,
-        "function_excluded": sorted(FUNCTION_ROLE_EXCLUDED_PATTERNS),
+        **_declaration_options(), "suffix": suffix, "lines": lines,
     })
+
+
+def _declaration_batch(
+    sources: Iterable[tuple[Path, list[str], str | Literal[False] | None]],
+) -> dict[tuple[Path, bool], list[dict[str, Any]]]:
+    """Scan available versions together. Missing keys retain the single-source route."""
+    files = {}
+    for path, lines, baseline in sources:
+        suffix = path.suffix.lower()
+        suffix = {".jsx": ".js", ".tsx": ".ts"}.get(suffix, suffix)
+        if suffix not in NATIVE_DECLARATION_SUFFIXES and suffix not in {".js", ".ts"}:
+            continue
+        files[path, False] = {"suffix": suffix, "lines": lines}
+        if isinstance(baseline, str):
+            files[path, True] = {"suffix": suffix, "lines": baseline.splitlines()}
+    if len(files) < 2:
+        return {}
+    reply = NativeProbe.request("--completion-probe", "structure-declaration-batch", {
+        **_declaration_options(), "files": list(files.values()),
+    })
+    rows = reply.get("rows") if isinstance(reply, dict) else None
+    if not isinstance(rows, list) or len(rows) != len(files):
+        return {}
+    scanned = {}
+    for (key, file), row in zip(files.items(), rows):
+        if not isinstance(row, dict):
+            continue
+        typescript = file["suffix"] == ".ts"
+        lines = file["lines"]
+        if typescript:
+            lines = row.get("lines")
+            if (not isinstance(lines, list) or len(lines) > len(file["lines"])
+                    or not all(isinstance(line, str) for line in lines)):
+                continue
+        records = _native_declaration_records(row, len(lines))
+        if records is not None and (not typescript or not records or _store_typescript_references(row, records)):
+            scanned[key] = records
+    return scanned
 
 
 def _javascript_scan(lines: list[str], *, typescript: bool) -> tuple[list[str], list[dict[str, Any]] | None]:
