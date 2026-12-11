@@ -61,10 +61,13 @@ def _lesson_summary(limit: int) -> dict[str, Any]:
         "available": root.exists(),
         "accepted": [],
         "promoted": [],
-        **_inbox_summary(root / "lessons" / "inbox"),
-        "skill_learning": skill_learning_summary(root),
     }
-    native = _native_lesson_records(root, limit)
+    records = None
+    if type(limit) is int and 0 <= limit <= 256 and NativeProbe.available():
+        records = {"root": str(root), "limit": limit}
+    inbox, native = _summary_parts(root / "lessons" / "inbox", records)
+    summary.update(inbox)
+    summary["skill_learning"] = skill_learning_summary(root)
     if native is not None:
         summary.update(native)
     else:
@@ -73,16 +76,33 @@ def _lesson_summary(limit: int) -> dict[str, Any]:
     return summary
 
 
-def _native_lesson_records(root: Path, limit: int) -> dict | None:
-    if not NativeProbe.available() or type(limit) is not int or not 0 <= limit <= 256:
-        return None
+def _native_summary_parts(inbox: dict | None, records: dict | None) -> tuple[dict | None, dict | None]:
+    """Use one guarded read when both parts qualify. Never retry a declined group."""
+    if inbox is None and records is None:
+        return None, None
+    if records is None:
+        operation, payload = "lesson-inbox-summary", inbox
+    elif inbox is None:
+        operation, payload = "lesson-summary-records", records
+    else:
+        operation, payload = "lesson-summary-group", {"inbox": inbox, "records": records}
     try:
-        reply = NativeProbe.request("--registry-read-probe", "lesson-summary-records", {
-            "root": str(root), "limit": limit,
-        })
+        reply = NativeProbe.request("--registry-read-probe", operation, payload)
     except UnicodeError:
-        return None
-    value = reply.get("value") if reply is not None and set(reply) == {"value"} else None
+        return None, None
+    if type(reply) is not dict or reply.keys() != {"value"} or type(reply["value"]) is not dict:
+        return None, None
+    value = reply["value"]
+    if records is None:
+        return value, None
+    if inbox is None:
+        return None, _checked_records(value, records["limit"])
+    if value.keys() != {"inbox", "records"}:
+        return None, None
+    return value["inbox"], _checked_records(value["records"], records["limit"])
+
+
+def _checked_records(value, limit: int) -> dict | None:
     if type(value) is not dict or set(value) != set(LESSON_STATUSES):
         return None
     if any(type(rows) is not list or len(rows) > limit or not all(
@@ -197,6 +217,10 @@ def _read_lessons(path: Path, limit: int) -> list[dict[str, Any]]:
 
 
 def _inbox_summary(path: Path) -> dict[str, Any]:
+    return _summary_parts(path, None)[0]
+
+
+def _summary_parts(path: Path, record_request: dict | None) -> tuple[dict[str, Any], dict | None]:
     """Read the candidate inbox once, for both numbers a summary reports.
 
     Counting the candidates and finding the most-repeated one each used to walk
@@ -228,17 +252,21 @@ def _inbox_summary(path: Path) -> dict[str, Any]:
             count = lesson.get("occurrence_count")
             rows.append((identity, stale, count if type(count) is int else None))
             records.append(lesson)
-    facts = native_recurrence_facts(open_records, now)
-    native = _select_recent_inbox(rows, facts) if facts is not None else None
+    eligible = _native_inbox_rows(rows)
+    facts = native_recurrence_facts(open_records, now) if eligible else None
+    candidates = [] if facts is not None else recurring_candidates(open_records, now)
+    inbox = {"rows": rows, **(facts or _recurrence_payload(candidates))} if eligible else None
+    value, projected = _native_summary_parts(inbox, record_request)
+    native = _select_recent_inbox(rows, facts, value) if facts is not None else None
     if native is not None:
         candidate_count, top, ranked = native
         recurring = [recurrence_entry(open_records[index], count) for index, count in ranked]
     else:
-        candidates = recurring_candidates(open_records, now)
-        if facts is not None and _native_inbox_rows(rows):
+        if facts is not None:
+            candidates = recurring_candidates(open_records, now)
             candidate_count, top, ranked = _inbox_selection_python(rows, candidates)
         else:
-            candidate_count, top, ranked = _select_inbox_summary(rows, candidates)
+            candidate_count, top, ranked = _select_inbox_summary(rows, candidates, inbox, value)
         recurring = [candidates[index][2] for index in ranked]
     best = records[top] if top is not None else {}
     best_count = (rows[top][2] or 0) if top is not None else 0
@@ -246,7 +274,7 @@ def _inbox_summary(path: Path) -> dict[str, Any]:
         "candidate_count": candidate_count,
         "top_recurrence": _recurrence_notice(best, best_count),
         "recurring": recurring,
-    }
+    }, projected
 
 
 def _native_inbox_rows(rows: list[tuple[int | None, bool, int | None]]) -> bool:
@@ -254,11 +282,7 @@ def _native_inbox_rows(rows: list[tuple[int | None, bool, int | None]]) -> bool:
                               for _, _, count in rows)
 
 
-def _select_recent_inbox(rows, facts):
-    if not _native_inbox_rows(rows):
-        return None
-    reply = NativeProbe.request("--registry-read-probe", "lesson-inbox-summary", {"rows": rows, **facts})
-    value = reply.get("value") if type(reply) is dict else None
+def _select_recent_inbox(rows, facts, value):
     if type(value) is not dict or value.keys() != {"candidate_count", "top", "recent_ranked"}:
         return None
     count, top, ranked = value["candidate_count"], value["top"], value["recent_ranked"]
@@ -275,21 +299,25 @@ def _select_recent_inbox(rows, facts):
     return count, top, ranked
 
 
+def _recurrence_payload(candidates) -> dict[str, Any]:
+    if (0 < len(candidates) <= MAX_NATIVE_RECURRENCE_ROWS
+            and all(0 <= count < (1 << 64) for count, _, _ in candidates)):
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        microsecond = timedelta(microseconds=1)
+        return {
+            "recurrence": [(count, (seen - epoch) // microsecond) for count, seen, _ in candidates],
+            "recurrence_limit": SURFACE_LIMIT,
+        }
+    return {}
+
+
 def _select_inbox_summary(
     rows: list[tuple[int | None, bool, int | None]],
     candidates: list[tuple[int, datetime, dict[str, Any]]],
+    payload: dict | None,
+    value: dict | None,
 ) -> tuple[int, int | None, list[int]]:
-    if _native_inbox_rows(rows):
-        payload: dict[str, Any] = {"rows": rows}
-        if (0 < len(candidates) <= MAX_NATIVE_RECURRENCE_ROWS
-                and all(0 <= count < (1 << 64) for count, _, _ in candidates)):
-            epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
-            microsecond = timedelta(microseconds=1)
-            payload["recurrence"] = [(count, (seen - epoch) // microsecond)
-                                     for count, seen, _ in candidates]
-            payload["recurrence_limit"] = SURFACE_LIMIT
-        result = NativeProbe.request("--registry-read-probe", "lesson-inbox-summary", payload)
-        value = result.get("value") if type(result) is dict else None
+    if payload is not None:
         if type(value) is dict and value.keys() in (
             {"candidate_count", "top"}, {"candidate_count", "top", "ranked"},
         ):

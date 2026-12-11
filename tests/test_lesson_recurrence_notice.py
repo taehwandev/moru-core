@@ -54,6 +54,71 @@ class LessonSummaryRecords(unittest.TestCase):
             self.assertEqual(result["accepted"], [accepted])
             self.assertEqual(result["promoted"], [])
 
+    def test_one_probe_for_records_and_recurring_inbox(self):
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        day = now.date().isoformat()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "lessons" / "inbox"
+            inbox.mkdir(parents=True)
+            row = _candidate("a" * 16, 8, recent_occurrences={day: 4}, last_seen_at=now.isoformat(),
+                             request="private request")
+            (inbox / "candidate.json").write_text(json.dumps(row), encoding="utf-8")
+            accepted = dict.fromkeys(agent_global_lessons.LESSON_SUMMARY_FIELDS, "")
+            accepted["lesson_id"] = "accepted_1"
+            result = {"value": {
+                "inbox": {"candidate_count": 1, "top": 0, "recent_ranked": [[0, 4]]},
+                "records": {"accepted": [accepted], "promoted": []},
+            }}
+            with patch.object(agent_global_lessons, "state_home", return_value=root), patch.object(
+                agent_global_lessons, "skill_learning_summary", return_value={},
+            ), patch.object(agent_global_lessons.NativeProbe, "available", return_value=True), patch.object(
+                agent_global_lessons.NativeProbe, "request", return_value=result,
+            ) as probe, patch.object(
+                agent_global_lessons, "_read_lessons", side_effect=AssertionError("record re-read"),
+            ), patch.object(
+                agent_global_lessons, "recurring_candidates", side_effect=AssertionError("Python tally"),
+            ):
+                actual = agent_global_lessons.lesson_summary(limit=1)
+            probe.assert_called_once()
+            protocol, operation, payload = probe.call_args.args
+            self.assertEqual(("--registry-read-probe", "lesson-summary-group"), (protocol, operation))
+            self.assertEqual({"root": directory, "limit": 1}, payload["records"])
+            self.assertEqual([(0, False, 8)], payload["inbox"]["rows"])
+            self.assertEqual([(0, int(now.timestamp()) * 1_000_000, {day: 4})], payload["inbox"]["recent_rows"])
+            self.assertNotIn("private request", json.dumps(payload))
+            self.assertNotIn(row["lesson_id"], json.dumps(payload))
+            self.assertEqual([accepted], actual["accepted"])
+            self.assertEqual([], actual["promoted"])
+            self.assertEqual(8, actual["top_recurrence"]["occurrence_count"])
+            self.assertEqual(4, actual["recurring"][0]["occurrence_count"])
+
+    def test_decline_or_invalid_group_uses_one_inbox_pass_and_python_record_reader(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "lessons" / "inbox"
+            inbox.mkdir(parents=True)
+            (inbox / "a.json").write_text(json.dumps(_candidate("legacy", 5)), encoding="utf-8")
+            promoted = root / "lessons" / "promoted"
+            promoted.mkdir()
+            (promoted / "a.json").write_text('{"lesson_id":"saved"}', encoding="utf-8")
+            with patch.object(agent_global_lessons, "state_home", return_value=root), patch.object(
+                agent_global_lessons, "skill_learning_summary", return_value={},
+            ), patch.object(agent_global_lessons.NativeProbe, "available", return_value=True):
+                for reply in (None, {"value": {"inbox": {"candidate_count": 1, "top": True},
+                                                "records": {"accepted": [], "promoted": [{}]}}}):
+                    with self.subTest(reply=reply), patch.object(
+                        agent_global_lessons.NativeProbe, "request", return_value=reply,
+                    ) as probe, patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+                        actual = agent_global_lessons.lesson_summary(limit=2)
+                    self.assertEqual("saved", actual["promoted"][0]["lesson_id"])
+                    self.assertEqual("legacy", actual["top_recurrence"]["lesson_id"])
+                    probe.assert_called_once_with("--registry-read-probe", "lesson-summary-group", {
+                        "records": {"root": directory, "limit": 2}, "inbox": {"rows": [(0, False, 5)]},
+                    })
+                    self.assertEqual([inbox / "a.json", promoted / "a.json"],
+                                     [call.args[0] for call in read.call_args_list])
+
     def test_legacy_reply_keeps_limit_before_decoding(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -68,6 +133,23 @@ class LessonSummaryRecords(unittest.TestCase):
             ):
                 self.assertEqual(agent_global_lessons.lesson_summary(limit=1)["accepted"], [])
                 self.assertEqual(agent_global_lessons.lesson_summary(limit=2)["accepted"][0]["lesson_id"], "older")
+
+    def test_oversized_counts_do_not_disable_the_bounded_records_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inbox = root / "lessons" / "inbox"
+            inbox.mkdir(parents=True)
+            (inbox / "a.json").write_text(json.dumps(_candidate("legacy", 1 << 80)), encoding="utf-8")
+            with patch.object(agent_global_lessons, "state_home", return_value=root), patch.object(
+                agent_global_lessons, "skill_learning_summary", return_value={},
+            ), patch.object(agent_global_lessons.NativeProbe, "available", return_value=True), patch.object(
+                agent_global_lessons.NativeProbe, "request", return_value={"value": {"accepted": [], "promoted": []}},
+            ) as probe:
+                actual = agent_global_lessons.lesson_summary(limit=2)
+            probe.assert_called_once_with(
+                "--registry-read-probe", "lesson-summary-records", {"root": directory, "limit": 2},
+            )
+            self.assertEqual(1 << 80, actual["top_recurrence"]["occurrence_count"])
 
 
 def _candidate(lesson_id, count, failure_type="finish_gate_failure", **extra):

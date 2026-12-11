@@ -169,7 +169,7 @@ def _process_environment(protocol, operation):
         "doc-entrypoint-corpus",
     }
     isolated_registry = protocol == "--registry-read-probe" and operation in {
-        "lesson-summary-records", "lesson-candidate-snapshot",
+        "lesson-summary-records", "lesson-summary-group", "lesson-candidate-snapshot",
     }
     isolated_memory = (protocol, operation) == ("--memory-probe", "shared-bucket-recall")
     isolated_cards = (protocol, operation) == ("--cards-probe", "resume-menu")

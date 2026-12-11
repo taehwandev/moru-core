@@ -1,7 +1,8 @@
-//! Owner: prepared read-only registry snapshots and latest-binding projection.
-//! Allowed: existing source/lock guards, std and JSON. Forbidden: writes, claims,
-//! ownership/session decisions or blocking lock acquisition. Callers/tests:
-//! private registry adapter; native registry and runtime-session regressions.
+//! owner: read-only registry snapshots, grouped lesson summaries and latest bindings;
+//! allowed imports: existing source/lock guards, std and JSON;
+//! forbidden imports: writes, claims, authority policy or blocking locks;
+//! callers/tests: registry adapter, global lessons, native registry and runtime sessions;
+//! verification: lesson recurrence and registry read fixtures.
 use crate::{callback_state::LocalState, pretool_guard::CallbackGuard};
 use serde_json::{json, Value};
 use std::{
@@ -78,6 +79,14 @@ impl RegistryRead {
         }
         if operation == "lesson-inbox-summary" {
             return lesson_inbox_summary(payload);
+        }
+        if operation == "lesson-summary-group" {
+            if payload.as_object()?.len() != 2 {
+                return None;
+            }
+            let inbox = lesson_inbox_summary(payload.get("inbox")?)?;
+            let records = lesson_summary_records::snapshot(payload.get("records")?)?;
+            return Some(json!({"inbox": inbox, "records": records}));
         }
         if operation == "lesson-summary-records" {
             return lesson_summary_records::snapshot(payload);
