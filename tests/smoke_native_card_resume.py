@@ -25,8 +25,13 @@ def check_card_resume(entry, base, project, repo, normal):
     binary.mkdir()
     (binary/"git").symlink_to(shutil.which("git"))
     record=base/"resume-record"
-    provider=binary/"codex"
-    provider.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" >> "$MORU_TEST_RESUME_RECORD"\nexit 7\n')
+    # Resume starts the recorded Codex session through `moru codex --harness`.
+    provider=binary/"moru"
+    provider.write_text('#!/bin/sh\n'
+        '[ "$#" -eq 5 ] && [ "$1" = codex ] && [ "$2" = --harness ] && '
+        '[ "$3" = -- ] && [ "$4" = resume ] || exit 97\n'
+        'shift 3\n'
+        'printf "%s\\n" "$PWD" "$@" >> "$MORU_TEST_RESUME_RECORD"\nexit 7\n')
     provider.chmod(0o755)
     env={**normal,"MORU_STATE_HOME":str(state),"PATH":str(binary),"MORU_TEST_RESUME_RECORD":str(record)}
     def invoke(data):
