@@ -527,6 +527,7 @@ impl CompletionProcess {
             Some("page-verify-project-fingerprint") => page_verify_fingerprint::probe(&payload),
             Some(
                 operation @ ("grok-session-totals"
+                | "grok-statusline-batch"
                 | "grok-cached-windows"
                 | "grok-window-display"
                 | "grok-limit-marker"

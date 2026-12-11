@@ -39,6 +39,11 @@ _USED_KEYS = ("used", "usage", "consumed", "spent")
 _LIMIT_KEYS = ("limit", "max", "quota", "allowance", "total")
 _MINUTE_KEYS = ("window_minutes", "windowMinutes", "period_minutes", "periodMinutes")
 _NAME_KEYS = ("name", "window", "period", "kind", "label", "type")
+_NUMBER_FIELDS = frozenset(_USED_PERCENT_KEYS + _FRACTION_KEYS + _REMAINING_PERCENT_KEYS
+                           + _USED_KEYS + _LIMIT_KEYS + _MINUTE_KEYS)
+_WINDOW_NAMES = frozenset(("five_hour", "5_hour", "5h", "seven_day", "7_day", "week", "weekly", "7d",
+                           "month", "monthly", "30d", "day", "daily", "1d", "24h", "hour", "hourly", "1h"))
+_WINDOW_GROUPS = _WINDOW_NAMES | {"limits", "rate_limits", "windows", "data"}
 
 
 def cache_path() -> Path:
@@ -100,11 +105,39 @@ def cached_window_display() -> tuple[list[tuple[str, float]], list[object] | Non
 def _cached_windows(
     now: float | None, max_age: float, *, display: bool = False,
 ) -> tuple[list[tuple[str, float]], list[object] | None]:
+    payload = _cache_snapshot(now, max_age, display=display)
+    result = None
+    if payload and _plan_fields_only(payload["data"]):
+        result = NativeProbe.request("--completion-probe", "grok-cached-windows", payload)
+    return _select_windows(payload, result)
+
+
+def _plan_fields_only(value: Any, depth: int = 0) -> bool:
+    """Keep unknown API fields and free text local to the tolerant Python parser."""
+    if depth > 4 or not isinstance(value, (list, dict)) or len(value) > 32:
+        return False
+    if isinstance(value, list):
+        return all(_plan_fields_only(item, depth + 1) for item in value)
+    for key, item in value.items():
+        if key in _NUMBER_FIELDS:
+            if type(item) in (int, float):
+                continue
+            if isinstance(item, str) and len(item) <= 32 and item.isascii() and _number(item) is not None:
+                continue
+        elif key in _NAME_KEYS and isinstance(item, str) and item.lower() in _WINDOW_NAMES:
+            continue
+        elif key in _WINDOW_GROUPS and _plan_fields_only(item, depth + 1):
+            continue
+        return False
+    return True
+
+
+def _cache_snapshot(now: float | None, max_age: float, *, display: bool) -> dict | None:
     try:
         record = json.loads(cache_path().read_text(encoding="utf-8"))
         fetched = float(record.get("fetched_at") or 0)
     except (OSError, ValueError, TypeError, AttributeError):
-        return [], None
+        return None
     current = time.time() if now is None else now
     data = record.get("data")
     payload = {
@@ -112,9 +145,15 @@ def _cached_windows(
     }
     if display:
         payload["display"] = True
-    result = NativeProbe.request("--completion-probe", "grok-cached-windows", payload)
+    return payload
+
+
+def _select_windows(payload: dict | None, result: dict | None) -> tuple[list[tuple[str, float]], list[object] | None]:
+    if payload is None:
+        return [], None
+    display = payload.get("display")
     windows = None
-    if result is not None and (set(result) == {"windows"} or (display and set(result) == {"windows", "display"})):
+    if isinstance(result, dict) and (set(result) == {"windows"} or (display and set(result) == {"windows", "display"})):
         windows = result["windows"]
     if (isinstance(windows, list) and len(windows) <= MAX_WINDOWS
             and all(isinstance(row, list) and len(row) == 2
@@ -126,9 +165,9 @@ def _cached_windows(
         if not isinstance(facts, list) or len(facts) != len(windows):
             facts = None
         return [(label, used) for label, used in windows], facts
-    if current - fetched > max_age:
+    if payload["now"] - payload["fetched"] > payload["max_age"]:
         return [], None
-    return plan_windows(data), None
+    return plan_windows(payload["data"]), None
 
 
 def plan_windows(data: Any) -> list[tuple[str, float]]:

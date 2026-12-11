@@ -155,19 +155,28 @@ def clear_rate_limit(*, older_than: float | None = None) -> None:
 def rate_limit_marker(*, now: float) -> dict:
     """The current limit marker, or {} when absent, unreadable or older than a day."""
 
+    data, facts = _marker_snapshot(now)
+    result = NativeProbe.request("--completion-probe", "grok-limit-marker", facts) if facts else None
+    return _select_marker(data, now, result)
+
+
+def _marker_snapshot(now: float) -> tuple[dict, dict | None]:
     try:
         data = json.loads(_rate_limit_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
-    at = data.get("at") if isinstance(data, dict) else None
-    result = None
-    if isinstance(data, dict) and all(type(value) is not int or abs(value) < 2**53 for value in (at, now)):
-        result = NativeProbe.request("--completion-probe", "grok-limit-marker", {
-            "now": now, "max_age": RATE_LIMIT_MAX_AGE_SECONDS,
-            "at": at if type(at) in (int, float) else None,
-        })
-    if result is not None and set(result) == {"valid"} and type(result["valid"]) is bool:
+        return {}, None
+    if not isinstance(data, dict):
+        return {}, None
+    at = data.get("at")
+    if type(at) not in (int, float) or any(type(value) is int and abs(value) >= 2**53 for value in (at, now)):
+        return data, None
+    return data, {"now": now, "max_age": RATE_LIMIT_MAX_AGE_SECONDS, "at": at}
+
+
+def _select_marker(data: dict, now: float, result: dict | None) -> dict:
+    if isinstance(result, dict) and set(result) == {"valid"} and type(result["valid"]) is bool:
         return data if result["valid"] else {}
+    at = data.get("at")
     if isinstance(at, bool) or not isinstance(at, (int, float)) or now - at > RATE_LIMIT_MAX_AGE_SECONDS:
         return {}
     return data

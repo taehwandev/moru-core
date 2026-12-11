@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     match operation {
+        "grok-statusline-batch" => statusline_batch(payload),
         "grok-session-totals" => {
             let total = optional_number(payload.get("total")?)?;
             let tokens = payload.get("tokens")?.as_f64()?;
@@ -72,6 +73,23 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         }
         _ => None,
     }
+}
+
+fn statusline_batch(payload: &Value) -> Option<Value> {
+    let jobs = payload.as_object()?;
+    if !(2..=3).contains(&jobs.len()) {
+        return None;
+    }
+    let mut replies = serde_json::Map::new();
+    for (operation, facts) in jobs {
+        match operation.as_str() {
+            "grok-session-totals" | "grok-cached-windows" | "grok-limit-marker" => {
+                replies.insert(operation.clone(), probe(operation, facts)?);
+            }
+            _ => return None,
+        }
+    }
+    Some(Value::Object(replies))
 }
 
 fn window_display(used: f64) -> Value {
@@ -302,6 +320,31 @@ fn label(key: &str, entry: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlays_match_individual_probes_and_decline_unknown_or_incomplete_jobs() {
+        let mut jobs = json!({
+            "grok-session-totals": {"total": null, "tokens": 0, "ticks": 5e9, "file_tokens": 5000},
+            "grok-limit-marker": {"now": 100, "max_age": 90, "at": 10},
+            "grok-cached-windows": {
+                "now": 100, "max_age": 90, "fetched": 20, "display": true,
+                "data": {"week": {"percent": 10}}
+            }
+        });
+        let batch = probe("grok-statusline-batch", &jobs).unwrap();
+        for (name, facts) in jobs.as_object().unwrap() {
+            assert_eq!(batch.get(name), probe(name, facts).as_ref());
+        }
+        jobs.as_object_mut().unwrap().remove("grok-limit-marker");
+        assert!(statusline_batch(&jobs).is_some());
+        jobs["grok-statusline-batch"] = json!({});
+        assert!(statusline_batch(&jobs).is_none());
+        jobs.as_object_mut()
+            .unwrap()
+            .remove("grok-statusline-batch");
+        jobs["grok-session-totals"] = json!({});
+        assert!(statusline_batch(&jobs).is_none());
+    }
 
     #[test]
     fn cached_window_display_rounds_clamps_and_classifies() {

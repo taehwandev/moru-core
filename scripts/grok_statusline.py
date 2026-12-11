@@ -27,7 +27,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from grok_hook_state import rate_limit_marker  # noqa: E402
+import grok_hook_state  # noqa: E402
 from support import grok_plan_usage  # noqa: E402
 from support.native_probe_transport import NativeProbe  # noqa: E402
 from support.runtime_quota import (  # noqa: E402
@@ -91,6 +91,12 @@ def session_segment(payload: dict) -> str:
     `usage.json`, whose cost is in ticks of 1e-10 USD.
     """
 
+    facts, has_usage = _session_snapshot(payload)
+    result = NativeProbe.request("--completion-probe", "grok-session-totals", facts) if has_usage else None
+    return _session_text(facts, result)
+
+
+def _session_snapshot(payload: dict) -> tuple[dict, bool]:
     cost = payload.get("cost")
     total = _number(cost.get("total_cost_usd")) if isinstance(cost, dict) else None
     window = payload.get("context_window")
@@ -98,22 +104,23 @@ def session_segment(payload: dict) -> str:
     if isinstance(window, dict):
         tokens = sum(n for n in (_number(window.get("session_input_tokens")),
                                  _number(window.get("session_output_tokens"))) if n is not None)
-    if total is None or not tokens:
-        usage = session_usage_file(payload)
-        ticks = _number(usage.get("costUsdTicks"))
-        file_tokens = None if tokens else _number(usage.get("totalTokens"))
-        result = NativeProbe.request("--completion-probe", "grok-session-totals", {
-            "total": total, "tokens": tokens, "ticks": ticks, "file_tokens": file_tokens,
-        }) if usage else None
-        if (result is not None and set(result) == {"total", "tokens"}
-                and (result["total"] is None or _finite_number(result["total"]))
-                and _finite_number(result["tokens"])):
-            total, tokens = result["total"], result["tokens"]
-        else:
-            if total is None and ticks is not None:
-                total = ticks / 1e10
-            if not tokens:
-                tokens = file_tokens or 0.0
+    usage = session_usage_file(payload) if total is None or not tokens else {}
+    return {
+        "total": total, "tokens": tokens, "ticks": _number(usage.get("costUsdTicks")),
+        "file_tokens": None if tokens else _number(usage.get("totalTokens")),
+    }, bool(usage)
+
+
+def _session_text(facts: dict, result: dict | None) -> str:
+    if (isinstance(result, dict) and set(result) == {"total", "tokens"}
+            and (result["total"] is None or _finite_number(result["total"]))
+            and _finite_number(result["tokens"])):
+        total, tokens = result["total"], result["tokens"]
+    else:
+        total = facts["total"]
+        if total is None and facts["ticks"] is not None:
+            total = facts["ticks"] / 1e10
+        tokens = facts["tokens"] or facts["file_tokens"] or 0.0
     parts = []
     if total is not None and total >= 0.005:
         parts.append(f"${total:.2f}")
@@ -125,7 +132,11 @@ def session_segment(payload: dict) -> str:
 def limit_segment(*, now: float | None = None, color: bool = False) -> str:
     """`limit hit HH:MM` while the last turn failed on Grok's plan limit (see grok_hook_state)."""
 
-    marker = rate_limit_marker(now=time.time() if now is None else now)
+    marker = grok_hook_state.rate_limit_marker(now=time.time() if now is None else now)
+    return _limit_text(marker, color)
+
+
+def _limit_text(marker: dict, color: bool) -> str:
     if not marker:
         return ""
     text = f"limit hit {datetime.fromtimestamp(float(marker['at'])).strftime('%H:%M')}"
@@ -165,6 +176,42 @@ def plan_segment(
     return SEPARATOR.join(parts)
 
 
+def _overlay_replies(jobs: dict) -> dict:
+    if not jobs:
+        return {}
+    if len(jobs) == 1:
+        operation, facts = next(iter(jobs.items()))
+        return {operation: NativeProbe.request("--completion-probe", operation, facts)}
+    result = NativeProbe.request("--completion-probe", "grok-statusline-batch", jobs)
+    if (isinstance(result, dict) and result.keys() == jobs.keys()
+            and all(isinstance(row, dict) for row in result.values())):
+        return result
+    return {}
+
+
+def _overlay_segments(payload: dict, color: bool) -> tuple[str, str, str]:
+    """Read once per source and settle a declined batch locally on those same snapshots."""
+    session, has_usage = _session_snapshot(payload)
+    now = time.time()
+    marker, marker_facts = grok_hook_state._marker_snapshot(now)
+    cache = grok_plan_usage._cache_snapshot(None, grok_plan_usage.MAX_AGE_SECONDS, display=True)
+    jobs = {}
+    if has_usage:
+        jobs["grok-session-totals"] = session
+    if marker_facts:
+        jobs["grok-limit-marker"] = marker_facts
+    if cache and grok_plan_usage._plan_fields_only(cache["data"]):
+        jobs["grok-cached-windows"] = cache
+    replies = _overlay_replies(jobs)
+    active = grok_hook_state._select_marker(marker, now, replies.get("grok-limit-marker"))
+    windows, display = grok_plan_usage._select_windows(cache, replies.get("grok-cached-windows"))
+    return (
+        _session_text(session, replies.get("grok-session-totals")),
+        _limit_text(active, color),
+        plan_segment(windows, color=color, display_facts=display),
+    )
+
+
 def render(payload_text: str, *, color: bool = False, binary: str | None = None) -> str:
     payload = parse(payload_text)
     if payload.get("trigger") == "refresh_interval":
@@ -176,12 +223,9 @@ def render(payload_text: str, *, color: bool = False, binary: str | None = None)
         model_segment(payload),
         location,
         context_segment(payload, color=color),
-        session_segment(payload),
-        limit_segment(color=color),
+        *_overlay_segments(payload, color),
     )
-    windows, display = grok_plan_usage.cached_window_display()
-    plan = plan_segment(windows, color=color, display_facts=display)
-    return SEPARATOR.join(segment for segment in (*segments, plan) if segment)
+    return SEPARATOR.join(segment for segment in segments if segment)
 
 
 def main() -> int:

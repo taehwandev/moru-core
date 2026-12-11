@@ -97,7 +97,7 @@ def _process_environment(protocol, operation):
         "marketing-copy-claims", "marketing-keyword-templates",
         "grok-session-totals", "grok-cached-windows", "grok-limit-marker",
         "grok-setup-keep-statusline", "grok-setup-table-conflict",
-        "grok-window-display",
+        "grok-window-display", "grok-statusline-batch",
         "dispatch-packet-status", "dispatch-recovery-message", "dispatch-preview-summary",
         "dispatch-plan-validate",
         "dispatch-verification-classify", "dispatch-verification-spec",
