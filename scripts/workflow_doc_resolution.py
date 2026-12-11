@@ -278,6 +278,29 @@ def is_core_contract_entrypoint(root: Path, path: str) -> bool:
     return bool(frontmatter and _CORE_CONTRACT.search(frontmatter.group(0)))
 
 
+def _guidance_actions(root: Path, skills: dict[str, bool]) -> dict[str, str]:
+    # Keep reference admission and the corpus vote local. Only non-pointers
+    # need a contract read, and one read alone does not warrant a batch.
+    if not 2 <= len(skills) <= _MAX_PROBE_ROWS or not root.is_absolute():
+        return {}
+    paths = [None if pointer else doc for doc, pointer in skills.items()]
+    if len(paths) - paths.count(None) < 2:
+        return {}
+    reply = NativeProbe.request("--workflow-query-probe", "doc-guidance-batch", {
+        "root": str(root), "paths": paths,
+    })
+    if type(reply) is not dict or set(reply) != {"actions"}:
+        return {}
+    actions = reply["actions"]
+    if type(actions) is not list or len(actions) != len(paths):
+        return {}
+    for path, action in zip(paths, actions):
+        allowed = ("reference",) if path is None else ("entrypoint", "both")
+        if action not in allowed:
+            return {}
+    return dict(zip(skills, actions))
+
+
 def resolve_guidance_docs(root: Path, docs: list[str]) -> list[str]:
     """Replace pointer entrypoints with the reference that holds the real rules.
 
@@ -296,25 +319,32 @@ def resolve_guidance_docs(root: Path, docs: list[str]) -> list[str]:
     on a DTO-parsing bugfix route and a 16KB repeat on the docs route.
     """
 
-    resolved: list[str] = []
+    prepared: list[tuple[str, str | None]] = []
+    pointers: dict[str, bool] = {}
     for doc in docs:
-        if not doc.endswith("/SKILL.md"):
-            resolved.append(doc)
-            continue
-        reference = guidance_reference_path(doc)
+        reference = guidance_reference_path(doc) if doc.endswith("/SKILL.md") else doc
         if reference == doc or not (root / reference).exists():
-            # No detailed reference exists; the entrypoint is all there is.
+            prepared.append((doc, None))
+        else:
+            prepared.append((doc, reference))
+            pointers[doc] = is_pointer_entrypoint(root, doc)
+
+    actions = _guidance_actions(root, pointers)
+    resolved: list[str] = []
+    for doc, reference in prepared:
+        if reference is None:
             resolved.append(doc)
             continue
-        if is_pointer_entrypoint(root, doc):
+        action = actions.get(doc)
+        if action is None:
+            if pointers[doc]:
+                action = "reference"
+            else:
+                action = "entrypoint" if is_core_contract_entrypoint(root, doc) else "both"
+        if action != "reference":
+            resolved.append(doc)
+        if action != "entrypoint":
             resolved.append(reference)
-            continue
-        if is_core_contract_entrypoint(root, doc):
-            resolved.append(doc)
-            continue
-        # The entrypoint carries content the reference does not repeat.
-        resolved.append(doc)
-        resolved.append(reference)
     return _first_seen_docs(resolved)
 
 

@@ -13,6 +13,66 @@ import workflow_doc_resolution as resolution
 
 
 class DocResolutionFixtureTests(unittest.TestCase):
+    def test_guidance_batch_skips_single_read_relative_root_and_large_inputs(self):
+        root = Path(__file__).resolve().parent
+        skills = {"p/SKILL.md": True, "a/SKILL.md": False, "b/SKILL.md": False}
+        with patch.object(resolution.NativeProbe, "request") as request:
+            self.assertEqual(resolution._guidance_actions(root, {**skills, "b/SKILL.md": True}), {})
+            self.assertEqual(resolution._guidance_actions(Path("."), skills), {})
+            with patch.object(resolution, "_MAX_PROBE_ROWS", 2):
+                self.assertEqual(resolution._guidance_actions(root, skills), {})
+            request.assert_not_called()
+            request.return_value = {"actions": ["both", "both", "both"]}
+            self.assertEqual(resolution._guidance_actions(root, skills), {})
+            request.assert_called_once()
+
+    def test_guidance_batch_reads_only_distinct_non_pointer_contracts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pointer, core, full, missing = [
+                f"common/skills/{name}/SKILL.md" for name in ("pointer", "core", "full", "missing")
+            ]
+            ref = resolution.guidance_reference_path
+            for skill in (pointer, core, full):
+                (root / ref(skill)).parent.mkdir(parents=True)
+                (root / ref(skill)).touch()
+            docs = [pointer, "plain.md", core, full, missing, full, ref(core)]
+            expected = [ref(pointer), "plain.md", core, full, ref(full), missing, ref(core)]
+            with patch.object(resolution, "is_pointer_entrypoint", side_effect=lambda _, p: p == pointer), patch.object(
+                resolution, "is_core_contract_entrypoint", side_effect=AssertionError("unexpected Python read")
+            ), patch.object(resolution.NativeProbe, "request") as request:
+                request.side_effect = [{"actions": ["reference", "entrypoint", "both"]}, None]
+                self.assertEqual(resolution.resolve_guidance_docs(root, docs), expected)
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual(request.call_args_list[0].args, (
+                    "--workflow-query-probe", "doc-guidance-batch",
+                    {"root": str(root), "paths": [None, core, full]},
+                ))
+                self.assertEqual(request.call_args.args[1], "doc-first-seen")
+
+    def test_guidance_batch_invalid_replies_restore_full_python_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            core, full = ("common/skills/core/SKILL.md", "common/skills/full/SKILL.md")
+            ref = resolution.guidance_reference_path
+            for skill in (core, full):
+                (root / ref(skill)).parent.mkdir(parents=True)
+                (root / ref(skill)).touch()
+            (root / core).write_text("---\nrequired_contract: core\n---\n", encoding="utf-8")
+            (root / full).write_text("# Skill\nrequired_contract: core\n", encoding="utf-8")
+            with patch.object(resolution, "is_pointer_entrypoint", return_value=False), patch.object(
+                resolution.NativeProbe, "request"
+            ) as request:
+                for reply in (None, {}, {"actions": ["both"]}, {"actions": [False, "both"]},
+                              {"actions": ["reference", "both"]}, {"actions": ["both", "both"], "extra": 0}):
+                    with self.subTest(reply=reply):
+                        request.reset_mock()
+                        request.return_value = reply
+                        self.assertEqual(resolution.resolve_guidance_docs(root, [core, full]), [core, full, ref(full)])
+                        request.assert_called_once_with(
+                            "--workflow-query-probe", "doc-guidance-batch", {"root": str(root), "paths": [core, full]},
+                        )
+
     def test_pointer_detection_uses_prepared_digest_vote(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

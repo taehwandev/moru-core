@@ -168,6 +168,7 @@ def _process_environment(protocol, operation):
         "project-signal-candidates",
         "extract-offline-files",
         "doc-entrypoint-corpus",
+        "doc-guidance-batch",
     }
     isolated_registry = protocol == "--registry-read-probe" and operation in {
         "lesson-summary-records", "lesson-summary-group", "lesson-candidate-snapshot",

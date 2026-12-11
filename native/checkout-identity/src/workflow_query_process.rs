@@ -76,6 +76,8 @@ mod surface_rules_schema;
 mod doc_resolution;
 #[path = "workflow_entrypoint_corpus.rs"]
 mod entrypoint_corpus;
+#[path = "workflow_guidance_batch.rs"]
+mod guidance_batch;
 #[path = "workflow_kmp_project_layout.rs"]
 mod kmp_project_layout;
 #[path = "workflow_project_signal_candidates.rs"]
@@ -127,6 +129,7 @@ impl WorkflowQueryProcess {
                         | "doc-graph-required-walk"
                         | "doc-modal-digest"
                         | "doc-first-seen"
+                        | "doc-guidance-batch"
                         | "catalog-supported-values"
                         | "catalog-inferred-concern-note"
                         | "guided-sections-markdown"
@@ -193,6 +196,7 @@ impl WorkflowQueryProcess {
                     }
                     "project-signal-candidates" => project_signal_candidates::candidates(&payload),
                     "doc-entrypoint-corpus" => entrypoint_corpus::digests(&payload),
+                    "doc-guidance-batch" => guidance_batch::resolve(&payload),
                     operation @ ("doc-modal-digest" | "doc-first-seen") => {
                         doc_resolution::resolve(operation, &payload)
                     }
