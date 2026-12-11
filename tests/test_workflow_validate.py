@@ -54,7 +54,10 @@ class DocValidationTransportTests(unittest.TestCase):
                             "state": state if mode == "accepted" else "invalid",
                         }}).encode()
                         response = None if mode == "deferred" else subprocess.CompletedProcess([], 0, raw, b"")
-                        with patch.object(workflow_validate.NativeProbe, "_invoke", return_value=response) as invoke:
+                        # Each transport scenario must start without a cached successful reply.
+                        with patch.dict("support.native_probe_transport._READ_MEMO", clear=True), patch.object(
+                            workflow_validate.NativeProbe, "_invoke", return_value=response,
+                        ) as invoke:
                             if error:
                                 with self.assertRaisesRegex(ValueError, error):
                                     workflow_validate.load_doc_surface_rules(root)

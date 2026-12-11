@@ -52,6 +52,8 @@ mod handoff_timing_read;
 mod dispatch_verification_spec;
 #[path = "parallel_plan_validation.rs"]
 mod parallel_plan_validation;
+#[path = "route_policy_batch.rs"]
+mod route_policy_batch;
 #[path = "runtime_adapter_validation.rs"]
 mod runtime_adapter_validation;
 #[path = "finish_evidence_phrases.rs"]
@@ -539,6 +541,7 @@ impl CompletionProcess {
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
             Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),
+            Some("route-policy-batch") => route_policy_batch::validate(&payload),
             Some(operation @ ("runtime-adapter-validate" | "runtime-adapter-catalog-validate")) => {
                 runtime_adapter_validation::evaluate(operation, &payload)
             }

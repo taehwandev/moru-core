@@ -36,7 +36,7 @@ from workflow_gate_policy import (
     RETROSPECTIVE_CHECK_GATE,
     automatic_gates,
 )
-from workflow_parallel_validate import validate_parallel_execution_plan
+from workflow_parallel_validate import probe_route_policies, validate_parallel_execution_plan
 from workflow_route import REVIEW_HOOK_REQUIRED_COMMANDS, resolve_docs, route_gates
 from workflow_spill import validate_spill_label_contracts
 
@@ -125,34 +125,36 @@ def validate_route_contracts() -> list[str]:
     routes = {command: resolve_docs(command, None, [], request_classified=True) for command in COMMANDS}
     expected = {command: _expected_route_contract(command) for command in routes}
     checked = _probe_route_contracts(routes, expected)
-    for command, route in routes.items():
+    lifecycle = {
+        "repair_cycle_limit": REPAIR_CYCLE_LIMIT, "repair_policy": REPAIR_POLICY,
+        "resume_scope": RESUME_SCOPE, "stop_condition": REPAIR_STOP_CONDITION,
+    }
+    rows = [{
+        "command": command, "plan": route.get("parallel_execution"), "gates": route["gates"],
+        "automatic": automatic_gates(command), "review_required": expected[command][2],
+        "profile": sorted(PROFILE_VALIDATED_GATES.get(command, set())),
+        "required_validators": sorted(MULTI_AGENT_VALIDATED_GATES) if command == "multi-agent" else [],
+        **{key: route[key] for key in lifecycle},
+    } for command, route in routes.items()]
+    policies = probe_route_policies(rows, lifecycle, VALIDATED_GATES)
+    for row in rows:
+        command = row["command"]
+        route = routes[command]
         if command in SCOPE_CHANGE_LIFECYCLE_COMMANDS:
             for doc in route["required_docs"]:
                 reading_bytes[doc] = reading_bytes.get(doc, 0) + doc_size(ROOT, doc)
         if route.get("missing"):
             failures.append(f"{command}: route has missing docs: {', '.join(route['missing'])}")
 
-        if route["repair_cycle_limit"] != REPAIR_CYCLE_LIMIT:
-            failures.append(f"{command}: repair_cycle_limit must be {REPAIR_CYCLE_LIMIT}")
-        if route["repair_policy"] != REPAIR_POLICY:
-            failures.append(f"{command}: repair_policy must be {REPAIR_POLICY}")
-        if route["resume_scope"] != RESUME_SCOPE:
-            failures.append(f"{command}: resume_scope must be {RESUME_SCOPE}")
-        if route["stop_condition"] != REPAIR_STOP_CONDITION:
-            failures.append(f"{command}: stop_condition must be {REPAIR_STOP_CONDITION}")
-        for failure in validate_parallel_execution_plan(route.get("parallel_execution"), route["gates"]):
-            failures.append(f"{command}: {failure}")
+        policy = policies.get(command) or _route_policy_fallback(row, lifecycle)
+        failures.extend(f"{command}: {message}" for message in policy["lifecycle"])
 
         expected_gates, expected_hook_names, expected_review_required = expected[command]
         native = checked.get(command)
         gates_match = native["gates_match"] if native is not None else route["gates"] == expected_gates
         if not gates_match:
             failures.append(f"{command}: route gates do not match profile gates")
-        for gate in automatic_gates(command):
-            if gate not in route["gates"]:
-                failures.append(f"{command}: automatic gate `{gate}` is missing")
-            if gate not in VALIDATED_GATES:
-                failures.append(f"{command}: automatic gate `{gate}` has no finish evidence validator")
+        failures.extend(f"{command}: {message}" for message in policy["automatic"])
 
         hooks = route.get("hooks")
         if not isinstance(hooks, list):
@@ -184,19 +186,7 @@ def validate_route_contracts() -> list[str]:
             failures.append(
                 f"{command}: review hook required state must be {expected_review_required}"
             )
-        if expected_review_required and "review hook" not in route["gates"]:
-            failures.append(f"{command}: required review hook is missing from route gates")
-        if command == "multi-agent":
-            missing_validators = sorted(MULTI_AGENT_VALIDATED_GATES - VALIDATED_GATES)
-            if missing_validators:
-                failures.append(
-                    f"{command}: missing finish evidence validators for {', '.join(missing_validators)}"
-                )
-        for gate in sorted(PROFILE_VALIDATED_GATES.get(command, set())):
-            if gate not in route["gates"]:
-                failures.append(f"{command}: validated profile gate `{gate}` is not in route gates")
-            if gate not in VALIDATED_GATES:
-                failures.append(f"{command}: validated profile gate `{gate}` has no finish evidence validator")
+        failures.extend(f"{command}: {message}" for message in policy["required"])
 
         ledger = route["gate_ledger"]
         if len(ledger) != len(route["gates"]):
@@ -220,6 +210,28 @@ def validate_route_contracts() -> list[str]:
                 failures.append(f"{command}: initial ledger evidence for `{gate}` must be empty")
 
     return failures + reading_budget_failures(reading_bytes)
+
+
+def _route_policy_fallback(row, expected):
+    lifecycle = [f"{key} must be {value}" for key, value in expected.items() if row[key] != value]
+    lifecycle.extend(validate_parallel_execution_plan(row["plan"], row["gates"]))
+    automatic, required = [], []
+    for gate in row["automatic"]:
+        if gate not in row["gates"]:
+            automatic.append(f"automatic gate `{gate}` is missing")
+        if gate not in VALIDATED_GATES:
+            automatic.append(f"automatic gate `{gate}` has no finish evidence validator")
+    if row["review_required"] and "review hook" not in row["gates"]:
+        required.append("required review hook is missing from route gates")
+    missing = [gate for gate in row["required_validators"] if gate not in VALIDATED_GATES]
+    if missing:
+        required.append(f"missing finish evidence validators for {', '.join(missing)}")
+    for gate in row["profile"]:
+        if gate not in row["gates"]:
+            required.append(f"validated profile gate `{gate}` is not in route gates")
+        if gate not in VALIDATED_GATES:
+            required.append(f"validated profile gate `{gate}` has no finish evidence validator")
+    return {"lifecycle": lifecycle, "automatic": automatic, "required": required}
 
 
 def _expected_route_contract(command):

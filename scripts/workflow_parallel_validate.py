@@ -8,6 +8,33 @@ from support.native_probe_transport import NativeProbe
 PARALLEL_PHASE_MODES = {"serial", "parallel", "conditional_parallel"}
 
 
+def probe_route_policies(rows: list[dict], expected: dict, validators: set[str]) -> dict:
+    """Submit all eligible plans together. A partial reply cannot clear a finding."""
+    if not rows or len(rows) > 64:
+        return {}
+    for row in rows:
+        plan, gates = row["plan"], row["gates"]
+        if (type(plan) is not dict or not _plain_plan(plan)
+                or type(gates) is not list or any(type(gate) is not str for gate in gates)):
+            return {}
+    reply = NativeProbe.request("--completion-probe", "route-policy-batch", {
+        "routes": rows, "expected": expected, "validators": sorted(validators),
+    })
+    results = reply.get("routes") if isinstance(reply, dict) and set(reply) == {"routes"} else None
+    if not isinstance(results, list) or len(results) != len(rows):
+        return {}
+    groups = ("lifecycle", "automatic", "required")
+    for source, result in zip(rows, results):
+        if (not isinstance(result, dict) or set(result) != {"command", *groups}
+                or result["command"] != source["command"]):
+            return {}
+        for group in groups:
+            items = result[group]
+            if not isinstance(items, list) or not all(isinstance(item, str) and item for item in items):
+                return {}
+    return {result["command"]: result for result in results}
+
+
 def validate_parallel_execution_plan(plan: object, gates: list[str]) -> list[str]:
     if type(plan) is dict and _plain_plan(plan) and type(gates) is list and all(type(gate) is str for gate in gates):
         result = NativeProbe.request("--completion-probe", "parallel-plan-validate", {"plan": plan, "gates": gates})
