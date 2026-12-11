@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from agent_skill_state import observation_candidate_ids
+from agent_skill_history import SkillHistory
+from agent_skill_state import CANDIDATE_ID_RE, observation_candidate_ids
 from agent_state_lock import state_lock
 from support.native_probe_transport import NativeProbe
 
@@ -69,7 +70,12 @@ def _prune_skill_learning_state_locked(
     removed_completed = _remove_paths(expired_completed)
 
     observation_paths = _records_newest_first(root / "skill-learning" / "observations")
-    expired_observations = {
+    expired = SkillHistory.selected(
+        "skill-history-expired", observation_paths, sorted(expired_candidate_ids)
+    ) if all(CANDIDATE_ID_RE.fullmatch(item) for item in expired_candidate_ids) else None
+    if expired and not expired_candidate_ids:
+        expired = None
+    expired_observations = set(expired) if expired is not None else {
         path
         for path in observation_paths
         if observation_candidate_ids(_read_json(path)) & expired_candidate_ids
@@ -79,8 +85,11 @@ def _prune_skill_learning_state_locked(
     removed_observations = _remove_paths(
         [path for path in observation_paths if path not in keep]
     )
-    _drop_unreviewable_queue_records(root, keep)
-    removed_drafts = _drop_spent_drafts(root, keep)
+    # The retained paths are fixed for this curator pass. A single admitted
+    # count map covers review thresholds and live draft identities.
+    counts = SkillHistory.retained(keep)
+    _drop_unreviewable_queue_records(root, keep, counts)
+    removed_drafts = _drop_spent_drafts(root, keep, counts)
     return {
         "removed_observations": removed_observations,
         "removed_completed": removed_completed,
@@ -90,7 +99,9 @@ def _prune_skill_learning_state_locked(
     }
 
 
-def _drop_spent_drafts(root: Path, kept_observations: set[Path]) -> int:
+def _drop_spent_drafts(
+    root: Path, kept_observations: set[Path], counts: dict[str, int] | None,
+) -> int:
     """Remove drafts whose proposal can no longer reach a canonical write.
 
     A draft outlives its purpose once the candidate reached a terminal record,
@@ -103,9 +114,10 @@ def _drop_spent_drafts(root: Path, kept_observations: set[Path]) -> int:
     draft_paths = list((root / "skill-learning" / "drafts").glob("*.json"))
     if not draft_paths:
         return 0
-    live_candidates: set[str] = set()
-    for path in kept_observations:
-        live_candidates |= observation_candidate_ids(_read_json(path))
+    live_candidates = set(counts) if counts is not None else {
+        candidate for path in kept_observations
+        for candidate in observation_candidate_ids(_read_json(path))
+    }
     spent = [
         path
         for path in draft_paths
@@ -118,11 +130,14 @@ def _drop_spent_drafts(root: Path, kept_observations: set[Path]) -> int:
     return _remove_paths(spent)
 
 
-def _drop_unreviewable_queue_records(root: Path, kept_observations: set[Path]) -> None:
-    counts: dict[str, int] = {}
-    for path in kept_observations:
-        for candidate_id in observation_candidate_ids(_read_json(path)):
-            counts[candidate_id] = counts.get(candidate_id, 0) + 1
+def _drop_unreviewable_queue_records(
+    root: Path, kept_observations: set[Path], counts: dict[str, int] | None,
+) -> None:
+    if counts is None:
+        counts = {}
+        for path in kept_observations:
+            for candidate_id in observation_candidate_ids(_read_json(path)):
+                counts[candidate_id] = counts.get(candidate_id, 0) + 1
     for queue_path in (root / "skill-learning" / "review-queue").glob("*.json"):
         queue = _read_json(queue_path)
         threshold = queue.get("threshold", DEFAULT_REVIEW_THRESHOLD)
@@ -151,7 +166,11 @@ def _records_newest_first(path: Path) -> list[Path]:
     records: list[tuple[int, str, Path]] = []
     if not path.exists():
         return []
-    for item in path.glob("*.json"):
+    paths = list(path.glob("*.json"))
+    ranked = SkillHistory.selected("skill-history-newest", paths)
+    if ranked is not None:
+        return ranked
+    for item in paths:
         try:
             stat = item.stat()
         except OSError:

@@ -7,6 +7,7 @@ from typing import Any
 
 from agent_retrospective_observation import recorded_observation_failures
 from agent_skill_catalog import normalize_feedback_signal
+from agent_skill_history import SkillHistory
 from agent_skill_state import (
     CANDIDATE_ID_RE,
     CURRENT_TASK_REVIEW_THRESHOLD,
@@ -53,7 +54,9 @@ def skill_followup_failures(
         )
     )
     candidates: dict[str, set[str]] = {}
-    for path in (state_root / observation_dir()).glob("*.json"):
+    paths = list((state_root / observation_dir()).glob("*.json"))
+    current = SkillHistory.selected("skill-history-current", paths, occurrence_key)
+    for path in paths if current is None else current:
         payload = read_json(path)
         if payload.get("occurrence_key") != occurrence_key:
             continue

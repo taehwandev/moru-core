@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -14,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import agent_lesson_store as store
 from agent_global_lessons import retrospective_candidate
+from support.native_probe_transport import NativeProbe
 
 
 class LessonPromotionTests(unittest.TestCase):
@@ -36,6 +38,33 @@ class LessonPromotionTests(unittest.TestCase):
         return store.promote_repaired_candidates(
             self.root, occurrence_id="repaired-run", receipt_id="receipt"
         )
+
+    def test_batched_selection_keeps_the_original_repair_snapshot(self):
+        digest = hashlib.sha256(self.inbox.read_bytes()).hexdigest()
+
+        def select(protocol, operation, payload):
+            self.assertEqual((protocol, operation), ("--completion-probe", "lesson-repair-selection"))
+            self.assertEqual(payload["ids"], [self.lesson_id])
+            self.assertNotIn("repaired-run", str(payload))
+            newer = json.loads(self.inbox.read_text())
+            newer["occurrence_count"] = 2
+            self.inbox.write_text(json.dumps(newer))
+            return {"matches": [[0, digest]]}
+
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", side_effect=select,
+        ) as request:
+            self.assertEqual([], self.promote()["promoted"])
+            self.assertEqual(request.call_count, 1)
+        self.assertTrue(self.inbox.exists())
+        self.assertFalse(self.promoted.exists())
+
+    def test_bad_selection_declines_and_keeps_original_promotion_check(self):
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value={"matches": [[False, "0" * 64]]},
+        ) as request:
+            self.assertEqual([self.lesson_id], self.promote()["promoted"])
+            self.assertEqual(request.call_count, 1)
 
     def test_arrival_after_observation_preserves_newer_candidate(self):
         original = store._promote_one

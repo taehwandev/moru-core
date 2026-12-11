@@ -93,6 +93,10 @@ mod skill_curator_recurrence;
 mod marketing_decisions;
 #[path = "skill_curator_probe.rs"]
 mod skill_curator_probe;
+#[path = "skill_history.rs"]
+mod skill_history;
+#[path = "lesson_repair_selection.rs"]
+mod lesson_repair_selection;
 #[path = "hq_report_run_id.rs"]
 mod hq_report_run_id;
 #[path = "finish_report_output.rs"]
@@ -564,6 +568,17 @@ impl CompletionProcess {
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
                 skill_curator_probe::project(operation, &payload)
             }
+            Some(
+                operation @ ("skill-history-first"
+                | "skill-history-current"
+                | "skill-history-order"
+                | "skill-history-count"
+                | "skill-history-curate"
+                | "skill-history-newest"
+                | "skill-history-expired"
+                | "skill-history-retained"),
+            ) => skill_history::read(operation, &payload),
+            Some("lesson-repair-selection") => lesson_repair_selection::select(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),

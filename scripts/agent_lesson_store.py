@@ -13,6 +13,7 @@ from agent_execution_capsule_state import atomic_write_json
 from agent_lesson_files import (
     existing_candidates,
     native_candidate_snapshot,
+    native_repair_matches,
     remove_duplicate_candidates,
     update_index as _update_index,
 )
@@ -51,8 +52,12 @@ def promote_repaired_candidates(
         return {"promoted": [], "reason": "no_candidates"}
 
     promoted: list[str] = []
-    for path in sorted(inbox.glob("*.json")):
-        lesson = _read_lesson(path)
+    paths = sorted(inbox.glob("*.json"))
+    selected = native_repair_matches(root, paths, occurrence_key)
+    for index, path in enumerate(paths):
+        if selected is not None and index not in selected:
+            continue
+        lesson = _read_lesson(path, expected=selected[index] if selected is not None else None)
         lesson_id = str(lesson.get("lesson_id") or "")
         if not lesson_id:
             continue
@@ -118,9 +123,12 @@ def _promote_one(
     return True
 
 
-def _read_lesson(path: Path) -> dict[str, Any]:
+def _read_lesson(path: Path, *, expected: str | None = None) -> dict[str, Any]:
     try:
-        lesson = json.loads(path.read_text(encoding="utf-8"))
+        raw = path.read_bytes()
+        if expected is not None and hashlib.sha256(raw).hexdigest() != expected:
+            return {}
+        lesson = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError):
         return {}
     return lesson if isinstance(lesson, dict) else {}

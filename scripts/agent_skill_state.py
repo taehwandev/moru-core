@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_execution_capsule_state import atomic_write_json, is_sha256
+from agent_skill_history import SkillHistory
 from agent_skill_catalog import (
     LEGACY_FEEDBACK_SIGNAL_MAPPING_VERSION,
     normalize_feedback_signal,
@@ -171,8 +172,13 @@ def skill_name_segment(target_relative: str) -> str:
 
 
 def candidate_occurrence_count(root: Path, candidate: str) -> int:
+    paths = list((root / observation_dir()).glob("*.json"))
+    if isinstance(candidate, str) and CANDIDATE_ID_RE.fullmatch(candidate):
+        count = SkillHistory.read("skill-history-count", paths, candidate)
+        if type(count) is int and 0 <= count <= len(paths):
+            return count
     occurrences: set[str] = set()
-    for path in (root / observation_dir()).glob("*.json"):
+    for path in paths:
         payload = read_json(path)
         raw_signal = str(payload.get("signal") or "")
         occurrence_key = str(payload.get("occurrence_key") or "")

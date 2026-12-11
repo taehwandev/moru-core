@@ -16,6 +16,32 @@ SCHEMA_VERSION = 1
 _HEX_DIGITS = frozenset("0123456789abcdef")
 
 
+def native_repair_matches(root: Path, paths: list[Path], key: str) -> dict[int, str] | None:
+    """Return indices bound to the exact inbox bytes observed before promotion."""
+    if not root.is_absolute() or not 1 <= len(paths) <= 1024 or not NativeProbe.available():
+        return None
+    ids = [path.stem for path in paths]
+    if any(len(item) != 16 or not set(item) <= _HEX_DIGITS for item in ids):
+        return None
+    reply = NativeProbe.request("--completion-probe", "lesson-repair-selection", {
+        "root": str(root), "ids": ids, "key": key,
+    })
+    if type(reply) is not dict or set(reply) != {"matches"} or type(reply["matches"]) is not list:
+        return None
+    selected = {}
+    previous = -1
+    for pair in reply["matches"]:
+        if type(pair) is not list or len(pair) != 2:
+            return None
+        index, digest = pair
+        if (type(index) is not int or not previous < index < len(paths)
+                or type(digest) is not str or len(digest) != 64 or not set(digest) <= _HEX_DIGITS):
+            return None
+        selected[index] = digest
+        previous = index
+    return selected
+
+
 def existing_candidates(
     root: Path, lesson_id: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[Path]]:

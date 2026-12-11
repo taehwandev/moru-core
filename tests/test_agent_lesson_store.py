@@ -296,7 +296,7 @@ class LessonStoreTests(unittest.TestCase):
                 ["skill observation skipped: write_failed; task completion is unchanged"],
             ),
         ):
-            result = agent_hook.skill_feedback_hook(
+            result = agent_skill_hooks.skill_feedback_hook(
                 SimpleNamespace(
                     evidence=None,
                     project=ROOT,

@@ -8,6 +8,7 @@ from typing import Any
 from agent_execution_capsule_state import atomic_write_json
 from agent_skill_catalog import normalize_feedback_signal
 from agent_skill_curator import curate_observations
+from agent_skill_history import SkillHistory
 from agent_skill_state import (
     CANDIDATE_ID_RE,
     DEFAULT_REVIEW_THRESHOLD,
@@ -126,7 +127,15 @@ def _observation_for_occurrence(root: Path, occurrence_key: str) -> dict[str, An
     directory = root / _observation_dir()
     if not directory.is_dir():
         return None
-    for candidate in sorted(directory.glob("*.json")):
+    paths = sorted(directory.glob("*.json"))
+    first = SkillHistory.selected("skill-history-first", paths, occurrence_key)
+    if first == []:
+        return None
+    if first is not None and len(first) == 1:
+        record = _read_json(first[0])
+        if record.get("occurrence_key") == occurrence_key:
+            return record
+    for candidate in paths:
         record = _read_json(candidate)
         if isinstance(record, dict) and record.get("occurrence_key") == occurrence_key:
             return record
@@ -136,8 +145,12 @@ def _observation_for_occurrence(root: Path, occurrence_key: str) -> dict[str, An
 def _next_candidate_order(root: Path, candidate_id: str) -> int:
     """Return the next persisted order while the candidate lock is held."""
 
+    paths = list((root / _observation_dir()).glob("*.json"))
+    order = SkillHistory.read("skill-history-order", paths, candidate_id)
+    if type(order) is int and 1 <= order < 2**64:
+        return order
     latest = 0
-    for path in (root / _observation_dir()).glob("*.json"):
+    for path in paths:
         payload = _read_json(path)
         value = payload.get("candidate_order")
         if (

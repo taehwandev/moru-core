@@ -1257,6 +1257,7 @@
     "scripts/agent_skill_draft.py",
     "scripts/agent_skill_feedback.py",
     "scripts/agent_skill_followup.py",
+    "scripts/agent_skill_history.py",
     "scripts/agent_skill_hooks.py",
     "scripts/agent_skill_learning.py",
     "scripts/agent_skill_maintenance.py",

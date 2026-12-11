@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_execution_capsule_state import atomic_write_json
+from agent_skill_history import SkillHistory
 from agent_skill_catalog import (
     LEGACY_FEEDBACK_SIGNAL_MAPPING_VERSION,
     normalize_feedback_signal,
@@ -317,12 +318,48 @@ def curate_observations(
         return _curate_observations_locked(root, min_occurrences=min_occurrences)
 
 
-def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str, Any]:
-    threshold = max(1, int(min_occurrences))
+def _native_groups(paths: list[Path]):
+    batch = SkillHistory.read("skill-history-curate", paths)
+    if type(batch) is not dict or set(batch) != {"groups", "queued"}:
+        return None
+    groups, queued = batch["groups"], batch["queued"]
+    if type(groups) is not list or type(queued) is not int or not 0 <= queued <= 1024:
+        return None
+    prepared = {}
+    previous = ""
+    total = 0
+    for row in groups:
+        if type(row) is not list or len(row) != 8:
+            return None
+        candidate, skill, signal, count, first, last, gaps, latest = row
+        if not (
+            type(skill) is str and safe_slug(skill) and skill.strip() == skill
+            and type(signal) is str and signal and normalize_feedback_signal(signal) == signal
+            and candidate == candidate_id(skill, signal) and candidate not in prepared
+            and type(count) is int and count > 0
+            and _canonical_gap_timestamp(first) and _canonical_gap_timestamp(last)
+            and first <= last and (not previous or last <= previous)
+            and _valid_gap_list(gaps) and _valid_gap_list(latest)
+            and len(gaps) <= count and set(latest) <= set(gaps)
+        ):
+            return None
+        total += count
+        previous = last
+        prepared[candidate] = (skill, signal, count, first, last, set(gaps), latest, {candidate})
+    return (prepared, queued) if total == len(paths) else None
+
+
+def _valid_gap_list(values: object) -> bool:
+    return (type(values) is list
+            and all(type(gap) is str and safe_slug(gap) and gap.strip() == gap for gap in values)
+            and sorted(set(values)) == values)
+
+
+def _python_groups(paths: list[Path]):
     groups: dict[str, list[dict[str, Any]]] = {}
     legacy_mapped_count = 0
     legacy_unmapped_count = 0
-    for path in sorted((root / observation_dir()).glob("*.json")):
+    for path in paths:
         payload = read_json(path)
         skill_id = str(payload.get("skill_id") or "")
         raw_signal = str(payload.get("signal") or "")
@@ -347,10 +384,10 @@ def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str
         }
         groups.setdefault(canonical_candidate, []).append(normalized_payload)
 
-    queued: list[str] = []
-    not_queued: list[dict[str, str]] = []
-    eligible_count = 0
-    queue_count = json_count(root / "skill-learning" / "review-queue")
+    return groups, legacy_mapped_count, legacy_unmapped_count
+
+
+def _python_candidates(groups, threshold):
     ordered = sorted(
         groups,
         key=lambda candidate: max(str(item.get("created_at") or "") for item in groups[candidate]),
@@ -361,39 +398,60 @@ def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str
         occurrence_keys = sorted({str(item["occurrence_key"]) for item in observations})
         if len(occurrence_keys) < threshold:
             continue
+        timestamps = [str(item.get("created_at") or "") for item in observations]
+        yield candidate, (
+            observations[0]["skill_id"], observations[0]["signal"], len(occurrence_keys),
+            min(timestamps), max(timestamps), _observed_gap_type_set(observations),
+            observations, set().union(*(item["_compatible_candidate_ids"] for item in observations)),
+        )
+
+
+def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str, Any]:
+    threshold = max(1, int(min_occurrences))
+    paths = sorted((root / observation_dir()).glob("*.json"))
+    batch = _native_groups(paths)
+    if batch is not None:
+        prepared, queue_count = batch
+        candidates = prepared.items()
+        scanned = len(paths)
+        legacy_mapped_count = legacy_unmapped_count = 0
+    else:
+        groups, legacy_mapped_count, legacy_unmapped_count = _python_groups(paths)
+        queue_count = json_count(root / "skill-learning" / "review-queue")
+        candidates = _python_candidates(groups, threshold)
+        scanned = sum(len(items) for items in groups.values())
+    queued: list[str] = []
+    not_queued: list[dict[str, str]] = []
+    eligible_count = 0
+    for candidate, row in candidates:
+        skill, signal, count, first, last, gap_type_set, evidence, compatible_candidates = row
+        if count < threshold:
+            continue
         eligible_count += 1
         if eligible_count > MAX_CURATED_GROUPS:
             break
-        gap_type_set = _observed_gap_type_set(observations)
-        latest_gap_types = _latest_gap_types(observations)
+        latest_gap_types = evidence if batch is not None else _latest_gap_types(evidence)
         gap_types = _bounded_gap_types(gap_type_set, priority=latest_gap_types)
-        compatible_candidates = set().union(
-            *(
-                set(item.get("_compatible_candidate_ids") or ())
-                for item in observations
-            )
-        )
         reopen_path, blocked = _terminal_reopen_path(
             root, compatible_candidates, gap_type_set
         )
         if blocked:
             if blocked == "already_awaiting_review":
-                _refresh_queued_gap_types(root, candidate, gap_types, len(occurrence_keys), observations)
+                _refresh_queued_gap_types(root, candidate, gap_types, count, last)
             not_queued.append({"candidate_id": candidate, "reason": blocked})
             continue
         if queue_count >= MAX_REVIEW_QUEUE:
             break
-        representative = observations[0]
         payload = {
             "schema_version": SCHEMA_VERSION,
             "candidate_id": candidate,
-            "skill_id": representative["skill_id"],
-            "signal": representative["signal"],
+            "skill_id": skill,
+            "signal": signal,
             "gap_types": gap_types,
-            "distinct_occurrences": len(occurrence_keys),
+            "distinct_occurrences": count,
             "threshold": threshold,
-            "first_observed_at": min(str(item.get("created_at") or "") for item in observations),
-            "last_observed_at": max(str(item.get("created_at") or "") for item in observations),
+            "first_observed_at": first,
+            "last_observed_at": last,
             "queued_at": now(),
             "status": "review_ready",
             "next_action": "bounded_skill_review",
@@ -411,7 +469,7 @@ def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str
         queued.append(candidate)
         queue_count += 1
     return {
-        "scanned": sum(len(items) for items in groups.values()),
+        "scanned": scanned,
         "queued": queued,
         "not_queued": not_queued,
         "ready_count": len(queued),
@@ -428,7 +486,7 @@ def _refresh_queued_gap_types(
     candidate: str,
     gap_types: list[str],
     distinct_occurrences: int,
-    observations: list[dict[str, Any]],
+    last_observed_at: str,
 ) -> None:
     queue_path = root / review_queue_path(candidate)
     try:
@@ -446,7 +504,7 @@ def _refresh_queued_gap_types(
                 **current,
                 "gap_types": merged,
                 "distinct_occurrences": max(int(current.get("distinct_occurrences") or 1), distinct_occurrences),
-                "last_observed_at": max(str(item.get("created_at") or "") for item in observations),
+                "last_observed_at": last_observed_at,
             }
             if updated != current:
                 atomic_write_json(queue_path, updated)
