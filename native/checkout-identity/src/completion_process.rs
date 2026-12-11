@@ -40,6 +40,8 @@ mod managed_worker_raw_cli;
 mod worker_executable;
 #[path = "dispatch_result_projection.rs"]
 mod dispatch_result_projection;
+#[path = "dispatch_plan.rs"]
+mod dispatch_plan;
 #[path = "dispatch_verification_probe.rs"]
 mod dispatch_verification_probe;
 #[path = "page_verify_fingerprint.rs"]
@@ -538,6 +540,7 @@ impl CompletionProcess {
             Some("dispatch-preview-summary") => {
                 dispatch_result_projection::project("dispatch-preview-summary", &payload)
             }
+            Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
             Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),

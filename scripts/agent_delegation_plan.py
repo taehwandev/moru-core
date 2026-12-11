@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 DELEGATION_PLAN_FILENAME = "agent-delegation-plan.json"
@@ -124,6 +125,57 @@ def validate_delegation_plan_evidence(
     return failures
 
 
+def _dispatch_plan_batch(plan: dict[str, Any]) -> list[str] | None:
+    """Send only path/identity data and shape facts, never worker briefs or commands."""
+    workers = plan.get("workers")
+    review = plan.get("integration_review")
+    if (type(plan) is not dict or type(workers) is not list or not 1 <= len(workers) <= 128
+            or type(review) is not dict or type(review.get("final_verification")) is not list):
+        return None
+
+    def text(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    rows = []
+    scope_count = 0
+    for worker in workers:
+        if type(worker) is not dict or type(worker.get("id")) is not str or len(worker["id"]) > 512:
+            return None
+        lists = ("owned_scope", "forbidden_scope", "acceptance", "verification")
+        if any(type(worker.get(key)) is not list or len(worker[key]) > 256 for key in lists):
+            return None
+        scopes = worker["owned_scope"]
+        scope_count += len(scopes)
+        if scope_count > 256 or any(type(scope) is not str or len(scope) > 1024 for scope in scopes):
+            return None
+        isolation = worker.get("isolation")
+        contract = worker.get("contract")
+        rows.append({
+            "id": worker["id"], "role": text(worker.get("role")), "owned_scope": scopes,
+            "isolation": None if isolation is None else isolation == "worktree",
+            "contract_text": text(contract), "contract_object": isinstance(contract, dict) and bool(contract),
+            **{key: [text(item) for item in worker[key]] for key in lists[1:]},
+        })
+    if len(review["final_verification"]) > 256:
+        return None
+    version = plan.get("schema_version")
+    reply = NativeProbe.request("--completion-probe", "dispatch-plan-validate", {
+        "schema_version": version if type(version) is int else None, "parallel": plan.get("mode") == "parallel",
+        "workers": rows,
+        "review": {
+            "owner": text(review.get("owner")), "integration_owner": text(review.get("integration_owner")),
+            "contract_drift_check": text(review.get("contract_drift_check")),
+            "final_verification": [text(item) for item in review["final_verification"]],
+        },
+    })
+    if (type(reply) is dict and set(reply) == {"worker_count", "failures"}
+            and type(reply["worker_count"]) is int and reply["worker_count"] == len(rows)
+            and type(reply["failures"]) is list
+            and all(type(item) is str and item.startswith("agent delegation plan ") for item in reply["failures"])):
+        return reply["failures"]
+    return None
+
+
 def validate_delegation_plan_structure(plan: dict[str, Any]) -> list[str]:
     """Return every recoverable delegation-plan schema failure in one pass."""
 
@@ -134,6 +186,10 @@ def validate_delegation_plan_structure(plan: dict[str, Any]) -> list[str]:
         ]
     if plan.get("invalid_json"):
         return ["agent delegation plan is not valid JSON"]
+
+    native = _dispatch_plan_batch(plan)
+    if native is not None:
+        return native
 
     failures: list[str] = []
     if type(plan.get("schema_version")) is not int or plan.get("schema_version") != 1:

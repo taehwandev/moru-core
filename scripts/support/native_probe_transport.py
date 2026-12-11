@@ -99,6 +99,7 @@ def _process_environment(protocol, operation):
         "grok-setup-keep-statusline", "grok-setup-table-conflict",
         "grok-window-display",
         "dispatch-packet-status", "dispatch-recovery-message", "dispatch-preview-summary",
+        "dispatch-plan-validate",
         "dispatch-verification-classify", "dispatch-verification-spec",
         "parallel-plan-validate", "runtime-adapter-validate", "runtime-adapter-catalog-validate",
         "route-policy-batch",
