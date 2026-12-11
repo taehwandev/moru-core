@@ -181,6 +181,7 @@ def _process_environment(protocol, operation):
         isolated_completion or isolated_setup or isolated_workflow_query
         or isolated_registry or isolated_memory or isolated_cards or protocol == "--review-packet-probe"
         or (protocol, operation) == ("--decision-cache-probe", "encode-request")
+        or (protocol, operation) == ("--registry-read-probe", "completed-session-evidence")
     ):
         # Keep source and environment guard inputs but omit ambient credentials.
         python_env = {"PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX", "PYTHONUTF8"}

@@ -6,8 +6,52 @@
 use super::RegistryRead;
 use crate::{callback_state::LocalState, python_text::PythonText};
 use serde_json::{json, Value};
+use std::path::Path;
 
 impl RegistryRead {
+    pub(super) fn completed_session_evidence(payload: &Value) -> Option<Value> {
+        let project = payload.get("project")?.as_str()?;
+        let state = payload.get("state_dir")?.as_str()?;
+        let runtime = payload.get("runtime")?.as_str()?;
+        let session = payload.get("session")?.as_str()?;
+        if payload.as_object()?.len() != 5
+            || Path::new(project).join(".moru") != Path::new(state)
+            || runtime.is_empty()
+            || session.is_empty()
+        {
+            return None;
+        }
+        // Existing snapshot code releases both locks before any evidence file is read.
+        let snapshot = Self::inspect(
+            "bindings",
+            &json!({
+                "state_dir": state, "legacy_key": payload.get("legacy_key")?.as_str()?,
+                "states": ["completed"],
+            }),
+        )?;
+        let rows = snapshot.as_array()?;
+        if rows.len() > 256 {
+            return None;
+        }
+        if rows.is_empty() {
+            return Some(json!({"claims": [], "matches": []}));
+        }
+        let mut claims = Vec::with_capacity(rows.len());
+        let mut generations = Vec::with_capacity(rows.len());
+        for row in rows {
+            let [key, run] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            claims.push([key, run.get("run_id")?, run.get("evidence_name")?]);
+            generations.push(run.get("resume_generation")?.as_i64()?);
+        }
+        let matches = Self::evidence_session_matches(&json!({
+            "project": project, "claims": claims, "generations": generations,
+            "runtime": runtime, "session": session,
+        }))?;
+        Some(json!({"claims": claims, "matches": matches}))
+    }
+
     pub(super) fn evidence_session_matches(payload: &Value) -> Option<Value> {
         if payload.as_object()?.len() != 5 {
             return None;

@@ -20,6 +20,77 @@ import test_agy_required_docs_hook as agy_fixtures
 from agent_state_read import evidence_binding_key, registry_path
 from agent_local_delivery import LocalDeliveryProof
 from native_pretool_support import PROJECT, environment, prepare
+from support import native_probe_transport as transport
+
+
+class CompletedSessionReadTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve()
+        self.identity = {"runtime": "codex", "session_id": "fixture"}
+        self.paths = [self.project / ".moru/runs" / (letter * 32) / "preflight.json"
+                      for letter in ("c", "a", "b")]
+        self.claims = [[evidence_binding_key(self.project, p), p.parent.name, p.name] for p in self.paths]
+        env = patch.dict(os.environ, {}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        available = patch.object(reads.NativeProbe, "available", return_value=True)
+        available.start()
+        self.addCleanup(available.stop)
+
+    def test_completed_evidence_one_request_no_python_preflight_reads(self):
+        value = {"claims": self.claims, "matches": [1, 0]}
+        with patch.object(reads.NativeProbe, "request", return_value={"value": value}) as request, \
+             patch.object(runtime, "_session_runs_in", side_effect=AssertionError("replayed discovery")):
+            self.assertEqual([self.paths[1], self.paths[0]],
+                             runtime.completed_session_evidence(self.project, self.identity))
+            request.assert_called_once_with("--registry-read-probe", "completed-session-evidence", {
+                "project": str(self.project), "state_dir": str(self.project / ".moru"),
+                "legacy_key": evidence_binding_key(self.project, self.project / ".moru/preflight.json"),
+                "runtime": "codex", "session": "fixture",
+            })
+            request.return_value = {"value": {"claims": self.claims, "matches": []}}
+            self.assertEqual([], runtime.completed_session_evidence(self.project, self.identity))
+
+    def test_bad_or_declined_snapshot_replays_prior_discovery(self):
+        invalid = [[self.claims[0][0], "../x", "preflight.json"], *self.claims[1:]]
+        stale = [[self.claims[0][0], self.claims[0][1], "stale.json"], *self.claims[1:]]
+        for reply in (None, {"value": None}, {"value": {"claims": invalid, "matches": [1]}},
+                      {"value": {"claims": stale, "matches": [1]}},
+                      *({"value": {"claims": self.claims, "matches": indices}}
+                        for indices in ([True], [0, 0], [-1], [3], [0, 1]))):
+            with self.subTest(reply=reply), patch.object(reads.NativeProbe, "request", return_value=reply), \
+                 patch.object(runtime, "_session_runs_in", return_value=[(self.paths[2], {})]) as fallback:
+                self.assertEqual([self.paths[2]], runtime.completed_session_evidence(self.project, self.identity))
+                fallback.assert_called_once_with(self.project, frozenset({"completed"}), **self.identity)
+
+    def test_worker_and_missing_identity_skip_batch(self):
+        with patch.object(reads.NativeProbe, "request") as request, \
+             patch.object(runtime, "resolve_runtime_evidence", return_value=self.paths[0]):
+            self.assertEqual([], runtime.completed_session_evidence(self.project, {}))
+            os.environ[runtime.WORKER_EVIDENCE_ENV] = "worker"
+            self.assertEqual([self.paths[0]], runtime.completed_session_evidence(self.project, self.identity))
+            request.assert_not_called()
+
+    def test_decline_preserves_latest_state_generation_and_alias_fallback(self):
+        runs = []
+        for path, (key, run_id, name) in zip(self.paths, self.claims):
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"runtime_session": {"runtime": "cli", "session_id": "fixture"}}))
+            runs.append({"state": "completed", "run_id": run_id, "evidence_name": name, "evidence_key": key})
+        runs[0]["resume_generation"] = 1
+        runs.append({**runs[-1], "state": "running"})
+        registry_path(self.project).write_text(json.dumps({"schema_version": 1, "runs": runs}))
+        with patch.object(reads.NativeProbe, "request", return_value=None) as request:
+            self.assertEqual([self.paths[1]], runtime.completed_session_evidence(self.project, self.identity))
+            self.assertEqual("completed-session-evidence", request.call_args_list[0].args[1])
+
+    def test_batch_environment_is_isolated_and_session_matches_are_never_cached(self):
+        operation = ("--registry-read-probe", "completed-session-evidence")
+        with patch.dict(os.environ, {"UNRELATED_ENV": "fixture"}):
+            self.assertNotIn("UNRELATED_ENV", transport._process_environment(*operation))
+            self.assertIsNone(transport._read_memo_key(*operation, self.identity))
 
 
 class NativeRegistryReadTests(unittest.TestCase):
@@ -360,6 +431,23 @@ class NativeRegistryReadTests(unittest.TestCase):
                     }}), encoding="utf-8")
                     self.assertIsNone(reads.registered_session_matches(self.project, {self.key: run}, **identity))
                     self.assertEqual(self.evidence, runtime.resolve_runtime_evidence(self.project, identity))
+
+    def test_completed_batch_respects_latest_state_generation_and_all_session_matches(self):
+        identity = {"runtime": "agy", "session_id": "session"}
+        paths, runs = [], []
+        for char in ("c", "a", "b", "d"):
+            path = self.evidence.parent.parent / (char * 32) / self.evidence.name
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"runtime_session": identity}))
+            paths.append(path)
+            runs.append({"state": "completed", "evidence_name": path.name, "run_id": path.parent.name,
+                         "evidence_key": evidence_binding_key(self.project, path), "resume_generation": int(char == "b")})
+        self.write([*runs, {**runs[-1], "state": "running"}])
+        with patch.dict(os.environ, self.env, clear=True), \
+             patch.object(runtime, "_session_runs_in", side_effect=AssertionError("Python discovery")):
+            self.assertEqual([paths[1], paths[0]], runtime.completed_session_evidence(self.project, identity))
+            paths[1].write_text(json.dumps({"runtime_session": {**identity, "session_id": "new"}}))
+            self.assertEqual([paths[0]], runtime.completed_session_evidence(self.project, identity))
 
     def test_native_evidence_session_keeps_ambiguity_and_owner_selection(self):
         identity = {"runtime": "agy", "session_id": "current"}

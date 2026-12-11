@@ -100,6 +100,9 @@ impl RegistryRead {
         if operation == "evidence-session-matches" {
             return Self::evidence_session_matches(payload);
         }
+        if operation == "completed-session-evidence" {
+            return Self::completed_session_evidence(payload);
+        }
         if operation == "retention-plan" {
             return Self::retention_plan(payload);
         }

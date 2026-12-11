@@ -83,6 +83,38 @@ def _registered_evidence_paths(
     return tuple(project / ".moru" / "runs" / claims[index][1] / claims[index][2] for index in indices)
 
 
+def completed_session_matches(project: Path, *, runtime: str, session_id: str) -> list[Path] | None:
+    """Read every completed claim and matching session in one uncached snapshot."""
+    if type(runtime) is not str or type(session_id) is not str or not NativeProbe.available():
+        return None
+    result = NativeProbe.request("--registry-read-probe", "completed-session-evidence", {
+        **_registry_fields(project), "project": str(project), "runtime": runtime, "session": session_id,
+    })
+    value = result["value"] if type(result) is dict and set(result) == {"value"} else None
+    if type(value) is not dict or set(value) != {"claims", "matches"}:
+        return None
+    claims, matches = value["claims"], value["matches"]
+    if (type(claims) is not list or len(claims) > 256 or type(matches) is not list
+            or len(matches) > len(claims)
+            or any(type(i) is not int or not 0 <= i < len(claims) for i in matches)):
+        return None
+    paths, keys = [], set()
+    for claim in claims:
+        if type(claim) is not list or len(claim) != 3 or any(type(v) is not str for v in claim):
+            return None
+        key, run_id, name = claim
+        if (len(run_id) != 32 or any(c not in "0123456789abcdef" for c in run_id)
+                or name in {"", ".", ".."} or "/" in name or "\0" in name):
+            return None
+        path = project / ".moru" / "runs" / run_id / name
+        if key in keys or evidence_binding_key(project, path) != key:
+            return None
+        keys.add(key)
+        paths.append(path)
+    selected = [paths[i] for i in matches]
+    return selected if selected == sorted(set(selected)) else None
+
+
 def completed_evidence_binding(project: Path, evidence_path: Path) -> bool:
     """Check one exact latest evidence binding without transporting other runs."""
     binding = prepared_evidence_binding(project, evidence_path)

@@ -34,7 +34,8 @@ from agent_run_states import (
     TRANSFER_CANCELLABLE_RUN_STATES,
 )
 from agent_registry_read import (
-    active_run_bindings, active_runs, latest_run_id, registered_evidence_candidates, registered_session_matches,
+    active_run_bindings, active_runs, completed_session_matches, latest_run_id,
+    registered_evidence_candidates, registered_session_matches,
 )
 from agent_state_read import evidence_binding_key
 from agent_worker_evidence import is_isolated_worker_evidence
@@ -625,6 +626,9 @@ def completed_session_evidence(project: Path, identity: dict[str, str]) -> list[
         return [selected] if selected else []
     if not identity.get("runtime") or not identity.get("session_id"):
         return []
+    matches = completed_session_matches(project, runtime=identity["runtime"], session_id=identity["session_id"])
+    if matches is not None:
+        return matches
     return [path for path, _ in _session_runs_in(
         project, frozenset({"completed"}), runtime=identity["runtime"], session_id=identity["session_id"])]
 
