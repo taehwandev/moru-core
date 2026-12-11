@@ -742,6 +742,9 @@ impl CompletionProcess {
             Some("doctor-active-runs") => crate::status_process::StatusProcess::active_runs(&payload),
             Some("doctor-project") => doctor_project::DoctorProject::inspect(&payload),
             Some("doctor-project-facts") => doctor_project_facts::DoctorProjectFacts::collect(&payload),
+            Some("doctor-project-checks") => {
+                doctor_project_facts::DoctorProjectFacts::checks(&payload)
+            }
             Some("doctor-permission-markers") => doctor_project::DoctorProject::permission_markers(&payload),
             Some("doctor-permission-count") => doctor_permission_count::DoctorPermissionCount::inspect(&payload),
             Some("stage-timing-json") => stage_timing_json::encode(&payload),

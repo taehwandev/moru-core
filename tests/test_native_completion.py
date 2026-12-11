@@ -2530,7 +2530,7 @@ class NativeCompletionTests(unittest.TestCase):
         native_request = NativeProbe.request
 
         def decline_project_facts(protocol, operation, data, **kwargs):
-            if operation == "doctor-project-facts":
+            if operation in {"doctor-project-checks", "doctor-project-facts"}:
                 return None
             return native_request(protocol, operation, data, **kwargs)
 
@@ -2573,6 +2573,10 @@ class NativeCompletionTests(unittest.TestCase):
             with patch.dict(os.environ, {**self.env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
                 reference = doctor.inspect_project_health(self.project)
             self.assertEqual(expected, reference["state"]["project_memory"])
+            project = {"project": str(self.project)}
+            self.assertEqual({
+                "facts": self.check("doctor-project-facts", project), "memory": expected,
+            }, self.check("doctor-project-checks", {**project, "memory": payload}))
             with patch.dict(os.environ, self.env, clear=True), patch.object(
                 doctor, "project_memory_scan", side_effect=AssertionError("Python scan ran"),
             ), patch.object(

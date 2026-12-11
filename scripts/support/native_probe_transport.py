@@ -96,6 +96,7 @@ def _process_environment(protocol, operation):
         "org-status-report", "agent-entry-report",
         "status-trend-snapshot",
         "workspace-project-manifest",
+        "doctor-project-checks",
         "marketing-funnel-stage", "marketing-bot-score",
         "marketing-copy-claims", "marketing-keyword-templates",
         "marketing-profile-ledger",

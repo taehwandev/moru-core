@@ -7,7 +7,8 @@ support.project_type_detection, support.native_probe_transport, support.native_c
 agent_observability, agent_project_memory,
 agent_project_memory_consolidate, agent_work_cards.
 Forbidden imports: mutating lifecycle hooks, shell execution of arbitrary user code.
-Callers: stable launcher `doctor` alias; tests: test_agent_doctor.
+Callers/tests: stable launcher `doctor` alias, test_agent_doctor and test_native_completion.
+Verification: report parity and independent project and memory read fallbacks.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import locale
 import unicodedata
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from agent_observability import status_snapshot
 from agent_project_memory import RECALLABLE_STATUSES, scan_records as project_memory_scan
@@ -117,10 +118,43 @@ def _permission_count(project: Path) -> int:
     return len(detect_project_permissions(project, native_node_scan=True, native_markers=True))
 
 
-def _project_facts(project: Path) -> tuple[tuple[list[str], bool, bool], int, int]:
+class _DoctorChecks(NamedTuple):
+    facts: dict | None
+    memory: dict | None
+    today: date
+
+
+def _memory_request(project: Path, today: date) -> dict[str, Any]:
+    return {
+        "path": str(project_memory_store(project)), "today": today.isoformat(),
+        "unicode": unicodedata.unidata_version, "statuses": sorted(RECALLABLE_STATUSES),
+    }
+
+
+def _doctor_checks(project: Path) -> _DoctorChecks | None:
+    if not NativeProbe.available() or locale.getpreferredencoding(False).lower() != "utf-8":
+        return None
+    try:
+        today = date.today()
+        memory = _memory_request(project, today)
+    except (OSError, ValueError):
+        return None
+    native = NativeProbe.request("--completion-probe", "doctor-project-checks", {
+        "project": str(project), "memory": memory,
+    })
+    if isinstance(native, dict) and set(native) == {"facts", "memory"}:
+        return _DoctorChecks(native["facts"], native["memory"], today)
+    return None
+
+
+def _project_facts(
+    project: Path, checks: _DoctorChecks | None = None,
+) -> tuple[tuple[list[str], bool, bool], int, int]:
     if locale.getpreferredencoding(False).lower() == "utf-8":
-        native = NativeProbe.request("--completion-probe", "doctor-project-facts", {"project": str(project)})
-        if native is not None and set(native) == {"files", "permissions", "active_runs"}:
+        native = checks.facts if checks else NativeProbe.request(
+            "--completion-probe", "doctor-project-facts", {"project": str(project)},
+        )
+        if isinstance(native, dict) and set(native) == {"files", "permissions", "active_runs"}:
             files = _decode_project_files(native["files"])
             permissions, runs = native["permissions"], native["active_runs"]
             if files is not None and all(type(count) is int and count >= 0 for count in (permissions, runs)):
@@ -134,11 +168,12 @@ def _project_health_report(
     resolved = project.expanduser().resolve()
     launcher_warning = stable_launcher_issue(rules, native_check=True)
     state_dir = project_state_dir_target(resolved)
-    (stacks, has_agents, has_managed_block), permission_count, active_runs = _project_facts(resolved)
+    checks = _doctor_checks(resolved)
+    (stacks, has_agents, has_managed_block), permission_count, active_runs = _project_facts(resolved, checks)
     open_cards = NativeCards.count_open(resolved)
     if open_cards is None:
         open_cards = len(list_cards(resolved, include_settled=False))
-    memory_stats = _project_memory_stats(resolved)
+    memory_stats = _project_memory_stats(resolved, checks)
 
     facts = {
         "project": str(resolved),
@@ -184,18 +219,16 @@ def _active_run_count(project: Path) -> int:
     return status_snapshot(project).get("active_runs", 0)
 
 
-def _project_memory_stats(project: Path) -> dict[str, int]:
+def _project_memory_stats(project: Path, checks: _DoctorChecks | None = None) -> dict[str, int]:
     empty = {"active_records": 0, "expired_or_due": 0, "unreadable": 0}
     try:
-        if NativeProbe.available():
-            directory = project_memory_store(project)
-            today = date.today()
-            native = NativeProbe.request("--completion-probe", "doctor-memory", {
-                "path": str(directory), "today": today.isoformat(),
-                "unicode": unicodedata.unidata_version, "statuses": sorted(RECALLABLE_STATUSES),
-            })
+        if checks or NativeProbe.available():
+            today = checks.today if checks else date.today()
+            native = checks.memory if checks else NativeProbe.request(
+                "--completion-probe", "doctor-memory", _memory_request(project, today),
+            )
             if (
-                native is not None and set(native) == set(empty)
+                isinstance(native, dict) and set(native) == set(empty)
                 and all(type(count) is int and count >= 0 for count in native.values())
                 and date.today() == today
             ):

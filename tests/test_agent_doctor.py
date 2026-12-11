@@ -9,12 +9,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import agent_doctor as doctor  # noqa: E402
+from support import native_probe_transport  # noqa: E402
 
 
 class AgentDoctorTests(unittest.TestCase):
@@ -52,6 +54,104 @@ class AgentDoctorTests(unittest.TestCase):
         self.assertEqual(0, code)
         payload = json.loads(out.getvalue())
         self.assertEqual(str(self.project.resolve()), payload["project"])
+
+
+class DoctorChecksTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve()
+        self.directory = self.project / "memory"
+        self.today = date(2026, 12, 12)
+        self.facts = {
+            "files": {"stacks": ["rust"], "instructions": {
+                "agents_md_present": True, "managed_routing_block": False,
+            }},
+            "permissions": 8, "active_runs": 2,
+        }
+        self.memory = {"active_records": 4, "expired_or_due": 1, "unreadable": 0}
+        self.replies = {"doctor-project-checks": {"facts": self.facts, "memory": self.memory}}
+        self.calls = []
+
+    def inspect(self, *, tomorrow=None, encoding="UTF-8"):
+        def request(protocol, operation, payload):
+            self.assertEqual("--completion-probe", protocol)
+            self.calls.append((operation, payload))
+            return self.replies.get(operation)
+
+        with (
+            mock.patch.object(doctor.NativeProbe, "request", side_effect=request),
+            mock.patch.object(doctor.NativeProbe, "available", return_value=True),
+            mock.patch.object(doctor, "project_memory_store", return_value=self.directory),
+            mock.patch.object(doctor.NativeCards, "count_open", return_value=3),
+            mock.patch.object(doctor.locale, "getpreferredencoding", return_value=encoding),
+            mock.patch.object(doctor, "stable_launcher_issue", return_value=""),
+            mock.patch.object(doctor, "date") as clock,
+        ):
+            clock.today.side_effect = [self.today, *([tomorrow or self.today] * 4)]
+            return doctor.inspect_project_health(self.project)
+
+    def test_report_batches_project_and_memory_reads_once(self):
+        report = self.inspect()
+        self.assertEqual(["doctor-project-checks", "doctor-report"], [name for name, _ in self.calls])
+        self.assertEqual({
+            "project": str(self.project),
+            "memory": {"path": str(self.directory), "today": self.today.isoformat(),
+                       "unicode": doctor.unicodedata.unidata_version, "statuses": sorted(doctor.RECALLABLE_STATUSES)},
+        }, self.calls[0][1])
+        self.assertEqual(["rust"], report["stacks"])
+        self.assertEqual(8, report["detected_permission_count"])
+        self.assertEqual(2, report["state"]["active_runs"])
+        self.assertEqual(3, report["state"]["open_work_cards"])
+        self.assertEqual(self.memory, report["state"]["project_memory"])
+
+    def test_unsupported_batch_keeps_individual_probes(self):
+        self.replies = {"doctor-project-facts": self.facts, "doctor-memory": self.memory}
+        self.assertEqual(self.memory, self.inspect()["state"]["project_memory"])
+        self.assertEqual(["doctor-project-checks", "doctor-project-facts", "doctor-memory", "doctor-report"],
+                         [name for name, _ in self.calls])
+
+    def test_declined_or_malformed_project_counts_do_not_discard_valid_memory(self):
+        for facts in (None, {**self.facts, "active_runs": True}):
+            self.replies["doctor-project-checks"]["facts"] = facts
+            with (
+                mock.patch.object(doctor, "_inspect_project_files", return_value=(["node"], False, False)),
+                mock.patch.object(doctor, "_permission_count", return_value=5),
+                mock.patch.object(doctor, "_active_run_count", return_value=0),
+            ):
+                report = self.inspect()
+            self.assertEqual(["node"], report["stacks"])
+            self.assertEqual(self.memory, report["state"]["project_memory"])
+        self.assertEqual(["doctor-project-checks", "doctor-report"] * 2, [name for name, _ in self.calls])
+
+    def test_stale_or_invalid_memory_rechecks_only_memory(self):
+        tomorrow = date(2026, 12, 13)
+        for memory, expected_day in ((self.memory, tomorrow), ({**self.memory, "unreadable": -1}, self.today)):
+            self.replies["doctor-project-checks"]["memory"] = memory
+            with (
+                mock.patch.object(doctor, "project_memory_scan", return_value=([], 2)),
+                mock.patch.object(doctor, "project_memory_findings", return_value={}) as findings,
+            ):
+                report = self.inspect(tomorrow=expected_day)
+            findings.assert_called_once_with([], 2, today=expected_day)
+            self.assertEqual(2, report["state"]["project_memory"]["unreadable"])
+            self.assertEqual(8, report["detected_permission_count"])
+        self.assertEqual(["doctor-project-checks", "doctor-report"] * 2, [name for name, _ in self.calls])
+
+    def test_non_utf8_project_keeps_python_permission_detection(self):
+        self.replies["doctor-memory"] = self.memory
+        with (
+            mock.patch.object(doctor, "_inspect_project_files", return_value=([], False, False)),
+            mock.patch.object(doctor, "_active_run_count", return_value=0),
+            mock.patch.object(doctor, "detect_project_permissions", return_value=["one"]),
+        ):
+            self.assertEqual(1, self.inspect(encoding="ascii")["detected_permission_count"])
+        self.assertEqual(["doctor-memory", "doctor-report"], [name for name, _ in self.calls])
+
+    def test_batch_drops_ambient_credentials(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.project), "UNRELATED": "fixture"}, clear=True):
+            env = native_probe_transport._process_environment("--completion-probe", "doctor-project-checks")
+        self.assertEqual({"HOME", "MORU_HOME"}, set(env))
 
 
 if __name__ == "__main__":
