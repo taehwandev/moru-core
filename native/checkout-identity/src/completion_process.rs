@@ -742,6 +742,9 @@ impl CompletionProcess {
             Some("doctor-report") => doctor_report::DoctorReport::build(&payload),
             Some("verification-receipt-fact") => verification_coverage::VerificationCoverage::project_fact(&payload),
             Some("verification-receipt-timeline") => verification_coverage::VerificationCoverage::pair_timeline(&payload),
+            Some("verification-receipt-selection") => {
+                verification_coverage::VerificationCoverage::selection(&payload)
+            }
             Some("verification-coverage") => verification_coverage::VerificationCoverage::collect(&payload),
             Some("capsule-binding") => capsule_binding::CapsuleBinding::fingerprint(&payload),
             Some("capsule-replace") => capsule_artifact::CapsuleArtifact::replace(&payload),

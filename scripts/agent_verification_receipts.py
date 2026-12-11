@@ -181,6 +181,10 @@ def covered_executions(facts, selectors, test_directory):
                 isinstance(pair, list) and len(pair) == 2 and pair[0] in selectors
                 and isinstance(pair[1], str) and _ID.fullmatch(pair[1]) for pair in pairs):
             return dict(pairs)
+    return _local_coverage(facts, selectors, test_directory)
+
+
+def _local_coverage(facts, selectors, test_directory):
     covered = {}
     for fact in facts:
         if fact is None:
@@ -207,8 +211,8 @@ def _row_id(row):
         return ''
 
 
-def _timeline(rows, preflight, reuse, *, live):
-    """Pair a start with its terminal result, retaining interrupted attempts."""
+def _admitted_facts(rows, preflight, reuse, *, live):
+    """Admit newest first, retaining invalidations and unpaired starts."""
     facts = []
     for index in range(len(rows) - 1, -1, -1):
         row = rows[index]
@@ -236,6 +240,12 @@ def _timeline(rows, preflight, reuse, *, live):
             facts.append((index, None))
             continue
         facts.append((index, fact))
+    return facts
+
+
+def _timeline(rows, preflight, reuse, *, live):
+    """Pair a start with its terminal result, retaining interrupted attempts."""
+    facts = _admitted_facts(rows, preflight, reuse, live=live)
     if facts and NativeProbe.available():
         result = NativeProbe.request('--completion-probe', 'verification-receipt-timeline',
                                      {'facts': [fact for _, fact in facts]})
@@ -251,19 +261,66 @@ def _timeline(rows, preflight, reuse, *, live):
 
 
 def _pair_timeline(facts):
+    return reversed(list(_newest_first(facts)))
+
+
+def _newest_first(facts):
     completed = set()
-    paired = []
     for index, fact in facts:
         if fact is None:
-            paired.append((index, None))
+            yield index, None
             continue
         key = (fact['id'], fact['inputs_sha256'], fact['test_directory'], fact['pattern'])
         if not fact['pending']:
             completed.add(key)
         elif key in completed:
             continue
-        paired.append((index, fact))
-    return reversed(paired)
+        yield index, fact
+
+
+def _selection_coverage(facts, selectors, directory):
+    """Pair and fold the admitted ledger in one request, without rereading live inputs."""
+    if facts and NativeProbe.available():
+        result = NativeProbe.request('--completion-probe', 'verification-receipt-selection', {
+            'facts': [fact for _, fact in facts], 'selectors': selectors, 'test_directory': directory,
+        })
+        if isinstance(result, dict) and set(result) == {'coverage'}:
+            covered = _bound_coverage(result['coverage'], facts, selectors, directory)
+            if covered is not None:
+                return covered
+    paired = (fact for _, fact in _pair_timeline(facts))
+    return _local_coverage(paired, selectors, directory)
+
+
+def _bound_coverage(pairs, facts, selectors, directory):
+    """Check only claimed proofs, stopping at the oldest referenced success."""
+    if not isinstance(pairs, list):
+        return None
+    covered = {}
+    claims = {}
+    for pair in pairs:
+        if (not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str)
+                or pair[0] not in selectors or pair[0] in covered or not isinstance(pair[1], str)):
+            return None
+        selector, execution = pair
+        covered[selector] = execution
+        claims.setdefault(execution, []).append(selector)
+    pending = set(covered)
+    for _, fact in _newest_first(facts):
+        if not pending or fact is None:
+            break
+        if fact['test_directory'] != directory:
+            continue
+        if not fact['successful']:
+            if ExecutionReceipts.failure_overlaps(fact, pending):
+                return None
+        elif fact['id'] in claims:
+            labels = claims.pop(fact['id'])
+            ids = fact['passed_ids'] + fact['passed_selectors']
+            if not all(_selection_covers(fact, label, ids) for label in labels):
+                return None
+            pending.difference_update(labels)
+    return None if pending else covered
 
 
 def _review_fact(reader, evidence, file_path):
@@ -348,8 +405,8 @@ class ExecutionReceipts:
             if not directory.is_relative_to(self.project):
                 raise _ReceiptError('mismatched_test_directory')
             tests = [row for row in rows if row.get('gate') == 'tests']
-            facts = (fact for _, fact in _timeline(tests, preflight, reuse, live=True))
-            covered = covered_executions(facts, selectors, str(directory))
+            facts = _admitted_facts(tests, preflight, reuse, live=True)
+            covered = _selection_coverage(facts, selectors, str(directory))
         except _ReceiptError as error:
             return {'ok': False, 'reason': str(error), 'missing_selectors': list(selectors)}
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):

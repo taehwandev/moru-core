@@ -131,6 +131,68 @@ class ExecutionReceiptTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertEqual('missing_required_selector', result['reason'])
 
+    def test_selection_pairs_and_covers_in_one_probe_after_admission(self):
+        from agent_verification_receipts import NativeProbe, _local_coverage
+        f = self.fixture()
+        selector = 'test_sample.Case.test_ok'
+        self.assertEqual(0, f.run([selector]))
+        execution = f.execution()['id']
+        reader = ExecutionReceipts(f.project)
+        requirement = dict(selectors=[selector], test_directory='tests')
+        with patch.object(NativeProbe, 'available', return_value=False):
+            expected = reader.inspect_selection(f.path, **requirement)
+        self.assertEqual([execution], expected['execution_ids'])
+        with patch('agent_verification_receipts.NativeProbe') as native:
+            native.available.return_value = True
+            request = native.request
+            for reply in ({'coverage': [[selector, execution]]}, None,
+                          {'coverage': [[selector, 'b' * 32]]},
+                          {'coverage': [[selector, execution], [selector, 'b' * 32]]},
+                          {'coverage': [['another', execution]]}, {'coverage': [None]}):
+                request.reset_mock()
+                request.return_value = reply
+                with patch('agent_verification_receipts._local_coverage', wraps=_local_coverage) as fallback:
+                    self.assertEqual(expected, reader.inspect_selection(f.path, **requirement))
+                    self.assertEqual(reply != {'coverage': [[selector, execution]]}, fallback.called)
+                request.assert_called_once()
+                protocol, operation, payload = request.call_args.args
+                self.assertEqual(('--completion-probe', 'verification-receipt-selection'),
+                                 (protocol, operation))
+                self.assertEqual([selector], payload['selectors'])
+                self.assertEqual(str(f.project / 'tests'), payload['test_directory'])
+                self.assertEqual([False, True], [row['pending'] for row in payload['facts']])
+                self.assertTrue(all('snapshot' not in row for row in payload['facts']))
+
+    def test_selection_decline_keeps_interruption_and_invalid_ledger_rows(self):
+        from agent_verification_receipts import NativeProbe
+        f = self.fixture()
+        selector = 'test_sample.Case.test_ok'
+        self.assertEqual(0, f.run([selector]))
+        execution = f.execution()['id']
+        with patch.object(verify, 'execute_unittest', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                f.run([selector])
+        for malformed in (False, True):
+            if malformed:
+                ledger = f.ledger()
+                ledger['entries'][-1]['fields']['execution_started'] = '{'
+                gate_evidence_path_for_preflight(f.path).write_text(json.dumps(ledger))
+            reader = ExecutionReceipts(f.project)
+            with patch.object(NativeProbe, 'available', return_value=False):
+                reader._load(f.path)
+            with patch('agent_verification_receipts.NativeProbe') as native:
+                native.available.return_value = True
+                probe = native.request
+                for reply in (None, {'coverage': [[selector, execution]]}):
+                    probe.reset_mock()
+                    probe.return_value = reply
+                    result = reader.inspect_selection(f.path, selectors=[selector], test_directory='tests')
+                    self.assertEqual('missing_required_selector', result['reason'])
+                    self.assertEqual([selector], result['missing_selectors'])
+                    probe.assert_called_once()
+                    self.assertEqual('verification-receipt-selection', probe.call_args.args[1])
+                    self.assertEqual(malformed, probe.call_args.args[2]['facts'][0] is None)
+
     def test_receipt_and_output_report_passed_and_skip_events_without_skip_only_pass(self):
         f = self.fixture()
         sample = f.project / 'tests' / 'test_sample.py'

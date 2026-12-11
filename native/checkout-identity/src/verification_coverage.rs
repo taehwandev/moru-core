@@ -1,5 +1,5 @@
 //! owner: projection, pairing and selector coverage of admitted verification evidence.
-//! allowed imports: JSON and standard-library collections.
+//! allowed imports: JSON, SHA-256 and standard-library collections.
 //! forbidden imports: filesystem, authority checks and process execution.
 //! callers/tests: completion probe and verification receipt selection fixtures.
 //! verification: ordered coverage, interrupted runs and later failure overlap.
@@ -26,10 +26,15 @@ impl VerificationCoverage {
     }
 
     pub(super) fn pair_timeline(payload: &Value) -> Option<Value> {
+        let positions = Self::paired_positions(payload["facts"].as_array()?)?;
+        Some(json!({"positions": positions}))
+    }
+
+    fn paired_positions(facts: &[Value]) -> Option<Vec<usize>> {
         let mut completed = HashSet::new();
         let mut positions = Vec::new();
         // Python admits rows in reverse ledger order. A null is an invalidation.
-        for (position, fact) in payload["facts"].as_array()?.iter().enumerate() {
+        for (position, fact) in facts.iter().enumerate() {
             if !fact.is_null() {
                 let key = (
                     fact["id"].as_str()?,
@@ -46,14 +51,24 @@ impl VerificationCoverage {
             positions.push(position);
         }
         positions.reverse();
-        Some(json!({"positions": positions}))
+        Some(positions)
+    }
+
+    pub(super) fn selection(payload: &Value) -> Option<Value> {
+        let facts = payload["facts"].as_array()?;
+        let positions = Self::paired_positions(facts)?;
+        Self::coverage(payload, positions.into_iter().map(|pos| &facts[pos]))
     }
 
     pub(super) fn collect(payload: &Value) -> Option<Value> {
+        Self::coverage(payload, payload["facts"].as_array()?.iter())
+    }
+
+    fn coverage<'a>(payload: &'a Value, facts: impl Iterator<Item = &'a Value>) -> Option<Value> {
         let selectors = strings(&payload["selectors"])?;
         let directory = payload["test_directory"].as_str()?;
         let mut covered: Vec<(&str, &str)> = Vec::new();
-        for fact in payload["facts"].as_array()? {
+        for fact in facts {
             if fact.is_null() {
                 covered.clear();
             } else if fact["test_directory"].as_str()? == directory {
@@ -135,4 +150,39 @@ fn identifier(value: &str) -> bool {
         .next()
         .is_some_and(|byte| byte == b'_' || byte.is_ascii_alphabetic())
         && bytes.all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observation(id: &str, selector: &str, pending: bool) -> Value {
+        json!({
+            "id": id, "test_directory": "tests", "inputs_sha256": "snapshot",
+            "pattern": selector, "selectors": [selector], "pending": pending,
+            "successful": !pending, "passed_ids": [selector], "passed_selectors": [],
+            "ids_complete": false, "failed_ids": [],
+        })
+    }
+
+    #[test]
+    fn selection_pairs_only_matching_starts_and_respects_invalidation_order() {
+        let mut payload = json!({
+            "selectors": ["b", "a"], "test_directory": "tests",
+            "facts": [
+                observation("2", "b", false), observation("2", "b", true),
+                observation("1", "a", false), observation("1", "a", true),
+            ],
+        });
+        let select = |p: &Value| VerificationCoverage::selection(p).unwrap()["coverage"].clone();
+        assert_eq!(select(&payload), json!([["a", "1"], ["b", "2"]]));
+        payload["facts"][1] = observation("3", "a", true);
+        assert_eq!(select(&payload), json!([["b", "2"]]));
+        payload["facts"][1] = Value::Null;
+        assert_eq!(select(&payload), json!([["b", "2"]]));
+        payload["facts"][0] = observation("4", "b", true);
+        assert_eq!(select(&payload), json!([]));
+        payload["facts"][0]["pending"] = Value::Null;
+        assert!(VerificationCoverage::selection(&payload).is_none());
+    }
 }
