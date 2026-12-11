@@ -3,7 +3,8 @@
 Owner: delivery of a run's unread required docs to the model.
 Allowed imports: the standard library and agent_required_doc_reuse.
 Callers/tests: `claude_pretool_gate.decide` (Claude and Codex), `claude_continuation_hook`;
-`tests/test_agent_required_doc_delivery.py`.
+`tests/test_agent_required_doc_delivery.py`. After a compaction it also prepends the user's
+earlier words from `agent_compaction_user_words` (tested there).
 Verification: that module, which covers delivery, skipping read or reused
 docs, the once-per-run marker, the size cap and every fail-quiet path.
 
@@ -127,11 +128,22 @@ def delivery_text(payload: dict, evidence_for, read_in_context=None, *,
             text = agy_redelivery(evidence, Path(str(payload.get("transcript_path") or "")),
                                   MAX_REDELIVERIES + int(closeout), MAX_INLINE_DOC_BYTES, MAX_DELIVERY_BYTES)
             if text is not None:
-                return text
+                return _with_user_words(text, payload, evidence)
         with _serialized(evidence.parent / MARKER):
-            return _deliver(payload, evidence, read_in_context, closeout, agy=agy)
+            return _with_user_words(_deliver(payload, evidence, read_in_context, closeout, agy=agy), payload, evidence)
     except (OSError, ValueError, KeyError, TypeError):
         return ""
+
+
+def _with_user_words(text: str, payload: dict, evidence: Path) -> str:
+    """Put the user's pre-compaction words first, so a preview of an oversized delivery still shows them."""
+
+    from agent_compaction_user_words import MAX_NOTE_BYTES, user_words_note
+
+    room = MAX_DELIVERY_BYTES - len(text.encode("utf-8")) - 2
+    note = user_words_note(Path(str(payload.get("transcript_path") or "")), evidence.parent,
+                           max(min(MAX_NOTE_BYTES, room), 600))
+    return f"{note}\n\n{text}" if (note and text) else (note or text)
 
 
 @contextlib.contextmanager
