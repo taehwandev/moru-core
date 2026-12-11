@@ -138,6 +138,8 @@ mod capsule_worktree_signature;
 
 #[path = "workspace_scope_manifest.rs"]
 mod workspace_scope_manifest;
+#[path = "workspace_project_manifest.rs"]
+mod workspace_project_manifest;
 #[path = "local_report_text.rs"]
 mod local_report_text;
 #[path = "org_status_report.rs"]
@@ -392,6 +394,9 @@ impl CompletionProcess {
         }
         if args[1] == "workspace-scope-manifest" {
             return Self::respond(workspace_scope_manifest::compose(&payload));
+        }
+        if args[1] == "workspace-project-manifest" {
+            return Self::respond(workspace_project_manifest::compose(payload));
         }
         if args[1] == "hq-decision-cli" {
             return match hq_decision_cli::run(&payload) {

@@ -13,7 +13,7 @@ from agent_project_search import (
     safe_resolve,
     usable_directory,
 )
-from agent_project_types import ProjectCandidate
+from agent_project_types import INSTRUCTION_FILES, PROJECT_MARKERS, ProjectCandidate
 from agent_workspace_registry import (
     CHECKPOINT_FIELDS,
     SCOPE_MODES,
@@ -70,32 +70,26 @@ def workspace_scope_manifest(
 ) -> dict[str, object] | None:
     """Describe primary/secondary repo scope guidance for entry manifests."""
     group, matched_by = _select_workspace_group(registry, request_lc, selected)
-    members = _member_manifests(group, selected) if group else []
     raw_role = group.get("lead_role") if group else None
     lead_role = (raw_role.strip() or None) if isinstance(raw_role, str) else None
     name = group_name(group) if group else None
     if group or selected:
         try:
-            reply = NativeProbe.request("--completion-probe", "workspace-scope-manifest", {
+            manifest = _native_scope(group, {
                 "group": name, "matched_by": matched_by, "lead_role": lead_role,
-                "selected_path": str(selected.path) if selected else None, "members": members,
+                "selected_path": str(selected.path) if selected else None, "members": [],
                 "available_modes": list(SCOPE_MODES), "scope_checkpoint": _scope_checkpoint(),
             })
-        except (OSError, ValueError, RuntimeError):
-            reply = None
-        keys = {"scope_mode", "workspace_group", "matched_by", "primary_repo", "primary_role",
-                "primary_candidates", "members", "available_modes", "scope_checkpoint"}
-        if group:
-            keys.update(("lead_role", "lead_repo"))
-        if type(reply) is dict and set(reply) == {"manifest"}:
-            manifest = reply["manifest"]
-            if type(manifest) is dict and set(manifest) == keys:
+            if manifest is not None:
                 return manifest
+        except (OSError, ValueError, RuntimeError):
+            pass
     if not group:
         if not selected:
             return None
         return _single_repo_scope(selected)
 
+    members = _member_manifests(group, selected)
     selected_member = next((member for member in members if member.get("selected")), None)
     scope_mode = "needs_target_decision"
     if selected_member and len(members) > 1:
@@ -118,6 +112,67 @@ def workspace_scope_manifest(
         "available_modes": list(SCOPE_MODES),
         "scope_checkpoint": _scope_checkpoint(),
     }
+
+
+def _native_scope(group: dict[str, Any] | None, payload: dict[str, Any]) -> dict[str, object] | None:
+    """Batch ancestor facts into the existing scope projection. Keep registry aliases local."""
+    if group and not NativeProbe.available():
+        return None
+    keys = {"scope_mode", "workspace_group", "matched_by", "primary_repo", "primary_role",
+            "primary_candidates", "members", "available_modes", "scope_checkpoint"}
+    operation = "workspace-scope-manifest"
+    sources = []
+    if group:
+        operation = "workspace-project-manifest"
+        keys.update(("lead_role", "lead_repo"))
+        if payload["selected_path"] is not None:
+            payload["selected_path"] = str(safe_resolve(Path(payload["selected_path"])))
+        for index, member in enumerate(group_members(group)):
+            path = member_path(member)
+            if path is None:
+                continue
+            # File members start at the lexical parent, even for a symlink.
+            if path.is_file() or len(sources) >= 128:
+                return None
+            sources.append(member)
+            payload["members"].append({"path": str(path.resolve()), "role": member_role(member, index)})
+    reply = NativeProbe.request("--completion-probe", operation, payload)
+    manifest = reply["manifest"] if type(reply) is dict and set(reply) == {"manifest"} else None
+    if type(manifest) is not dict or set(manifest) != keys:
+        return None
+    if group and not _restore_aliases(manifest, payload, sources):
+        return None
+    return manifest
+
+
+def _restore_aliases(manifest: dict, payload: dict, sources: list[dict]) -> bool:
+    members = manifest["members"]
+    if type(members) is not list or len(members) != len(sources):
+        return False
+    for row, request, member in zip(members, payload["members"], sources):
+        if type(row) is not dict or set(row) != {
+            "path", "role", "aliases", "exists", "instruction_files", "markers", "selected",
+        }:
+            return False
+        if (type(row["path"]) is not str or not row["path"].startswith("/")
+                or row["role"] != request["role"] or type(row["exists"]) is not bool
+                or row["aliases"] != [] or row["selected"] is not (payload["selected_path"] == row["path"])):
+            return False
+        root = Path(row["path"])
+        path = Path(request["path"])
+        if str(root) != row["path"] or (root != path and root not in path.parents):
+            return False
+        if bool(row["instruction_files"] or row["markers"]):
+            if not row["exists"]:
+                return False
+        elif root != path:
+            return False
+        for key, names in (("instruction_files", INSTRUCTION_FILES), ("markers", PROJECT_MARKERS)):
+            values = row[key]
+            if type(values) is not list or values != [name for name in names if name in values]:
+                return False
+        row["aliases"] = member_aliases(member, root)
+    return True
 
 
 def _single_repo_scope(selected: ProjectCandidate) -> dict[str, object]:
