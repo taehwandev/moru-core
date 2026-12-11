@@ -6,13 +6,14 @@ type: ai-generated
 
 # Native runtime migration inventory
 
-Track **73 execution units**: **33 primary runtime units plus 40 ancillary
+Track **77 execution units**: **33 primary runtime units plus 44 ancillary
 direct CLIs**. Preserve the original 56 row IDs. Units 65 and 66 track the app
 worker and headless sub-run CLIs. The exact current main-guard
 coverage check found additional owned entrypoints, now appended as 57–64;
 their Python sources were already included in the full migration Goal.
 Units 67–72 cover the Grok hook and status line, context bundle and finish
 status, visible worker-terminal CLI, and Claude scope firewall. Unit 73 covers the unified Claude prompt hook.
+Units 74–77 cover the Muse hook, shell-run supervisor, HQ sub-run preflight, and background worker CLI.
 At baseline
 `1a61f4be`, the stable launcher exposed 45 alias names backed by 28 distinct
 Python entry scripts. Add one common launcher and the checkout-identity unit:
@@ -75,8 +76,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 51 of 73 units. Fifty
-are partial and one needs revalidation. Another 21 are planned and one has an
+The ledger records native implementation coverage for 53 of 77 units. Fifty-two
+are partial and one needs revalidation. Another 23 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -252,6 +253,10 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 72 | `scripts/claude_pretool_scope_firewall.py` | Opt-in Claude PreToolUse hook | Python retained | Enforce the existing write scope, path restrictions and verdict contract. |
 
 | 73 | `scripts/claude_prompt_hook.py` | claude-prompt-hook; direct Python CLI | Python retained | Compose advisory routing and session mailbox delivery while preserving their independent behavior. |
+| 74 | `scripts/muse_hook_adapter.py` | muse-hook; direct Python CLI | Python retained | Translate Muse lifecycle events and deliver them to the shared Moru hooks. |
+| 75 | `scripts/agent_shell_run.py` | Direct shell-run CLI; private native supervisor | Partial native | Rust supervises supported shell runs and publishes phases. Python retains CLI setup, compatibility, and notification. |
+| 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Python retained | Prepare session-bound Moru evidence before launching an HQ sub-run. |
+| 77 | `scripts/support/bg_worker.py` | Direct tracked background worker CLI | Python retained | Manage worker process lifecycle and receipts; shared launcher selection has native support. |
 
 ## Delivery order
 
