@@ -1,6 +1,7 @@
-//! owner: runtime record retention planning; allowed: JSON, time comparison and owner probes;
-//! forbidden: clocks, state file access, locks, mutations and authority;
-//! callers/tests: agent_retention and native retention parity fixtures.
+//! owner: runtime record retention planning; allowed imports: JSON, time comparison and owner probes;
+//! forbidden imports: clocks, state file access, locks, mutations and authority;
+//! callers/tests: agent_retention and native retention parity fixtures;
+//! verification: test_agent_retention, count and plan parity tests and rustfmt.
 use super::maintenance_owner::MaintenanceOwner;
 use crate::overhead_stamp::OverheadStamp;
 use serde_json::{json, Value};
@@ -139,16 +140,69 @@ impl MaintenanceRetention {
             return None;
         }
         let records = request.get("records")?.as_array()?;
-        let cutoff = Self::ticks(request.get("cutoff")?)?;
-        let limit = usize::try_from(request.get("limit")?.as_u64()?).ok()?;
-        if limit == 0 {
-            return None;
-        }
-        let terminal_states = Self::strings(request.get("terminal")?)?;
-        let settled = Self::strings(request.get("settled")?)?;
-        let held = Self::strings(request.get("held")?)?;
+        let limit = Self::limit(request)?;
         let mut active = Vec::new();
         let mut terminal = Vec::new();
+        Self::scan(
+            request,
+            key,
+            records,
+            request.get("terminal")?,
+            |i| active.push(i),
+            |i| terminal.push(i),
+        )?;
+        active.extend(terminal.iter().skip(terminal.len().saturating_sub(limit)));
+        active.sort_unstable();
+        Some(json!({"keep": active}))
+    }
+
+    // A preview needs no row indices, sorting, or returned record data.
+    pub(super) fn counts(request: &Value) -> Option<Value> {
+        if request.as_object()?.len() != 9 {
+            return None;
+        }
+        let limit = Self::limit(request)?;
+        let mut counts = serde_json::Map::new();
+        for key in ["runs", "tasks", "events"] {
+            let records = request.get(key)?.as_array()?;
+            let states = if key == "runs" {
+                "run_terminal"
+            } else {
+                "terminal"
+            };
+            let mut active = 0usize;
+            let mut terminal = 0usize;
+            Self::scan(
+                request,
+                key,
+                records,
+                request.get(states)?,
+                |_| active += 1,
+                |_| terminal += 1,
+            )?;
+            let removed = records.len() - active - terminal.min(limit);
+            counts.insert(key.into(), json!(removed));
+        }
+        Some(Value::Object(counts))
+    }
+
+    fn limit(request: &Value) -> Option<usize> {
+        let limit = usize::try_from(request.get("limit")?.as_u64()?).ok()?;
+        (limit > 0).then_some(limit)
+    }
+
+    fn scan(
+        request: &Value,
+        key: &str,
+        records: &[Value],
+        terminal_states: &Value,
+        mut active: impl FnMut(usize),
+        mut terminal: impl FnMut(usize),
+    ) -> Option<()> {
+        let cutoff = Self::ticks(request.get("cutoff")?)?;
+        let terminal_states = Self::strings(terminal_states)?;
+        let settled = Self::strings(request.get("settled")?)?;
+        let held = Self::strings(request.get("held")?)?;
         for (index, record) in records.iter().enumerate() {
             let Some(record) = record.as_object() else {
                 continue;
@@ -171,7 +225,7 @@ impl MaintenanceRetention {
                     finished = !held.contains(id) && (finished || settled.contains(id));
                 }
                 if !finished {
-                    active.push(index);
+                    active(index);
                     continue;
                 }
                 match record.get("updated_at") {
@@ -181,12 +235,10 @@ impl MaintenanceRetention {
                 }
             };
             if Self::ticks(timestamp?)? >= cutoff {
-                terminal.push(index);
+                terminal(index);
             }
         }
-        active.extend(terminal.iter().skip(terminal.len().saturating_sub(limit)));
-        active.sort_unstable();
-        Some(json!({"keep": active}))
+        Some(())
     }
 
     fn strings(value: &Value) -> Option<HashSet<&str>> {

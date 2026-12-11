@@ -663,6 +663,7 @@ impl CompletionProcess {
             Some("maintenance-report") => maintenance_report::render(&payload),
             Some("maintenance-projects") => maintenance_projects::MaintenanceProjects::scan(&payload),
             Some("maintenance-retention") => maintenance_retention::MaintenanceRetention::plan(&payload),
+            Some("maintenance-retention-counts") => maintenance_retention::MaintenanceRetention::counts(&payload),
             Some("maintenance-settlement") => maintenance_retention::MaintenanceRetention::expired_runs(&payload),
             Some("maintenance-protected-runs") => maintenance_retention::MaintenanceRetention::protected_runs(&payload),
             Some("maintenance-recover-runs") => maintenance_retention::MaintenanceRetention::recover_runs(&payload),

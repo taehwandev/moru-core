@@ -1,4 +1,10 @@
-"""Bounded local retention policy for Moru Core runtime state."""
+"""Bounded local retention policy for Moru Core runtime state.
+
+Owner: runtime retention. Allowed imports: state, locks, and native transport.
+Forbidden imports: workflow dispatch and lifecycle controllers.
+Callers/tests: agent_os_maintenance and test_agent_retention.
+Verification: compare preview counts, locked application, and Python fallback.
+"""
 
 from __future__ import annotations
 
@@ -20,6 +26,12 @@ from support.native_probe_transport import NativeProbe
 # settled, which is what the run-evidence policy also calls finished.
 TERMINAL_STATES = {"completed", "failed", "cancelled"}
 RUN_TERMINAL_STATES = frozenset(SETTLED_RUN_STATES)
+_PREVIEW_FIELDS = {
+    "runs": ("run_id", "state", "updated_at", "queued_at"),
+    "tasks": ("state", "updated_at", "queued_at"),
+    "events": ("created_at",),
+}
+_MAX_PREVIEW_RECORDS = 16_384
 
 
 def prune_runtime_state(
@@ -51,18 +63,59 @@ def prune_runtime_state(
         (events_path(project), "events", TERMINAL_STATES),
     )
     if not apply:
+        histories = {}
+        for path, key, _ in targets:
+            records = read_json_object(path).get(key)
+            histories[key] = records if isinstance(records, list) else []
+        if any(histories.values()) and NativeProbe.available():
+            counts = _preview_counts(histories, cutoff, max_records, settled, held)
+            if counts is not None:
+                return counts
         return {
-            key: _prune_file(path, key, cutoff, max_records, terminal, settled, held, apply=False)
-            for path, key, terminal in targets
+            key: _plan_prune_reference(
+                histories[key], key, cutoff, max_records, terminal, settled, held
+            )[0]
+            for _, key, terminal in targets
         }
     with project_state_lock(project):
         return {
-            key: _prune_file(path, key, cutoff, max_records, terminal, settled, held, apply=True)
+            key: _apply_prune_file(path, key, cutoff, max_records, terminal, settled, held)
             for path, key, terminal in targets
         }
 
 
-def _prune_file(
+def _preview_counts(
+    histories: dict[str, list], cutoff: datetime, limit: int,
+    settled: frozenset[str], held: frozenset[str],
+) -> dict[str, int] | None:
+    """Count all histories in one request without sending unrelated record data."""
+    if sum(map(len, histories.values())) > _MAX_PREVIEW_RECORDS:
+        return None
+    payload = {}
+    for key, fields in _PREVIEW_FIELDS.items():
+        rows = []
+        for row in histories[key]:
+            if not isinstance(row, dict):
+                rows.append(None)
+                continue
+            fields_only = {field: row[field] for field in fields if field in row}
+            if any(value is not None and type(value) is not str for value in fields_only.values()):
+                return None
+            rows.append(fields_only)
+        payload[key] = rows
+    counts = NativeProbe.request("--completion-probe", "maintenance-retention-counts", {
+        **payload, "cutoff": cutoff.isoformat(), "limit": limit,
+        "run_terminal": sorted(RUN_TERMINAL_STATES), "terminal": sorted(TERMINAL_STATES),
+        "settled": sorted(settled), "held": sorted(held),
+    })
+    if type(counts) is not dict or counts.keys() != histories.keys():
+        return None
+    if any(type(n) is not int or not 0 <= n <= len(histories[key]) for key, n in counts.items()):
+        return None
+    return {key: counts[key] for key in histories}
+
+
+def _apply_prune_file(
     path: Path,
     key: str,
     cutoff: datetime,
@@ -70,13 +123,7 @@ def _prune_file(
     terminal_states: frozenset[str] | set[str],
     assume_settled: frozenset[str],
     held: frozenset[str],
-    *,
-    apply: bool,
 ) -> int:
-    if not apply:
-        return _plan_prune(
-            read_json_object(path), key, cutoff, max_records, terminal_states, assume_settled, held
-        )[0]
     with state_lock(path):
         payload = read_json_object(path)
         removed, kept = _plan_prune(

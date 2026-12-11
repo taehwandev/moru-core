@@ -115,7 +115,7 @@ def _process_environment(protocol, operation):
         "page-verify-unverified-plan",
         "page-verify-effect-summary",
         "live-device-status-snapshot", "live-device-check-selection",
-        "maintenance-report",
+        "maintenance-report", "maintenance-retention-counts",
         "lab-continuation-task",
         "page-verify-source-packet", "page-verify-step-text", "page-verify-result-table",
         "page-verify-project-fingerprint",
