@@ -7,6 +7,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -40,6 +41,11 @@ elif "task" in args and "create" in args:
     print(json.dumps({"state": "succeeded", "resolved": {"taskId": "task-new"}}))
 elif "task" in args and "list" in args:
     print(os.environ.get("FAKE_ADE_TASKS", "[]"))
+elif "task" in args and "run" in args and os.environ.get("FAKE_ADE_REFUSE_FOLDER") == "1" and "--folder" in args:
+    print(json.dumps({"state": "failed", "message": "The session folder must be the Project folder, a folder inside it, "
+                      "or a member of the group it leads."}))
+    json.dump(log, open(state, "w"))
+    sys.exit(1)
 elif "task" in args and "run" in args:
     print(json.dumps({"state": "succeeded", "resolved": {"runId": "run-7"}}))
 elif "session" in args and "list" in args and os.environ.get("FAKE_ADE_SCRIPT"):
@@ -143,6 +149,38 @@ class LabWorkerTests(unittest.TestCase):
         self.assertIn("--submit", call["args"])
         self.assertEqual(call["stdin"], "do the thing")
         self.assertNotIn("--model", call["args"], "the CLI's own model unless asked")
+
+    def test_visible_start_opens_in_the_callers_checkout_not_the_parent_project_root(self) -> None:
+        with tempfile.TemporaryDirectory() as other:
+            repo = Path(other) / "Presentation"
+            (repo / "src").mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            self.assertEqual(worker.caller_folder(str(repo / "src")), str(repo.resolve()))
+            prompt = Path(self.tmp.name) / "brief.txt"
+            prompt.write_text("brief", encoding="utf-8")
+            here = os.getcwd()
+            os.chdir(repo / "src")
+            try:
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    code = worker.main(["start", "--runtime", "claude", "--prompt-file", str(prompt),
+                                        "--visible", "--fresh"], environ=self.env)
+            finally:
+                os.chdir(here)
+        self.assertEqual(code, 0)
+        call = next(c for c in self.calls() if "run" in c["args"] and "task" in c["args"])
+        self.assertEqual(call["args"][call["args"].index("--folder") + 1], str(repo.resolve()))
+
+    def test_a_folder_outside_the_project_fails_loudly_instead_of_opening_elsewhere(self) -> None:
+        os.environ["FAKE_ADE_REFUSE_FOLDER"] = "1"
+        try:
+            context = worker._context(self.env)
+            with self.assertRaisesRegex(worker.WorkerError, "not part of this session's Moru Project"):
+                worker.start(context, "claude", "brief", "/elsewhere/Presentation", fresh=True)
+            # Negative control: without a folder the app does not refuse and the worker opens.
+            self.assertEqual(worker.start(context, "claude", "brief", None, fresh=True), "run-7")
+        finally:
+            os.environ.pop("FAKE_ADE_REFUSE_FOLDER", None)
 
     def test_start_passes_the_chosen_model(self) -> None:
         context = worker._context(self.env)
@@ -323,6 +361,10 @@ class LabWorkerTests(unittest.TestCase):
 
     def test_send_types_the_follow_up_into_the_same_open_terminal(self) -> None:
         context = worker._context(self.env)
+        # First poll: the worker sits on "Allow Bash?". The follow-up must not be typed into that question.
+        with self.assertRaisesRegex(worker.WorkerError, "Allow Bash"):
+            worker.send(context, "run-7", "keep going", sleep=lambda _: None)
+        self.assertFalse(any("send" in c["args"] for c in self.calls()), "nothing typed into a pending question")
         self.assertEqual(worker.send(context, "run-7", "keep going", sleep=lambda _: None), "run-7")
         call = next(c for c in self.calls() if "send" in c["args"])
         self.assertEqual(call["args"][call["args"].index("--session") + 1], "session-1", "the worker's own terminal")

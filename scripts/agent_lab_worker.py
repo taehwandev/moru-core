@@ -287,6 +287,23 @@ def _best_reusable(candidates: list[tuple[str, dict]], prompt: str, model: str |
     return scored[0][3]
 
 
+def caller_folder(cwd: str | None = None) -> str:
+    """The checkout the caller works in: the git top level of `cwd` (a linked worktree stays itself), else `cwd`.
+    A visible worker opens there, so it never silently runs in the parent session's Project root instead."""
+
+    here = str(Path(cwd or os.getcwd()).resolve())
+    try:
+        done = subprocess.run(["git", "-C", here, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                              timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return here
+    top = done.stdout.strip() if done.returncode == 0 else ""
+    return str(Path(top).resolve()) if top else here
+
+
+_OUTSIDE_PROJECT = "session folder must be the Project folder"
+
+
 def start(context: dict[str, str], runtime: str, prompt: str, folder: str | None, model: str | None = None,
           fresh: bool = False, once: bool = False, sleep=time.sleep, clock=time.monotonic,
           poll_seconds: float = POLL_SECONDS) -> str:
@@ -332,7 +349,15 @@ def _open(context: dict[str, str], runtime: str, prompt: str, folder: str | None
         args += ["--folder", folder]
     if model:
         args += ["--model", model]
-    result = _ade(context, args, stdin=prompt)
+    try:
+        result = _ade(context, args, stdin=prompt)
+    except WorkerError as error:
+        if folder and _OUTSIDE_PROJECT in str(error):
+            raise WorkerError(
+                f"{folder} is not part of this session's Moru Project, so a visible worker cannot open there. "
+                "Run it in the background (drop --visible), or start it from a session of that folder's Project."
+            ) from error
+        raise
     run_id = ((result or {}).get("resolved") or {}).get("runId") if isinstance(result, dict) else None
     if not run_id:
         raise WorkerError("The app opened no worker terminal.")
@@ -364,6 +389,11 @@ def send(context: dict[str, str], run_id: str, prompt: str, timeout: float = 30.
     session = (row or {}).get("sessionId")
     if not session:
         raise WorkerError("That worker is not open in this Project; start a new one.")
+    pending = (row.get("attention") or {}).get("text") if row.get("state") == "waiting" else ""
+    if row.get("state") == "waiting" or pending:
+        raise WorkerError("The worker waits for an answer" + (f" ({pending})" if pending else "")
+                          + "; answer it in its terminal or the CEO Room first, so the follow-up is not typed into "
+                          "that question.")
     before = (row or {}).get("reply")
     _ade(context, ["session", "send", "--project", context["project"], "--session", str(session),
                    "--prompt-file", "-", "--submit", "--wait-seconds", "30"], stdin=prompt)
@@ -480,7 +510,8 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     begin = sub.add_parser("start", help="start a tracked background worker (--visible opens a terminal instead)")
     begin.add_argument("--runtime", required=True, choices=RUNTIMES)
     begin.add_argument("--prompt-file", required=True, help="a file, or - for stdin")
-    begin.add_argument("--folder", help="a folder inside the Project for the worker to work in")
+    begin.add_argument("--folder", help="a folder inside the Project for the worker to work in (default with --visible: "
+                                        "the caller's checkout)")
     begin.add_argument("--model", help="the worker's model, e.g. claude-fable-5-2, gpt-6.2-astra, gemini-4-neon-high")
     begin.add_argument("--visible", action="store_true", help="open a visible agent terminal in the Moru Task instead of running in the background")
     begin.add_argument("--fresh", action="store_true", help="with --visible: open a new worker terminal instead of reusing an idle one")
@@ -506,7 +537,8 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
             # questions and permission asks can reach someone from the background.
             if args.visible or args.runtime not in BACKGROUND_RUNTIMES:
                 context = _context(env)
-                run_id, reused = start_or_reuse(context, args.runtime, prompt, args.folder, args.model, args.fresh,
+                folder = args.folder or caller_folder()
+                run_id, reused = start_or_reuse(context, args.runtime, prompt, folder, args.model, args.fresh,
                                                 args.once)
                 print(json.dumps({"runId": run_id, "runtime": args.runtime, "reused": reused, "once": args.once,
                                   "mode": "visible"}))
