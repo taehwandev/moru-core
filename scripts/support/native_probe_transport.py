@@ -170,9 +170,10 @@ def _process_environment(protocol, operation):
         "lesson-summary-records", "lesson-candidate-snapshot",
     }
     isolated_memory = (protocol, operation) == ("--memory-probe", "shared-bucket-recall")
+    isolated_cards = (protocol, operation) == ("--cards-probe", "resume-menu")
     if (
         isolated_completion or isolated_setup or isolated_workflow_query
-        or isolated_registry or isolated_memory or protocol == "--review-packet-probe"
+        or isolated_registry or isolated_memory or isolated_cards or protocol == "--review-packet-probe"
         or (protocol, operation) == ("--decision-cache-probe", "encode-request")
     ):
         # Keep source and environment guard inputs but omit ambient credentials.

@@ -1,13 +1,15 @@
 """Read-only native work-card snapshots with exact SQLite cell reconstruction.
 
 Owner: NativeCards. Allowed: stdlib, canonical repository-key reader, NativeProbe. Forbidden: SQL, filesystem
-writes, schema changes or Python policy algorithms. Callers/tests: agent_work_cards;
-test_native_card_snapshot verifies real ingress, types, order and atomic refusal.
+writes, schema changes or Python policy algorithms. Callers/tests: agent_work_cards,
+agent_work_card_resume; test_native_card_snapshot and test_agent_work_card_resume
+verify ingress, types, order and atomic refusal.
 """
 from __future__ import annotations
 
 import math
 from pathlib import Path
+from uuid import UUID
 
 from agent_repository_key import repository_key
 from support.native_probe_transport import NativeProbe
@@ -86,6 +88,22 @@ class NativeCards:
         if type(include_settled) is not bool:
             return None
         return _rows(_request(project, "list", {"include_settled": include_settled}))
+
+    @staticmethod
+    def resume_menu(project):
+        value = _request(project, "resume-menu", {})
+        if type(value) is not dict or set(value) != {"menu"} or type(value["menu"]) is not list:
+            return None
+        for number, row in enumerate(value["menu"], 1):
+            if (type(row) is not list or len(row) != 2 or type(row[0]) is not str
+                    or not row[0].startswith(f"{number}. ") or type(row[1]) is not str):
+                return None
+            try:
+                if str(UUID(row[1])) != row[1]:
+                    return None
+            except ValueError:
+                return None
+        return value["menu"]
 
     @staticmethod
     def context(project, current_work_id):

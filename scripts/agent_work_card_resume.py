@@ -15,6 +15,7 @@ from uuid import UUID
 from agent_work_cards import WORK_ID_RE, list_cards
 from support.bg_worker_protocol import require_moru_launcher
 from support.global_state import project_state_dir_target
+from support.native_cards import NativeCards
 
 
 def _session_id(card: dict) -> str:
@@ -43,13 +44,21 @@ def _session_id(card: dict) -> str:
 
 def resume_task(project: Path) -> int:
     """Show task summaries, then run native resume only after explicit selection."""
-    options = [(card, _session_id(card)) for card in list_cards(project, include_settled=True)]
-    options = [(card, session) for card, session in options if session]
+    options = NativeCards.resume_menu(project)
+    if options is None:
+        bindings = [(card, _session_id(card)) for card in list_cards(project, include_settled=True)]
+        options = [(card, session) for card, session in bindings if session]
+        lines = (
+            f"{number}. {card['summary']} [{card['state']}, {card['updated_at'][:10]}]"
+            for number, (card, _session) in enumerate(options, 1)
+        )
+    else:
+        lines = (line for line, _session in options)
     if not options:
         raise ValueError("no tasks with a recorded Codex session in this repository")
     print("Codex tasks (choose a number; Enter cancels):")
-    for number, (card, _session) in enumerate(options, 1):
-        print(f"{number}. {card['summary']} [{card['state']}, {card['updated_at'][:10]}]")
+    for line in lines:
+        print(line)
     try:
         selection = input("> ").strip()
     except (EOFError, KeyboardInterrupt):
@@ -58,7 +67,7 @@ def resume_task(project: Path) -> int:
         return 0
     if not selection.isascii() or not selection.isdecimal() or not 1 <= int(selection) <= len(options):
         raise ValueError("choose a number from the displayed task list")
-    _card, session = options[int(selection) - 1]
+    _item, session = options[int(selection) - 1]
     launcher = require_moru_launcher()
     # Run in the selected repository through the moru launcher so Moru Core harness applies.
     # The conversation and native permission flow decide subsequent actions.

@@ -50,6 +50,32 @@ class NativeCardSnapshotTests(unittest.TestCase):
             "--cards-probe", operation], input=json.dumps(payload).encode(),
             env={**self.env, "PATH": str(self.git_only)}, cwd=self.project, capture_output=True, timeout=8)
 
+    def test_resume_menu_reads_direct_and_exact_legacy_bindings_in_one_snapshot(self):
+        direct = "01a0f571-0366-7863-ba96-0a9aa4ddf9fc"
+        legacy = "01a0f571-0366-7863-ba96-0a9aa4ddf9fd"
+        with closing(self.store()) as connection:
+            self.insert(connection, 1, state="done")
+            self.insert(connection, 2)
+            self.insert(connection, 3)
+            self.insert(connection, 4, repo="another-repository")
+            connection.execute("UPDATE cards SET runtime='codex',session_id=? WHERE work_id IN (?,?)",
+                               (direct, f"{1:032x}", f"{4:032x}"))
+            connection.commit()
+        for index in (2, 3):
+            path = self.project / ".moru" / "runs" / f"{index:032x}" / "preflight.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps({"work": {"id": f"{2:032x}"},
+                                        "runtime_session": {"runtime": "codex", "session_id": legacy}}))
+        before = self.database.read_bytes()
+        result = self.raw({"repo": self.key()}, "resume-menu")
+        self.assertEqual((0, b""), (result.returncode, result.stderr))
+        self.assertEqual({"schema_version": 1, "result": {"menu": [
+            ["1. 한글😀 card 2\n [active, 2026-11-01]", legacy],
+            ["2. 한글😀 card 1\n [done, 2026-11-01]", direct],
+        ]}}, json.loads(result.stdout))
+        self.assertEqual(125, self.raw({"repo": self.key(), "selection": 1}, "resume-menu").returncode)
+        self.assertEqual(before, self.database.read_bytes())
+
     def test_doctor_counts_only_committed_open_cards_for_the_repository(self):
         with patch.dict(os.environ, self.env, clear=True):
             self.assertEqual(0, NativeCards.count_open(self.project))

@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import agent_work_card_resume as resume
 import agent_work_cards as cards
 import test_agent_work_cards as fixtures
+from support.native_probe_transport import NativeProbe, _process_environment
 
 WORK_A, WORK_B = fixtures.WORK_A, fixtures.WORK_B
 
@@ -26,6 +27,70 @@ OTHER_SESSION = "01a0f571-0366-7863-ba96-0a9aa4ddf9fd"
 class WorkCardResumeTests(unittest.TestCase):
     setUp = fixtures.WorkCardTests.setUp
     _git = fixtures.WorkCardTests._git
+
+    def test_native_menu_uses_one_repository_snapshot_and_keeps_the_explicit_choice(self):
+        menu = [["1. 새 작업 [active, 2026-11-11]", OTHER_SESSION], ["2. old [done, 2026-11-01]", SESSION]]
+        with mock.patch.object(NativeProbe, "available", return_value=True), \
+                mock.patch.object(NativeProbe, "request", return_value={"menu": menu}) as probe, \
+                mock.patch.object(resume, "list_cards", side_effect=AssertionError("list replay")), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as output, \
+                mock.patch("builtins.input", return_value="2") as question, \
+                mock.patch.object(resume, "require_moru_launcher", return_value="/opt/bin/moru"), \
+                mock.patch.object(resume, "_run") as launch:
+            launch.return_value.returncode = 7
+            self.assertEqual(7, cards._main(["--project", str(self.project), "resume"]))
+        probe.assert_called_once_with("--cards-probe", "resume-menu", {"repo": cards.repository_key(self.project)})
+        self.assertEqual([row[0] for row in menu], output.getvalue().splitlines()[1:])
+        question.assert_called_once_with("> ")
+        launch.assert_called_once_with(
+            ["/opt/bin/moru", "codex", "--harness", "--", "resume", SESSION],
+            cwd=self.project.resolve(), check=False,
+        )
+
+    def test_empty_native_menu_and_cancel_never_launch_or_replay(self):
+        with mock.patch.object(NativeProbe, "available", return_value=True), \
+                mock.patch.object(NativeProbe, "request", return_value={"menu": []}) as probe, \
+                mock.patch.object(resume, "list_cards", side_effect=AssertionError("list replay")), \
+                mock.patch("sys.stdout"), mock.patch("builtins.input", return_value="") as question, \
+                mock.patch.object(resume, "_run") as launch:
+            with self.assertRaisesRegex(ValueError, "no tasks"):
+                resume.resume_task(self.project)
+            question.assert_not_called()
+            probe.return_value = {"menu": [["1. old [done, 2026-11-01]", SESSION]]}
+            self.assertEqual(0, resume.resume_task(self.project))
+            question.assert_called_once()
+            launch.assert_not_called()
+
+    def test_bad_native_menu_declines_the_entire_snapshot_before_display(self):
+        first = ["1. stale [done, 2026-11-01]", OTHER_SESSION]
+        line = "2. stale [active, 2026-11-11]"
+        current = dict(runtime="codex", session_id=SESSION, summary="current", state="done", updated_at="2026")
+        for reply in (None, {"menu": [], "extra": 1}, {"menu": {}},
+                      {"menu": [first, ["2. invalid"]]}, {"menu": [first, first]},
+                      {"menu": [first, [line, "--last"]]}, {"menu": [first, [line, SESSION.upper()]]}):
+            with self.subTest(reply=reply), mock.patch.object(NativeProbe, "available", return_value=True), \
+                    mock.patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                    mock.patch.object(resume, "list_cards", return_value=[current]) as read, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as output, \
+                    mock.patch("builtins.input", return_value="1") as question, \
+                    mock.patch.object(resume, "require_moru_launcher", return_value="/opt/bin/moru"), \
+                    mock.patch.object(resume, "_run") as launch:
+                resume.resume_task(self.project)
+                probe.assert_called_once()
+                read.assert_called_once_with(self.project, include_settled=True)
+                self.assertEqual(["1. current [done, 2026]"], output.getvalue().splitlines()[1:])
+                question.assert_called_once()
+                self.assertEqual(SESSION, launch.call_args.args[0][-1])
+
+    def test_resume_menu_transport_retains_store_but_not_ambient_variables(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.root), "MORU_STATE_HOME": str(self.project),
+                                         "UNRELATED": "unused"}, clear=True):
+            env = _process_environment("--cards-probe", "resume-menu")
+            self.assertEqual(str(self.project), env["MORU_STATE_HOME"])
+            self.assertNotIn("UNRELATED", env)
+            os.environ["PYTHONPATH"] = "custom"
+            self.assertIsNone(_process_environment("--cards-probe", "resume-menu"))
+
     def test_selection_uses_displayed_snapshot_and_returns_native_exit_status(self) -> None:
         cards.open_card(self.project, WORK_A, summary="portfolio image", command="bugfix",
                         runtime="codex", session_id=SESSION)

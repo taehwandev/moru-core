@@ -3,7 +3,7 @@
 //! Forbidden: SQL, schema creation/migrations, lifecycle authority, caches.
 //! Callers/tests: launcher_main; native card tests and transported smoke.
 use crate::{
-    cards_identity::CardRepository, cards_recall::CardRecall,
+    cards_identity::CardRepository, cards_recall::CardRecall, cards_resume::CardResume,
     cards_resume_process::CardResumeProcess, cards_store::CardStore,
     cards_transaction::CardTransaction, discovery_fs::DiscoveryFs, pretool_guard::CallbackGuard,
     status_snapshot::StatusSnapshot, statusline::Renderer,
@@ -30,7 +30,10 @@ impl CardsProcess {
 
     pub(crate) fn probe(launcher: &OsString, args: &[OsString]) -> i32 {
         if args.len() != 2
-            || !matches!(args[1].to_str(), Some("list" | "context" | "count-open"))
+            || !matches!(
+                args[1].to_str(),
+                Some("list" | "context" | "count-open" | "resume-menu")
+            )
             || CallbackGuard::root(launcher, "git").is_none()
         {
             return 125;
@@ -114,15 +117,22 @@ fn probe_result(payload: &Value, operation: &str) -> Option<Value> {
     } else {
         None
     };
-    let all = if context {
-        false
-    } else {
-        payload.get("include_settled")?.as_bool()?
+    let all = match operation {
+        "context" => false,
+        "resume-menu" if payload.as_object()?.len() == 1 => true,
+        "list" => payload.get("include_settled")?.as_bool()?,
+        _ => return None,
     };
     let rows = match CardStore::open(&database)? {
         Some(store) => store.snapshot(repo, all)?,
         None => json!([]),
     };
+    // The Python picker owns input and dispatch. Project the same frozen menu
+    // as the public CLI without transporting every typed SQLite cell.
+    if operation == "resume-menu" {
+        let menu = CardResume::menu(&rows)?;
+        return Some(json!({"menu": menu}));
+    }
     match current {
         Some(current) => CardRecall::evaluate(&rows, current),
         None => Some(json!({"rows":rows})),
