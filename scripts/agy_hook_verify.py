@@ -205,22 +205,15 @@ def _changed_repo_paths(project: Path) -> list[str] | None:
 def _out_of_scope_shell_paths(changed: list[str] | None, owned: list[str]) -> list[str]:
     if not changed or not owned:
         return []
-    native = _native_shell_scope(changed, owned)
-    if native is not None:
-        return [item for item, role in zip(changed, native[0]) if role == "outside"]
-    return [
-        item for item in changed
-        if _is_page_shell_path(item) and not _path_matches_owned_scope(item, owned)
-    ]
+    return _shell_decision(changed, owned, "")[1]
 
 
-def _page_shell_excluded_by_request(request: str) -> bool:
+def _page_shell_excluded_by_request(request: str, owned: list[str]) -> bool:
     if not request:
         return False
     if _PAGE_SHELL_OUTSIDE_RE.search(request):
         return True
-    path_like = _explicit_owned_paths(request)
-    if not path_like:
+    if not owned:
         return False
     return not any(
         _is_page_shell_path(token.rstrip("/*"))
@@ -228,29 +221,44 @@ def _page_shell_excluded_by_request(request: str) -> bool:
         or "index.html" in token.lower()
         or "/ui" in token.lower()
         or token.lower().startswith("ui/")
-        for token in path_like
+        for token in owned
     )
 
 
 _APP_ENTRY_STEMS = frozenset({"index", "main", "app"})
 
 
-def _native_shell_scope(changed: list[str], owned: list[str]) -> tuple[list[str], bool] | None:
+def _native_shell_scope(changed: list[str], owned: list[str]) -> tuple[str, list[str]] | None:
     if (not changed or len(changed) > 4096 or len(owned) > 128 or not NativeProbe.available()
             or not all(type(path) is str and path.isascii() for path in (*changed, *owned))):
         return None
     result = NativeProbe.request("--completion-probe", "page-verify-shell-scope", {
-        "changed": changed, "owned": owned,
+        "changed": changed, "owned": owned, "summary": True,
         "shell": sorted(_PAGE_SHELL_EXTENSIONS), "web": sorted(_WEB_SOURCE_EXTENSIONS),
         "excluded": sorted(_NON_SHELL_ROOTS), "entries": sorted(_APP_ENTRY_STEMS),
     })
-    if type(result) is not dict or set(result) != {"rows", "owns_shell"}:
+    if type(result) is not dict:
+        return None
+    if set(result) == {"count", "action", "outside"}:
+        indices, action = result["outside"], result["action"]
+        if (type(result["count"]) is int and result["count"] == len(changed)
+                and action in ("required", "script", "skip")
+                and type(indices) is list and len(indices) <= len(changed)
+                and (not indices or (owned and action == "required"))
+                and all(type(i) is int and 0 <= i < len(changed) for i in indices)
+                and all(i < j for i, j in zip(indices, indices[1:]))):
+            return action, [changed[i] for i in indices]
+        return None
+    if set(result) != {"rows", "owns_shell"}:
         return None
     rows, owns_shell = result["rows"], result["owns_shell"]
     if (type(rows) is list and len(rows) == len(changed) and type(owns_shell) is bool
             and all(role in ("other", "script", "entry", "outside") for role in rows)
             and (owned or (not owns_shell and "outside" not in rows))):
-        return rows, owns_shell
+        outside = [path for path, role in zip(changed, rows) if role == "outside"]
+        if outside or "entry" in rows:
+            return "required", outside
+        return ("script" if "script" in rows and (not owned or owns_shell) else "skip"), []
     return None
 
 
@@ -271,33 +279,37 @@ def _is_explicit_shell_or_entry(rel_path: str) -> bool:
 def _should_verify_interactive_page(project: Path, request: str) -> bool:
     """Decide from changed paths first; always verify out-of-scope page-shell changes."""
 
-    changed = _changed_repo_paths(project)
-    owned = _explicit_owned_paths(request)
+    return _verification_scope(project, request)[0]
+
+
+def _verification_scope(project: Path, request: str) -> tuple[bool, list[str]]:
+    """Use one snapshot for the verification decision and its ordered notice."""
+    return _shell_decision(_changed_repo_paths(project), _explicit_owned_paths(request), request)
+
+
+def _shell_decision(changed: list[str] | None, owned: list[str], request: str) -> tuple[bool, list[str]]:
     native = _native_shell_scope(changed or [], owned)
     if native is not None:
-        roles, owns_shell = native
-        if "outside" in roles or "entry" in roles:
-            return True
-        excluded = _PAGE_SHELL_OUTSIDE_RE.search(request) or (owned and not owns_shell)
-        return "script" in roles and not excluded
-    shell_excluded = _page_shell_excluded_by_request(request)
+        action, outside = native
+        required = action == "required" or (action == "script" and not _PAGE_SHELL_OUTSIDE_RE.search(request))
+        return required, outside
+    shell_excluded = _page_shell_excluded_by_request(request, owned)
     if changed:
-        shell_changed = [item for item in changed if _is_page_shell_path(item)]
-        if not shell_changed:
-            return False
-        # Any page-shell change outside explicitly owned paths is an ownership
-        # violation and must still be verified rather than silently skipped.
-        if owned:
-            if any(not _path_matches_owned_scope(item, owned) for item in shell_changed):
-                return True
-        if shell_excluded:
-            return any(_is_explicit_shell_or_entry(item) for item in shell_changed)
-        return True
+        outside = []
+        required = False
+        for path in changed:
+            if not _is_page_shell_path(path):
+                continue
+            if owned and not _path_matches_owned_scope(path, owned):
+                outside.append(path)
+            elif not shell_excluded or _is_explicit_shell_or_entry(path):
+                required = True
+        return bool(outside) or required, outside
     if shell_excluded:
-        return False
+        return False, []
     if request and _NON_INTERACTIVE_WORK_RE.search(request) and not _INTERACTIVE_UI_RE.search(request):
-        return False
-    return True
+        return False, []
+    return True, []
 
 
 def _observer_error_from_results(verify_module, results: list[dict]) -> str:
@@ -368,11 +380,9 @@ def verify_in_session(payload: dict) -> tuple[bool, dict]:
 
         project = Path(workspace(payload))
         initial_request = str(payload.get("lastUserInput") or "")
-        if not _should_verify_interactive_page(project, initial_request):
+        should_verify, out_of_scope_shell = _verification_scope(project, initial_request)
+        if not should_verify:
             return True, {}
-        out_of_scope_shell = _out_of_scope_shell_paths(
-            _changed_repo_paths(project), _explicit_owned_paths(initial_request)
-        )
         if verify.find_dist(project) is None or not verify.can_observe():
             if out_of_scope_shell:
                 notice = (

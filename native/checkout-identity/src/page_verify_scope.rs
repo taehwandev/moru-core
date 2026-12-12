@@ -13,6 +13,8 @@ use std::path::Path;
 struct Scope {
     changed: Vec<String>,
     owned: Vec<String>,
+    #[serde(default)]
+    summary: bool,
     shell: HashSet<String>,
     web: HashSet<String>,
     excluded: HashSet<String>,
@@ -92,18 +94,42 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         return None;
     }
     let owned: Vec<_> = scope.owned.iter().map(|raw| normalize(raw)).collect();
-    let mut rows = Vec::with_capacity(scope.changed.len());
-    for raw in &scope.changed {
+    let mut rows = Vec::new();
+    let mut outside = Vec::new();
+    let (mut entry, mut script) = (false, false);
+    for (index, raw) in scope.changed.iter().enumerate() {
         let path = normalize(raw);
         let role = scope.role(&path);
-        let outside = role != "other"
+        let unowned = role != "other"
             && !owned.is_empty()
             && !owned.iter().any(|token| matches_scope(&path, token));
-        rows.push(if outside { "outside" } else { role });
+        if !scope.summary {
+            rows.push(if unowned { "outside" } else { role });
+        } else if unowned {
+            outside.push(index);
+        } else {
+            entry |= role == "entry";
+            script |= role == "script";
+        }
     }
     let owns_shell = scope.owned.iter().any(|token| scope.owns_shell(token));
-    Some(json!({"rows":rows, "owns_shell":owns_shell}))
+    if !scope.summary {
+        return Some(json!({"rows":rows, "owns_shell":owns_shell}));
+    }
+    // Python retains request parsing and can exclude ordinary scripts only.
+    let action = if entry || !outside.is_empty() {
+        "required"
+    } else if script && (owned.is_empty() || owns_shell) {
+        "script"
+    } else {
+        "skip"
+    };
+    Some(json!({"count":scope.changed.len(), "action":action, "outside":outside}))
 }
+
+#[cfg(test)]
+#[path = "page_verify_scope_tests.rs"]
+mod summary_tests;
 
 #[cfg(test)]
 mod tests {
