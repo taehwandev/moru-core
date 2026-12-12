@@ -188,18 +188,31 @@ def _budget_reference(state: dict, now: float, calls: int, *, new_attempt: bool)
     return True
 
 
+def _verdict_payload(result: dict, metric: dict | None, baseline: int | float | None) -> dict | None:
+    value = result.get("value")
+    # Match LoopVerdict's exact subtraction range before JSON can turn an
+    # integer larger than u64 into a rounded floating-point value.
+    if metric is not None and any(type(n) is int and abs(n) > 1 << 52
+                                  for n in (value, baseline, metric.get("min_delta"))):
+        return None
+    return {"timely": result["timely"], "regression": result["regression"]["passed"],
+            "goal": result["goal"]["passed"], "value": value, "metric": metric, "baseline": baseline}
+
+
+def _read_verdict(observed: object) -> tuple[bool, bool] | None:
+    if (type(observed) is dict and set(observed) == {"improves", "goal"}
+            and all(type(value) is bool for value in observed.values())):
+        return observed["improves"], observed["goal"]
+    return None
+
+
 def candidate_verdict(result: dict, *, metric: dict | None = None,
                       baseline: int | float | None = None) -> tuple[bool, bool]:
     """Return whether the candidate improves and whether it reaches the goal."""
-    if NativeProbe.available():
-        observed = NativeProbe.request("--completion-probe", "loop-verdict", {
-            "timely": result["timely"], "regression": result["regression"]["passed"],
-            "goal": result["goal"]["passed"], "value": result.get("value"),
-            "metric": metric, "baseline": baseline,
-        })
-        if (observed is not None and set(observed) == {"improves", "goal"}
-                and all(type(value) is bool for value in observed.values())):
-            return observed["improves"], observed["goal"]
+    if NativeProbe.available() and (payload := _verdict_payload(result, metric, baseline)) is not None:
+        verdict = _read_verdict(NativeProbe.request("--completion-probe", "loop-verdict", payload))
+        if verdict is not None:
+            return verdict
     return _verdict_reference(result, metric, baseline)
 
 

@@ -12,7 +12,9 @@ import time
 
 from agent_loop_binding import LoopBinding, _require_groups_finished
 from agent_loop_check import LoopCheck
-from agent_loop_contract import budget_allows, candidate_verdict, result_summary
+from agent_loop_contract import (
+    _read_verdict, _verdict_payload, _verdict_reference, budget_allows, candidate_verdict, result_summary,
+)
 from support.native_probe_transport import NativeProbe
 from agent_loop_inputs import LoopInputs
 
@@ -54,9 +56,8 @@ def resolve(binding: LoopBinding, accept: bool) -> dict:
             if result is None or now >= state["deadline"] or not result["timely"]:
                 raise ValueError("candidate has no timely observed result")
             current = inputs.capture()
-            _verify_candidate(inputs, current, state["accepted"], result)
-            improves, reached = candidate_verdict(
-                result, metric=state["config"]["metric"], baseline=state["baseline_value"],
+            improves, reached = _verify_candidate(
+                current, state["accepted"], result, state["config"]["metric"], state["baseline_value"],
             )
             if not improves:
                 raise ValueError("candidate did not improve the frozen criterion")
@@ -75,24 +76,36 @@ def resolve(binding: LoopBinding, accept: bool) -> dict:
         return binding.save(state)
 
 
-def _verify_candidate(inputs: LoopInputs, current: dict, accepted: dict, result: dict) -> None:
+def _verify_candidate(current: dict, accepted: dict, result: dict, metric: dict | None,
+                      baseline: int | float | None) -> tuple[bool, bool]:
     candidate, passed = result["candidate"], result["regression"]["passed"]
-    native = NativeProbe.request("--completion-probe", "loop-verify-candidate", {
-        "current": current, "accepted": accepted, "candidate": candidate, "passed": passed,
-    })
-    if native is not None and set(native) == {"status"}:
+    payload = {"current": current, "accepted": accepted, "candidate": candidate, "passed": passed}
+    criterion = _verdict_payload(result, metric, baseline)
+    if criterion is not None:
+        payload["criterion"] = criterion
+    native = NativeProbe.request("--completion-probe", "loop-verify-candidate", payload)
+    if (type(native) is dict and set(native) == {"status", "verdict"}
+            and native["status"] == "ok" and criterion is not None and passed):
+        verdict = _read_verdict(native["verdict"])
+        if (verdict is not None and verdict[1] == criterion["goal"]
+                and (metric is not None or verdict[0] == verdict[1])):
+            return verdict
+    if type(native) is dict and set(native) == {"status"}:
         status = native["status"]
-        if status == "ok":
-            return
+        if status == "ok" and passed:
+            # Earlier binaries validate the snapshots but ignore the criterion.
+            return candidate_verdict(result, metric=metric, baseline=baseline)
         if status == "invalid":
             raise ValueError("invalid loop input snapshot")
         if status in ("head", "index", "outside", "verifiers"):
             raise ValueError(f"loop {status} inputs drifted outside owned scope")
         if status == "changed":
             raise ValueError("candidate changed or regressions failed")
-    inputs.assert_scope(current, accepted)
+    # A declined or malformed batch must not trigger more probes or a recapture.
+    LoopInputs._assert_scope_reference(current, accepted)
     if current != candidate or not passed:
         raise ValueError("candidate changed or regressions failed")
+    return _verdict_reference(result, metric, baseline)
 
 
 def _record_result(binding: LoopBinding, attempt_id: str | None, result: dict) -> dict:
