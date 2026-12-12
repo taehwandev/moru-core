@@ -1,0 +1,202 @@
+//! owner: bounded, ordered document validation facts for workflow validate.
+//! allowed imports: serde_json and sibling Markdown and removed-option rules.
+//! forbidden imports: filesystem, network, Python, diagnostics and policy mutation.
+//! callers/tests: workflow_validate.py and workflow query dispatch tests below.
+//! verification: Python link delimiters, conditional checks, order and fallback.
+use super::{
+    doc_removed_option, markdown_frontmatter, markdown_local_targets, strict_card_headings,
+};
+use serde_json::{json, Value};
+
+pub(super) fn validate(input: &Value) -> Option<Value> {
+    // Reuse the same document count, type and character limits as the legacy operation.
+    let envelopes = markdown_frontmatter::validate(input)?;
+    let texts = input.get("texts")?.as_array()?;
+    if texts.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::with_capacity(texts.len());
+    for (text, envelope) in texts.iter().zip(envelopes["rows"].as_array()?) {
+        let text = text.as_str()?;
+        let headings = if envelope[2].as_bool()? {
+            strict_card_headings::validate(&json!({"texts":[text]}))?["rows"][0].take()
+        } else {
+            Value::Null
+        };
+        let links = if envelope[0].as_u64()? == 0 {
+            links(text)?
+        } else {
+            Vec::new()
+        };
+        // Removed options are checked even for documents without a valid header.
+        let removed = if !text.contains("--gate") {
+            json!([])
+        } else if text.is_ascii() {
+            doc_removed_option::removed_cli_option(&json!({"text":text}))?["lines"].take()
+        } else {
+            Value::Null // Python owns Unicode word boundaries.
+        };
+        rows.push(json!([envelope, headings, links, removed]));
+    }
+    Some(json!({"rows":rows}))
+}
+
+// MARKDOWN_LINK_RE stops at the first closing delimiter in each nonempty field.
+// A failed label consumes only through ']', leaving subsequent labels eligible.
+fn links(mut text: &str) -> Option<Vec<Value>> {
+    let mut links = Vec::new();
+    while let Some((label, tail)) = text.split_once(']') {
+        text = tail;
+        if !label
+            .split_once('[')
+            .is_some_and(|(_, value)| !value.is_empty())
+        {
+            continue;
+        }
+        let Some(target) = tail.strip_prefix('(') else {
+            continue;
+        };
+        let Some((raw, rest)) = target.split_once(')') else {
+            break;
+        };
+        if !raw.is_empty() {
+            links.push(raw);
+            text = rest;
+        }
+    }
+    if links.is_empty() {
+        return Some(Vec::new());
+    }
+    let targets = markdown_local_targets::validate(&json!({"links":[links]}))?;
+    let pairs = links.iter().zip(targets["rows"][0].as_array()?);
+    Some(pairs.map(|(raw, target)| json!([raw, target])).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::WorkflowQueryProcess;
+    use serde_json::{json, Value};
+
+    fn batch(texts: Value) -> Option<Value> {
+        let result = WorkflowQueryProcess::dispatch("markdown-validation-batch", || {
+            Some(json!({"texts": texts}))
+        })?;
+        Some(result.get("rows")?.clone())
+    }
+
+    fn targets(body: &str) -> Value {
+        let rows = batch(json!([format!("---\nstatus: draft\n---\n{body}")])).unwrap();
+        rows[0][2].clone()
+    }
+
+    #[test]
+    fn invalid_headers_skip_links_but_keep_option_lines() {
+        assert_eq!(
+            batch(json!(["[a](gone.md)\n--gate", "---\n[b](gone.md)"])),
+            Some(json!([
+                [[1, 0, false], null, [], [2]],
+                [[2, 0, false], null, [], []]
+            ]))
+        );
+    }
+
+    #[test]
+    fn strict_marker_enables_heading_checks_only_in_the_header() {
+        let marker = "moru_card_contract: strict";
+        let rows = batch(json!([
+            format!("---\nstatus: draft\n{marker}\n---\n## Use When\u{a0}ok\n## VerificationExtra"),
+            format!("---\nstatus: draft\n---\n{marker}")
+        ]))
+        .unwrap();
+        assert_eq!(
+            rows,
+            json!([[[0, 5, true], 126, [], []], [[0, 5, false], null, [], []]])
+        );
+    }
+
+    #[test]
+    fn link_diagnostics_retain_titles_and_fragments() {
+        assert_eq!(
+            targets("[x](guide.md#part) [y](<missing.md> title)"),
+            json!([
+                ["guide.md#part", "guide.md"],
+                ["<missing.md> title", "missing.md"]
+            ])
+        );
+    }
+
+    #[test]
+    fn uri_schemes_and_anchors_do_not_become_paths() {
+        assert_eq!(
+            targets("[x](#part) [y](git+ssh://host) [z](a/b:c)"),
+            json!([
+                ["#part", null],
+                ["git+ssh://host", null],
+                ["a/b:c", "a/b:c"]
+            ])
+        );
+    }
+
+    #[test]
+    fn empty_or_interrupted_labels_do_not_hide_later_matches() {
+        assert_eq!(
+            targets("](bare) [](empty) [x]() [a] (space) [[b](keep) [c](unfinished"),
+            json!([["keep", "keep"]])
+        );
+    }
+
+    #[test]
+    fn multiline_and_unicode_whitespace_preserve_raw_spelling() {
+        assert_eq!(
+            targets("[one\ntwo](\u{2003}문서.md\n)"),
+            json!([["\u{2003}문서.md\n", "문서.md"]])
+        );
+    }
+
+    #[test]
+    fn first_closing_parenthesis_ends_each_nonoverlapping_match() {
+        assert_eq!(
+            targets("[x](a[b](c)) [y](a) [z](a)"),
+            json!([["a[b](c", "a[b](c"], ["a", "a"], ["a", "a"]])
+        );
+    }
+
+    #[test]
+    fn option_lines_use_python_boundaries_and_defer_unicode() {
+        let rows = batch(json!([
+            "--gate-batch\r\n--gate_name\r--gate.\x0b--gate9\x1c--gate",
+            "--gateé\n--gate",
+            "문서"
+        ]))
+        .unwrap();
+        assert_eq!(rows[0][3], json!([3, 5]));
+        assert_eq!(rows[1][3], Value::Null);
+        assert_eq!(rows[2][3], json!([]));
+    }
+
+    #[test]
+    fn link_limit_never_truncates_a_document() {
+        let text = format!("---\nstatus: draft\n---\n{}", "[x](a)".repeat(256));
+        assert_eq!(
+            batch(json!([text])).unwrap()[0][2]
+                .as_array()
+                .unwrap()
+                .len(),
+            256
+        );
+        assert!(batch(json!([format!("{text}[x](a)")])).is_none());
+    }
+
+    #[test]
+    fn character_and_batch_bounds_decline_atomically() {
+        assert!(batch(json!(vec!["문".repeat(8192); 16])).is_some());
+        for bad in [
+            json!([]),
+            json!(vec!["a"; 17]),
+            json!(["ok", false]),
+            json!(["ok", "문".repeat(8193)]),
+        ] {
+            assert!(batch(bad).is_none());
+        }
+    }
+}

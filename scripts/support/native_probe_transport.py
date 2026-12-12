@@ -162,6 +162,7 @@ def _process_environment(protocol, operation):
         "managed-marker-decision", "workflow-profile-diff", "scheduler-health",
     }
     isolated_workflow_query = protocol == "--workflow-query-probe" and operation in {
+        "markdown-validation-batch",
         "doc-graph-required-walk",
         "doc-graph-required-rows", "catalog-supported-values", "catalog-inferred-concern-note",
         "project-walk-paths", "wikimap-index-signature", "doc-graph-cache-key",

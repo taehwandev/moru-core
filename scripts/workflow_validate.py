@@ -99,18 +99,24 @@ def removed_cli_option_failures(relative: Path, text: str) -> list[str]:
         )
         if reply is not None and set(reply) == {"lines"}:
             lines = reply["lines"]
-            line_count = len(text.splitlines())
-            if (
-                isinstance(lines, list)
-                and all(type(line) is int and 1 <= line <= line_count for line in lines)
-                and lines == sorted(set(lines))
-            ):
+            if _valid_removed_lines(text, lines):
                 line_numbers = lines
     if line_numbers is None:
         line_numbers = [
             n for n, line in enumerate(text.splitlines(), start=1)
             if REMOVED_GATE_OPTION_RE.search(line)
         ]
+    return _removed_option_messages(relative, line_numbers)
+
+
+def _valid_removed_lines(text, lines):
+    if not isinstance(lines, list):
+        return False
+    line_count = len(text.splitlines()) if lines else 0
+    return all(type(line) is int and 1 <= line <= line_count for line in lines) and lines == sorted(set(lines))
+
+
+def _removed_option_messages(relative, line_numbers):
     return [
         f"{relative}:{line_number}: removed CLI option --gate; use gate or gate-batch"
         for line_number in line_numbers
@@ -485,12 +491,15 @@ def validate() -> int:
     bad_card_quality: list[str] = []
     bad_removed_cli_options: list[str] = []
 
-    for path, text, read_errors, frontmatter, headings, links in _markdown_documents(markdown_files):
+    for path, text, read_errors, frontmatter, headings, links, removed in _markdown_documents(markdown_files):
         relative = path.relative_to(ROOT)
         bad_frontmatter.extend(read_errors)
         if text is None:
             continue
-        bad_removed_cli_options.extend(removed_cli_option_failures(relative, text))
+        bad_removed_cli_options.extend(
+            removed_cli_option_failures(relative, text) if removed is None
+            else _removed_option_messages(relative, removed)
+        )
         state, key_mask, strict = frontmatter
         if state == 1:
             bad_frontmatter.append(f"{relative}: missing frontmatter")
@@ -615,35 +624,85 @@ def _local_link_reference(raw):
     return target
 
 
+def _markdown_row(text, row):
+    if not isinstance(row, list) or len(row) != 4 or not _frontmatter_row(row[0]):
+        return False
+    envelope, headings, links, removed = row
+    if envelope[2]:
+        if type(headings) is not int or not 0 <= headings < 1 << len(STRICT_CARD_REQUIRED_HEADINGS):
+            return False
+    elif headings is not None:
+        return False
+    if not isinstance(links, list) or len(links) > 256 or (envelope[0] and links):
+        return False
+    offset = 0
+    for pair in links:
+        if not isinstance(pair, list) or len(pair) != 2:
+            return False
+        raw, target = pair
+        if type(raw) is not str or not raw or ")" in raw:
+            return False
+        if target is not None and (type(target) is not str or not target or target not in raw):
+            return False
+        start = text.find(f"]({raw})", offset)
+        if start < 0:
+            return False
+        offset = start + len(raw) + 3
+    if not text.isascii() and "--gate" in text:
+        return removed is None
+    return _valid_removed_lines(text, removed)
+
+
 def _markdown_documents(paths):
     pending = iter(paths)
+    try_batch = True
     while batch := list(islice(pending, 16)):
         errors = [[] for _ in batch]
         texts = [_read_markdown(path, path.relative_to(ROOT), error) for path, error in zip(batch, errors)]
-        envelopes = _markdown_probe("markdown-frontmatter", texts, _frontmatter_row)
-        frontmatter = [
-            envelopes[i] if i in envelopes else _frontmatter_reference(text or "")
-            for i, text in enumerate(texts)
-        ]
-        headings = _markdown_probe(
-            "strict-card-headings", [text if row[2] else None for text, row in zip(texts, frontmatter)],
-            lambda row: type(row) is int and 0 <= row < 1 << len(STRICT_CARD_REQUIRED_HEADINGS),
-        )
-        raw_links = [MARKDOWN_LINK_RE.findall(text) if text is not None and row[0] == 0 else []
-                     for text, row in zip(texts, frontmatter)]
-        local_targets = _markdown_probe(
-            "markdown-local-targets",
-            [links if 0 < len(links) <= 256 and sum(map(len, links)) <= 8192 else None for links in raw_links],
-            lambda row: isinstance(row, list) and all(
-                target is None or (type(target) is str and bool(target)) for target in row
-            ),
-            field="links",
-        )
+        prepared = {}
+        if try_batch:
+            admitted = {i: text for i, text in enumerate(texts) if text is not None and len(text) <= 8192}
+            if len(admitted) >= 2:
+                reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", {
+                    "texts": list(admitted.values()),
+                })
+                rows = reply["rows"] if reply is not None and set(reply) == {"rows"} else None
+                if (isinstance(rows, list) and len(rows) == len(admitted)
+                        and all(_markdown_row(text, row) for text, row in zip(admitted.values(), rows))):
+                    prepared = dict(zip(admitted, rows))
+                else:
+                    try_batch = False  # Avoid retrying unsupported launchers for every batch.
+        fallback = _legacy_markdown_rows([text for i, text in enumerate(texts) if i not in prepared])
         for i, path in enumerate(batch):
-            targets = local_targets.get(i)
-            if targets is None or len(targets) != len(raw_links[i]):
-                targets = [_local_link_reference(raw) for raw in raw_links[i]]
-            yield path, texts[i], errors[i], frontmatter[i], headings.get(i), zip(raw_links[i], targets)
+            row = prepared[i] if i in prepared else next(fallback)
+            yield path, texts[i], errors[i], *row
+
+
+def _legacy_markdown_rows(texts):
+    envelopes = _markdown_probe("markdown-frontmatter", texts, _frontmatter_row)
+    frontmatter = [
+        envelopes[i] if i in envelopes else _frontmatter_reference(text or "")
+        for i, text in enumerate(texts)
+    ]
+    headings = _markdown_probe(
+        "strict-card-headings", [text if row[2] else None for text, row in zip(texts, frontmatter)],
+        lambda row: type(row) is int and 0 <= row < 1 << len(STRICT_CARD_REQUIRED_HEADINGS),
+    )
+    raw_links = [MARKDOWN_LINK_RE.findall(text) if text is not None and row[0] == 0 else []
+                 for text, row in zip(texts, frontmatter)]
+    local_targets = _markdown_probe(
+        "markdown-local-targets",
+        [links if 0 < len(links) <= 256 and sum(map(len, links)) <= 8192 else None for links in raw_links],
+        lambda row: isinstance(row, list) and all(
+            target is None or (type(target) is str and bool(target)) for target in row
+        ),
+        field="links",
+    )
+    for i in range(len(texts)):
+        targets = local_targets.get(i)
+        if targets is None or len(targets) != len(raw_links[i]):
+            targets = [_local_link_reference(raw) for raw in raw_links[i]]
+        yield frontmatter[i], headings.get(i), zip(raw_links[i], targets), None
 
 
 def _has_heading(text: str, heading: str) -> bool:

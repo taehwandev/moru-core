@@ -41,6 +41,8 @@ mod doc_node_cycles;
 
 #[path = "workflow_markdown_frontmatter.rs"]
 mod markdown_frontmatter;
+#[path = "workflow_markdown_validation.rs"]
+mod markdown_validation;
 
 #[path = "workflow_strict_card_headings.rs"]
 mod strict_card_headings;
@@ -159,6 +161,7 @@ impl WorkflowQueryProcess {
                 project_walk::probe(op, &payload()?)
             }
             "markdown-frontmatter" => markdown_frontmatter::validate(&payload()?),
+            "markdown-validation-batch" => markdown_validation::validate(&payload()?),
             "strict-card-headings" => strict_card_headings::validate(&payload()?),
             "threshold-followup-prose" => threshold_prose::validate(&payload()?),
             "markdown-local-targets" => markdown_local_targets::validate(&payload()?),
