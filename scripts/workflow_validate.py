@@ -166,20 +166,20 @@ def validate_route_contracts() -> list[str]:
         if not isinstance(hooks, list):
             failures.append(f"{command}: route hooks must be a list")
             hooks = []
-        hook_names = [hook.get("hook") for hook in hooks if isinstance(hook, dict)]
-        hook_required = {
-            hook.get("hook"): hook.get("required")
-            for hook in hooks
-            if isinstance(hook, dict)
-        }
-        hooks_match, start_required, finish_required, review_matches = (
-            native["hooks"] if native is not None else (
+        hook_required = {}
+        if native is not None:
+            hooks_match, start_required, finish_required, review_matches = native["hooks"]
+        else:
+            hook_names = [hook.get("hook") for hook in hooks if isinstance(hook, dict)]
+            hook_required = {
+                hook.get("hook"): hook.get("required") for hook in hooks if isinstance(hook, dict)
+            }
+            hooks_match, start_required, finish_required, review_matches = (
                 hook_names == expected_hook_names,
                 hook_required.get("start") is True,
                 hook_required.get("finish") is True,
                 hook_required.get("review") is expected_review_required,
             )
-        )
         if not hooks_match:
             failures.append(f"{command}: route hooks must be {', '.join(expected_hook_names)}")
         if not start_required:
@@ -187,7 +187,8 @@ def validate_route_contracts() -> list[str]:
         if not finish_required:
             failures.append(f"{command}: finish hook must be required")
         if command in RETROSPECTIVE_CHECK_COMMANDS:
-            failures.extend(_retrospective_policy_failures(command, route, hook_required))
+            invalid = native["retrospective"] if native is not None else None
+            failures.extend(_retrospective_policy_failures(command, route, hook_required, invalid))
         if not review_matches:
             failures.append(
                 f"{command}: review hook required state must be {expected_review_required}"
@@ -269,6 +270,8 @@ def _probe_route_contracts(routes, expected):
             "expected_hooks": expected_hooks, "review_required": review_required,
             "ledger": [[item.get(key) for key in ("gate", "status", "signal", "evidence")] for item in ledger],
         })
+        if command in RETROSPECTIVE_CHECK_COMMANDS:
+            rows[-1]["retrospective"] = _retrospective_input(route)
     reply = NativeProbe.request("--workflow-query-probe", "route-initial-contracts", {"routes": rows})
     if reply is None or set(reply) != {"routes"}:
         return {}
@@ -276,8 +279,12 @@ def _probe_route_contracts(routes, expected):
     if not isinstance(results, list) or len(results) != len(rows):
         return {}
     for row, payload in zip(results, rows):
+        keys = {"gates_match", "hooks", "ledger"}
+        if "retrospective" in payload:
+            keys.add("retrospective")
         if (
-            not isinstance(row, dict) or set(row) != {"gates_match", "hooks", "ledger"}
+            not isinstance(row, dict) or set(row) != keys
+            or ("retrospective" in payload and not _valid_retrospective(row["retrospective"]))
             or type(row["gates_match"]) is not bool
             or not isinstance(row["hooks"], list) or len(row["hooks"]) != 4
             or any(type(item) is not bool for item in row["hooks"])
@@ -325,40 +332,47 @@ def reading_budget_failures(reading_bytes: dict[str, int]) -> list[str]:
     ]
 
 
-def _retrospective_policy_failures(
-    command: str,
-    route: dict[str, Any],
-    hook_required: dict[Any, Any],
-) -> list[str]:
-    """Check the retrospective hooks and the skill follow-up contract."""
-    optional_hooks = (
-        SKILL_FEEDBACK_HOOK,
-        SKILL_CURATE_HOOK,
-        SKILL_REVIEW_HOOK,
-        SKILL_MAINTENANCE_HOOK,
-    )
+_OPTIONAL_HOOKS = (SKILL_FEEDBACK_HOOK, SKILL_CURATE_HOOK, SKILL_REVIEW_HOOK, SKILL_MAINTENANCE_HOOK)
+
+
+def _retrospective_input(route):
     feedback_policy = route.get("skill_feedback") or {}
-    flags = [hook_required.get(name) for name in optional_hooks]
     keys = ("enabled", "evaluation_required", "evaluation_gate", "blocking", "blocking_scope",
             "threshold_followup_required")
-    values = [feedback_policy.get(key) for key in keys]
-    reply = NativeProbe.request("--workflow-query-probe", "retrospective-policy", {
-        "optional_hooks": flags, "feedback": values,
+    return {
+        "optional_hooks": list(_OPTIONAL_HOOKS), "feedback": [feedback_policy.get(key) for key in keys],
         "evaluation_gate": RETROSPECTIVE_CHECK_GATE, "blocking_scope": "reusable_gap_same_closeout",
-    })
-    invalid = reply.get("invalid") if reply is not None and set(reply) == {"invalid"} else None
-    if not (
+    }
+
+
+def _valid_retrospective(invalid):
+    return (
         isinstance(invalid, list)
         and all(type(i) is int and 0 <= i < 10 for i in invalid)
         and invalid == sorted(set(invalid))
-    ):
-        passed = [flag is False for flag in flags] + [
-            values[0] is True, values[1] is True, values[2] == RETROSPECTIVE_CHECK_GATE,
-            values[3] is True, values[4] == "reusable_gap_same_closeout", values[5] is True,
-        ]
-        invalid = [i for i, valid in enumerate(passed) if not valid]
+    )
+
+
+def _retrospective_policy_failures(
+    command: str, route: dict[str, Any], hook_required: dict[Any, Any], invalid: list[int] | None = None,
+) -> list[str]:
+    """Check the retrospective hooks and the skill follow-up contract."""
+    feedback_policy = route.get("skill_feedback") or {}
+    if invalid is None:
+        payload = _retrospective_input(route)
+        flags = [hook_required.get(name) for name in _OPTIONAL_HOOKS]
+        payload["optional_hooks"] = flags
+        reply = NativeProbe.request("--workflow-query-probe", "retrospective-policy", payload)
+        invalid = reply.get("invalid") if reply is not None and set(reply) == {"invalid"} else None
+        if not _valid_retrospective(invalid):
+            values = payload["feedback"]
+            passed = [flag is False for flag in flags] + [
+                values[0] is True, values[1] is True, values[2] == RETROSPECTIVE_CHECK_GATE,
+                values[3] is True, values[4] == "reusable_gap_same_closeout", values[5] is True,
+            ]
+            invalid = [i for i, valid in enumerate(passed) if not valid]
     messages = [
-        *(f"{name} hook must be optional" for name in optional_hooks),
+        *(f"{name} hook must be optional" for name in _OPTIONAL_HOOKS),
         "retrospective skill feedback must be enabled",
         "retrospective evaluation must be required",
         "retrospective evaluation gate is invalid",

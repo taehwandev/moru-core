@@ -21,6 +21,16 @@ struct Route {
     expected_hooks: Vec<String>,
     review_required: bool,
     ledger: Vec<(String, String, String, String)>,
+    retrospective: Option<Retrospective>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Retrospective {
+    optional_hooks: [String; 4],
+    feedback: [Value; 6],
+    evaluation_gate: String,
+    blocking_scope: String,
 }
 
 pub(crate) fn validate(input: Value) -> Option<Value> {
@@ -73,18 +83,159 @@ impl Route {
                     | (u8::from(!item.3.is_empty()) << 3)
             })
             .collect();
-        Some(json!({
+        let mut result = json!({
             "gates_match": self.gates == self.expected_gates,
             "hooks": [hooks_match, required("start") == Some(true), required("finish") == Some(true),
                       required("review") == Some(self.review_required)],
             "ledger": ledger,
-        }))
+        });
+        if let Some(policy) = &self.retrospective {
+            let flags: Vec<_> = policy
+                .optional_hooks
+                .iter()
+                .map(|name| required(name))
+                .collect();
+            let findings = super::retrospective_policy::validate(&json!({
+                "optional_hooks": flags, "feedback": policy.feedback,
+                "evaluation_gate": policy.evaluation_gate, "blocking_scope": policy.blocking_scope,
+            }))?;
+            result["retrospective"] = findings.get("invalid")?.clone();
+        }
+        Some(result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn route() -> Value {
+        json!({
+            "gates": [], "expected_gates": [], "ledger": [], "review_required": true,
+            "hooks": [["start",true],["review",true],["feedback",false],["curate",false],
+                      ["audit",false],["maintenance",false],["finish",true]],
+            "expected_hooks": ["start","review","feedback","curate","audit","maintenance","finish"],
+            "retrospective": {
+                "optional_hooks": ["feedback","curate","audit","maintenance"],
+                "feedback": [true,true,"gate",true,"scope",true],
+                "evaluation_gate": "gate", "blocking_scope": "scope"
+            }
+        })
+    }
+
+    fn batch(routes: Value) -> Option<Value> {
+        super::super::WorkflowQueryProcess::dispatch("route-initial-contracts", || {
+            Some(json!({"routes":routes}))
+        })
+    }
+
+    #[test]
+    fn mixed_routes_return_findings_only_for_enrolled_rows() {
+        let mut plain = route();
+        plain.as_object_mut().unwrap().remove("retrospective");
+        let reply = batch(json!([plain, route()])).unwrap();
+        assert!(reply["routes"][0].get("retrospective").is_none());
+        assert_eq!(reply["routes"][1]["retrospective"], json!([]));
+    }
+
+    #[test]
+    fn last_duplicate_hook_wins_independently_of_hook_order_failure() {
+        let mut row = route();
+        let hooks = row["hooks"].as_array_mut().unwrap();
+        hooks.push(json!(["feedback", true]));
+        hooks.push(json!(["curate", true]));
+        hooks.push(json!(["curate", false]));
+        let reply = batch(json!([row])).unwrap();
+        assert_eq!(
+            reply["routes"][0]["hooks"],
+            json!([false, true, true, true])
+        );
+        assert_eq!(reply["routes"][0]["retrospective"], json!([0]));
+    }
+
+    #[test]
+    fn missing_and_null_optional_hooks_fail_in_policy_order() {
+        let mut row = route();
+        row["hooks"][4][1] = Value::Null;
+        row["hooks"].as_array_mut().unwrap().remove(2);
+        let reply = batch(json!([row])).unwrap();
+        assert_eq!(reply["routes"][0]["retrospective"], json!([0, 2]));
+    }
+
+    #[test]
+    fn optional_hook_indices_follow_policy_names_not_hook_positions() {
+        let mut row = route();
+        row["hooks"][2][1] = json!(true);
+        row["retrospective"]["optional_hooks"] =
+            json!(["audit", "curate", "maintenance", "feedback"]);
+        let reply = batch(json!([row])).unwrap();
+        assert_eq!(reply["routes"][0]["retrospective"], json!([3]));
+    }
+
+    #[test]
+    fn gate_and_scope_are_compared_against_each_rows_policy() {
+        let mut changed = route();
+        changed["retrospective"]["evaluation_gate"] = json!("different");
+        changed["retrospective"]["blocking_scope"] = json!("different");
+        let reply = batch(json!([route(), changed, route()])).unwrap();
+        assert_eq!(reply["routes"][0]["retrospective"], json!([]));
+        assert_eq!(reply["routes"][1]["retrospective"], json!([6, 8]));
+        assert_eq!(reply["routes"][2]["retrospective"], json!([]));
+    }
+
+    #[test]
+    fn numeric_feedback_is_not_boolean_and_text_checks_are_exact() {
+        let mut row = route();
+        row["retrospective"]["feedback"] = json!([1, 0, "Gate", 1, "scope ", false]);
+        let reply = batch(json!([row])).unwrap();
+        assert_eq!(
+            reply["routes"][0]["retrospective"],
+            json!([4, 5, 6, 7, 8, 9])
+        );
+    }
+
+    #[test]
+    fn numeric_hook_declines_before_any_partial_findings_escape() {
+        let mut row = route();
+        row["hooks"][2][1] = json!(0);
+        assert!(batch(json!([route(), row])).is_none());
+    }
+
+    #[test]
+    fn malformed_policy_shapes_decline_without_affecting_legacy_rows() {
+        for (key, value) in [
+            ("optional_hooks", json!(["feedback"])),
+            ("feedback", json!([])),
+            ("extra", json!(false)),
+            ("blocking_scope", Value::Null),
+        ] {
+            let mut row = route();
+            row["retrospective"][key] = value;
+            assert!(batch(json!([row])).is_none());
+        }
+    }
+
+    #[test]
+    fn hook_and_ledger_findings_survive_feedback_errors() {
+        let mut row = route();
+        row["hooks"][1][1] = json!(false);
+        row["retrospective"]["feedback"][5] = Value::Null;
+        row["gates"] = json!(["x"]);
+        row["ledger"] = json!([["x", "done", "", "evidence"]]);
+        let reply = batch(json!([row])).unwrap();
+        assert_eq!(
+            reply["routes"][0],
+            json!({
+                "gates_match":false, "hooks":[true,true,true,false], "ledger":[10], "retrospective":[9]
+            })
+        );
+    }
+
+    #[test]
+    fn extended_rows_keep_the_original_batch_limit() {
+        assert!(batch(json!(vec![route(); 64])).is_some());
+        assert!(batch(json!(vec![route(); 65])).is_none());
+    }
 
     #[test]
     fn reports_all_three_contract_decisions_and_rejects_bad_flags() {
