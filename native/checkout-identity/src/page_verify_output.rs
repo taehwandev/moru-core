@@ -1,7 +1,7 @@
 //! owner: page verification round outcomes; allowed imports: JSON, collections and pure page verdict helpers;
 //! forbidden imports: state, Git, browser, providers or other I/O;
 //! callers/tests: verify_project, CLI, AGY stop hook and test_page_verify_output_batches;
-//! verification: unchecked items, exit status, disclosure and notice priority.
+//! verification: round counts and table order, unchecked items, exit status, disclosure and notice priority.
 
 use crate::page_verify_offline::probe as offline;
 use serde_json::{json, Value};
@@ -11,15 +11,37 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     let mode = payload.get("mode")?.as_str()?;
     match (mode, payload.as_object()?.len()) {
         ("skipped", 5) => skipped(payload),
-        ("cli" | "retry" | "final", 2) => {
+        ("round" | "cli" | "retry" | "final", 2) => {
             let rows = payload.get("rows")?.as_array()?;
             if rows.is_empty() || rows.len() > 1024 {
                 return None;
+            }
+            if mode == "round" {
+                return round_report(rows);
             }
             report(rows, mode)
         }
         _ => None,
     }
+}
+
+fn round_report(rows: &[Value]) -> Option<Value> {
+    let mut effects = Vec::with_capacity(rows.len());
+    for row in rows {
+        let fields = row.as_object()?;
+        let basis = match fields.get("basis") {
+            Some(value) if fields.len() == 4 => value.as_str()?,
+            None if fields.len() == 3 => "contradicted",
+            _ => return None,
+        };
+        effects.push(match row.get("verdict")?.as_str()? {
+            "pass" => json!([null, null]),
+            "fail" => json!([basis, row.get("id")?.as_str()?]),
+            _ => return None,
+        });
+    }
+    let summary = offline("page-verify-effect-summary", &json!({"rows": effects}))?;
+    Some(json!({"table": table_text(rows)?, "summary": summary}))
 }
 
 fn skipped(payload: &Value) -> Option<Value> {
@@ -103,20 +125,133 @@ fn report(rows: &[Value], mode: &str) -> Option<Value> {
     if mode != "cli" {
         return Some(json!({"feedback":"", "observer":"", "summary":summary}));
     }
+    let table = table_text(rows)?;
+    let flags = offline("page-verify-blocking-flags", &input)?;
+    let blocked = flags.get("flags")?.as_array()?.contains(&Value::Bool(true));
+    let failed = blocked || !error.is_empty() || unverified.len() == rows.len();
+    Some(json!({"table":table, "summary":summary, "failed":failed}))
+}
+
+fn table_text(rows: &[Value]) -> Option<Value> {
     let mut table = Vec::with_capacity(rows.len());
     for row in rows {
         table.push(json!({"id":row.get("id")?, "verdict":row.get("verdict")?, "reason":row.get("reason")?}));
     }
-    let rendered = offline("page-verify-result-table", &json!({"rows":table}))?;
-    let flags = offline("page-verify-blocking-flags", &input)?;
-    let blocked = flags.get("flags")?.as_array()?.contains(&Value::Bool(true));
-    let failed = blocked || !error.is_empty() || unverified.len() == rows.len();
-    Some(json!({"table":rendered.get("text")?, "summary":summary, "failed":failed}))
+    let mut rendered = offline("page-verify-result-table", &json!({"rows":table}))?;
+    Some(rendered.get_mut("text")?.take())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn round(rows: Value) -> Option<Value> {
+        probe(&json!({"mode":"round", "rows":rows}))
+    }
+
+    #[test]
+    fn round_matches_logged_buckets_and_markdown_order() {
+        let result = round(json!([
+            {"id":"a","verdict":"pass","reason":"ok"},
+            {"id":"b","verdict":"fail","reason":"unverified: missing","basis":"unverified"}
+        ]))
+        .unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "summary":{"counts":[1,0,1,0],"failing":["b"]},
+                "table":"| item | verdict | reason |\n| --- | --- | --- |\n| a | pass | ok |\n| b | fail | unverified: missing |"
+            })
+        );
+    }
+
+    #[test]
+    fn missing_basis_is_contradicted_and_unchecked_stays_separate() {
+        let result = round(json!([
+            {"id":"load","verdict":"fail","reason":"error"},
+            {"id":"later","verdict":"fail","basis":"unchecked","reason":"skipped"}
+        ]))
+        .unwrap();
+        assert_eq!(
+            result["summary"],
+            json!({"counts":[0,1,0,1],"failing":["load","later"]})
+        );
+    }
+
+    #[test]
+    fn repeated_ids_remain_in_failure_order_across_buckets() {
+        let result = round(json!([
+            {"id":"x","verdict":"fail","basis":"unchecked","reason":"first"},
+            {"id":"z","verdict":"pass","reason":"ok"},
+            {"id":"y","verdict":"fail","basis":"contradicted","reason":"second"},
+            {"id":"x","verdict":"fail","basis":"unverified","reason":"third"}
+        ]))
+        .unwrap();
+        assert_eq!(
+            result["summary"],
+            json!({"counts":[1,1,1,1],"failing":["x","y","x"]})
+        );
+    }
+
+    #[test]
+    fn pass_takes_precedence_over_an_inherited_basis() {
+        let result =
+            round(json!([{"id":"input","verdict":"pass","basis":"unchecked","reason":"clear"}]))
+                .unwrap();
+        assert_eq!(result["summary"], json!({"counts":[1,0,0,0],"failing":[]}));
+    }
+
+    #[test]
+    fn table_keeps_literal_pipes_line_breaks_and_unicode() {
+        let rows = json!([{"id":"a|b","verdict":"fail","reason":"줄\n🧪"}]);
+        let result = round(rows.clone()).unwrap();
+        let cli = probe(&json!({"mode":"cli","rows":rows})).unwrap();
+        assert_eq!(result["table"], cli["table"]);
+        assert!(result["table"]
+            .as_str()
+            .unwrap()
+            .ends_with("| a|b | fail | 줄\n🧪 |"));
+    }
+
+    #[test]
+    fn nonfinal_verdict_cannot_produce_a_round_summary() {
+        assert!(round(json!([{"id":"x","verdict":"unobserved","reason":"unknown"}])).is_none());
+    }
+
+    #[test]
+    fn unknown_failure_bucket_declines_the_whole_batch() {
+        assert!(round(json!([
+            {"id":"ok","verdict":"pass","reason":"seen"},
+            {"id":"x","verdict":"fail","basis":"invented","reason":"unknown"}
+        ]))
+        .is_none());
+    }
+
+    #[test]
+    fn malformed_or_unrequested_fields_cannot_produce_partial_output() {
+        for row in [
+            json!({"id":"a","verdict":"pass","reason":null}),
+            json!({"id":"b","verdict":"fail","reason":"bad","claim":"not requested"}),
+            json!({"id":"c","verdict":"fail","basis":"unchecked"}),
+        ] {
+            assert!(round(json!([row])).is_none());
+        }
+    }
+
+    #[test]
+    fn only_nonempty_bounded_rounds_are_admitted() {
+        let row = json!({"id":"x","verdict":"pass","reason":"ok"});
+        assert!(round(json!([])).is_none());
+        let within = round(Value::Array(vec![row.clone(); 1024])).unwrap();
+        assert_eq!(within["summary"]["counts"], json!([1024, 0, 0, 0]));
+        assert!(round(Value::Array(vec![row; 1025])).is_none());
+    }
+
+    #[test]
+    fn oversized_table_declines_instead_of_returning_only_counts() {
+        let row = json!({"id":"x","verdict":"pass","reason":"界".repeat(140_000)});
+        assert!(round(json!([row])).is_none());
+    }
 
     #[test]
     fn mixed_reports_distinguish_missing_observer_and_confirmed_failure() {

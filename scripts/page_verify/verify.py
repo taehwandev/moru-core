@@ -273,9 +273,9 @@ def verify_project(project: Path, request: str, out: Path, *, viewport: str = "d
         results = _skipped_round(items, failing, evidence)
     else:
         results = finalize(judge_any(items, out / "evidence", collect_source(project)), evidence)
-    log_round(items, results, judged, time.time() - started)
+    table = _record_round(results, judged, time.time() - started, include_table=True)
     (out / "report.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
-    (out / "report.md").write_text(render(results), encoding="utf-8")
+    (out / "report.md").write_text(table if table is not None else render(results), encoding="utf-8")
     return items, results
 
 
@@ -329,6 +329,7 @@ def basic_results(items: list[dict], evidence: dict, failing: list[dict]) -> lis
 
 
 _ROUND_BUCKETS = ("pass", "contradicted", "unverified", "unchecked")
+_TABLE_HEADER = "| item | verdict | reason |\n| --- | --- | --- |"
 
 
 def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
@@ -345,25 +346,59 @@ def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
                 return None
             rows.append([basis, item_id])
     reply = NativeProbe.request("--completion-probe", "page-verify-effect-summary", {"rows": rows})
+    return _round_summary_fields(reply, len(results))
+
+
+def _round_summary_fields(reply: object, count: int) -> tuple[dict, list] | None:
     if type(reply) is not dict or set(reply) != {"counts", "failing"}:
         return None
     counts, failing = reply["counts"], reply["failing"]
     if (type(counts) is list and len(counts) == len(_ROUND_BUCKETS)
-            and all(type(count) is int and count >= 0 for count in counts)
-            and sum(counts) == len(results)
-            and type(failing) is list and len(failing) == len(results) - counts[0]
+            and all(type(n) is int and n >= 0 for n in counts)
+            and sum(counts) == count
+            and type(failing) is list and len(failing) == count - counts[0]
             and all(type(item_id) is str for item_id in failing)):
         return dict(zip(_ROUND_BUCKETS, counts)), failing
     return None
 
 
+def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
+    """Share only final report fields. The checklist, timing and backend stay local."""
+    if type(results) is not list or not 0 < len(results) <= 1024 or not NativeProbe.available():
+        return None
+    rows = []
+    for result in results:
+        if type(result) is not dict:
+            return None
+        row = {key: result.get(key) for key in ("id", "verdict", "reason")}
+        if "basis" in result:
+            row["basis"] = result["basis"]
+        if not all(type(value) is str for value in row.values()):
+            return None
+        rows.append(row)
+    reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": "round", "rows": rows})
+    if type(reply) is not dict or set(reply) != {"table", "summary"}:
+        return None
+    table = reply["table"]
+    summary = _round_summary_fields(reply["summary"], len(rows))
+    if (summary is None or type(table) is not str or not table.startswith(_TABLE_HEADER + "\n| ")
+            or summary[1] != [row["id"] for row in rows if row["verdict"] == "fail"]):
+        return None
+    return table, summary
+
+
 def log_round(items: list[dict], results: list[dict], judged: bool, seconds: float) -> None:
     """One local line per check, so the person can see what a judge found and what it cost, and decide to keep it."""
 
+    _record_round(results, judged, seconds, include_table=False)
+
+
+def _record_round(results: list[dict], judged: bool, seconds: float, *, include_table: bool) -> str | None:
     import time
 
     settings = judge_settings()
-    summary = _native_round_summary(results)
+    report = _native_round_report(results) if include_table else None
+    table, summary = report if report is not None else (None, _native_round_summary(results))
     if summary is None:
         counts = dict.fromkeys(_ROUND_BUCKETS, 0)
         for r in results:
@@ -381,6 +416,7 @@ def log_round(items: list[dict], results: list[dict], judged: bool, seconds: flo
             handle.write(json.dumps(line) + "\n")
     except OSError:
         pass
+    return table
 
 
 def finalize(results: list[dict], evidence: dict) -> list[dict]:
@@ -409,7 +445,7 @@ def render(results: list[dict]) -> str:
             ])
             if native is not None:
                 return native
-    lines = ["| item | verdict | reason |", "| --- | --- | --- |"]
+    lines = [_TABLE_HEADER]
     lines += [f"| {r['id']} | {r['verdict']} | {r['reason']} |" for r in results]
     return "\n".join(lines)
 
