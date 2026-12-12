@@ -278,7 +278,50 @@ def is_core_contract_entrypoint(root: Path, path: str) -> bool:
     return bool(frontmatter and _CORE_CONTRACT.search(frontmatter.group(0)))
 
 
-def _guidance_actions(root: Path, skills: dict[str, bool]) -> dict[str, str]:
+def _skill_order(
+    root: Path, skills: dict[str, bool], prepared: list[tuple[str, str | None]],
+) -> tuple[list[int], list[int]] | None:
+    # Only repeated all-skill selections need this projection. A mixed list or
+    # shared reference needs the ordinary path-level deduplication instead.
+    if (not root.is_absolute() or not 2 <= len(skills) < len(prepared) <= _MAX_PROBE_ROWS // 2
+            or len(skills) - sum(skills.values()) < 2):
+        return None
+    ids = {doc: i for i, doc in enumerate(skills)}
+    references = {}
+    first = []
+    order = []
+    for i, (doc, reference) in enumerate(prepared):
+        if reference is None or reference in skills:
+            return None
+        if reference not in references:
+            first.append(i)
+            references[reference] = doc
+        elif references[reference] != doc:
+            return None
+        order.append(ids[doc])
+    return (order, first) if len(first) == len(skills) else None
+
+
+def _checked_slots(plan, actions, slots) -> list[int] | None:
+    # Slot 2*i is the original entrypoint, 2*i+1 its admitted reference.
+    # Strict order, eligibility and cardinality together prove completeness.
+    if type(slots) is not list or len(slots) != len(actions) + actions.count("both"):
+        return None
+    order, first = plan
+    previous = -1
+    for slot in slots:
+        if type(slot) is not int or not previous < slot < 2 * len(order):
+            return None
+        row, side = divmod(slot, 2)
+        skill = order[row]
+        required = "reference" if side else "entrypoint"
+        if first[skill] != row or actions[skill] not in (required, "both"):
+            return None
+        previous = slot
+    return slots
+
+
+def _guidance_actions(root: Path, skills: dict[str, bool], plan=None) -> dict[str, str] | list[int]:
     # Keep reference admission and the corpus vote local. Only non-pointers
     # need a contract read, and one read alone does not warrant a batch.
     if not 2 <= len(skills) <= _MAX_PROBE_ROWS or not root.is_absolute():
@@ -286,10 +329,12 @@ def _guidance_actions(root: Path, skills: dict[str, bool]) -> dict[str, str]:
     paths = [None if pointer else doc for doc, pointer in skills.items()]
     if len(paths) - paths.count(None) < 2:
         return {}
-    reply = NativeProbe.request("--workflow-query-probe", "doc-guidance-batch", {
-        "root": str(root), "paths": paths,
-    })
-    if type(reply) is not dict or set(reply) != {"actions"}:
+    payload = {"root": str(root), "paths": paths}
+    if plan is not None:
+        payload["order"] = plan[0]
+    reply = NativeProbe.request("--workflow-query-probe", "doc-guidance-batch", payload)
+    extended = plan is not None and type(reply) is dict and set(reply) == {"actions", "slots"}
+    if not extended and (type(reply) is not dict or set(reply) != {"actions"}):
         return {}
     actions = reply["actions"]
     if type(actions) is not list or len(actions) != len(paths):
@@ -298,6 +343,9 @@ def _guidance_actions(root: Path, skills: dict[str, bool]) -> dict[str, str]:
         allowed = ("reference",) if path is None else ("entrypoint", "both")
         if action not in allowed:
             return {}
+    if extended:
+        slots = _checked_slots(plan, actions, reply["slots"])
+        return slots if slots is not None else {}
     return dict(zip(skills, actions))
 
 
@@ -329,7 +377,10 @@ def resolve_guidance_docs(root: Path, docs: list[str]) -> list[str]:
             prepared.append((doc, reference))
             pointers[doc] = is_pointer_entrypoint(root, doc)
 
-    actions = _guidance_actions(root, pointers)
+    plan = _skill_order(root, pointers, prepared)
+    actions = _guidance_actions(root, pointers, plan)
+    if isinstance(actions, list):
+        return [prepared[slot // 2][slot % 2] for slot in actions]
     resolved: list[str] = []
     for doc, reference in prepared:
         if reference is None:
@@ -345,7 +396,8 @@ def resolve_guidance_docs(root: Path, docs: list[str]) -> list[str]:
             resolved.append(doc)
         if action != "entrypoint":
             resolved.append(reference)
-    return _first_seen_docs(resolved)
+    # An older launcher can return actions alone. Never replay a fused request.
+    return list(dict.fromkeys(resolved)) if plan is not None else _first_seen_docs(resolved)
 
 
 def doc_size(root: Path, path: str) -> int:

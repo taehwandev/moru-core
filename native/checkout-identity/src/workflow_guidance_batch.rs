@@ -40,7 +40,39 @@ pub(super) fn resolve(payload: &Value) -> Option<Value> {
         };
         actions.push(action);
     }
-    Some(json!({"actions": actions}))
+    let mut result = json!({"actions": actions});
+    if let Some(order) = payload.get("order") {
+        result["slots"] = json!(first_slots(order, &actions)?);
+    }
+    Some(result)
+}
+
+// Each distinct admitted skill has one action. Preserve the offsets of its
+// first occurrence in the original selection, before removing duplicates.
+fn first_slots(order: &Value, actions: &[&str]) -> Option<Vec<usize>> {
+    let rows = order.as_array()?;
+    if actions.len() < 2 || rows.len() <= actions.len() || rows.len() > MAX_ROWS / 2 {
+        return None;
+    }
+    let mut next = 0;
+    let mut slots = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let skill = usize::try_from(row.as_u64()?).ok()?;
+        if skill < next {
+            continue;
+        }
+        if skill != next {
+            return None;
+        }
+        match *actions.get(skill)? {
+            "reference" => slots.push(i * 2 + 1),
+            "entrypoint" => slots.push(i * 2),
+            "both" => slots.extend([i * 2, i * 2 + 1]),
+            _ => return None,
+        }
+        next += 1;
+    }
+    (next == actions.len()).then_some(slots)
 }
 
 fn python_space(c: char) -> bool {
@@ -66,6 +98,10 @@ fn core_contract(text: &str) -> bool {
                 .is_some_and(|value| value.trim_end_matches(python_space) == "core")
     })
 }
+
+#[cfg(test)]
+#[path = "workflow_guidance_order_tests.rs"]
+mod order_tests;
 
 #[cfg(test)]
 mod tests {
