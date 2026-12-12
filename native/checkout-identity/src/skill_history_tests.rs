@@ -213,3 +213,80 @@ fn invalid_source_ordinals_decline() {
         assert!(current_counts(&[record()], &[index]).is_none());
     }
 }
+
+#[test]
+fn current_selection_retains_every_skill_for_the_checked_occurrence() {
+    fixture(|dir, mut input| {
+        // A second skill from the same occurrence, with Python-derived IDs.
+        let extra = "f9b7dd42cb5c1285";
+        let text = fs::read_to_string(dir.join(format!("{OBSERVATION}.json"))).unwrap();
+        let mut row: Value = serde_json::from_str(&text).unwrap();
+        row["skill_id"] = json!("testing");
+        row["candidate_id"] = json!("4b707bff840707f4");
+        row["observation_id"] = json!(extra);
+        fs::write(dir.join(format!("{extra}.json")), row.to_string()).unwrap();
+        input["ids"] = json!([extra, OTHER, OBSERVATION]);
+        let reply = read(CURRENT, &input).unwrap();
+        assert_eq!(reply["value"]["current"], json!([[0, 1], [2, 2]]));
+        assert_eq!(reply["value"].as_object().unwrap().len(), 2);
+        assert!(!reply.to_string().contains("testing"));
+    });
+}
+
+#[test]
+fn current_selector_cannot_take_a_caller_supplied_skill_verdict() {
+    fixture(|_, mut input| {
+        input["skills_checked"] = json!(["verification_policy"]);
+        assert!(read(CURRENT, &input).is_none());
+    });
+}
+
+fn assert_current_declines_change(field: &str, value: Value) {
+    fixture(|dir, input| {
+        let path = dir.join(format!("{OBSERVATION}.json"));
+        let mut row: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        row[field] = value;
+        fs::write(path, row.to_string()).unwrap();
+        assert!(read(CURRENT, &input).is_none(), "{field}");
+    });
+}
+
+#[test]
+fn current_record_requires_observed_status() {
+    assert_current_declines_change("status", json!("review_ready"));
+}
+
+#[test]
+fn current_record_requires_the_content_free_privacy_marker() {
+    assert_current_declines_change("privacy", json!("unknown"));
+}
+
+#[test]
+fn boolean_schema_version_cannot_confirm_a_current_record() {
+    assert_current_declines_change("schema_version", json!(true));
+}
+
+#[test]
+fn an_observation_cannot_be_rebound_to_another_occurrence() {
+    assert_current_declines_change("occurrence_key", json!("1123456789abcdef"));
+}
+
+#[test]
+fn a_candidate_id_cannot_replace_the_observation_identity() {
+    assert_current_declines_change("observation_id", json!(CANDIDATE));
+}
+
+#[test]
+fn an_unrelated_skill_cannot_reuse_another_candidate() {
+    assert_current_declines_change("skill_id", json!("testing"));
+}
+
+#[test]
+fn legacy_signal_aliases_cannot_confirm_current_evidence() {
+    assert_current_declines_change("signal", json!("stale_cache_path_ids"));
+}
+
+#[test]
+fn malformed_gap_types_defer_the_whole_followup_selection() {
+    assert_current_declines_change("gap_type", json!("../escape"));
+}

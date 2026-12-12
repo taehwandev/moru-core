@@ -5,15 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from agent_retrospective_observation import recorded_observation_failures
-from agent_skill_catalog import normalize_feedback_signal
+from agent_retrospective_observation import (
+    _recorded_observation_failures,
+    _requires_observation,
+    _valid_observation_identity,
+)
 from agent_skill_history import SkillHistory
 from agent_skill_state import (
     CANDIDATE_ID_RE,
     CURRENT_TASK_REVIEW_THRESHOLD,
-    SCHEMA_VERSION,
     candidate_gap_types,
-    candidate_id,
     candidate_occurrence_count,
     completed_path,
     observation_dir,
@@ -45,19 +46,20 @@ def skill_followup_failures(
     if not occurrence_key:
         return ["skill follow-up occurrence unavailable"]
 
-    failures: set[str] = set()
-    failures.update(
-        recorded_observation_failures(
-            preflight=preflight,
-            fields=_retrospective_fields(gate_evidence_ledger),
-            state_root=state_root,
-        )
-    )
+    # Reuse the current selection only within this check. The recorded skill
+    # and follow-up state still have independent validation rules.
+    fields = _retrospective_fields(gate_evidence_ledger)
+    current = list(_current_records(
+        state_root / observation_dir(), occurrence_key, require_snapshot=_requires_observation(fields),
+    ))
+    failures = set(_recorded_observation_failures(
+        occurrence_key=occurrence_key,
+        fields=fields,
+        observations=(row for row, _ in current),
+    ))
     candidates: dict[str, set[str]] = {}
     counts: dict[str, int] = {}
-    for payload, count in _current_records(state_root / observation_dir(), occurrence_key):
-        if payload.get("occurrence_key") != occurrence_key:
-            continue
+    for payload, count in current:
         candidate = str(payload.get("candidate_id") or "")
         if not _valid_current_observation(payload, occurrence_key):
             suffix = f": candidate={candidate}" if CANDIDATE_ID_RE.fullmatch(candidate) else ""
@@ -89,11 +91,12 @@ def _directory_stamp(directory: Path):
     return meta.st_dev, meta.st_ino, meta.st_mtime_ns, meta.st_ctime_ns
 
 
-def _current_records(directory: Path, occurrence_key: str):
+def _current_records(directory: Path, occurrence_key: str, *, require_snapshot: bool):
     before = _directory_stamp(directory)
     paths = list(directory.glob("*.json"))
     current = SkillHistory.current(paths, occurrence_key)
-    if current is not None:
+    # A legacy ordinal list alone cannot substantiate a recorded observation.
+    if current is not None and (not require_snapshot or current[1] is not None):
         selected, snapshot = current
         observed = [(path, read_json(path), count) for path, count in selected.items()]
         if (before is not None
@@ -107,7 +110,9 @@ def _current_records(directory: Path, occurrence_key: str):
     if before is None or before != _directory_stamp(directory):
         paths = list(directory.glob("*.json"))
     for path in paths:
-        yield read_json(path), 0
+        row = read_json(path)
+        if row.get("occurrence_key") == occurrence_key:
+            yield row, 0
 
 
 def _retrospective_fields(gate_evidence_ledger: dict[str, Any] | None) -> dict[str, Any]:
@@ -146,22 +151,11 @@ def _retrospective_fields(gate_evidence_ledger: dict[str, Any] | None) -> dict[s
 
 
 def _valid_current_observation(payload: dict[str, Any], occurrence_key: str) -> bool:
-    skill_id = str(payload.get("skill_id") or "")
-    signal = str(payload.get("signal") or "")
-    candidate = candidate_id(skill_id, signal) if safe_slug(skill_id) else ""
-    observation = opaque_key(f"{candidate}:{occurrence_key}") if candidate else ""
+    gap_type = str(payload.get("gap_type") or "").strip()
     return (
-        payload.get("schema_version") == SCHEMA_VERSION
-        and payload.get("status") == "observed"
-        and payload.get("privacy") == "safe_slugs_and_opaque_ids_only"
-        and payload.get("occurrence_key") == occurrence_key
-        and normalize_feedback_signal(signal) == signal
-        and payload.get("candidate_id") == candidate
-        and payload.get("observation_id") == observation
-        and (
-            not str(payload.get("gap_type") or "").strip()
-            or safe_slug(str(payload.get("gap_type") or "").strip())
-        )
+        safe_slug(str(payload.get("skill_id") or ""))
+        and (not gap_type or safe_slug(gap_type))
+        and _valid_observation_identity(payload, occurrence_key)
     )
 
 
