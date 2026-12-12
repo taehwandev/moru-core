@@ -37,7 +37,9 @@ def is_node_doc(relative: str) -> bool:
     return len(parts) >= 2 and parts[-2] == "nodes" and relative.endswith(".md")
 
 
-def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[str]) -> list[str]:
+def node_graph_failures(
+    root: Path, docs: Iterable[str], entry_docs: Iterable[str], *, markdown_refs=None,
+) -> list[str]:
     """Return node-contract, dangling-relation, orphan and cycle failures.
 
     ``docs`` is every guidance document under validation, relative to
@@ -56,7 +58,7 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
     referenced: set[str] = set(entry_docs)
 
     nodes = [doc for doc in texts if is_node_doc(doc)]
-    native_refs, anatomy = _probe_raw_document_refs(texts, set(nodes))
+    native_refs, anatomy = _probe_raw_document_refs(texts, set(nodes), markdown_refs)
     for doc, text in texts.items():
         prepared = native_refs.get(doc)
         relations = prepared["relations"] if prepared is not None else frontmatter_relation_raw_refs(text)
@@ -123,7 +125,7 @@ def _graph_batch(batch, indices):
     return rows, facts
 
 
-def _probe_raw_document_refs(texts, nodes):
+def _probe_raw_document_refs(texts, nodes, markdown_refs):
     admitted = iter((doc, text) for doc, text in texts.items() if 0 < len(text) <= 8192)
     found, anatomy = {}, {}
     try_batch = True
@@ -139,6 +141,13 @@ def _probe_raw_document_refs(texts, nodes):
                     anatomy.update((batch[i][0], row) for i, row in zip(indices, facts))
                     continue
                 try_batch = False
+        # Reuse exact inputs only after preserving the original node dispatch.
+        if markdown_refs:
+            found.update((doc, markdown_refs[(doc, text)]) for doc, text in batch
+                         if doc not in nodes and (doc, text) in markdown_refs)
+            batch = [pair for pair in batch if pair[0] not in found]
+            if not batch:
+                continue
         reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
             "texts": [text for _, text in batch],
         })

@@ -1,10 +1,11 @@
 //! owner: bounded, ordered document validation facts for workflow validate.
-//! allowed imports: serde_json and sibling Markdown and removed-option rules.
+//! allowed imports: serde_json and sibling Markdown, reference and removed-option rules.
 //! forbidden imports: filesystem, network, Python, diagnostics and policy mutation.
 //! callers/tests: workflow_validate.py and workflow query dispatch tests below.
 //! verification: Python link delimiters, conditional checks, order and fallback.
 use super::{
-    doc_removed_option, markdown_frontmatter, markdown_local_targets, strict_card_headings,
+    doc_removed_option, markdown_frontmatter, markdown_local_targets, raw_document_refs,
+    strict_card_headings,
 };
 use serde_json::{json, Value};
 
@@ -38,8 +39,22 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
         };
         rows.push(json!([envelope, headings, links, removed]));
     }
-    Some(json!({"rows":rows}))
+    let mut result = json!({"rows":rows});
+    // The graph recognizes references even where local Markdown checks skip
+    // a link. Reuse its text-only parser after the envelope rejected path DTOs.
+    if let Some(mut refs) = raw_document_refs::extract(input) {
+        result["references"] = refs["rows"].take();
+        // An optional projection must not crowd out the original 1 MiB reply.
+        if serde_json::to_vec(&result).ok()?.len() > 1024 * 1024 - 128 {
+            result.as_object_mut()?.remove("references");
+        }
+    }
+    Some(result)
 }
+
+#[cfg(test)]
+#[path = "workflow_markdown_reference_tests.rs"]
+mod reference_tests;
 
 // MARKDOWN_LINK_RE stops at the first closing delimiter in each nonempty field.
 // A failed label consumes only through ']', leaving subsequent labels eligible.

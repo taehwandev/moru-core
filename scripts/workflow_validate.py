@@ -24,7 +24,8 @@ from workflow_common import (
     ROOT,
     SCOPE_CHANGE_LIFECYCLE_COMMANDS,
 )
-from workflow_doc_node_rules import node_graph_failures
+from workflow_doc_graph_refs import _valid_graph_tokens
+from workflow_doc_node_rules import is_node_doc, node_graph_failures
 from workflow_doc_resolution import doc_size
 from workflow_doc_surfaces import load_doc_surface_rules, surface_rule_doc_refs
 from workflow_gate_policy import (
@@ -570,7 +571,10 @@ def validate() -> int:
     bad_card_quality: list[str] = []
     bad_removed_cli_options: list[str] = []
 
-    for path, text, read_errors, frontmatter, headings, links, removed in _markdown_documents(markdown_files):
+    # Local to this validation. The graph independently filters and reads its own inputs.
+    references = {}
+    documents = _markdown_documents(markdown_files, references)
+    for path, text, read_errors, frontmatter, headings, links, removed in documents:
         relative = path.relative_to(ROOT)
         bad_frontmatter.extend(read_errors)
         if text is None:
@@ -607,6 +611,7 @@ def validate() -> int:
         ROOT,
         (path.relative_to(ROOT).as_posix() for path in markdown_files),
         refs,
+        markdown_refs=references,
     )
 
     if missing:
@@ -732,7 +737,7 @@ def _markdown_row(text, row):
     return _valid_removed_lines(text, removed)
 
 
-def _markdown_documents(paths):
+def _markdown_documents(paths, references):
     pending = iter(paths)
     try_batch = True
     while batch := list(islice(pending, 16)):
@@ -745,16 +750,48 @@ def _markdown_documents(paths):
                 reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", {
                     "texts": list(admitted.values()),
                 })
-                rows = reply["rows"] if reply is not None and set(reply) == {"rows"} else None
+                rows = (reply["rows"] if type(reply) is dict
+                        and set(reply) in ({"rows"}, {"rows", "references"}) else None)
                 if (isinstance(rows, list) and len(rows) == len(admitted)
                         and all(_markdown_row(text, row) for text, row in zip(admitted.values(), rows))):
                     prepared = dict(zip(admitted, rows))
+                    _remember_references(references, batch, admitted, reply.get("references"))
                 else:
                     try_batch = False  # Avoid retrying unsupported launchers for every batch.
         fallback = _legacy_markdown_rows([text for i, text in enumerate(texts) if i not in prepared])
         for i, path in enumerate(batch):
             row = prepared[i] if i in prepared else next(fallback)
             yield path, texts[i], errors[i], *row
+
+
+def _remember_references(saved, paths, admitted, rows):
+    if type(rows) is not list or len(rows) != len(admitted):
+        return
+    for (i, text), row in zip(admitted.items(), rows):
+        if len(saved) >= 512:
+            break
+        doc = paths[i].relative_to(ROOT).as_posix()
+        if text and not is_node_doc(doc) and _references_match(text, row):
+            saved[(doc, text)] = row
+
+
+def _references_match(text, row):
+    if not _valid_graph_tokens(row) or sum(map(len, row.values())) > 256:
+        return False
+    # Reject misplaced rows before binding them to a path. The three token
+    # sequences have independent source order and can overlap one another.
+    for tokens in (
+        (raw for _, raw in row["relations"]),
+        (f"`{raw}`" for raw in row["inline"]),
+        (f"]({raw}" for raw in row["links"]),
+    ):
+        start = 0
+        for token in tokens:
+            pos = text.find(token, start)
+            if pos < 0:
+                return False
+            start = pos + len(token)
+    return True
 
 
 def _legacy_markdown_rows(texts):
