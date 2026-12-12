@@ -6,6 +6,189 @@ fn plan_payload(records: Value) -> Value {
                   "statuses":["active","pending","approved"]}})
 }
 
+fn store_packet(records: Value) -> Value {
+    let mut input = plan_payload(records);
+    input["review"]["render_days"] = json!(14);
+    input
+}
+
+fn store_row(id: &str, body: &str, source: &str, day: &str) -> Value {
+    json!({"id":id,"status":"active","scope":"task","body":body,
+        "source":source,"review_on":day})
+}
+
+fn stored(records: Value) -> Value {
+    let result = MemoryConsolidation::store_report(&store_packet(records), &json!(0)).unwrap();
+    result["report"].clone()
+}
+
+#[test]
+fn store_report_empty_scan_exposes_only_decision_buckets_and_counts() {
+    let result = MemoryConsolidation::store_report(&store_packet(json!([])), &json!(2));
+    assert_eq!(
+        result,
+        Some(json!({"report":{
+            "today":"2026-11-16","within_days":14,"unreadable":2,
+            "expired":[],"expiring":[],"unfinished_replacements":[],
+            "duplicate_groups":[],"shared_source_groups":[]
+        }}))
+    );
+}
+
+#[test]
+fn store_report_date_boundaries_keep_each_rows_own_conditions() {
+    let mut expired = store_row("b", "Old", "one", "2026-11-16");
+    expired["applies_when"] = json!("재연결");
+    let mut soon = store_row("a", "Review", "two", "2026-11-30");
+    soon["not_when"] = json!("offline");
+    let report = stored(json!([
+        soon,
+        expired,
+        store_row("c", "Later", "three", "2026-12-01")
+    ]));
+    assert_eq!(report["expired"].as_array().unwrap().len(), 1);
+    assert_eq!(report["expired"][0]["applies_when"], "재연결");
+    assert!(report["expired"][0].get("not_when").is_none());
+    assert_eq!(
+        report["expiring"],
+        json!([{
+            "id":"a","scope":"task","body":"Review","source":"two","review_on":"2026-11-30",
+            "not_when":"offline","reason":"review date within 14 days; renew or retire ahead of time"
+        }])
+    );
+}
+
+#[test]
+fn store_report_zero_day_window_retains_due_today_only() {
+    let mut packet = store_packet(json!([
+        store_row("a", "Due", "one", "2026-11-16"),
+        store_row("b", "Soon", "two", "2026-11-17")
+    ]));
+    packet["review"]["horizon"] = json!("2026-11-16");
+    packet["review"]["render_days"] = json!(0);
+    let result = MemoryConsolidation::store_report(&packet, &json!(0)).unwrap();
+    assert_eq!(result["report"]["within_days"], 0);
+    assert_eq!(result["report"]["expired"][0]["id"], "a");
+    assert_eq!(result["report"]["expiring"], json!([]));
+}
+
+#[test]
+fn store_report_legacy_statuses_are_sorted_and_retired_rows_excluded() {
+    let mut rows = json!([
+        store_row("z", "Late", "one", "2026-11-11"),
+        store_row("x", "Late", "one", "2026-11-12"),
+        store_row("a", "Early", "two", "2026-11-15")
+    ]);
+    rows[0]["status"] = json!("pending");
+    rows[1]["status"] = json!("retired");
+    rows[2]["status"] = json!("approved");
+    let report = stored(rows);
+    let expired = report["expired"].as_array().unwrap();
+    assert_eq!(expired.len(), 2);
+    assert_eq!(expired[0]["id"], "a");
+    assert_eq!(expired[1]["id"], "z");
+    assert_eq!(report["duplicate_groups"], json!([]));
+    assert_eq!(report["shared_source_groups"], json!([]));
+}
+
+#[test]
+fn store_report_scope_bridge_preserves_duplicate_members_by_id() {
+    let mut rows = json!([
+        store_row("c", "Same body", "one", "2027-01-01"),
+        store_row("a", "Same body", "two", "2027-01-01"),
+        store_row("b", "Same body", "three", "2027-01-01")
+    ]);
+    rows[0]["scope"] = json!("docs");
+    rows[0]["not_when"] = json!("published");
+    rows[1]["applies_when"] = json!("draft");
+    rows[2]["scope"] = json!("all");
+    let report = stored(rows);
+    let group = &report["duplicate_groups"][0];
+    assert_eq!(group["ids"], json!(["a", "b", "c"]));
+    assert_eq!(group["records"][0]["applies_when"], "draft");
+    assert!(group["records"][1].get("applies_when").is_none());
+    assert_eq!(group["records"][2]["not_when"], "published");
+    assert_eq!(report["shared_source_groups"], json!([]));
+}
+
+#[test]
+fn store_report_shared_source_normalizes_keys_without_rewriting_citations() {
+    let mut first = store_row("a", "Queue", "docs/design.md", "2027-01-01");
+    first["not_when"] = json!("paused");
+    let second = store_row("b", "Cancel", "DOCS/design.md ", "2027-01-01");
+    let report = stored(json!([second, first]));
+    let group = &report["shared_source_groups"][0];
+    assert_eq!(group["ids"], json!(["a", "b"]));
+    assert_eq!(group["records"][0]["not_when"], "paused");
+    assert_eq!(group["records"][1]["source"], "DOCS/design.md ");
+    assert!(group["records"][1].get("not_when").is_none());
+    assert_eq!(report["duplicate_groups"], json!([]));
+}
+
+#[test]
+fn store_report_unfinished_replacement_projects_only_predecessor_conditions() {
+    let mut old = store_row("a", "Original", "one", "2027-01-01");
+    old["applies_when"] = json!("legacy");
+    let mut new = store_row("b", "Correction", "two", "2027-01-01");
+    new["replaces"] = json!("a");
+    new["not_when"] = json!("migrated");
+    let report = stored(json!([new, old]));
+    let finding = &report["unfinished_replacements"][0];
+    assert_eq!(finding["id"], "a");
+    assert_eq!(finding["replaced_by"], json!(["b"]));
+    assert_eq!(finding["applies_when"], "legacy");
+    assert!(finding.get("not_when").is_none());
+    old["status"] = json!("retired");
+    assert_eq!(
+        stored(json!([old, new]))["unfinished_replacements"],
+        json!([])
+    );
+}
+
+#[test]
+fn store_report_transport_omits_private_metadata_from_all_nested_views() {
+    let mut row = store_row("b", "한글 \"quote\"", "source", "2026-11-16");
+    row["digest"] = json!("internal-marker");
+    row["analysis"] = json!({"inputs":"internal-marker"});
+    row["source_files"] = json!([{"path":"internal-marker"}]);
+    let mut other = row.clone();
+    other["id"] = json!("a");
+    other["replaces"] = json!("b");
+    let report = stored(json!([row, other]));
+    let text = serde_json::to_string(&report).unwrap();
+    assert!(!text.contains("internal-marker"));
+    let decoded: Value = serde_json::from_str(&text).unwrap();
+    for key in [
+        "expired",
+        "duplicate_groups",
+        "shared_source_groups",
+        "unfinished_replacements",
+    ] {
+        assert!(!decoded[key].as_array().unwrap().is_empty());
+    }
+    assert_eq!(decoded["expired"][0]["body"], "한글 \"quote\"");
+}
+
+#[test]
+fn store_report_rejects_incomplete_or_unrecognized_render_profiles() {
+    let mut input = plan_payload(json!([]));
+    assert!(MemoryConsolidation::store_report(&input, &json!(0)).is_none());
+    input["review"]["render_days"] = json!(-1);
+    assert!(MemoryConsolidation::store_report(&input, &json!(0)).is_none());
+    let mut input = store_packet(json!([]));
+    input["unicode"] = json!("unsupported");
+    assert!(MemoryConsolidation::store_report(&input, &json!(0)).is_none());
+}
+
+#[test]
+fn store_report_invalid_late_record_declines_without_partial_findings() {
+    let input = store_packet(json!([
+        store_row("a", "First", "source", "2026-11-16"),
+        store_row("b", "Later", "source", "2026-02-29")
+    ]));
+    assert!(MemoryConsolidation::store_report(&input, &json!(1)).is_none());
+}
+
 #[test]
 fn complete_report_plan_keeps_original_and_live_relative_indices_separate() {
     let input = plan_payload(json!([
