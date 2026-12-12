@@ -92,129 +92,34 @@ mod catalog_projection;
 #[path = "workflow_project_walk.rs"]
 mod project_walk;
 
+#[cfg(test)]
+#[path = "workflow_query_process_tests.rs"]
+mod tests;
+
 const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub(crate) struct WorkflowQueryProcess;
 
 impl WorkflowQueryProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-        if args.len() != 2
-            || !matches!(
-                args[1].to_str(),
-                Some(
-                    "render-text"
-                        | "rank-wikimap"
-                        | "score-offline"
-                        | "index-descriptions"
-                        | "select-offline"
-                        | "extract-offline"
-                        | "merge-concern-boosts"
-                        | "project-wikimap-facets"
-                        | "doc-reading-budget"
-                        | "removed-doc-cli-option"
-                        | "guidance-node-anatomy"
-                        | "guidance-node-cycles"
-                        | "markdown-frontmatter"
-                        | "strict-card-headings"
-                        | "threshold-followup-prose"
-                        | "markdown-local-targets"
-                        | "surface-doc-set-refs"
-                        | "guidance-node-orphans"
-                        | "route-initial-contracts"
-                        | "retrospective-policy"
-                        | "static-spill-label-coverage"
-                        | "raw-document-refs"
-                        | "surface-rules-schema"
-                        | "doc-graph-required-rows"
-                        | "doc-graph-required-walk"
-                        | "doc-modal-digest"
-                        | "doc-first-seen"
-                        | "doc-guidance-batch"
-                        | "catalog-supported-values"
-                        | "catalog-inferred-concern-note"
-                        | "guided-sections-markdown"
-                        | "project-walk-paths"
-                        | "wikimap-index-signature"
-                        | "doc-graph-cache-key"
-                )
-            )
-            || CallbackGuard::root(launcher, "workflow-query-text").is_none()
-        {
+        let [_, operation] = args else {
             return 125;
-        }
-        let mut message = Vec::new();
-        if io::stdin()
-            .take((MAX_MESSAGE + 1) as u64)
-            .read_to_end(&mut message)
-            .is_err()
-            || message.len() > MAX_MESSAGE
-        {
+        };
+        let Some(operation) = operation.to_str() else {
             return 125;
-        }
-        let Some(result) =
-            serde_json::from_slice(&message)
-                .ok()
-                .and_then(|payload| match args[1].to_str()? {
-                    "render-text" => Self::format(&payload).map(|text| json!({"text": text})),
-                    "rank-wikimap" => WikimapRank::rank(&payload),
-                    "score-offline" => {
-                        OfflineScore::batch(&payload).map(|scores| json!({"scores": scores}))
-                    }
-                    "extract-offline" => offline_fields::batch(&payload),
-                    "extract-offline-files" => offline_read::batch(&payload),
-                    "merge-concern-boosts" => {
-                        metadata::WorkflowQueryMetadata::merge_concern_boosts(&payload)
-                            .map(|scores| json!({"scores": scores}))
-                    }
-                    "project-wikimap-facets" => {
-                        metadata::WorkflowQueryMetadata::project_wikimap_facets(&payload)
-                            .map(|slots| json!({"slots": slots}))
-                    }
-                    "doc-reading-budget" => doc_reading_budget::reading_budget(&payload),
-                    "removed-doc-cli-option" => doc_removed_option::removed_cli_option(&payload),
-                    "guidance-node-anatomy" => doc_node_anatomy::validate(&payload),
-                    "guidance-node-anatomy-batch" => node_anatomy_batch::validate(&payload),
-                    "guidance-node-cycles" => doc_node_cycles::validate(&payload),
-                    op @ ("project-walk-paths"
-                    | "wikimap-index-signature"
-                    | "doc-graph-cache-key") => project_walk::probe(op, &payload),
-                    "markdown-frontmatter" => markdown_frontmatter::validate(&payload),
-                    "strict-card-headings" => strict_card_headings::validate(&payload),
-                    "threshold-followup-prose" => threshold_prose::validate(&payload),
-                    "markdown-local-targets" => markdown_local_targets::validate(&payload),
-                    "surface-doc-set-refs" => surface_doc_set_refs::validate(&payload),
-                    "guidance-node-orphans" => doc_node_orphans::validate(&payload),
-                    "route-initial-contracts" => route_initial_contracts::validate(payload),
-                    "retrospective-policy" => retrospective_policy::validate(&payload),
-                    "static-spill-label-coverage" => spill_label_coverage::validate(&payload),
-                    "raw-document-refs" => raw_document_refs::extract(&payload),
-                    "doc-graph-required-rows" => doc_graph_projection::required_rows(&payload),
-                    "doc-graph-required-walk" => raw_document_refs::walk::expand(&payload),
-                    "surface-rules-schema" => surface_rules_schema::validate(&payload),
-                    "kmp-project-nested-layout" => {
-                        kmp_project_layout::has_nested_common_main(&payload)
-                    }
-                    "project-signal-candidates" => project_signal_candidates::candidates(&payload),
-                    "doc-entrypoint-corpus" => entrypoint_corpus::digests(&payload),
-                    "doc-guidance-batch" => guidance_batch::resolve(&payload),
-                    operation @ ("doc-modal-digest" | "doc-first-seen") => {
-                        doc_resolution::resolve(operation, &payload)
-                    }
-                    operation @ ("catalog-supported-values"
-                    | "catalog-inferred-concern-note"
-                    | "guided-sections-markdown") => {
-                        catalog_projection::project(operation, &payload)
-                    }
-                    "select-offline" => {
-                        offline::select(payload).map(|selected| json!({"selected": selected}))
-                    }
-                    "index-descriptions" => payload
-                        .get("text")?
-                        .as_str()
-                        .map(|text| json!({"descriptions": IndexDescriptions::parse(text)})),
-                    _ => None,
-                })
-        else {
+        };
+        let Some(result) = Self::dispatch(operation, || {
+            CallbackGuard::root(launcher, "workflow-query-text")?;
+            let mut message = Vec::new();
+            io::stdin()
+                .take((MAX_MESSAGE + 1) as u64)
+                .read_to_end(&mut message)
+                .ok()?;
+            if message.len() > MAX_MESSAGE {
+                return None;
+            }
+            serde_json::from_slice(&message).ok()
+        }) else {
             return 125;
         };
         let Ok(response) = serde_json::to_vec(&json!({"schema_version": 1, "result": result}))
@@ -225,6 +130,66 @@ impl WorkflowQueryProcess {
             return 125;
         }
         i32::from(io::stdout().write_all(&response).is_err())
+    }
+
+    // Resolve the operation before requesting stdin. Unsupported probes never read a payload.
+    fn dispatch(operation: &str, payload: impl FnOnce() -> Option<Value>) -> Option<Value> {
+        match operation {
+            "render-text" => Self::format(&payload()?).map(|text| json!({"text": text})),
+            "rank-wikimap" => WikimapRank::rank(&payload()?),
+            "score-offline" => {
+                OfflineScore::batch(&payload()?).map(|scores| json!({"scores": scores}))
+            }
+            "extract-offline" => offline_fields::batch(&payload()?),
+            "extract-offline-files" => offline_read::batch(&payload()?),
+            "merge-concern-boosts" => {
+                metadata::WorkflowQueryMetadata::merge_concern_boosts(&payload()?)
+                    .map(|scores| json!({"scores": scores}))
+            }
+            "project-wikimap-facets" => {
+                metadata::WorkflowQueryMetadata::project_wikimap_facets(&payload()?)
+                    .map(|slots| json!({"slots": slots}))
+            }
+            "doc-reading-budget" => doc_reading_budget::reading_budget(&payload()?),
+            "removed-doc-cli-option" => doc_removed_option::removed_cli_option(&payload()?),
+            "guidance-node-anatomy" => doc_node_anatomy::validate(&payload()?),
+            "guidance-node-anatomy-batch" => node_anatomy_batch::validate(&payload()?),
+            "guidance-node-cycles" => doc_node_cycles::validate(&payload()?),
+            op @ ("project-walk-paths" | "wikimap-index-signature" | "doc-graph-cache-key") => {
+                project_walk::probe(op, &payload()?)
+            }
+            "markdown-frontmatter" => markdown_frontmatter::validate(&payload()?),
+            "strict-card-headings" => strict_card_headings::validate(&payload()?),
+            "threshold-followup-prose" => threshold_prose::validate(&payload()?),
+            "markdown-local-targets" => markdown_local_targets::validate(&payload()?),
+            "surface-doc-set-refs" => surface_doc_set_refs::validate(&payload()?),
+            "guidance-node-orphans" => doc_node_orphans::validate(&payload()?),
+            "route-initial-contracts" => route_initial_contracts::validate(payload()?),
+            "retrospective-policy" => retrospective_policy::validate(&payload()?),
+            "static-spill-label-coverage" => spill_label_coverage::validate(&payload()?),
+            "raw-document-refs" => raw_document_refs::extract(&payload()?),
+            "doc-graph-required-rows" => doc_graph_projection::required_rows(&payload()?),
+            "doc-graph-required-walk" => raw_document_refs::walk::expand(&payload()?),
+            "surface-rules-schema" => surface_rules_schema::validate(&payload()?),
+            "kmp-project-nested-layout" => kmp_project_layout::has_nested_common_main(&payload()?),
+            "project-signal-candidates" => project_signal_candidates::candidates(&payload()?),
+            "doc-entrypoint-corpus" => entrypoint_corpus::digests(&payload()?),
+            "doc-guidance-batch" => guidance_batch::resolve(&payload()?),
+            operation @ ("doc-modal-digest" | "doc-first-seen") => {
+                doc_resolution::resolve(operation, &payload()?)
+            }
+            operation @ ("catalog-supported-values"
+            | "catalog-inferred-concern-note"
+            | "guided-sections-markdown") => catalog_projection::project(operation, &payload()?),
+            "select-offline" => {
+                offline::select(payload()?).map(|selected| json!({"selected": selected}))
+            }
+            "index-descriptions" => payload()?
+                .get("text")?
+                .as_str()
+                .map(|text| json!({"descriptions": IndexDescriptions::parse(text)})),
+            _ => None,
+        }
     }
 
     fn format(payload: &Value) -> Option<String> {

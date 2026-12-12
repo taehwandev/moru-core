@@ -1,0 +1,189 @@
+//! owner: workflow query dispatch parity with Python caller fixtures.
+//! allowed imports: parent dispatch, serde_json, std and disposable SmokeWorkspace.
+//! forbidden imports: real checkout state, subprocesses and network.
+//! callers/tests: launcher workflow query tests and the named Python cases below.
+//! verification: ordered replies, bounded reads, unsupported input and fallback.
+use super::WorkflowQueryProcess;
+use crate::smoke_workspace::SmokeWorkspace;
+use serde_json::{json, Value};
+use std::fs;
+
+fn query(operation: &str, payload: Value) -> Option<Value> {
+    WorkflowQueryProcess::dispatch(operation, || Some(payload))
+}
+
+fn scratch() -> SmokeWorkspace {
+    SmokeWorkspace::allocate(&std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
+// test_cache_miss_delegates_read_normalization_hash_and_vote_once
+#[test]
+fn entrypoint_corpus_normalizes_and_votes_once() {
+    let workspace = scratch();
+    let root = workspace.path();
+    let paths: Vec<_> = (0..21)
+        .map(|i| format!("common/skills/{i}/SKILL.md"))
+        .collect();
+    for name in &paths {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            format!("---\nname: {name}\n---\n# {name}\n Template "),
+        )
+        .unwrap();
+    }
+    let last = root.join(&paths[20]);
+    fs::write(&last, "").unwrap();
+    let digest = "5cde0f1298f41f7d1c8b907a36992a7a513225a2615bd6e307bf1a9149b06b40";
+    let mut rows = vec![json!(digest); 20];
+    rows.push(Value::Null);
+    let op = "doc-entrypoint-corpus";
+    let input = json!({"root":root, "paths":paths, "minimum":20});
+    assert_eq!(
+        query(op, input.clone()),
+        Some(json!({"digests":rows, "winner":digest}))
+    );
+    fs::write(last, "# Title\n내용").unwrap();
+    rows[20] = json!(false);
+    assert_eq!(
+        query(op, input),
+        Some(json!({"digests":rows, "winner":null}))
+    );
+    assert!(query(op, json!({"root":root, "paths":["skills/../SKILL.md"]})).is_none());
+}
+
+// test_offline_scanner_passes_admitted_files_and_reopens_only_declined_rows
+#[test]
+fn offline_files_keep_declines_in_source_order() {
+    let workspace = scratch();
+    let root = workspace.path();
+    fs::write(root.join("a.md"), "# A\r\nAlpha").unwrap();
+    fs::write(root.join("c.md"), "# C\nGamma").unwrap();
+    let op = "extract-offline-files";
+    let input = json!({"root":root, "paths":["a.md","b.md","c.md"]});
+    assert_eq!(
+        query(op, input.clone()),
+        Some(json!({
+            "fields":[["A","","Alpha"], null, ["C","","Gamma"]]
+        }))
+    );
+    fs::write(root.join("b.md"), b"Body\xff").unwrap();
+    assert_eq!(query(op, input), Some(json!({"fields":[null,null,null]})));
+    assert!(query(op, json!({"root":root, "paths":["../outside.md"]})).is_none());
+    assert!(
+        WorkflowQueryProcess::dispatch("extract-offline-file", || panic!("read stdin")).is_none()
+    );
+}
+
+// test_decline_or_invalid_candidates_preserve_scan_order_and_boundaries
+#[test]
+fn project_candidates_skip_nested_repos_dependencies_and_deep_files() {
+    let workspace = scratch();
+    let root = workspace.path();
+    for name in [
+        "z.js",
+        "src/z.js",
+        "src/a.js",
+        "project/.git",
+        "project/nested.js",
+        ".cache/a.js",
+        "node_modules/a.js",
+        "src/1/2/3/4/too-deep.js",
+    ] {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "three").unwrap();
+    }
+    let op = "project-signal-candidates";
+    let mut input = json!({"root":root, "patterns":["*.js"], "skip_dirs":["node_modules"],
+        "max_depth":4, "max_files":80});
+    assert_eq!(
+        query(op, input.clone()),
+        Some(json!({"paths":["z.js","src/a.js","src/z.js"]}))
+    );
+    input["patterns"] = json!(["**/*.js"]);
+    assert!(query(op, input).is_none());
+}
+
+// test_nested_kmp_uses_rust_result_and_falls_back_on_decline
+#[test]
+fn kmp_layout_observes_only_bounded_nested_modules() {
+    let workspace = scratch();
+    let root = workspace.path();
+    let op = "kmp-project-nested-layout";
+    let input = json!({"root":root});
+    fs::create_dir_all(root.join("shared/a/b/c/d/e/src/commonMain")).unwrap();
+    assert_eq!(query(op, input.clone()), Some(json!({"found":false})));
+    fs::create_dir_all(root.join("shared/feature/core/src/commonMain")).unwrap();
+    assert_eq!(query(op, input), Some(json!({"found":true})));
+    assert!(query(op, json!({"root":"relative"})).is_none());
+}
+
+// test_node_validator_uses_guarded_probe_contracts_with_fallback
+#[test]
+fn anatomy_batch_preserves_body_offsets_and_contracts() {
+    let op = "guidance-node-anatomy-batch";
+    let header = "---\nuse_when: editing\nskip_when: no target\n---\n\n";
+    let body = "# Node\n\n## Rules\n\n- One rule.\n\n## Verification\n\n- Run a check.\n";
+    let input = json!({"nodes":["# Node\n", format!("{header}{body}")]});
+    assert_eq!(
+        query(op, input),
+        Some(json!({"rows":[
+            [0, {"use_when":false,"skip_when":false,"verification":false,"body_lines":1}],
+            [header.len(), {"use_when":true,"skip_when":true,"verification":true,"body_lines":9}]
+        ]}))
+    );
+    assert!(query(op, json!({"nodes":[body,"한글"]})).is_none());
+}
+
+// test_requires_and_refines_cycle_is_reported_once
+#[test]
+fn dependency_cycle_is_rotated_and_reported_once() {
+    let op = "guidance-node-cycles";
+    let input = json!({"edges":{"a":["c"], "b":["c","c"], "c":["b"]}});
+    assert_eq!(query(op, input), Some(json!({"cycles":[["b","c"]]})));
+    assert!(query(op, json!({"edges":{"a":["b",false]}})).is_none());
+}
+
+// test_required_projection_sends_only_admitted_relation_flags
+#[test]
+fn required_rows_retain_promoting_ordinals() {
+    let op = "doc-graph-required-rows";
+    let input = json!({"promoting":[true,false,true,true]});
+    assert_eq!(query(op, input), Some(json!({"rows":[0,2,3]})));
+    assert!(query(op, json!({"promoting":[true,1]})).is_none());
+}
+
+// test_expanded_docs_keep_first_occurrence_with_exact_fallback
+#[test]
+fn expanded_docs_keep_first_encounter_order() {
+    let op = "doc-first-seen";
+    let input = json!({"ids":[1,0,0,1,0]});
+    assert_eq!(query(op, input), Some(json!({"ids":[1,0]})));
+    assert!(query(op, json!({"ids":[0,2]})).is_none());
+}
+
+// test_surface_doc_set_transport_preserves_unknown_order_and_document_order
+#[test]
+fn missing_doc_sets_retain_duplicate_positions() {
+    let op = "surface-doc-set-refs";
+    let input = json!({"defined":["known"], "references":["missing","known","missing"]});
+    assert_eq!(query(op, input), Some(json!({"unknown":[0,2]})));
+    assert!(query(op, json!({"defined":[], "references":["missing",null]})).is_none());
+}
+
+// test_reading_budget_transport_preserves_boundary_and_order
+#[test]
+fn reading_budget_reports_stable_ties_at_the_limit() {
+    let op = "doc-reading-budget";
+    assert_eq!(
+        query(op, json!({"sizes":[99999]})),
+        Some(json!({"total":99999,"order":[]}))
+    );
+    assert_eq!(
+        query(op, json!({"sizes":[25000,50000,25000]})),
+        Some(json!({"total":100000,"order":[1,0,2]}))
+    );
+    assert!(query(op, json!({"sizes":[50000,-1]})).is_none());
+}
