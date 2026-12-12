@@ -26,14 +26,21 @@ SUMMARY_FOLDERS = {
 
 def skill_learning_summary(root: Path) -> dict[str, int]:
     directory = root / "skill-learning"
+    counts = None
     if directory.is_absolute():
         result = NativeProbe.request("--registry-read-probe", "skill-retention-summary", {
             "directory": str(directory),
         })
         counts = result.get("value") if type(result) is dict else None
-        if (type(counts) is dict and counts.keys() == SUMMARY_FOLDERS.keys()
-                and all(type(count) is int and count >= 0 for count in counts.values())):
-            return {key: counts[key] for key in SUMMARY_FOLDERS}
+    return checked_skill_summary(root, counts)
+
+
+def checked_skill_summary(root: Path, counts: object) -> dict[str, int]:
+    """Validate either native projection and never retry a declined folder scan."""
+    if (type(counts) is dict and counts.keys() == SUMMARY_FOLDERS.keys()
+            and all(type(count) is int and count >= 0 for count in counts.values())):
+        return {key: counts[key] for key in SUMMARY_FOLDERS}
+    directory = root / "skill-learning"
     return {
         key: _json_count(directory / folder) for key, folder in SUMMARY_FOLDERS.items()
     }

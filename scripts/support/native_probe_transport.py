@@ -178,6 +178,7 @@ def _process_environment(protocol, operation):
     }
     isolated_registry = protocol == "--registry-read-probe" and operation in {
         "lesson-summary-records", "lesson-summary-group", "lesson-candidate-snapshot",
+        "lesson-inbox-summary", "skill-retention-summary",
     }
     isolated_memory = protocol == "--memory-probe" and operation in {
         "shared-bucket-recall", "experience-evaluate", "experience-report",

@@ -16,7 +16,7 @@ from agent_block_lessons import (
     recurring_candidates, seen_offset,
 )
 from agent_lesson_store import promote_repaired_candidates, upsert_retrospective_candidate
-from agent_skill_retention import skill_learning_summary
+from agent_skill_retention import checked_skill_summary, skill_learning_summary
 from support.global_state import STATE_HOME_ENV, global_state_dir
 from workflow_common import (
     REPAIR_CYCLE_LIMIT,
@@ -67,12 +67,13 @@ def _lesson_summary(limit: int) -> dict[str, Any]:
         records = {"root": str(root), "limit": limit}
     inbox, native = _summary_parts(root / "lessons" / "inbox", records)
     summary.update(inbox)
-    summary["skill_learning"] = skill_learning_summary(root)
-    if native is not None:
-        summary.update(native)
+    if native is not None and "skill_learning" in native:
+        summary["skill_learning"] = checked_skill_summary(root, native["skill_learning"])
     else:
-        for status in LESSON_STATUSES:
-            summary[status] = _read_lessons(root / "lessons" / status, limit)
+        # Older launchers return just the two lesson lists.
+        summary["skill_learning"] = skill_learning_summary(root)
+    for status in LESSON_STATUSES:
+        summary[status] = native[status] if native is not None else _read_lessons(root / "lessons" / status, limit)
     return summary
 
 
@@ -103,14 +104,16 @@ def _native_summary_parts(inbox: dict | None, records: dict | None) -> tuple[dic
 
 
 def _checked_records(value, limit: int) -> dict | None:
-    if type(value) is not dict or set(value) != set(LESSON_STATUSES):
+    if type(value) is not dict or value.keys() - {"skill_learning"} != set(LESSON_STATUSES):
         return None
-    if any(type(rows) is not list or len(rows) > limit or not all(
-        type(row) is dict and tuple(row) == LESSON_SUMMARY_FIELDS
-        and all(type(field) is str for field in row.values())
-        for row in rows
-    ) for rows in value.values()):
-        return None
+    for status in LESSON_STATUSES:
+        rows = value[status]
+        if type(rows) is not list or len(rows) > limit or not all(
+            type(row) is dict and tuple(row) == LESSON_SUMMARY_FIELDS
+            and all(type(field) is str for field in row.values())
+            for row in rows
+        ):
+            return None
     return value
 
 
