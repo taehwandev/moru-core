@@ -24,7 +24,7 @@ from workflow_common import (
     ROOT,
     SCOPE_CHANGE_LIFECYCLE_COMMANDS,
 )
-from workflow_doc_graph_refs import _valid_graph_tokens
+from workflow_doc_graph_refs import _valid_graph_tokens, frontmatter_relation_raw_refs
 from workflow_doc_node_rules import is_node_doc, node_graph_failures
 from workflow_doc_resolution import doc_size
 from workflow_doc_surfaces import _validation_rules, load_doc_surface_rules, surface_rule_doc_refs
@@ -548,52 +548,51 @@ def _read_markdown(path: Path, relative: Path, failures: list[str]) -> str | Non
 
 
 def _surface_inventory(rules, inventory):
-    """Bind ordered native positions to local paths and diagnostic labels."""
+    """Consume each native position at its first eligible input, including repeated errors."""
     if type(inventory) is not dict or set(inventory) != {"docs", "unknown"}:
         return None
     sets = rules.get("doc_sets")
     sets = sets if type(sets) is dict else {}
     groups = ("doc_sets", "request_intents", "path_surfaces", "project_signals")
     tables = [list(sets.values()), *(rules.get(key) for key in groups[1:])]
-    docs, errors = [], []
-    for field, limit in (("docs", 4096), ("unknown", 2048)):
-        rows = inventory[field]
-        if type(rows) is not list or len(rows) > limit:
-            return None
-        if field == "docs" and not rows and any(tables):
-            return None
-        previous = []
-        for row in rows:
-            if (type(row) is not list or len(row) != 3 or any(type(i) is not int or i < 0 for i in row)
-                    or row <= previous or row[0] >= len(groups)):
-                return None
-            previous = row
-            group, index, item = row
-            table = tables[group]
-            if type(table) is not list or index >= len(table):
-                return None
-            rule = table[index]
-            if group == 0:
-                if field == "unknown":
-                    return None
-                values = rule
-            elif type(rule) is dict:
-                values = rule.get("docs" if field == "docs" else "doc_sets")
-            else:
-                return None
-            if type(values) is not list or item >= len(values):
-                return None
-            value = values[item]
-            if type(value) is not str or not value.strip():
-                return None
-            if field == "docs":
-                docs.append(value)
-            elif value not in sets:
-                label = rule.get("name") or groups[group]
-                errors.append(f"{label} references unknown doc_set `{value}`")
-            else:
-                return None
-    return (docs, errors) if len(set(docs)) == len(docs) else None
+    positions, unknown = inventory["docs"], inventory["unknown"]
+    if (type(positions) is not list or len(positions) > 4096 or (not positions and any(tables))
+            or type(unknown) is not list or len(unknown) > 2048):
+        return None
+    docs, errors = {}, []
+    for group, table in enumerate(tables):
+        if type(table) is not list:
+            continue
+        for index, rule in enumerate(table):
+            if group and type(rule) is not dict:
+                continue
+            values = rule.get("docs") if group else rule
+            if type(values) is list:
+                for item, value in enumerate(values):
+                    if type(value) is not str or not value.strip() or value in docs:
+                        continue
+                    if not _at_position(positions, len(docs), group, index, item):
+                        return None
+                    docs[value] = None
+            names = rule.get("doc_sets") if group else None
+            if type(names) is list:
+                for item, name in enumerate(names):
+                    if type(name) is not str or not name.strip() or name in sets:
+                        continue
+                    if not _at_position(unknown, len(errors), group, index, item):
+                        return None
+                    label = rule.get("name") or groups[group]
+                    errors.append(f"{label} references unknown doc_set `{name}`")
+    if len(docs) != len(positions) or len(errors) != len(unknown):
+        return None
+    return list(docs), errors
+
+
+def _at_position(rows, cursor, group, index, item):
+    if cursor >= len(rows):
+        return False
+    row = rows[cursor]
+    return type(row) is list and row == [group, index, item] and all(type(i) is int for i in row)
 
 
 def validate() -> int:
@@ -827,10 +826,13 @@ def _remember_references(saved, paths, admitted, rows):
 def _references_match(text, row):
     if not _valid_graph_tokens(row) or sum(map(len, row.values())) > 256:
         return False
-    # Reject misplaced rows before binding them to a path. The three token
-    # sequences have independent source order and can overlap one another.
+    # A path can occur in prose or under a different relation. Check the short
+    # header only when it could contain a document or the reply claims it does.
+    if row["relations"] or (text.startswith("---\n") and text.find(".md", 4, text.find("\n---", 4)) >= 0):
+        if [tuple(pair) for pair in row["relations"]] != frontmatter_relation_raw_refs(text):
+            return False
+    # Inline references and links have independent source order and can overlap.
     for tokens in (
-        (raw for _, raw in row["relations"]),
         (f"`{raw}`" for raw in row["inline"]),
         (f"]({raw}" for raw in row["links"]),
     ):

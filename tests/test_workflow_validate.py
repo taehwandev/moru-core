@@ -35,6 +35,47 @@ class ReadingBudgetTests(unittest.TestCase):
 
 
 class DocValidationTransportTests(unittest.TestCase):
+    def test_surface_inventory_cannot_drop_a_document_or_unknown_set(self):
+        rules = {
+            "doc_sets": {"known": ["a.md", "a.md", " ", "missing.md"]},
+            "request_intents": [None, {"docs": ["a.md", "b.md"], "doc_sets": ["bad", "known", "bad"]}],
+        }
+        docs = [[0, 0, 0], [0, 0, 3], [1, 1, 1]]
+        unknown = [[1, 1, 0], [1, 1, 2]]
+        with patch.object(workflow_validate.NativeProbe, "request") as probe:
+            self.assertEqual(workflow_validate._surface_inventory(rules, {"docs": docs, "unknown": unknown}),
+                             (["a.md", "missing.md", "b.md"], ["request_intents references unknown doc_set `bad`"] * 2))
+            for positions, errors in (
+                (docs[:1] + docs[2:], unknown), (docs[:-1], unknown), (docs, []),
+                (docs, unknown[:1]), ([[0, 0, 1], *docs[1:]], unknown), ([[False, 0, 0], *docs[1:]], unknown),
+            ):
+                with self.subTest(docs=positions, unknown=errors):
+                    self.assertIsNone(workflow_validate._surface_inventory(
+                        rules, {"docs": positions, "unknown": errors}))
+            probe.assert_not_called()
+
+    def test_markdown_reference_reuse_requires_exact_header_relations(self):
+        text = "---\nrequired_docs: gone.md\n - x.md\nrefines: gone.md\n---\nBody mentions y.md"
+        relations = [["frontmatter:requires", "gone.md"], ["frontmatter:requires", "x.md"],
+                     ["frontmatter:refines", "gone.md"]]
+        path = workflow_validate.ROOT / "guide.md"
+        with patch.object(workflow_validate.NativeProbe, "request") as probe:
+            for supplied in (relations, [], relations[:-1], [["frontmatter:related", "gone.md"], *relations[1:]],
+                             [*relations, ["frontmatter:verified_by", "y.md"]]):
+                with self.subTest(relations=supplied):
+                    row = {"relations": supplied, "inline": [], "links": []}
+                    saved = {}
+                    workflow_validate._remember_references(saved, [path], {0: text}, [row])
+                    self.assertEqual(saved, {("guide.md", text): row} if supplied == relations else {})
+            probe.assert_not_called()
+
+    def test_plain_header_keeps_cached_body_links_without_reparsing(self):
+        text = "---\nstatus: stable\n---\n[guide](guide.md#start)"
+        row = {"relations": [], "inline": [], "links": ["guide.md"]}
+        with patch.object(workflow_validate, "frontmatter_relation_raw_refs") as parse:
+            self.assertTrue(workflow_validate._references_match(text, row))
+            parse.assert_not_called()
+
     def test_surface_schema_probe_preserves_loader_errors_and_numeric_versions(self):
         fixtures = [
             ([], "not_object", "must contain a JSON object"),
