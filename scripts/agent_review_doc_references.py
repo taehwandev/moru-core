@@ -155,26 +155,30 @@ def doc_reference_failures(
     Moru's card convention. Link and removal checks remain active everywhere.
     """
 
-    failures: list[str] = []
-    failures.extend(_broken_link_failures(project, changed_markdown))
-    if require_moru_frontmatter:
-        failures.extend(_frontmatter_failures(project, changed_markdown))
+    failures = _changed_document_failures(project, changed_markdown, require_moru_frontmatter)
     failures.extend(
         _orphaned_reference_failures(project, removed_paths, tracked_markdown)
     )
     return failures
 
 
-def _broken_link_failures(project: Path, changed: list[str]) -> list[str]:
+def _changed_document_failures(project: Path, changed: list[str], check_headers: bool) -> list[str]:
     broken: list[str] = []
     unreadable: list[str] = []
-    texts = _native_link_texts(project, changed)
-    for relative, text in zip(changed, texts):
+    header_errors: list[str] = []
+    records: list[tuple[str, dict[str, str] | None]] = []
+    selected = [check_headers and not path.startswith(VENDORED_TREES) for path in changed]
+    texts, headers = _native_documents(project, changed, selected)
+    for relative, text, header, selected_header in zip(changed, texts, headers, selected):
         path = project / relative
         text, error = _read(path) if text is None else (text, None)
         if error is not None:
             unreadable.append(f"{relative} ({error})")
+            if selected_header:
+                header_errors.append(unreadable[-1])
             continue
+        if selected_header:
+            records.append((relative, _header_values(text, header)))
         for target in MARKDOWN_LINK.findall(text):
             if target.startswith(EXTERNAL_LINK):
                 continue
@@ -201,53 +205,67 @@ def _broken_link_failures(project: Path, changed: list[str]) -> list[str]:
             + ". Fix the reference or restore the target; a reference that "
             "resolved when it was written is how a reader learns it moved."
         )
+    if check_headers:
+        failures.extend(_frontmatter_failures(records, header_errors))
     return failures
 
 
-def _native_link_texts(project: Path, paths: list[str]) -> list[str | None]:
-    if not paths or not NativeProbe.available():
-        return [None] * len(paths)
-    root = str(project.absolute())
-    if len(paths) == 1:
-        reply = NativeProbe.request(
-            "--review-packet-probe", "doc-reference-read", {"root": root, "relative": paths[0]},
-        )
-        text = reply.get("text") if reply is not None else None
-        return [text if type(text) is str else None]
-    if len(paths) <= 64:
-        reply = NativeProbe.request(
-            "--review-packet-probe", "doc-reference-read-batch", {"root": root, "paths": paths},
-        )
-        texts = reply.get("texts") if reply is not None else None
-        if (type(texts) is list and len(texts) == len(paths)
-                and all(text is None or type(text) is str for text in texts)):
-            return texts
-    return [None] * len(paths)
+def _native_documents(project: Path, paths: list[str], selected: list[bool]):
+    fallback = [None] * len(paths)
+    if not 1 <= len(paths) <= 64 or not NativeProbe.available():
+        return fallback, fallback
+    single = len(paths) == 1
+    operation = "doc-reference-read" if single else "doc-reference-read-batch"
+    payload = {"relative": paths[0]} if single else {"paths": paths}
+    if any(selected):
+        payload["headers"] = selected
+    reply = NativeProbe.request("--review-packet-probe", operation, {"root": str(project.absolute()), **payload})
+    if not isinstance(reply, dict):
+        return fallback, fallback
+    texts = [reply.get("text")] if single else reply.get("texts")
+    if (type(texts) is not list or len(texts) != len(paths)
+            or any(text is not None and type(text) is not str for text in texts)):
+        return fallback, fallback
+    headers = reply.get("headers")
+    if type(headers) is not list or len(headers) != len(paths):
+        headers = fallback
+    return texts, [header if text is not None else None for text, header in zip(texts, headers)]
 
 
-def _frontmatter_failures(project: Path, changed: list[str]) -> list[str]:
+def _header_values(text: str, spans: object) -> dict[str, str] | None:
+    # Native byte offsets are string offsets only for the admitted ASCII header.
+    if type(spans) is list and len(spans) == len(REQUIRED_FRONTMATTER_KEYS) and text.startswith("---\n"):
+        end = text.find("\n---\n", 4)
+        if end >= 4 and text[:end].isascii():
+            values = {}
+            for key, span in zip(REQUIRED_FRONTMATTER_KEYS, spans):
+                if span is None:
+                    continue
+                if (type(span) is not list or len(span) != 2 or any(type(n) is not int for n in span)
+                        or not 4 <= span[0] <= span[1] <= end):
+                    break
+                start, stop = span
+                line = text.rfind("\n", 0, start) + 1
+                entry = FRONTMATTER_ENTRY.match(text[line:text.index("\n", line)])
+                if (not entry or entry.group(1) != key
+                        or entry.group(2).strip().strip("\"'") != text[start:stop]):
+                    break
+                values[key] = text[start:stop]
+            else:
+                return values
+    match = FRONTMATTER.match(text)
+    if match is None:
+        return None
+    values = {}
+    for line in match.group(1).splitlines():
+        entry = FRONTMATTER_ENTRY.match(line)
+        if entry and entry.group(1) in REQUIRED_FRONTMATTER_KEYS:
+            values[entry.group(1)] = entry.group(2).strip().strip("\"'")
+    return values
+
+
+def _frontmatter_failures(records, unreadable: list[str]) -> list[str]:
     missing: list[str] = []
-    unreadable: list[str] = []
-    records: list[tuple[str, dict[str, str] | None]] = []
-    for relative in changed:
-        if relative.startswith(VENDORED_TREES):
-            continue
-        text, error = _read(project / relative)
-        if error is not None:
-            unreadable.append(f"{relative} ({error})")
-            continue
-        match = FRONTMATTER.match(text)
-        if match is None:
-            records.append((relative, None))
-            continue
-        # A key with nothing after the colon satisfied "the key is present" and
-        # told the reader nothing, so the value has to be there too.
-        values = {}
-        for line in match.group(1).splitlines():
-            entry = FRONTMATTER_ENTRY.match(line)
-            if entry and entry.group(1) in REQUIRED_FRONTMATTER_KEYS:
-                values[entry.group(1)] = entry.group(2).strip().strip("\"'")
-        records.append((relative, values))
     issues = iter(_frontmatter_issues([values for _, values in records if values is not None]))
     for relative, values in records:
         if values is None:

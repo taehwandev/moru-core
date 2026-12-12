@@ -1,4 +1,4 @@
-//! owner: bounded changed Markdown reads for link validation.
+//! owner: bounded changed Markdown reads for link and frontmatter validation.
 //! allowed imports: stdlib, libc and JSON. forbidden imports: writes, Git and gates.
 //! callers/tests: agent_review_doc_references.py; test_agent_review_doc_references.py.
 //! verification: confined reads with Python fallback for unsupported inputs and errors.
@@ -22,30 +22,87 @@ const SAFE_FLAGS: libc::c_int =
 
 pub(crate) fn project(input: Value, batch: bool) -> Option<Value> {
     let root = Path::new(input.get("root")?.as_str()?);
-    if batch {
-        return project_batch(root, input.get("paths")?.as_array()?);
-    }
-    let relative = input.get("relative")?.as_str()?;
-    read(root, relative, MAX_BYTES).map(|text| json!({"text": text}))
-}
-
-fn project_batch(root: &Path, paths: &[Value]) -> Option<Value> {
+    let paths = if batch {
+        input.get("paths")?.as_array()?.as_slice()
+    } else {
+        std::slice::from_ref(input.get("relative")?)
+    };
     if !root.is_absolute() || paths.len() > MAX_BATCH_PATHS {
         return None;
+    }
+    let selection = input.get("headers");
+    if let Some(mask) = selection {
+        let mask = mask.as_array()?;
+        if mask.len() != paths.len() || !mask.iter().all(Value::is_boolean) {
+            return None;
+        }
     }
     // In the worst case each source byte takes six JSON wire bytes.
     let mut remaining = MAX_BYTES;
     let mut texts = Vec::with_capacity(paths.len());
-    for path in paths {
+    let mut headers = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
         let path = path.as_str()?;
         let text = read(root, path, remaining);
         if let Some(value) = &text {
             remaining -= value.len() as u64;
         }
+        if let Some(mask) = selection {
+            headers.push(if mask[index].as_bool()? {
+                text.as_deref().and_then(header_spans)
+            } else {
+                None
+            });
+        }
         texts.push(text);
     }
-    Some(json!({"texts": texts}))
+    let mut result = if batch {
+        json!({"texts": texts})
+    } else {
+        json!({"text": texts.pop()??})
+    };
+    if selection.is_some() {
+        result["headers"] = json!(headers);
+    }
+    Some(result)
 }
+
+// Return only spans into the text already needed by the link checker. Python
+// handles other whitespace and Unicode splitlines semantics on the same read.
+fn header_spans(text: &str) -> Option<[Option<(usize, usize)>; 3]> {
+    let (header, _) = text.strip_prefix("---\n")?.split_once("\n---\n")?;
+    if !header.is_ascii()
+        || header
+            .bytes()
+            .any(|b| b.is_ascii_control() && !matches!(b, b'\n' | b'\t'))
+    {
+        return None;
+    }
+    let mut fields = [None; 3];
+    let mut start = 4;
+    for line in header.split('\n') {
+        let end = start + line.len();
+        start = end + 1;
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let field = match name.trim_end() {
+            "keyflow_id" => 0,
+            "status" => 1,
+            "type" => 2,
+            _ => continue,
+        };
+        let value = value.trim_start().trim_start_matches(['"', '\'']);
+        let offset = end - value.len();
+        let length = value.trim_end().trim_end_matches(['"', '\'']).len();
+        fields[field] = Some((offset, offset + length));
+    }
+    Some(fields)
+}
+
+#[cfg(test)]
+#[path = "doc_reference_header_tests.rs"]
+mod header_tests;
 
 fn read(root: &Path, relative: &str, max_bytes: u64) -> Option<String> {
     if !root.is_absolute() || !relative.ends_with(".md") {
