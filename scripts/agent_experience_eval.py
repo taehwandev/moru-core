@@ -238,17 +238,21 @@ def _metrics_response(result, count):
     return None
 
 
+def _recall_input(engine, cases, records, observed_on):
+    return {
+        "unicode": unicodedata.unidata_version, "today": observed_on.isoformat(),
+        "records": records, "cases": cases,
+        "limits": {"items": engine.MAX_RECALL_ITEMS, "chars": engine.MAX_RECALL_CHARS,
+                   "previous": engine.MAX_PREVIOUS_CHARS},
+    }
+
+
 def _native_recall_metrics(engine, cases, records, *, prepare_on=None):
     from support.native_probe_transport import NativeProbe
 
     observed_on = date.today() if prepare_on is None else prepare_on
     operation = "experience-recall-metrics" if prepare_on is None else "experience-evaluate"
-    result = NativeProbe.request("--memory-probe", operation, {
-        "unicode": unicodedata.unidata_version, "today": observed_on.isoformat(),
-        "records": records, "cases": cases,
-        "limits": {"items": engine.MAX_RECALL_ITEMS, "chars": engine.MAX_RECALL_CHARS,
-                   "previous": engine.MAX_PREVIOUS_CHARS},
-    })
+    result = NativeProbe.request("--memory-probe", operation, _recall_input(engine, cases, records, observed_on))
     # The reference takes a fresh local date at each rank/render boundary.
     if date.today() != observed_on:
         return None
@@ -297,6 +301,22 @@ def _report_text(report: dict) -> str:
     return json.dumps(report, ensure_ascii=False, indent=2)
 
 
+def _native_report(engine, fixture, path: Path) -> str | None:
+    from support.native_probe_transport import NativeProbe
+
+    today = date.today()
+    result = NativeProbe.request("--memory-probe", "experience-report", {
+        "evaluation": _recall_input(engine, fixture["cases"], fixture["records"], today),
+        "fixture": str(path),
+    })
+    if (date.today() == today and type(result) is dict and set(result) == {"text", "case_count", "evaluation_date"}
+            and result["evaluation_date"] == today.isoformat()
+            and type(result["case_count"]) is int and result["case_count"] == len(fixture["cases"])
+            and type(result["text"]) is str and result["text"]):
+        return result["text"]
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", type=Path, default=SCRIPTS)
@@ -305,6 +325,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         fixture = load_fixture(args.fixture, native=args.engine_root == SCRIPTS)
         engine = load_engine(args.engine_root)
+        if args.engine_root == SCRIPTS:
+            text = _native_report(engine, fixture, args.fixture)
+            if text is not None:
+                print(text)
+                return 0
         report = evaluate(engine, fixture, SCRIPTS.parent, native=args.engine_root.resolve() == SCRIPTS)
         report["inputs"] = _input_provenance(args.engine_root / "agent_project_memory.py", args.fixture)
         print(_report_text(report))

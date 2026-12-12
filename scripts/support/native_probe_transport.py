@@ -176,7 +176,7 @@ def _process_environment(protocol, operation):
         "lesson-summary-records", "lesson-summary-group", "lesson-candidate-snapshot",
     }
     isolated_memory = protocol == "--memory-probe" and operation in {
-        "shared-bucket-recall", "experience-evaluate",
+        "shared-bucket-recall", "experience-evaluate", "experience-report",
     }
     isolated_cards = (protocol, operation) == ("--cards-probe", "resume-menu")
     if (

@@ -96,18 +96,38 @@ impl ExperienceCli {
         if local_date()? != today {
             return None;
         }
+        let mut output = Self::assemble(root, fixture_path, &today, report)?;
+        output.push('\n');
+        Some(output)
+    }
+
+    pub(super) fn complete(root: &Path, mut payload: Value) -> Option<Value> {
+        if payload.as_object()?.len() != 2 {
+            return None;
+        }
+        let evaluation = payload.get_mut("evaluation")?.take();
+        let today = evaluation.get("today")?.as_str()?.to_owned();
+        let fixture = Path::new(payload.get("fixture")?.as_str()?);
+        let report = Self::evaluate(evaluation)?;
+        let count = report.get("case_count")?.as_u64()?;
+        let text = Self::assemble(root, fixture, &today, report)?;
+        Some(json!({"text": text, "case_count": count, "evaluation_date": today}))
+    }
+
+    fn assemble(root: &Path, fixture_path: &Path, today: &str, report: Value) -> Option<String> {
         let mut result = json!({
             "schema_version": 1, "synthetic": true, "evaluation_date": today,
             "measurement": MEASUREMENT,
         });
-        result.as_object_mut()?.extend(report.as_object()?.clone());
+        let Value::Object(fields) = report else {
+            return None;
+        };
+        result.as_object_mut()?.extend(fields);
         result["inputs"] = json!({
             "engine": provenance(&root.join(ENGINE))?,
             "fixture": provenance(fixture_path)?,
         });
-        let mut output = OverheadReportText::json(&result)?;
-        output.push('\n');
-        Some(output)
+        OverheadReportText::json(&result)
     }
 
     pub(super) fn evaluate(mut payload: Value) -> Option<Value> {

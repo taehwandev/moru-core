@@ -19,8 +19,6 @@ pub(crate) mod context_bundle_cli;
 mod context_bundle_compile;
 #[path = "context_bundle_reads.rs"]
 mod context_bundle_reads;
-#[path = "memory_local_date.rs"]
-mod memory_local_date;
 #[path = "memory_experience.rs"]
 mod experience;
 #[path = "memory_experience_cli.rs"]
@@ -29,18 +27,26 @@ pub(crate) mod experience_cli;
 mod experience_fixture;
 #[path = "memory_experience_records.rs"]
 mod experience_records;
+#[cfg(test)]
+#[path = "memory_experience_tests.rs"]
+mod experience_tests;
+#[path = "memory_local_date.rs"]
+mod memory_local_date;
 
-#[path = "memory_store_profiles.rs"]
-mod store_profiles;
 #[path = "shared_bucket_recall.rs"]
 mod shared_bucket_recall;
+#[path = "memory_store_profiles.rs"]
+mod store_profiles;
 
 pub(crate) struct MemoryProcess;
 impl MemoryProcess {
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
-        if args.len() != 2 || CallbackGuard::root(launcher, "memory-probe").is_none() {
+        if args.len() != 2 {
             return 125;
         }
+        let Some(root) = CallbackGuard::root(launcher, "memory-probe") else {
+            return 125;
+        };
         let Some(operation) = args[1].to_str() else {
             return 125;
         };
@@ -70,6 +76,8 @@ impl MemoryProcess {
                     experience::ExperienceMetrics::evaluate(&payload)
                 } else if operation == "experience-evaluate" {
                     experience_cli::ExperienceCli::evaluate(payload)
+                } else if operation == "experience-report" {
+                    experience_cli::ExperienceCli::complete(&root, payload)
                 } else if operation == "experience-recall-metrics" {
                     experience::ExperienceMetrics::recall(&payload)
                 } else if operation == "experience-fixture" {
