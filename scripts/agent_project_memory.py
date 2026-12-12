@@ -758,9 +758,14 @@ def _cli_recall(project, args):
     from support.native_memory import store_profile
     selected = None
     if SCOPE_RE.fullmatch(args.scope):
+        render = (_default_context_encoder()
+                  and _context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"]))
         selected = store_profile("recall", store_dir(project),
             scope=args.scope, today=date.today().isoformat(),
-            context=" ".join((args.request, args.target_summary, *args.target_path)))
+            context=" ".join((args.request, args.target_summary, *args.target_path)),
+            **({"render": True} if render else {}))
+        if render and type(selected) is str:
+            return selected
     if (type(selected) is dict and set(selected) == {"items"} and type(selected["items"]) is list
             and all(type(item) is list and len(item) == 2 and all(type(part) is dict for part in item)
                     for item in selected["items"])):
@@ -831,7 +836,8 @@ def _main(argv: list[str] | None = None) -> int:
         elif args.command == "history":
             from support.native_memory import store_items
             result = store_items("history", _record_path(project, args.id).parent,
-                record_id=args.id, fields=_HISTORY_FIELDS)
+                record_id=args.id, fields=_HISTORY_FIELDS,
+                **({"render": True} if _default_context_encoder() else {}))
             if result is None:
                 result = _history(project, args.id)
         elif args.command == "consolidate":
@@ -847,7 +853,10 @@ def _main(argv: list[str] | None = None) -> int:
             result = _cli_recall(project, args)
     except (OSError, ValueError) as error:
         parser.exit(2, f"project memory: {error}\n")
-    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    if args.command in {"history", "recall"} and type(result) is str:
+        print(result)
+    else:
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0
 
 

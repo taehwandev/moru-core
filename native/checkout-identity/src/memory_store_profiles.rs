@@ -31,15 +31,59 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
     }
     fields.insert("records".into(), records);
     match operation {
-        "store-recall" => recall(&payload),
+        "store-recall" | "store-history" => listing(operation, payload),
         "store-analysis" => shortlist(
             &payload,
             MemoryAnalysis::evaluate("analysis-recall", &payload)?,
         ),
-        "store-history" => history(&payload),
         "store-consolidate" => MemoryConsolidation::store_report(&payload, scan.get("unreadable")?),
         _ => None,
     }
+}
+
+fn listing(operation: &str, mut payload: Value) -> Option<Value> {
+    let render = match payload.as_object_mut()?.remove("render") {
+        Some(Value::Bool(true)) => true,
+        None => false,
+        _ => return None,
+    };
+    let result = match operation {
+        "store-recall" => recall(&payload)?,
+        "store-history" => history(&payload)?,
+        _ => return None,
+    };
+    if render {
+        if let Some(text) = command_text(operation, result.get("items")?) {
+            return Some(json!({"text":text}));
+        }
+    }
+    Some(result)
+}
+
+fn command_text(operation: &str, items: &Value) -> Option<String> {
+    let text = if operation == "store-recall" {
+        let pairs = items.as_array()?;
+        // Preserve the entire ordered source-status batch and its shared cache.
+        if pairs
+            .iter()
+            .any(|pair| pair[0].get("source_files").is_some())
+        {
+            return None;
+        }
+        let mut merged = Vec::with_capacity(pairs.len());
+        for pair in pairs {
+            let mut record = pair[0].clone();
+            record.as_object_mut()?.extend(pair[1].as_object()?.clone());
+            merged.push(record);
+        }
+        MemoryJson::command_output(&Value::Array(merged))?
+    } else {
+        MemoryJson::command_output(items)?
+    };
+    // Escaping the inner JSON can exceed the one-MiB response limit even
+    // when the original rows fit. Keep the rows instead of rescanning.
+    let escapes = text.bytes().filter(|&b| matches!(b, b'"' | b'\\')).count();
+    (text.len() + escapes + 64 <= 1024 * 1024).then_some(text)
 }
 
 fn shortlist(payload: &Value, selection: Value) -> Option<Value> {
@@ -116,3 +160,7 @@ fn history(payload: &Value) -> Option<Value> {
         .collect::<Option<Vec<_>>>()?;
     Some(json!({"items":items}))
 }
+
+#[cfg(test)]
+#[path = "memory_store_listing_tests.rs"]
+mod listing_tests;

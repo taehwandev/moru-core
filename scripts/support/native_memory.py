@@ -4,6 +4,7 @@ Owner: NativeMemory. Allowed: stdlib/NativeProbe. Forbidden: ranking, store
 reads/writes, providers. Callers/tests: project-memory recall, native oracles.
 """
 from datetime import date
+import json
 from pathlib import Path
 import unicodedata
 
@@ -126,13 +127,31 @@ def store_profile(operation, path, **fields):
     if type(path) is not type(Path()):
         return None
     try:
-        return NativeProbe.request("--memory-probe", "store-" + operation,
+        result = NativeProbe.request("--memory-probe", "store-" + operation,
             {"unicode": unicodedata.unidata_version, "path": str(path), **fields})
     except (OSError, ValueError, RuntimeError):
         return None
+    if type(result) is not dict:
+        return None
+    if operation in ("recall", "history") and fields.get("render") is True and set(result) == {"text"}:
+        text = result["text"]
+        if type(text) is not str or "\n" in text or "\r" in text:
+            return None
+        try:
+            rows = json.loads(text)
+        except (ValueError, RecursionError):
+            return None
+        if (type(rows) is list and (operation == "recall" or rows)
+                and all(type(row) is dict and type(row.get("id")) is str
+                        and (operation != "recall" or "source_files" not in row) for row in rows)):
+            return text
+        return None
+    return result
 
 def store_items(operation, path, **fields):
     result = store_profile(operation, path, **fields)
+    if operation == "history" and fields.get("render") is True and type(result) is str:
+        return result
     if (type(result) is dict and set(result) == {"items"} and type(result["items"]) is list
             and all(type(item) is dict and type(item.get("id")) is str for item in result["items"])):
         return result["items"]

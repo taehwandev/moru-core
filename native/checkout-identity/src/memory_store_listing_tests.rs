@@ -1,0 +1,163 @@
+//! owner: memory CLI listing parity; allowed imports: store profiles, Unicode contract, JSON;
+//! forbidden imports: stores, writes, Git, providers; callers/tests: MemoryProcess listing tests;
+//! verification: project memory, applicability, history and source-batch Python oracles.
+use super::listing;
+use crate::memory_terms::MemoryTerms;
+use serde_json::{json, Value};
+
+fn row(id: &str, body: &str) -> Value {
+    json!({"id":id, "body":body, "source":"note", "scope":"task",
+        "status":"active", "review_on":"2027-01-01"})
+}
+
+fn query(records: Value, context: &str) -> Value {
+    json!({"unicode":MemoryTerms::version(), "today":"2026-10-01", "scope":"task",
+        "records":records, "context":context, "render":true})
+}
+
+fn chain(records: Value, start: &str) -> Value {
+    json!({"unicode":MemoryTerms::version(), "record_id":start, "records":records,
+        "fields":["id","status","body","source","created_at","retired_at",
+            "replaces","applies_when","not_when"], "render":true})
+}
+
+fn rendered(operation: &str, input: Value) -> Value {
+    let result = listing(operation, input).unwrap();
+    serde_json::from_str(result["text"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn recall_emits_sorted_python_json_with_unicode_and_nested_metadata() {
+    let mut record = row("a", "한글 \"quote\" \\ 🚀");
+    record["extra"] = json!({"z": false, "a":[null, 1]});
+    let result = listing("store-recall", query(json!([record]), "")).unwrap();
+    assert_eq!(
+        result["text"],
+        concat!(
+            r#"[{"body": "한글 \"quote\" \\ 🚀", "extra": {"a": [null, 1], "z": false}, "#,
+            r#""id": "a", "review_on": "2027-01-01", "scope": "task", "source": "note", "status": "active"}]"#
+        )
+    );
+}
+
+#[test]
+fn recall_replaces_stale_previous_field_and_clips_by_character() {
+    let old = row("old", &"한".repeat(161));
+    let mut new = row("new", "corrected");
+    new["replaces"] = json!("old");
+    new["previously"] = json!("stale");
+    let result = rendered("store-recall", query(json!([old, new]), ""));
+    assert_eq!(result.as_array().unwrap().len(), 1);
+    assert_eq!(result[0]["id"], "new");
+    assert_eq!(
+        result[0]["previously"],
+        json!(format!("{}…", "한".repeat(159)))
+    );
+}
+
+#[test]
+fn retired_successor_does_not_resurrect_superseded_advice() {
+    let mut new = row("new", "correction");
+    new["replaces"] = json!("old");
+    new["status"] = json!("retired");
+    let input = query(json!([row("old", "legacy_fuse"), new]), "legacy_fuse");
+    assert_eq!(listing("store-recall", input), Some(json!({"text":"[]"})));
+}
+
+#[test]
+fn only_positive_condition_terms_can_retrieve_a_lesson() {
+    let mut record = row("a", "inspect producer");
+    record["applies_when"] = json!("duplicate delivery");
+    record["not_when"] = json!("billing invoices");
+    let records = json!([record]);
+    let miss = query(records.clone(), "billing invoices");
+    assert_eq!(rendered("store-recall", miss), json!([]));
+    let found = rendered("store-recall", query(records, "duplicate delivery"));
+    assert_eq!(found[0]["not_when"], "billing invoices");
+}
+
+#[test]
+fn mixed_sources_preserve_all_pairs_for_ordered_python_verification() {
+    let mut sourced = row("b", "billing");
+    sourced["source_files"] = json!([{"path":"check.py", "blob":"a".repeat(40)}]);
+    let plain = row("a", "reconnect");
+    let records = json!([sourced, plain]);
+    let result = listing("store-recall", query(records.clone(), "")).unwrap();
+    assert_eq!(result, json!({"items":[[plain,{}],[sourced,{}]]}));
+    let found = rendered("store-recall", query(records, "reconnect"));
+    assert_eq!(found, json!([plain]));
+}
+
+#[test]
+fn unsupported_float_and_large_escaped_outputs_reuse_original_pairs() {
+    for metadata in [json!(1.25), json!("\\".repeat(270_000))] {
+        let mut record = row("a", "text");
+        record["metadata"] = metadata;
+        let result = listing("store-recall", query(json!([record]), "")).unwrap();
+        assert_eq!(result, json!({"items":[[record,{}]]}));
+    }
+}
+
+#[test]
+fn history_from_any_member_preserves_conditions_and_hides_internal_fields() {
+    let mut old = row("a", "first");
+    old["status"] = json!("retired");
+    old["replaced_by"] = json!("b");
+    let mut new = row("b", "next");
+    new["replaces"] = json!("a");
+    new["applies_when"] = json!("delay");
+    new["not_when"] = json!("offline");
+    new["digest"] = json!("private");
+    for start in ["a", "b"] {
+        let history = rendered("store-history", chain(json!([old, new]), start));
+        assert_eq!(
+            history,
+            json!([
+                {"id":"b","status":"active","body":"next","source":"note",
+                 "replaces":"a","applies_when":"delay","not_when":"offline"},
+                {"id":"a","status":"retired","body":"first","source":"note"}
+            ])
+        );
+    }
+}
+
+#[test]
+fn history_follows_durable_successor_until_an_explicit_dangling_link() {
+    let mut records = json!([{"id":"a"},{"id":"b","replaces":"a"},{"id":"c","replaces":"b"}]);
+    let all = rendered("store-history", chain(records.clone(), "a"));
+    assert_eq!(all, json!([records[2], records[1], records[0]]));
+    records[1]["replaced_by"] = json!("missing");
+    let broken = rendered("store-history", chain(records, "a"));
+    assert_eq!(broken, json!([{"id":"b","replaces":"a"},{"id":"a"}]));
+}
+
+#[test]
+fn history_caps_the_newest_twenty_and_terminates_cycles() {
+    let rows: Vec<_> = (1..=22)
+        .map(|n| {
+            json!({
+                "id":n.to_string(), "replaces":(n-1).to_string()
+            })
+        })
+        .collect();
+    let records = rendered("store-history", chain(json!(rows), "1"));
+    assert_eq!(records.as_array().unwrap().len(), 20);
+    assert_eq!(records[0]["id"], "22");
+    assert_eq!(records[19]["id"], "3");
+    let cycle = json!([{"id":"a","replaces":"b"},{"id":"b","replaces":"a"}]);
+    let history = rendered("store-history", chain(cycle, "a"));
+    assert_eq!(history.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn history_keeps_legacy_items_and_declines_invalid_render_flags_or_missing_ids() {
+    let mut input = chain(json!([{"id":"a"}]), "a");
+    input.as_object_mut().unwrap().remove("render");
+    assert_eq!(
+        listing("store-history", input.clone()),
+        Some(json!({"items":[{"id":"a"}]}))
+    );
+    input["render"] = json!(1);
+    assert!(listing("store-history", input).is_none());
+    assert!(listing("store-history", chain(json!([]), "missing")).is_none());
+}
