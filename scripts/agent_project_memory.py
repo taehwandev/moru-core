@@ -522,17 +522,26 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
     binding = _analysis_binding(question, context)
     if binding is None:
         raise ValueError("analysis recall requires a question and context")
-    candidates = _analysis_selection(project, scope, binding)
+    from support import native_memory_analysis as owner
+    from support.native_memory import store_items
+    if (_context_bound(_analysis_selection, _ANALYSIS_SELECTION_BINDING)
+            and _context_bound(store_items, owner._STORE_ITEMS_BINDING)
+            and _context_bound(owner.project_output, owner._OUTPUT_BINDING)
+            and _context_bound(owner.NativeMemoryAnalysis._request, owner._CAPTURE_BINDINGS["_request"])
+            and APPLICABILITY_FIELDS is _CONTEXT_APPLICABILITY and _default_context_encoder()):
+        candidates, projected = _analysis_read(project, scope, binding, output=True)
+    else:
+        candidates, projected = _analysis_selection(project, scope, binding), None
     if not candidates:
         return []
     try:
         inputs = EvidenceInputs.capture(project.resolve(), [])
     except (OSError, ValueError, RuntimeError):
         return []  # Unavailable inputs never mean unchanged inputs.
-    projected = None
-    if APPLICABILITY_FIELDS is _CONTEXT_APPLICABILITY and _default_context_encoder():
-        from support.native_memory_analysis import project_output
-        projected = project_output(candidates)
+    if APPLICABILITY_FIELDS is not _CONTEXT_APPLICABILITY or not _default_context_encoder():
+        projected = None
+    elif projected is None:
+        projected = owner.project_output(candidates)
     result, used, blobs = [], 2, {}
     for index, record in enumerate(candidates):
         if record["analysis"]["inputs"] != inputs or _source_status(project, record, blobs).get("source_status") != "unchanged":
@@ -559,6 +568,10 @@ def _analysis_output_reference(record):
 
 
 def _analysis_selection(project, scope, binding):
+    return _analysis_read(project, scope, binding, output=False)[0]
+
+
+def _analysis_read(project, scope, binding, *, output):
     trusted = (date is _CONTEXT_DATE and SCOPE_RE is _CONTEXT_SCOPE
                and RECALLABLE_STATUSES is _ANALYSIS_SELECTION_STATUSES
                and all(_context_bound(globals().get(name), mark)
@@ -566,21 +579,26 @@ def _analysis_selection(project, scope, binding):
     if trusted and type(scope) is str and SCOPE_RE.fullmatch(scope):
         from support.native_memory import store_items
         if _context_bound(scan_records, _STORE_SCAN_BINDING):
-            selected = store_items("analysis", store_dir(project),
-                scope=scope, today=date.today().isoformat(), binding=binding)
+            if output:
+                from support.native_memory_analysis import store_output
+                selected, rows = store_output(store_dir(project), scope, date.today(), binding)
+            else:
+                selected = store_items("analysis", store_dir(project),
+                    scope=scope, today=date.today().isoformat(), binding=binding)
+                rows = None
             if selected is not None:
-                return selected
+                return selected, rows
         from support.native_memory_analysis import NativeMemoryAnalysis
         today = date.today()
         records = scan_records(project)[0]
         selected, attempted = NativeMemoryAnalysis.shortlist(scope, today, records, binding)
         if selected is not None:
-            return selected
+            return selected, None
         if attempted:
             ranked = _recall_reference(scope, today, records)
-            return _analysis_candidates_reference(scope, binding, ranked)
-        return _analysis_candidates(scope, binding, _recall(project, scope, today=today, records=records))
-    return _analysis_candidates(scope, binding, _recall(project, scope))
+            return _analysis_candidates_reference(scope, binding, ranked), None
+        return _analysis_candidates(scope, binding, _recall(project, scope, today=today, records=records)), None
+    return _analysis_candidates(scope, binding, _recall(project, scope)), None
 
 
 def _previously(record: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> dict[str, str]:
@@ -750,6 +768,7 @@ _CONTEXT_ENCODER_BINDINGS = {name:_context_binding(getattr(_CONTEXT_ENCODER, nam
 _CONTEXT_BINDINGS = {name:_context_binding(globals()[name])
                      for name in ("_recall", "_previously", "_source_status")}
 _ANALYSIS_SELECTION_STATUSES = RECALLABLE_STATUSES
+_ANALYSIS_SELECTION_BINDING = _context_binding(_analysis_selection)
 _ANALYSIS_SELECTION_BINDINGS = {name:_context_binding(globals()[name]) for name in
     ("_recall", "_recall_reference", "_analysis_candidates", "_analysis_candidates_reference", "_terms", "_relevance")}
 

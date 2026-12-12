@@ -1,0 +1,135 @@
+//! owner: analysis read parity; allowed imports: store profile, Unicode contract, JSON;
+//! forbidden imports: real stores, Git, snapshots, providers; callers/tests: MemoryProcess;
+//! verification: selection and analysis output expectations from the Python memory tests.
+use super::analysis;
+use crate::memory_terms::MemoryTerms;
+use serde_json::{json, Value};
+
+fn candidate(id: &str) -> Value {
+    json!({"id":id, "scope":"analysis", "status":"active", "review_on":"2099-01-01",
+        "body":"answer", "digest":"d", "source":"checked",
+        "analysis":{"question":"Q", "context":"C", "inputs":"snapshot"},
+        "source_files":[{"path":"target.py", "blob":"a".repeat(40)}]})
+}
+
+fn packet(records: Value) -> Value {
+    json!({"unicode":MemoryTerms::version(), "today":"2026-11-15", "scope":"analysis",
+        "binding":{"question":"Q","context":"C"}, "records":records, "output":true})
+}
+
+#[test]
+fn projection_retains_evidence_only_in_the_original_candidates() {
+    let row = candidate("a");
+    let result = analysis(packet(json!([row]))).unwrap();
+    assert_eq!(result["items"][0], row);
+    assert_eq!(
+        result["rows"][0],
+        json!({"item":{
+        "id":"a", "digest":"d", "body":"answer", "source":"checked",
+        "analysis_status":"candidate_only"
+    }, "size":102})
+    );
+}
+
+#[test]
+fn size_counts_unicode_and_json_escapes_with_both_conditions() {
+    let mut row = candidate("a");
+    row["body"] = json!("한글😀\n\"\\");
+    row["applies_when"] = json!("condition");
+    row["not_when"] = json!("except");
+    let result = analysis(packet(json!([row]))).unwrap();
+    let projection = &result["rows"][0];
+    assert_eq!(projection["size"], 156);
+    assert_eq!(projection["item"]["applies_when"], "condition");
+    assert_eq!(projection["item"]["not_when"], "except");
+}
+
+#[test]
+fn ranked_positions_keep_each_body_with_its_own_snapshot() {
+    let mut first = candidate("a");
+    first["analysis"]["inputs"] = json!("older");
+    first["body"] = json!("original");
+    let result = analysis(packet(json!([candidate("z"), first, candidate("a")]))).unwrap();
+    assert_eq!(result["items"][0]["analysis"]["inputs"], "older");
+    assert_eq!(result["rows"][0]["item"]["body"], "original");
+    assert_eq!(result["rows"][1]["item"]["body"], "answer");
+    assert_eq!(result["items"][2]["id"], "z");
+    assert_eq!(result["rows"][2]["item"]["id"], "z");
+}
+
+#[test]
+fn exact_analysis_identity_excludes_general_scope_case_and_context_mismatches() {
+    let mut general = candidate("all");
+    general["scope"] = json!("all");
+    let mut case = candidate("case");
+    case["analysis"]["question"] = json!("q");
+    let mut context = candidate("ctx");
+    context["analysis"]["context"] = json!("other");
+    let result = analysis(packet(json!([general, case, context]))).unwrap();
+    assert_eq!(result, json!({"items":[], "rows":[]}));
+}
+
+#[test]
+fn interrupted_replacement_stays_hidden_after_successor_retires() {
+    let mut new = candidate("new");
+    new["replaces"] = json!("old");
+    new["status"] = json!("retired");
+    let result = analysis(packet(json!([candidate("old"), new]))).unwrap();
+    assert_eq!(result, json!({"items":[], "rows":[]}));
+}
+
+#[test]
+fn review_boundary_precedes_projection_and_legacy_pending_remains_eligible() {
+    let mut expired = candidate("expired");
+    expired["review_on"] = json!("2026-11-15");
+    let mut pending = candidate("pending");
+    pending["status"] = json!("pending");
+    let result = analysis(packet(json!([expired, pending]))).unwrap();
+    assert_eq!(result["items"], json!([pending]));
+    assert_eq!(result["rows"][0]["item"]["id"], "pending");
+}
+
+#[test]
+fn all_candidates_survive_until_python_checks_sources_and_budget() {
+    let rows: Vec<_> = (0..6)
+        .map(|idx| {
+            let mut row = candidate(&idx.to_string());
+            row["body"] = json!("x".repeat(500));
+            row
+        })
+        .collect();
+    let result = analysis(packet(json!(rows))).unwrap();
+    assert_eq!(result["items"], json!(rows));
+    assert_eq!(result["rows"].as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn projection_decline_preserves_entire_selection_for_python() {
+    let mut invalid = candidate("b");
+    invalid["digest"] = Value::Null;
+    let rows = json!([candidate("a"), invalid]);
+    assert_eq!(analysis(packet(rows.clone())), Some(json!({"items":rows})));
+}
+
+#[test]
+fn response_limit_drops_only_projection_without_reselecting() {
+    let mut row = candidate("a");
+    row["body"] = json!("x".repeat(500));
+    row["extra"] = json!("x".repeat(1024 * 1024 - 1100));
+    let result = analysis(packet(json!([row]))).unwrap();
+    assert!(result.get("rows").is_none());
+    assert_eq!(result["items"][0], row);
+    assert!(serde_json::to_vec(&result).unwrap().len() + 64 <= 1024 * 1024);
+}
+
+#[test]
+fn optional_output_keeps_the_legacy_contract_and_rejects_numeric_flags() {
+    let mut input = packet(json!([candidate("a")]));
+    input.as_object_mut().unwrap().remove("output");
+    assert_eq!(
+        analysis(input.clone()),
+        Some(json!({"items":[candidate("a")]}))
+    );
+    input["output"] = json!(1);
+    assert!(analysis(input).is_none());
+}

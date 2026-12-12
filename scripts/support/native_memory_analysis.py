@@ -7,7 +7,7 @@ import unicodedata
 from datetime import date
 from types import FunctionType
 
-from support.native_memory import NativeMemory
+from support.native_memory import NativeMemory, store_items as _store_items
 from support.native_probe_transport import NativeProbe
 
 
@@ -126,6 +126,33 @@ def project_output(records):
     except (OSError, ValueError, RuntimeError):
         return None
     packet = NativeMemoryAnalysis._request("analysis-output", {"records": records})
+    return _output_rows(packet, records)
+
+
+def store_output(path, scope, today, binding):
+    from support.native_memory import store_profile
+
+    packet = store_profile("analysis", path, scope=scope, today=today.isoformat(),
+                           binding=binding, output=True)
+    if type(packet) is not dict or set(packet) not in ({"items"}, {"items", "rows"}):
+        return None, None
+    records = packet["items"]
+    if type(records) is not list or any(
+            type(item) is not dict or type(item.get("id")) is not str
+            or type(item.get("analysis")) is not dict or type(item["analysis"].get("inputs")) is not str
+            for item in records):
+        return None, None
+    rows = _output_rows(packet, records)
+    if rows is not None:
+        for row, record in zip(rows, records):
+            if row["size"] == 0 or any(
+                    row["item"].get(key) != record.get(key)
+                    for key in ("id", "digest", "body", "source", "applies_when", "not_when")):
+                return records, None
+    return records, rows
+
+
+def _output_rows(packet, records):
     rows = packet.get("rows") if type(packet) is dict else None
     if type(rows) is not list or len(rows) != len(records):
         return None
@@ -140,6 +167,10 @@ def project_output(records):
             return None
     return rows
 
+_OUTPUT_BINDING = (project_output, project_output.__code__, project_output.__defaults__, {})
+_STORE_ITEMS_BINDING = ((_store_items, _store_items.__code__, _store_items.__defaults__, {})
+                        if type(_store_items) is FunctionType and _store_items.__module__ == "support.native_memory"
+                        else (None, None, None, {}))
 _SHORTLIST_RECALL = NativeMemory.recall, getattr(NativeMemory.recall, "__code__", None)
 _SHORTLIST_CANDIDATES = NativeMemoryAnalysis.candidates, NativeMemoryAnalysis.candidates.__code__
 _CAPTURE_BINDINGS = {name:(func,func.__code__,func.__defaults__,dict(func.__kwdefaults__ or {}))

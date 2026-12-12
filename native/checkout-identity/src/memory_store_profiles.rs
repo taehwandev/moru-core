@@ -32,13 +32,36 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
     fields.insert("records".into(), records);
     match operation {
         "store-recall" | "store-history" => listing(operation, payload),
-        "store-analysis" => shortlist(
-            &payload,
-            MemoryAnalysis::evaluate("analysis-recall", &payload)?,
-        ),
+        "store-analysis" => analysis(payload),
         "store-consolidate" => MemoryConsolidation::store_report(&payload, scan.get("unreadable")?),
         _ => None,
     }
+}
+
+fn analysis(mut payload: Value) -> Option<Value> {
+    let output = match payload.as_object_mut()?.remove("output") {
+        Some(Value::Bool(true)) => true,
+        None => false,
+        _ => return None,
+    };
+    let selection = MemoryAnalysis::evaluate("analysis-recall", &payload)?;
+    let mut result = shortlist(&payload, selection)?;
+    if output {
+        // Keep the original records for Python's workspace and source checks.
+        let mut selected = json!({"unicode":payload.get("unicode")?});
+        selected["records"] = result.get_mut("items")?.take();
+        let projected = MemoryAnalysis::evaluate("analysis-output", &selected);
+        result["items"] = selected.get_mut("records")?.take();
+        if let Some(mut projected) = projected {
+            result["rows"] = projected.get_mut("rows")?.take();
+            // Leave room for the private envelope. A large combined response
+            // can still reuse this selection via the separate output probe.
+            if serde_json::to_vec(&result).ok()?.len() + 64 > 1024 * 1024 {
+                result.as_object_mut()?.remove("rows");
+            }
+        }
+    }
+    Some(result)
 }
 
 fn listing(operation: &str, mut payload: Value) -> Option<Value> {
@@ -161,6 +184,9 @@ fn history(payload: &Value) -> Option<Value> {
     Some(json!({"items":items}))
 }
 
+#[cfg(test)]
+#[path = "memory_store_analysis_tests.rs"]
+mod analysis_tests;
 #[cfg(test)]
 #[path = "memory_store_listing_tests.rs"]
 mod listing_tests;
