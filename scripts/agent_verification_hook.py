@@ -163,12 +163,12 @@ def _snapshot(preflight, candidate):
     return record
 
 
-def unittest_command(args) -> list[str]:
+def unittest_command(args, *, native_discovery: bool = True) -> list[str]:
     directory = (args.project / args.test_directory).resolve()
     pattern = args.test_pattern
     selectors = getattr(args, 'test_selector', [])
     project = args.project.resolve()
-    discovery_checked = not selectors and type(pattern) is str and _native_selection_valid(
+    discovery_checked = native_discovery and not selectors and type(pattern) is str and _native_selection_valid(
         "unittest-discovery-validate", {"project": str(project), "directory": str(directory), "pattern": pattern})
     if not discovery_checked and (not directory.is_relative_to(project) or not directory.is_dir()):
         raise ValueError("test directory must exist inside the project")

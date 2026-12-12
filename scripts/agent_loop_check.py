@@ -37,8 +37,10 @@ class LoopCheck:
 
     def validate(self, inputs: LoopInputs) -> None:
         """Reject unusable immutable selections before enrolling their contract."""
-        self._commands(1)
-        if not all(self._validate_selection(inputs).values()):
+        # Keep Python's directory, glob and interpreter diagnostics before
+        # asking one probe to inventory both patterns together.
+        self._commands(1, native_discovery=False)
+        if not all(_verification_selection(self, inputs, deadline=None).values()):
             raise ValueError("both loop selections require frozen Python test files")
 
     def run(self, inputs: LoopInputs, timeout: float) -> dict:
@@ -76,14 +78,15 @@ class LoopCheck:
             if descriptor is not None:
                 os.close(descriptor)
 
-    def _commands(self, timeout: float) -> dict:
+    def _commands(self, timeout: float, *, native_discovery: bool = True) -> dict:
         directory = self.config.get("directory")
         if (not isinstance(directory, str) or not directory
                 or Path(directory).is_absolute() or ".." in Path(directory).parts):
             raise ValueError("loop test directory must be project-relative")
         return {kind: unittest_command(SimpleNamespace(
             project=self.project, test_directory=directory,
-            test_pattern=self.config.get(f"{kind}_pattern"), verify_timeout=timeout))
+            test_pattern=self.config.get(f"{kind}_pattern"), verify_timeout=timeout),
+            native_discovery=native_discovery)
             for kind in ("regression", "goal")}
 
     def _validate_selection(self, inputs: LoopInputs) -> dict:
@@ -139,16 +142,19 @@ class LoopCheck:
         return {"exit": code, "tests": count, "passed": code == 0 and passed and count > 0}
 
 
-def _verification_selection(checker: LoopCheck, inputs: LoopInputs, deadline: float) -> dict:
-    # The default probe timeout must fit inside the shared check deadline.
-    if inputs.project == checker.project and deadline - monotonic() > 10 and NativeProbe.available():
+def _verification_selection(checker: LoopCheck, inputs: LoopInputs, deadline: float | None) -> dict:
+    # Only enrollment has no shared execution deadline.
+    if (inputs.project == checker.project and (deadline is None or deadline - monotonic() > 10)
+            and NativeProbe.available()):
         result = NativeProbe.request("--completion-probe", "loop-frozen-verifier-selection", {
             "project": str(checker.project), "directory": checker.config["directory"],
             "regression_pattern": checker.config["regression_pattern"],
             "goal_pattern": checker.config["goal_pattern"], "verifiers": inputs.verifiers,
         })
-        if (result is not None and set(result) == {"regression", "goal"}
-                and all(type(count) is int and 0 <= count <= len(inputs.verifiers) for count in result.values())):
+        if (type(result) is dict and set(result) == {"regression", "goal"}
+                and all(type(count) is int and 0 <= count <= len(inputs.verifiers) for count in result.values())
+                and (checker.config["regression_pattern"] != checker.config["goal_pattern"]
+                     or result["regression"] == result["goal"])):
             return result
     return checker._validate_selection(inputs)
 
