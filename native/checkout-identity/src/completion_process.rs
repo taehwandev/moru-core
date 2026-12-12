@@ -516,6 +516,7 @@ impl CompletionProcess {
                 | "page-verify-citation-flags"
                 | "page-verify-blocking-flags"
                 | "page-verify-screenshot-sample"
+                | "page-verify-evidence-view"
                 | "page-verify-timeline-text"
                 | "page-verify-code-citation-flags"
                 | "page-verify-checklist-items"

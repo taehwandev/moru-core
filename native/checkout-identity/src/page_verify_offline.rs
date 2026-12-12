@@ -14,6 +14,7 @@ mod citation;
 mod code_citation;
 mod combine;
 mod effect_summary;
+mod evidence_view;
 mod feedback;
 pub(crate) mod floor;
 mod input_reach;
@@ -29,6 +30,8 @@ mod unverified_report;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;
 
 type Row = Map<String, Value>;
 
@@ -42,6 +45,7 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             return projection::render(operation, payload);
         }
         "page-verify-screenshot-sample" => return screenshot_sample::sample(input),
+        "page-verify-evidence-view" => return evidence_view::prepare(input),
         "page-verify-failure-lines" => {
             let message = match (input.len(), input.get("message")) {
                 (1, None) => None,

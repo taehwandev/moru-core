@@ -108,6 +108,10 @@ def _native_sample_indices(steps: list[dict], limit: int) -> list[int] | None:
     return None
 
 
+def _timeline_rows(samples: list[dict]) -> list[dict]:
+    return [{"seconds": f"{sample['t']}", "text": sample.get("text")} for sample in samples]
+
+
 def timeline_text(evidence: dict) -> str:
     """The page's text samples, keeping only the ones where it changed (digits included), capped."""
 
@@ -115,7 +119,7 @@ def timeline_text(evidence: dict) -> str:
     if (type(samples) is list and 0 < len(samples) <= 4096 and NativeProbe.available()
             and all(type(sample) is dict and "t" in sample for sample in samples)):
         native = NativeProbe.request("--completion-probe", "page-verify-timeline-text", {
-            "samples": [{"seconds": f"{sample['t']}", "text": sample.get("text")} for sample in samples],
+            "samples": _timeline_rows(samples),
         })
         if isinstance(native, dict) and set(native) == {"text"} and type(native["text"]) is str:
             return native["text"]
@@ -127,21 +131,26 @@ def timeline_text(evidence: dict) -> str:
     return "\n".join(spread(lines, 70)) or "(none)"
 
 
+def _step_rows(steps: list[dict]) -> list[dict] | None:
+    rows = []
+    for step in steps:
+        if type(step) is not dict:
+            return None
+        label, seconds, text = step.get("label"), step.get("seconds"), step.get("text", "")
+        if type(label) is not str or type(seconds) not in (int, float) or type(text) is not str:
+            return None
+        overflow = step.get("overflowX") if label.startswith("mobile-") else None
+        if label.startswith("mobile-") and type(overflow) not in (int, float):
+            return None
+        rows.append({"label": label, "seconds": str(seconds), "text": text,
+                     "overflow": None if overflow is None else str(overflow)})
+    return rows
+
+
 def observation_step_text(steps: list[dict]) -> str:
     if type(steps) is list and 0 < len(steps) <= 1024 and NativeProbe.available():
-        rows = []
-        for step in steps:
-            if type(step) is not dict:
-                break
-            label, seconds, text = step.get("label"), step.get("seconds"), step.get("text", "")
-            if type(label) is not str or type(seconds) not in (int, float) or type(text) is not str:
-                break
-            overflow = step.get("overflowX") if label.startswith("mobile-") else None
-            if label.startswith("mobile-") and type(overflow) not in (int, float):
-                break
-            rows.append({"label": label, "seconds": str(seconds), "text": text,
-                         "overflow": None if overflow is None else str(overflow)})
-        else:
+        rows = _step_rows(steps)
+        if rows is not None:
             native = native_projection("page-verify-step-text", rows)
             if native is not None:
                 return native
@@ -150,6 +159,33 @@ def observation_step_text(steps: list[dict]) -> str:
         + (f" [overflowX={step['overflowX']}]" if step['label'].startswith("mobile-") else "")
         for step in steps
     )
+
+
+def _native_evidence_view(steps: list[dict], evidence: dict, include_images: bool) -> tuple[str, list[dict]] | None:
+    """Batch step text with timeline or frame selection. All image bytes stay in Python."""
+    samples = evidence.get("timeline") or []
+    if (type(steps) is not list or not 0 < len(steps) <= 1024
+            or type(samples) is not list or len(samples) > 4096
+            or not (samples or (include_images and len(steps) > MAX_IMAGES))
+            or not NativeProbe.available()):
+        return None
+    rows = _step_rows(steps)
+    if rows is None or not all(type(sample) is dict and "t" in sample for sample in samples):
+        return None
+    result = NativeProbe.request("--completion-probe", "page-verify-evidence-view", {
+        "steps": rows, "samples": _timeline_rows(samples), "include_images": include_images,
+        "limit": MAX_IMAGES, "late_limit": LATE_IMAGES,
+    })
+    if type(result) is not dict or set(result) != {"text", "indices"}:
+        return None
+    text, indices = result["text"], result["indices"]
+    if (type(text) is not str or not text.startswith("- ") or "\nTIMELINE:\n" not in text
+            or type(indices) is not list or len(indices) > MAX_IMAGES
+            or not all(type(i) is int and 0 <= i < len(steps) for i in indices)
+            or indices != sorted(set(indices)) or bool(indices) != include_images
+            or (include_images and len(steps) <= MAX_IMAGES and len(indices) != len(steps))):
+        return None
+    return text, [steps[i] for i in indices]
 
 
 def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[dict] | None:
@@ -180,18 +216,23 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
 
 def judge_loaded(items: list[dict], evidence: dict, images: dict[str, str], *, ask=chat) -> list[dict]:
     steps = evidence.get("steps", [])
+    include_images = any("screenshots" in i.get("evidence", []) for i in items)
+    view = _native_evidence_view(steps, evidence, include_images)
+    if view is None:
+        step_text = observation_step_text(steps) + "\nTIMELINE:\n" + timeline_text(evidence)
+        selected = select_steps(steps) if include_images else []
+    else:
+        step_text, selected = view
     text = JUDGE_PROMPT.format(
         items=json.dumps([{k: i[k] for k in ("id", "claim", "phase", "evidence")} for i in items], indent=1),
         console=json.dumps(evidence.get("consoleErrors", [])),
         failed=json.dumps([r for r in evidence.get("failedRequests", []) if "favicon" not in r.get("url", "")]),
         primary=json.dumps(evidence.get("primaryAction")),
-        steps=observation_step_text(steps)
-        + "\nTIMELINE:\n" + timeline_text(evidence))
+        steps=step_text)
     content: list[dict] = [{"type": "text", "text": text}]
-    if any("screenshots" in i.get("evidence", []) for i in items):
-        for step in select_steps(steps):
-            content.append({"type": "text", "text": f"Screenshot: {step['label']}"})
-            content.append(image_part(images[step["screenshot"]]))
+    for step in selected:
+        content.append({"type": "text", "text": f"Screenshot: {step['label']}"})
+        content.append(image_part(images[step["screenshot"]]))
     reply = ask(JUDGE_MODEL, content, max_tokens=4000)
     labels = [step["label"] for step in steps]
     has_timeline = bool(evidence.get("timeline"))

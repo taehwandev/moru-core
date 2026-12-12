@@ -1,0 +1,51 @@
+//! owner: captured step, timeline and frame selection batch;
+//! allowed imports: JSON, collections and pure offline page projections;
+//! forbidden imports: browser, filesystem, provider, network and image data;
+//! callers/tests: judge_loaded through the guarded completion probe and view_tests;
+//! verification: text parity, frame order, sample limits and duplicate-label fallback.
+
+use super::{projection, screenshot_sample, timeline, Row};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+
+pub(super) fn prepare(input: &Row) -> Option<Value> {
+    let steps = input.get("steps")?.as_array()?;
+    let samples = input.get("samples")?.as_array()?;
+    if input.len() != 5 || steps.is_empty() || steps.len() > 1024 || samples.len() > 4096 {
+        return None;
+    }
+    let indices = frames(input, steps)?;
+    let rendered = projection::render("page-verify-step-text", &json!({"rows": steps}))?;
+    let text = rendered.get("text")?.as_str()?;
+    let timeline = timeline::render(samples)?;
+    let changes = timeline.get("text")?.as_str()?;
+    Some(json!({"text":format!("{text}\nTIMELINE:\n{changes}"), "indices":indices}))
+}
+
+fn frames(input: &Row, steps: &[Value]) -> Option<Vec<usize>> {
+    let limit = input.get("limit")?.as_u64()?;
+    let late_limit = input.get("late_limit")?.as_u64()?;
+    if !(1..=1024).contains(&limit) || !(2..=64).contains(&late_limit) {
+        return None;
+    }
+    if !input.get("include_images")?.as_bool()? {
+        return Some(Vec::new());
+    }
+    if steps.len() <= limit as usize {
+        return Some((0..steps.len()).collect());
+    }
+    // Only Python has the full rows needed to compare same-label steps for equality.
+    let mut labels = HashSet::new();
+    for step in steps {
+        if !labels.insert(step.get("label")?.as_str()?) {
+            return None;
+        }
+    }
+    let request = json!({"steps": steps, "limit": limit, "late_limit": late_limit});
+    let mut selected = screenshot_sample::sample(request.as_object()?)?;
+    let mut indices: Vec<usize> =
+        serde_json::from_value(selected.get_mut("indices")?.take()).ok()?;
+    indices.sort_unstable();
+    indices.truncate(limit as usize);
+    Some(indices)
+}

@@ -114,7 +114,7 @@ def _process_environment(protocol, operation):
         "page-verify-basic-round",
         "page-verify-settle-input-items", "page-verify-combine-verdicts",
         "page-verify-citation-flags", "page-verify-blocking-flags",
-        "page-verify-screenshot-sample",
+        "page-verify-screenshot-sample", "page-verify-evidence-view",
         "page-verify-timeline-text", "page-verify-code-citation-flags",
         "page-verify-checklist-items", "page-verify-observer-error",
         "page-verify-answers", "page-verify-shell-scope", "page-verify-output",
