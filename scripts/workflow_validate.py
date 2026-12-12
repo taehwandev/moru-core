@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from itertools import islice
 import sys
@@ -188,7 +189,8 @@ def validate_route_contracts() -> list[str]:
             failures.append(f"{command}: finish hook must be required")
         if command in RETROSPECTIVE_CHECK_COMMANDS:
             invalid = native["retrospective"] if native is not None else None
-            failures.extend(_retrospective_policy_failures(command, route, hook_required, invalid))
+            threshold = native.get("threshold") if native is not None else None
+            failures.extend(_retrospective_policy_failures(command, route, hook_required, invalid, threshold))
         if not review_matches:
             failures.append(
                 f"{command}: review hook required state must be {expected_review_required}"
@@ -272,18 +274,21 @@ def _probe_route_contracts(routes, expected):
         })
         if command in RETROSPECTIVE_CHECK_COMMANDS:
             rows[-1]["retrospective"] = _retrospective_input(route)
+    if NativeProbe.available():
+        _attach_threshold_prose(routes, rows)
     reply = NativeProbe.request("--workflow-query-probe", "route-initial-contracts", {"routes": rows})
     if reply is None or set(reply) != {"routes"}:
         return {}
     results = reply["routes"]
     if not isinstance(results, list) or len(results) != len(rows):
         return {}
-    for row, payload in zip(results, rows):
+    checked = {}
+    for command, row, payload in zip(routes, results, rows):
         keys = {"gates_match", "hooks", "ledger"}
         if "retrospective" in payload:
             keys.add("retrospective")
         if (
-            not isinstance(row, dict) or set(row) != keys
+            not isinstance(row, dict) or set(row) - {"threshold"} != keys
             or ("retrospective" in payload and not _valid_retrospective(row["retrospective"]))
             or type(row["gates_match"]) is not bool
             or not isinstance(row["hooks"], list) or len(row["hooks"]) != 4
@@ -293,7 +298,11 @@ def _probe_route_contracts(routes, expected):
             or any(type(item) is not int or not 0 <= item <= 15 for item in row["ledger"])
         ):
             return {}
-    return dict(zip(routes, results))
+        groups = payload.get("retrospective", {}).get("prose")
+        if "threshold" in row and not _valid_threshold_hits(groups, row["threshold"]):
+            row = {key: row[key] for key in keys}
+        checked[command] = row
+    return checked
 
 
 def reading_budget_failures(reading_bytes: dict[str, int]) -> list[str]:
@@ -355,6 +364,7 @@ def _valid_retrospective(invalid):
 
 def _retrospective_policy_failures(
     command: str, route: dict[str, Any], hook_required: dict[Any, Any], invalid: list[int] | None = None,
+    threshold: list[list[int]] | None = None,
 ) -> list[str]:
     """Check the retrospective hooks and the skill follow-up contract."""
     feedback_policy = route.get("skill_feedback") or {}
@@ -381,7 +391,16 @@ def _retrospective_policy_failures(
         "current threshold candidate must require explicit follow-up",
     ]
     failures = [f"{command}: {messages[i]}" for i in invalid]
-    failures.extend(_threshold_followup_contradictions(command, route, feedback_policy))
+    if threshold is None:
+        failures.extend(_threshold_followup_contradictions(command, route, feedback_policy))
+    else:
+        for group, _, phrase in threshold:
+            location = _NOTES_LOCATION
+            if group:
+                index, field = divmod(group - 1, 2)
+                phase = route["parallel_execution"]["phases"][index]
+                location = f"phase `{phase.get('id')}` {_PROSE_FIELDS[field]}"
+            failures.append(_threshold_failure(command, location, _UNCONDITIONAL_NON_BLOCKING_PHRASES[phrase]))
     return failures
 
 
@@ -406,6 +425,52 @@ _BELOW_THRESHOLD_SCOPE_MARKERS = (
     "below the threshold",
     "below the recurrence threshold",
 )
+
+_PROSE_FIELDS = ("constraints", "tasks")
+_NOTES_LOCATION = "parallel execution notes"
+
+
+def _attach_threshold_prose(routes, rows):
+    # Reserve the exact existing wire cost before admitting optional prose.
+    try:
+        remaining = 1024 * 1024 - len(json.dumps({"routes": rows}, ensure_ascii=True, allow_nan=False))
+    except (ValueError, TypeError):
+        return
+    for route, row in zip(routes.values(), rows):
+        policy = row.get("retrospective")
+        if policy is None or policy["feedback"][5] is not True:
+            continue
+        plan = route.get("parallel_execution")
+        if type(plan) is not dict:
+            continue
+        phases = plan.get("phases", [])
+        if type(phases) is not list or len(phases) > 128 or any(type(p) is not dict for p in phases):
+            continue
+        groups = [plan.get("notes", [])]
+        groups.extend(phase.get(key, []) for phase in phases for key in _PROSE_FIELDS)
+        if any(type(group) is not list for group in groups) or sum(map(len, groups)) > 128:
+            continue
+        if any(type(s) is not str or not s.isascii() or len(s) > 4096 for group in groups for s in group):
+            continue
+        cost = len(', "prose": ') + len(json.dumps(groups))
+        if cost <= remaining:
+            policy["prose"] = groups
+            remaining -= cost
+
+
+def _valid_threshold_hits(groups, hits):
+    if groups is None or type(hits) is not list or len(hits) > 128:
+        return False
+    previous = (-1, -1)
+    for hit in hits:
+        if type(hit) is not list or len(hit) != 3 or any(type(n) is not int for n in hit):
+            return False
+        group, index, phrase = hit
+        if not (0 <= group < len(groups) and 0 <= index < len(groups[group])
+                and 0 <= phrase < len(_UNCONDITIONAL_NON_BLOCKING_PHRASES) and (group, index) > previous):
+            return False
+        previous = group, index
+    return True
 
 
 def _threshold_followup_contradictions(
@@ -460,12 +525,12 @@ def _route_prose(route: dict[str, Any]) -> list[tuple[str, str]]:
     """
     plan = route.get("parallel_execution") or {}
     prose: list[tuple[str, str]] = [
-        ("parallel execution notes", str(note)) for note in plan.get("notes") or ()
+        (_NOTES_LOCATION, str(note)) for note in plan.get("notes") or ()
     ]
     for phase in plan.get("phases") or ():
         if not isinstance(phase, dict):
             continue
-        for field in ("constraints", "tasks"):
+        for field in _PROSE_FIELDS:
             for item in phase.get(field) or ():
                 prose.append((f"phase `{phase.get('id')}` {field}", str(item)))
     return prose

@@ -5,6 +5,7 @@
 //! verification: exact gate order, hook order and required flags, pristine ledger fields.
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +32,9 @@ struct Retrospective {
     feedback: [Value; 6],
     evaluation_gate: String,
     blocking_scope: String,
+    // Validate the optional extension per route so unsupported text cannot
+    // discard the other routes' hook, ledger or retrospective findings.
+    prose: Option<Value>,
 }
 
 pub(crate) fn validate(input: Value) -> Option<Value> {
@@ -38,13 +42,68 @@ pub(crate) fn validate(input: Value) -> Option<Value> {
     if request.routes.len() > 64 {
         return None;
     }
-    let routes = request
+    let mut routes = request
         .routes
         .iter()
         .map(Route::check)
         .collect::<Option<Vec<_>>>()?;
+    let mut phrases = HashMap::new();
+    for (route, result) in request.routes.iter().zip(&mut routes) {
+        if let Some(hits) = threshold_hits(route, &mut phrases) {
+            result["threshold"] = hits;
+        }
+    }
     Some(json!({"routes": routes}))
 }
+
+// Group zero is notes. Each subsequent pair is one phase's constraints and tasks.
+// Keep sentence identity only for this request, preserving all source positions.
+fn threshold_hits<'a>(route: &'a Route, phrases: &mut HashMap<&'a str, Value>) -> Option<Value> {
+    let policy = route.retrospective.as_ref()?;
+    if policy.feedback[5].as_bool() != Some(true) {
+        return None;
+    }
+    let groups = policy.prose.as_ref()?.as_array()?;
+    if groups.len() > 257 || groups.len() % 2 != 1 {
+        return None;
+    }
+    let mut locations = Vec::new();
+    let mut pending = Vec::new();
+    let mut seen = HashSet::new();
+    for (group, items) in groups.iter().enumerate() {
+        let items = items.as_array()?;
+        if locations.len() + items.len() > 128 {
+            return None;
+        }
+        for (index, item) in items.iter().enumerate() {
+            let text = item.as_str()?;
+            locations.push((group, index, text));
+            if !phrases.contains_key(text) && seen.insert(text) {
+                pending.push(text);
+            }
+        }
+    }
+    if !pending.is_empty() {
+        let reply = super::threshold_prose::validate(&json!({"texts": pending}))?;
+        phrases.extend(
+            pending
+                .into_iter()
+                .zip(reply["phrases"].as_array()?.iter().cloned()),
+        );
+    }
+    let mut hits = Vec::new();
+    for (group, index, text) in locations {
+        let phrase = phrases.get(text)?;
+        if !phrase.is_null() {
+            hits.push(json!([group, index, phrase]));
+        }
+    }
+    Some(Value::Array(hits))
+}
+
+#[cfg(test)]
+#[path = "workflow_route_threshold_tests.rs"]
+mod threshold_tests;
 
 impl Route {
     fn check(&self) -> Option<Value> {
