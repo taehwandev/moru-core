@@ -170,13 +170,10 @@ def _checked_ids(ids: object) -> set[str] | None:
 
 
 def _skill_ids_under(root: Path) -> set[str]:
-    """Collect skill ids without walking one directory per recorded run.
+    """Collect skill IDs while keeping tracked bundles under `.moru/skills`.
 
-    `.moru/runs` is state, but `.moru/skills` beside it is tracked content its
-    own ignore file deliberately keeps, so only the run directories are
-    pruned. In an integrated checkout they hold a second copy of the
-    repository, which is why the walk found 320 skill documents to keep 159 --
-    and why every id but one was being read twice.
+    PRUNED_RUN_STATE skips generated directories at every depth and excludes
+    runtime state, backups and worktrees relative to each catalog root.
     """
 
     if not root.is_dir():

@@ -2,7 +2,7 @@
 //! allowed imports: parent SkillCatalog, std temp fs/symlinks, JSON.
 //! forbidden imports: production state paths, network, subprocesses.
 //! callers/tests: skill_catalog.rs cfg(test) module.
-//! verification: rules/project roots, .moru/runs pruning, symlink escapes, doc paths.
+//! verification: rules/project roots, PRUNED_RUN_STATE parity, symlink escapes, doc paths.
 use super::*;
 use std::os::unix::fs::symlink;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -207,4 +207,153 @@ fn supplying_a_manifest_does_not_admit_relative_roots() {
         }))
         .is_none());
     }
+}
+
+fn catalog_ids(prepare: impl FnOnce(&Path, &Path)) -> Value {
+    let (base, project, rules) = temp_workspace();
+    prepare(&project, &rules);
+    let result = SkillCatalog::canonical(&json!({"project": project, "rules": rules})).unwrap();
+    let _ = fs::remove_dir_all(&base);
+    result["ids"].clone()
+}
+
+#[test]
+fn generated_directories_and_git_are_skipped_at_every_depth() {
+    let ids = catalog_ids(|_, rules| {
+        for name in [
+            ".git",
+            ".build",
+            ".next",
+            ".venv",
+            ".worktrees",
+            "__pycache__",
+            "node_modules",
+            "target",
+        ] {
+            write_skill(&rules.join(name).join("skills/root-copy"));
+            write_skill(&rules.join("nested").join(name).join("skills/nested-copy"));
+        }
+        write_skill(&rules.join("nested/build/skills/authored"));
+    });
+    assert_eq!(ids, json!(["authored"]));
+}
+
+#[test]
+fn runtime_state_and_archives_cannot_register_copied_skills() {
+    let ids = catalog_ids(|_, rules| {
+        for name in [
+            "cleanup-archives",
+            "cleanup-backups",
+            "claude-pretool-gate",
+            "hq",
+            "pycache",
+            "runs",
+            "workers",
+            "worktrees",
+        ] {
+            write_skill(&rules.join(".moru").join(name).join("copy/skills/stale"));
+        }
+        write_skill(&rules.join(".moru/skills/tracked"));
+    });
+    assert_eq!(ids, json!(["tracked"]));
+}
+
+#[test]
+fn root_relative_exclusions_do_not_hide_bare_names_or_nested_state() {
+    let ids = catalog_ids(|_, rules| {
+        write_skill(&rules.join("runs/skills/example"));
+        write_skill(&rules.join("worktrees/skills/manual"));
+        write_skill(&rules.join("example/.moru/worktrees/skills/guide"));
+        write_skill(&rules.join(".moru/worktrees/skills/stale"));
+    });
+    assert_eq!(ids, json!(["example", "guide", "manual"]));
+}
+
+#[test]
+fn similar_names_and_unlisted_moru_content_remain_discoverable() {
+    let ids = catalog_ids(|_, rules| {
+        write_skill(&rules.join(".moru/cleanup-archives-old/skills/archive-guide"));
+        write_skill(&rules.join(".moru/custom/skills/custom"));
+        write_skill(&rules.join("node_modules_docs/skills/package-help"));
+        write_skill(&rules.join("Target/skills/case-sensitive"));
+    });
+    assert_eq!(
+        ids,
+        json!(["archive_guide", "case_sensitive", "custom", "package_help"])
+    );
+}
+
+#[test]
+fn project_skill_directories_are_independent_walk_roots() {
+    let ids = catalog_ids(|project, _| {
+        for root in PROJECT_SKILL_ROOTS {
+            let local = project.join(root);
+            write_skill(&local.join(".moru/cleanup-backups/stale"));
+            write_skill(&local.join(".moru/skills/current"));
+            write_skill(&local.join("team/.moru/cleanup-backups/retained"));
+        }
+    });
+    assert_eq!(ids, json!(["current", "retained"]));
+}
+
+#[test]
+fn exact_directory_exclusion_applies_even_at_the_bundle_level() {
+    let ids = catalog_ids(|project, rules| {
+        write_skill(&rules.join("common/skills/target"));
+        write_skill(&project.join(".agent/skills/node_modules"));
+        write_skill(&rules.join("common/skills/target-selection"));
+    });
+    assert_eq!(ids, json!(["target_selection"]));
+}
+
+#[test]
+fn route_inventory_stays_independent_of_catalog_exclusions() {
+    let (base, project, rules) = temp_workspace();
+    let bundle = ".moru/worktrees/old/skills/retired";
+    write_skill(&rules.join(bundle));
+    let result = SkillCatalog::canonical(&json!({
+        "project": project, "rules": rules, "paths": [format!("{bundle}/SKILL.md")]
+    }));
+    assert_eq!(result, Some(json!({"ids": [], "loaded": ["retired"]})));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn directory_links_do_not_reenter_skipped_subtrees() {
+    let ids = catalog_ids(|_, rules| {
+        let archived = rules.join(".moru/cleanup-archives/skills");
+        write_skill(&archived.join("old"));
+        write_skill(&rules.join("skills/current"));
+        symlink(archived, rules.join("skills/linked-copy")).unwrap();
+    });
+    assert_eq!(ids, json!(["current"]));
+}
+
+#[test]
+fn file_links_still_require_a_target_inside_the_catalog_root() {
+    let ids = catalog_ids(|project, rules| {
+        write_skill(&rules.join("templates"));
+        write_skill(&project.join("external"));
+        for (slug, source) in [
+            ("local", rules.join("templates")),
+            ("escape", project.join("external")),
+        ] {
+            let bundle = rules.join(".moru/skills").join(slug);
+            fs::create_dir_all(&bundle).unwrap();
+            symlink(source.join("SKILL.md"), bundle.join("SKILL.md")).unwrap();
+        }
+    });
+    assert_eq!(ids, json!(["local"]));
+}
+
+#[test]
+fn in_project_linked_registration_prunes_relative_to_the_registered_root() {
+    let ids = catalog_ids(|project, _| {
+        let bundles = project.join("stored-bundles");
+        write_skill(&bundles.join("registered"));
+        write_skill(&bundles.join(".moru/hq/old"));
+        fs::create_dir_all(project.join(".codex")).unwrap();
+        symlink(bundles, project.join(".codex/skills")).unwrap();
+    });
+    assert_eq!(ids, json!(["registered"]));
 }

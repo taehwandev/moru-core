@@ -2,7 +2,7 @@
 //! allowed imports: std filesystem/collections/path, JSON, Python whitespace.
 //! forbidden imports: writes, locks, authority decisions, network, subprocesses.
 //! callers/tests: completion probe, agent_skill_catalog, test_agent_skill_catalog.
-//! verification: container rules, symlink escapes, .moru/runs pruning, aliases.
+//! verification: container rules, symlink escapes, PRUNED_RUN_STATE parity, aliases.
 use crate::text::Text;
 use serde_json::{json, Value};
 use std::{
@@ -149,18 +149,32 @@ impl SkillCatalog {
     }
 
     fn is_pruned_dir(name: &str, path: &Path, root: &Path) -> Option<bool> {
-        if name == ".git" || name == ".moru/runs" {
+        // Mirror support.project_tree.PRUNED_RUN_STATE. Bare names apply at
+        // every depth, while state paths are relative to each catalog root.
+        if matches!(
+            name,
+            ".git"
+                | ".build"
+                | ".next"
+                | ".venv"
+                | ".worktrees"
+                | "__pycache__"
+                | "node_modules"
+                | "target"
+        ) {
             return Some(true);
         }
-        let rel = path.strip_prefix(root).ok()?;
-        let mut parts = Vec::new();
-        for component in rel.components() {
-            let Component::Normal(segment) = component else {
-                return None;
-            };
-            parts.push(segment.to_str()?);
-        }
-        Some(parts.as_slice() == [".moru", "runs"])
+        Some(matches!(
+            path.strip_prefix(root).ok()?.to_str()?,
+            ".moru/cleanup-archives"
+                | ".moru/cleanup-backups"
+                | ".moru/claude-pretool-gate"
+                | ".moru/hq"
+                | ".moru/pycache"
+                | ".moru/runs"
+                | ".moru/workers"
+                | ".moru/worktrees"
+        ))
     }
 
     fn has_skill_container(skill_doc: &Path, root: &Path) -> bool {
