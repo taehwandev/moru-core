@@ -5,14 +5,13 @@ from __future__ import annotations
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterable
 
 from support.project_tree import git_ignored, iter_project_files
 from workflow_doc_graph_cache import document_key, read_cached_graph, write_cached_graph
-from workflow_common import ROOT, unique
+from workflow_common import ROOT
 from workflow_doc_graph_refs import graph_ref_rows
-from workflow_doc_surface_rules import rule_docs, rule_list
-from workflow_doc_surfaces import RULES_FILE, load_doc_surface_rules
+from workflow_doc_surface_rules import rule_list
+from workflow_doc_surfaces import RULES_FILE, _group_rules, _surface_groups
 from workflow_skill_paths import canonical_doc_path
 from support.stage_timing import stage
 
@@ -128,30 +127,25 @@ def _add_surface_rule_edges(root: Path, graph: dict[str, list[dict[str, object]]
     depend on, so set membership adds no edge of its own here. The intents and
     path surfaces that use a set still connect its members.
     """
-    rules = load_doc_surface_rules(root)
-    for key, label, weight in (
-        ("request_intents", "request_intent", 40),
-        ("path_surfaces", "path_surface", 35),
-    ):
-        for rule in rule_list(rules, key):
-            name = str(rule.get("name") or label)
-            _connect_group(
-                graph,
-                rule_docs(rules, rule),
-                f"surface:{label}:{name}",
-                str(rule.get("reason") or f"Shared {label} rule `{name}`"),
-                weight,
-            )
+    rules = _group_rules(root)
+    selected = [(rule, label, weight) for label, weight in (("request_intent", 40), ("path_surface", 35))
+                for rule in rule_list(rules, label + "s")]
+    groups = _surface_groups(root, rules, [rule for rule, _, _ in selected])
+    for (rule, label, weight), members in zip(selected, groups):
+        name = str(rule.get("name") or label)
+        _connect_group(
+            graph, members, f"surface:{label}:{name}",
+            str(rule.get("reason") or f"Shared {label} rule `{name}`"), weight,
+        )
 
 
 def _connect_group(
     graph: dict[str, list[dict[str, object]]],
-    docs: Iterable[str],
+    members: list[str],
     relation: str,
     reason: str,
     weight: int,
 ) -> None:
-    members = unique(doc for doc in docs if doc)
     for source in members:
         for target in members:
             if source != target:

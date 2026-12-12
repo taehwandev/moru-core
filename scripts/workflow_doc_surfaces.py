@@ -50,12 +50,16 @@ def _validation_rules(root: Path):
         _INVENTORY_ROOT.reset(token)
 
 
-def _read_surface_rules(root: Path, inventory: bool):
+def _read_surface_rules(root: Path, inventory: bool, *, grouping: bool = False):
     path = root / RULES_FILE
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"schema_version": 1, "request_intents": [], "path_surfaces": []}, None
+    # For group selection validate the envelope before matching, then send
+    # the schema probe only the admitted groups. Validation keeps its memo key.
+    if grouping and not inventory and isinstance(payload, dict) and payload.get("schema_version") == 1:
+        return payload, None
     request = {"payload": payload}
     if inventory and isinstance(payload, dict):
         sets = payload.get("doc_sets")
@@ -82,6 +86,77 @@ def _read_surface_rules(root: Path, inventory: bool):
     return payload, reply["inventory"] if extended else None
 
 
+def _group_rules(root: Path) -> dict[str, Any]:
+    return _read_surface_rules(root, _INVENTORY_ROOT.get() == root, grouping=True)[0]
+
+
+def _surface_groups(root: Path, rules: dict[str, Any], selected: list[dict[str, Any]]) -> list[list[str]]:
+    """Expand only admitted rules, preserving their caller-selected order."""
+    sets = rules.get("doc_sets")
+    sets = sets if isinstance(sets, dict) else {}
+    groups = [[string_list(rule.get("doc_sets")), rule.get("docs")] for rule in selected]
+    if 2 <= len(groups) <= 1024 and _INVENTORY_ROOT.get() != root:
+        used = {name: sets[name] for names, _ in groups for name in names if name in sets}
+        reply = NativeProbe.request("--workflow-query-probe", "surface-rules-schema", {
+            "payload": {"schema_version": rules["schema_version"], "doc_sets": used},
+            "groups": groups,
+        })
+        if type(reply) is dict and set(reply) == {"state", "groups"} and reply["state"] == "valid":
+            projected = _project_groups(groups, used, reply["groups"])
+            if projected is not None:
+                return projected
+    # Keep the existing fallback, filtering only the sets this rule names.
+    return [rule_docs({"doc_sets": {name: sets[name] for name in names if name in sets}}, rule)
+            for rule, (names, _) in zip(selected, groups)]
+
+
+def _project_groups(groups, used, rows):
+    if type(rows) is not list or len(rows) != len(groups):
+        return None
+    budget = 16384
+    result = []
+    for (names, direct), row in zip(groups, rows):
+        budget -= len(names)
+        if type(row) is not list or len(row) > budget:
+            return None
+        docs = {}
+        cursor = 0
+        for source, items in enumerate([used.get(name) for name in names] + [direct]):
+            if type(items) is not list:
+                continue
+            budget -= len(items)
+            if budget < 0:
+                return None
+            start = 0
+            while cursor < len(row):
+                position = row[cursor]
+                if (type(position) is not list or len(position) != 2
+                        or any(type(n) is not int or n < 0 for n in position)):
+                    return None
+                if position[0] != source:
+                    break
+                index = position[1]
+                if not start <= index < len(items) or (start < index and _missing_doc(items[start:index], docs)):
+                    return None
+                value = items[index]
+                if type(value) is not str or not value.strip() or value in docs:
+                    return None
+                docs[value] = None
+                start = index + 1
+                cursor += 1
+            if start < len(items) and _missing_doc(items[start:], docs):
+                return None
+        if cursor != len(row):
+            return None
+        result.append(list(docs))
+    return result
+
+
+def _missing_doc(skipped, docs):
+    # Only blanks and earlier occurrences may be absent from a projected row.
+    return any(type(doc) is str and doc.strip() and doc not in docs for doc in skipped)
+
+
 def infer_surface_docs(
     *,
     command: str,
@@ -92,8 +167,8 @@ def infer_surface_docs(
     project_root: Path | None = None,
 ) -> tuple[list[str], list[dict[str, object]]]:
     """Return docs from semantic intent and explicitly verified owner paths."""
-    rules = load_doc_surface_rules(root)
-    docs: list[str] = []
+    rules = _group_rules(root)
+    selected = []
     matches: list[dict[str, object]] = []
     # Keep independent requests separate: a narrow data edit must not erase a
     # UI edit in another clause. Retain clause indexes, not another prompt copy.
@@ -123,7 +198,8 @@ def infer_surface_docs(
                           if not _excluded_subject(clauses[i], rule)]
             if not clause_ids:
                 continue
-        docs.extend(_append_request_match(rules, rule, command, matches))
+        selected.append(rule)
+        _append_request_match(rule, command, matches)
         matches[-1]["request_clauses"] = clause_ids
 
     paths = unique(
@@ -150,7 +226,8 @@ def infer_surface_docs(
                              if _matches_swift_framework(framework, swift_evidence[path], platform)]
         if not matched_paths:
             continue
-        docs.extend(_append_path_match(rules, rule, matched_paths, matches))
+        selected.append(rule)
+        _append_path_match(rule, matched_paths, matches)
 
     # The project itself is evidence when the request only names the change.
     for rule in rule_list(rules, "project_signals"):
@@ -160,9 +237,13 @@ def infer_surface_docs(
             continue
         signal_files = project_signal_files(project_root, rule)
         if signal_files:
-            docs.extend(_append_signal_match(rules, rule, signal_files, matches))
+            selected.append(rule)
+            _append_signal_match(rule, signal_files, matches)
 
-    return unique(docs), matches
+    groups = _surface_groups(root, rules, selected)
+    for match, docs in zip(matches, groups):
+        match["docs"] = docs
+    return unique(doc for docs in groups for doc in docs), matches
 
 
 def _swift_owner_evidence(project_root: Path | None, path: str) -> tuple[set[str], bool, bool] | None:
@@ -277,17 +358,15 @@ def _excluded_subject(clause: str, rule: dict[str, Any]) -> bool:
 
 
 def _append_request_match(
-    rules: dict[str, Any],
     rule: dict[str, Any],
     command: str,
     matches: list[dict[str, object]],
-) -> list[str]:
-    docs = rule_docs(rules, rule)
+) -> None:
     matches.append(
         {
             "type": "request_intent",
             "name": str(rule.get("name") or command),
-            "docs": docs,
+            "docs": [],
             "platforms": string_list(rule.get("platforms")),
             "reason": str(rule.get("reason") or ""),
             "required_priority": _required_priority(rule),
@@ -306,7 +385,6 @@ def _append_request_match(
             "reference_only": bool(rule.get("reference_only")),
         }
     )
-    return docs
 
 
 def required_surface_docs(matches: list[dict[str, object]]) -> list[str]:
@@ -377,43 +455,37 @@ def _required_priority(rule: dict[str, Any]) -> int:
 
 
 def _append_signal_match(
-    rules: dict[str, Any],
     rule: dict[str, Any],
     signal_files: list[str],
     matches: list[dict[str, object]],
-) -> list[str]:
-    docs = rule_docs(rules, rule)
+) -> None:
     matches.append(
         {
             "type": "project_signal",
             "name": str(rule.get("name") or ""),
             "paths": signal_files[:5],
-            "docs": docs,
+            "docs": [],
             "reason": str(rule.get("reason") or ""),
             "required_priority": _required_priority(rule),
             "narrows": string_list(rule.get("narrows")),
             "reference_only": bool(rule.get("reference_only")),
         }
     )
-    return docs
 
 
 def _append_path_match(
-    rules: dict[str, Any],
     rule: dict[str, Any],
     matched_paths: list[str],
     matches: list[dict[str, object]],
-) -> list[str]:
-    docs = rule_docs(rules, rule)
+) -> None:
     matches.append(
         {
             "type": "path_surface",
             "name": str(rule.get("name") or ""),
             "paths": matched_paths,
-            "docs": docs,
+            "docs": [],
             "reason": str(rule.get("reason") or ""),
             "narrows": string_list(rule.get("narrows")),
             "reference_only": bool(rule.get("reference_only")),
         }
     )
-    return docs

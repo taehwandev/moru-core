@@ -4,11 +4,14 @@
 //! callers/tests: workflow_doc_surfaces.py and workflow surface schema tests.
 //! verification: object shape, version and Python numeric equality.
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) fn validate(input: &Value) -> Option<Value> {
     let requested = input.get("inventory");
-    if input.as_object()?.len() != 1 + usize::from(requested.is_some()) {
+    let groups = input.get("groups");
+    if (requested.is_some() && groups.is_some())
+        || input.as_object()?.len() != 1 + usize::from(requested.is_some() || groups.is_some())
+    {
         return None;
     }
     let rules = input.get("payload")?;
@@ -25,8 +28,56 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
         if let Some(rows) = requested.and_then(|order| inventory(rules, order)) {
             result["inventory"] = rows;
         }
+        if let Some(groups) = groups {
+            result["groups"] = expand_groups(rules, groups)?;
+        }
     }
     Some(result)
+}
+
+// Each admitted rule references its named sets in order, then its direct docs.
+// Only referenced sets are sent. Cache filtered positions within this batch.
+fn expand_groups(rules: &Value, groups: &Value) -> Option<Value> {
+    let sets = rules.get("doc_sets")?.as_object()?;
+    let groups = groups.as_array()?;
+    if !(2..=1024).contains(&groups.len()) || sets.len() > 1024 {
+        return None;
+    }
+    let mut cached = HashMap::new();
+    let mut result = Vec::new();
+    let mut budget = 16_384usize;
+    let mut bytes = 4 * 1024 * 1024usize;
+    for group in groups {
+        let [names, direct] = group.as_array()?.as_slice() else {
+            return None;
+        };
+        let names = names.as_array()?;
+        budget = budget.checked_sub(names.len())?;
+        let mut seen = HashSet::new();
+        let mut ordered = Vec::new();
+        for (source, name) in names.iter().enumerate() {
+            let key = name.as_str()?;
+            let Some(items) = sets.get(key) else { continue };
+            budget = budget.checked_sub(items.as_array().map_or(0, Vec::len))?;
+            let positions = cached
+                .entry(key)
+                .or_insert_with(|| strings(items).collect::<Vec<_>>());
+            for &(i, doc) in positions.iter() {
+                bytes = bytes.checked_sub(doc.len())?;
+                if seen.insert(doc) {
+                    ordered.push([source, i]);
+                }
+            }
+        }
+        budget = budget.checked_sub(direct.as_array().map_or(0, Vec::len))?;
+        for (i, doc) in strings(direct) {
+            if seen.insert(doc) {
+                ordered.push([names.len(), i]);
+            }
+        }
+        result.push(ordered);
+    }
+    Some(json!(result))
 }
 
 fn strings(value: &Value) -> impl Iterator<Item = (usize, &str)> {
@@ -105,6 +156,9 @@ fn inventory(rules: &Value, order: &Value) -> Option<Value> {
     Some(json!({"docs":docs,"unknown":unknown}))
 }
 
+#[cfg(test)]
+#[path = "workflow_surface_groups_tests.rs"]
+mod group_tests;
 #[cfg(test)]
 #[path = "workflow_surface_inventory_tests.rs"]
 mod inventory_tests;
