@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -28,21 +30,47 @@ from workflow_doc_surface_rules import (
 
 
 RULES_FILE = "workflow-doc-surfaces.json"
+_INVENTORY_ROOT = ContextVar("surface_inventory_root", default=None)
 
 
 def load_doc_surface_rules(root: Path = ROOT) -> dict[str, Any]:
     """Load the root document surface routing map."""
+    return _read_surface_rules(root, _INVENTORY_ROOT.get() == root)[0]
+
+
+@contextmanager
+def _validation_rules(root: Path):
+    rules, inventory = _read_surface_rules(root, True)
+    # Nested route loads still read the live file. Reuse the transport's exact
+    # request key only for this validation and only on a supporting launcher.
+    token = _INVENTORY_ROOT.set(root if inventory is not None else None)
+    try:
+        yield rules, inventory
+    finally:
+        _INVENTORY_ROOT.reset(token)
+
+
+def _read_surface_rules(root: Path, inventory: bool):
     path = root / RULES_FILE
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"schema_version": 1, "request_intents": [], "path_surfaces": []}
-    reply = NativeProbe.request("--workflow-query-probe", "surface-rules-schema", {"payload": payload})
-    state = reply.get("state") if reply is not None and set(reply) == {"state"} else None
+        return {"schema_version": 1, "request_intents": [], "path_surfaces": []}, None
+    request = {"payload": payload}
+    if inventory and isinstance(payload, dict):
+        sets = payload.get("doc_sets")
+        # The transport sorts object keys when memoizing. Pin the order used
+        # by document coordinates explicitly so changed maps cannot alias.
+        request["inventory"] = list(sets) if isinstance(sets, dict) else []
+    reply = NativeProbe.request("--workflow-query-probe", "surface-rules-schema", request)
+    extended = "inventory" in request and type(reply) is dict and set(reply) == {"state", "inventory"}
+    state = reply["state"] if extended or (type(reply) is dict and set(reply) == {"state"}) else None
     if (
         type(state) is not str or state not in ("valid", "not_object", "unsupported")
         or (state == "not_object") == isinstance(payload, dict)
+        or (inventory and isinstance(payload, dict) and (state == "valid") != (payload.get("schema_version") == 1))
     ):
+        extended = False
         if not isinstance(payload, dict):
             state = "not_object"
         else:
@@ -51,7 +79,7 @@ def load_doc_surface_rules(root: Path = ROOT) -> dict[str, Any]:
         raise ValueError(f"{RULES_FILE} must contain a JSON object")
     if state == "unsupported":
         raise ValueError(f"{RULES_FILE} has an unsupported schema_version")
-    return payload
+    return payload, reply["inventory"] if extended else None
 
 
 def infer_surface_docs(

@@ -27,7 +27,7 @@ from workflow_common import (
 from workflow_doc_graph_refs import _valid_graph_tokens
 from workflow_doc_node_rules import is_node_doc, node_graph_failures
 from workflow_doc_resolution import doc_size
-from workflow_doc_surfaces import load_doc_surface_rules, surface_rule_doc_refs
+from workflow_doc_surfaces import _validation_rules, load_doc_surface_rules, surface_rule_doc_refs
 from workflow_gate_policy import (
     SKILL_DRAFT_HOOK,
     SKILL_CURATE_HOOK,
@@ -547,6 +547,55 @@ def _read_markdown(path: Path, relative: Path, failures: list[str]) -> str | Non
         return None
 
 
+def _surface_inventory(rules, inventory):
+    """Bind ordered native positions to local paths and diagnostic labels."""
+    if type(inventory) is not dict or set(inventory) != {"docs", "unknown"}:
+        return None
+    sets = rules.get("doc_sets")
+    sets = sets if type(sets) is dict else {}
+    groups = ("doc_sets", "request_intents", "path_surfaces", "project_signals")
+    tables = [list(sets.values()), *(rules.get(key) for key in groups[1:])]
+    docs, errors = [], []
+    for field, limit in (("docs", 4096), ("unknown", 2048)):
+        rows = inventory[field]
+        if type(rows) is not list or len(rows) > limit:
+            return None
+        if field == "docs" and not rows and any(tables):
+            return None
+        previous = []
+        for row in rows:
+            if (type(row) is not list or len(row) != 3 or any(type(i) is not int or i < 0 for i in row)
+                    or row <= previous or row[0] >= len(groups)):
+                return None
+            previous = row
+            group, index, item = row
+            table = tables[group]
+            if type(table) is not list or index >= len(table):
+                return None
+            rule = table[index]
+            if group == 0:
+                if field == "unknown":
+                    return None
+                values = rule
+            elif type(rule) is dict:
+                values = rule.get("docs" if field == "docs" else "doc_sets")
+            else:
+                return None
+            if type(values) is not list or item >= len(values):
+                return None
+            value = values[item]
+            if type(value) is not str or not value.strip():
+                return None
+            if field == "docs":
+                docs.append(value)
+            elif value not in sets:
+                label = rule.get("name") or groups[group]
+                errors.append(f"{label} references unknown doc_set `{value}`")
+            else:
+                return None
+    return (docs, errors) if len(set(docs)) == len(docs) else None
+
+
 def validate() -> int:
     refs: set[str] = set(CORE_DOCS)
     for profile in COMMANDS.values():
@@ -559,12 +608,12 @@ def validate() -> int:
         refs.update(docs)
     for docs in PLATFORM_CONCERNS.values():
         refs.update(docs)
-    surface_rules = load_doc_surface_rules(ROOT)
-    surface_docs, bad_surface_refs = surface_rule_doc_refs(surface_rules)
-    refs.update(surface_docs)
-
-    missing = sorted(doc for doc in refs if not (ROOT / doc).exists())
-    bad_route_contracts = validate_route_contracts()
+    with _validation_rules(ROOT) as (surface_rules, inventory):
+        projected = _surface_inventory(surface_rules, inventory)
+        surface_docs, bad_surface_refs = projected or surface_rule_doc_refs(surface_rules)
+        refs.update(surface_docs)
+        missing = sorted(doc for doc in refs if not (ROOT / doc).exists())
+        bad_route_contracts = validate_route_contracts()
     markdown_files = markdown_files_to_validate(ROOT)
     bad_frontmatter: list[str] = []
     bad_links: list[str] = []
