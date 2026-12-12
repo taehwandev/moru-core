@@ -1,0 +1,112 @@
+//! owner: source packet projection fixtures; allowed imports: projection and serde_json;
+//! forbidden imports: filesystem, providers, browser and network;
+//! callers/tests: collect_source, CodeEvidenceTests and OfflineProbeCallerTests;
+//! verification: splitlines parity, numbering, whole-file budgets and compatibility.
+
+use super::{render, MAX_INPUT, MAX_ROWS, SOURCE_LIMIT};
+use serde_json::{json, Value};
+
+fn packet(rows: Value) -> Option<Value> {
+    render("page-verify-source-packet", &json!({"rows":rows}))
+}
+
+fn text(source: &str) -> String {
+    packet(json!([{"name":"a.js","text":source}])).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn mixed_newlines_preserve_blank_lines_and_collapse_crlf() {
+    assert_eq!(text("a\r\n\r\nb\rc\n"), "=== a.js\n1: a\n2: \n3: b\n4: c");
+}
+
+#[test]
+fn vertical_tab_form_feed_and_record_separators_split_but_unit_separator_does_not() {
+    assert_eq!(
+        text("a\x0bb\x0cc\x1cd\x1de\x1ef\x1fg"),
+        "=== a.js\n1: a\n2: b\n3: c\n4: d\n5: e\n6: f\x1fg"
+    );
+}
+
+#[test]
+fn empty_file_differs_from_one_blank_line() {
+    assert_eq!(text(""), "=== a.js\n");
+    assert_eq!(text("\n"), "=== a.js\n1: ");
+    assert_eq!(text("\n\n"), "=== a.js\n1: \n2: ");
+}
+
+#[test]
+fn trailing_spaces_tabs_and_unterminated_last_line_survive() {
+    assert_eq!(text(" \t\n\tb  "), "=== a.js\n1:  \t\n2: \tb  ");
+}
+
+#[test]
+fn legacy_rows_and_raw_text_keep_order_and_restart_numbering() {
+    let rows = json!([
+        {"name":"a.ts","text":"one\ntwo"},
+        {"name":"b.js","lines":["한글", "", "ω"]},
+        {"name":"c.ts","text":"end\n"}
+    ]);
+    assert_eq!(
+        packet(rows),
+        Some(json!({
+            "text":"=== a.ts\n1: one\n2: two\n=== b.js\n1: 한글\n2: \n3: ω\n=== c.ts\n1: end"
+        }))
+    );
+}
+
+#[test]
+fn exact_limit_is_measured_in_characters_without_headers() {
+    let tail = "x".repeat(SOURCE_LIMIT - 7);
+    let rows = json!([
+        {"name":"wide.ts","lines":["界"]},
+        {"name":"tail.js","text":tail},
+        {"name":"extra.ts","text":"x"},
+        {"name":"empty.js","text":""}
+    ]);
+    assert_eq!(
+        packet(rows).unwrap()["text"],
+        format!("=== wide.ts\n1: 界\n=== tail.js\n1: {tail}\n=== empty.js\n")
+    );
+}
+
+#[test]
+fn overflow_does_not_spend_any_of_the_later_files_budget() {
+    let tail = "x".repeat(SOURCE_LIMIT - 3);
+    let rows = json!([
+        {"name":"too.ts","text":format!("first\n{tail}")},
+        {"name":"fits.ts","text":tail}
+    ]);
+    assert_eq!(
+        packet(rows).unwrap()["text"],
+        format!("=== fits.ts\n1: {tail}")
+    );
+}
+
+#[test]
+fn line_number_width_is_part_of_the_limit() {
+    let body = format!("{}{}", "\n".repeat(9), "x".repeat(SOURCE_LIMIT - 40));
+    assert!(text(&body).contains("\n10: x"));
+    assert_eq!(text(&format!("{body}x")), "");
+}
+
+#[test]
+fn non_ascii_raw_or_ambiguous_rows_decline_without_partial_output() {
+    for row in [
+        json!({"name":"b.js","text":"Ω"}),
+        json!({"name":"b.js","text":"x","lines":[]}),
+        json!({"name":"b.js","lines":["valid",null]}),
+        json!({"name":"b.js","text":false}),
+        json!({"name":"b.js","extra":"unknown"}),
+    ] {
+        assert!(packet(json!([{"name":"a.ts","text":"yes"},row])).is_none());
+    }
+}
+
+#[test]
+fn row_and_encoded_input_caps_still_apply() {
+    assert!(packet(json!(vec![json!({"name":"x","text":""}); MAX_ROWS + 1])).is_none());
+    assert!(packet(json!([{"name":"x","text":"\n".repeat(MAX_INPUT / 2)}])).is_none());
+}

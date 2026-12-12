@@ -1,21 +1,15 @@
-//! owner: offline evidence projections; allowed imports: serde and serde_json;
+//! owner: offline evidence projections; allowed imports: serde, serde_json and std formatting;
 //! forbidden imports: I/O, browser, network, and admission policy;
 //! callers/tests: page_verify completion probe and offline projection fixtures;
 //! verification: bounded DTOs and exact Python-compatible report text.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::fmt::Write;
 
 const MAX_ROWS: usize = 1024;
 const MAX_INPUT: usize = 400_000;
 const SOURCE_LIMIT: usize = 150_000;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Source {
-    name: String,
-    lines: Vec<String>,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,34 +36,71 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
     {
         return None;
     }
-    let rows = Value::Array(rows.clone());
     let text = match operation {
-        "page-verify-source-packet" => source_packet(serde_json::from_value(rows).ok()?),
-        "page-verify-step-text" => step_text(serde_json::from_value(rows).ok()?)?,
-        "page-verify-result-table" => result_table(serde_json::from_value(rows).ok()?),
+        "page-verify-source-packet" => source_packet(rows)?,
+        "page-verify-step-text" => {
+            step_text(serde_json::from_value(payload["rows"].clone()).ok()?)?
+        }
+        "page-verify-result-table" => {
+            result_table(serde_json::from_value(payload["rows"].clone()).ok()?)
+        }
         _ => return None,
     };
     Some(json!({"text": text}))
 }
 
-fn source_packet(rows: Vec<Source>) -> String {
-    let mut chunks = Vec::new();
+fn source_packet(rows: &[Value]) -> Option<String> {
+    let mut packet = String::new();
     let mut remaining = SOURCE_LIMIT;
     for row in rows {
-        let body = row
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| format!("{}: {line}", index + 1))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let count = body.chars().count();
-        if count <= remaining {
-            remaining -= count;
-            chunks.push(format!("=== {}\n{body}", row.name));
+        if row.as_object()?.len() != 2 {
+            return None;
+        }
+        let name = row.get("name")?.as_str()?;
+        let body = if let Some(raw) = row.get("text") {
+            let text = raw.as_str()?;
+            if !text.is_ascii() {
+                return None;
+            }
+            // Python splitlines treats CRLF as one break and omits a final empty line.
+            let normalized = text.contains("\r\n").then(|| text.replace("\r\n", "\n"));
+            let text = normalized.as_deref().unwrap_or(text);
+            let lines = text.split_terminator(['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e']);
+            numbered(lines, &mut remaining)
+        } else {
+            let lines = row
+                .get("lines")?
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?;
+            numbered(lines.into_iter(), &mut remaining)
+        };
+        if let Some(body) = body {
+            if !packet.is_empty() {
+                packet.push('\n');
+            }
+            write!(packet, "=== {name}\n{body}").ok()?;
         }
     }
-    chunks.join("\n")
+    Some(packet)
+}
+
+fn numbered<'a>(lines: impl Iterator<Item = &'a str>, remaining: &mut usize) -> Option<String> {
+    // Commit the charge only if the entire file fits. A later file may be smaller.
+    let mut left = *remaining;
+    let mut body = String::new();
+    for (index, line) in lines.enumerate() {
+        let before = body.len();
+        if index > 0 {
+            body.push('\n');
+        }
+        write!(body, "{}: ", index + 1).ok()?;
+        left = left.checked_sub(body.len() - before + line.chars().count())?;
+        body.push_str(line);
+    }
+    *remaining = left;
+    Some(body)
 }
 
 fn step_text(rows: Vec<Step>) -> Option<String> {
@@ -97,6 +128,10 @@ fn result_table(rows: Vec<ResultRow>) -> String {
     }
     table
 }
+
+#[cfg(test)]
+#[path = "source_line_tests.rs"]
+mod source_line_tests;
 
 #[cfg(test)]
 mod tests {

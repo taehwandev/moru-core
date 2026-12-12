@@ -309,6 +309,15 @@ def source_candidates(project: Path) -> list[Path]:
         return sorted(project.rglob("*"))
 
 
+def _source_size(file: dict) -> int:
+    """Count the name and one separator per split line without materializing ASCII lines."""
+    if "lines" in file:
+        return len(file["name"]) + sum(len(line) + 1 for line in file["lines"])
+    text = file["text"]
+    unterminated = bool(text) and text[-1] not in "\n\r\v\f\x1c\x1d\x1e"
+    return len(file["name"]) + len(text) - text.count("\r\n") + int(unterminated)
+
+
 def collect_source(project: Path) -> str:
     """The project's own source, line numbered, without dependencies, builds, tests, secrets or links out of the project."""
 
@@ -322,14 +331,18 @@ def collect_source(project: Path) -> str:
                     or ".test." in path.name or ".spec." in path.name or SECRET_NAME.search(path.name)
                     or not path.resolve().is_relative_to(root)):
                 continue
-            yield {"name": str(relative), "lines": path.read_text(errors="ignore").splitlines()}
+            text = path.read_text(errors="ignore")
+            if text.isascii():
+                yield {"name": str(relative), "text": text}
+            else:
+                yield {"name": str(relative), "lines": text.splitlines()}
 
     files = admitted()
     if NativeProbe.available():
         batch, size = [], 0
         for file in files:
             batch.append(file)
-            size += len(file["name"]) + sum(len(line) + 1 for line in file["lines"])
+            size += _source_size(file)
             if len(batch) > 1024 or size > 400_000:
                 break
         else:
@@ -340,7 +353,8 @@ def collect_source(project: Path) -> str:
 
     chunks, total = [], 0
     for file in files:
-        body = "\n".join(f"{n + 1}: {line}" for n, line in enumerate(file["lines"]))
+        lines = file["lines"] if "lines" in file else file["text"].splitlines()
+        body = "\n".join(f"{n + 1}: {line}" for n, line in enumerate(lines))
         if total + len(body) > SOURCE_LIMIT:
             continue
         total += len(body)
