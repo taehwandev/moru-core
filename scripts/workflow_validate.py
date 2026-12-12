@@ -127,12 +127,12 @@ def _removed_option_messages(relative, line_numbers):
 
 def validate_route_contracts() -> list[str]:
     failures: list[str] = []
-    reading_bytes: dict[str, int] = {}
     failures.extend(validate_spill_label_contracts(set(COMMANDS)))
 
     routes = {command: resolve_docs(command, None, [], request_classified=True) for command in COMMANDS}
     expected = {command: _expected_route_contract(command) for command in routes}
-    checked = _probe_route_contracts(routes, expected)
+    docs, reading = _route_reading(routes)
+    checked, budget = _probe_route_contracts(routes, expected, reading)
     lifecycle = {
         "repair_cycle_limit": REPAIR_CYCLE_LIMIT, "repair_policy": REPAIR_POLICY,
         "resume_scope": RESUME_SCOPE, "stop_condition": REPAIR_STOP_CONDITION,
@@ -148,9 +148,6 @@ def validate_route_contracts() -> list[str]:
     for row in rows:
         command = row["command"]
         route = routes[command]
-        if command in SCOPE_CHANGE_LIFECYCLE_COMMANDS:
-            for doc in route["required_docs"]:
-                reading_bytes[doc] = reading_bytes.get(doc, 0) + doc_size(ROOT, doc)
         if route.get("missing"):
             failures.append(f"{command}: route has missing docs: {', '.join(route['missing'])}")
 
@@ -219,7 +216,7 @@ def validate_route_contracts() -> list[str]:
             if mismatch & 8:
                 failures.append(f"{command}: initial ledger evidence for `{gate}` must be empty")
 
-    return failures + reading_budget_failures(reading_bytes)
+    return failures + _route_budget_failures(docs, reading, budget)
 
 
 def _route_policy_fallback(row, expected):
@@ -255,17 +252,26 @@ def _expected_route_contract(command):
     return gates, [*hooks, "finish"], command in REVIEW_HOOK_REQUIRED_COMMANDS
 
 
-def _probe_route_contracts(routes, expected):
+def _route_reading(routes):
+    # Keep one size per distinct path for this validation only. Each occurrence
+    # is still charged, including repeats within the same route.
+    ids = {}
+    uses = [ids.setdefault(doc, len(ids)) for command, route in routes.items()
+            if command in SCOPE_CHANGE_LIFECYCLE_COMMANDS for doc in route["required_docs"]]
+    return list(ids), {"sizes": [doc_size(ROOT, doc) for doc in ids], "uses": uses}
+
+
+def _probe_route_contracts(routes, expected, reading):
     if not routes or len(routes) > 64:
-        return {}
+        return {}, None
     rows = []
     for command, route in routes.items():
         gates, ledger = route.get("gates"), route.get("gate_ledger")
         hooks = route.get("hooks")
         if not isinstance(gates, list) or not isinstance(ledger, list) or not isinstance(hooks, list):
-            return {}
+            return {}, None
         if any(not isinstance(item, dict) for item in ledger):
-            return {}
+            return {}, None
         expected_gates, expected_hooks, review_required = expected[command]
         rows.append({
             "gates": gates, "expected_gates": expected_gates,
@@ -275,14 +281,18 @@ def _probe_route_contracts(routes, expected):
         })
         if command in RETROSPECTIVE_CHECK_COMMANDS:
             rows[-1]["retrospective"] = _retrospective_input(route)
+    request = {"routes": rows}
     if NativeProbe.available():
-        _attach_threshold_prose(routes, rows)
-    reply = NativeProbe.request("--workflow-query-probe", "route-initial-contracts", {"routes": rows})
-    if reply is None or set(reply) != {"routes"}:
-        return {}
+        remaining = _attach_threshold_prose(routes, rows)
+        if (0 < len(reading["uses"]) <= 4096 and _bounded_sizes(reading["sizes"])
+                and len(', "budget": ') + len(json.dumps(reading)) <= remaining):
+            request["budget"] = reading
+    reply = NativeProbe.request("--workflow-query-probe", "route-initial-contracts", request)
+    if type(reply) is not dict or set(reply) not in ({"routes"}, set(request)):
+        return {}, None
     results = reply["routes"]
     if not isinstance(results, list) or len(results) != len(rows):
-        return {}
+        return {}, None
     checked = {}
     for command, row, payload in zip(routes, results, rows):
         keys = {"gates_match", "hooks", "ledger"}
@@ -298,42 +308,55 @@ def _probe_route_contracts(routes, expected):
             or len(row["ledger"]) != min(len(payload["gates"]), len(payload["ledger"]))
             or any(type(item) is not int or not 0 <= item <= 15 for item in row["ledger"])
         ):
-            return {}
+            return {}, None
         groups = payload.get("retrospective", {}).get("prose")
         if "threshold" in row and not _valid_threshold_hits(groups, row["threshold"]):
             row = {key: row[key] for key in keys}
         checked[command] = row
-    return checked
+    return checked, reply.get("budget")
+
+
+def _bounded_sizes(sizes):
+    return len(sizes) <= 1024 and all(type(size) is int and 0 <= size <= 2**32 - 1 for size in sizes)
+
+
+def _route_budget_failures(docs, reading, reply):
+    sizes, uses = reading["sizes"], reading["uses"]
+    # Check the aggregate against the original occurrence stream. A successful
+    # batch need not construct a Python contributor table or issue another probe.
+    if (type(reply) is dict and set(reply) == {"total", "order"} and reply["order"] == []
+            and type(reply["total"]) is int and reply["total"] < 100_000
+            and reply["total"] == sum(sizes[i] for i in uses)):
+        return []
+    totals = [0] * len(docs)
+    for i in uses:
+        totals[i] += sizes[i]
+    return _budget_diagnostic(docs, totals, reply)
 
 
 def reading_budget_failures(reading_bytes: dict[str, int]) -> list[str]:
     """Enforce the existing aggregate baseline; count shared cards per route."""
-    items = list(reading_bytes.items())
-    sizes = [size for _, size in items]
-    total, order = None, None
-    if len(sizes) <= 1024 and all(type(size) is int and 0 <= size <= 2**32 - 1 for size in sizes):
+    sizes = list(reading_bytes.values())
+    reply = None
+    if _bounded_sizes(sizes):
         reply = NativeProbe.request(
             "--workflow-query-probe", "doc-reading-budget", {"sizes": sizes}
         )
-        if reply is not None and set(reply) == {"total", "order"}:
-            candidate, indices = reply["total"], reply["order"]
-            if (
-                type(candidate) is int and 0 <= candidate <= len(sizes) * (2**32 - 1)
-                and isinstance(indices, list)
-                and len(indices) == (len(sizes) if candidate >= 100_000 else 0)
-                and all(type(i) is int and 0 <= i < len(sizes) for i in indices)
-                and len(set(indices)) == len(indices)
-            ):
-                total, order = candidate, indices
-    if total is None:
-        total = sum(sizes)
+    return _budget_diagnostic(list(reading_bytes), sizes, reply)
+
+
+def _budget_diagnostic(docs, sizes, reply):
+    total = sum(sizes)
     if total < 100_000:
         return []
-    if order is None:
-        order = sorted(range(len(items)), key=lambda i: -sizes[i])
+    order = reply.get("order") if type(reply) is dict and set(reply) == {"total", "order"} else None
+    if not (type(order) is list and len(order) == len(sizes)
+            and type(reply["total"]) is int and reply["total"] == total
+            and all(type(i) is int and 0 <= i < len(sizes) for i in order)
+            and all((-sizes[a], a) < (-sizes[b], b) for a, b in zip(order, order[1:]))):
+        order = sorted(range(len(sizes)), key=lambda i: -sizes[i])
     contributors = "; ".join(
-        f"{doc}: {size} bytes"
-        for doc, size in (items[i] for i in order)
+        f"{docs[i]}: {sizes[i]} bytes" for i in order
     )
     return [
         f"Normal code routes required reading budget: {total} bytes must be "
@@ -436,7 +459,7 @@ def _attach_threshold_prose(routes, rows):
     try:
         remaining = 1024 * 1024 - len(json.dumps({"routes": rows}, ensure_ascii=True, allow_nan=False))
     except (ValueError, TypeError):
-        return
+        return 0
     for route, row in zip(routes.values(), rows):
         policy = row.get("retrospective")
         if policy is None or policy["feedback"][5] is not True:
@@ -457,6 +480,7 @@ def _attach_threshold_prose(routes, rows):
         if cost <= remaining:
             policy["prose"] = groups
             remaining -= cost
+    return remaining
 
 
 def _valid_threshold_hits(groups, hits):

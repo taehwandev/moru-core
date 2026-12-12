@@ -18,6 +18,66 @@ import workflow_spill
 
 
 class ReadingBudgetTests(unittest.TestCase):
+    def _check_shared_docs(self, budget, sizes=(12_500, 50_000, 25_000)):
+        commands = ["task", "test", "analysis"]
+        shared, large, tail = "private.md", "large.md", "tail.md"
+        docs = {shared: sizes[0], large: sizes[1], tail: sizes[2]}
+        selections = [[shared, large], [tail, shared], ["excluded.md"]]
+        original = workflow_validate.resolve_docs
+        routes = {command: {**original(command, None, [], request_classified=True), "required_docs": selection}
+                  for command, selection in zip(commands, selections)}
+        requests = []
+
+        def probe(protocol, operation, payload):
+            if operation != "route-initial-contracts":
+                self.assertNotEqual(operation, "doc-reading-budget")
+                return None
+            requests.append(payload)
+            self.assertEqual(protocol, "--workflow-query-probe")
+            self.assertNotIn(shared, json.dumps(payload["budget"]))
+            self.assertEqual(payload["budget"], {"sizes": list(sizes), "uses": [0, 1, 2, 0]})
+            results = []
+            for row in payload["routes"]:
+                result = {"gates_match": True, "hooks": [True] * 4, "ledger": [0] * len(row["gates"])}
+                if "retrospective" in row:
+                    result["retrospective"] = []
+                results.append(result)
+            if budget == "decline":
+                return None
+            return {"routes": results, **({} if budget == "legacy" else {"budget": budget})}
+
+        with (
+            patch.object(workflow_validate, "COMMANDS", {k: workflow_validate.COMMANDS[k] for k in commands}),
+            patch.object(workflow_validate, "SCOPE_CHANGE_LIFECYCLE_COMMANDS", {"task", "test"}),
+            patch.object(workflow_validate, "resolve_docs", side_effect=lambda command, *a, **k: routes[command]),
+            patch.object(workflow_validate, "validate_spill_label_contracts", return_value=[]),
+            patch.object(workflow_validate, "doc_size", side_effect=lambda root, doc: docs[doc]) as size,
+            patch.object(workflow_validate.NativeProbe, "available", return_value=True),
+            patch.object(workflow_validate.NativeProbe, "request", side_effect=probe),
+        ):
+            failures = workflow_validate.validate_route_contracts()
+        self.assertEqual(len(requests), 1)
+        self.assertEqual([call.args[1] for call in size.call_args_list], list(docs))
+        return failures
+
+    def test_shared_budget_preserves_occurrences_and_ties_in_one_batch(self):
+        for reply in ({"total": 100_000, "order": [1, 0, 2]}, "legacy", "decline",
+                      {"total": 99_999, "order": []}, {"total": 100_000, "order": [1, 2, 0]},
+                      {"total": 100_000, "order": [1, False, 2]}):
+            with self.subTest(reply=reply):
+                failures = self._check_shared_docs(reply)
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn("100000 bytes must be < 100000", failures[0])
+                self.assertTrue(failures[0].endswith(
+                    "large.md: 50000 bytes; private.md: 25000 bytes; tail.md: 25000 bytes"
+                ))
+
+    def test_shared_budget_below_limit_is_not_rejected_by_a_bad_reply(self):
+        sizes = (12_500, 49_999, 25_000)
+        with patch.object(workflow_validate, "_budget_diagnostic", side_effect=AssertionError("recount")):
+            self.assertEqual([], self._check_shared_docs({"total": 99_999, "order": []}, sizes))
+        self.assertEqual([], self._check_shared_docs({"total": 100_000, "order": [1, 0, 2]}, sizes))
+
     def test_review_validator_rejects_required_reading_growth(self):
         # A shared mandatory card grows; the real review validator must reject it.
         with patch("workflow_validate.doc_size", return_value=100_000):

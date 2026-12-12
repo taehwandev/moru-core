@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 #[serde(deny_unknown_fields)]
 struct Request {
     routes: Vec<Route>,
+    // A malformed budget must not discard independent gate and ledger checks.
+    budget: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -53,7 +55,36 @@ pub(crate) fn validate(input: Value) -> Option<Value> {
             result["threshold"] = hits;
         }
     }
-    Some(json!({"routes": routes}))
+    let mut result = json!({"routes": routes});
+    if let Some(budget) = request.budget.as_ref().and_then(route_budget) {
+        result["budget"] = budget;
+    }
+    Some(result)
+}
+
+// Route memberships are first-appearance ordinals. Each occurrence contributes,
+// even when it names a path measured for a different route.
+fn route_budget(input: &Value) -> Option<Value> {
+    let uses = input.get("uses")?.as_array()?;
+    let sizes = input.get("sizes")?.as_array()?;
+    if input.as_object()?.len() != 2 || sizes.len() > 1024 || uses.is_empty() || uses.len() > 4096 {
+        return None;
+    }
+    let mut totals = Vec::<u32>::with_capacity(sizes.len());
+    for item in uses {
+        let index = usize::try_from(item.as_u64()?).ok()?;
+        let size = u32::try_from(sizes.get(index)?.as_u64()?).ok()?;
+        if index == totals.len() {
+            totals.push(size);
+        } else {
+            let total = totals.get_mut(index)?;
+            *total = total.checked_add(size)?;
+        }
+    }
+    if totals.len() != sizes.len() {
+        return None;
+    }
+    super::doc_reading_budget::reading_budget(&json!({"sizes": totals}))
 }
 
 // Group zero is notes. Each subsequent pair is one phase's constraints and tasks.
