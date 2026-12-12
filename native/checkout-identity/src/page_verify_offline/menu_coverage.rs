@@ -14,7 +14,7 @@ const LEVEL_RULE: [&str; 3] = [
     r"\brockets?\b|booster|launch vehicle|capsule|saturn|falcon|artemis|starship",
 ];
 const POINTER_RULE: [&str; 3] = [
-    r"orbit|zoom|\bdrag\b|rotate|\bpan\b|camera control|touch|swipe|mouse",
+    r"orbit|zoom|\bdrag|rotate|\bpan\b|camera control|touch|swipe|mouse",
     "drag|wheel|pointer|swipe",
     "",
 ];
@@ -61,7 +61,11 @@ pub(super) fn flags(input: &Row) -> Option<Value> {
             "swipe",
             "mouse",
         ],
-    ) || words(&request, &["drag", "pan"]))
+    ) || words(&request, &["pan"])
+        // Python's \bdrag also accepts "dragging", unlike its whole-word \bpan\b.
+        || request.match_indices("drag").any(|(i, _)| {
+            i == 0 || !word_byte(request.as_bytes()[i - 1])
+        }))
         && !contains_any(observed, &["drag", "wheel", "pointer", "swipe"]);
     Some(json!({"flags": [level_added, pointer_added]}))
 }

@@ -108,6 +108,16 @@ MENU_ITEMS = [{
 }]
 
 
+def _menu_rules() -> list[list[str]]:
+    return [[row["applies"], row["covered"], row.get("excludes", "")] for row in MENU_ITEMS]
+
+
+def _with_menu(items: list[dict], flags: list[bool]) -> list[dict]:
+    extra = [{k: m[k] for k in ("id", "claim", "phase", "evidence", "source")}
+             for m, include in zip(MENU_ITEMS, flags) if include]
+    return [*items, *extra]
+
+
 def ensure_menu_items(request: str, items: list[dict]) -> list[dict]:
     """Add a standard item when the request calls for it and the derivation left it out.
 
@@ -115,33 +125,57 @@ def ensure_menu_items(request: str, items: list[dict]) -> list[dict]:
     include, and it omitted vehicle attitude on a request about takeoff and landing.
     """
 
-    have = " ".join(f"{i['id']} {i['claim']}" for i in items).lower()
+    observed = " ".join(f"{i['id']} {i['claim']}" for i in items)
+    have = observed.lower()
     flags = native_flags("page-verify-menu-coverage", {
-        "request": request, "observed": have,
-        "rules": [[row["applies"], row["covered"], row.get("excludes", "")] for row in MENU_ITEMS],
-    }, len(MENU_ITEMS)) if type(request) is str else None
+        "request": request, "observed": have, "rules": _menu_rules(),
+    }, len(MENU_ITEMS)) if type(request) is str and request.isascii() and observed.isascii() else None
     if flags is None:
         flags = [bool(re.search(m["applies"], request, re.I) and not re.search(m["covered"], have)
                       and not (m.get("excludes") and re.search(m["excludes"], request, re.I)))
                  for m in MENU_ITEMS]
-    extra = [{k: m[k] for k in ("id", "claim", "phase", "evidence", "source")}
-             for m, include in zip(MENU_ITEMS, flags) if include]
-    return [*items, *extra]
+    return _with_menu(items, flags)
+
+
+def _planned_items(plan: dict) -> list[dict] | None:
+    keep, derived = plan["generic"], plan["derived"]
+    if (not _valid_derived(derived) or type(keep) is not list or len(keep) > len(GENERIC_ITEMS)
+            or not all(type(i) is int for i in keep)):
+        return None
+    seen = {row["id"] for row in derived}
+    if keep != [i for i, item in enumerate(GENERIC_ITEMS) if item["id"] not in seen]:
+        return None
+    return [*(GENERIC_ITEMS[i] for i in keep), *derived]
+
+
+def _native_checklist(request: str, answer: str) -> list[dict] | None:
+    data = {"answer": answer, "ids": [item["id"] for item in GENERIC_ITEMS]}
+    if type(request) is str and len(request) <= 65_536 and request.isascii() and answer.isascii():
+        plan = NativeProbe.request("--completion-probe", "page-verify-answers", {
+            **data, "kind": "checklist-menu", "request": request, "rules": _menu_rules(),
+            "claims": [item["claim"] for item in GENERIC_ITEMS],
+        })
+        if type(plan) is dict and set(plan) == {"generic", "derived", "flags"}:
+            flags = plan["flags"]
+            if type(flags) is list and len(flags) == len(MENU_ITEMS) and all(type(f) is bool for f in flags):
+                items = _planned_items(plan)
+                if items is not None:
+                    return _with_menu(items, flags)
+    # Older probes can still clean the same answer without menu coverage.
+    plan = NativeProbe.request("--completion-probe", "page-verify-answers", {**data, "kind": "checklist"})
+    if type(plan) is dict and set(plan) == {"generic", "derived"}:
+        items = _planned_items(plan)
+        if items is not None:
+            return ensure_menu_items(request, items)
+    return None
 
 
 def derive_checklist(request: str, *, ask=chat) -> list[dict]:
     answer = ask(DERIVE_MODEL, DERIVE_PROMPT.format(request=request))
     if type(answer) is str and len(answer) <= 65_536 and NativeProbe.available():
-        plan = NativeProbe.request("--completion-probe", "page-verify-answers", {
-            "kind": "checklist", "answer": answer, "ids": [item["id"] for item in GENERIC_ITEMS],
-        })
-        if type(plan) is dict and set(plan) == {"generic", "derived"} and _valid_derived(plan["derived"]):
-            keep = plan["generic"]
-            if (type(keep) is list and len(keep) <= len(GENERIC_ITEMS)
-                    and len(keep) + len(plan["derived"]) >= len(GENERIC_ITEMS)
-                    and all(type(i) is int and 0 <= i < len(GENERIC_ITEMS) for i in keep)
-                    and keep == sorted(set(keep))):
-                return ensure_menu_items(request, [*(GENERIC_ITEMS[i] for i in keep), *plan["derived"]])
+        planned = _native_checklist(request, answer)
+        if planned is not None:
+            return planned
     derived = clean_items(parse_array(answer))
     seen = {item["id"] for item in derived}
     return ensure_menu_items(request, [*(item for item in GENERIC_ITEMS if item["id"] not in seen), *derived])

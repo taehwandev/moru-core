@@ -21,6 +21,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     }
     match (payload.get("kind")?.as_str()?, payload.as_object()?.len()) {
         ("checklist", 3) => checklist(ids, raw),
+        ("checklist-menu", 6) => checklist_menu(payload, ids, raw),
         ("code", 3) => adjudicate(ids, &raw, None),
         ("screen", 6) => adjudicate(ids, &raw, Some(payload)),
         _ => None,
@@ -40,6 +41,37 @@ fn checklist(ids: &[Value], raw: Vec<Value>) -> Option<Value> {
         .filter_map(|(i, id)| (!seen.contains(id.as_str()?)).then_some(i))
         .collect();
     Some(json!({"generic": generic, "derived": derived}))
+}
+
+fn checklist_menu(payload: &Value, ids: &[Value], raw: Vec<Value>) -> Option<Value> {
+    let request = payload.get("request")?.as_str()?;
+    let claims = payload.get("claims")?.as_array()?;
+    if request.len() > 65_536
+        || !request.is_ascii()
+        || claims.len() != ids.len()
+        || !claims.iter().all(Value::is_string)
+    {
+        return None;
+    }
+    let mut plan = checklist(ids, raw)?;
+    // Only the retained generic claims count towards coverage. A derived
+    // replacement can discard the sole mention of a pointer or pitch.
+    let mut parts = Vec::new();
+    for index in plan["generic"].as_array()? {
+        let i = usize::try_from(index.as_u64()?).ok()?;
+        parts.extend([ids.get(i)?.as_str()?, claims.get(i)?.as_str()?]);
+    }
+    for row in plan["derived"].as_array()? {
+        parts.extend([row["id"].as_str()?, row["claim"].as_str()?]);
+    }
+    let mut observed = parts.join(" ");
+    observed.make_ascii_lowercase();
+    let coverage = page_verify_offline::probe(
+        "page-verify-menu-coverage",
+        &json!({"request":request, "observed":observed, "rules":payload.get("rules")?}),
+    )?;
+    plan["flags"] = coverage.get("flags")?.clone();
+    Some(plan)
 }
 
 fn text<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
@@ -131,6 +163,10 @@ fn ground(mut rows: Vec<Value>, citations: Vec<&str>, screen: Option<&Value>) ->
     }
     Some(json!({"rows":rows}))
 }
+
+#[cfg(test)]
+#[path = "page_verify_checklist_tests.rs"]
+mod checklist_tests;
 
 #[cfg(test)]
 mod tests {

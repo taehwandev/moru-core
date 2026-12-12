@@ -1,0 +1,114 @@
+//! owner: merged checklist coverage fixtures; allowed imports: the answer probe and serde_json;
+//! forbidden imports: filesystem, providers, browser and network;
+//! callers/tests: page_verify_answers and Python DeriveTests, AnswerBatchTests, OfflineProbeCallerTests;
+//! verification: rule signatures, retained claims, ASCII boundaries and declines.
+
+use super::probe;
+use serde_json::{json, Value};
+
+fn input(request: &str) -> Value {
+    // These are the Python MENU_ITEMS signatures sent by the caller.
+    json!({
+        "kind":"checklist-menu", "ids":["loads-clean", "input-reaches-controls"],
+        "claims":["Loads without errors.", "Pointer reaches controls."],
+        "request":request, "answer":"[]",
+        "rules":[[
+            r"take.?off|landing|\bland\b|lift.?off|hover|ascen|descen|vtol|\bfl(?:y|ies|ight)\b|aircraft|spaceship|drone",
+            "level|pitch|nose|attitude|tail",
+            r"\brockets?\b|booster|launch vehicle|capsule|saturn|falcon|artemis|starship",
+        ],[
+            r"orbit|zoom|\bdrag|rotate|\bpan\b|camera control|touch|swipe|mouse",
+            "drag|wheel|pointer|swipe", "",
+        ]],
+    })
+}
+
+fn uncovered(request: &str) -> Value {
+    let mut data = input(request);
+    data["answer"] = json!(r#"Here: [{"id":"Input Reaches Controls!", "claim":"Ready"}]"#);
+    probe(&data).unwrap()
+}
+
+#[test]
+fn retained_generic_pointer_covers_the_mouse() {
+    let plan = probe(&input("Landing and mouse")).unwrap();
+    assert_eq!(plan["generic"], json!([0, 1]));
+    assert_eq!(plan["flags"], json!([true, false]));
+}
+
+#[test]
+fn normalized_replacement_no_longer_supplies_pointer_coverage() {
+    let plan = uncovered("TAKE-OFF and orbit");
+    assert_eq!(plan["generic"], json!([0]));
+    assert_eq!(plan["derived"][0]["id"], "input-reaches-controls");
+    assert_eq!(plan["flags"], json!([true, true]));
+}
+
+#[test]
+fn drag_requires_only_a_word_start() {
+    for term in ["drag", "DRAGGING", "by-dragging", "overdrag / drag2"] {
+        assert_eq!(uncovered(term)["flags"], json!([false, true]));
+    }
+    assert_eq!(
+        uncovered("overdrag _drag 2drag")["flags"],
+        json!([false, false])
+    );
+}
+
+#[test]
+fn pan_still_requires_both_boundaries() {
+    assert_eq!(uncovered("panorama")["flags"], json!([false, false]));
+    assert_eq!(uncovered("camera: pan!")["flags"], json!([false, true]));
+}
+
+#[test]
+fn optional_gap_cannot_cross_a_newline() {
+    assert_eq!(uncovered("take\noff")["flags"], json!([false, false]));
+    assert_eq!(uncovered("lift off")["flags"], json!([true, false]));
+}
+
+#[test]
+fn rocket_exclusion_applies_only_to_attitude() {
+    assert_eq!(
+        uncovered("ROCKETS landing, zoom")["flags"],
+        json!([false, true])
+    );
+    assert_eq!(uncovered("rocketry flight")["flags"], json!([true, false]));
+}
+
+#[test]
+fn derived_ids_and_claims_are_both_searched_case_insensitively() {
+    let mut data = input("hover, swipe");
+    data["answer"] = json!(
+        r#"[{"id":"Input Reaches Controls", "claim":"WHEEL"},
+                                {"id":"Level Body", "claim":"Visible"}]"#
+    );
+    assert_eq!(probe(&data).unwrap()["flags"], json!([false, false]));
+}
+
+#[test]
+fn truncated_claim_does_not_cover_a_rule_past_the_cutoff() {
+    let mut data = input("hover");
+    data["answer"] = json!([{"id":"body","claim":"x".repeat(300) + "pitch"}])
+        .to_string()
+        .into();
+    assert_eq!(probe(&data).unwrap()["flags"], json!([true, false]));
+}
+
+#[test]
+fn unicode_request_or_escaped_claim_declines() {
+    assert!(probe(&input("비행")).is_none());
+    let mut data = input("flight");
+    data["answer"] = json!(r#"[{"id":"x","claim":"\ud55c"}]"#);
+    assert!(probe(&data).is_none());
+}
+
+#[test]
+fn stale_signature_or_missing_generic_claim_declines() {
+    let mut data = input("drag");
+    data["rules"][1][0] = json!(r"\bdrag\b");
+    assert!(probe(&data).is_none());
+    let mut data = input("hover");
+    data["claims"] = json!(["Loads"]);
+    assert!(probe(&data).is_none());
+}
