@@ -55,7 +55,7 @@ class LoopRun:
             if state["status"] != "ready" or state["baseline_result"] is None:
                 raise ValueError("loop must have a baseline and no pending attempt")
             inputs = _inputs(self.project, state)
-            inputs.assert_restored(inputs.capture(), state["accepted"])
+            inputs.assert_current(state["accepted"], restored=True)
             if budget_allows(state, now, calls, new_attempt=True):
                 state["iterations"] += 1
                 state["model_calls"] += calls
@@ -71,7 +71,7 @@ class LoopRun:
             if state["status"] != "attempting":
                 raise ValueError("calls require an active attempt")
             inputs = _inputs(self.project, state)
-            inputs.assert_scope(inputs.capture(), state["accepted"])
+            inputs.assert_current(state["accepted"], restored=False)
             if budget_allows(state, now, calls):
                 state["model_calls"] += calls
                 state["attempt"]["calls"] += calls

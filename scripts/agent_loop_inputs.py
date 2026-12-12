@@ -28,6 +28,7 @@ _FIELDS = {"head", "index", "outside", "owned", "verifiers"}
 _SCOPE_FIELDS = ("head", "index", "outside", "verifiers")
 _RESTORE_FAILURE = "restore rejected owned files to the accepted checkpoint"
 _INVALID_SNAPSHOT = "invalid loop input snapshot"
+_UNSTABLE = "loop inputs changed during capture"
 
 
 def _digest(value: object) -> str:
@@ -173,18 +174,33 @@ class LoopInputs:
 
     def capture(self) -> dict:
         """Require two equal content scans; a racing input never becomes evidence."""
+        return self._paired_capture(None)
+
+    def assert_current(self, accepted: dict, *, restored: bool) -> None:
+        """Check stability before comparing the same scans with the checkpoint."""
+        self._paired_capture((accepted, restored))
+
+    def _paired_capture(self, check: tuple[dict, bool] | None) -> dict:
         try:
             first = self._capture()
             second = self._capture()
-            native = NativeProbe.request("--completion-probe", "loop-double-scan-consistency", {
-                "current": first, "accepted": second,
-            })
-            if native is not None and set(native) == {"stable"} and type(native["stable"]) is bool:
-                stable = native["stable"]
+            if check is None:
+                native = NativeProbe.request("--completion-probe", "loop-double-scan-consistency", {
+                    "current": first, "accepted": second,
+                })
+                if type(native) is dict and set(native) == {"stable"} and type(native["stable"]) is bool:
+                    if not native["stable"]:
+                        raise ValueError(_UNSTABLE)
+                    return first
             else:
-                stable = first == second
-            if not stable:
-                raise ValueError("loop inputs changed during capture")
+                accepted, restored = check
+                if _verified_by_native(first, accepted, restored=restored, second=second):
+                    return first
+            # Old probes only report stability. Reuse both captures on any decline.
+            if first != second:
+                raise ValueError(_UNSTABLE)
+            if check is not None:
+                self._assert_scope_reference(first, accepted, restored=restored)
             return first
         except OSError as error:
             raise ValueError("loop inputs unavailable or changed during capture") from error
@@ -212,7 +228,7 @@ class LoopInputs:
             LoopInputs._assert_scope_reference(current, accepted)
 
     @staticmethod
-    def _assert_scope_reference(current: dict, accepted: dict) -> None:
+    def _assert_scope_reference(current: dict, accepted: dict, *, restored: bool = False) -> None:
         if (not isinstance(current, dict) or not isinstance(accepted, dict)
                 or set(current) != _FIELDS or set(accepted) != _FIELDS
                 or not isinstance(current["owned"], dict)
@@ -222,34 +238,39 @@ class LoopInputs:
         for field in _SCOPE_FIELDS:
             if current[field] != accepted[field]:
                 raise ValueError(f"loop {field} inputs drifted outside owned scope")
+        if restored and current != accepted:
+            raise ValueError(_RESTORE_FAILURE)
 
     @staticmethod
     def assert_restored(current: dict, accepted: dict) -> None:
         if _verified_by_native(current, accepted, restored=True):
             return
-        LoopInputs._assert_scope_reference(current, accepted)
-        if current != accepted:
-            raise ValueError(_RESTORE_FAILURE)
+        LoopInputs._assert_scope_reference(current, accepted, restored=True)
 
 
-def _verified_by_native(current: dict, accepted: dict, *, restored: bool) -> bool:
+def _verified_by_native(current: dict, accepted: dict, *, restored: bool, second: dict | None = None) -> bool:
     if not NativeProbe.available():
         return False
     # JSON coerces keys to strings. Keep noncanonical snapshots with Python.
-    for snapshot in (current, accepted):
+    for snapshot in ((current, accepted) if second is None else (current, accepted, second)):
         if type(snapshot) is not dict or set(snapshot) != _FIELDS:
             return False
         for field in ("owned", "verifiers"):
             entries = snapshot[field]
             if type(entries) is not dict or any(type(path) is not str for path in entries):
                 return False
-    result = NativeProbe.request(
-        "--completion-probe", "loop-verify-restored" if restored else "loop-verify-scope",
-        {"current": current, "accepted": accepted},
-    )
-    if result is None or set(result) != {"status"}:
+    if second is None:
+        operation = "loop-verify-restored" if restored else "loop-verify-scope"
+        payload = {"current": current, "accepted": accepted}
+    else:
+        operation = "loop-double-scan-consistency"
+        payload = {"current": current, "accepted": second, "checkpoint": accepted, "restored": restored}
+    result = NativeProbe.request("--completion-probe", operation, payload)
+    if type(result) is not dict or set(result) != {"status"}:
         return False
     status = result["status"]
+    if second is not None and status == "unstable":
+        raise ValueError(_UNSTABLE)
     if status == "ok":
         return True
     if status == "invalid":
