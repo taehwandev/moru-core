@@ -112,6 +112,21 @@ def _timeline_rows(samples: list[dict]) -> list[dict]:
     return [{"seconds": f"{sample['t']}", "text": sample.get("text")} for sample in samples]
 
 
+def _view_samples(samples: list[dict]) -> list[dict] | None:
+    """Pass only exact observer rows through. Keep Python spelling for other timestamps."""
+    direct = True
+    for sample in samples:
+        if type(sample) is not dict or "t" not in sample:
+            return None
+        if sample.get("text") is not None and type(sample["text"]) is not str:
+            return None
+        t = sample["t"]
+        if (len(sample) != 2 or "text" not in sample or type(t) not in (int, float)
+                or not 0 <= t <= 86_400 or (type(t) is float and round(t * 10) / 10 != t)):
+            direct = False
+    return samples if direct else _timeline_rows(samples)
+
+
 def timeline_text(evidence: dict) -> str:
     """The page's text samples, keeping only the ones where it changed (digits included), capped."""
 
@@ -170,10 +185,13 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
             or not NativeProbe.available()):
         return None
     rows = _step_rows(steps)
-    if rows is None or not all(type(sample) is dict and "t" in sample for sample in samples):
+    if rows is None:
+        return None
+    samples = _view_samples(samples)
+    if samples is None:
         return None
     result = NativeProbe.request("--completion-probe", "page-verify-evidence-view", {
-        "steps": rows, "samples": _timeline_rows(samples), "include_images": include_images,
+        "steps": rows, "samples": samples, "include_images": include_images,
         "limit": MAX_IMAGES, "late_limit": LATE_IMAGES,
     })
     if type(result) is not dict or set(result) != {"text", "indices"}:
