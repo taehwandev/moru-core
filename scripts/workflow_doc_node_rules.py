@@ -17,10 +17,10 @@ from support.native_probe_transport import NativeProbe
 
 from support.project_tree import git_ignored
 from workflow_doc_graph_refs import (
-    FRONTMATTER_KEYS,
     INLINE_DOC_RE,
     PROMOTING_RELATIONS,
     VERIFICATION_RELATION,
+    _valid_graph_tokens,
     frontmatter_relation_raw_refs,
     resolve_doc_ref,
 )
@@ -55,7 +55,8 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
     promoting: dict[str, list[str]] = {}
     referenced: set[str] = set(entry_docs)
 
-    native_refs = _probe_raw_document_refs(texts)
+    nodes = [doc for doc in texts if is_node_doc(doc)]
+    native_refs, anatomy = _probe_raw_document_refs(texts, set(nodes))
     for doc, text in texts.items():
         prepared = native_refs.get(doc)
         relations = prepared["relations"] if prepared is not None else frontmatter_relation_raw_refs(text)
@@ -84,9 +85,8 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
             if target:
                 referenced.add(target)
 
-    nodes = [doc for doc in texts if is_node_doc(doc)]
     orphans = _orphan_nodes(nodes, referenced)
-    anatomy = _probe_node_anatomy(nodes, texts)
+    anatomy.update(_probe_node_anatomy((doc for doc in nodes if doc not in anatomy), texts))
     for i, doc in enumerate(nodes):
         failures.extend(_node_contract_failures(root, doc, texts[doc], doc_set, anatomy.get(doc)))
         if i in orphans:
@@ -96,11 +96,49 @@ def node_graph_failures(root: Path, docs: Iterable[str], entry_docs: Iterable[st
     return failures
 
 
-def _probe_raw_document_refs(texts):
+def _graph_batch(batch, indices):
+    reply = NativeProbe.request("--workflow-query-probe", "guidance-node-validation", {
+        "texts": [text for _, text in batch], "nodes": indices,
+    })
+    if reply is None or set(reply) != {"rows", "nodes"}:
+        return None
+    rows, facts = reply["rows"], reply["nodes"]
+    if (type(rows) is not list or len(rows) != len(batch) or not all(map(_valid_graph_tokens, rows))
+            or type(facts) is not list or len(facts) != len(indices)):
+        return None
+    for i, row in zip(indices, facts):
+        text = batch[i][1]
+        if type(row) is not list or len(row) != 3 or not _valid_anatomy(text, row[:2]):
+            return None
+        offset, _, literals = row
+        if type(literals) is not list:
+            return None
+        for raw in literals:
+            if type(raw) is not str or not raw.endswith(".md") or "<" in raw or "*" in raw:
+                return None
+            start = text.find(f"`{raw}`", offset)
+            if start < 0:
+                return None
+            offset = start + len(raw) + 2
+    return rows, facts
+
+
+def _probe_raw_document_refs(texts, nodes):
     admitted = iter((doc, text) for doc, text in texts.items() if 0 < len(text) <= 8192)
-    found = {}
-    known_relations = set(FRONTMATTER_KEYS.values())
+    found, anatomy = {}, {}
+    try_batch = True
     while batch := list(islice(admitted, 16)):
+        # Full batches amortize the combined probe. Keep small inputs on the legacy protocol.
+        if try_batch and len(batch) == 16:
+            indices = [i for i, (doc, text) in enumerate(batch) if doc in nodes and text.isascii()]
+            if indices:
+                combined = _graph_batch(batch, indices)
+                if combined is not None:
+                    rows, facts = combined
+                    found.update((doc, row) for (doc, _), row in zip(batch, rows))
+                    anatomy.update((batch[i][0], row) for i, row in zip(indices, facts))
+                    continue
+                try_batch = False
         reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
             "texts": [text for _, text in batch],
         })
@@ -110,21 +148,11 @@ def _probe_raw_document_refs(texts):
         if not isinstance(rows, list) or len(rows) != len(batch):
             continue
         for (doc, _), row in zip(batch, rows):
-            if (
-                isinstance(row, dict) and set(row) in ({"relations", "inline"}, {"relations", "inline", "links"})
-                and isinstance(row["relations"], list) and isinstance(row["inline"], list)
-                and all(
-                    isinstance(pair, list) and len(pair) == 2
-                    and type(pair[0]) is str and pair[0] in known_relations
-                    and type(pair[1]) is str and pair[1].endswith(".md")
-                    for pair in row["relations"]
-                )
-                and all(type(path) is str and path.endswith(".md") for path in row["inline"])
-                and isinstance(row.get("links", []), list)
-                and all(type(path) is str and path.endswith(".md") for path in row.get("links", []))
-            ):
+            # Old launchers omit links. Validate that shape but keep the omission for Python.
+            candidate = {"links": [], **row} if type(row) is dict and "links" not in row else row
+            if _valid_graph_tokens(candidate):
                 found[doc] = row
-    return found
+    return found, anatomy
 
 
 def _orphan_nodes(nodes, referenced):
@@ -143,6 +171,20 @@ def _orphan_nodes(nodes, referenced):
     return {i for i, doc in enumerate(nodes) if doc not in referenced}
 
 
+def _valid_anatomy(text, row):
+    if type(row) is not list or len(row) != 2:
+        return False
+    body_start, anatomy = row
+    return (
+        type(body_start) is int and 0 <= body_start <= len(text)
+        and type(anatomy) is dict
+        and set(anatomy) == {*NODE_TRIGGER_KEYS, "body_lines", "verification"}
+        and all(type(anatomy[key]) is bool for key in (*NODE_TRIGGER_KEYS, "verification"))
+        and type(anatomy["body_lines"]) is int
+        and 0 <= anatomy["body_lines"] <= len(text) - body_start
+    )
+
+
 def _probe_node_anatomy(nodes, texts):
     admitted = ((doc, texts[doc]) for doc in nodes if texts[doc].isascii() and len(texts[doc]) <= 8192)
     found = {}
@@ -156,31 +198,21 @@ def _probe_node_anatomy(nodes, texts):
         if type(rows) is not list or len(rows) != len(batch):
             break
         for (doc, text), row in zip(batch, rows):
-            if type(row) is not list or len(row) != 2:
-                continue
-            body_start, anatomy = row
-            if type(body_start) is not int or not 0 <= body_start <= len(text):
-                continue
-            if (
-                type(anatomy) is dict
-                and set(anatomy) == {*NODE_TRIGGER_KEYS, "body_lines", "verification"}
-                and all(type(anatomy[key]) is bool for key in (*NODE_TRIGGER_KEYS, "verification"))
-                and type(anatomy["body_lines"]) is int
-                and 0 <= anatomy["body_lines"] <= len(text) - body_start
-            ):
-                found[doc] = (body_start, anatomy)
+            if _valid_anatomy(text, row):
+                found[doc] = (*row, None)
     return found
 
 
 def _node_contract_failures(root: Path, doc: str, text: str, docs: set[str], prepared) -> list[str]:
     failures: list[str] = []
+    literals = None
     if prepared is None:
         header, body = _split_frontmatter(text)
         anatomy = {key: bool(re.search(rf"^{key}:\s*(\S.*)$", header, re.M)) for key in NODE_TRIGGER_KEYS}
         anatomy["body_lines"] = len(body.splitlines())
         anatomy["verification"] = bool(re.search(rf"^{re.escape(NODE_VERIFICATION_HEADING)}\s*$", body, re.M))
     else:
-        body_start, anatomy = prepared
+        body_start, anatomy, literals = prepared
         body = text[body_start:]
     for key in NODE_TRIGGER_KEYS:
         if not anatomy[key]:
@@ -192,9 +224,9 @@ def _node_contract_failures(root: Path, doc: str, text: str, docs: set[str], pre
         )
     if not anatomy["verification"]:
         failures.append(f"{doc}: node needs a `{NODE_VERIFICATION_HEADING}` section")
-    for raw in INLINE_DOC_RE.findall(body):
-        if "<" in raw or "*" in raw:
-            continue
+    if literals is None:
+        literals = [raw for raw in INLINE_DOC_RE.findall(body) if "<" not in raw and "*" not in raw]
+    for raw in literals:
         if not resolve_doc_ref(root, doc, raw, docs):
             failures.append(f"{doc}: node references a missing document: {raw}")
     return failures

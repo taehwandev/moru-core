@@ -7,6 +7,8 @@ use crate::doc_transcript::DocTranscript;
 use serde_json::{json, Value};
 use std::path::Path;
 
+#[path = "workflow_doc_node_validation.rs"]
+pub(super) mod node_validation;
 #[path = "workflow_doc_graph_walk.rs"]
 pub(super) mod walk;
 

@@ -168,6 +168,7 @@ def _process_environment(protocol, operation):
         "project-walk-paths", "wikimap-index-signature", "doc-graph-cache-key",
         "guided-sections-markdown", "kmp-project-nested-layout",
         "guidance-node-anatomy-batch",
+        "guidance-node-validation",
         "project-signal-candidates",
         "extract-offline-files",
         "doc-entrypoint-corpus",

@@ -156,6 +156,7 @@ impl WorkflowQueryProcess {
             "removed-doc-cli-option" => doc_removed_option::removed_cli_option(&payload()?),
             "guidance-node-anatomy" => doc_node_anatomy::validate(&payload()?),
             "guidance-node-anatomy-batch" => node_anatomy_batch::validate(&payload()?),
+            "guidance-node-validation" => raw_document_refs::node_validation::validate(&payload()?),
             "guidance-node-cycles" => doc_node_cycles::validate(&payload()?),
             op @ ("project-walk-paths" | "wikimap-index-signature" | "doc-graph-cache-key") => {
                 project_walk::probe(op, &payload()?)
