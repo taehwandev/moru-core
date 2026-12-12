@@ -29,6 +29,7 @@ _SCOPE_FIELDS = ("head", "index", "outside", "verifiers")
 _RESTORE_FAILURE = "restore rejected owned files to the accepted checkpoint"
 _INVALID_SNAPSHOT = "invalid loop input snapshot"
 _UNSTABLE = "loop inputs changed during capture"
+_RESULT_CHANGED = "verification inputs changed; no result was accepted"
 
 
 def _digest(value: object) -> str:
@@ -176,11 +177,11 @@ class LoopInputs:
         """Require two equal content scans; a racing input never becomes evidence."""
         return self._paired_capture(None)
 
-    def assert_current(self, accepted: dict, *, restored: bool) -> None:
-        """Check stability before comparing the same scans with the checkpoint."""
-        self._paired_capture((accepted, restored))
+    def assert_current(self, accepted: dict, *, restored: bool, observed: dict | None = None) -> dict:
+        """Return the stable identity after checkpoint and optional result checks."""
+        return self._paired_capture((accepted, restored), observed)
 
-    def _paired_capture(self, check: tuple[dict, bool] | None) -> dict:
+    def _paired_capture(self, check: tuple[dict, bool] | None, observed: dict | None = None) -> dict:
         try:
             first = self._capture()
             second = self._capture()
@@ -194,13 +195,15 @@ class LoopInputs:
                     return first
             else:
                 accepted, restored = check
-                if _verified_by_native(first, accepted, restored=restored, second=second):
+                if _verified_by_native(first, accepted, restored=restored, second=second, observed=observed):
                     return first
-            # Old probes only report stability. Reuse both captures on any decline.
+            # Legacy replies may cover only the scans or checkpoint. Never recapture.
             if first != second:
                 raise ValueError(_UNSTABLE)
             if check is not None:
                 self._assert_scope_reference(first, accepted, restored=restored)
+                if observed is not None and (not observed["stable"] or observed["after"] != first):
+                    raise ValueError(_RESULT_CHANGED)
             return first
         except OSError as error:
             raise ValueError("loop inputs unavailable or changed during capture") from error
@@ -248,11 +251,17 @@ class LoopInputs:
         LoopInputs._assert_scope_reference(current, accepted, restored=True)
 
 
-def _verified_by_native(current: dict, accepted: dict, *, restored: bool, second: dict | None = None) -> bool:
+def _verified_by_native(current: dict, accepted: dict, *, restored: bool, second: dict | None = None,
+                        observed: dict | None = None) -> bool:
     if not NativeProbe.available():
         return False
     # JSON coerces keys to strings. Keep noncanonical snapshots with Python.
-    for snapshot in ((current, accepted) if second is None else (current, accepted, second)):
+    snapshots = (current, accepted) if second is None else (current, accepted, second)
+    if observed is not None:
+        if second is None or type(observed) is not dict or type(observed.get("stable")) is not bool:
+            return False
+        snapshots += (observed.get("after"),)
+    for snapshot in snapshots:
         if type(snapshot) is not dict or set(snapshot) != _FIELDS:
             return False
         for field in ("owned", "verifiers"):
@@ -265,14 +274,20 @@ def _verified_by_native(current: dict, accepted: dict, *, restored: bool, second
     else:
         operation = "loop-double-scan-consistency"
         payload = {"current": current, "accepted": second, "checkpoint": accepted, "restored": restored}
+        if observed is not None:
+            payload.update(stable=observed["stable"], after=observed["after"])
     result = NativeProbe.request("--completion-probe", operation, payload)
     if type(result) is not dict or set(result) != {"status"}:
         return False
     status = result["status"]
     if second is not None and status == "unstable":
         raise ValueError(_UNSTABLE)
+    if observed is not None and status == "changed":
+        raise ValueError(_RESULT_CHANGED)
+    if observed is not None and status == "observed":
+        return observed["stable"]
     if status == "ok":
-        return True
+        return observed is None
     if status == "invalid":
         raise ValueError(_INVALID_SNAPSHOT)
     if status in _SCOPE_FIELDS:

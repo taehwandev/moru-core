@@ -27,7 +27,7 @@ def evaluate(binding: LoopBinding) -> dict:
         if state["status"] == "ready" and state["baseline_result"] is not None:
             raise ValueError("begin an attempt before evaluating another candidate")
         inputs = _inputs(binding, state)
-        inputs.assert_scope(inputs.capture(), state["accepted"])
+        inputs.assert_current(state["accepted"], restored=False)
         if not budget_allows(state, now):
             return binding.save(state)
         state["status"], state["inflight"] = "checking", {"owner": os.getpid(), "groups": []}
@@ -63,7 +63,7 @@ def resolve(binding: LoopBinding, accept: bool) -> dict:
                 raise ValueError("candidate did not improve the frozen criterion")
             state["accepted"], state["baseline_value"] = current, result["value"]
         else:
-            inputs.assert_restored(inputs.capture(), state["accepted"])
+            inputs.assert_current(state["accepted"], restored=True)
         attempt["verdict"] = "accepted" if accept else "rejected"
         if result is not None:
             attempt["result"] = result_summary(result)
@@ -114,10 +114,7 @@ def _record_result(binding: LoopBinding, attempt_id: str | None, result: dict) -
         if not _owns_check(state, attempt_id):
             raise ValueError("verification no longer owns this attempt")
         inputs = _inputs(binding, state)
-        current = inputs.capture()
-        inputs.assert_scope(current, state["accepted"])
-        if not result["stable"] or result["after"] != current:
-            raise ValueError("verification inputs changed; no result was accepted")
+        current = inputs.assert_current(state["accepted"], restored=False, observed=result)
         _require_groups_finished(state)
         state["inflight"] = None
         observed = {"candidate": current, "regression": result["regression"], "goal": result["goal"],

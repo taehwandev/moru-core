@@ -99,7 +99,7 @@ class LoopRun:
                 raise ValueError("loop is not paused or interrupted")
             _require_no_check(state)
             inputs = _inputs(self.project, state)
-            inputs.assert_scope(inputs.capture(), state["accepted"])
+            inputs.assert_current(state["accepted"], restored=False)
             state["inflight"] = None
             state["status"] = "attempting" if state["attempt"] else "ready"
             if state["attempt"]:
