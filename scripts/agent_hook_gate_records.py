@@ -32,13 +32,13 @@ from agent_gate_record_template import (
     remaining_gate_requirement_lines,
     remaining_gate_template_lines,
 )
-from agent_finish_gate_policy import MULTI_AGENT_GATE, validate_gate_evidence
+from agent_finish_gate_policy import MULTI_AGENT_GATE, validate_gate_records
 from agent_finish_check_steps import validate_recorded_grill_me_evidence
 from agent_finish_documentation import required_doc_target_failures
 from agent_hook_runtime import finish_with_result
 from agent_review_structure_preview import structure_review_preview
 from agent_route_state import required_docs_for_route
-from agent_skill_catalog import canonical_skill_ids, skill_ids_from_doc_paths
+from agent_skill_catalog import skill_ids_from_doc_paths
 from agent_run_registry import SETTLED_RUN_STATES
 from agent_runtime_session import (
     resolve_owned_runtime_evidence,
@@ -621,20 +621,12 @@ def _validate_records_before_write(
         if gate == MULTI_AGENT_GATE or gate in MULTI_AGENT_ROUTE_GATES:
             validates_delegation_plan = True
 
-    allowed_skill_ids = canonical_skill_ids(
-        args.project,
-        getattr(args, "rules", Path(__file__).resolve().parents[1]),
-    )
-    content_failures = validate_gate_evidence(
-        gate_evidence,
-        list(gate_evidence),
-        route=route,
-        allowed_skill_ids=allowed_skill_ids,
-        project=args.project,
+    content_failures, by_gate, loaded = validate_gate_records(
+        gate_evidence, route, args.project, getattr(args, "rules", Path(__file__).resolve().parents[1]),
     )
     failures.extend(content_failures)
     if content_failures:
-        hints.extend(_content_rejection_hints(gate_evidence, route, allowed_skill_ids, hook, args.project))
+        hints.extend(_content_rejection_hints(by_gate, loaded, hook))
     failures.extend(validate_recorded_grill_me_evidence(route, gate_evidence))
 
     if validates_delegation_plan:
@@ -651,25 +643,10 @@ def _validate_records_before_write(
 
 
 def _content_rejection_hints(
-    gate_evidence: dict[str, str],
-    route: dict[str, Any],
-    allowed_skill_ids: set[str],
-    hook: str,
-    project: Path | None = None,
+    by_gate: dict[str, list[str]], loaded: set[str], hook: str,
 ) -> list[str]:
-    """Attribute each content rejection to its gate, for the message only.
-
-    The combined validation above already decided the outcome. Validating each
-    gate alone just names which record to fix, so its answer never changes what
-    is accepted.
-    """
-
-    loaded = skill_ids_from_doc_paths(required_docs_for_route(route) or [])
     hints: list[str] = []
-    for gate, evidence in gate_evidence.items():
-        gate_failures = validate_gate_evidence(
-            {gate: evidence}, [gate], route=route, allowed_skill_ids=allowed_skill_ids, project=project
-        )
+    for gate, gate_failures in by_gate.items():
         if gate_failures:
             hints.extend(gate_value_hints(gate, gate_failures, loaded))
             # Opt-in evidence must stay optional in normal templates, but an

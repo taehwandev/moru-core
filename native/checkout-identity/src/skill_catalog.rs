@@ -38,20 +38,26 @@ impl SkillCatalog {
         if !project.is_absolute() || !rules.is_absolute() {
             return None;
         }
-        let ids = Self::canonical_ids(project, rules)?;
-        Some(json!({"ids": ids.into_iter().collect::<Vec<_>>()}))
+        if let Some(paths) = payload.get("paths") {
+            let loaded = Self::ids_from_paths(paths)?;
+            return Some(json!({"ids": Self::canonical_ids(project, rules)?, "loaded": loaded}));
+        }
+        Some(json!({"ids": Self::canonical_ids(project, rules)?}))
     }
 
     pub(super) fn doc_paths(payload: &Value) -> Option<Value> {
-        let items = payload.get("paths")?.as_array()?;
+        Some(json!({"ids": Self::ids_from_paths(payload.get("paths")?)?}))
+    }
+
+    fn ids_from_paths(paths: &Value) -> Option<BTreeSet<String>> {
         let mut ids = BTreeSet::new();
-        for item in items {
+        for item in paths.as_array()? {
             let raw = item.as_str()?;
             if let Some(skill_id) = Self::skill_id_from_doc_path(raw) {
                 ids.insert(skill_id);
             }
         }
-        Some(json!({"ids": ids.into_iter().collect::<Vec<_>>()}))
+        Some(ids)
     }
 
     fn canonical_ids(project: &Path, rules: &Path) -> Option<BTreeSet<String>> {

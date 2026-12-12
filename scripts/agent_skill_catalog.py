@@ -101,9 +101,12 @@ def skill_ids_from_doc_paths(paths: Iterable[str]) -> set[str]:
     raw_paths = [str(raw) for raw in paths]
     if not raw_paths:
         return set()
-    native = _native_skill_ids("skill-catalog-doc-paths", {"paths": raw_paths})
-    if native is not None:
-        return native
+    result = _skill_query("skill-catalog-doc-paths", {"paths": raw_paths})
+    ids = _checked_ids(result["ids"]) if result.keys() == {"ids"} else None
+    return ids if ids is not None else _ids_from_paths(raw_paths)
+
+
+def _ids_from_paths(raw_paths: list[str]) -> set[str]:
     ids: set[str] = set()
     for raw in raw_paths:
         parts = [part for part in raw.replace("\\", "/").split("/") if part]
@@ -118,13 +121,29 @@ def skill_ids_from_doc_paths(paths: Iterable[str]) -> set[str]:
 
 def canonical_skill_ids(project: Path, rules: Path) -> set[str]:
     """Return IDs backed by canonical rule or project-local skill bundles."""
+    return skill_catalog_for_docs(project, rules, [])[0]
 
-    native = _native_skill_ids(
-        "skill-catalog-canonical",
-        {"project": os.path.abspath(project), "rules": os.path.abspath(rules)},
-    )
-    if native is not None:
-        return native
+
+def skill_catalog_for_docs(project: Path, rules: Path, paths: list[str]) -> tuple[set[str], set[str]]:
+    """Keep registered IDs separate from the bundles in the route manifest."""
+    payload: dict[str, object] = {"project": os.path.abspath(project), "rules": os.path.abspath(rules)}
+    if paths:
+        payload["paths"] = paths
+    result = _skill_query("skill-catalog-canonical", payload)
+    canonical = _checked_ids(result.get("ids"))
+    if canonical is not None:
+        # Older readers ignore the paths and return only canonical IDs.
+        if result.keys() == {"ids"}:
+            return canonical, _ids_from_paths(paths)
+        if paths and result.keys() == {"ids", "loaded"}:
+            loaded = _checked_ids(result["loaded"])
+            if loaded is not None and len(loaded) <= len(paths):
+                # An empty set exempts the run from the loaded-skill check.
+                return canonical, loaded or _ids_from_paths(paths)
+    return _canonical_ids(project, rules), _ids_from_paths(paths)
+
+
+def _canonical_ids(project: Path, rules: Path) -> set[str]:
     ids = _skill_ids_under(rules.resolve())
     project_root = project.resolve()
     for relative in PROJECT_SKILL_ROOTS:
@@ -135,13 +154,14 @@ def canonical_skill_ids(project: Path, rules: Path) -> set[str]:
     return ids
 
 
-def _native_skill_ids(operation: str, payload: dict[str, object]) -> set[str] | None:
+def _skill_query(operation: str, payload: dict[str, object]) -> dict[str, object]:
     if not NativeProbe.available():
-        return None
+        return {}
     result = NativeProbe.request("--completion-probe", operation, payload)
-    if result is None or set(result) != {"ids"}:
-        return None
-    ids = result["ids"]
+    return result if type(result) is dict else {}
+
+
+def _checked_ids(ids: object) -> set[str] | None:
     if type(ids) is not list or not all(
         type(item) is str and bool(SKILL_ID_RE.fullmatch(item)) for item in ids
     ):

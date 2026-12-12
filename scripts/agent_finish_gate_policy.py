@@ -26,7 +26,7 @@ from agent_finish_gate_cycle_validators import (
     validate_cycle_contract,
 )
 from agent_finish_gate_learning_validators import validate_retrospective_check
-from agent_skill_catalog import skill_ids_from_doc_paths
+from agent_skill_catalog import skill_catalog_for_docs, skill_ids_from_doc_paths
 from agent_finish_gate_skip_policy import validate_required_gate_not_skipped
 from agent_finish_gate_surface_validators import validate_work_surface_resolution
 from agent_finish_gate_validators import (
@@ -109,6 +109,45 @@ def validate_gate_evidence(
     project: Path | None = None,
     gate_fields: dict[str, dict[str, object]] | None = None,
 ) -> list[str]:
+    return _validate(
+        gate_evidence, required_gates, route=route, project=project, gate_fields=gate_fields,
+        allowed_skill_ids=allowed_skill_ids, loaded=None,
+    )
+
+
+def validate_gate_records(
+    evidence: dict[str, str], route: dict[str, object], project: Path, rules: Path,
+) -> tuple[list[str], dict[str, list[str]], set[str]]:
+    """Bind the verdict and its per-gate repair hints to one route inventory."""
+    allowed = loaded = None
+    if RETROSPECTIVE_CHECK_GATE in evidence:
+        allowed, loaded = skill_catalog_for_docs(project, rules, required_docs_for_route(route))
+
+    def check(records: dict[str, str]) -> list[str]:
+        return _validate(
+            records, list(records), route=route, project=project, gate_fields=None,
+            allowed_skill_ids=allowed, loaded=loaded,
+        )
+
+    failures = check(evidence)
+    if not failures:
+        return [], {}, set()
+    # Only the combined verdict decides acceptance. Attribute failures for hints.
+    by_gate = {
+        gate: failures if len(evidence) == 1 else check({gate: value})
+        for gate, value in evidence.items()
+    }
+    if loaded is None:
+        loaded = skill_ids_from_doc_paths(required_docs_for_route(route))
+    return failures, by_gate, loaded
+
+
+def _validate(
+    gate_evidence: dict[str, str], required_gates: list[str], *,
+    route: dict[str, object] | None, project: Path | None,
+    gate_fields: dict[str, dict[str, object]] | None,
+    allowed_skill_ids: set[str] | None, loaded: set[str] | None,
+) -> list[str]:
     failures: list[str] = []
     required = set(required_gates)
     for gate in required:
@@ -142,15 +181,8 @@ def validate_gate_evidence(
     if PRODUCT_REENTRY_GATE in required:
         failures.extend(validate_product_reentry_evidence(gate_evidence.get(PRODUCT_REENTRY_GATE, "")))
     if RETROSPECTIVE_CHECK_GATE in required:
-        # The route already names the documents this run was required to read,
-        # and `required_docs_for_route` is how the source-docs gate above reads
-        # them. Deriving the loaded skills here keeps the one source of truth
-        # rather than threading a second list down from finish.
-        loaded = (
-            skill_ids_from_doc_paths(required_docs_for_route(route) or [])
-            if route is not None
-            else set()
-        )
+        if loaded is None:
+            loaded = skill_ids_from_doc_paths(required_docs_for_route(route)) if route is not None else set()
         failures.extend(
             validate_retrospective_check(
                 gate_evidence.get(RETROSPECTIVE_CHECK_GATE, ""),
