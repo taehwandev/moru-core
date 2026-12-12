@@ -142,6 +142,41 @@ def native_flags(operation: str, payload: dict, count: int) -> list[bool] | None
     return None
 
 
+def _floor_payload(items: list[dict], evidence: dict, steps: list, errors: list, blockers: list[str]) -> dict:
+    return {
+        "items": items, "steps": steps,
+        "first_console_error": errors[0] if errors and steps else None,
+        "invisible_blockers": blockers,
+        "has_primary_action": bool(evidence.get("primaryAction")),
+        "has_secondary_controls": evidence.get("secondaryControls") is not None,
+    }
+
+
+def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
+    """Resolve the no-judge checks in one batch, retaining the individual probes on decline."""
+    if type(items) is not list or not 0 < len(items) <= 128 or not NativeProbe.available():
+        return None
+    steps, errors = evidence.get("steps", []), evidence.get("consoleErrors", [])
+    error = evidence.get("observerError")
+    if (type(steps) is not list or len(steps) > 1024 or type(errors) is not list
+            or (error is not None and type(error) is not str)
+            or not all(type(item) is dict and type(item.get("id")) is str and "basis" not in item for item in items)):
+        return None
+    # Claims and checklist metadata stay local. Reattach them only to a complete, ordered result.
+    keys = [{"id": item["id"]} for item in items]
+    payload = _floor_payload(keys, evidence, steps, errors, invisible_blockers(evidence))
+    payload.update(observer_error=error, probed=bool(evidence.get("inputProbes")))
+    rows = native_rows("page-verify-basic-round", payload)
+    if rows and len(rows) == len(items) and all(
+        row.get("id") == item["id"] and type(row.get("reason")) is str
+        and ((row.get("verdict") == "pass" and len(row) == 3)
+             or (row.get("verdict") == "fail" and len(row) == 4 and row.get("basis") in ("contradicted", "unverified")))
+        for row, item in zip(rows, items)
+    ):
+        return [{**item, **row} for item, row in zip(items, rows)]
+    return None
+
+
 def floor_results(items: list[dict], evidence: dict) -> list[dict]:
     """Verdicts for the basic checks that need no model: errors on load and an unresponsive main action.
 
@@ -154,14 +189,7 @@ def floor_results(items: list[dict], evidence: dict) -> list[dict]:
     blockers = None
     if isinstance(steps, list) and isinstance(errors, list) and NativeProbe.available():
         blockers = invisible_blockers(evidence)
-        native = native_rows("page-verify-floor-results", {
-            "items": items,
-            "steps": steps,
-            "first_console_error": errors[0] if errors and steps else None,
-            "invisible_blockers": blockers,
-            "has_primary_action": bool(evidence.get("primaryAction")),
-            "has_secondary_controls": evidence.get("secondaryControls") is not None,
-        })
+        native = native_rows("page-verify-floor-results", _floor_payload(items, evidence, steps, errors, blockers))
         if native is not None:
             return native
     failing = []

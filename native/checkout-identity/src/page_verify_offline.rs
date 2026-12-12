@@ -1,7 +1,7 @@
 //! Pure page verification over already captured evidence.
 //! The caller supplies Python-compatible truth values and formatted blocker
 //! descriptions. Inputs outside the typed boundary use the Python reference.
-//! owner: offline verdict projection; allowed imports: serde_json and pure verdict modules;
+//! owner: offline verdict projection; allowed imports: serde_json, collections and pure verdict modules;
 //! forbidden imports: browser, network, model, subprocess and state I/O;
 //! callers/tests: guarded completion probe and test_page_verify_native_callers;
 //! verification: typed requests, strict rows envelope, and Python fallback fixtures.
@@ -26,6 +26,9 @@ mod screenshot_sample;
 mod timeline;
 mod unverified_plan;
 mod unverified_report;
+
+#[cfg(test)]
+mod tests;
 
 type Row = Map<String, Value>;
 
@@ -79,17 +82,8 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             input.get("has_primary_action")?.as_bool()?,
             &read_rows(input.get("failures")?)?,
         )?,
-        "page-verify-floor-results" if input.len() == 6 => {
-            let blockers = read_strings(input.get("invisible_blockers")?)?;
-            floor::FloorEvidence {
-                steps: &read_rows(input.get("steps")?)?,
-                first_console_error: optional_text(input.get("first_console_error")?)?,
-                invisible_blockers: &blockers,
-                has_primary_action: input.get("has_primary_action")?.as_bool()?,
-                has_secondary_controls: input.get("has_secondary_controls")?.as_bool()?,
-            }
-            .floor_results(&read_rows(input.get("items")?)?)?
-        }
+        "page-verify-floor-results" if input.len() == 6 => floor_check(input, false)?,
+        "page-verify-basic-round" if input.len() == 8 => floor_check(input, true)?,
         "page-verify-normalize-verdicts" if input.len() == 1 => {
             normalize::normalize_verdicts(&read_rows(input.get("settled")?)?)?
         }
@@ -115,6 +109,44 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         _ => return None,
     };
     Some(json!({"rows": rows}))
+}
+
+// A round without a judge can settle every verdict from the same evidence.
+fn floor_check(input: &Row, complete_round: bool) -> Option<Vec<Row>> {
+    let items = read_rows(input.get("items")?)?;
+    let blockers = read_strings(input.get("invisible_blockers")?)?;
+    let steps = read_rows(input.get("steps")?)?;
+    let primary = input.get("has_primary_action")?.as_bool()?;
+    if complete_round {
+        if !(1..=128).contains(&items.len()) || steps.len() > 1024 {
+            return None;
+        }
+        // Duplicate IDs need the original rows to preserve last-failure metadata.
+        let mut seen = std::collections::HashSet::new();
+        for item in &items {
+            if item.len() != 1 || !seen.insert(item.get("id")?.as_str()?) {
+                return None;
+            }
+        }
+    }
+    let failures = floor::FloorEvidence {
+        steps: &steps,
+        first_console_error: optional_text(input.get("first_console_error")?)?,
+        invisible_blockers: &blockers,
+        has_primary_action: primary,
+        has_secondary_controls: input.get("has_secondary_controls")?.as_bool()?,
+    }
+    .floor_results(&items)?;
+    if !complete_round {
+        return Some(failures);
+    }
+    let error = optional_text(input.get("observer_error")?)?;
+    if error.is_some_and(|text| text.len() > 4096) {
+        return None;
+    }
+    let basic = basic::basic_results(&items, error, primary, &failures)?;
+    let settled = input_reach::settle(&basic, &blockers, input.get("probed")?.as_bool()?)?;
+    normalize::normalize_verdicts(&settled)
 }
 
 fn read_rows(value: &Value) -> Option<Vec<Row>> {

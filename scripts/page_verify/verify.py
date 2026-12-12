@@ -37,8 +37,8 @@ from verify_backend import (  # noqa: E402,F401
     require_backend, require_paid_calls)
 from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ensure_menu_items  # noqa: E402,F401
 from verify_evidence import (  # noqa: E402,F401
-    can_observe, find_dist, floor_results, invisible_blockers, native_flags, native_projection, native_rows, observe,
-    observe_mobile, observe_with_mobile, project_fingerprint, settle_input_items)
+    can_observe, find_dist, floor_results, invisible_blockers, native_basic_round, native_flags, native_projection,
+    native_rows, observe, observe_mobile, observe_with_mobile, project_fingerprint, settle_input_items)
 from verify_judging import (  # noqa: E402,F401
     CODE_JUDGE_PROMPT, collect_source, combine, judge, judge_code, judge_loaded, load_images, select_steps,
     timeline_text)
@@ -264,10 +264,12 @@ def verify_project(project: Path, request: str, out: Path, *, viewport: str = "d
         evidence = observe_with_mobile(f"http://127.0.0.1:{port}/", out / "evidence", viewport, seconds)
     finally:
         server.terminate()
-    failing = floor_results(items, evidence)
     if not judged:
-        results = finalize(basic_results(items, evidence, failing), evidence)
-    elif failing:
+        results = native_basic_round(items, evidence)
+        if results is None:
+            failing = floor_results(items, evidence)
+            results = finalize(basic_results(items, evidence, failing), evidence)
+    elif failing := floor_results(items, evidence):
         results = _skipped_round(items, failing, evidence)
     else:
         results = finalize(judge_any(items, out / "evidence", collect_source(project)), evidence)

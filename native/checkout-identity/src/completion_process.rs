@@ -508,6 +508,7 @@ impl CompletionProcess {
             ) => agent_input_normalizer::probe(operation, &payload),
             Some(
                 operation @ ("page-verify-basic-results"
+                | "page-verify-basic-round"
                 | "page-verify-floor-results"
                 | "page-verify-normalize-verdicts"
                 | "page-verify-settle-input-items"
