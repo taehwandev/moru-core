@@ -54,10 +54,8 @@ def skill_followup_failures(
         )
     )
     candidates: dict[str, set[str]] = {}
-    paths = list((state_root / observation_dir()).glob("*.json"))
-    current = SkillHistory.selected("skill-history-current", paths, occurrence_key)
-    for path in paths if current is None else current:
-        payload = read_json(path)
+    counts: dict[str, int] = {}
+    for payload, count in _current_records(state_root / observation_dir(), occurrence_key):
         if payload.get("occurrence_key") != occurrence_key:
             continue
         candidate = str(payload.get("candidate_id") or "")
@@ -66,17 +64,50 @@ def skill_followup_failures(
             failures.add(f"skill follow-up current observation invalid{suffix}")
             continue
         gap_type = str(payload.get("gap_type") or "").strip()
+        counts[candidate] = count
         candidates.setdefault(candidate, set())
         if gap_type:
             candidates[candidate].add(gap_type)
 
     for candidate in sorted(candidates):
-        if candidate_occurrence_count(state_root, candidate) < CURRENT_TASK_REVIEW_THRESHOLD:
+        # Only a confirmed positive count saves a second history read. A
+        # shortcut must never suppress the existing follow-up checks.
+        if (counts[candidate] < CURRENT_TASK_REVIEW_THRESHOLD
+                and candidate_occurrence_count(state_root, candidate) < CURRENT_TASK_REVIEW_THRESHOLD):
             continue
         failures.update(
             _candidate_failures(state_root, candidate, candidates[candidate])
         )
     return sorted(failures)
+
+
+def _directory_stamp(directory: Path):
+    try:
+        meta = directory.stat()
+    except OSError:
+        return None
+    return meta.st_dev, meta.st_ino, meta.st_mtime_ns, meta.st_ctime_ns
+
+
+def _current_records(directory: Path, occurrence_key: str):
+    before = _directory_stamp(directory)
+    paths = list(directory.glob("*.json"))
+    current = SkillHistory.current(paths, occurrence_key)
+    if current is not None:
+        selected, snapshot = current
+        observed = [(path, read_json(path), count) for path, count in selected.items()]
+        if (before is not None
+                and all(row.get("occurrence_key") == occurrence_key and row.get("observation_id") == path.stem
+                        for path, row, _ in observed)
+                and (snapshot is None or SkillHistory.snapshot_matches(paths, snapshot))
+                and before == _directory_stamp(directory)):
+            for _, row, count in observed:
+                yield row, count
+            return
+    if before is None or before != _directory_stamp(directory):
+        paths = list(directory.glob("*.json"))
+    for path in paths:
+        yield read_json(path), 0
 
 
 def _retrospective_fields(gate_evidence_ledger: dict[str, Any] | None) -> dict[str, Any]:

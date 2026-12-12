@@ -7,7 +7,9 @@ Verification: canonical IDs, negative controls and declined-batch fallback.
 """
 from __future__ import annotations
 
+import hashlib
 import re
+import stat
 from pathlib import Path
 
 from agent_skill_catalog import FEEDBACK_SIGNALS
@@ -39,6 +41,10 @@ class SkillHistory:
     @staticmethod
     def selected(operation: str, paths: list[Path], query=None) -> list[Path] | None:
         indices = SkillHistory.read(operation, paths, query)
+        return SkillHistory._selection(operation, paths, indices)
+
+    @staticmethod
+    def _selection(operation: str, paths: list[Path], indices) -> list[Path] | None:
         if type(indices) is not list or len(indices) > len(paths):
             return None
         if any(type(index) is not int or not 0 <= index < len(paths) for index in indices):
@@ -49,6 +55,44 @@ class SkillHistory:
         elif indices != sorted(set(indices)):
             return None
         return [paths[index] for index in indices]
+
+    @staticmethod
+    def current(paths: list[Path], occurrence: str) -> tuple[dict[Path, int], str | None] | None:
+        """Zero means recount independently, as for an older selector-only reply."""
+        operation = "skill-history-current"
+        result = SkillHistory.read(operation, paths, occurrence)
+        if type(result) is list:
+            selected = SkillHistory._selection(operation, paths, result)
+            return (dict.fromkeys(selected, 0), None) if selected is not None else None
+        if type(result) is not dict or set(result) != {"current", "snapshot"}:
+            return None
+        rows, snapshot = result["current"], result["snapshot"]
+        if (type(snapshot) is not str or not re.fullmatch("[0-9a-f]{64}", snapshot)
+                or type(rows) is not list or not 0 < len(rows) <= len(paths)
+                or any(type(row) is not list or len(row) != 2
+                       or type(row[1]) is not int or not 1 <= row[1] <= len(paths) for row in rows)
+                or sum(row[1] for row in rows) > len(paths)):
+            return None
+        selected = SkillHistory._selection(operation, paths, [row[0] for row in rows])
+        if selected is None:
+            return None
+        return dict(zip(selected, (row[1] for row in rows))), snapshot
+
+    @staticmethod
+    def snapshot_matches(paths: list[Path], snapshot: str) -> bool:
+        digest = hashlib.sha256()
+        try:
+            for path in paths:
+                meta = path.lstat()
+                if not stat.S_ISREG(meta.st_mode):
+                    return False
+                digest.update((
+                    f"{path.stem}:{meta.st_dev}:{meta.st_ino}:{meta.st_size}:"
+                    f"{meta.st_mtime_ns}:{meta.st_ctime_ns}\n"
+                ).encode("ascii"))
+        except OSError:
+            return False
+        return digest.hexdigest() == snapshot
 
     @staticmethod
     def retained(paths: set[Path]) -> dict[str, int] | None:

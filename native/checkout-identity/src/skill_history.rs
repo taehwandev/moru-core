@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
 };
 
@@ -116,17 +117,68 @@ pub(super) fn read(operation: &str, payload: &Value) -> Option<Value> {
             return None;
         }
         let mut rows = Vec::with_capacity(batch.ids.len());
+        let mut snapshot = (operation == "skill-history-current").then(Sha256::new);
         for id in &batch.ids {
-            let text = LocalState::read(&directory.join(format!("{id}.json")), 4096)?;
+            let path = directory.join(format!("{id}.json"));
+            if let Some(digest) = snapshot.as_mut() {
+                fingerprint(digest, id, &fs::symlink_metadata(&path).ok()?)?;
+            }
+            let text = LocalState::read(&path, 4096)?;
             let record: Record = serde_json::from_str(&text).ok()?;
             if !record.canonical(id, &batch.signals) {
                 return None;
             }
             rows.push(record);
         }
-        project(operation, &rows, &batch)?
+        let selection = project(operation, &rows, &batch)?;
+        match snapshot {
+            Some(digest) if !selection.as_array()?.is_empty() => {
+                let current = current_counts(&rows, selection.as_array()?)?;
+                json!({"current": current, "snapshot": format!("{:x}", digest.finalize())})
+            }
+            _ => selection,
+        }
     };
     Some(json!({"value": value}))
+}
+
+fn fingerprint(digest: &mut Sha256, id: &str, metadata: &fs::Metadata) -> Option<()> {
+    if !metadata.is_file() {
+        return None;
+    }
+    let modified = i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec());
+    let changed = i128::from(metadata.ctime()) * 1_000_000_000 + i128::from(metadata.ctime_nsec());
+    digest.update(format!(
+        "{id}:{}:{}:{}:{modified}:{changed}\n",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.size()
+    ));
+    Some(())
+}
+
+// The same occurrence can have multiple legacy candidates. Keep source
+// ordinals and count distinct occurrences for just those candidates.
+fn current_counts(rows: &[Record], indices: &[Value]) -> Option<Vec<(usize, usize)>> {
+    let mut occurrences = BTreeMap::new();
+    let mut current = Vec::with_capacity(indices.len());
+    for index in indices {
+        let index = usize::try_from(index.as_u64()?).ok()?;
+        let candidate = &rows.get(index)?.candidate_id;
+        occurrences.entry(candidate).or_insert_with(BTreeSet::new);
+        current.push((index, candidate));
+    }
+    for row in rows {
+        if let Some(keys) = occurrences.get_mut(&row.candidate_id) {
+            keys.insert(&row.occurrence_key);
+        }
+    }
+    Some(
+        current
+            .into_iter()
+            .map(|(i, key)| (i, occurrences[key].len()))
+            .collect(),
+    )
 }
 
 fn newest(directory: &Path, ids: &[String]) -> Option<Value> {
