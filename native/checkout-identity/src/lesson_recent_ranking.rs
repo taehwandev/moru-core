@@ -6,7 +6,11 @@
 use serde_json::Value;
 use std::{cmp::Reverse, collections::HashSet};
 
-pub(super) fn rank(payload: &Value, inbox_size: usize) -> Option<Vec<(usize, u64)>> {
+pub(super) fn rank(
+    payload: &Value,
+    inbox_size: usize,
+    open_offsets: Option<&[Option<i64>]>,
+) -> Option<Vec<(usize, u64)>> {
     let [first, last] = payload.get("recent_window")?.as_array()?.as_slice() else {
         return None;
     };
@@ -20,14 +24,23 @@ pub(super) fn rank(payload: &Value, inbox_size: usize) -> Option<Vec<(usize, u64
     let mut indices = HashSet::new();
     let mut ranked = Vec::new();
     for row in rows {
-        let [index, seen, buckets] = row.as_array()?.as_slice() else {
+        let [index, rest @ ..] = row.as_array()?.as_slice() else {
             return None;
         };
         let index = usize::try_from(index.as_u64()?).ok()?;
         if index >= inbox_size || !indices.insert(index) {
             return None;
         }
-        let seen = seen.as_i64()?;
+        let (seen, buckets) = match (open_offsets, rest) {
+            (Some(offsets), [buckets]) => {
+                let Some(seen) = *offsets.get(index)? else {
+                    continue;
+                };
+                (seen, buckets)
+            }
+            (None, [seen, buckets]) => (seen.as_i64()?, buckets),
+            _ => return None,
+        };
         let buckets = buckets.as_object()?;
         if buckets.len() > 32 {
             return None;
@@ -84,7 +97,7 @@ mod tests {
                 [3, 500, {"2026-12-08": 200, "2026-12-07": 2}]
             ],
         });
-        assert_eq!(rank(&request, 4), Some(vec![(1, 4), (2, 4), (0, 4)]));
-        assert_eq!(rank(&request, 3), None);
+        assert_eq!(rank(&request, 4, None), Some(vec![(1, 4), (2, 4), (0, 4)]));
+        assert_eq!(rank(&request, 3, None), None);
     }
 }

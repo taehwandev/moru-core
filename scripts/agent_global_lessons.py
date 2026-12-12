@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from agent_block_lessons import (
-    SURFACE_LIMIT, SURFACE_THRESHOLD, is_stale, native_recurrence_facts, recurrence_entry,
-    recurring_candidates,
+    MIN_SEEN_OFFSET, SURFACE_LIMIT, SURFACE_THRESHOLD, native_recurrence_facts, recurrence_entry,
+    recurring_candidates, seen_offset,
 )
 from agent_lesson_store import promote_repaired_candidates, upsert_retrospective_candidate
 from agent_skill_retention import skill_learning_summary
@@ -231,9 +231,8 @@ def _summary_parts(path: Path, record_request: dict | None) -> tuple[dict[str, A
     """
 
     lesson_ids: dict[str, int] = {}
-    rows: list[tuple[int | None, bool, int | None]] = []
+    source_rows: list[tuple[int | None, bool, int | None, int | None]] = []
     records: list[dict[str, Any]] = []
-    open_records: list[dict[str, Any]] = []
     now = datetime.now(timezone.utc)
     if path.exists():
         for lesson_path in sorted(path.glob("*.json")):
@@ -246,30 +245,33 @@ def _summary_parts(path: Path, record_request: dict | None) -> tuple[dict[str, A
             lesson_id = str(lesson.get("lesson_id") or "")
             # Intern identities locally so even legacy IDs never cross the probe.
             identity = lesson_ids.setdefault(lesson_id, len(lesson_ids)) if lesson_id else None
-            stale = is_stale(lesson, now)
-            if not stale:
-                open_records.append(lesson)
+            marked = lesson.get("status") == "stale"
             count = lesson.get("occurrence_count")
-            rows.append((identity, stale, count if type(count) is int else None))
+            source_rows.append((identity, marked, count if type(count) is int else None,
+                                None if marked else seen_offset(lesson, now)))
             records.append(lesson)
-    eligible = _native_inbox_rows(rows)
-    facts = native_recurrence_facts(open_records, now) if eligible else None
-    candidates = [] if facts is not None else recurring_candidates(open_records, now)
-    inbox = {"rows": rows, **(facts or _recurrence_payload(candidates))} if eligible else None
-    value, projected = _native_summary_parts(inbox, record_request)
-    native = _select_recent_inbox(rows, facts, value) if facts is not None else None
+    eligible = _native_inbox_rows(source_rows)
+    facts = native_recurrence_facts(records, source_rows, now) if eligible else None
+    native = None
+    if facts is not None:
+        value, projected = _native_summary_parts(facts, record_request)
+        native = _select_recent_inbox(source_rows, facts, value)
     if native is not None:
         candidate_count, top, ranked = native
-        recurring = [recurrence_entry(open_records[index], count) for index, count in ranked]
+        recurring = [recurrence_entry(records[index], count) for index, count in ranked]
     else:
+        rows = [(row[0], _stale_row(row), row[2]) for row in source_rows]
+        candidates = recurring_candidates([record for record, row in zip(records, rows) if not row[1]], now)
         if facts is not None:
-            candidates = recurring_candidates(open_records, now)
+            # Declined or older launcher: no second request or disk scan.
             candidate_count, top, ranked = _inbox_selection_python(rows, candidates)
         else:
+            inbox = {"rows": rows, **_recurrence_payload(candidates)} if eligible else None
+            value, projected = _native_summary_parts(inbox, record_request)
             candidate_count, top, ranked = _select_inbox_summary(rows, candidates, inbox, value)
         recurring = [candidates[index][2] for index in ranked]
     best = records[top] if top is not None else {}
-    best_count = (rows[top][2] or 0) if top is not None else 0
+    best_count = (source_rows[top][2] or 0) if top is not None else 0
     return {
         "candidate_count": candidate_count,
         "top_recurrence": _recurrence_notice(best, best_count),
@@ -277,22 +279,27 @@ def _summary_parts(path: Path, record_request: dict | None) -> tuple[dict[str, A
     }, projected
 
 
-def _native_inbox_rows(rows: list[tuple[int | None, bool, int | None]]) -> bool:
+def _stale_row(row) -> bool:
+    return row[1] or (row[3] is not None and row[3] < MIN_SEEN_OFFSET)
+
+
+def _native_inbox_rows(rows: list[tuple[int | None, bool, int | None, int | None]]) -> bool:
     return bool(rows) and all(count is None or -(1 << 63) <= count < (1 << 63)
-                              for _, _, count in rows)
+                              for _, _, count, _ in rows)
 
 
 def _select_recent_inbox(rows, facts, value):
     if type(value) is not dict or value.keys() != {"candidate_count", "top", "recent_ranked"}:
         return None
     count, top, ranked = value["candidate_count"], value["top"], value["recent_ranked"]
-    admitted = {index for index, _, _ in facts["recent_rows"]}
+    admitted = {index for index, _ in facts["recent_rows"]}
     if (type(count) is not int or not 0 <= count <= len(rows)
             or (top is not None and (type(top) is not int or not 0 <= top < len(rows)
-                                     or rows[top][1] or (rows[top][2] or 0) <= 0))
+                                     or _stale_row(rows[top]) or (rows[top][2] or 0) <= 0))
             or type(ranked) is not list or len(ranked) > SURFACE_LIMIT
             or any(type(pair) is not list or len(pair) != 2
                    or type(pair[0]) is not int or pair[0] not in admitted
+                   or _stale_row(rows[pair[0]])
                    or type(pair[1]) is not int or pair[1] < SURFACE_THRESHOLD for pair in ranked)
             or len({index for index, _ in ranked}) != len(ranked)):
         return None

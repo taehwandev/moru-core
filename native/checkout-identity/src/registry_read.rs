@@ -242,18 +242,46 @@ fn lossless(value: &Value) -> bool {
 }
 
 fn lesson_inbox_summary(payload: &Value) -> Option<Value> {
-    let rows = payload.get("rows")?.as_array()?;
+    let (rows, cutoff) = if let Some(rows) = payload.get("source_rows") {
+        let rows = rows.as_array()?;
+        let cutoff = payload.get("min_seen_offset")?.as_i64()?;
+        if rows.len() > 4096
+            || cutoff > 0
+            || payload.get("rows").is_some()
+            || payload.get("recurrence").is_some()
+            || payload.get("recent_rows").is_none()
+        {
+            return None;
+        }
+        (rows, Some(cutoff))
+    } else {
+        (payload.get("rows")?.as_array()?, None)
+    };
+    let mut open_offsets = cutoff.map(|_| Vec::with_capacity(rows.len()));
     let mut identities = HashSet::new();
     let mut top = None;
     let mut best_count = 0;
     for (ordinal, row) in rows.iter().enumerate() {
-        let [identity, stale, count] = row.as_array()?.as_slice() else {
+        let [identity, marked, count, tail @ ..] = row.as_array()?.as_slice() else {
             return None;
         };
         if !identity.is_null() {
             identities.insert(identity.as_u64()?);
         }
-        let stale = stale.as_bool()?;
+        let mut stale = marked.as_bool()?;
+        match (cutoff, tail) {
+            (Some(cutoff), [offset]) => {
+                let seen = if offset.is_null() {
+                    None
+                } else {
+                    Some(offset.as_i64()?)
+                };
+                stale |= seen.is_some_and(|time| time < cutoff);
+                open_offsets.as_mut()?.push(seen.filter(|_| !stale));
+            }
+            (None, []) => {}
+            _ => return None,
+        }
         let count = if count.is_null() { 0 } else { count.as_i64()? };
         if !stale && count > best_count {
             top = Some(ordinal);
@@ -262,7 +290,11 @@ fn lesson_inbox_summary(payload: &Value) -> Option<Value> {
     }
     let mut result = json!({"candidate_count": identities.len(), "top": top});
     if payload.get("recent_rows").is_some() {
-        result["recent_ranked"] = json!(lesson_recent_ranking::rank(payload, rows.len())?);
+        result["recent_ranked"] = json!(lesson_recent_ranking::rank(
+            payload,
+            rows.len(),
+            open_offsets.as_deref()
+        )?);
     }
     if let Some(recurrence) = payload.get("recurrence") {
         let limit = usize::try_from(payload.get("recurrence_limit")?.as_u64()?).ok()?;
@@ -298,6 +330,120 @@ fn rank_lesson_recurrence(input: &Value, limit: usize) -> Option<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn summary(rows: Value, recent: Value) -> Option<Value> {
+        RegistryRead::inspect(
+            "lesson-inbox-summary",
+            &json!({
+                "source_rows": rows, "min_seen_offset": -14,
+                "recent_window": ["2026-12-01", "2026-12-07"],
+                "recent_threshold": 3, "recurrence_limit": 3, "recent_rows": recent
+            }),
+        )
+    }
+
+    #[test]
+    fn exact_cutoff_is_open_older_rows_still_count_as_identities() {
+        let rows = json!([[0, false, 89, -15], [1, false, 5, -14]]);
+        let recent = json!([[0, {"2026-12-01": 90}], [1, {"2026-12-01": 3}]]);
+        assert_eq!(
+            summary(rows, recent),
+            Some(json!({
+                "candidate_count": 2, "top": 1, "recent_ranked": [[1, 3]]
+            }))
+        );
+    }
+
+    #[test]
+    fn marked_stale_overrides_even_a_future_sighting() {
+        let result = summary(json!([[0, true, 55, 1]]), json!([[0, {"2026-12-07": 6}]]));
+        assert_eq!(
+            result,
+            Some(json!({"candidate_count": 1, "top": null, "recent_ranked": []}))
+        );
+    }
+
+    #[test]
+    fn missing_or_invalid_dates_allow_notice_but_never_recent_ranking() {
+        let rows = json!([[0, false, 6, null], [1, false, 3, 0]]);
+        let recent = json!([[0, {"2026-12-02": 9}], [1, {"2026-12-07": 4}]]);
+        assert_eq!(
+            summary(rows, recent),
+            Some(json!({
+                "candidate_count": 2, "top": 0, "recent_ranked": [[1, 4]]
+            }))
+        );
+    }
+
+    #[test]
+    fn duplicate_ids_count_once_and_first_maximum_wins() {
+        let rows = json!([[0, true, 80, null], [0, false, 7, -1], [null, false, 7, 0]]);
+        assert_eq!(
+            summary(rows, json!([])),
+            Some(json!({
+                "candidate_count": 1, "top": 1, "recent_ranked": []
+            }))
+        );
+    }
+
+    #[test]
+    fn recent_window_includes_both_endpoints_and_ignores_lifetime_count() {
+        let rows = json!([[0, false, 500, 0], [1, false, 1, -1]]);
+        let recent = json!([
+            [0, {"2026-11-30": 75, "2026-12-05": 2, "2026-12-08": 100}],
+            [1, {"2026-12-01": 1, "2026-12-07": 2}]
+        ]);
+        let value = summary(rows, recent).unwrap();
+        assert_eq!(value["top"], 0);
+        assert_eq!(value["recent_ranked"], json!([[1, 3]]));
+    }
+
+    #[test]
+    fn recent_ties_use_sighting_then_source_ordinal_before_limiting() {
+        let rows = json!([
+            [0, false, 8, -1],
+            [1, false, 2, 1],
+            [2, false, 5, 0],
+            [3, false, 4, 0]
+        ]);
+        let recent = json!([[3, {"2026-12-06": 3}], [2, {"2026-12-06": 3}],
+                            [0, {"2026-12-06": 3}], [1, {"2026-12-06": 3}]]);
+        assert_eq!(
+            summary(rows, recent).unwrap()["recent_ranked"],
+            json!([[1, 3], [2, 3], [3, 3]])
+        );
+    }
+
+    #[test]
+    fn nonpositive_and_absent_counts_never_win_top_notice() {
+        let rows = json!([[null, false, null, 1], [0, false, -1, -1], [1, false, 0, 0]]);
+        assert!(summary(rows, json!([])).unwrap()["top"].is_null());
+    }
+
+    #[test]
+    fn untyped_facts_or_private_identity_decline_the_batch() {
+        for row in [
+            json!(["legacy", false, 5, 0]),
+            json!([1, false, true, 0]),
+            json!([0, false, 5, "yesterday"]),
+            json!([0, false, u64::MAX, 0]),
+        ] {
+            assert_eq!(summary(json!([row]), json!([])), None);
+        }
+    }
+
+    #[test]
+    fn recent_rows_must_identify_unique_admitted_ordinals() {
+        let rows = json!([[0, false, 7, 0]]);
+        assert_eq!(summary(rows.clone(), json!([[1, {}]])), None);
+        assert_eq!(summary(rows, json!([[0, {}], [0, {}]])), None);
+    }
+
+    #[test]
+    fn recent_bucket_overflow_declines_instead_of_truncating() {
+        let recent = json!([[0, {"2026-12-02": u64::MAX, "2026-12-03": 1}]]);
+        assert_eq!(summary(json!([[0, false, 5, 0]]), recent), None);
+    }
 
     #[test]
     fn ranks_by_recent_count_then_time_and_keeps_scan_order_for_ties() {

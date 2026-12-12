@@ -226,22 +226,31 @@ def recurrence_entry(record: dict[str, Any], count: int) -> dict[str, Any]:
     }
 
 
+_MICROSECOND = timedelta(microseconds=1)
+MIN_SEEN_OFFSET = -STALE_AFTER // _MICROSECOND
+
+
+def seen_offset(record: dict[str, Any], now: datetime) -> int | None:
+    """Signed microseconds relative to this scan, shared by expiry and ranking."""
+    seen = _seen_at(record)
+    return (seen - now) // _MICROSECOND if seen is not None else None
+
+
 def native_recurrence_facts(
-    records: list[dict[str, Any]], now: datetime,
+    records: list[dict[str, Any]], source_rows: list, now: datetime,
 ) -> dict[str, Any] | None:
     """Admit recent bucket facts without passing lesson identities or prose."""
     if len(records) > 4096:
         return None
     first = (now - RECURRING_WINDOW + timedelta(days=1)).date().isoformat()
     last = now.date().isoformat()
-    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
-    micros = timedelta(microseconds=1)
     rows = []
+    dated = False
     for index, record in enumerate(records):
-        if record.get("status") != "candidate" or not LESSON_ID_RE.fullmatch(str(record.get("lesson_id") or "")):
+        if source_rows[index][3] is None:
             continue
-        seen = _seen_at(record)
-        if seen is None:
+        dated = True
+        if record.get("status") != "candidate" or not LESSON_ID_RE.fullmatch(str(record.get("lesson_id") or "")):
             continue
         buckets = record.get("recent_occurrences")
         if not isinstance(buckets, dict):
@@ -254,11 +263,12 @@ def native_recurrence_facts(
             return None
         days = {day: count for day, count in buckets.items() if type(count) is int and count > 0}
         if days:
-            rows.append((index, (seen - epoch) // micros, days))
+            rows.append((index, days))
     return {
+        "source_rows": source_rows, "min_seen_offset": MIN_SEEN_OFFSET,
         "recent_rows": rows, "recent_window": [first, last],
         "recent_threshold": SURFACE_THRESHOLD, "recurrence_limit": SURFACE_LIMIT,
-    } if rows else None
+    } if dated else None
 
 
 def _slug(value: str) -> str:

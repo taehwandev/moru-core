@@ -78,14 +78,15 @@ class LessonSummaryRecords(unittest.TestCase):
                 agent_global_lessons, "_read_lessons", side_effect=AssertionError("record re-read"),
             ), patch.object(
                 agent_global_lessons, "recurring_candidates", side_effect=AssertionError("Python tally"),
-            ):
+            ), patch.object(agent_global_lessons, "datetime") as clock:
+                clock.now.return_value = now
                 actual = agent_global_lessons.lesson_summary(limit=1)
             probe.assert_called_once()
             protocol, operation, payload = probe.call_args.args
             self.assertEqual(("--registry-read-probe", "lesson-summary-group"), (protocol, operation))
             self.assertEqual({"root": directory, "limit": 1}, payload["records"])
-            self.assertEqual([(0, False, 8)], payload["inbox"]["rows"])
-            self.assertEqual([(0, int(now.timestamp()) * 1_000_000, {day: 4})], payload["inbox"]["recent_rows"])
+            self.assertEqual([(0, False, 8, 0)], payload["inbox"]["source_rows"])
+            self.assertEqual([(0, {day: 4})], payload["inbox"]["recent_rows"])
             self.assertNotIn("private request", json.dumps(payload))
             self.assertNotIn(row["lesson_id"], json.dumps(payload))
             self.assertEqual([accepted], actual["accepted"])
@@ -301,12 +302,18 @@ class InboxSummaryIsOnePassTests(unittest.TestCase):
         self._write("d", _candidate("", True))
         with patch.object(agent_global_lessons.NativeProbe, "request", return_value=None):
             expected = _inbox_summary(self.inbox)
-        response = {"value": {"candidate_count": 2, "top": 0}}
-        with patch.object(agent_global_lessons.NativeProbe, "request", return_value=response) as probe:
+        response = {"value": {"candidate_count": 2, "top": 0, "recent_ranked": []}}
+        with patch.object(agent_global_lessons.NativeProbe, "request", return_value=response) as probe, patch.object(
+            agent_global_lessons, "datetime",
+        ) as clock:
+            clock.now.return_value = datetime(2000, 1, 16, tzinfo=timezone.utc)
             self.assertEqual(expected, _inbox_summary(self.inbox))
         probe.assert_called_once_with(
             "--registry-read-probe", "lesson-inbox-summary",
-            {"rows": [(0, False, 8), (0, True, 70), (1, False, 8), (None, False, None)]},
+            {"source_rows": [(0, False, 8, None), (0, False, 70, -15 * 86_400_000_000),
+                             (1, False, 8, None), (None, False, None, None)],
+             "min_seen_offset": -14 * 86_400_000_000, "recent_rows": [],
+             "recent_window": ["2000-01-10", "2000-01-16"], "recent_threshold": 3, "recurrence_limit": 3},
         )
         response["value"]["top"] = 1
         with patch.object(agent_global_lessons.NativeProbe, "request", return_value=response):
@@ -336,16 +343,17 @@ class InboxSummaryIsOnePassTests(unittest.TestCase):
         response = {"value": {"candidate_count": 4, "top": 0, "recent_ranked": [[2, 6], [0, 5], [3, 5]]}}
         with patch.object(agent_global_lessons.NativeProbe, "request", return_value=response) as probe, patch.object(
             agent_global_lessons, "recurring_candidates", side_effect=AssertionError("Python tally called"),
-        ):
+        ), patch.object(agent_global_lessons, "datetime") as clock:
+            clock.now.return_value = now
             self.assertEqual(expected, _inbox_summary(self.inbox))
         probe.assert_called_once()
         protocol, operation, payload = probe.call_args.args
         self.assertEqual(("--registry-read-probe", "lesson-inbox-summary"), (protocol, operation))
-        micros = int(now.timestamp()) * 1_000_000
         self.assertEqual({
-            "rows": [(index, False, 20) for index in range(4)],
-            "recent_rows": [(index, micros - age * 1_000_000, {day: count})
-                            for index, (_, count, age) in enumerate(facts)],
+            "source_rows": [(index, False, 20, -age * 1_000_000)
+                            for index, (_, _, age) in enumerate(facts)],
+            "min_seen_offset": -14 * 86_400_000_000,
+            "recent_rows": [(index, {day: count}) for index, (_, count, _) in enumerate(facts)],
             "recent_window": [(now - timedelta(days=6)).date().isoformat(), day],
             "recent_threshold": 3,
             "recurrence_limit": 3,
