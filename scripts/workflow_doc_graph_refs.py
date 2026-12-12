@@ -42,6 +42,11 @@ def graph_ref_rows(root: Path, docs: set[str]):
                 continue
             yield source, markdown_doc_refs(root, source, text, docs), frontmatter_doc_refs(root, source, text, docs)
             continue
+        if "targets" in row:
+            yield source, [sources[i] for i in row["targets"]], [
+                (kind, sources[i]) for kind, i in row["relations"]
+            ]
+            continue
         links = unique(
             target for raw in [*row["links"], *row["inline"]]
             if (target := resolve_doc_ref(root, source, raw, docs))
@@ -65,7 +70,27 @@ def _native_graph_tokens(root: Path, sources: list[str]) -> dict:
     rows = reply.get("rows") if reply is not None and set(reply) == {"rows"} else None
     if type(rows) is not list or len(rows) != len(sources):
         return {}
-    return {index: row for index, row in enumerate(rows) if _valid_graph_tokens(row)}
+    return {
+        index: row for index, row in enumerate(rows)
+        if _valid_graph_targets(row, len(sources)) or _valid_graph_tokens(row)
+    }
+
+
+def _valid_graph_targets(row: object, count: int) -> bool:
+    if type(row) is not dict or set(row) != {"targets", "relations"}:
+        return False
+    targets = row["targets"]
+    return (
+        type(targets) is list and len(targets) <= count
+        and all(type(i) is int and 0 <= i < count for i in targets)
+        and len(set(targets)) == len(targets)
+        and type(row["relations"]) is list and all(
+            type(pair) is list and len(pair) == 2
+            and type(pair[0]) is str and pair[0] in FRONTMATTER_KEYS.values()
+            and type(pair[1]) is int and 0 <= pair[1] < count
+            for pair in row["relations"]
+        )
+    )
 
 
 def _valid_graph_tokens(row: object) -> bool:

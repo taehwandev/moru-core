@@ -3,18 +3,18 @@
 //! forbidden imports: graph path resolution, Git, network and workflow mutation.
 //! callers/tests: workflow_doc_node_rules.py, workflow_doc_graph_refs.py, and graph fixtures.
 //! verification: legacy delimiters, Unicode whitespace, duplicate and source order.
-use crate::doc_transcript::DocTranscript;
 use serde_json::{json, Value};
-use std::path::Path;
 
 #[path = "workflow_doc_node_validation.rs"]
 pub(super) mod node_validation;
+#[path = "workflow_doc_graph_targets.rs"]
+mod targets;
 #[path = "workflow_doc_graph_walk.rs"]
 pub(super) mod walk;
 
 pub(crate) fn extract(input: &Value) -> Option<Value> {
     if input.get("paths").is_some() {
-        return graph_rows(input);
+        return targets::graph_rows(input);
     }
     let texts = input.get("texts")?.as_array()?;
     if input.as_object()?.len() != 1 || texts.len() > 16 {
@@ -30,34 +30,6 @@ pub(crate) fn extract(input: &Value) -> Option<Value> {
             Some(row(text, false))
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(json!({"rows": rows}))
-}
-
-fn graph_rows(input: &Value) -> Option<Value> {
-    let paths = input.get("paths")?.as_array()?;
-    let root = Path::new(input.get("root")?.as_str()?);
-    if input.as_object()?.len() != 2 || paths.len() > 4096 || !root.is_absolute() {
-        return None;
-    }
-    let root = root.canonicalize().ok()?;
-    let mut read_bytes = 0;
-    let mut output_bytes = 0;
-    let mut rows = Vec::with_capacity(paths.len());
-    for path in paths {
-        let name = path.as_str()?;
-        let parsed = DocTranscript::read_documents(&root, &[name])
-            .and_then(|texts| {
-                let text = texts.get(name)?.as_str()?;
-                read_bytes += text.len();
-                (text.len() <= 32 * 1024 && read_bytes <= 16 * 1024 * 1024).then(|| row(text, true))
-            })
-            .unwrap_or(Value::Null);
-        output_bytes += serde_json::to_vec(&parsed).ok()?.len() + 1;
-        if read_bytes > 16 * 1024 * 1024 || output_bytes > 900 * 1024 {
-            return None;
-        }
-        rows.push(parsed);
-    }
     Some(json!({"rows": rows}))
 }
 

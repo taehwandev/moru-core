@@ -1,0 +1,240 @@
+//! owner: bounded Markdown graph reads and target indices in source order.
+//! allowed imports: scoped document reader, raw token parser, std and JSON.
+//! forbidden imports: graph policy, writes, subprocesses and network access.
+//! callers/tests: workflow_doc_graph_refs.py, graph cache and node graph tests.
+//! verification: root shadows, relative paths, mixed rows and relation order.
+use crate::doc_transcript::DocTranscript;
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::ErrorKind,
+    path::Path,
+};
+
+// A declined source stays in the inventory. It cannot establish that a
+// root name exists, and must not be mistaken for a missing root name.
+type Sources<'a> = HashMap<&'a str, Option<usize>>;
+
+pub(super) fn graph_rows(input: &Value) -> Option<Value> {
+    let paths = input.get("paths")?.as_array()?;
+    let root = Path::new(input.get("root")?.as_str()?);
+    if input.as_object()?.len() != 2 || paths.len() > 4096 || !root.is_absolute() {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let mut read_bytes = 0;
+    let mut output_bytes = 0;
+    let mut rows = Vec::with_capacity(paths.len());
+    let mut sources = Sources::new();
+    for path in paths {
+        let name = path.as_str()?;
+        let parsed = DocTranscript::read_documents(&root, &[name])
+            .and_then(|texts| {
+                let text = texts.get(name)?.as_str()?;
+                read_bytes += text.len();
+                (text.len() <= 32 * 1024 && read_bytes <= 16 * 1024 * 1024)
+                    .then(|| super::row(text, true))
+            })
+            .unwrap_or(Value::Null);
+        output_bytes += serde_json::to_vec(&parsed).ok()?.len() + 1;
+        if read_bytes > 16 * 1024 * 1024 || output_bytes > 900 * 1024 {
+            return None;
+        }
+        let admitted = (!parsed.is_null()).then_some(rows.len());
+        if sources.insert(name, admitted).is_some() {
+            return None;
+        }
+        rows.push(parsed);
+    }
+    // Only project complete rows. An ambiguous token keeps the original
+    // tokens for Python resolution without another document read.
+    for (path, row) in paths.iter().zip(&mut rows) {
+        if let Some(projected) = project(&root, path.as_str()?, row, &sources) {
+            *row = projected;
+        }
+    }
+    Some(json!({"rows": rows}))
+}
+
+fn project(root: &Path, source: &str, row: &Value, sources: &Sources<'_>) -> Option<Value> {
+    let resolve = |raw: &Value| target(root, source, raw.as_str()?, sources);
+    let mut seen = HashSet::new();
+    let mut targets = Vec::new();
+    let mut relations = Vec::new();
+    for raw in row["links"]
+        .as_array()?
+        .iter()
+        .chain(row["inline"].as_array()?)
+    {
+        if let Some(index) = resolve(raw)? {
+            if seen.insert(index) {
+                targets.push(index);
+            }
+        }
+    }
+    for pair in row["relations"].as_array()? {
+        if let Some(index) = resolve(&pair[1])? {
+            relations.push((pair[0].as_str()?, index));
+        }
+    }
+    Some(json!({"targets": targets, "relations": relations}))
+}
+
+// None defers the row. Some(None) means the reference adds no edge.
+fn target(root: &Path, source: &str, raw: &str, sources: &Sources<'_>) -> Option<Option<usize>> {
+    if raw.len() > 4096
+        || !raw.ends_with(".md")
+        || raw.starts_with('/')
+        || raw.contains(['#', '?', '\0', '\\', '\'', '"', '`'])
+        || raw.chars().any(super::whitespace)
+    {
+        return None;
+    }
+    if raw.contains("://") {
+        return Some(None);
+    }
+    let explicit = raw.starts_with("./") || raw.starts_with("../");
+    if !explicit {
+        if raw.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            return None;
+        }
+        if let Some(rooted) = sources.get(raw) {
+            return rooted.map(Some);
+        }
+    }
+    let mut sibling = Path::new(source).parent()?.to_path_buf();
+    for part in raw.split('/') {
+        match part {
+            "." => {}
+            ".." if sibling.pop() => {}
+            ".." | "" => return None,
+            name => sibling.push(name),
+        }
+    }
+    let Some(index) = sources.get(sibling.to_str()?) else {
+        return Some(None);
+    };
+    if !explicit {
+        // An ignored root entry (even a directory) shadows a sibling. Never
+        // follow an unadmitted link or descend into an unlisted parent.
+        if raw.contains('/') {
+            return None;
+        }
+        match fs::symlink_metadata(root.join(raw)) {
+            Ok(info) if info.is_symlink() => return None,
+            Ok(_) => return Some(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    index.map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn batch(body: &str, shadow: bool) -> Value {
+        let root = std::env::temp_dir().join(format!(
+            "moru-targets-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("docs")).unwrap();
+        let names = [
+            "root.md",
+            "docs/root.md",
+            "docs/start.md",
+            "docs/solo.md",
+            "missing.md",
+        ];
+        for name in &names[..4] {
+            fs::write(root.join(name), if *name == names[2] { body } else { "" }).unwrap();
+        }
+        if shadow {
+            fs::write(root.join("solo.md"), "excluded").unwrap();
+        }
+        let result = super::super::extract(&json!({"root": root, "paths": names}));
+        fs::remove_dir_all(root).unwrap();
+        result.unwrap()["rows"].take()
+    }
+
+    #[test]
+    fn rooted_target_precedes_same_named_sibling() {
+        assert_eq!(batch("[x](root.md)", false)[2]["targets"], json!([0]));
+    }
+
+    #[test]
+    fn explicit_relative_targets_start_at_source_parent() {
+        let rows = batch("[x](./root.md) [y](../root.md)", false);
+        assert_eq!(rows[2]["targets"], json!([1, 0]));
+    }
+
+    #[test]
+    fn absent_root_permits_bare_sibling() {
+        assert_eq!(batch("[x](solo.md)", false)[2]["targets"], json!([3]));
+    }
+
+    #[test]
+    fn excluded_root_shadows_only_implicit_sibling() {
+        assert_eq!(batch("[x](solo.md)", true)[2]["targets"], json!([]));
+        assert_eq!(batch("[x](./solo.md)", true)[2]["targets"], json!([3]));
+    }
+
+    #[test]
+    fn links_win_over_inline_duplicates_after_resolution() {
+        let rows = batch(
+            "`./solo.md` [x](root.md) `../root.md` [y](./root.md)",
+            false,
+        );
+        assert_eq!(rows[2]["targets"], json!([0, 1, 3]));
+    }
+
+    #[test]
+    fn ordered_relations_keep_labels_and_repeated_targets() {
+        let rows = batch(
+            "---\nrequires: root.md\nrefines: ./root.md\nrequires: root.md\n---\n",
+            false,
+        );
+        assert_eq!(
+            rows[2]["relations"],
+            json!([
+                ["frontmatter:requires", 0],
+                ["frontmatter:refines", 1],
+                ["frontmatter:requires", 0]
+            ])
+        );
+    }
+
+    #[test]
+    fn fragments_resolve_but_titles_urls_and_unknown_targets_add_no_edges() {
+        let rows = batch(
+            "[x](root.md#anchor) [y](solo.md title) [z](https://example.test/root.md) `absent.md`",
+            false,
+        );
+        assert_eq!(rows[2]["targets"], json!([0]));
+    }
+
+    #[test]
+    fn ambiguous_target_keeps_all_tokens_for_just_its_row() {
+        let rows = batch("[x](root.md) [y](/absolute.md)", false);
+        assert_eq!(rows[2]["links"], json!(["root.md", "/absolute.md"]));
+        assert!(rows[2].get("targets").is_none());
+        assert_eq!(rows[0], json!({"targets": [], "relations": []}));
+    }
+
+    #[test]
+    fn missing_source_is_neither_readable_nor_an_absent_root() {
+        let rows = batch("[x](missing.md)", false);
+        assert!(rows[4].is_null());
+        assert_eq!(rows[2]["links"], json!(["missing.md"]));
+    }
+
+    #[test]
+    fn escaping_reference_defers_instead_of_traversing() {
+        let rows = batch("[x](../../root.md)", false);
+        assert_eq!(rows[2]["links"], json!(["../../root.md"]));
+    }
+}
