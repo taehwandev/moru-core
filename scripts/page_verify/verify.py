@@ -42,7 +42,7 @@ from verify_evidence import (  # noqa: E402,F401
     project_fingerprint, settle_input_items)
 from verify_judging import (  # noqa: E402,F401
     CODE_JUDGE_PROMPT, collect_source, combine, judge, judge_code, judge_loaded, load_images, select_steps,
-    timeline_text)
+    timeline_text, _judge_code_into)
 
 
 # host.docker.internal is how a container reaches a service its host keeps on loopback.
@@ -72,7 +72,7 @@ def derive_any(request: str) -> list[dict]:
 
 def judge_any(items: list[dict], evidence_dir: Path, source: str = "") -> list[dict]:
     if not os.environ.get("MORU_VERIFY_JUDGE_URL"):
-        return combine(judge(items, evidence_dir), judge_code(items, source))
+        return _judge_code_into(judge(items, evidence_dir), items, source, ask=chat)
     evidence = json.loads((evidence_dir / "observations.json").read_text(encoding="utf-8"))
     return remote_call("/judge", {"items": items, "evidence": evidence, "source": source,
                                   "images": load_images(evidence_dir, evidence)})["results"]

@@ -217,12 +217,15 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
     if rows is None or len(rows) != len(ids):
         return None
     keys = {"id", "verdict", "reason", "evidence"} if kind == "code" else {"id", "verdict", "reason"}
-    for row, key in zip(rows, ids):
+    for index, (row, key) in enumerate(zip(rows, ids)):
         if (set(row) != keys or not all(type(value) is str for value in row.values())
                 or row["id"] != key or row["verdict"] not in VERDICTS):
             return None
         if kind == "code":
             if len(row["reason"]) > 300 or len(row["evidence"]) > 300:
+                return None
+        elif kind == "code-combined":
+            if not _valid_merge(context["screens"][index], row):
                 return None
         elif context["observer_error"]:
             if row["verdict"] != "unobserved" or row["reason"] != f"observer failed: {context['observer_error']}":
@@ -380,18 +383,69 @@ def collect_source(project: Path) -> str:
     return "\n".join(chunks)
 
 
+def _code_answer(items, source, ask):
+    chosen = [i for i in items if "code" in i.get("evidence", [])]
+    if not chosen or not source.strip():
+        return [], None
+    text = CODE_JUDGE_PROMPT.format(
+        items=json.dumps([{"id": i["id"], "claim": i["claim"]} for i in chosen], indent=1), source=source)
+    return chosen, ask(JUDGE_MODEL, text, max_tokens=3000)
+
+
+def _valid_merge(screen, row):
+    visual, text = screen
+    final, reason = row["verdict"], row["reason"]
+    if len(reason) > 600 or (visual != final and (visual == "fail" or final == "unobserved")):
+        return False
+    visual_reason = f"screens: {text}"
+    if visual == final and final != "unobserved" and reason == visual_reason[:600]:
+        return True
+    prefix = (visual_reason + " | " if visual == final else "") + "code: "
+    if not reason.startswith(prefix[:600]):
+        return False
+    # The displayed reason can end before a verified citation or its closing bracket.
+    if len(reason) == 600:
+        return True
+    _, opening, evidence = reason[len(prefix):].partition(" [")
+    return bool(opening) and evidence.endswith("]") and (final != "fail" or len(evidence) > 1)
+
+
+def _judge_code_into(screens, items, source, *, ask):
+    """Reconcile selected visual decisions without exporting source or item metadata."""
+    chosen, reply = _code_answer(items, source, ask)
+    if not chosen:
+        return list(screens)
+    rows = None
+    if 0 < len(screens) <= 128 and len(chosen) <= 128 and NativeProbe.available():
+        ids = [item["id"] for item in chosen]
+        wanted = {key for key in ids if type(key) is str}
+        selected = [(i, row) for i, row in enumerate(screens) if row["id"] in wanted]
+        # A duplicated id may also apply to a screen-only item. Keep Python's map semantics.
+        if len(wanted) == len(ids) and [row["id"] for _, row in selected] == ids:
+            facts = [[row["verdict"], row["reason"]] for _, row in selected]
+            if all(v in VERDICTS and type(r) is str and len(r) <= 4096 for v, r in facts):
+                rows = _answer_rows("code-combined", chosen, reply, screens=facts)
+    if rows is None:
+        return _combine_reference(screens, _code_reference(chosen, reply, probe_citations=False))
+    merged = list(screens)
+    for (index, screen), decision in zip(selected, rows):
+        merged[index] = {**screen, **decision}
+    return merged
+
+
 def judge_code(items: list[dict], source: str, *, ask=chat) -> dict[str, dict]:
     """Verdicts for the items that name code as evidence, keyed by id."""
 
-    chosen = [i for i in items if "code" in i.get("evidence", [])]
-    if not chosen or not source.strip():
+    chosen, reply = _code_answer(items, source, ask)
+    if not chosen:
         return {}
-    text = CODE_JUDGE_PROMPT.format(
-        items=json.dumps([{"id": i["id"], "claim": i["claim"]} for i in chosen], indent=1), source=source)
-    reply = ask(JUDGE_MODEL, text, max_tokens=3000)
     rows = _answer_rows("code", chosen, reply)
     if rows is not None:
         return {row["id"]: {key: row[key] for key in ("verdict", "reason", "evidence")} for row in rows}
+    return _code_reference(chosen, reply, probe_citations=True)
+
+
+def _code_reference(chosen, reply, *, probe_citations):
     answers = {a.get("id"): a for a in parse_array(reply) if isinstance(a, dict)}
     results = {}
     failures = {}
@@ -405,7 +459,7 @@ def judge_code(items: list[dict], source: str, *, ask=chat) -> dict[str, dict]:
         results[identifier] = {"verdict": verdict, "reason": str(answer.get("reason") or "")[:300],
                                "evidence": cited[:300]}
     flags = native_flags("page-verify-code-citation-flags", {"citations": list(failures.values())},
-                         len(failures)) if failures else None
+                         len(failures)) if failures and probe_citations else None
     for index, (identifier, cited) in enumerate(failures.items()):
         has_citation = flags[index] if flags is not None else re.search(r"\w[\w./-]*\.\w+:\d+", cited)
         if not has_citation:
@@ -420,6 +474,10 @@ def combine(results: list[dict], code: dict[str, dict]) -> list[dict]:
         native = native_rows("page-verify-combine-verdicts", {"results": results, "code": code})
         if native is not None:
             return native
+    return _combine_reference(results, code)
+
+
+def _combine_reference(results, code):
     merged = []
     for result in results:
         verdict_code = code.get(result["id"])

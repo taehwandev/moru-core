@@ -1,6 +1,6 @@
 //! owner: offline checklist and judgement answer batches; allowed imports: JSON, collections and page verdict helpers;
 //! forbidden imports: prompts, browser, filesystem, providers and network;
-//! callers/tests: derive_checklist, judge_loaded, judge_code and test_page_verify_answer_batches;
+//! callers/tests: derive_checklist, judge_loaded, judge_code, judge_any and test_page_verify_answer_batches;
 //! verification: ordered coverage, duplicate IDs, grounded failures and Python fallback.
 
 use crate::page_verify_offline;
@@ -23,9 +23,38 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         ("checklist", 3) => checklist(ids, raw),
         ("checklist-menu", 6) => checklist_menu(payload, ids, raw),
         ("code", 3) => adjudicate(ids, &raw, None),
+        ("code-combined", 4) => combine_code(ids, &raw, payload.get("screens")?.as_array()?),
         ("screen", 6) => adjudicate(ids, &raw, Some(payload)),
         _ => None,
     }
+}
+
+fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value]) -> Option<Value> {
+    if ids.len() != screens.len() {
+        return None;
+    }
+    let mut results = Vec::with_capacity(ids.len());
+    for (id, screen) in ids.iter().zip(screens) {
+        let [verdict, reason] = screen.as_array()?.as_slice() else {
+            return None;
+        };
+        if reason.as_str()?.chars().take(4097).count() > 4096 {
+            return None;
+        }
+        results.push(json!({"id": id, "verdict": verdict, "reason": reason}));
+    }
+    let mut grounded = adjudicate(ids, raw, None)?;
+    let mut code = serde_json::Map::new();
+    for row in grounded.get_mut("rows")?.as_array_mut()? {
+        let key = row.get("id")?.as_str()?.to_owned();
+        if code.insert(key, row.take()).is_some() {
+            return None;
+        }
+    }
+    page_verify_offline::probe(
+        "page-verify-combine-verdicts",
+        &json!({"results": results, "code": code}),
+    )
 }
 
 fn checklist(ids: &[Value], raw: Vec<Value>) -> Option<Value> {
@@ -167,6 +196,10 @@ fn ground(mut rows: Vec<Value>, citations: Vec<&str>, screen: Option<&Value>) ->
 #[cfg(test)]
 #[path = "page_verify_checklist_tests.rs"]
 mod checklist_tests;
+
+#[cfg(test)]
+#[path = "page_verify_code_merge_tests.rs"]
+mod code_merge_tests;
 
 #[cfg(test)]
 mod tests {

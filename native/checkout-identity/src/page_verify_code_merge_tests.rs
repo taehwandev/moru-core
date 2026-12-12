@@ -1,0 +1,125 @@
+//! owner: combined local screen and code verdict fixtures; allowed imports: JSON and answer probe;
+//! forbidden imports: filesystem, browser, judge, network and provider;
+//! callers/tests: judge_any, CodeEvidenceTests and AnswerBatchTests;
+//! verification: citation grounding before reconciliation, order, truncation and declines.
+use super::probe;
+use serde_json::{json, Value};
+
+fn request(visual: &str, answers: Value) -> Value {
+    json!({"kind":"code-combined","ids":["a"],"screens":[[visual,"seen"]],"answer":answers.to_string()})
+}
+
+#[test]
+fn cited_code_failure_overrides_visual_pass() {
+    let input = request(
+        "pass",
+        json!([{"id":"a","verdict":"fail","reason":"reversed","evidence":"app.js:4"}]),
+    );
+    assert_eq!(
+        probe(&input),
+        Some(json!({"rows":[{"id":"a","verdict":"fail","reason":"code: reversed [app.js:4]"}]}))
+    );
+}
+
+#[test]
+fn bare_code_failure_is_downgraded_before_comparison() {
+    let input = request(
+        "pass",
+        json!([{"id":"a","verdict":"fail","reason":"no line"}]),
+    );
+    assert_eq!(probe(&input).unwrap()["rows"][0]["reason"], "screens: seen");
+}
+
+#[test]
+fn positive_code_does_not_erase_an_observed_failure() {
+    let input = request("fail", json!([{"id":"a","verdict":"pass"}]));
+    assert_eq!(
+        probe(&input).unwrap()["rows"][0],
+        json!({"id":"a","verdict":"fail","reason":"screens: seen"})
+    );
+}
+
+#[test]
+fn matching_verdicts_preserve_both_reasons_in_order() {
+    let input = request(
+        "pass",
+        json!([{"id":"a","verdict":"pass","reason":"ok","evidence":"src:1"}]),
+    );
+    assert_eq!(
+        probe(&input).unwrap()["rows"][0]["reason"],
+        "screens: seen | code: ok [src:1]"
+    );
+}
+
+#[test]
+fn missing_code_answer_retains_the_unobserved_pair() {
+    let input = request("unobserved", json!([]));
+    assert_eq!(
+        probe(&input).unwrap()["rows"][0],
+        json!({
+            "id":"a","verdict":"unobserved","reason":"screens: seen | code:  []"
+        })
+    );
+}
+
+#[test]
+fn last_answer_per_id_wins_in_requested_order() {
+    let mut input = request(
+        "pass",
+        json!([
+            {"id":"b","verdict":"pass"},{"id":"a","verdict":"pass"},
+            {"id":"b","verdict":"fail","evidence":"b.js:4"}
+        ]),
+    );
+    input["ids"] = json!(["a", "b"]);
+    input["screens"] = json!([["unobserved", "missing"], ["pass", "ok"]]);
+    let rows = probe(&input).unwrap();
+    assert_eq!(
+        rows["rows"][0],
+        json!({"id":"a","verdict":"pass","reason":"code:  []"})
+    );
+    assert_eq!(
+        rows["rows"][1],
+        json!({"id":"b","verdict":"fail","reason":"code:  [b.js:4]"})
+    );
+}
+
+#[test]
+fn citation_is_checked_before_both_character_caps() {
+    let input = request(
+        "fail",
+        json!([{"id":"a","verdict":"fail","reason":"界".repeat(301),
+        "evidence":format!("{} app.js:3", "x".repeat(300))}]),
+    );
+    let merged = probe(&input).unwrap();
+    let text = merged["rows"][0]["reason"].as_str().unwrap();
+    assert_eq!(text.chars().count(), 600);
+    assert!(text.starts_with(&format!("screens: seen | code: {} [xxx", "界".repeat(300))));
+}
+
+#[test]
+fn unicode_citation_declines_for_python_word_boundaries() {
+    let input = request(
+        "pass",
+        json!([{"id":"a","verdict":"fail","evidence":"화면.ts:٢"}]),
+    );
+    assert!(probe(&input).is_none());
+}
+
+#[test]
+fn malformed_visual_decisions_cannot_be_partially_combined() {
+    let mut input = request("pass", json!([]));
+    for screens in [
+        json!([]),
+        json!([["pass", false]]),
+        json!([["other", "ok"]]),
+        json!([["pass", "ok", "private"]]),
+        json!([["pass", "x".repeat(4097)]]),
+    ] {
+        input["screens"] = screens;
+        assert!(probe(&input).is_none());
+    }
+    input["screens"] = json!([["pass", "ok"], ["fail", "seen"]]);
+    input["ids"] = json!(["a", "a"]);
+    assert!(probe(&input).is_none());
+}

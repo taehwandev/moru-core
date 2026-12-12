@@ -19,6 +19,88 @@ class AnswerBatchTests(unittest.TestCase):
         self.rows = [{"id": "a", "verdict": "pass", "reason": "visible"},
                      {"id": "b", "verdict": "unobserved", "reason": "not shown"}]
 
+    def test_local_judge_combines_only_code_items_and_keeps_metadata(self):
+        items = [self.items[0], {"id": "image", "claim": "private", "evidence": ["screenshots"]}, self.items[1]]
+        screens = [{**items[0], **self.rows[0], "extra": ["local"]},
+                   {**items[1], "verdict": "fail", "reason": "only screen"},
+                   {**items[2], **self.rows[1], "basis": "unchecked"}]
+        answer = json.dumps([{"id": "b", "verdict": "fail", "evidence": "app.js:1", "reason": "broken"}])
+        rows = [{"id": "a", "verdict": "pass", "reason": "screens: visible"},
+                {"id": "b", "verdict": "fail", "reason": "code: broken [app.js:1]"}]
+        with (patch.dict("os.environ", {"MORU_VERIFY_JUDGE_URL": ""}),
+              patch.object(verify, "judge", return_value=screens) as visual,
+              patch.object(verify, "judge_code", side_effect=AssertionError("separate code map")),
+              patch.object(verify, "chat", return_value=answer) as ask,
+              patch.object(verify_judging, "parse_array", side_effect=AssertionError("reparsed")),
+              patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as probe):
+            result = verify.judge_any(items, "offline", "source stays here")
+        visual.assert_called_once_with(items, "offline")
+        ask.assert_called_once()
+        self.assertNotIn("private", ask.call_args.args[1])
+        probe.assert_called_once_with("--completion-probe", "page-verify-answers", {
+            "kind": "code-combined", "ids": ["a", "b"], "answer": answer,
+            "screens": [["pass", "visible"], ["unobserved", "not shown"]],
+        })
+        self.assertEqual(result, [{**screens[0], **rows[0]}, screens[1], {**screens[2], **rows[1]}])
+        self.assertIs(result[1], screens[1])
+        self.assertIs(result[0]["extra"], screens[0]["extra"])
+        self.assertEqual(screens[2]["verdict"], "unobserved")
+
+    def test_local_combination_decline_or_old_rows_reuse_the_original_answer(self):
+        screens = [{**self.items[0], "verdict": "fail", "reason": "seen"}]
+        answer = json.dumps([{"id": "a", "verdict": "fail", "reason": "broken", "evidence": "화면.ts:٢"}])
+        expected = [{**screens[0], "reason": "screens: seen | code: broken [화면.ts:٢]"}]
+        row = {"id": "a", "verdict": "fail", "reason": "screens: seen"}
+        for reply in (None, {"rows": []}, {"rows": [{**row, "evidence": ""}]},
+                      {"rows": [{**row, "verdict": "pass", "reason": "code: ok []"}]},
+                      {"rows": [{**row, "reason": "screens: seen | code: "}]},
+                      {"rows": [{**row, "reason": "screens: stale"}]}, {"rows": [{**row, "id": "b"}]}):
+            with (self.subTest(reply=reply), patch.dict("os.environ", {"MORU_VERIFY_JUDGE_URL": ""}),
+                  patch.object(verify, "judge", return_value=screens),
+                  patch.object(verify, "judge_code", side_effect=AssertionError("repeated call")),
+                  patch.object(verify, "chat", return_value=answer) as ask,
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as probe):
+                self.assertEqual(verify.judge_any(self.items[:1], "offline", "x"), expected)
+                ask.assert_called_once()
+                probe.assert_called_once()
+
+    def test_winning_code_requires_evidence_delimiters_unless_clipped(self):
+        answer = json.dumps([{"id": "a", "verdict": "pass", "reason": "ok"}])
+        row = {"id": "a", "verdict": "pass", "reason": "code: ok []"}
+        screens = [{**self.items[0], "verdict": "unobserved", "reason": "unknown"}]
+        for reason in ("code: ", "code: ok", "code: ok [", "code: ok ]", "code: bad []"):
+            reply = {**row, "reason": reason, "verdict": "fail" if reason == "code: bad []" else "pass"}
+            with (self.subTest(reason=reason),
+                  patch.object(verify.NativeProbe, "request", return_value={"rows": [reply]})):
+                result = verify_judging._judge_code_into(screens, self.items[:1], "x", ask=Mock(return_value=answer))
+                self.assertEqual(result, [{**screens[0], **row}])
+
+    def test_duplicate_code_id_also_applies_to_its_screen_only_copy(self):
+        items = [self.items[0], {**self.items[0], "evidence": ["screenshots"]}]
+        screens = [{**item, "verdict": "pass", "reason": "seen"} for item in items]
+        ask = Mock(return_value='[{"id":"a","verdict":"fail","evidence":"file.js:7"}]')
+        with patch.object(verify.NativeProbe, "request") as probe:
+            merged = verify_judging._judge_code_into(screens, items, "x", ask=ask)
+            self.assertEqual([row["verdict"] for row in merged], ["fail", "fail"])
+            self.assertEqual(verify_judging._judge_code_into(screens[1:], items[1:], "x", ask=ask), screens[1:])
+            self.assertEqual(verify_judging._judge_code_into(screens, items, "  ", ask=ask), screens)
+            ask.assert_called_once()
+            probe.assert_not_called()
+
+    def test_native_merge_allows_empty_pass_evidence_and_citations_after_the_limit(self):
+        screens = [{**item, "verdict": "unobserved", "reason": "missing"} for item in self.items]
+        answers = [{"id": "a", "verdict": "pass", "reason": "ok"},
+                   {"id": "b", "verdict": "fail", "reason": "界" * 300, "evidence": "x" * 300 + " a.js:3"}]
+        rows = [{"id": "a", "verdict": "pass", "reason": "code: ok []"},
+                {"id": "b", "verdict": "fail", "reason": ("code: " + "界" * 300 + " [" + "x" * 300)[:600]}]
+        ask = Mock(return_value=json.dumps(answers))
+        with (patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as probe,
+              patch.object(verify_judging, "parse_array", side_effect=AssertionError("reparsed"))):
+            merged = verify_judging._judge_code_into(screens, self.items, "x", ask=ask)
+            self.assertEqual(merged, [{**screen, **row} for screen, row in zip(screens, rows)])
+            ask.assert_called_once()
+            probe.assert_called_once()
+
     def test_checklist_batch_keeps_remaining_generic_objects_in_order(self):
         answer = 'Here is the list.\n[{"id":"Loads Clean","claim":"Chosen"}]\nDone.'
         derived = {"id": "loads-clean", "claim": "Chosen", "phase": "any",
