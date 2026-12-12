@@ -130,6 +130,61 @@ def native_rows(operation: str, payload: dict) -> list[dict] | None:
     return rows if isinstance(rows, list) and all(isinstance(row, dict) for row in rows) else None
 
 
+def native_verdict_fields(results: list[dict], limit: int) -> list[dict] | None:
+    """Share only verdict fields. The checklist, timing and backend stay local."""
+    if type(results) is not list or not 0 < len(results) <= limit or not NativeProbe.available():
+        return None
+    rows = []
+    for result in results:
+        if type(result) is not dict:
+            return None
+        row = {key: result.get(key) for key in ("id", "verdict", "reason")}
+        if "basis" in result:
+            row["basis"] = result["basis"]
+        if not all(type(value) is str for value in row.values()):
+            return None
+        rows.append(row)
+    return rows
+
+
+def native_finalized(results: list[dict], blockers: list[str], probed: bool) -> list[dict] | None:
+    """Admit only complete, ordered verdicts before restoring the original item metadata."""
+    rows = native_verdict_fields(results, 128)
+    if rows is None or any(row["verdict"] not in ("pass", "fail", "unobserved") for row in rows):
+        return None
+    finalized = native_rows("page-verify-output", {
+        "mode": "finalized", "rows": rows, "invisible_blockers": blockers, "probed": probed,
+    })
+    if finalized is None or len(finalized) != len(rows):
+        return None
+    for before, after in zip(rows, finalized):
+        verdict = after.get("verdict")
+        keys = set(before) | ({"basis"} if verdict == "fail" else set())
+        if (set(after) != keys or after.get("id") != before["id"] or verdict not in ("pass", "fail")
+                or not all(type(value) is str for value in after.values())
+                or ("basis" in after and after["basis"] not in ("contradicted", "unverified", "unchecked"))):
+            return None
+        if before["id"] == "input-reaches-controls":
+            if (verdict == "pass") != (probed and not blockers) or len(after["reason"]) > 400:
+                return None
+            if blockers:
+                basis = before.get("basis", "contradicted")
+            else:
+                basis = before.get("basis") if probed else "unverified"
+            if after.get("basis") != basis:
+                return None
+        elif before["verdict"] == "unobserved":
+            prefix = "unverified: "
+            if (verdict != "fail" or after.get("basis") != "unverified"
+                    or after["reason"] != prefix + before["reason"][:400 - len(prefix)]):
+                return None
+        elif any(after.get(key) != value for key, value in before.items()):
+            return None
+        elif verdict == "fail" and after["basis"] != before.get("basis", "contradicted"):
+            return None
+    return [{**item, **row} for item, row in zip(results, finalized)]
+
+
 def native_flags(operation: str, payload: dict, count: int) -> list[bool] | None:
     """Accept only a complete boolean decision for each supplied item."""
 
@@ -258,10 +313,11 @@ def _native_occluded_indices(groups) -> list[list[int]] | None:
     return indices
 
 
-def settle_input_items(results: list[dict], evidence: dict) -> list[dict]:
+def settle_input_items(results: list[dict], evidence: dict, *, blockers: list[str] | None = None) -> list[dict]:
     """The input-reach item is decided from the probes alone; no model reads it."""
 
-    blockers = invisible_blockers(evidence)
+    if blockers is None:
+        blockers = invisible_blockers(evidence)
     probed = bool(evidence.get("inputProbes"))
     if results:
         native = native_rows("page-verify-settle-input-items", {

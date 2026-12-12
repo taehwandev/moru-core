@@ -1,7 +1,7 @@
 //! owner: page verification round outcomes; allowed imports: JSON, collections and pure page verdict helpers;
 //! forbidden imports: state, Git, browser, providers or other I/O;
 //! callers/tests: verify_project, CLI, AGY stop hook and test_page_verify_output_batches;
-//! verification: round counts and table order, unchecked items, exit status, disclosure and notice priority.
+//! verification: pointer settlement before normalization, round table order, unchecked items and notice priority.
 
 use crate::page_verify_offline::probe as offline;
 use serde_json::{json, Value};
@@ -11,6 +11,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     let mode = payload.get("mode")?.as_str()?;
     match (mode, payload.as_object()?.len()) {
         ("skipped", 5) => skipped(payload),
+        ("finalized", 4) => finalized(payload),
         ("round" | "cli" | "retry" | "final", 2) => {
             let rows = payload.get("rows")?.as_array()?;
             if rows.is_empty() || rows.len() > 1024 {
@@ -73,6 +74,33 @@ fn skipped(payload: &Value) -> Option<Value> {
         }
         rows.push(row);
     }
+    settle_and_normalize(&rows, payload)
+}
+
+fn finalized(payload: &Value) -> Option<Value> {
+    let rows = payload.get("rows")?.as_array()?;
+    if rows.is_empty() || rows.len() > 128 || serde_json::to_vec(rows).ok()?.len() > 400_000 {
+        return None;
+    }
+    for row in rows {
+        let fields = row.as_object()?;
+        let size = if fields.contains_key("basis") { 4 } else { 3 };
+        if fields.len() != size
+            || !fields.values().all(Value::is_string)
+            || !fields.contains_key("id")
+            || !fields.contains_key("reason")
+            || !matches!(
+                row.get("verdict")?.as_str()?,
+                "pass" | "fail" | "unobserved"
+            )
+        {
+            return None;
+        }
+    }
+    settle_and_normalize(rows, payload)
+}
+
+fn settle_and_normalize(rows: &[Value], payload: &Value) -> Option<Value> {
     let settled = offline(
         "page-verify-settle-input-items",
         &json!({
@@ -140,6 +168,10 @@ fn table_text(rows: &[Value]) -> Option<Value> {
     let mut rendered = offline("page-verify-result-table", &json!({"rows":table}))?;
     Some(rendered.get_mut("text")?.take())
 }
+
+#[cfg(test)]
+#[path = "page_verify_finalized_tests.rs"]
+mod finalized_tests;
 
 #[cfg(test)]
 mod tests {

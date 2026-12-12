@@ -38,7 +38,8 @@ from verify_backend import (  # noqa: E402,F401
 from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ensure_menu_items  # noqa: E402,F401
 from verify_evidence import (  # noqa: E402,F401
     can_observe, find_dist, floor_results, invisible_blockers, native_basic_round, native_flags, native_projection,
-    native_rows, observe, observe_mobile, observe_with_mobile, project_fingerprint, settle_input_items)
+    native_finalized, native_rows, native_verdict_fields, observe, observe_mobile, observe_with_mobile,
+    project_fingerprint, settle_input_items)
 from verify_judging import (  # noqa: E402,F401
     CODE_JUDGE_PROMPT, collect_source, combine, judge, judge_code, judge_loaded, load_images, select_steps,
     timeline_text)
@@ -363,19 +364,9 @@ def _round_summary_fields(reply: object, count: int) -> tuple[dict, list] | None
 
 
 def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
-    """Share only final report fields. The checklist, timing and backend stay local."""
-    if type(results) is not list or not 0 < len(results) <= 1024 or not NativeProbe.available():
+    rows = native_verdict_fields(results, 1024)
+    if rows is None:
         return None
-    rows = []
-    for result in results:
-        if type(result) is not dict:
-            return None
-        row = {key: result.get(key) for key in ("id", "verdict", "reason")}
-        if "basis" in result:
-            row["basis"] = result["basis"]
-        if not all(type(value) is str for value in row.values()):
-            return None
-        rows.append(row)
     reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": "round", "rows": rows})
     if type(reply) is not dict or set(reply) != {"table", "summary"}:
         return None
@@ -422,7 +413,11 @@ def _record_round(results: list[dict], judged: bool, seconds: float, *, include_
 def finalize(results: list[dict], evidence: dict) -> list[dict]:
     """The only two outcomes a caller sees: pass, or fail with the reason it could not be passed."""
 
-    settled = settle_input_items(results, evidence)
+    blockers = invisible_blockers(evidence)
+    batch = native_finalized(results, blockers, bool(evidence.get("inputProbes")))
+    if batch is not None:
+        return batch
+    settled = settle_input_items(results, evidence, blockers=blockers)
     native = native_rows("page-verify-normalize-verdicts", {"settled": settled})
     if native is not None:
         return native
