@@ -12,6 +12,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import agent_review_doc_references as references
 from agent_review_doc_references import doc_reference_failures
 from agent_review_hook import documentation_reference_failures
 from agent_review_structure import changed_source_paths
@@ -84,6 +85,50 @@ class DocReferenceCheckTests(unittest.TestCase):
         self.assertEqual(1, len(failures))
         self.assertIn("docs/first.md -> first-only.md", failures[0])
         self.assertIn("docs/second.md -> second-only.md", failures[0])
+
+    def _header_report(self, text, status_span, *, fallback=None):
+        def position(value):
+            start = text.index(value)
+            return [start, start + len(value)]
+
+        spans = [position("sys_x"), status_span, position("human-reviewed-needed")]
+        reply = {"text": text, "headers": [spans]}
+        with (
+            patch.object(references.NativeProbe, "available", return_value=True),
+            patch.object(references.NativeProbe, "request", side_effect=[reply, None]),
+            patch.object(references, "_read", side_effect=AssertionError("unexpected reread")),
+            patch.object(references, "FRONTMATTER", wraps=references.FRONTMATTER) as parser,
+        ):
+            failures = doc_reference_failures(self.project, ["card.md"], [])
+        if fallback:
+            parser.match.assert_called_once_with(text)
+        elif fallback is False:
+            parser.match.assert_not_called()
+        return failures
+
+    def test_null_span_does_not_erase_a_valid_status(self):
+        self.assertEqual(self._header_report(FRONTMATTER, None), [])
+
+    def test_earlier_duplicate_cannot_hide_a_later_invalid_status(self):
+        for prefix in ("", "notes: other\x1c"):
+            with self.subTest(prefix=prefix):
+                text = FRONTMATTER.replace("type:", prefix + "status \t: invalid\ntype:")
+                start = text.index("stable")
+                failures = self._header_report(text, [start, start + 6])
+                self.assertEqual(len(failures), 1)
+                self.assertIn("card.md (status: 'invalid'", failures[0])
+
+    def test_misplaced_equal_text_is_not_the_value_span(self):
+        text = FRONTMATTER.replace("stable", "status")
+        start = text.index("status")
+        failures = self._header_report(text, [start, start + 6], fallback=True)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("card.md (status: 'status'", failures[0])
+
+    def test_only_last_matching_header_line_supplies_the_value(self):
+        text = FRONTMATTER.replace("stable", "unknown\nstatus:  'stable' ") + "status: invalid\n"
+        start = text.index("stable")
+        self.assertEqual(self._header_report(text, [start, start + 6], fallback=False), [])
 
     def test_a_backtick_path_that_resolves_nowhere_fails(self) -> None:
         changed = self.write("workflows/skills/b.md", "See `common/skills/gone/SKILL.md`.\n")
