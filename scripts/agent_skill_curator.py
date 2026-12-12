@@ -217,6 +217,8 @@ def _terminal_reopen_path(
         for candidate in compatible_candidates
         if (root / completed_path(candidate)).exists()
     ]
+    if not completed:
+        return None, ""
     if any(
         not _valid_completed_candidate(payload, candidate)
         for candidate, _path, payload in completed
@@ -233,14 +235,12 @@ def _terminal_reopen_path(
                 {"records": records, "gaps": gaps},
             )
             verdict = reply.get("verdict") if reply and set(reply) == {"verdict"} else None
-            if verdict == "closed_review_no_new_gap" and completed:
+            if verdict == "closed_review_no_new_gap":
                 return None, verdict
             if verdict == "reopen_single" and len(completed) == 1:
                 return completed[0][1], ""
             if verdict == "ambiguous_completed_aliases" and len(completed) > 1:
                 return None, verdict
-            if verdict == "no_completed_record" and not completed:
-                return None, ""
     if any(
         _covers_gaps(payload, gap_types) for _id, _path, payload in completed
     ):
@@ -251,7 +251,7 @@ def _terminal_reopen_path(
     # Multiple legacy aliases are ambiguous; one state may be reopened safely.
     if len(completed) == 1:
         return completed[0][1], ""
-    return None, "ambiguous_completed_aliases" if completed else ""
+    return None, "ambiguous_completed_aliases"
 
 
 def _queue_candidate(
@@ -318,16 +318,22 @@ def curate_observations(
         return _curate_observations_locked(root, min_occurrences=min_occurrences)
 
 
-def _native_groups(paths: list[Path]):
-    batch = SkillHistory.read("skill-history-curate", paths)
-    if type(batch) is not dict or set(batch) != {"groups", "queued"}:
+def _native_groups(paths: list[Path], threshold: int):
+    if threshold > 1024:
         return None
-    groups, queued = batch["groups"], batch["queued"]
+    batch = SkillHistory.read("skill-history-curate", paths, threshold)
+    if type(batch) is not dict or set(batch) not in ({"groups", "queued"}, {"eligible", "below", "queued"}):
+        return None
+    ranked = "eligible" in batch
+    groups, queued = batch["eligible" if ranked else "groups"], batch["queued"]
+    below = batch.get("below", [])
+    if type(below) is not list or not all(type(n) is int and 0 < n < threshold for n in below):
+        return None
     if type(groups) is not list or type(queued) is not int or not 0 <= queued <= 1024:
         return None
     prepared = {}
     previous = ""
-    total = 0
+    total = sum(below)
     for row in groups:
         if type(row) is not list or len(row) != 8:
             return None
@@ -336,23 +342,36 @@ def _native_groups(paths: list[Path]):
             type(skill) is str and safe_slug(skill) and skill.strip() == skill
             and type(signal) is str and signal and normalize_feedback_signal(signal) == signal
             and candidate == candidate_id(skill, signal) and candidate not in prepared
-            and type(count) is int and count > 0
+            and type(count) is int and count >= (threshold if ranked else 1)
             and _canonical_gap_timestamp(first) and _canonical_gap_timestamp(last)
             and first <= last and (not previous or last <= previous)
-            and _valid_gap_list(gaps) and _valid_gap_list(latest)
-            and len(gaps) <= count and set(latest) <= set(gaps)
+            and type(gaps) is list and len(gaps) <= count
         ):
             return None
+        if ranked:
+            # Keep the tail after the newest gaps for checking completed reviews.
+            if (type(latest) is not int or not 0 <= latest <= len(gaps)
+                    or (not latest and len(gaps) == count)
+                    or not _valid_gap_list(gaps[:latest]) or not _valid_gap_list(gaps[latest:])):
+                return None
+            latest, bounded = gaps[:latest], gaps[:MAX_QUEUED_GAP_TYPES]
+        elif not _valid_gap_list(gaps) or not _valid_gap_list(latest):
+            return None
+        gap_set = set(gaps)
+        if len(gap_set) != len(gaps) or (not ranked and not gap_set.issuperset(latest)):
+            return None
+        if not ranked:
+            bounded = _bounded_gap_types(gap_set, priority=latest)
         total += count
         previous = last
-        prepared[candidate] = (skill, signal, count, first, last, set(gaps), latest, {candidate})
+        prepared[candidate] = (skill, signal, count, first, last, gap_set, (latest, bounded), {candidate})
     return (prepared, queued) if total == len(paths) else None
 
 
 def _valid_gap_list(values: object) -> bool:
     return (type(values) is list
             and all(type(gap) is str and safe_slug(gap) and gap.strip() == gap for gap in values)
-            and sorted(set(values)) == values)
+            and all(a < b for a, b in zip(values, values[1:])))
 
 
 def _python_groups(paths: list[Path]):
@@ -409,7 +428,7 @@ def _python_candidates(groups, threshold):
 def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str, Any]:
     threshold = max(1, int(min_occurrences))
     paths = sorted((root / observation_dir()).glob("*.json"))
-    batch = _native_groups(paths)
+    batch = _native_groups(paths, threshold)
     if batch is not None:
         prepared, queue_count = batch
         candidates = prepared.items()
@@ -430,8 +449,11 @@ def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str
         eligible_count += 1
         if eligible_count > MAX_CURATED_GROUPS:
             break
-        latest_gap_types = evidence if batch is not None else _latest_gap_types(evidence)
-        gap_types = _bounded_gap_types(gap_type_set, priority=latest_gap_types)
+        if batch is not None:
+            latest_gap_types, gap_types = evidence
+        else:
+            latest_gap_types = _latest_gap_types(evidence)
+            gap_types = _bounded_gap_types(gap_type_set, priority=latest_gap_types)
         reopen_path, blocked = _terminal_reopen_path(
             root, compatible_candidates, gap_type_set
         )

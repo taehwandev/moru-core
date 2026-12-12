@@ -39,7 +39,8 @@ fn stable_groups_rank_by_timestamp_but_latest_gaps_by_order() {
     rows[2].candidate_order = 3;
     rows[2].created_at = "2026-12-01T00:00:00+00:00".into();
     rows[2].gap_type = "zz".into();
-    let groups = grouped(&rows).unwrap();
+    let (groups, below) = grouped(&rows, None).unwrap();
+    assert!(below.is_empty());
     assert_eq!(groups[0][0], CANDIDATE);
     assert_eq!(groups[0][4], rows[2].created_at);
     assert_eq!(groups[0][6], json!(["aa", "zz"]));
@@ -289,4 +290,152 @@ fn legacy_signal_aliases_cannot_confirm_current_evidence() {
 #[test]
 fn malformed_gap_types_defer_the_whole_followup_selection() {
     assert_current_declines_change("gap_type", json!("../escape"));
+}
+
+const CURATE: &str = "skill-history-curate";
+
+fn curation_fixture(test: impl FnOnce(&Path, Value)) {
+    fixture(|dir, mut input| {
+        for (index, id) in [OTHER, OBSERVATION].iter().enumerate() {
+            let path = dir.join(format!("{id}.json"));
+            let mut row: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            row["created_at"] = json!(record().created_at);
+            row["candidate_order"] = json!(index + 1);
+            row["gap_type"] = json!(if index == 0 { "aa" } else { "zz" });
+            fs::write(path, row.to_string()).unwrap();
+        }
+        input["query"] = json!(2);
+        test(dir, input);
+    });
+}
+
+#[test]
+fn curation_accepts_the_threshold_and_returns_latest_first() {
+    curation_fixture(|_, input| {
+        let reply = read(CURATE, &input).unwrap();
+        let utc = record().created_at;
+        assert_eq!(
+            reply["value"],
+            json!({
+                "eligible":[[CANDIDATE,"verification_policy","missing_rule",2,utc,utc,["zz","aa"],1]],
+                "below":[], "queued":0
+            })
+        );
+    });
+}
+
+#[test]
+fn curation_returns_only_counts_for_ineligible_groups() {
+    curation_fixture(|_, mut input| {
+        input["query"] = json!(3);
+        assert_eq!(
+            read(CURATE, &input),
+            Some(json!({
+                "value":{"eligible":[],"below":[2],"queued":0}
+            }))
+        );
+    });
+}
+
+#[test]
+fn old_curator_keeps_separate_sorted_gaps_and_latest_list() {
+    curation_fixture(|_, mut input| {
+        input["query"] = Value::Null;
+        let reply = read(CURATE, &input).unwrap();
+        let group = &reply["value"]["groups"][0];
+        assert_eq!(group[6], json!(["aa", "zz"]));
+        assert_eq!(group[7], json!(["zz"]));
+        assert!(reply["value"].get("eligible").is_none());
+    });
+}
+
+#[test]
+fn curation_declines_non_integer_and_unbounded_thresholds() {
+    curation_fixture(|_, mut input| {
+        for query in [
+            json!(0),
+            json!(1025),
+            json!(-1),
+            json!(true),
+            json!("2"),
+            json!(2.5),
+        ] {
+            input["query"] = query;
+            assert!(read(CURATE, &input).is_none());
+        }
+    });
+}
+
+#[test]
+fn curation_counts_existing_queue_json_files_only() {
+    curation_fixture(|dir, input| {
+        let queue = dir.parent().unwrap().join("review-queue");
+        fs::create_dir(&queue).unwrap();
+        fs::write(queue.join("ready.json"), "{}").unwrap();
+        fs::write(queue.join("ready.lock"), "").unwrap();
+        assert_eq!(read(CURATE, &input).unwrap()["value"]["queued"], json!(1));
+    });
+}
+
+#[test]
+fn curation_declines_a_linked_queue_entry() {
+    curation_fixture(|dir, input| {
+        let queue = dir.parent().unwrap().join("review-queue");
+        fs::create_dir(&queue).unwrap();
+        std::os::unix::fs::symlink("missing", queue.join("link.json")).unwrap();
+        assert!(read(CURATE, &input).is_none());
+    });
+}
+
+#[test]
+fn curation_still_checks_dates_of_ineligible_records() {
+    fixture(|_, mut input| {
+        input["query"] = json!(3);
+        assert!(read(CURATE, &input).is_none());
+    });
+}
+
+#[test]
+fn curation_keeps_tied_latest_gaps_once_and_preserves_the_full_tail() {
+    let rows: Vec<_> = [
+        ("bb", 1),
+        ("aa", 2),
+        ("zz", 3),
+        ("dd", 3),
+        ("cc", 2),
+        ("zz", 3),
+    ]
+    .into_iter()
+    .map(|(gap, order)| Record {
+        gap_type: gap.into(),
+        candidate_order: order,
+        ..record()
+    })
+    .collect();
+    let (groups, _) = grouped(&rows, Some(2)).unwrap();
+    assert_eq!(groups[0][6], json!(["dd", "zz", "aa", "bb", "cc"]));
+    assert_eq!(groups[0][7], json!(2));
+}
+
+#[test]
+fn curation_does_not_promote_an_old_gap_when_the_latest_is_blank() {
+    let mut rows = [record(), record()];
+    rows[1].candidate_order = 2;
+    rows[1].gap_type.clear();
+    let (groups, _) = grouped(&rows, Some(1)).unwrap();
+    assert_eq!(groups[0][6], json!(["aa"]));
+    assert_eq!(groups[0][7], json!(0));
+}
+
+#[test]
+fn curation_keeps_first_encounter_order_across_filtered_timestamp_ties() {
+    let mut rows = [record(), record(), record(), record(), record()];
+    rows[0].candidate_id = "1111111111111111".into();
+    rows[2].candidate_id = "0000000000000000".into();
+    rows[3].candidate_id = "0000000000000000".into();
+    let (groups, below) = grouped(&rows, Some(2)).unwrap();
+    assert_eq!(below, vec![1]);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0][0], CANDIDATE);
+    assert_eq!(groups[1][0], "0000000000000000");
 }

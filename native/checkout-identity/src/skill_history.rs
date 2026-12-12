@@ -234,10 +234,21 @@ fn project(operation: &str, rows: &[Record], batch: &Batch) -> Option<Value> {
                 .len();
             Some(json!(count))
         }
-        "skill-history-curate" if query.is_null() => {
-            let groups = grouped(rows)?;
+        "skill-history-curate" => {
+            let threshold = match query {
+                Value::Null => None,
+                _ => Some(
+                    usize::try_from(query.as_u64()?)
+                        .ok()
+                        .filter(|n| (1..=1024).contains(n))?,
+                ),
+            };
+            let (groups, below) = grouped(rows, threshold)?;
             let queued = queue_size(&batch.directory.parent()?.join("review-queue"))?;
-            Some(json!({"groups":groups,"queued":queued}))
+            if threshold.is_none() {
+                return Some(json!({"groups":groups,"queued":queued}));
+            }
+            Some(json!({"eligible":groups,"below":below,"queued":queued}))
         }
         "skill-history-expired" => {
             let keys: BTreeSet<String> = serde_json::from_value(query.clone()).ok()?;
@@ -284,7 +295,7 @@ fn queue_size(directory: &Path) -> Option<usize> {
     Some(total)
 }
 
-fn grouped(rows: &[Record]) -> Option<Vec<Value>> {
+fn grouped(rows: &[Record], threshold: Option<usize>) -> Option<(Vec<Value>, Vec<usize>)> {
     let mut groups: BTreeMap<&str, Vec<(usize, &Record)>> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         if !matches!(row.created_at.len(), 25 | 32)
@@ -299,13 +310,20 @@ fn grouped(rows: &[Record]) -> Option<Vec<Value>> {
         groups.entry(&row.candidate_id).or_default().push((i, row));
     }
     let mut result = Vec::new();
+    let mut below = Vec::new();
     for (candidate, items) in groups {
+        // Canonical IDs bind candidate and occurrence, and duplicate file IDs
+        // were rejected at admission. Only counts cross for ineligible groups.
+        if threshold.is_some_and(|minimum| items.len() < minimum) {
+            below.push(items.len());
+            continue;
+        }
         let (index, row) = items[0];
         let first = items.iter().map(|(_, r)| &r.created_at).min()?;
         let last = items.iter().map(|(_, r)| &r.created_at).max()?;
         let gaps: BTreeSet<_> = items
             .iter()
-            .map(|(_, r)| &r.gap_type)
+            .map(|(_, r)| r.gap_type.as_str())
             .filter(|s| !s.is_empty())
             .collect();
         let metadata: Vec<_> = items
@@ -313,6 +331,18 @@ fn grouped(rows: &[Record]) -> Option<Vec<Value>> {
             .map(|(_, r)| (Some(r.candidate_order), String::new(), r.gap_type.clone()))
             .collect();
         let latest = skill_curator_latest_gaps::latest_gaps(&metadata);
+        // Keep the full tail for terminal checks, even when the queue only
+        // carries a prefix. The split also identifies tied latest gaps.
+        let (ordered, priority) = if threshold.is_some() {
+            let ranked: Vec<_> = latest
+                .iter()
+                .chain(gaps.difference(&latest))
+                .copied()
+                .collect();
+            (ranked, json!(latest.len()))
+        } else {
+            (gaps.into_iter().collect(), json!(latest))
+        };
         let group = json!([
             candidate,
             row.skill_id,
@@ -320,14 +350,17 @@ fn grouped(rows: &[Record]) -> Option<Vec<Value>> {
             items.len(),
             first,
             last,
-            gaps,
-            latest
+            ordered,
+            priority
         ]);
         result.push((last, index, group));
     }
     // Python's stable reverse sort keeps first encounter order when timestamps tie.
     result.sort_by(|a, b| b.0.cmp(a.0).then(a.1.cmp(&b.1)));
-    Some(result.into_iter().map(|(_, _, group)| group).collect())
+    Some((
+        result.into_iter().map(|(_, _, group)| group).collect(),
+        below,
+    ))
 }
 
 #[cfg(test)]

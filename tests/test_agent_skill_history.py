@@ -126,6 +126,74 @@ class SkillHistoryTests(unittest.TestCase):
         self.assertEqual(self.calls[0][0], "skill-history-curate")
         self.assertEqual(result["queued"], [self.candidate])
 
+    def test_curation_preselects_groups_and_orders_latest_gaps_in_one_read(self):
+        with patch.object(NativeProbe, "available", return_value=False):
+            self.observe("run-3", "gap_3")
+            self.observe("run-4", "gap_4")
+            learning.record_observation(self.root, occurrence_id="other", skill_id="testing", signal=self.signal)
+        rows = (state.read_json(path) for path in self.directory.glob("*.json"))
+        times = sorted(row["created_at"] for row in rows if row["candidate_id"] == self.candidate)
+        self.replies["skill-history-curate"] = {
+            "eligible": [[self.candidate, self.skill, self.signal, 5, times[0], times[-1],
+                          ["gap_4", "gap_0", "gap_1", "gap_2", "gap_3"], 1]],
+            "below": [1], "queued": 0,
+        }
+        with patch.object(curator, "_python_groups", side_effect=AssertionError("rescanned")), \
+             patch.object(curator, "_bounded_gap_types", side_effect=AssertionError("ranked twice")):
+            result = curator.curate_observations(self.root)
+        self.assertEqual([op for op, _ in self.calls], ["skill-history-curate"])
+        self.assertEqual(self.calls[0][1]["query"], 2)
+        self.assertEqual((result["scanned"], result["eligible_count"]), (6, 1))
+        self.assertEqual(result["queued"], [self.candidate])
+        queue = state.read_json(self.root / state.review_queue_path(self.candidate))
+        self.assertEqual(queue["gap_types"], ["gap_4", "gap_0", "gap_1", "gap_2"])
+
+    def test_curation_below_threshold_skips_all_group_processing(self):
+        self.replies["skill-history-curate"] = {"eligible": [], "below": [3], "queued": 0}
+        with patch.object(curator, "_python_groups", side_effect=AssertionError("rescanned")):
+            result = curator.curate_observations(self.root, min_occurrences=4)
+        self.assertEqual(self.calls[0][1]["query"], 4)
+        self.assertEqual((result["scanned"], result["eligible_count"], result["queued"]), (3, 0, []))
+
+    def test_curation_reopens_for_uncovered_gap_beyond_queue_prefix(self):
+        completed = self.root / state.completed_path(self.candidate)
+        completed.parent.mkdir(parents=True, exist_ok=True)
+        completed.write_text(json.dumps({**self.rows[0], "status": "no_change",
+                                        "gap_types": ["gap_2", "gap_0"], "next_action": "none"}))
+        times = sorted(row["created_at"] for row in self.rows)
+        self.replies["skill-history-curate"] = {
+            "eligible": [[self.candidate, self.skill, self.signal, 3, times[0], times[-1],
+                          ["gap_2", "gap_0", "gap_1"], 1]], "below": [], "queued": 0,
+        }
+        with patch.object(curator, "MAX_QUEUED_GAP_TYPES", 2), \
+             patch.object(curator, "_python_groups", side_effect=AssertionError("rescanned")):
+            result = curator.curate_observations(self.root)
+        self.assertEqual(result["queued"], [self.candidate])
+        self.assertFalse(completed.exists())
+        queue = state.read_json(self.root / state.review_queue_path(self.candidate))
+        self.assertEqual(queue["gap_types"], ["gap_1", "gap_0"])
+
+    def test_incomplete_or_malformed_curation_answers_fall_back_before_writing(self):
+        times = sorted(row["created_at"] for row in self.rows)
+        row = [self.candidate, self.skill, self.signal, 3, times[0], times[-1]]
+        for answer in [
+            None, {"eligible": [], "below": [3]}, {"eligible": [], "below": [1]},
+            {"eligible": [], "below": [True, 1, 1]},
+            {"eligible": [[*row, ["gap_2"], True]], "below": []},
+            {"eligible": [[*row, ["gap_0", "gap_1", "gap_2"], 0]], "below": []},
+            {"eligible": [[*row, ["gap_1", "gap_1"], 1]], "below": []},
+            {"eligible": [[*row, ["gap_2", "gap_1", "gap_0"], 1]], "below": []},
+            {"eligible": [[*row, ["gap_2"], 2]], "below": []},
+        ]:
+            self.replies["skill-history-curate"] = None if answer is None else {**answer, "queued": 0}
+            with self.subTest(answer=answer), patch.object(curator, "_python_groups",
+                    wraps=curator._python_groups) as fallback, patch.object(
+                    curator, "_queue_candidate", return_value=True) as queue:
+                result = curator.curate_observations(self.root)
+                fallback.assert_called_once()
+                queue.assert_called_once()
+                self.assertEqual(result["queued"], [self.candidate])
+
     def test_retention_rank_expiry_and_retained_counts(self):
         def rank(payload):
             return [payload["ids"].index(item) for item in reversed(self.ids)]
