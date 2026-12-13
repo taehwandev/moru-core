@@ -34,8 +34,8 @@ Independent slices alone do not require delegation. Otherwise record the
 concrete serial reason. Map the selected execution primitive to the active runtime:
 Codex native workers, Claude Agent/Task workers, or the available
 Gemini/Antigravity/AGY agent runner. Inside a Moru app session (`MORU_SESSION_ID`
-and `MORU_ADE_BIN` set) every delegated agent runs through the tracked worker: a `claude`
-worker in the background, `codex`/`agy`/`grok` (or `--visible`) as a terminal in the session's Task: `<MORU_LAUNCHER> worker start --runtime <claude|codex|agy|grok>
+and `MORU_ADE_BIN` set) every delegated agent runs through the tracked worker, in the
+background for every runtime (only an explicit `--visible` opens a terminal in the session's Task): `<MORU_LAUNCHER> worker start --runtime <claude|codex|agy|grok>
 --prompt-file <file|-> [--once] [--visible]` then `worker wait --run <runId>` (or `worker send --run <runId>` to resume its conversation; or `python3
 <MORU_ROOT>/scripts/agent_lab_worker.py …` where the launcher predates it); the pre-tool gate
 refuses untracked hidden subagents there (Claude Agent/Task/Workflow, Codex

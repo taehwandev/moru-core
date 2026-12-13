@@ -69,11 +69,13 @@ and full answer); pass `--visible` to open a terminal in the session's Task.
   and costs less than a new one.
 - `start` reuses an idle worker it opened with the same runtime (and the same
   model or folder when given), preferring the one that did the most similar
-  work, also after an app restart; it opens a new terminal only when none is
-  idle. Pass `--fresh` only when independence matters, as for the
-  cross-reviewer.
-- A worker stays open and idle after its answer. Do not let one-off analysis
-  workers pile up: one per viewpoint, and no new one for a follow-up question.
+  work; it opens a new terminal only when none is idle. Pass `--fresh` only
+  when independence matters, as for the cross-reviewer.
+- A visible worker stays open and idle after its answer until the app quits;
+  the quit ends a worker whose turn is over and keeps one still at work or
+  waiting for the user, so `send` to it after a restart may need a new
+  `start`. Do not let one-off analysis workers pile up: one per viewpoint,
+  and no new one for a follow-up question.
   Start a worker you will not continue with `--once`; `wait` closes it right
   after taking its whole answer.
 - Start independent Labs together and wait once per Lab; do not poll.

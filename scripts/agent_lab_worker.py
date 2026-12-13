@@ -10,8 +10,9 @@ app's own `moru-ade task run --runtime <runtime>` and prints its runId. It first
 opened with the same runtime (and the same model or folder when one is given), preferring the one that did the most
 similar work, so that work keeps its context; it opens a new terminal only when no such worker is idle. `--fresh`
 opens a new one anyway; `--once` opens a new one for a one-off check that is never reused. A worker stays open and
-idle after its answer, also across an app restart (the app reattaches the terminal and still names its Run), so the
-next `start` takes it up again. `wait` follows `moru-ade session list` until that terminal ends a turn and prints its
+idle after its answer, so the next `start` takes it up again, until the app quits: a quit keeps a worker that is
+still at work or waits for the user (the app reattaches it and still names its Run) and ends one whose turn is over,
+so finished workers do not come back as panes on the next launch. `wait` follows `moru-ade session list` until that terminal ends a turn and prints its
 whole answer (`moru-ade session read`; the list's `reply` is cut at about 12,000 characters and is only the fallback
 for an app without that command), then closes only a `--once` terminal with `moru-ade task close-run` so finished
 one-off workers do not fill the Task; `send` types a follow-up into the same open terminal and submits it
@@ -533,8 +534,7 @@ def main(argv: list[str] | None = None, environ: dict[str, str] | None = None) -
     try:
         if args.action == "start":
             prompt = sys.stdin.read() if args.prompt_file == "-" else Path(args.prompt_file).read_text(encoding="utf-8")
-            # Claude first (owner decision 2026-12-07): codex/agy/grok keep a visible terminal until their
-            # questions and permission asks can reach someone from the background.
+            # Every runtime runs in the background; only an explicit --visible opens a terminal in the Task.
             if args.visible or args.runtime not in BACKGROUND_RUNTIMES:
                 context = _context(env)
                 folder = args.folder or caller_folder()
