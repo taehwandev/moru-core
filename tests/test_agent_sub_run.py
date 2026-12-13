@@ -621,6 +621,27 @@ class SubRunTests(unittest.TestCase):
                 request = json.loads((self.hq / "sub-requests" / f"{req_id}.json").read_text())
                 self.assertEqual(display, request["display"])
 
+    def test_leader_and_cli_reserve_terminals_for_explicit_watch_requests(self):
+        guide = (Path(sub.__file__).resolve().parents[1] / "common/skills/project-lead/SKILL.md").read_text()
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as stopped:
+            sub.main(["start", "--help"])
+        self.assertEqual(0, stopped.exception.code)
+        for text in (out.getvalue(), guide):
+            self.assertIn("owner explicitly asked to watch", " ".join(text.split()))
+        self.assertIn("followup --run <RUN_ID>", guide)
+
+    def test_cli_approval_continues_the_watched_run_without_requesting_a_new_terminal(self):
+        self.inbox_item()
+        folder = self._finished_sub_run(host="lab", view="terminal")
+        with patch("sys.stdin", io.StringIO("Approved. Continue.")), redirect_stdout(io.StringIO()) as out:
+            code = sub.main(["--project", str(self.project), "followup", "--run", "hqrun-a",
+                             "--brief-file", "-", "--wait", "0"])
+        self.assertEqual(0, code)
+        request = json.loads((folder / f"{json.loads(out.getvalue())['reqId']}.json").read_text())
+        self.assertEqual(("hqrun-a", "leadreq-h"), (request["previousRunId"], request["inboxId"]))
+        self.assertNotIn("display", request)
+
     def test_cli_start_reads_the_brief_from_stdin(self):
         self.control_accepts(run_id="hqrun-cli")
         out = io.StringIO()

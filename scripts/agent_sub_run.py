@@ -1,7 +1,8 @@
 """Let a project lead start, watch and stop sub runs through Moru Control.
 
-Owner: lead-side request writer for sub runs and the lead inbox. With the Moru
-app, Moru Control shows each sub run as a visible terminal beside the owner.
+Owner: lead-side request writer for sub runs and the lead inbox. Moru Control
+runs sub runs in the background by default. Use `start --terminal` only
+when the owner explicitly asked to watch this run.
 Allowed imports: standard library and the read-only native probe transport.
 Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never
 spawns an agent itself. Moru Control owns the process (it also recovers
@@ -14,9 +15,9 @@ Verification: tests/test_agent_sub_run.py.
 Files (contract shared with Moru Control and the Moru app), under
 <project>/.moru/hq/: sub-requests/<reqId>.json (written here) ->
 <reqId>.processed.json {runId} or <reqId>.failed.json {error};
-a follow-up request (`followup`) also names `previousRunId`, and Moru Control
-types it into that run's still-open session in the same worktree, recording
-the new run as the earlier run's `continuedBy`;
+a follow-up request (`followup --run`) also names `previousRunId`. Moru Control
+resumes the conversation or sends the brief to its open terminal in the same
+worktree and records the new run as the earlier run's `continuedBy`.
 runs/<runId>/status.json and control.json; lead.json; lead-inbox/<id>.json
 with <id>.done.json markers. Moru Control writes the inbox items it hands out
 (with a `.<id>.hq.json` beside them); `intake` writes one for a request the
@@ -26,8 +27,8 @@ Moru Control does not relay its result to the CEO Room.
 
 A request records where the requester runs: MORU_PROJECT_ID and MORU_TASK_ID
 (set by the Moru app for each Task session) become moruProjectId/moruTaskId so
-Moru Control opens the sub run as a terminal in that same Task. A caller that
-is itself an HQ-started run (MORU_HQ_ATTEMPT_RUN_ID or MORU_HQ_SUB_REQUEST_ID
+a requested terminal opens in that same Task. A caller that is itself
+an HQ-started run (MORU_HQ_ATTEMPT_RUN_ID or MORU_HQ_SUB_REQUEST_ID
 set) cannot start an agy sub run, because agy always runs with permission
 bypass; its MORU_HQ_ATTEMPT_RUN_ID is recorded as parentHqRunId.
 """
@@ -570,12 +571,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Sub runs and inbox for a Moru project lead.")
     parser.add_argument("--project", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
-    start = sub.add_parser("start", help="start one sub run through Moru Control (shown in the requester's Task; "
-                                         "an HQ-started run cannot choose agy)")
+    start = sub.add_parser("start", help="start a sub run in the background by default")
     start.add_argument("--runtime", required=True, choices=RUNTIMES)
     start.add_argument("--isolation", choices=ISOLATIONS, default="worktree",
                        help="recorded for Moru Control, which creates any worktree (default worktree)")
-    start.add_argument("--terminal", action="store_true", help="open a terminal for work the owner should watch")
+    start.add_argument("--terminal", action="store_true",
+                       help="open a terminal only when the owner explicitly asked to watch this run")
     start.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
     start.add_argument("--wait", type=float, default=10.0)
     start.add_argument("--for", dest="inbox_id", help="the lead inbox request this sub run works on")

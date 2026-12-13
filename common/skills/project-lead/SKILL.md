@@ -60,12 +60,13 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   - Read-only research or verification sub Labs use `--isolation readonly`.
   - Pass `--target <TARGET_REPO>` when the execution target is a registered member repo separate from the requesting project; HQ validates target, worktree `cwd`, and approved scope before starting and refuses mismatches.
   - Sub runs receive a session-bound Moru preflight run for the current request's target and approved effect (never inherited from earlier runs) before their first tool call.
-  - Sub runs default to the background for all runtimes. Pass `--terminal`
-    only for a loop or long-running work the owner should watch.
+  - All runtimes default to the background. Pass `--terminal` only when the
+    owner explicitly asked to watch this run. Keep long or looping work in
+    the background unless the owner made that request.
     Every sub run's state, summary and final answer land in `runs/<RUN_ID>/`.
-- **Follow-up for the same request:** when the next step belongs to work a sub
-  run already did (approval arrived, a fix after review, "now deploy it"),
-  continue that run instead of starting a fresh one:
+- **Follow-up for the same request.** When the owner approves the next step,
+  answers a question or requests a fix after review, continue the existing
+  run. A second `start` creates a new session and can open another tab.
   ```text
   $CLI followup --run <RUN_ID> --brief-file -
   ```

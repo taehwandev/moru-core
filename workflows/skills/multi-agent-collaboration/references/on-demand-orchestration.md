@@ -38,8 +38,10 @@ is needed merely to name a persona.
    A Moru app session that owns an HQ project delegates through Moru Control;
    `claude`, `codex`, and `agy` sub runs execute tracked in the background by
    default (recording `conversationId`, progress, and full answer; pass
-   `--visible` to open a visible terminal in the project's single HQ Task until
-   its questions/permission asks reach the CEO Room). A run that HQ itself started cannot start an `agy` sub run, since
+   `--terminal` only when the owner explicitly asked to watch the run in
+   the requesting Task). Continue approvals and follow-ups in the same
+   session with `followup --run <RUN_ID> --brief-file -`.
+   A run that HQ itself started cannot start an `agy` sub run, since
    `agy` always bypasses permissions; use `claude` or `codex` there. Read the requests the HQ secretary handed over
    with `python3 <MORU_ROOT>/scripts/agent_sub_run.py inbox`. The lead
    directs and does not do the work itself: hand each part to a sub run with
