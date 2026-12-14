@@ -597,6 +597,12 @@ def _is_passive_heredoc_header(header: str) -> bool:
         return len(operands) == 1 and not operands[0].startswith("-")
     if prog == "git":
         return "commit" in cmd[1:] and bool(_MESSAGE_FROM_STDIN.search(header))
+    if prog.startswith("python") and len(cmd) >= 3 and Path(cmd[1]).name == "agent_sub_run.py":
+        from claude_bash_moru_scripts import is_trusted_moru_script
+
+        return is_trusted_moru_script(Path(cmd[1]).expanduser(), "agent_sub_run.py") and any(
+            cmd[i:i + 2] == ["--brief-file", "-"] for i in range(2, len(cmd))
+        )
     if prog == "moru-hook" or (prog.startswith("python") and len(cmd) >= 3 and Path(cmd[1]).name == "agent-hook.py"):
         sub_idx = 2 if prog.startswith("python") else 1
         if sub_idx < len(cmd) and cmd[sub_idx] == "agent-hook":

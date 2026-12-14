@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import stat
 from collections.abc import Mapping
 from pathlib import Path
@@ -33,11 +34,10 @@ from pathlib import Path
 LEADER_REFUSAL = "리더는 직접 바꾸지 않아요: agent_sub_run.py start(또는 followup --run <id>)로 서브런에 맡기세요."
 
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "ApplyPatch", "apply_patch"})
-SHELL_TOOLS = frozenset({"Bash"})
+SHELL_TOOLS = frozenset({"Bash", "Monitor"})
 _OWNER_MAX_BYTES = 16 * 1024
 _MAX_LEVELS = 12
 _SAFE_SESSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-_HEREDOC_START = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _ADE_BIN = frozenset({"$MORU_ADE_BIN", "${MORU_ADE_BIN}"})
 _ADE_READS = frozenset({"list", "read"})
 
@@ -89,32 +89,7 @@ def leader_project(env: Mapping[str, str], cwd: Path | None) -> Path | None:
     return None
 
 
-def _without_heredoc_bodies(command: str) -> str:
-    """Each `<<WORD … WORD` here-document replaced by an input from /dev/null: its body is only text."""
-
-    out: list[str] = []
-    rest = command
-    while True:
-        match = _HEREDOC_START.search(rest)
-        if not match:
-            out.append(rest)
-            return "".join(out)
-        line_end = rest.find("\n", match.end())
-        if line_end < 0:
-            out.append(rest)
-            return "".join(out)
-        out.append(rest[:match.start()] + "< /dev/null" + rest[match.end():line_end + 1])
-        body = rest[line_end + 1:]
-        lines = body.split("\n")
-        for index, line in enumerate(lines):
-            if line.strip() == match.group(2):
-                rest = "\n".join(lines[index + 1:])
-                break
-        else:
-            return "".join(out)  # an unterminated here-document is all body
-
-
-def _segment_allowed(segment: list[str], cwd: Path) -> bool:
+def _segment_allowed(segment: list[str], cwd: Path, *, read_only: bool) -> bool:
     from claude_bash_readonly import (
         _is_hq_lead_cli, _is_test_runner_command, _launcher_hook_tokens, simple_command_kind, strip_env_assignments,
     )
@@ -122,29 +97,63 @@ def _segment_allowed(segment: list[str], cwd: Path) -> bool:
     command = strip_env_assignments(segment) or []
     if not command:
         return False
-    if _is_hq_lead_cli(command) or _launcher_hook_tokens(command):
+    if not read_only and (_is_hq_lead_cli(command) or _launcher_hook_tokens(command)):
         return True
     if command[0] in _ADE_BIN:
         return len(command) > 2 and command[1] == "session" and command[2] in _ADE_READS
     if _is_test_runner_command(command):
         return False
+    if command in (["break"], ["continue"]):
+        return True
     return simple_command_kind(command, cwd) == "read_only"
 
 
-def shell_allowed(command: str, cwd: Path) -> bool:
+def shell_allowed(command: str, cwd: Path, *, read_only: bool = False) -> bool:
     """Whether every part of a leader's shell command is on the leader's allowlist."""
 
-    from claude_bash_readonly import bash_invocation
-    from claude_bash_syntax import command_segments, shell_keyword_command
+    from claude_bash_syntax import (
+        SUBSTITUTION_PLACEHOLDER, _shell_lines, command_segments, computes_text, has_unresolvable_expansion,
+        mask_substitutions, shell_keyword_command, substitution_bodies, unmodelled_operator,
+        without_fd_duplications, without_passive_heredocs,
+    )
 
-    inner_cwd, tokens, _simple = bash_invocation({"tool_input": {"command": _without_heredoc_bodies(command)}}, cwd)
-    if not tokens:
+    command = without_passive_heredocs(command)
+    if SUBSTITUTION_PLACEHOLDER in command:
         return False
-    segments = command_segments(tokens)
+    bodies = substitution_bodies(command)
+    # Keep substitution output in a loop word list or a local filename binding.
+    # Neither position can use the expanded text as an executable or an option.
+    masked = mask_substitutions(command) if bodies else command
+    if bodies and (len(bodies) != 1 or not re.match(
+        rf"^\s*(?:for [a-z] in |f=){SUBSTITUTION_PLACEHOLDER}\s*[;\n]", masked,
+    ) or not shell_allowed(bodies[0], cwd, read_only=True)):
+        return False
+    normalized = _shell_lines(masked)
+    if not normalized or computes_text(normalized) or has_unresolvable_expansion(normalized) or "<<" in normalized:
+        return False
+    try:
+        lexer = shlex.shlex(normalized, posix=True, punctuation_chars=";&|<>")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    if unmodelled_operator(tokens):
+        return False
+    segments = command_segments(without_fd_duplications(tokens))
     if not segments:
         return False  # an output redirection into a file, or nothing parseable
-    commands = [shell_keyword_command(segment) for segment in segments]
-    return all(_segment_allowed(part, inner_cwd) for part in commands if part)
+    if bodies and segments[0] == [f"f={SUBSTITUTION_PLACEHOLDER}"]:
+        segments.pop(0)
+    if any(segment[0] == "select" or (segment[0] == "for" and (
+        len(segment) < 3 or segment[1] not in {"f", "i", "j", "k"} or segment[2] != "in"
+    )) for segment in segments):
+        return False
+    commands = [part for segment in segments if (part := shell_keyword_command(segment))]
+    loop = any(segment[0] in {"for", "while", "until"} for segment in segments)
+    return bool(commands) and all(
+        _segment_allowed(part, cwd, read_only=read_only or bool(bodies) or loop) for part in commands
+    )
 
 
 def denial(tool_name: str, tool_input: Mapping[str, object], env: Mapping[str, str], cwd: Path | None) -> str | None:
@@ -158,4 +167,4 @@ def denial(tool_name: str, tool_input: Mapping[str, object], env: Mapping[str, s
     if tool_name in EDIT_TOOLS:
         return LEADER_REFUSAL
     command = str(tool_input.get("command") or "")
-    return None if shell_allowed(command, cwd or project) else LEADER_REFUSAL
+    return None if shell_allowed(command, cwd or project, read_only=tool_name == "Monitor") else LEADER_REFUSAL

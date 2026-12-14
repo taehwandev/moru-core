@@ -19,6 +19,18 @@ def bash(command: str, background: bool = False) -> dict:
 
 
 class VisibleWorkerRuleTests(unittest.TestCase):
+    def test_hq_stdin_brief_and_process_listing_are_data(self):
+        env = {**MORU, "MORU_HARNESS_MODE": "injected"}
+        script = Path(__file__).resolve().parents[1] / "scripts/agent_sub_run.py"
+        command = f"python3 {script} start --brief-file - <<'EOF'\nVerify the nohup claude -p 'probe' & case\nEOF"
+        self.assertIsNone(denial("Bash", bash(command), env))
+        self.assertIsNone(denial("Bash", bash('ps aux | grep -E "codex exec .*|agy -p|sh"'), env))
+        self.assertIn("Moru launcher", denial("Bash", bash(command + "\nnohup claude -p 'probe' &"), env))
+        self.assertIn("Moru launcher", denial("Bash", bash("sh <<'EOF'\nnohup claude -p 'probe' &\nEOF"), env))
+        self.assertIn("tool hooks inherit it", denial(
+            "Bash", bash("MORU_ALLOW_BACKGROUND_AGENTS=1 nohup claude -p 'probe' &"), MORU,
+        ))
+
     def test_rust_direct_decision_and_compatibility_decline_both_guard_launches(self) -> None:
         env = {"MORU_HARNESS_MODE": "injected"}
         with patch.object(NativeProbe, "request", side_effect=[{"raw": True}, None]) as native:

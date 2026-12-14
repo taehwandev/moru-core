@@ -63,6 +63,16 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             ("Bash", bash("mv a.kt b.kt")),
             ("Bash", bash("echo done > notes.md")),
             ("Bash", bash("npm install left-pad")),
+            ("Bash", bash("kill 1234")),
+            ("Bash", bash("for i in $(seq 1 30); do rm /x; sleep 10; done")),
+            ("Bash", bash("for i in $(rm /x); do sleep 10; done")),
+            ("Bash", bash("for PATH in /x; do ls; done")),
+            ("Bash", bash('f=$(ls x.jsonl); tail "$f" > /tmp/leader-write')),
+            ("Bash", bash("awk '{system($1)}'")),
+            ("Bash", bash("python3 -c 'import sys;exec(sys.stdin.read())'")),
+            ("Bash", bash("blender --version --python render.py")),
+            ("Monitor", bash("while true; do echo x > out; sleep 1; done")),
+            ("Monitor", bash(f"{cli} stop --run hqrun-1")),
             ("Bash", bash(f"git status && rm src/a.kt")),
             ("Bash", bash(f"{cli} inbox-done leadreq-1 > out.txt")),
             ("Bash", bash("sh <<'EOF'\nrm -rf src\nEOF")),
@@ -79,11 +89,20 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             "git diff HEAD~1",
             "cat README.md | head -20",
             "rg TODO src",
+            "agy --help 2>&1 | head -40",
+            "blender --version",
+            f"python3 {ROOT}/scripts/agent_sub_run.py start --help",
+            "ls -la /d; lsof +D /d 2>/dev/null | awk '{print $1}' | head",
+            'f=$(ls x.jsonl); tail -n 6 "$f" | cut -c1-700',
+            'ps aux | grep -E "codex exec .*|agy -p"',
+            "for i in $(seq 1 30); do [ -d /x ] && break; sleep 10; done; ls -la /x",
             f"{cli} inbox",
             f"{cli} start --for leadreq-1 --runtime claude --brief-file - <<'EOF'\nFix the crash; report how you checked.\nEOF",
             f"{cli} followup --run hqrun-1 --brief-file - <<'EOF'\nNow verify it on the emulator.\nEOF",
             f"echo 'verify it' | {cli} followup --run hqrun-1 --brief-file -",
             f"{cli} wait --for leadreq-1",
+            f"{cli} wait --run hqrun-1",
+            f"{cli} stop --run hqrun-1 --shell-run {'a' * 32}",
             f"{cli} inbox-done leadreq-1 --summary-file - < /dev/null",
             f"{HOOK} finish --project {self.project}",
             '"$MORU_ADE_BIN" session list --project p-1',
@@ -91,6 +110,7 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(self.verdict("Bash", bash(command)))
         self.assertIsNone(self.verdict("Read", {"file_path": str(self.project / "README.md")}))
+        self.assertIsNone(self.verdict("Monitor", bash("while true; do ls /x; sleep 10; done")))
 
     def test_only_the_running_leader_session_is_restricted(self) -> None:
         edit = {"file_path": str(self.project / "src" / "a.kt"), "old_string": "a", "new_string": "b"}

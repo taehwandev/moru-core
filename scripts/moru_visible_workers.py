@@ -23,8 +23,10 @@ from pathlib import Path
 
 try:
     from support.native_probe_transport import NativeProbe
+    from claude_bash_syntax import without_passive_heredocs
 except ImportError:
     from scripts.support.native_probe_transport import NativeProbe
+    from scripts.claude_bash_syntax import without_passive_heredocs
 
 # Tools that start or hand work to an in-process subagent the Moru app cannot show, per runtime:
 # Claude Code (Agent/Task, and Workflow, which fans out many hidden subagents), Codex's native multi-agent
@@ -72,7 +74,9 @@ _SHELL_SCRIPT = re.compile(r"(?:^|[\s;(&|/])(?:ba|z|da)?sh\b(?:\s+-[a-z]*c\b|\s*
 def _shell_text(command: str) -> str:
     """The command as the shell runs it: data blanked out unless a shell is handed it as a script."""
 
-    if _SHELL_SCRIPT.search(command):
+    command = without_passive_heredocs(command)
+    syntax = _QUOTED.sub("''", command)
+    if _SHELL_SCRIPT.search(syntax):
         return command
     return _QUOTED.sub("''", _HEREDOC.sub("<<DATA\n", command))
 
@@ -129,7 +133,9 @@ def _message(what: str) -> str:
         f"`{run} wait --run <runId>` returns its whole answer; until the work is fully done, give the "
         f"same worker its follow-ups with `{run} send --run <runId> --prompt-file <file|->` (resumes the same "
         "conversation). "
-        "Use MORU_ALLOW_BACKGROUND_AGENTS=1 only when the user asks for an untracked hidden run."
+        "If the user authorizes a hidden run, set MORU_ALLOW_BACKGROUND_AGENTS=1 in the environment "
+        "that launches this Moru session so its tool hooks inherit it. An inline Bash prefix only "
+        "reaches the Bash command."
     )
 
 

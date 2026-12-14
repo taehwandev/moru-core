@@ -32,6 +32,7 @@ from claude_bash_syntax import (
     DIRECTORY_CHANGERS,
     ENV_ASSIGNMENT_RE,
     ENV_IDENTITY_ONLY_FLAGS,
+    SUBSTITUTION_PLACEHOLDER,
     bash_command,
     bash_invocation as _tokenise,
     command_segments,
@@ -163,6 +164,7 @@ READ_ONLY_COMMANDS = frozenset(
         "pwd",
         "realpath",
         "rg",
+        "seq",
         # Waits and exits; it was the write that denied `kill N; sleep 2; pgrep`.
         "sleep",
         "stat",
@@ -1643,6 +1645,8 @@ def _trusted_installed_executable(
 
 
 def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
+    if tokens in (["break"], ["continue"], [f"f={SUBSTITUTION_PLACEHOLDER}"]):
+        return "read_only"
     command = strip_env_assignments(tokens)
     if command:
         command = strip_env_wrapper(command)
@@ -1652,6 +1656,8 @@ def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
         command = without_fd_duplications(command)
     if not command:
         return "mutating"
+    if command[2:] in (["--help"], ["start", "--help"]) and _is_hq_lead_cli(command):
+        return "read_only"
     figma_effect = figma_command_effect(command, cwd)
     if figma_effect is not None:
         return figma_effect[0]

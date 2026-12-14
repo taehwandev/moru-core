@@ -1216,12 +1216,34 @@ class TestRunnersReadTheSamePipedOrNotTests(unittest.TestCase):
             "python3 -m pytest tests -q",
             "python3 -m pytest tests -q | tail -4",
             "python -m unittest discover -s tests",
-            # A relative compile target needs a cwd; see test_claude_compile_check_scope.
-            "python3 -m py_compile /tmp/agent-hook.py",
             "python3.11 -m pytest tests",
         ):
             with self.subTest(command=command):
                 self.assertEqual("read_only", self._kind(command))
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "agent-hook.py"
+            source.write_text("pass\n", encoding="utf-8")
+            self.assertEqual("read_only", self._kind(f"python3 -m py_compile {source} | tail -4"))
+
+    def test_polling_and_inspection_have_narrow_read_only_shapes(self) -> None:
+        for command in (
+            "agy --help 2>&1 | head -40",
+            "blender --version",
+            "lsof +D /d 2>/dev/null | awk '{print $1}' | head",
+            "for i in $(seq 1 30); do [ -d /x ] && break; sleep 10; done; ls -la /x",
+            'f=$(ls x.jsonl); tail -n 6 "$f" | cut -c1-700',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual("read_only", self._kind(command))
+        for command in (
+            "agy --help -p probe",
+            "blender --version --python probe.py",
+            "awk '{print $1 > output}'",
+            "for i in $(rm /x); do sleep 1; done",
+            "python3 -c 'import sys; exec(sys.stdin.read())'",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual("mutating", self._kind(command))
 
     def test_naming_a_runner_does_not_open_the_interpreter(self) -> None:
         """The module bounds the allowance; the interpreter does not."""

@@ -184,6 +184,12 @@ def inspection_command_kind(command: list[str]) -> str | None:
     name = command[0]
     if name in INSPECTION_COMMANDS:
         return "read_only"
+    if name == "agy" and command[1:] in (["-h"], ["--help"], ["--version"]):
+        return "read_only"
+    if name == "blender" and command[1:] == ["--version"]:
+        return "read_only"
+    if name == "awk" and len(command) == 2 and re.fullmatch(r"\{\s*print\s+\$[0-9]+\s*\}", command[1]):
+        return "read_only"
     if name == "command":
         arguments = command[1:]
         return "read_only" if (len(arguments) >= 2 and arguments[0] in {"-v", "-V"}
