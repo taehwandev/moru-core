@@ -99,7 +99,6 @@ def _claim_from_store(
 ) -> None:
     with state_lock(store.lock_path):
         lease_dir = store.lease_dir(runtime)
-        dedupe_dir = store.dedupe_dir(runtime)
         pending = store.pending(runtime)
         delivered_keys = _active_delivered_keys(pending, lease_dir, now)
         for path, receipt, packet in pending:
@@ -117,9 +116,13 @@ def _claim_from_store(
                     continue
             scope = dedupe_scope(packet)
             if scope is not None:
-                record = check_dedupe_record(
-                    dedupe_dir, scope[0], runtime, packet_moru_session_id(packet), scope[2], now
-                )
+                try:
+                    record = check_dedupe_record(
+                        store.dedupe_dir(runtime), scope[0], runtime,
+                        packet_moru_session_id(packet), scope[2], now,
+                    )
+                except OSError:
+                    record = None
                 if record is not None and record.get("state") == "acked":
                     store.commit(path, receipt, packet)
                     lease_path.unlink(missing_ok=True)
@@ -143,11 +146,15 @@ def _record_acked_dedupe(store, runtime: str, packet: dict[str, object], now: da
     dkey = packet_dedupe_key(packet)
     if not dkey:
         return
-    write_dedupe_record(
-        store.dedupe_dir(runtime), str(packet.get("sender") or ""), runtime,
-        packet_moru_session_id(packet), dkey, str(packet["message_id"]),
-        now, str(packet["expires_at"]), state="acked",
-    )
+    try:
+        write_dedupe_record(
+            store.dedupe_dir(runtime), str(packet.get("sender") or ""), runtime,
+            packet_moru_session_id(packet), dkey, str(packet["message_id"]),
+            now, str(packet["expires_at"]), state="acked",
+        )
+    except OSError:
+        # The mailbox receipt is already committed. Dedupe is best effort.
+        pass
 
 
 class SessionDelivery:

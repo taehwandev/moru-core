@@ -510,6 +510,25 @@ class ExplicitDedupeKeyMailboxTests(unittest.TestCase):
         self.assertNotEqual(first["message_id"], second["message_id"])
         self.assertEqual(2, self.store.status("claude")["pending"])
 
+    def test_keyless_prompt_delivery_never_accesses_dedupe_state(self):
+        packet = self._send_hq("Ordinary report", moru_session_id=None)
+        with patch.object(ReferenceMailboxStore, "dedupe_dir", side_effect=OSError("denied")) as dedupe_dir:
+            output = hook.deliver_mailbox_text(self.project, "claude", "lead")
+        self.assertIn(packet["message_id"], output)
+        dedupe_dir.assert_not_called()
+
+    def test_keyed_prompt_delivery_survives_dedupe_state_errors(self):
+        packet = self._send_hq("Keyed report", dedupe_key="hq:report", moru_session_id=None)
+        with patch.object(ReferenceMailboxStore, "dedupe_dir", side_effect=OSError("denied")):
+            output = hook.deliver_mailbox_text(self.project, "claude", "lead")
+            self.assertIn(packet["message_id"], output)
+
+            next_packet = self._send_hq("Next report", moru_session_id=None)
+            output = hook.deliver_mailbox_text(self.project, "claude", "lead")
+            self.assertIn(next_packet["message_id"], output)
+            self.assertNotIn(packet["message_id"], output)
+        self.assertEqual(1, self.store.status("claude")["acked"])
+
     def test_typed_user_prompt_never_suppresses_mailbox_full_report(self):
         # Negative control: a one-line typed prompt must NOT suppress a pending mailbox packet
         # carrying the full report, even when the packet has an explicit dedupe_key.
