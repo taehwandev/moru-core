@@ -523,6 +523,9 @@ def _validated_gate_evidence(
         gate_evidence_ledger=ledger,
         failures=failures,
     )
+    if _no_change_test_exemption(route, project, evidence_path, gate_evidence, ledger):
+        ledger["tests_not_applicable"] = True
+        return gate_evidence, ledger
     from agent_observed_tests import enforce_observed_test_execution
 
     enforce_observed_test_execution(
@@ -534,6 +537,24 @@ def _validated_gate_evidence(
         failures=failures,
     )
     return gate_evidence, ledger
+
+
+def _no_change_test_exemption(route, project, evidence_path, gate_evidence, ledger) -> bool:
+    if ("tests" not in (route.get("gates") or []) or "tests" in gate_evidence
+            or ledger.get("has_observed_test_attempt")
+            or any("tests" in (ledger.get(field) or {})
+                   for field in ("failed_gates", "invalid_statuses", "missing_fields"))
+            or REVIEW_HOOK_GATE not in gate_evidence
+            or (ledger.get("review_attestation") or {}).get("valid") is not True):
+        return False
+    fields = (ledger.get("entry_fields") or {}).get(REVIEW_HOOK_GATE) or {}
+    if fields.get("review_scope") != "no-change":
+        return False
+    from agent_hook_runtime import git_status
+    from agent_review_hook import _verified_no_change_scope
+
+    args = argparse.Namespace(project=project, evidence=evidence_path, review_path=[])
+    return _verified_no_change_scope(args, git_status(project)[0])
 
 
 def _revalidate_review_attestation_after_final_checks(
@@ -719,8 +740,12 @@ def _evaluate_route_gates(
         failures=failures,
     )
     gate_signals: list[dict[str, str]] = []
+    gate_route = route
+    if gate_evidence_ledger.get("tests_not_applicable"):
+        gate_route = {**route, "gates": [gate for gate in route["gates"] if gate != "tests"]}
+        add_gate_signal(gate_signals, "SUCCESS", "tests", "not applicable", "verified no-change review")
     required_gates, missed_gates, gate_policy_failures = check_required_gates(
-        route,
+        gate_route,
         gate_evidence,
         gate_signals,
         failures,

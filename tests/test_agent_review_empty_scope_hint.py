@@ -9,12 +9,14 @@ Kept apart from `test_agent_review_scope_guard.py`, which is over its budget.
 from __future__ import annotations
 
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
@@ -47,7 +49,7 @@ class EmptyReviewScopeHintTests(unittest.TestCase):
             evidence = project / ".moru" / "runs" / ("a" * 32) / "preflight.json"
             evidence.parent.mkdir(parents=True)
             (project / ".git" / "info" / "exclude").write_text(".moru/\n", encoding="utf-8")
-            route = {"command": "small-change", "gates": ["review hook"]}
+            route = {"command": "small-change", "gates": ["tests", "review hook"]}
             intake = {"request": "Check merged state"}
             run = register_run(project, evidence, route, intake)
             evidence.write_text(json.dumps({
@@ -59,11 +61,29 @@ class EmptyReviewScopeHintTests(unittest.TestCase):
                 project=project, rules=ROOT, run_id=run["run_id"], kind="initial", binding_path=evidence,
                 work={"objective": "Check merged state"},
             )
-            args = SimpleNamespace(project=project, evidence=evidence)
+            args = SimpleNamespace(project=project, evidence=evidence, rules=ROOT,
+                                   max_changed_paths=25, review_scope="no-change")
+            finish_exemption = runpy.run_path(str(ROOT / "scripts/agent-finish-check.py"))["_no_change_test_exemption"]
+            gates = {"review hook": "passed"}
+            ledger = {"review_attestation": {"valid": True},
+                      "entry_fields": {"review hook": {"review_scope": "no-change"}}}
+            with patch.object(agent_review_hook, "merge_gate_evidence_from_ledger", return_value=({}, {})):
+                checks, failures = {}, []
+                agent_review_hook.record_review_prerequisite_readiness(args, checks, failures)
+                self.assertEqual([], failures)
+                self.assertEqual([], checks["review_prerequisite_gates"])
+                self.assertTrue(finish_exemption(route, project, evidence, gates, ledger))
+                self.assertFalse(finish_exemption(route, project, evidence, gates,
+                                                  {**ledger, "review_attestation": {"valid": False}}))
+                self.assertFalse(finish_exemption(route, project, evidence, gates,
+                                                  {**ledger, "has_observed_test_attempt": True}))
+                (project / "README.md").write_text("changed\n", encoding="utf-8")
+                agent_review_hook.record_review_prerequisite_readiness(args, {}, failures)
+                self.assertTrue(any("tests" in failure for failure in failures), failures)
+                self.assertFalse(finish_exemption(route, project, evidence, gates, ledger))
             clean = {"returncode": 0, "stdout": ""}
             self.assertTrue(agent_review_hook._verified_no_change_scope(args, clean))
             self.assertFalse(agent_review_hook._verified_no_change_scope(args, {**clean, "stdout": "?? app.py"}))
-            (project / "README.md").write_text("changed\n", encoding="utf-8")
             _git(project, "commit", "-am", "source change")
             self.assertFalse(agent_review_hook._verified_no_change_scope(args, clean))
 

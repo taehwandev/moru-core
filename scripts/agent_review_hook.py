@@ -949,6 +949,16 @@ def record_review_prerequisite_readiness(
         route=route,
         evidence_path=evidence_path,
     )
+    if (getattr(args, "review_scope", "") == "no-change"
+            and "tests" in prerequisite_gates
+            and "tests" not in gate_evidence
+            and not diagnostics.get("has_observed_test_attempt")
+            and not any("tests" in (diagnostics.get(field) or {})
+                        for field in ("failed_gates", "invalid_statuses", "missing_fields"))):
+        from agent_hook_runtime import git_status
+
+        if _verified_no_change_scope(args, git_status(args.project)[0]):
+            prerequisite_gates.remove("tests")
     from agent_observed_tests import enforce_observed_test_execution
 
     enforce_observed_test_execution(
