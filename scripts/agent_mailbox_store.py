@@ -14,6 +14,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_execution_capsule_state import atomic_write_json, is_sha256
+from agent_mailbox_dedupe import (
+    check_dedupe_record,
+    validate_dedupe_key,
+    write_dedupe_record,
+)
 from agent_state_lock import state_lock
 from support.global_state import project_state_dir_target
 
@@ -34,7 +39,7 @@ _PACKET_FIELDS = {
     "evidence_fingerprint", "sender", "recipient", "kind", "body",
     "created_at", "expires_at",
 }
-_OPTIONAL_PACKET_FIELDS = {"moru_session_id"}
+_OPTIONAL_PACKET_FIELDS = {"moru_session_id", "dedupe_key"}
 _RUNTIME_ALIASES = {
     "agy": "antigravity",
     "antigravity": "antigravity",
@@ -60,46 +65,13 @@ class MailboxStore:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     def enqueue(
-        self,
-        *,
-        sender: str,
-        recipient: str,
-        kind: str,
-        body: str,
-        ttl_seconds: int,
-        moru_session_id: str | None = None,
+        self, *, sender: str, recipient: str, kind: str, body: str, ttl_seconds: int,
+        moru_session_id: str | None = None, dedupe_key: str | None = None,
     ) -> dict[str, object]:
-        sender = _sender(sender)
-        recipient = _runtime(recipient)
-        target_session = _moru_session_id(moru_session_id)
-        _validate_content(kind, body, ttl_seconds)
-        run_id, evidence_fingerprint = _source_binding(self.project, self.evidence_path)
-        now = _aware(self._clock())
-        packet: dict[str, object] = {
-            "schema_version": 1,
-            "message_id": uuid.uuid4().hex,
-            "project_fingerprint": _project_fingerprint(self.project),
-            "source_run_id": run_id,
-            "evidence_fingerprint": evidence_fingerprint,
-            "sender": sender,
-            "recipient": recipient,
-            "kind": kind,
-            "body": body.strip(),
-            "created_at": now.isoformat(),
-            "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
-        }
-        if target_session:
-            packet["moru_session_id"] = target_session
-        _require_local_path(self.project, self.root)
-        inbox = self.root / "runs" / run_id / "inbox" / recipient
-        inbox.mkdir(parents=True, exist_ok=True)
-        _require_local_path(self.project, inbox)
-        with state_lock(self.root / ".mailbox"):
-            pending = _json_files(inbox)
-            if len(pending) >= _MAX_PENDING:
-                raise RuntimeError(f"local agent mailbox pending limit is {_MAX_PENDING}")
-            atomic_write_json(inbox / f"{packet['message_id']}.json", packet)
-        return packet
+        return _enqueue_run_packet(
+            self, sender=sender, recipient=recipient, kind=kind, body=body,
+            ttl_seconds=ttl_seconds, moru_session_id=moru_session_id, dedupe_key=dedupe_key,
+        )
 
     def consume(self, recipient: str, *, limit: int = 8,
                 skip: Callable[[dict[str, object]], bool] | None = None) -> list[dict[str, object]]:
@@ -125,6 +97,11 @@ class MailboxStore:
 
     def lease_dir(self, recipient: str) -> Path:
         directory = self.root / "leases" / _runtime(recipient)
+        _require_local_path(self.project, directory)
+        return directory
+
+    def dedupe_dir(self, recipient: str) -> Path:
+        directory = self.root / "dedupe" / _runtime(recipient)
         _require_local_path(self.project, directory)
         return directory
 
@@ -158,6 +135,47 @@ class MailboxStore:
             "acked": len(_ack_paths(self.project, self.root, recipient)),
             "rejected": rejected,
         }
+
+
+def _enqueue_run_packet(
+    store: MailboxStore, *, sender: str, recipient: str, kind: str, body: str,
+    ttl_seconds: int, moru_session_id: str | None, dedupe_key: str | None,
+) -> dict[str, object]:
+    sender, recipient = _sender(sender), _runtime(recipient)
+    target_session = _moru_session_id(moru_session_id)
+    key = validate_dedupe_key(dedupe_key)
+    _validate_content(kind, body, ttl_seconds)
+    run_id, evidence_fingerprint = _source_binding(store.project, store.evidence_path)
+    now = _aware(store._clock())
+    packet: dict[str, object] = {
+        "schema_version": 1, "message_id": uuid.uuid4().hex,
+        "project_fingerprint": _project_fingerprint(store.project),
+        "source_run_id": run_id, "evidence_fingerprint": evidence_fingerprint,
+        "sender": sender, "recipient": recipient, "kind": kind, "body": body.strip(),
+        "created_at": now.isoformat(), "expires_at": (now + timedelta(seconds=ttl_seconds)).isoformat(),
+    }
+    if target_session:
+        packet["moru_session_id"] = target_session
+    if key:
+        packet["dedupe_key"] = key
+    _require_local_path(store.project, store.root)
+    inbox = store.root / "runs" / run_id / "inbox" / recipient
+    inbox.mkdir(parents=True, exist_ok=True)
+    _require_local_path(store.project, inbox)
+    with state_lock(store.root / ".mailbox"):
+        if key:
+            existing = check_dedupe_record(store.dedupe_dir(recipient), sender, recipient, target_session, key, now)
+            if existing is not None:
+                return {**packet, "message_id": str(existing["message_id"]), "deduplicated": True}
+        if len(_json_files(inbox)) >= _MAX_PENDING:
+            raise RuntimeError(f"local agent mailbox pending limit is {_MAX_PENDING}")
+        atomic_write_json(inbox / f"{packet['message_id']}.json", packet)
+        if key:
+            write_dedupe_record(
+                store.dedupe_dir(recipient), sender, recipient, target_session, key,
+                str(packet["message_id"]), now, str(packet["expires_at"]), state="queued",
+            )
+    return packet
 
 
 def _deliverable(
@@ -304,6 +322,10 @@ def _validate_packet(packet: object, project: Path, run_id: str, recipient: str,
         raw_session = packet.get("moru_session_id")
         if not isinstance(raw_session, str) or not _moru_session_id(raw_session):
             raise ValueError("local agent mailbox packet has an invalid moru_session_id")
+    if "dedupe_key" in packet:
+        raw_key = packet.get("dedupe_key")
+        if not isinstance(raw_key, str) or not validate_dedupe_key(raw_key):
+            raise ValueError("local agent mailbox packet has an invalid dedupe_key")
     if not is_sha256(packet.get("evidence_fingerprint")):
         raise ValueError("local agent mailbox packet has an invalid evidence binding")
     _validate_content(str(packet.get("kind") or ""), str(packet.get("body") or ""), 1)

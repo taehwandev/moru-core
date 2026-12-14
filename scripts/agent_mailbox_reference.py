@@ -8,6 +8,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_execution_capsule_state import atomic_write_json
+from agent_mailbox_dedupe import (
+    check_dedupe_record,
+    validate_dedupe_key,
+    write_dedupe_record,
+)
 from agent_mailbox_store import (
     _MAX_ACKS, _MAX_BODY_BYTES, _MAX_PENDING, _MAX_TTL_SECONDS, _MESSAGE_ID,
     _OPTIONAL_PACKET_FIELDS, _aware, _expired, _json_files, _moru_session_id,
@@ -43,28 +48,12 @@ class ReferenceMailboxStore:
         self._check_path(self.root)
 
     def enqueue(self, *, sender: str, recipient: str, kind: str, body: str,
-                ttl_seconds: int, moru_session_id: str | None = None) -> dict[str, object]:
-        sender, recipient = _sender(sender), _runtime(recipient)
-        target_session = _moru_session_id(moru_session_id)
-        _validate_content(kind, body, ttl_seconds)
-        self._writable()
-        now = _aware(self._clock())
-        packet = _reference_packet(
-            self.repository_id, sender, recipient, kind, body, now, ttl_seconds, target_session
+                ttl_seconds: int, moru_session_id: str | None = None,
+                dedupe_key: str | None = None) -> dict[str, object]:
+        return _enqueue_reference(
+            self, sender=sender, recipient=recipient, kind=kind, body=body,
+            ttl_seconds=ttl_seconds, moru_session_id=moru_session_id, dedupe_key=dedupe_key,
         )
-        inbox = self.root / "inbox" / recipient
-        self._check_path(inbox)
-        inbox.mkdir(parents=True, exist_ok=True)
-        with state_lock(self.root / ".mailbox"):
-            paths = _json_files(inbox)
-            for path in paths:
-                pending = self._readable(path, recipient)
-                if pending is not None and _expired(pending, now):
-                    path.unlink()
-            if len(_json_files(inbox)) >= _MAX_PENDING:
-                raise RuntimeError(f"local agent mailbox pending limit is {_MAX_PENDING}")
-            atomic_write_json(inbox / f"{packet['message_id']}.json", packet)
-        return packet
 
     def consume(self, recipient: str, *, limit: int = 8, skip=None) -> list[dict[str, object]]:
         recipient = _runtime(recipient)
@@ -90,6 +79,11 @@ class ReferenceMailboxStore:
 
     def lease_dir(self, recipient: str) -> Path:
         directory = self.root / "leases" / _runtime(recipient)
+        self._check_path(directory)
+        return directory
+
+    def dedupe_dir(self, recipient: str) -> Path:
+        directory = self.root / "dedupe" / _runtime(recipient)
         self._check_path(directory)
         return directory
 
@@ -133,9 +127,45 @@ class ReferenceMailboxStore:
         return _read_reference_packet(path, self.repository_id, recipient)
 
 
+def _enqueue_reference(
+    store: ReferenceMailboxStore, *, sender: str, recipient: str, kind: str, body: str,
+    ttl_seconds: int, moru_session_id: str | None, dedupe_key: str | None,
+) -> dict[str, object]:
+    sender, recipient = _sender(sender), _runtime(recipient)
+    target_session = _moru_session_id(moru_session_id)
+    key = validate_dedupe_key(dedupe_key)
+    _validate_content(kind, body, ttl_seconds)
+    store._writable()
+    now = _aware(store._clock())
+    packet = _reference_packet(
+        store.repository_id, sender, recipient, kind, body, now, ttl_seconds, target_session, key
+    )
+    inbox = store.root / "inbox" / recipient
+    store._check_path(inbox)
+    inbox.mkdir(parents=True, exist_ok=True)
+    with state_lock(store.root / ".mailbox"):
+        if key:
+            existing = check_dedupe_record(store.dedupe_dir(recipient), sender, recipient, target_session, key, now)
+            if existing is not None:
+                return {**packet, "message_id": str(existing["message_id"]), "deduplicated": True}
+        for path in _json_files(inbox):
+            pending = store._readable(path, recipient)
+            if pending is not None and _expired(pending, now):
+                path.unlink()
+        if len(_json_files(inbox)) >= _MAX_PENDING:
+            raise RuntimeError(f"local agent mailbox pending limit is {_MAX_PENDING}")
+        atomic_write_json(inbox / f"{packet['message_id']}.json", packet)
+        if key:
+            write_dedupe_record(
+                store.dedupe_dir(recipient), sender, recipient, target_session, key,
+                str(packet["message_id"]), now, str(packet["expires_at"]), state="queued",
+            )
+    return packet
+
+
 def _reference_packet(
     repository_id: str, sender: str, recipient: str, kind: str, body: str,
-    now: datetime, ttl_seconds: int, target_session: str,
+    now: datetime, ttl_seconds: int, target_session: str, dedupe_key: str = "",
 ) -> dict[str, object]:
     packet: dict[str, object] = {
         "schema_version": 2, "message_id": uuid.uuid4().hex,
@@ -146,6 +176,8 @@ def _reference_packet(
     }
     if target_session:
         packet["moru_session_id"] = target_session
+    if dedupe_key:
+        packet["dedupe_key"] = dedupe_key
     return packet
 
 
@@ -211,6 +243,10 @@ def _read_reference_packet(path: Path, repository_id: str, recipient: str) -> di
         raw_session = packet.get("moru_session_id")
         if not isinstance(raw_session, str) or not _moru_session_id(raw_session):
             raise ValueError("local agent mailbox packet has an invalid moru_session_id")
+    if "dedupe_key" in packet:
+        raw_key = packet.get("dedupe_key")
+        if not isinstance(raw_key, str) or not validate_dedupe_key(raw_key):
+            raise ValueError("local agent mailbox packet has an invalid dedupe_key")
     if not isinstance(packet["body"], str):
         raise ValueError("mailbox body must be text")
     _validate_content(str(packet["kind"]), packet["body"], 1)

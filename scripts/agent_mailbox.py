@@ -52,6 +52,7 @@ class AgentMailbox:
         evidence_path: Path | None = None,
         sender: str = "",
         moru_session_id: str | None = None,
+        dedupe_key: str | None = None,
     ) -> dict[str, object]:
         if evidence_path is not None:
             evidence = evidence_path.expanduser().resolve()
@@ -69,6 +70,7 @@ class AgentMailbox:
             body=body,
             ttl_seconds=ttl_seconds,
             moru_session_id=moru_session_id,
+            dedupe_key=dedupe_key,
         )
 
     def receive(self, runtime: str, *, limit: int = 8) -> list[dict[str, object]]:

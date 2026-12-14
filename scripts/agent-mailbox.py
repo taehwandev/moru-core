@@ -25,6 +25,7 @@ def main() -> int:
     send.add_argument("--evidence", type=Path, help="Explicit execution handoff; requires a valid parent capsule.")
     send.add_argument("--to", required=True, choices=_RUNTIMES)
     send.add_argument("--to-moru-session", default="", help="Target one Moru terminal session id (MORU_SESSION_ID).")
+    send.add_argument("--dedupe-key", default="", help="Optional idempotency key to prevent duplicate enqueue/delivery.")
     send.add_argument("--sender", default="")
     send.add_argument("--kind", choices=("opinion", "review", "task", "result"), default="review")
     send.add_argument("--ttl-seconds", type=int, default=24 * 60 * 60)
@@ -57,6 +58,7 @@ def main() -> int:
                 evidence_path=args.evidence,
                 sender=args.sender,
                 moru_session_id=args.to_moru_session or None,
+                dedupe_key=args.dedupe_key or None,
             )
             _print_send(result, args.json)
         elif args.command == "receive":
