@@ -2267,6 +2267,13 @@ def _worktree_reason_naming_its_cause(
         unread_step = _first_unread_step(tokens)
         if unread_step:
             cause = UNREAD_STEP
+    if is_bash and cause == NAMED_TARGET:
+        remedy = (
+            "Next: a protected path reference can be an input, executable, or write target. "
+            "For a lookup, use a recognized reader on that path. For a task-local command, "
+            "run it directly in the bound task directory without the wrapper. "
+            "For a write, target the authorized worktree path."
+        )
     reason = next(
         (
             refusal

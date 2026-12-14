@@ -57,9 +57,12 @@ class IntakeContext:
             if (not isinstance(session, dict) or not session.get("session_id")
                     or original.get("runtime_session") != session):
                 return {**result, "availability": "read_source", "reason": "original runtime session differs or is unknown"}
-            if len(json.dumps([text, current_text], ensure_ascii=False)) > 3000:
+            quoted = {"quoted_intake": text}
+            if current_text != text:
+                quoted["current_intake"] = current_text
+            if len(json.dumps(list(quoted.values()), ensure_ascii=False)) > 3000:
                 return {**result, "availability": "read_source", "reason": "intake exceeds inline budget"}
-            return {**result, "quoted_intake": text, "current_intake": current_text}
+            return {**result, **quoted}
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return None
 

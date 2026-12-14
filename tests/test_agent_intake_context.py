@@ -50,6 +50,20 @@ class IntakeContextTests(unittest.TestCase):
         self.assertNotIn("quoted_intake", result)
         self.assertEqual(str(self.source.binding_path), result["path"])
 
+    def test_one_shot_review_quotes_the_intake_once_and_budgets_it_once(self):
+        request = "A" * 1800 + " keep keyboard access."
+        self.source.preflight["request_intake"] = {"request": request}
+        self.fixture.write_preflight(self.source)
+        self.source.checkpoint("decision")
+
+        result = IntakeContext.reference(self.source.project, self.source.binding_path)
+        self.assertEqual("available", result["availability"])
+        self.assertEqual(request, result["quoted_intake"]["request"])
+        self.assertNotIn("current_intake", result)
+        self.assertEqual(1, " ".join(
+            IntakeContext.review_note(self.source.project, self.source.binding_path)
+        ).count(request))
+
     def test_foreign_runtime_session_is_not_automatically_quoted(self):
         self.target.preflight["runtime_session"] = {"runtime": "claude", "session_id": "other-session"}
         self.fixture.write_preflight(self.target)

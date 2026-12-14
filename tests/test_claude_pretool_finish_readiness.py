@@ -109,6 +109,27 @@ class FinishReadinessTests(unittest.TestCase):
         self.record("retrospective check")
         self.assertEqual("", self.denial())
 
+    def test_inline_retrospective_reaches_finish_validation_for_current_routes(self):
+        self.preflight["route"]["retrospective_contract"] = "causal_v1"
+        self.evidence.write_text(json.dumps(self.preflight))
+        self.record("tests")
+        self.record("retrospective check", "FAIL")
+        for option in (["--retrospective-record", "{}"], ["--retrospective-record={}"]):
+            with self.subTest(option=option):
+                self.assertEqual("", self.denial([*self.command, *option]))
+        self.assertIn("finish --retrospective-record", self.denial())
+
+    def test_inline_retrospective_does_not_admit_missing_tests_or_option_values(self):
+        self.preflight["route"]["retrospective_contract"] = "causal_v1"
+        self.evidence.write_text(json.dumps(self.preflight))
+        reset_gate_evidence_ledger(self.evidence, self.preflight)
+        self.assertIn("['tests']", self.denial([*self.command, "--retrospective-record={}"]))
+        self.record("tests")
+        for option in (["--retrospective-record"], ["--retrospective-record="],
+                       ["--", "--retrospective-record={}"]):
+            with self.subTest(option=option):
+                self.assertIn("retrospective check", self.denial([*self.command, *option]))
+
     def _missing(self):
         denial = self.denial()
         return [gate for gate in ("tests", "retrospective check") if f"'{gate}'" in denial]

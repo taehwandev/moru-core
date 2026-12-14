@@ -646,6 +646,33 @@ class DeliveryTests(unittest.TestCase):
             with self.subTest(output=output):
                 self.assertEqual("", self._orchestrated_read(output))
 
+    def test_code_mode_stored_paths_credit_only_full_docs_from_completed_results(self) -> None:
+        body = (self.rules / CORE).read_text()
+        for banner, result, stamp, read in (
+            ("Script completed", body, "2099-01-01T00:00:00Z", True),
+            ("Script completed", body.removesuffix(body.splitlines(keepends=True)[-1]),
+             "2099-01-01T00:00:00Z", False),
+            ("Script completed", {"output": body, "exit_code": 1}, "2099-01-01T00:00:00Z", False),
+            ("Script running with cell ID 1", body, "2099-01-01T00:00:00Z", False),
+            ("Script completed", body, "2000-01-01T00:00:00Z", False),
+        ):
+            with self.subTest(banner=banner, result=result, stamp=stamp):
+                (self.evidence.parent / MARKER).unlink(missing_ok=True)
+                self._transcript(rows=[
+                    {"type": "response_item", "payload": {
+                        "type": "custom_tool_call", "call_id": "r1", "name": "exec",
+                        "input": "text((await tools.exec_command({cmd: load('readDocs')})).output);"}},
+                    {"type": "response_item", "timestamp": stamp, "payload": {
+                        "type": "custom_tool_call_output", "call_id": "r1",
+                        "output": json.dumps([
+                            {"type": "input_text", "text": f"{banner}\nWall time 0.2 seconds\nOutput:\n"},
+                            {"type": "input_text", "text": json.dumps(result) if isinstance(result, dict) else result},
+                        ])}},
+                ])
+                delivered = self._deliver()
+                self.assertEqual(not read, f"=== {CORE} ===" in delivered)
+                self.assertIn(f"=== {OTHER} ===", delivered)
+
     def test_orchestration_failed_and_incomplete_results_stay_unread(self) -> None:
         first = json.dumps({"output": (self.rules / CORE).read_text(), "exit_code": 0})
         second = {"output": (self.rules / OTHER).read_text(), "exit_code": 0}

@@ -566,6 +566,27 @@ class ClaudePreToolGateTests(unittest.TestCase):
                     self.assertEqual(0, code)
                     self.assertIn(expected, _reason(out))
 
+    def test_codex_protected_command_diagnostics_keep_the_denial_and_name_the_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MORU_PRETOOL_RUNTIME": "codex"}):
+            main = _opt_in_project(Path(tmp))
+            _require_linked_worktree(main)
+            linked = Path(tmp) / "linked"
+            (linked / ".moru").mkdir(parents=True)
+            (linked / "AGENTS.md").write_text("uses moru-hook\n", encoding="utf-8")
+            _require_linked_worktree(linked, linked=True)
+            cases = (
+                (linked, f"python3 tool.py --project {main}", "without the wrapper"),
+                (main, "npm run build | tail -4", "run that step alone"),
+            )
+            for cwd, command, hint in cases:
+                with self.subTest(command=command):
+                    _, output = _decide({
+                        "tool_name": "Bash", "cwd": str(cwd), "session_id": "no-evidence",
+                        "tool_input": {"command": command},
+                    })
+                    self.assertIn(hint, _reason(output))
+                    self.assertEqual(STOP_DECISION, json.loads(output)["hookSpecificOutput"]["permissionDecision"])
+
     def test_a_named_cause_never_replaces_the_remedy(self) -> None:
         """The cause is added in front of the route out, not instead of it."""
 

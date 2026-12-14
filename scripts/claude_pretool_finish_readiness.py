@@ -31,11 +31,19 @@ def finish_readiness_denial(
 
     project = cwd
     evidence_path = None
+    has_retrospective_record = False
     for index, token in enumerate(command[2:], start=2):
+        if token == "--":
+            break
         name, separator, inline = token.partition("=")
-        if name not in {"--project", "--evidence"}:
+        if name not in {"--project", "--evidence", "--retrospective-record"}:
             continue
         value = inline if separator else command[index + 1] if index + 1 < len(command) else ""
+        if name == "--retrospective-record":
+            # Finish validates and records the payload with the ordinary gate
+            # validator before checking completion.
+            has_retrospective_record = bool(value and (separator or not value.startswith("--")))
+            continue
         if not value or value.startswith("--"):
             return ""  # argparse owns invalid invocations; do not guess their target.
         path = Path(value).expanduser()
@@ -64,9 +72,12 @@ def finish_readiness_denial(
             raise ValueError("invalid route gates")
         evidence, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=evidence_path)
         remaining = [gate for gate in gates if gate not in _FINISH_OWNED_GATES and not evidence.get(gate)]
-        # Only legacy manifests permit a derived default; new runs need agent evidence.
-        if ("retrospective_contract" not in route and RETROSPECTIVE_GATE in remaining
-                and retrospective_left_to_finish(evidence, diagnostics)):
+        # Only legacy manifests permit a derived default. Current manifests
+        # still require evidence, which finish can take in the same call.
+        if RETROSPECTIVE_GATE in remaining and (
+            has_retrospective_record
+            or ("retrospective_contract" not in route and retrospective_left_to_finish(evidence, diagnostics))
+        ):
             remaining.remove(RETROSPECTIVE_GATE)
         if diagnostics["warnings"]:
             raise ValueError("unreadable gate ledger")
@@ -76,9 +87,13 @@ def finish_readiness_denial(
             "gate-batch --template and correct its evidence before finish."
         )
     if remaining:
+        record_hint = (
+            " Submit its fields with finish --retrospective-record or record the gate first."
+            if remaining == [RETROSPECTIVE_GATE] else ""
+        )
         return (
             f"Moru lifecycle: finish must wait for successful gate evidence: {remaining}. "
-            "A failed gate-record command supplies no evidence. Correct that command and inspect "
-            "its successful Remaining route gates result before finish; no finish was executed."
+            "Check the Remaining route gates result and record the missing evidence before finish."
+            + record_hint
         )
     return ""

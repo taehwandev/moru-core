@@ -569,7 +569,8 @@ def worktree_deny_reason(
             "Next: run that step alone and keep going; a write uses the task "
             "worktree (`git worktree add <path> -b <branch> <base>`)."
         )
-    if require_linked_worktree and os.environ.get("MORU_PRETOOL_RUNTIME", "") == "codex":
+    if (require_linked_worktree and cause != UNREAD_STEP
+            and os.environ.get("MORU_PRETOOL_RUNTIME", "") == "codex"):
         remedy = (
             "Next: target the existing task worktree explicitly with "
             '`git -C "<worktree>" <args>` or `cd "<worktree>" && <command>`. '

@@ -450,6 +450,7 @@ def _read_in_context(transcript: Path, rules: Path, texts: dict[str, str]) -> se
              for doc, text in texts.items()}
     texts = {doc: lines for doc, lines in texts.items() if lines}
     calls: dict[str, list[str]] = {}
+    code_mode_calls: set[str] = set()
     covered: dict[str, set[int]] = {}
     with transcript.open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -465,8 +466,21 @@ def _read_in_context(transcript: Path, rules: Path, texts: dict[str, str]) -> se
                 row.get("type") == "system" and row.get("subtype") == "compact_boundary"
             ):
                 calls.clear()
+                code_mode_calls.clear()
                 covered.clear()
                 continue
+            payload = row.get("payload")
+            if isinstance(payload, dict) and payload.get("type") == "custom_tool_call":
+                if payload.get("name") in {"exec", "functions.exec"} and isinstance(payload.get("call_id"), str):
+                    code_mode_calls.add(payload["call_id"])
+            if isinstance(payload, dict) and payload.get("type") == "custom_tool_call_output":
+                call = payload.get("call_id")
+                if isinstance(call, str) and call in code_mode_calls:
+                    code_mode_calls.discard(call)
+                    if not calls.get(call):
+                        for doc in _unnamed_code_mode_reads(payload.get("output"), rules, texts, row):
+                            covered[doc] = set(range(len(texts[doc])))
+                        continue
             if not any(doc in line for doc in texts) and not any(call in line for call in calls):
                 continue
             # This hook's own earlier delivery, shown in full, is as much in context as a read: without this every
@@ -483,6 +497,28 @@ def _read_in_context(transcript: Path, rules: Path, texts: dict[str, str]) -> se
                     for doc, span in _read_spans(named, texts, output, unchanged).items():
                         covered.setdefault(doc, set()).update(span)
     return {doc for doc, span in covered.items() if len(span) == len(texts[doc])}
+
+
+def _unnamed_code_mode_reads(output, rules: Path, texts: dict[str, list[str]], row: dict) -> set[str]:
+    """Match full documents when Code Mode resolves filenames from stored values."""
+    try:
+        content = json.loads(output) if isinstance(output, str) and output.startswith("[") else output
+    except ValueError:
+        return set()
+    header = content
+    if isinstance(content, list) and content and isinstance(content[0], dict):
+        header = content[0].get("text")
+    if not isinstance(header, str) or not re.match(
+        r"Script completed\nWall time [\d.]+ seconds\nOutput:\n", header,
+    ):
+        return set()
+    body = _result_text(output)
+    if re.search(r"(?m)^(?:Process exited with code [1-9]\d*|.*output truncated)", body, re.IGNORECASE):
+        return set()
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    stamp = _stamp(row)
+    return {doc for doc, expected in texts.items()
+            if _modified(rules / doc) <= stamp and _contains_run(lines, expected)}
 
 
 _HOOK_CONTEXT = '"hook_additional_context"'
