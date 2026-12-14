@@ -11,9 +11,11 @@ Verification: PYTHONPATH=tests:scripts python3 -m unittest tests/test_agent_sub_
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import uuid
@@ -38,7 +40,7 @@ _INHERITED_ENV_KEYS = (
     "MORU_AI_TOOL", "MORU_SESSION_ID", "MORU_RUN_ID", "MORU_WORKER_EVIDENCE",
     "MORU_WORKER_RESERVATION_TOKEN", "MORU_PARENT_EVIDENCE_READONLY",
     "MORU_CAPABILITY_ENFORCEMENT", "MORU_SUB_RUN_EVIDENCE", "MORU_CORE_RUN_ID",
-    "MORU_HQ_APPROVED_EFFECT", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID",
+    "MORU_HQ_APPROVED_EFFECT", "MORU_RAW_AGENTS_GRANT", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID",
     "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "AGY_CONVERSATION_ID",
     "GROK_SESSION_ID", "GEMINI_SESSION_ID",
 )
@@ -132,7 +134,7 @@ def _parse_start_output(stdout: str) -> tuple[str | None, Path | None]:
 
 def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
     """Prepend the bound Moru preflight context so the worker uses this exact run."""
-    return "\n".join([
+    lines = [
         "[Moru Sub-Run Preflight]",
         f"- Target repo: {handoff['targetRepo']}",
         f"- Work directory (cwd): {handoff['workDir']}",
@@ -141,10 +143,15 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
         f"- Session id: {handoff['sessionId']}" + (
             " (placeholder; your first Moru hook binds this run to your own session)" if handoff.get("rebind") else ""),
         f"- Approved effect: {handoff['approvedEffect']} (do not exceed without approval)",
+    ]
+    if handoff.get("allowRawAgents"):
+        lines.append("- Raw agent CLIs: allowed for this run (owner-approved)")
+    lines.extend([
         "Moru start is already bound for this target and session; proceed directly and run review/finish on this run before reporting completion.",
         "",
         prompt,
     ])
+    return "\n".join(lines)
 
 
 def prepare_sub_run_preflight(
@@ -153,6 +160,7 @@ def prepare_sub_run_preflight(
     session_id: str | None = None, requested_effect: str | None = None, approved_effect: str | None = None,
     command: str | None = None, intent: str | None = None, target_summary: str | None = None,
     base_env: dict[str, str] | None = None, rebind_to_runtime_session: bool = False,
+    allow_raw_agents: bool = False,
 ) -> dict[str, Any]:
     """Start a session-bound Moru run for an HQ sub run and return worker env + prompt.
 
@@ -212,24 +220,32 @@ def prepare_sub_run_preflight(
 
     from agent_sub_run_rebind import write_binding_marker
 
+    grant_token = secrets.token_hex(32) if allow_raw_agents else None
+    grant_digest = hashlib.sha256(grant_token.encode("ascii")).hexdigest() if grant_token else None
     write_binding_marker(resolved_evidence, placeholder=bound_session_id, work_dir=resolved_work,
-                         runtime=moru_runtime, rebind=bool(rebind_to_runtime_session))
-    handoff = {
+                         runtime=moru_runtime, rebind=bool(rebind_to_runtime_session),
+                         raw_agents_grant_digest=grant_digest)
+    worker_env = {
+        "MORU_SUB_RUN_EVIDENCE": str(resolved_evidence),
+        "MORU_CORE_RUN_ID": core_run_id,
+        "MORU_SUB_RUN_SESSION_ID": bound_session_id,
+        "MORU_HQ_REQUESTING_PROJECT": str(resolved_req_project),
+        "MORU_HQ_TARGET_REPO": str(resolved_target),
+        "MORU_HQ_APPROVED_EFFECT": app_eff,
+    }
+    if grant_token:
+        worker_env["MORU_RAW_AGENTS_GRANT"] = grant_token
+    handoff: dict[str, Any] = {
         "rebind": bool(rebind_to_runtime_session),
         "coreRunId": core_run_id, "evidencePath": str(resolved_evidence),
         "sessionId": bound_session_id, "runtime": moru_runtime,
         "requestingProject": str(resolved_req_project), "targetRepo": str(resolved_target),
         "workDir": str(resolved_work), "route": route_cmd,
         "requestedEffect": req_eff, "approvedEffect": app_eff,
-        "env": {
-            "MORU_SUB_RUN_EVIDENCE": str(resolved_evidence),
-            "MORU_CORE_RUN_ID": core_run_id,
-            "MORU_SUB_RUN_SESSION_ID": bound_session_id,
-            "MORU_HQ_REQUESTING_PROJECT": str(resolved_req_project),
-            "MORU_HQ_TARGET_REPO": str(resolved_target),
-            "MORU_HQ_APPROVED_EFFECT": app_eff,
-        },
+        "env": worker_env,
     }
+    if grant_token:
+        handoff["allowRawAgents"] = True
     handoff["prompt"] = format_worker_prompt(prompt, handoff)
     return handoff
 
@@ -247,6 +263,8 @@ def main(argv: list[str] | None = None) -> int:
         ("--brief-file", {"required": True, "help": "brief file, or - for stdin"}),
         ("--rebind-to-runtime-session", {"action": "store_true",
                                          "help": "--session-id is a placeholder; the worker's first hook rebinds once"}),
+        ("--allow-raw-agents", {"action": "store_true",
+                                "help": "bind an owner-approved per-request raw-agent CLI grant to this sub run"}),
     ):
         parser.add_argument(flag, **kw)
     args = parser.parse_args(argv)
@@ -259,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
             requested_effect=args.requested_effect, approved_effect=args.approved_effect,
             command=args.command, intent=args.intent, target_summary=args.target_summary,
             rebind_to_runtime_session=args.rebind_to_runtime_session,
+            allow_raw_agents=args.allow_raw_agents,
         )
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub-run preflight failed: {error}", file=sys.stderr)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -101,6 +102,26 @@ class SubRunTargetRequestTests(unittest.TestCase):
         self.assertEqual(str(self.target), saved["targetRepo"])
         self.assertNotIn("approvedEffect", saved, "follow-up must never inherit approvedEffect from earlier run")
         self.assertNotIn("requestedEffect", saved)
+        self.assertNotIn("allowRawAgents", saved)
+
+    def test_request_sub_run_allow_raw_agents_and_worker_escalation_guard(self):
+        self._accept_first()
+        res = sub.request_sub_run(
+            self.project, "codex", "Benchmark Codex without Moru.",
+            allow_raw_agents=True, environ={}, wait_seconds=3, poll=0.02,
+        )
+        self.assertEqual("accepted", res["state"])
+        saved = json.loads((self.hq / "sub-requests" / f"{res['reqId']}.json").read_text(encoding="utf-8"))
+        self.assertTrue(saved.get("allowRawAgents"))
+
+        # An HQ-started worker run must not be able to grant --allow-raw-agents to a child sub run.
+        for env_key in ("MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID"):
+            with self.subTest(env_key=env_key):
+                with self.assertRaisesRegex(ValueError, "cannot grant --allow-raw-agents"):
+                    sub.request_sub_run(
+                        self.project, "codex", "Escalate.",
+                        allow_raw_agents=True, environ={env_key: "hq-1"},
+                    )
 
     def test_land_run_applies_patch_to_target_repo_when_worktree_lives_in_target(self):
         _init_git_repo(self.target)
@@ -270,6 +291,73 @@ class SubRunPreflightTests(unittest.TestCase):
                 requested_effect="local_write",
                 approved_effect="git_write",
             )
+
+    def test_prepare_sub_run_preflight_binds_raw_agents_grant_and_strips_inherited_grant(self):
+        from scripts.moru_visible_workers import denial as visible_denial
+
+        handoff = preflight.prepare_sub_run_preflight(
+            requesting_project=self.requesting,
+            target_repo=self.target,
+            work_dir=self.work_dir,
+            rules=ROOT,
+            runtime="codex",
+            prompt="Run plain codex exec benchmark.",
+            isolation="worktree",
+            req_id=self.req_id,
+            hq_run_id="hqrun-raw-1",
+            session_id="sub-sess-raw-1",
+            allow_raw_agents=True,
+        )
+        self.assertTrue(handoff.get("allowRawAgents"))
+        token = handoff["env"].get("MORU_RAW_AGENTS_GRANT", "")
+        self.assertEqual(64, len(token))
+        self.assertNotIn(token, handoff["prompt"])
+        self.assertIn("Raw agent CLIs: allowed for this run", handoff["prompt"])
+
+        marker = json.loads(
+            Path(handoff["evidencePath"]).with_name("sub-run-binding.json").read_text(encoding="utf-8")
+        )
+        self.assertTrue(marker.get("allowRawAgents"))
+        self.assertEqual(hashlib.sha256(token.encode("ascii")).hexdigest(), marker.get("rawAgentsGrantDigest"))
+
+        # End-to-end check against moru_visible_workers.denial: granted session passes, other session fails.
+        harness_env = {**handoff["env"], "MORU_HARNESS_MODE": "injected"}
+        self.assertIsNone(
+            visible_denial(
+                "Bash", {"command": "CODEX_HOME=/tmp/clean codex exec 'bench'"},
+                harness_env, self.work_dir, session_id="sub-sess-raw-1",
+            )
+        )
+        self.assertIn(
+            "Moru launcher",
+            visible_denial(
+                "Bash", {"command": "CODEX_HOME=/tmp/clean codex exec 'bench'"},
+                harness_env, self.work_dir, session_id="sub-sess-other",
+            ),
+        )
+
+        # Negative control: inherited MORU_RAW_AGENTS_GRANT is stripped when allow_raw_agents=False.
+        plain = preflight.prepare_sub_run_preflight(
+            requesting_project=self.requesting,
+            target_repo=self.target,
+            work_dir=self.work_dir,
+            rules=ROOT,
+            runtime="codex",
+            prompt="Regular sub run without raw agent grant.",
+            isolation="worktree",
+            req_id=self.req_id,
+            hq_run_id="hqrun-raw-2",
+            session_id="sub-sess-plain-1",
+            base_env={**os.environ, "MORU_RAW_AGENTS_GRANT": token},
+            allow_raw_agents=False,
+        )
+        self.assertNotIn("allowRawAgents", plain)
+        self.assertNotIn("MORU_RAW_AGENTS_GRANT", plain["env"])
+        plain_marker = json.loads(
+            Path(plain["evidencePath"]).with_name("sub-run-binding.json").read_text(encoding="utf-8")
+        )
+        self.assertNotIn("allowRawAgents", plain_marker)
+        self.assertNotIn("rawAgentsGrantDigest", plain_marker)
 
 
 if __name__ == "__main__":

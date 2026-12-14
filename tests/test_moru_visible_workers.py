@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.moru_visible_workers import NativeProbe, denial
+from scripts.moru_visible_workers import NativeProbe, RAW_AGENTS_GRANT_ENV, denial
 from tests.test_claude_pretool_gate import STATE_HOME_ENV, _decide, _decision_of, _reason
 
 MORU = {"MORU_SESSION_ID": "SESSION-1", "MORU_ADE_BIN": "/Apps/Moru.app/Contents/Helpers/moru-ade"}
@@ -250,6 +252,226 @@ class VisibleWorkerGateTests(unittest.TestCase):
                 reason = denial(tool, tool_input, MORU)
                 self.assertIsNotNone(reason)
                 self.assertIn("tracked background worker", reason)
+
+
+class RawAgentsGrantTests(unittest.TestCase):
+    def _make_bound_run(
+        self,
+        root: Path,
+        *,
+        run_id: str = "a" * 32,
+        session_id: str = "sess-bound-1",
+        placeholder: str = "sess-bound-1",
+        rebind: bool = False,
+        grant_token: str | None = None,
+    ) -> tuple[Path, dict[str, str]]:
+        work_dir = (root / "worktree").resolve()
+        run_dir = work_dir / ".moru" / "runs" / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        evidence = run_dir / "preflight.json"
+        evidence.write_text(json.dumps({
+            "agent_run_id": run_id,
+            "project": str(work_dir),
+            "runtime_session": {"runtime": "codex", "session_id": session_id},
+        }), encoding="utf-8")
+        marker: dict[str, object] = {
+            "schema": 1,
+            "placeholderSessionId": placeholder,
+            "workDir": str(work_dir),
+            "runtime": "codex",
+            "rebind": rebind,
+        }
+        env: dict[str, str] = {
+            "MORU_HARNESS_MODE": "injected",
+            "MORU_SUB_RUN_EVIDENCE": str(evidence),
+            "MORU_CORE_RUN_ID": run_id,
+            "MORU_SUB_RUN_SESSION_ID": placeholder,
+        }
+        if grant_token is not None:
+            marker["allowRawAgents"] = True
+            marker["rawAgentsGrantDigest"] = hashlib.sha256(grant_token.encode("ascii")).hexdigest()
+            env[RAW_AGENTS_GRANT_ENV] = grant_token
+        (run_dir / "sub-run-binding.json").write_text(json.dumps(marker), encoding="utf-8")
+        return work_dir, env
+
+    def test_raw_agents_grant_allows_raw_cli_for_bound_session_and_refuses_without_grant(self) -> None:
+        token = "b" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            work_dir, granted_env = self._make_bound_run(root, grant_token=token)
+            script = work_dir / "bench.sh"
+            script.write_text("#!/bin/sh\nCODEX_HOME=/tmp/clean codex exec 'bench'\n", encoding="utf-8")
+
+            # Allowed with owner-issued session-bound grant.
+            for cmd in (
+                "CODEX_HOME=/tmp/clean codex exec 'bench'",
+                "claude -p 'bench'",
+                "agy -p 'bench'",
+                "grok -p 'bench'",
+                "sh bench.sh",
+            ):
+                with self.subTest(allowed=cmd):
+                    self.assertIsNone(
+                        denial("Bash", bash(cmd), granted_env, work_dir, session_id="sess-bound-1")
+                    )
+
+            # Negative control: refused without the grant.
+            ungranted_dir, ungranted_env = self._make_bound_run(root / "no-grant", grant_token=None)
+            reason = denial(
+                "Bash",
+                bash("CODEX_HOME=/tmp/clean codex exec 'bench'"),
+                ungranted_env,
+                ungranted_dir,
+                session_id="sess-bound-1",
+            )
+            self.assertIsNotNone(reason)
+            self.assertIn("Moru launcher", reason)
+
+    def test_worker_cannot_self_grant_via_inline_env_or_worktree_file_edit(self) -> None:
+        fake_token = "c" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            work_dir, ungranted_env = self._make_bound_run(root, grant_token=None)
+
+            # 1. Worker edits sub-run-binding.json in its worktree to add allowRawAgents + digest.
+            marker_path = Path(ungranted_env["MORU_SUB_RUN_EVIDENCE"]).with_name("sub-run-binding.json")
+            tampered = json.loads(marker_path.read_text(encoding="utf-8"))
+            tampered["allowRawAgents"] = True
+            tampered["rawAgentsGrantDigest"] = hashlib.sha256(fake_token.encode("ascii")).hexdigest()
+            marker_path.write_text(json.dumps(tampered), encoding="utf-8")
+
+            # 2. Worker tries inline env prefix in Bash (hook environ still lacks MORU_RAW_AGENTS_GRANT).
+            for cmd in (
+                f"{RAW_AGENTS_GRANT_ENV}={fake_token} CODEX_HOME=/tmp/clean codex exec 'bench'",
+                f"env {RAW_AGENTS_GRANT_ENV}={fake_token} codex exec 'bench'",
+                "CODEX_HOME=/tmp/clean codex exec 'bench'",
+            ):
+                with self.subTest(self_grant=cmd):
+                    reason = denial("Bash", bash(cmd), ungranted_env, work_dir, session_id="sess-bound-1")
+                    self.assertIsNotNone(reason)
+                    self.assertIn("Moru launcher", reason)
+
+            # 3. Mismatched token in environ is also refused.
+            wrong_env = {**ungranted_env, RAW_AGENTS_GRANT_ENV: "d" * 64}
+            reason = denial("Bash", bash("codex exec 'bench'"), wrong_env, work_dir, session_id="sess-bound-1")
+            self.assertIsNotNone(reason)
+            self.assertIn("Moru launcher", reason)
+
+    def test_other_sessions_and_other_checkouts_remain_refused(self) -> None:
+        token = "e" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            work_dir, granted_env = self._make_bound_run(root, grant_token=token)
+            other_dir = (root / "other-checkout").resolve()
+            other_dir.mkdir()
+
+            # Another session ID cannot use this session's grant.
+            reason = denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="sess-other-2")
+            self.assertIsNotNone(reason)
+            self.assertIn("Moru launcher", reason)
+
+            # Missing session ID fails closed.
+            reason = denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="")
+            self.assertIsNotNone(reason)
+            self.assertIn("Moru launcher", reason)
+
+            # Another checkout outside the bound work_dir is refused.
+            reason = denial("Bash", bash("codex exec 'bench'"), granted_env, other_dir, session_id="sess-bound-1")
+            self.assertIsNotNone(reason)
+            self.assertIn("Moru launcher", reason)
+
+    def test_rebind_placeholder_allows_first_call_and_locks_out_other_sessions_after_claim(self) -> None:
+        token = "f" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            work_dir, granted_env = self._make_bound_run(
+                root, session_id="placeholder-1", placeholder="placeholder-1", rebind=True, grant_token=token,
+            )
+            # Before first rebind claim, the fresh runtime session may run raw CLI.
+            self.assertIsNone(
+                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="real-session-A")
+            )
+
+            # After rebind claims the run for real-session-A, only real-session-A is allowed.
+            evidence = Path(granted_env["MORU_SUB_RUN_EVIDENCE"])
+            payload = json.loads(evidence.read_text(encoding="utf-8"))
+            payload["runtime_session"]["session_id"] = "real-session-A"
+            evidence.write_text(json.dumps(payload), encoding="utf-8")
+            evidence.with_name("sub-run-rebind.claim").write_text(
+                json.dumps({"sessionId": "real-session-A"}), encoding="utf-8"
+            )
+
+            self.assertIsNone(
+                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="real-session-A")
+            )
+            self.assertIn(
+                "Moru launcher",
+                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="real-session-B"),
+            )
+            self.assertIn(
+                "Moru launcher",
+                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="placeholder-1"),
+            )
+
+    def test_raw_agents_grant_keeps_moru_allow_background_agents_behavior_unchanged(self) -> None:
+        token = "1" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            work_dir, granted_env = self._make_bound_run(root, grant_token=token)
+            app_env = {**granted_env, **MORU}
+
+            # Foreground raw CLI is allowed by the raw-agents grant.
+            self.assertIsNone(
+                denial("Bash", bash("codex exec 'bench'"), app_env, work_dir, session_id="sess-bound-1")
+            )
+            # Backgrounded agent CLI and native subagents are still refused without MORU_ALLOW_BACKGROUND_AGENTS=1.
+            self.assertIn(
+                "tracked background worker",
+                denial("Bash", bash("codex exec 'bench' &"), app_env, work_dir, session_id="sess-bound-1"),
+            )
+            self.assertIn(
+                "tracked background worker",
+                denial("Agent", {"prompt": "hidden"}, app_env, work_dir, session_id="sess-bound-1"),
+            )
+            # Lifting MORU_ALLOW_BACKGROUND_AGENTS=1 still works as before.
+            self.assertIsNone(
+                denial(
+                    "Bash",
+                    bash("codex exec 'bench' &"),
+                    {**app_env, "MORU_ALLOW_BACKGROUND_AGENTS": "1"},
+                    work_dir,
+                    session_id="sess-bound-1",
+                )
+            )
+
+    def test_pretool_gate_forwards_session_id_to_raw_agents_grant_check(self) -> None:
+        token = "2" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            work_dir, granted_env = self._make_bound_run(root, grant_token=token)
+            base = {
+                **granted_env,
+                "MORU_PRETOOL_RUNTIME": "codex",
+                STATE_HOME_ENV: str(root / "state"),
+                "MORU_SESSION_ID": "",
+                "MORU_ADE_BIN": "",
+                "MORU_ALLOW_BACKGROUND_AGENTS": "",
+            }
+            cmd = "CODEX_HOME=/tmp/clean codex exec 'bench'"
+            with patch.dict(os.environ, base, clear=False):
+                _, denied = _decide({
+                    "tool_name": "Bash", "cwd": str(work_dir), "session_id": "sess-other",
+                    "tool_input": {"command": cmd}, "hook_event_name": "PreToolUse",
+                })
+            self.assertEqual("deny", _decision_of(denied))
+            self.assertIn("Moru launcher", _reason(denied))
+
+            with patch.dict(os.environ, base, clear=False):
+                _, allowed = _decide({
+                    "tool_name": "Bash", "cwd": str(work_dir), "session_id": "sess-bound-1",
+                    "tool_input": {"command": cmd}, "hook_event_name": "PreToolUse",
+                })
+            self.assertNotIn("Moru launcher", _reason(allowed))
 
 
 if __name__ == "__main__":

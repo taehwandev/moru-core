@@ -232,10 +232,12 @@ def pre_tool(payload: dict) -> dict:
 
         cwd = workspace(payload)
         workdir = Path(cwd) if cwd else None
-        for rule in (project_leader_denial, worker_launch_denial):
-            reason = rule(mapped[0], mapped[1], os.environ, workdir)
-            if reason:
-                return {"decision": "deny", "reason": reason}
+        reason = project_leader_denial(mapped[0], mapped[1], os.environ, workdir)
+        if reason:
+            return {"decision": "deny", "reason": reason}
+        reason = worker_launch_denial(mapped[0], mapped[1], os.environ, workdir, session_id=sid)
+        if reason:
+            return {"decision": "deny", "reason": reason}
     decision, reason = gate_verdict(payload, name, tool_input)
     if decision in {"deny", "ask"}:
         if os.environ.get("MORU_GROK_GATE", "").strip().lower() == "strict":

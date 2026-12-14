@@ -339,7 +339,7 @@ def pre_tool(payload: dict) -> dict:
         return {"decision": "allow", "reason": note} if note else {"decision": "allow"}
     if name in AGY_SUBAGENT_TOOLS:
         # A native AGY subagent runs hidden from the Moru app; enforced like a background agent CLI.
-        hidden = hidden_worker_denial(name, args, os.environ, Path(cwd) if cwd else None)
+        hidden = hidden_worker_denial(name, args, os.environ, Path(cwd) if cwd else None, session_id=session_id(payload))
         return {"decision": "deny", "reason": hidden} if hidden else {"decision": "allow"}
     if name == "run_command":
         # IsDaemon is agy's background run, the same as Claude's run_in_background.
@@ -347,7 +347,7 @@ def pre_tool(payload: dict) -> dict:
         tool, tool_input = "Bash", {"command": str(args.get("CommandLine") or ""), **background}
         # Inside the Moru app a delegated agent opens as a visible agent terminal; this rule is enforced even when the
         # rest of the workflow gate only advises (MORU_AGY_GATE not strict).
-        hidden = hidden_worker_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None)
+        hidden = hidden_worker_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None, session_id=session_id(payload))
         if hidden:
             return {"decision": "deny", "reason": hidden}
     elif name in EDIT_TOOLS:

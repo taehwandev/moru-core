@@ -173,7 +173,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     wait_seconds: float = 10.0, poll: float = 0.2, isolation: str = "worktree",
                     inbox_id: str | None = None, terminal: bool = False,
                     target: Path | str | None = None, requested_effect: str | None = None,
-                    approved_effect: str | None = None, command: str | None = None) -> dict[str, Any]:
+                    approved_effect: str | None = None, command: str | None = None,
+                    allow_raw_agents: bool = False) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it.
 
     `isolation` only records the choice; Moru Control creates any worktree. `inbox_id` names the lead inbox request
@@ -190,6 +191,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     if runtime in BYPASS_RUNTIMES and any((environ.get(name) or "").strip() for name in HQ_RUN_ENV):
         raise ValueError(f"an HQ-started run cannot start an {runtime} sub run (it always bypasses permissions); "
                          "use claude or codex")
+    if allow_raw_agents and any((environ.get(name) or "").strip() for name in HQ_RUN_ENV):
+        raise ValueError("an HQ-started run cannot grant --allow-raw-agents")
     target_repo = _validate_target(target)
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
     lead = _read(_hq(project) / "lead.json") or {}
@@ -208,7 +211,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                 "targetRepo": target_repo,
                 "requestedEffect": req_eff,
                 "approvedEffect": app_eff,
-                "moruCommand": _id_or_none(command)}
+                "moruCommand": _id_or_none(command),
+                "allowRawAgents": True if allow_raw_agents else None}
     request.update({key: value for key, value in optional.items() if value})
     if not request["moruTaskId"]:
         del request["moruTaskId"]
@@ -666,6 +670,8 @@ def _build_parser() -> argparse.ArgumentParser:
     start.add_argument("--requested-effect", choices=EFFECTS, help="requested Moru effect ceiling for this sub run")
     start.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this request only")
     start.add_argument("--command", dest="moru_command", help="Moru workflow route for the sub run")
+    start.add_argument("--allow-raw-agents", action="store_true",
+                       help="owner-approved per-request exception allowing raw agent CLIs inside this sub run")
     pref = sub.add_parser("preflight", help="start a session-bound Moru run for an HQ sub run before the worker runs")
     pref.add_argument("--target", type=Path, required=True)
     pref.add_argument("--work-dir", type=Path, required=True)
@@ -678,6 +684,8 @@ def _build_parser() -> argparse.ArgumentParser:
     pref.add_argument("--requested-effect", choices=EFFECTS)
     pref.add_argument("--approved-effect", choices=EFFECTS)
     pref.add_argument("--command", dest="moru_command")
+    pref.add_argument("--allow-raw-agents", action="store_true",
+                      help="bind an owner-approved per-request raw-agent CLI grant to this sub run's evidence")
     pref.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
     follow = sub.add_parser("followup", help="send a follow-up to the sub run that did the earlier part of the same "
                                              "request: its open session and worktree go on (refused when it is gone)")
@@ -745,7 +753,8 @@ def main(argv: list[str] | None = None) -> int:
             result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=budget,
                                           isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
                                           target=args.target, requested_effect=args.requested_effect,
-                                          approved_effect=args.approved_effect, command=args.moru_command)
+                                          approved_effect=args.approved_effect, command=args.moru_command,
+                                          allow_raw_agents=args.allow_raw_agents)
             if args.terminal and args.wait is not None and result.get("runId"):
                 result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),
                                        pending_status=True))
@@ -757,7 +766,7 @@ def main(argv: list[str] | None = None) -> int:
                 rules=args.rules, runtime=args.runtime, prompt=brief, isolation=args.isolation,
                 req_id=args.req_id, hq_run_id=args.hq_run_id, session_id=args.session_id,
                 requested_effect=args.requested_effect, approved_effect=args.approved_effect,
-                command=args.moru_command,
+                command=args.moru_command, allow_raw_agents=args.allow_raw_agents,
             )
         elif args.action == "followup":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
