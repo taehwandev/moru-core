@@ -103,10 +103,18 @@ request in one call (run in the background; do not poll repeatedly):
 
 ```text
 $CLI wait --for <REQUEST_ID>
+$CLI wait --run <RUN_ID> [--timeout <SECONDS>]
 ```
 
 If a sub Lab pauses for CEO permission, `wait` keeps waiting automatically
-until the CEO answers.
+through the continuation until the time limit. An explicit `start --terminal
+--wait <SECONDS>` uses one time limit for acceptance and completion.
+
+Use `stop --run <RUN_ID>` to request a stop for a sub run owned by this session.
+For a long-lived command in a sub run's worktree, have the sub run launch it
+with `scripts/agent_shell_run.py start` and report the shell run ID printed in
+the receipt path. Send `stop --run <RUN_ID> --shell-run <SHELL_RUN_ID>` to
+that command's supervisor. This uses the ID of the sub run that launched it.
 
 Sub run sessions stay open for 30 minutes after the request is closed with
 `inbox-done` (or until a long idle time while it is open), so a follow-up can

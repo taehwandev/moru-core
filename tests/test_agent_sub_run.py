@@ -148,10 +148,15 @@ class SubRunTests(unittest.TestCase):
         run = self.hq / "runs" / "hqrun-2"
         run.mkdir(parents=True)
         (run / "status.json").write_text(json.dumps({"runId": "hqrun-2", "state": "running", "origin": "lead_sub",
-                                                     "permissionBypass": True, "lastStep": "Edit a.py"}))
+                                                     "permissionBypass": True, "lastStep": "Edit a.py",
+                                                     "parentSessionId": "leader"}))
         self.assertEqual("running", sub.run_status(self.project, "hqrun-2")["state"])
         self.assertTrue(sub.run_status(self.project, "hqrun-2")["permissionBypass"])
-        sub.stop_run(self.project, "hqrun-2")
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "different-leader"}), self.assertRaises(ValueError):
+            sub.stop_run(self.project, "hqrun-2")
+        self.assertFalse((run / "control.json").exists())
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "leader"}):
+            sub.stop_run(self.project, "hqrun-2")
         self.assertEqual("stop", json.loads((run / "control.json").read_text())["action"])
         with self.assertRaises(ValueError):
             sub.stop_run(self.project, "../hqrun-2")
@@ -646,10 +651,26 @@ class SubRunTests(unittest.TestCase):
         self.control_accepts(run_id="hqrun-cli")
         out = io.StringIO()
         with patch("sys.stdin", io.StringIO("brief text")), redirect_stdout(out), redirect_stderr(io.StringIO()):
-            code = sub.main(["--project", str(self.project), "start", "--runtime", "claude", "--brief-file", "-",
-                             "--wait", "3"])
+            code = sub.main(["--project", str(self.project), "start", "--runtime", "claude", "--brief-file", "-"])
         self.assertEqual(0, code)
-        self.assertEqual("hqrun-cli", json.loads(out.getvalue())["runId"])
+        self.assertEqual("accepted", json.loads(out.getvalue())["state"])
+
+    def test_explicit_terminal_wait_polls_after_acceptance(self):
+        self.control_accepts(run_id="hqrun-cli")
+        status = self.hq / "runs" / "hqrun-cli" / "status.json"
+        sub._write_atomic(status, {"runId": "hqrun-cli", "state": "running"})
+        update = threading.Timer(0.4, sub._write_atomic,
+                                 args=(status, {"runId": "hqrun-cli", "state": "done"}))
+        update.start()
+        self.addCleanup(update.join)
+        args = ["--project", str(self.project)]
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(0, sub.main([*args, "wait", "--run", "hqrun-cli", "--timeout", "0"]))
+            self.assertTrue(json.loads(out.getvalue())["timedOut"])
+        with patch("sys.stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(0, sub.main([*args, "start", "--runtime", "claude", "--terminal",
+                                          "--brief-file", "-", "--wait", "3"]))
+            self.assertEqual("done", json.loads(out.getvalue())["state"])
 
     def test_requester_task_and_project_are_recorded_and_absent_ids_omitted(self):
         result = sub.request_sub_run(self.project, "claude", "x", wait_seconds=0, environ={

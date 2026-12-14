@@ -315,10 +315,14 @@ def run_status(project: Path, run_id: str) -> dict[str, Any]:
     """The run's state, followed through its continuations: a run that waited for the CEO's permission answer is
     reported as the run that went on after it."""
     chain, status = _status_record(project, run_id)
+    return _run_summary(chain, status)
+
+
+def _run_summary(chain: list[str], status: dict[str, Any]) -> dict[str, Any]:
     result = {key: status.get(key) for key in ("runId", "runtime", "state", "lastStep", "summary", "sessionId",
                                                "origin", "parentSessionId", "permissionBypass")}
     if len(chain) > 1:
-        result["firstRunId"] = run_id
+        result["firstRunId"] = chain[0]
     if status.get("state") == "permission_needed":
         result["waitingFor"] = "the CEO's answer in the CEO Room; the run goes on by itself once answered"
     return result
@@ -337,11 +341,65 @@ def request_status(project: Path, req_id: str) -> dict[str, Any]:
     return {"reqId": req_id, "state": "pending"}
 
 
+def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool = False) -> dict[str, Any]:
+    """Wait through permission continuations, retaining the last state on timeout."""
+    if not _id_or_none(run_id):
+        raise ValueError("invalid run id")
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        chain, status = _read_run_chain(project, run_id)
+        if status:
+            result = _run_summary(chain, status)
+            if result.get("state") in TERMINAL_STATES:
+                return result
+        elif pending_status or len(chain) > 1:
+            result = {"runId": chain[-1], "state": "accepted"}
+        else:
+            raise ValueError("no such run in this project")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {**result, "timedOut": True}
+        time.sleep(min(1.0, remaining))
+
+
+def _require_run_owner(status: dict[str, Any] | None) -> None:
+    session = _id_or_none(os.environ.get("MORU_SESSION_ID"))
+    if not session or not status or status.get("parentSessionId") != session:
+        raise ValueError("the sub run must belong to this requesting session")
+
+
 def stop_run(project: Path, run_id: str) -> dict[str, Any]:
-    run_status(project, run_id)  # validates the id and that the run exists here
-    _write_atomic(_hq(project) / "runs" / run_id / "control.json",
+    chain, status = _status_record(project, run_id)
+    _require_run_owner(status)
+    active_id = chain[-1]
+    _write_atomic(_hq(project) / "runs" / active_id / "control.json",
                   {"schema": 1, "action": "stop", "requestedAt": _now()})
-    return {"runId": run_id, "stopRequested": True}
+    return {"runId": active_id, "stopRequested": True}
+
+
+def stop_shell_run(project: Path, run_id: str, shell_id: str) -> dict[str, Any]:
+    if not _id_or_none(run_id):
+        raise ValueError("invalid run id")
+    _require_run_owner(_read(_hq(project) / "runs" / run_id / "status.json"))
+    if not re.fullmatch("[0-9a-f]{32}", shell_id):
+        raise ValueError("invalid tracked shell run id")
+    requests = _hq(project) / "sub-requests"
+    for path in requests.glob("subreq-*.processed.json"):
+        receipt = _read(path) or {}
+        if receipt.get("runId") != run_id or not isinstance(receipt.get("workDir"), str):
+            continue
+        work_dir = Path(receipt["workDir"])
+        if (work_dir.parent != project / ".moru" / "worktrees"
+                or work_dir.resolve() != work_dir):
+            break
+        folder = work_dir / ".moru" / "shell-runs" / shell_id
+        status = _read(folder / "status.json") if folder.resolve() == folder else None
+        if (status and status.get("hqRunId") == run_id
+                and status.get("state") in {"starting", "running"}):
+            _write_atomic(folder / "control.json", {"schema": 1, "action": "stop", "requestedAt": _now()})
+            return {"runId": run_id, "shellRunId": shell_id, "stopRequested": True}
+        break
+    raise ValueError("no live tracked shell run owned by this sub run's project worktree")
 
 
 def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
@@ -578,7 +636,8 @@ def _build_parser() -> argparse.ArgumentParser:
     start.add_argument("--terminal", action="store_true",
                        help="open a terminal only when the owner explicitly asked to watch this run")
     start.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
-    start.add_argument("--wait", type=float, default=10.0)
+    start.add_argument("--wait", type=float, metavar="SECONDS",
+                       help="acceptance timeout; with --terminal, an explicit timeout also covers completion")
     start.add_argument("--for", dest="inbox_id", help="the lead inbox request this sub run works on")
     start.add_argument("--target", type=Path, help="execution target repo path when distinct from --project")
     start.add_argument("--requested-effect", choices=EFFECTS, help="requested Moru effect ceiling for this sub run")
@@ -623,11 +682,14 @@ def _build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--session", help="this session's id (default MORU_SESSION_ID)")
     rep.add_argument("--summary-file", required=True, help="summary file, or - for stdin")
     wait = sub.add_parser("wait", help="wait for every sub run and handed session of a request; one compact result")
-    wait.add_argument("--for", dest="inbox_id", required=True)
+    wait_target = wait.add_mutually_exclusive_group(required=True)
+    wait_target.add_argument("--for", dest="inbox_id")
+    wait_target.add_argument("--run", "--run-id", dest="run_id")
     wait.add_argument("--timeout", type=float, default=540.0)
     wait.add_argument("--poll-metrics", action="store_true", help="include aggregate observation counts")
     stop = sub.add_parser("stop", help="stop one sub run")
-    stop.add_argument("--run-id", required=True)
+    stop.add_argument("--run", "--run-id", dest="run_id", required=True)
+    stop.add_argument("--shell-run", help="stop a tracked shell run in the owned sub run's worktree")
     take = sub.add_parser("intake", help="record a request the user gave this lead directly, so it can be handed "
                                          "out with --for like one HQ sent")
     take.add_argument("--request-file", required=True, help="the request text file, or - for stdin")
@@ -652,10 +714,15 @@ def main(argv: list[str] | None = None) -> int:
         project = resolve_project(args.project)
         if args.action == "start":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
-            result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=max(0.0, args.wait),
+            budget = 10.0 if args.wait is None else max(0.0, args.wait)
+            deadline = time.monotonic() + budget
+            result: Any = request_sub_run(project, args.runtime, brief, wait_seconds=budget,
                                           isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
                                           target=args.target, requested_effect=args.requested_effect,
                                           approved_effect=args.approved_effect, command=args.moru_command)
+            if args.terminal and args.wait is not None and result.get("runId"):
+                result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),
+                                       pending_status=True))
         elif args.action == "preflight":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             import agent_sub_run_preflight as preflight
@@ -678,6 +745,8 @@ def main(argv: list[str] | None = None) -> int:
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             import agent_lead_delegate as delegate
             result = delegate.delegate_project(project, args.inbox_id, args.to, brief, wait_seconds=max(0.0, args.wait))
+        elif args.action == "wait" and args.run_id:
+            result = wait_run(project, args.run_id, timeout=args.timeout)
         elif args.action in ("hand", "report", "wait"):
             import agent_lead_handoff as handoff
             if args.action == "hand":
@@ -691,7 +760,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "land":
             result = land_run(project, args.run_id, remove=not args.keep_worktree)
         elif args.action == "stop":
-            result = stop_run(project, args.run_id)
+            result = (stop_shell_run(project, args.run_id, args.shell_run) if args.shell_run is not None
+                      else stop_run(project, args.run_id))
         elif args.action == "intake":
             text = sys.stdin.read() if args.request_file == "-" else Path(args.request_file).read_text(encoding="utf-8")
             result = intake(project, text, title=args.title)

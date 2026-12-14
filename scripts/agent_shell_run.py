@@ -41,7 +41,8 @@ def update(path, **fields):
 def notify(name, state, log):
     if sys.platform != "darwin":
         return
-    title = {"done": "완료", "failed": "실패", "timed_out": "시간 초과", "quota_limited": "사용 한도 중단"}[state]
+    title = {"done": "완료", "failed": "실패", "stopped": "중단", "timed_out": "시간 초과",
+             "quota_limited": "사용 한도 중단"}[state]
     script = 'on run argv\n display notification (item 1 of argv) with title "Moru"\nend run'
     try:
         result = subprocess.run(["/usr/bin/osascript", "-e", script, f"{name} · {title}"],
@@ -64,8 +65,12 @@ def execute(args, path, log):
         return "failed", 127 if isinstance(error, FileNotFoundError) else 126
     try:
         update(path, state="running")
+        next_heartbeat = time.monotonic() + HEARTBEAT_SECONDS
         while True:
-            wait = HEARTBEAT_SECONDS
+            control = _read(path.with_name("control.json")) if os.environ.get("MORU_HQ_ATTEMPT_RUN_ID") else None
+            if control and control.get("schema") == 1 and control.get("action") == "stop":
+                return "stopped", 130
+            wait = 1 if os.environ.get("MORU_HQ_ATTEMPT_RUN_ID") else HEARTBEAT_SECONDS
             if deadline is not None:
                 wait = min(wait, max(0, deadline - time.monotonic()))
             try:
@@ -76,7 +81,9 @@ def execute(args, path, log):
             except subprocess.TimeoutExpired:
                 if deadline is not None and time.monotonic() >= deadline:
                     return "timed_out", 124
-                update(path)
+                if time.monotonic() >= next_heartbeat:
+                    update(path)
+                    next_heartbeat = time.monotonic() + HEARTBEAT_SECONDS
     finally:
         if child.returncode is None:
             with suppress(ProcessLookupError):
@@ -90,7 +97,8 @@ def run(args):
     now = _now()
     with os.fdopen(os.open(folder / "output.log", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as log:
         _write_atomic(path, {"name": args.name, "state": "starting", "startedAt": now, "updatedAt": now,
-                             "log": "output.log", "ownerPid": os.getpid()})
+                             "log": "output.log", "ownerPid": os.getpid(),
+                             "hqRunId": os.environ.get("MORU_HQ_ATTEMPT_RUN_ID")})
         print(f"{args.name} · {folder}", flush=True)
         try:
             state, code = execute(args, path, log)
@@ -163,8 +171,9 @@ def main():
         if args.quota_exit_code is not None and not 1 <= args.quota_exit_code <= 255:
             parser.error("quota exit code must be in 1..255")
         if args.project.is_dir() and (args.timeout or 0) <= 0xffffffff:
-            execute_native([args.action, str(args.project), args.name, str(args.timeout or 0),
-                            str(args.quota_exit_code or 0), *args.command])
+            if not os.environ.get("MORU_HQ_ATTEMPT_RUN_ID"):
+                execute_native([args.action, str(args.project), args.name, str(args.timeout or 0),
+                                str(args.quota_exit_code or 0), *args.command])
         return start_detached() if args.action == "start" else run(args)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{error}\n")

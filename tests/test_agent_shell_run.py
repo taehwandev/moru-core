@@ -13,9 +13,41 @@ from unittest.mock import patch
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import agent_shell_run as runner
+import agent_sub_run as sub
 
 
 class ShellRunTests(unittest.TestCase):
+    def test_hq_stop_only_signals_the_supervisors_live_child(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            worktree = project / ".moru/worktrees/hq-work"
+            worktree.mkdir(parents=True)
+            hq = project / ".moru/hq"
+            sub._write_atomic(hq / "runs/hq-1/status.json",
+                              {"runId": "hq-1", "parentSessionId": "leader"})
+            sub._write_atomic(hq / "sub-requests/subreq-1.processed.json",
+                              {"runId": "hq-1", "workDir": str(worktree)})
+            with patch.dict(os.environ, {"MORU_HQ_ATTEMPT_RUN_ID": "hq-1", "MORU_SESSION_ID": "leader"}):
+                argv = [sys.executable, runner.__file__, "run", "--project", str(worktree),
+                        "--name", "probe", "--", sys.executable, "-c", "import time; time.sleep(30)"]
+                with subprocess.Popen(argv, stdout=subprocess.PIPE, text=True) as worker, \
+                        subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as foreign:
+                    try:
+                        folder = Path(worker.stdout.readline().split(" · ", 1)[1].strip())
+                        with self.assertRaisesRegex(ValueError, "invalid tracked shell run id"):
+                            sub.stop_shell_run(project, "hq-1", str(foreign.pid))
+                        with patch.dict(os.environ, {"MORU_SESSION_ID": "other"}), self.assertRaises(ValueError):
+                            sub.stop_shell_run(project, "hq-1", folder.name)
+                        self.assertFalse((folder / "control.json").exists())
+                        sub.stop_shell_run(project, "hq-1", folder.name)
+                        self.assertEqual(130, worker.wait(timeout=10))
+                        self.assertIsNone(foreign.poll())
+                        self.assertEqual("stopped", json.loads((folder / "status.json").read_text())["state"])
+                    finally:
+                        foreign.terminate()
+                        if worker.poll() is None:
+                            worker.terminate()
+
     def test_native_exec_requires_matching_source_and_action_capability(self):
         for action in ("step", "start", "run"):
             for source, token in ((SCRIPTS.parent, b"shell-run-v1\n"),
