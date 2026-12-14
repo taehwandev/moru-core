@@ -120,7 +120,7 @@ separate product release.
 - Do not count failed builds or failed deploy attempts as released versions;
   keep their attempt identifiers separate from the weekly release count.
 - Do not use four-digit years such as `2026.27.1` for CalVer release tags; use
-  `26.27.0` or `v26.27.0`, and start the weekly release count at `.0`.
+  `26.27.0` (no `v` prefix), and start the weekly release count at `.0`.
 - Do not expose secrets, internal paths, branch names, account names, or private
   operator notes in public version metadata.
 - Do not make a shared Moru Core card define one vendor's deployment

@@ -390,6 +390,6 @@ Health and efficiency checks for Moru Core itself live in
 
 The public page is <https://getmoru.com/core>, deployed on Vercel as part of the
 Moru website. Public releases are tagged for meaningful updates using weekly
-CalVer `vYY.WW.N` (ISO week computed in Asia/Seoul, `N` from `0` each week); see
+CalVer `YY.WW.N` (no `v` prefix; ISO week computed in Asia/Seoul, `N` from `0` each week); see
 [web deployment versioning](common/skills/web-deployment-versioning/SKILL.md)
 and [release versioning](common/skills/release-versioning/SKILL.md).

@@ -74,7 +74,7 @@ Do not infer performance on these hosts from the local Mac benchmark.
 
 ## Release version contract
 
-Native release trains use weekly CalVer `vYY.WW.N`: the ISO 8601 week-year and
+Native release trains use weekly CalVer `YY.WW.N` (tags without `v`): the ISO 8601 week-year and
 week computed in `Asia/Seoul`, with `N` starting at zero each week and counting
 published release trains; unpublished build attempts do not advance it. Local
 publication pins this timezone rather than a CI runner's. The release-note

@@ -620,6 +620,8 @@ class WorkflowCatalogTests(unittest.TestCase):
         self.assertIn("`Asia/Seoul`", guidance)
         self.assertIn("never `.1`", guidance)
         self.assertIn("## Repo-Local Choices", guidance)
+        self.assertIn("no `v` prefix: tag `26.51.0`, not `v26.51.0`", guidance)
+        self.assertNotIn("default `v` for Git tags", guidance)
         self.assertIn("migration note", guidance)
         self.assertNotIn("country-configured week", guidance)
         self.assertNotIn("do not force ISO weeks", guidance)

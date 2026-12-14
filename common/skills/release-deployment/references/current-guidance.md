@@ -93,8 +93,7 @@ Keep a documented scheme per artifact, following the canonical versioning card:
   new app and date-based release contracts use the weekly scheme.
 
 Do not use four-digit years such as `2026.27.1` for CalVer release tags; use
-`26.27.0` or `v26.27.0` for the first deployment of that week, according to the
-repo-local tag prefix policy. Follow the canonical card's weekly counter rule.
+`26.27.0` (no `v` prefix) for the first deployment of that week. Follow the canonical card's weekly counter rule.
 
 ## Tag And Artifact Ownership
 

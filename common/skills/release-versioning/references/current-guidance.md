@@ -47,8 +47,10 @@ fixed for every Moru project. Repos may differ only in the
 - `N` starts at `0` each week. The first published release of a week is `.0`,
   never `.1`. Failed builds, failed deployments and unpublished artifacts do
   not advance `N`. `N` is never zero-padded.
-- Do not use four-digit years: `2026.27.1` and `v2026.27.1` are wrong; use
-  `26.27.1` or `v26.27.1`.
+- Do not use four-digit years: `2026.27.1` is wrong; use `26.27.1`.
+- Git tags, package metadata (`Cargo.toml`, `package.json`, Homebrew
+  `version`) and store display versions all use the same bare `YY.WW.N`, with
+  no `v` prefix: tag `26.51.0`, not `v26.51.0`.
 - Do not use months (`YY.MM.N`) or days in place of the ISO week.
 
 ## Repo-Local Choices
@@ -56,10 +58,9 @@ fixed for every Moru project. Repos may differ only in the
 Only these may differ between repos. Each repo that ships versions documents
 them in its own release instructions:
 
-- tag prefix: default `v` for Git tags (`v26.51.0`); metadata such as
-  `Cargo.toml`, `package.json`, Homebrew `version` and store display versions
-  omit it (`26.51.0`). A repo releasing several artifacts may use an artifact
-  prefix such as `mobile-26.51.0`; `N` then counts that prefix's tags only.
+- artifact prefix: a repo releasing several artifacts may tag one of them
+  with an artifact name such as `mobile-26.51.0`; `N` then counts that
+  prefix's tags only. A `v` prefix is never one of these choices.
 - release unit: what one `N` counts (published tag, store upload, production
   deployment) and whether releases are cut manually or per merge.
 - timezone, when it is not `Asia/Seoul`.
@@ -71,8 +72,9 @@ them in its own release instructions:
 
 ## Legacy Schemes
 
-Existing published versions that differ from this contract (monthly
-`YY.MM.N`, day-based, unpadded weeks, or a weekly count starting at `1`) stay
+Existing published versions that differ from this contract (`v`-prefixed
+tags, monthly `YY.MM.N`, day-based, unpadded weeks, or a weekly count starting
+at `1`) stay
 as published: never renumber them or move their tags. The repo documents its
 current scheme as legacy. Moving it to this contract needs release owner
 approval and a migration note covering existing tags, version ordering and
@@ -119,7 +121,7 @@ creating a release tag, and block the tag when any guard fails:
 scheme: calver-weekly
 pattern: YY.WW.N (ISO 8601 week-year and week, N from 0)
 timezone: Asia/Seoul
-tag: v26.51.0, metadata 26.51.0
+tag and metadata: 26.51.0
 release unit: published release tag
 ```
 
@@ -127,7 +129,7 @@ release unit: published release tag
 scheme: semver (declared by the repo)
 pattern: MAJOR.MINOR.PATCH
 release unit: published package
-example: v2.4.7
+example: 2.4.7
 ```
 
 ## Stop If
