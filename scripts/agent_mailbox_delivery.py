@@ -23,6 +23,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_execution_capsule_state import atomic_write_json
+from agent_mailbox_dedupe import (
+    check_dedupe_record,
+    dedupe_scope,
+    packet_dedupe_key,
+    write_dedupe_record,
+)
 from agent_mailbox_reference import ReferenceMailboxStore
 from agent_mailbox_store import MailboxStore, _aware, _runtime
 from agent_state_lock import state_lock
@@ -72,6 +78,78 @@ def leased_elsewhere(lease_dir: Path, packet: dict, session_id: str, now: dateti
     return bool(lease) and lease.get("session_id") != session_id and _live(lease, now)
 
 
+def _active_delivered_keys(
+    pending: list[tuple[Path, Path, dict[str, object]]], lease_dir: Path, now: datetime
+) -> set[tuple[str, str, str]]:
+    keys: set[tuple[str, str, str]] = set()
+    for _path, _receipt, packet in pending:
+        scope = dedupe_scope(packet)
+        if scope is None:
+            continue
+        lease = _read_lease(lease_dir / f"{packet['message_id']}.json")
+        if lease and _live(lease, now) and lease.get("state") == DELIVERED:
+            keys.add(scope)
+    return keys
+
+
+def _claim_from_store(
+    store, runtime: str, session_id: str, moru_session: str, *, limit: int,
+    targeted_only: bool, now: datetime, claimed: list[dict[str, object]],
+    seen_ids: set[str], seen_keys: set[tuple[str, str, str]],
+) -> None:
+    with state_lock(store.lock_path):
+        lease_dir = store.lease_dir(runtime)
+        dedupe_dir = store.dedupe_dir(runtime)
+        pending = store.pending(runtime)
+        delivered_keys = _active_delivered_keys(pending, lease_dir, now)
+        for path, receipt, packet in pending:
+            if targeted_only and not packet_moru_session_id(packet):
+                continue
+            if not matches_moru_session(packet, moru_session):
+                continue
+            mid = str(packet["message_id"])
+            if mid in seen_ids:
+                continue
+            lease_path = lease_dir / f"{mid}.json"
+            lease = _read_lease(lease_path)
+            if lease and _live(lease, now):
+                if lease.get("session_id") != session_id or lease.get("state") == DELIVERED:
+                    continue
+            scope = dedupe_scope(packet)
+            if scope is not None:
+                record = check_dedupe_record(
+                    dedupe_dir, scope[0], runtime, packet_moru_session_id(packet), scope[2], now
+                )
+                if record is not None and record.get("state") == "acked":
+                    store.commit(path, receipt, packet)
+                    lease_path.unlink(missing_ok=True)
+                    continue
+                if scope in delivered_keys or scope in seen_keys:
+                    continue
+            lease_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(lease_path, {
+                "session_id": session_id, "state": CLAIMED, "leased_at": now.isoformat(),
+                "expires_at": (now + timedelta(seconds=LEASE_SECONDS)).isoformat(),
+            })
+            seen_ids.add(mid)
+            if scope is not None:
+                seen_keys.add(scope)
+            claimed.append(packet)
+            if len(claimed) >= limit:
+                break
+
+
+def _record_acked_dedupe(store, runtime: str, packet: dict[str, object], now: datetime) -> None:
+    dkey = packet_dedupe_key(packet)
+    if not dkey:
+        return
+    write_dedupe_record(
+        store.dedupe_dir(runtime), str(packet.get("sender") or ""), runtime,
+        packet_moru_session_id(packet), dkey, str(packet["message_id"]),
+        now, str(packet["expires_at"]), state="acked",
+    )
+
+
 class SessionDelivery:
     """Claim, mark and acknowledge mailbox messages for one runtime session."""
 
@@ -103,34 +181,17 @@ class SessionDelivery:
         if targeted_only and not current_moru_session.strip():
             return []
         claimed: list[dict[str, object]] = []
+        seen_ids: set[str] = set()
+        seen_keys: set[tuple[str, str, str]] = set()
         now = _aware(self._clock())
         for store in _stores(self.project, self._clock):
             if len(claimed) >= limit or not store.root.exists():
                 continue
-            with state_lock(store.lock_path):
-                lease_dir = store.lease_dir(self.runtime)
-                for _path, _receipt, packet in store.pending(self.runtime):
-                    if targeted_only and not packet_moru_session_id(packet):
-                        continue
-                    if not matches_moru_session(packet, current_moru_session):
-                        continue
-                    lease_path = lease_dir / f"{packet['message_id']}.json"
-                    lease = _read_lease(lease_path)
-                    if lease and _live(lease, now):
-                        # Held elsewhere, or already shown to this session and
-                        # waiting for its acknowledgement.
-                        if lease.get("session_id") != self.session_id or lease.get("state") == DELIVERED:
-                            continue
-                    lease_dir.mkdir(parents=True, exist_ok=True)
-                    atomic_write_json(lease_path, {
-                        "session_id": self.session_id,
-                        "state": CLAIMED,
-                        "leased_at": now.isoformat(),
-                        "expires_at": (now + timedelta(seconds=LEASE_SECONDS)).isoformat(),
-                    })
-                    claimed.append(packet)
-                    if len(claimed) >= limit:
-                        break
+            _claim_from_store(
+                store, self.runtime, self.session_id, current_moru_session,
+                limit=limit, targeted_only=targeted_only, now=now,
+                claimed=claimed, seen_ids=seen_ids, seen_keys=seen_keys,
+            )
         return claimed
 
     def mark_delivered(self, message_ids: list[str]) -> None:
@@ -171,7 +232,9 @@ class SessionDelivery:
                         continue
                     if lease.get("session_id") != self.session_id or lease.get("state") != DELIVERED:
                         continue
-                    store.commit(*pending[message_id])
+                    path, receipt, packet = pending[message_id]
+                    store.commit(path, receipt, packet)
+                    _record_acked_dedupe(store, self.runtime, packet, _aware(self._clock()))
                     lease_path.unlink(missing_ok=True)
                     acknowledged.append(message_id)
         return acknowledged

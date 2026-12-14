@@ -42,9 +42,15 @@ def _project(cwd: str) -> Path | None:
     return None
 
 
+def _dedupe_packets(packets: list[dict]) -> list[dict]:
+    from agent_mailbox_dedupe import dedupe_packets
+
+    return dedupe_packets(packets)
+
+
 def _context(packets: list[dict]) -> str:
     blocks = [_HEADER]
-    for packet in packets:
+    for packet in _dedupe_packets(packets):
         blocks.append(
             f"message_id={packet['message_id']} from={packet['sender']} kind={packet['kind']}\n"
             f"{packet['body']}"
@@ -152,6 +158,7 @@ def _deliver(payload: dict, runtime: str) -> int:
                 packets.extend(sib_packets)
     except Exception:  # noqa: BLE001 - sibling lookup must never suppress primary delivery
         pass
+    packets = _dedupe_packets(packets)
     blocks = (
         ([guidance] if guidance else [])
         + ([lead_text] if lead_text else [])
@@ -204,6 +211,7 @@ def deliver_mailbox_text(project: Path | None, runtime: str, session_id: str) ->
             if pkts:
                 all_packets.extend(pkts)
                 claimed_by_delivery.append((d, pkts))
+        all_packets = _dedupe_packets(all_packets)
         if not all_packets:
             return ""
         text = _context(all_packets)
@@ -236,6 +244,7 @@ def deliver_targeted_for_stop(payload: dict, runtime: str) -> str:
                     packets.extend(sib_packets)
         except Exception:  # noqa: BLE001 - sibling lookup must never suppress primary delivery
             pass
+        packets = _dedupe_packets(packets)
         if not packets:
             return ""
         primary_ids = [

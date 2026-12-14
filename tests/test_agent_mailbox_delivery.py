@@ -416,5 +416,162 @@ class HQSessionTargetedMailboxTests(unittest.TestCase):
             self.assertEqual([], other.claim(targeted_only=True))
 
 
+class ExplicitDedupeKeyMailboxTests(unittest.TestCase):
+    TARGET_UUID = "DC1A9763-0BC5-4FF5-9420-F91A90977BAA"
+    OTHER_UUID = "22222222-3333-4444-5555-666666666666"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.project = self.root / "project"
+        (self.project / ".git").mkdir(parents=True)
+        environment = patch.dict(os.environ, {"MORU_STATE_HOME": str(self.root / "state")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.now = datetime.now(timezone.utc)
+        self.store = ReferenceMailboxStore(self.project, clock=lambda: self.now)
+        self.guidance = self.root / "guidance.md"
+        self.guidance.write_text("## Other\n")
+        source = patch.object(hook, "_CONTINUITY_SOURCE", self.guidance, create=True)
+        source.start()
+        self.addCleanup(source.stop)
+
+    def _send_hq(
+        self,
+        body: str,
+        *,
+        recipient="claude",
+        moru_session_id=TARGET_UUID,
+        dedupe_key=None,
+        ttl_seconds=7 * 24 * 60 * 60,
+    ):
+        return self.store.enqueue(
+            sender="hq",
+            recipient=recipient,
+            kind="task",
+            body=body,
+            ttl_seconds=ttl_seconds,
+            moru_session_id=moru_session_id,
+            dedupe_key=dedupe_key,
+        )
+
+    def _run_claude_stop(self, payload: dict, env: dict[str, str]) -> dict:
+        import claude_stop_gate
+
+        buf = io.StringIO()
+        with patch.dict(os.environ, env, clear=False), \
+                patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                redirect_stdout(buf):
+            self.assertEqual(0, claude_stop_gate.main())
+        raw = buf.getvalue().strip()
+        return json.loads(raw) if raw else {}
+
+    def test_explicit_dedupe_key_suppresses_pending_and_acked_replays(self):
+        key = "hq:run:hqrun-ceffacea-beba-4dc9-a292-ef171e2d0ce3:done"
+        body = "HQ 서브 hqrun-ceffacea-beba-4dc9-a292-ef171e2d0ce3 done (브랜치 feat/a): 완료\n\n전체 보고서"
+        first = self._send_hq(body, dedupe_key=key)
+        self.assertNotIn("deduplicated", first)
+        self.assertEqual(key, first["dedupe_key"])
+
+        # Replay while pending with same explicit key does not enqueue a second packet.
+        replay_pending = self._send_hq("duplicate body", dedupe_key=key)
+        self.assertTrue(replay_pending.get("deduplicated"))
+        self.assertEqual(first["message_id"], replay_pending["message_id"])
+        self.assertEqual(1, self.store.status("claude")["pending"])
+
+        payload = {"session_id": "lead-1", "cwd": str(self.project), "stop_hook_active": False}
+        env = {"MORU_SESSION_ID": self.TARGET_UUID, "MORU_STOP_RUNTIME": "claude"}
+        stop_one = self._run_claude_stop(payload, env)
+        self.assertEqual("block", stop_one.get("decision"))
+        self.assertIn(first["message_id"], stop_one.get("reason", ""))
+        self.assertIn("전체 보고서", stop_one.get("reason", ""))
+
+        # Second Stop acknowledges and does not re-deliver.
+        self.assertEqual({}, self._run_claude_stop({**payload, "stop_hook_active": True}, env))
+        self.assertEqual(0, self.store.status("claude")["pending"])
+        self.assertEqual(1, self.store.status("claude")["acked"])
+
+        # Replay after acknowledge with the same explicit key is still suppressed.
+        replay_after = self._send_hq(body, dedupe_key=key)
+        self.assertTrue(replay_after.get("deduplicated"))
+        self.assertEqual(0, self.store.status("claude")["pending"])
+        self.assertEqual({}, self._run_claude_stop(payload, env))
+
+    def test_body_text_without_explicit_key_is_never_deduplicated(self):
+        # Negative control: identical runId+state text without --dedupe-key must NOT be swallowed.
+        body_v1 = "HQ 서브 hqrun-ceffacea-beba-4dc9-a292-ef171e2d0ce3 done: 첫 보고"
+        body_v2 = "HQ 서브 hqrun-ceffacea-beba-4dc9-a292-ef171e2d0ce3 done: 수정된 전체 보고"
+        first = self._send_hq(body_v1)
+        second = self._send_hq(body_v2)
+        self.assertNotIn("dedupe_key", first)
+        self.assertNotIn("dedupe_key", second)
+        self.assertNotIn("deduplicated", second)
+        self.assertNotEqual(first["message_id"], second["message_id"])
+        self.assertEqual(2, self.store.status("claude")["pending"])
+
+    def test_typed_user_prompt_never_suppresses_mailbox_full_report(self):
+        # Negative control: a one-line typed prompt must NOT suppress a pending mailbox packet
+        # carrying the full report, even when the packet has an explicit dedupe_key.
+        key = "hq:run:hqrun-e76fd133-cdf2-41cb-8a5e-1c8d1a07ab09:done"
+        summary = "HQ 서브 hqrun-e76fd133-cdf2-41cb-8a5e-1c8d1a07ab09 done: A 완료"
+        full_body = f"{summary}\n\n## 상세 리포트\n- 변경 파일 3개\n- 테스트 통과"
+        pkt = self._send_hq(full_body, dedupe_key=key)
+
+        env = {"MORU_SESSION_ID": self.TARGET_UUID, "MORU_STOP_RUNTIME": "claude"}
+        buf = io.StringIO()
+        payload = {"session_id": "lead-2", "cwd": str(self.project), "prompt": summary}
+        with patch.dict(os.environ, env, clear=False), redirect_stdout(buf):
+            self.assertEqual(0, hook.deliver(payload, "claude"))
+        rendered = buf.getvalue()
+        self.assertIn(pkt["message_id"], rendered)
+        self.assertIn("상세 리포트", rendered)
+
+        # AGY/Grok helper also delivers the full mailbox packet without prompt suppression.
+        pkt_agy = self._send_hq(full_body, recipient="antigravity", dedupe_key=key)
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.TARGET_UUID}):
+            text = hook.deliver_mailbox_text(self.project, "antigravity", "agy-lead")
+        self.assertIn(pkt_agy["message_id"], text)
+        self.assertIn("상세 리포트", text)
+
+    def test_distinct_keys_sessions_and_expired_ttl_are_delivered(self):
+        k1 = "hq:run:hqrun-11111111-2222-3333-4444-555555555555:permission_needed"
+        k2 = "hq:run:hqrun-11111111-2222-3333-4444-555555555555:done"
+        p1 = self._send_hq("권한 필요", dedupe_key=k1, ttl_seconds=60)
+        p2 = self._send_hq("완료", dedupe_key=k2, ttl_seconds=60)
+        p_other = self._send_hq("완료", moru_session_id=self.OTHER_UUID, dedupe_key=k2, ttl_seconds=60)
+        self.assertNotIn("deduplicated", p2)
+        self.assertNotIn("deduplicated", p_other)
+        self.assertNotEqual(p2["message_id"], p_other["message_id"])
+
+        with patch.dict(os.environ, {"MORU_SESSION_ID": self.TARGET_UUID}):
+            claimed = SessionDelivery(self.project, "claude", "lead-neg", clock=lambda: self.now).claim()
+        self.assertEqual({p1["message_id"], p2["message_id"]}, {p["message_id"] for p in claimed})
+
+        # Once TTL expires, the same explicit key may be enqueued again.
+        self.now = self.now + timedelta(seconds=120)
+        re_enqueued = self._send_hq("재전송", dedupe_key=k2, ttl_seconds=60)
+        self.assertNotIn("deduplicated", re_enqueued)
+        self.assertNotEqual(p2["message_id"], re_enqueued["message_id"])
+
+    def test_explicit_cli_dedupe_key(self):
+        cmd = [
+            sys.executable, str(ROOT / "scripts/agent-mailbox.py"), "send",
+            "--project", str(self.project), "--to", "claude",
+            "--to-moru-session", self.TARGET_UUID, "--sender", "hq",
+            "--kind", "task", "--dedupe-key", "hq:run:42:done", "--json",
+        ]
+        env = {**os.environ, "MORU_STATE_HOME": str(self.root / "state")}
+        r1 = subprocess.run(cmd, input=b"body 1", capture_output=True, env=env, check=False)
+        r2 = subprocess.run(cmd, input=b"body 2", capture_output=True, env=env, check=False)
+        self.assertEqual(0, r1.returncode, r1.stderr.decode("utf-8", errors="replace"))
+        self.assertEqual(0, r2.returncode, r2.stderr.decode("utf-8", errors="replace"))
+        j1 = json.loads(r1.stdout.decode("utf-8"))
+        j2 = json.loads(r2.stdout.decode("utf-8"))
+        self.assertFalse(j1.get("deduplicated", False))
+        self.assertTrue(j2.get("deduplicated"))
+        self.assertEqual(j1["message_id"], j2["message_id"])
+
+
 if __name__ == "__main__":
     unittest.main()
