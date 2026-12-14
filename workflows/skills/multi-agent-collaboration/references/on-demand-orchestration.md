@@ -63,6 +63,12 @@ is needed merely to name a persona.
    stop the other writers whose slices depend on that contract before
    answering, then restart them with the refreshed brief. Without the app, use
    the runtime's own worker.
+
+   To stop a local process by PID, use
+   `python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <PROJECT> kill --pid <PID> [<PID> ...] [--signal TERM|KILL]`.
+   The command defaults to TERM. It checks each process for the leader's session
+   or one of its sub-run sessions, including detached jobs, eligible group members
+   and descendants. The leader runtime, Moru Control and the dispatcher are protected.
 3. Use another runtime only for a needed review perspective or confirmed tool
    access, through an available execution and result-return path. Another
    product does not by itself prove a different model or independent evidence.

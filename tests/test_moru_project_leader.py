@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import signal
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import agent_leader_process as process  # noqa: E402
+import agent_sub_run as sub  # noqa: E402
 import agy_hook_adapter  # noqa: E402
 from moru_project_leader import LEADER_REFUSAL, denial  # noqa: E402
 from tests.test_claude_pretool_gate import _decide, _decision_of, _reason  # noqa: E402
@@ -73,6 +79,8 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             ("Bash", bash("blender --version --python render.py")),
             ("Monitor", bash("while true; do echo x > out; sleep 1; done")),
             ("Monitor", bash(f"{cli} stop --run hqrun-1")),
+            ("Monitor", bash(f"{cli} kill --pid 1234")),
+            ("Bash", bash(f"MORU_SESSION_ID=other {cli} kill --pid 1234")),
             ("Bash", bash(f"git status && rm src/a.kt")),
             ("Bash", bash(f"{cli} inbox-done leadreq-1 > out.txt")),
             ("Bash", bash("sh <<'EOF'\nrm -rf src\nEOF")),
@@ -103,6 +111,7 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             f"{cli} wait --for leadreq-1",
             f"{cli} wait --run hqrun-1",
             f"{cli} stop --run hqrun-1 --shell-run {'a' * 32}",
+            f"{cli} kill --pid 1234 1235 --signal KILL",
             f"{cli} inbox-done leadreq-1 --summary-file - < /dev/null",
             f"{HOOK} finish --project {self.project}",
             '"$MORU_ADE_BIN" session list --project p-1',
@@ -111,6 +120,82 @@ class ProjectLeaderRuleTests(unittest.TestCase):
                 self.assertIsNone(self.verdict("Bash", bash(command)))
         self.assertIsNone(self.verdict("Read", {"file_path": str(self.project / "README.md")}))
         self.assertIsNone(self.verdict("Monitor", bash("while true; do ls /x; sleep 10; done")))
+
+    def test_kill_cli_checks_ownership_for_targets_group_members_and_children(self) -> None:
+        worker = self.project / ".moru/hq/runs/run-1"
+        worker.mkdir(parents=True)
+        (worker / "status.json").write_text(json.dumps({
+            "parentSessionId": LEADER, "sessionId": "child",
+        }))
+        other_worker = worker.with_name("run-2")
+        other_worker.mkdir()
+        (other_worker / "status.json").write_text(json.dumps({
+            "parentSessionId": "another-lead", "sessionId": "other",
+        }))
+        own = process._Process(1, 410, os.geteuid(), os.getuid(), "start", "sleep")
+        table = {
+            400: replace(own, parent=401, group=400),
+            401: replace(own, group=401, name="claude"),
+            410: own,  # detached leader job
+            411: replace(own, parent=410, group=411),  # child in another group
+            412: own,  # group peer
+            413: own,  # untagged group peer
+            414: own,  # another session in the same group
+            415: own,  # dispatcher with the leader tag
+            416: replace(own, uid=os.geteuid() + 1),
+            417: replace(own, group=417),  # detached sub-run job
+            418: replace(own, group=418, name="claude"),  # protected outside the CLI ancestry
+        }
+        leader_tag = [b"MORU_SESSION_ID=" + LEADER.encode()]
+        arguments = {
+            410: ([b"/bin/sleep"], leader_tag),
+            411: ([b"/bin/sleep"], [b"MORU_SESSION_ID=child"]),
+            412: ([b"/bin/sleep"], leader_tag),
+            413: ([b"/bin/sleep", leader_tag[0]], []),  # argv is not the environment
+            414: ([b"/bin/sleep"], [b"MORU_SESSION_ID=other"]),
+            415: ([b"node", b"/moru-control/bin/moru-control.mjs", b"hq-dispatch"], leader_tag),
+            417: ([b"/bin/sleep"], [b"MORU_SESSION_ID=child"]),
+            418: ([b"/path/to/claude"], leader_tag),
+        }
+        cli = ["--project", str(self.project), "kill"]
+        with patch.dict(os.environ, {"MORU_SESSION_ID": LEADER}), \
+                patch.object(process.os, "getpid", return_value=400), \
+                patch.object(process, "_processes", side_effect=lambda pid=None: table) as lookup, \
+                patch.object(process, "_process_arguments", side_effect=arguments.__getitem__) as read_env, \
+                patch.object(process.os, "kill") as send:
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(0, sub.main([*cli, "--pid", "410", "417", "--signal", "KILL"]))
+            self.assertEqual({"signaledPids": [411, 412, 410, 417], "skippedPids": []}, json.loads(output.getvalue()))
+            self.assertEqual([(pid, signal.SIGKILL) for pid in (411, 412, 410, 417)],
+                             [call.args for call in send.call_args_list])
+            send.reset_mock()
+            for pid in (1, 401, 413, 414, 415, 416, 418):
+                with self.subTest(pid=pid), redirect_stderr(io.StringIO()):
+                    self.assertEqual(1, sub.main([*cli, "--pid", "410", str(pid)]))
+            send.assert_not_called()
+            self.assertNotIn(416, [call.args[0] for call in read_env.call_args_list])
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(0, sub.main([*cli, "--pid", "417"]))
+            send.assert_called_once_with(417, signal.SIGTERM)
+            send.reset_mock()
+
+            lookup.side_effect = lambda pid=None: table if pid is None else {417: replace(own, started="reused")}
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(0, sub.main([*cli, "--pid", "417"]))
+            self.assertEqual([417], json.loads(output.getvalue())["skippedPids"])
+            send.assert_not_called()
+
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "child"}), \
+                patch.object(process, "_processes") as lookup, redirect_stderr(io.StringIO()):
+            self.assertEqual(1, sub.main([*cli, "--pid", "417"]))
+            lookup.assert_not_called()
+
+    def test_darwin_process_arguments_keep_argv_separate_from_environment(self) -> None:
+        raw = ((3).to_bytes(4, sys.byteorder) + b"/bin/sleep\0\0sleep\0\0MORU_SESSION_ID=fake\0"
+               b"TERM=vt100\0MORU_SESSION_ID=leader-session-1\0\0")
+        self.assertEqual(([b"/bin/sleep", b"sleep", b"", b"MORU_SESSION_ID=fake"],
+                          [b"TERM=vt100", b"MORU_SESSION_ID=leader-session-1", b"", b""]),
+                         process._parse_darwin_args(raw))
 
     def test_only_the_running_leader_session_is_restricted(self) -> None:
         edit = {"file_path": str(self.project / "src" / "a.kt"), "old_string": "a", "new_string": "b"}
@@ -143,6 +228,9 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             _code, out = _decide(payload)
             self.assertEqual("deny", _decision_of(out))
             self.assertIn(LEADER_REFUSAL, _reason(out))
+            command = SUB_RUN.format(project=self.project) + " kill --pid 1234"
+            _code, out = _decide({**payload, "tool_input": {"command": command}})
+            self.assertNotEqual("deny", _decision_of(out), _reason(out))
             _code, out = _decide({**payload, "tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch"}})
             self.assertEqual("deny", _decision_of(out))
             call = {"conversationId": "c1", "workspacePaths": [str(self.project)],

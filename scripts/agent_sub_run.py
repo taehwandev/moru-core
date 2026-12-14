@@ -3,7 +3,8 @@
 Owner: lead-side request writer for sub runs and the lead inbox. Moru Control
 runs sub runs in the background by default. Use `start --terminal` only
 when the owner explicitly asked to watch this run.
-Allowed imports: standard library and the read-only native probe transport.
+Allowed imports: standard library, the read-only native probe transport,
+and the leader identity and local process signaling helpers.
 Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never
 spawns an agent itself. Moru Control owns the process (it also recovers
 orphans), so a sub run survives the lead session closing.
@@ -39,6 +40,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -377,6 +379,27 @@ def stop_run(project: Path, run_id: str) -> dict[str, Any]:
     return {"runId": active_id, "stopRequested": True}
 
 
+def kill_owned_processes(project: Path, pids: list[int], signal_name: str) -> dict:
+    from agent_leader_process import signal_owned_processes
+    from moru_project_leader import leader_project
+
+    if leader_project(os.environ, project) != project:
+        raise ValueError("only this project's running HQ leader can stop processes")
+    leader = os.environ["MORU_SESSION_ID"].strip()
+    sessions = set()
+    runs = _hq(project) / "runs"
+    if runs.is_symlink():
+        raise ValueError("refusing symlinked HQ run records")
+    for run in runs.iterdir() if runs.exists() else ():
+        if run.is_symlink() or not _id_or_none(run.name):
+            continue
+        status = _read(run / "status.json") or {}
+        session = status.get("sessionId")
+        if status.get("parentSessionId") == leader and isinstance(session, str) and _ID_RE.fullmatch(session):
+            sessions.add(session)
+    return signal_owned_processes(pids, leader, sessions, signal.Signals["SIG" + signal_name])
+
+
 def stop_shell_run(project: Path, run_id: str, shell_id: str) -> dict[str, Any]:
     if not _id_or_none(run_id):
         raise ValueError("invalid run id")
@@ -690,6 +713,9 @@ def _build_parser() -> argparse.ArgumentParser:
     stop = sub.add_parser("stop", help="stop one sub run")
     stop.add_argument("--run", "--run-id", dest="run_id", required=True)
     stop.add_argument("--shell-run", help="stop a tracked shell run in the owned sub run's worktree")
+    kill = sub.add_parser("kill", help="signal processes owned by the running HQ leader")
+    kill.add_argument("--pid", type=int, nargs="+", action="extend", required=True)
+    kill.add_argument("--signal", choices=("TERM", "KILL"), default="TERM")
     take = sub.add_parser("intake", help="record a request the user gave this lead directly, so it can be handed "
                                          "out with --for like one HQ sent")
     take.add_argument("--request-file", required=True, help="the request text file, or - for stdin")
@@ -762,6 +788,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "stop":
             result = (stop_shell_run(project, args.run_id, args.shell_run) if args.shell_run is not None
                       else stop_run(project, args.run_id))
+        elif args.action == "kill":
+            result = kill_owned_processes(project, args.pid, args.signal)
         elif args.action == "intake":
             text = sys.stdin.read() if args.request_file == "-" else Path(args.request_file).read_text(encoding="utf-8")
             result = intake(project, text, title=args.title)
