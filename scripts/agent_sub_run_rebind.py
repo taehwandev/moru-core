@@ -60,18 +60,14 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def write_binding_marker(evidence: Path, *, placeholder: str, work_dir: Path, runtime: str,
-                         rebind: bool = True, raw_agents_grant_digest: str | None = None) -> Path:
+                         rebind: bool = True) -> Path:
     """Record (preflight helper side) the sub-run binding; ``rebind`` allows one rebind from ``placeholder``."""
 
     marker = evidence.parent / BINDING_NAME
-    payload: dict[str, Any] = {
+    marker.write_text(json.dumps({
         "schema": 1, "placeholderSessionId": placeholder, "workDir": str(work_dir.resolve()), "runtime": runtime,
         "rebind": bool(rebind),
-    }
-    if raw_agents_grant_digest:
-        payload["allowRawAgents"] = True
-        payload["rawAgentsGrantDigest"] = raw_agents_grant_digest
-    marker.write_text(json.dumps(payload), encoding="utf-8")
+    }), encoding="utf-8")
     return marker
 
 
@@ -154,7 +150,15 @@ def rebind_sub_run_evidence(
         if eligible is None or not _claim(evidence.parent / CLAIM_NAME, session_id):
             return None
         _, payload = eligible
-        return evidence if _complete_handoff(project.resolve(), evidence, payload, session_id) else None
+        if not _complete_handoff(project.resolve(), evidence, payload, session_id):
+            return None
+        req_proj = str(env.get("MORU_HQ_REQUESTING_PROJECT") or "").strip()
+        hq_run_id = str(env.get("MORU_HQ_ATTEMPT_RUN_ID") or "").strip()
+        if req_proj and hq_run_id and Path(req_proj).is_absolute():
+            from agent_raw_agents_grant import claim_raw_agents_grant_session
+
+            claim_raw_agents_grant_session(Path(req_proj), hq_run_id, session_id)
+        return evidence
 
 
 def _complete_handoff(project: Path, evidence: Path, payload: dict[str, Any], session_id: str) -> bool:

@@ -248,6 +248,46 @@ class SubRunOwnerAdoptionTests(unittest.TestCase):
                 # Negative control: a second intruder session can neither rebind nor take ownership.
                 self.assertIsNone(self._resolve(self.repo, runtime, f"{runtime}-intruder", env, self.repo))
 
+    def test_rebind_pins_hq_raw_agents_grant_to_rebound_session(self):
+        from scripts.agent_raw_agents_grant import (
+            RAW_AGENTS_GRANT_ENV,
+            SESSION_CLAIM_FILENAME,
+            has_raw_agents_grant,
+            read_raw_agents_grant_token,
+            write_raw_agents_grant,
+        )
+
+        handoff = self._prepare(self.repo, runtime="codex", rebind=True)
+        evidence = Path(handoff["evidencePath"])
+        run_id = json.loads(evidence.read_text(encoding="utf-8"))["agent_run_id"]
+        req_project = self.other
+        hq_run_id = "hqrun-rebind-grant-1"
+        grant_info = write_raw_agents_grant(
+            requesting_project=req_project,
+            hq_run_id=hq_run_id,
+            core_run_id=run_id,
+            work_dir=self.repo,
+            runtime="codex",
+            session_id=PLACEHOLDER,
+            rebind=True,
+        )
+        token = read_raw_agents_grant_token(Path(grant_info["tokenPath"]), consume=True)
+        self.assertIsNotNone(token)
+        env = {
+            "MORU_SUB_RUN_EVIDENCE": str(evidence),
+            "MORU_SUB_RUN_SESSION_ID": PLACEHOLDER,
+            "MORU_CORE_RUN_ID": run_id,
+            "MORU_HQ_REQUESTING_PROJECT": str(req_project),
+            "MORU_HQ_ATTEMPT_RUN_ID": hq_run_id,
+            RAW_AGENTS_GRANT_ENV: str(token),
+        }
+        found = self._resolve(self.repo, "codex", "codex-rebound-A", env, self.repo)
+        self.assertIsNotNone(found)
+        claim = req_project / ".moru" / "hq" / "runs" / hq_run_id / SESSION_CLAIM_FILENAME
+        self.assertTrue(claim.is_file())
+        self.assertTrue(has_raw_agents_grant(env, self.repo, "codex-rebound-A"))
+        self.assertFalse(has_raw_agents_grant(env, self.repo, "codex-intruder-B"))
+
     def test_settled_rebind_run_fails_closed_under_foreign_owner(self):
         handoff = self._prepare(self.repo, runtime="codex", rebind=True)
         evidence = Path(handoff["evidencePath"])

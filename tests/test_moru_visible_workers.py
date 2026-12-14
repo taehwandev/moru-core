@@ -5,11 +5,22 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+from scripts.agent_raw_agents_grant import (
+    GRANT_FILENAME,
+    SESSION_CLAIM_FILENAME,
+    TOKEN_FILENAME,
+    has_raw_agents_grant,
+    read_raw_agents_grant_token,
+    revoke_raw_agents_grant,
+    write_raw_agents_grant,
+)
 from scripts.moru_visible_workers import NativeProbe, RAW_AGENTS_GRANT_ENV, denial
 from tests.test_claude_pretool_gate import STATE_HOME_ENV, _decide, _decision_of, _reason
 
@@ -260,11 +271,16 @@ class RawAgentsGrantTests(unittest.TestCase):
         root: Path,
         *,
         run_id: str = "a" * 32,
+        hq_run_id: str = "hqrun-test-1",
         session_id: str = "sess-bound-1",
         placeholder: str = "sess-bound-1",
         rebind: bool = False,
-        grant_token: str | None = None,
-    ) -> tuple[Path, dict[str, str]]:
+        allow_raw_agents: bool = False,
+        ttl_seconds: int = 3600,
+        now: datetime | None = None,
+    ) -> tuple[Path, Path, dict[str, str]]:
+        req_project = (root / "requesting").resolve()
+        req_project.mkdir(parents=True, exist_ok=True)
         work_dir = (root / "worktree").resolve()
         run_dir = work_dir / ".moru" / "runs" / run_id
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -281,28 +297,42 @@ class RawAgentsGrantTests(unittest.TestCase):
             "runtime": "codex",
             "rebind": rebind,
         }
+        (run_dir / "sub-run-binding.json").write_text(json.dumps(marker), encoding="utf-8")
         env: dict[str, str] = {
             "MORU_HARNESS_MODE": "injected",
             "MORU_SUB_RUN_EVIDENCE": str(evidence),
             "MORU_CORE_RUN_ID": run_id,
             "MORU_SUB_RUN_SESSION_ID": placeholder,
+            "MORU_HQ_REQUESTING_PROJECT": str(req_project),
+            "MORU_HQ_ATTEMPT_RUN_ID": hq_run_id,
         }
-        if grant_token is not None:
-            marker["allowRawAgents"] = True
-            marker["rawAgentsGrantDigest"] = hashlib.sha256(grant_token.encode("ascii")).hexdigest()
-            env[RAW_AGENTS_GRANT_ENV] = grant_token
-        (run_dir / "sub-run-binding.json").write_text(json.dumps(marker), encoding="utf-8")
-        return work_dir, env
+        if allow_raw_agents:
+            info = write_raw_agents_grant(
+                requesting_project=req_project,
+                hq_run_id=hq_run_id,
+                core_run_id=run_id,
+                work_dir=work_dir,
+                runtime="codex",
+                session_id=placeholder,
+                rebind=rebind,
+                ttl_seconds=ttl_seconds,
+                now=now,
+            )
+            token = read_raw_agents_grant_token(Path(info["tokenPath"]), consume=True)
+            self.assertIsNotNone(token)
+            env[RAW_AGENTS_GRANT_ENV] = str(token)
+        return req_project, work_dir, env
 
     def test_raw_agents_grant_allows_raw_cli_for_bound_session_and_refuses_without_grant(self) -> None:
-        token = "b" * 64
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            work_dir, granted_env = self._make_bound_run(root, grant_token=token)
+            req_project, work_dir, granted_env = self._make_bound_run(root, allow_raw_agents=True)
+            grant_file = req_project / ".moru" / "hq" / "runs" / "hqrun-test-1" / GRANT_FILENAME
+            self.assertEqual(0o600, stat.S_IMODE(grant_file.stat().st_mode))
             script = work_dir / "bench.sh"
             script.write_text("#!/bin/sh\nCODEX_HOME=/tmp/clean codex exec 'bench'\n", encoding="utf-8")
 
-            # Allowed with owner-issued session-bound grant.
+            # Allowed with owner-issued HQ-side session-bound grant.
             for cmd in (
                 "CODEX_HOME=/tmp/clean codex exec 'bench'",
                 "claude -p 'bench'",
@@ -316,7 +346,7 @@ class RawAgentsGrantTests(unittest.TestCase):
                     )
 
             # Negative control: refused without the grant.
-            ungranted_dir, ungranted_env = self._make_bound_run(root / "no-grant", grant_token=None)
+            _, ungranted_dir, ungranted_env = self._make_bound_run(root / "no-grant", allow_raw_agents=False)
             reason = denial(
                 "Bash",
                 bash("CODEX_HOME=/tmp/clean codex exec 'bench'"),
@@ -327,41 +357,132 @@ class RawAgentsGrantTests(unittest.TestCase):
             self.assertIsNotNone(reason)
             self.assertIn("Moru launcher", reason)
 
-    def test_worker_cannot_self_grant_via_inline_env_or_worktree_file_edit(self) -> None:
+    def test_worker_forging_binding_file_in_worktree_is_still_refused(self) -> None:
         fake_token = "c" * 64
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            work_dir, ungranted_env = self._make_bound_run(root, grant_token=None)
+            _, work_dir, ungranted_env = self._make_bound_run(root, allow_raw_agents=False)
 
-            # 1. Worker edits sub-run-binding.json in its worktree to add allowRawAgents + digest.
+            # 1. Worker forges sub-run-binding.json in its own worktree with allowRawAgents + digest.
             marker_path = Path(ungranted_env["MORU_SUB_RUN_EVIDENCE"]).with_name("sub-run-binding.json")
             tampered = json.loads(marker_path.read_text(encoding="utf-8"))
             tampered["allowRawAgents"] = True
             tampered["rawAgentsGrantDigest"] = hashlib.sha256(fake_token.encode("ascii")).hexdigest()
             marker_path.write_text(json.dumps(tampered), encoding="utf-8")
 
-            # 2. Worker tries inline env prefix in Bash (hook environ still lacks MORU_RAW_AGENTS_GRANT).
-            for cmd in (
-                f"{RAW_AGENTS_GRANT_ENV}={fake_token} CODEX_HOME=/tmp/clean codex exec 'bench'",
-                f"env {RAW_AGENTS_GRANT_ENV}={fake_token} codex exec 'bench'",
-                "CODEX_HOME=/tmp/clean codex exec 'bench'",
-            ):
-                with self.subTest(self_grant=cmd):
-                    reason = denial("Bash", bash(cmd), ungranted_env, work_dir, session_id="sess-bound-1")
-                    self.assertIsNotNone(reason)
-                    self.assertIn("Moru launcher", reason)
+            # Even if the worker also had the forged token in env or inline, gate ignores worktree binding.
+            for env_variant in (ungranted_env, {**ungranted_env, RAW_AGENTS_GRANT_ENV: fake_token}):
+                for cmd in (
+                    f"{RAW_AGENTS_GRANT_ENV}={fake_token} CODEX_HOME=/tmp/clean codex exec 'bench'",
+                    f"env {RAW_AGENTS_GRANT_ENV}={fake_token} codex exec 'bench'",
+                    "CODEX_HOME=/tmp/clean codex exec 'bench'",
+                ):
+                    with self.subTest(self_grant=cmd, has_env_token=RAW_AGENTS_GRANT_ENV in env_variant):
+                        reason = denial("Bash", bash(cmd), env_variant, work_dir, session_id="sess-bound-1")
+                        self.assertIsNotNone(reason)
+                        self.assertIn("Moru launcher", reason)
 
-            # 3. Mismatched token in environ is also refused.
-            wrong_env = {**ungranted_env, RAW_AGENTS_GRANT_ENV: "d" * 64}
-            reason = denial("Bash", bash("codex exec 'bench'"), wrong_env, work_dir, session_id="sess-bound-1")
+            # 2. Worker forging a grant file inside its own worktree (.moru/hq/runs/...) is also refused.
+            forged_hq_dir = work_dir / ".moru" / "hq" / "runs" / "hqrun-forged"
+            forged_hq_dir.mkdir(parents=True, exist_ok=True)
+            forged_grant = forged_hq_dir / GRANT_FILENAME
+            now = datetime.now(timezone.utc)
+            forged_grant.write_text(json.dumps({
+                "schema": 1,
+                "hqRunId": "hqrun-forged",
+                "coreRunId": "a" * 32,
+                "requestingProject": str(work_dir),
+                "workDir": str(work_dir),
+                "runtime": "codex",
+                "rebind": False,
+                "sessionId": "sess-bound-1",
+                "placeholderSessionId": "sess-bound-1",
+                "tokenDigest": hashlib.sha256(fake_token.encode("ascii")).hexdigest(),
+                "issuedAt": now.isoformat().replace("+00:00", "Z"),
+                "expiresAt": (now + timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
+                "ttlSeconds": 3600,
+                "revoked": False,
+            }), encoding="utf-8")
+            os.chmod(forged_grant, 0o600)
+            forged_env = {
+                **ungranted_env,
+                "MORU_HQ_REQUESTING_PROJECT": str(work_dir),
+                "MORU_HQ_ATTEMPT_RUN_ID": "hqrun-forged",
+                RAW_AGENTS_GRANT_ENV: fake_token,
+            }
+            reason = denial("Bash", bash("codex exec 'bench'"), forged_env, work_dir, session_id="sess-bound-1")
             self.assertIsNotNone(reason)
             self.assertIn("Moru launcher", reason)
 
-    def test_other_sessions_and_other_checkouts_remain_refused(self) -> None:
-        token = "e" * 64
+            # 3. Non-0600 permissions on an HQ grant file are refused.
+            req_project, work_dir2, granted_env = self._make_bound_run(root / "perm", allow_raw_agents=True)
+            grant_file = req_project / ".moru" / "hq" / "runs" / "hqrun-test-1" / GRANT_FILENAME
+            os.chmod(grant_file, 0o644)
+            reason = denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir2, session_id="sess-bound-1")
+            self.assertIsNotNone(reason)
+            self.assertIn("Moru launcher", reason)
+
+    def test_grant_expires_after_ttl_and_revokes_on_finish_or_stop(self) -> None:
+        issued = datetime(2026, 12, 14, 1, 0, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            work_dir, granted_env = self._make_bound_run(root, grant_token=token)
+            req_project, work_dir, granted_env = self._make_bound_run(
+                root, allow_raw_agents=True, ttl_seconds=600, now=issued,
+            )
+            hq_run_dir = req_project / ".moru" / "hq" / "runs" / "hqrun-test-1"
+
+            # Valid before expiry.
+            self.assertTrue(
+                has_raw_agents_grant(granted_env, work_dir, "sess-bound-1", now=issued + timedelta(seconds=599))
+            )
+            # Refused at/after TTL expiry.
+            self.assertFalse(
+                has_raw_agents_grant(granted_env, work_dir, "sess-bound-1", now=issued + timedelta(seconds=600))
+            )
+
+            # Refused when HQ status.json reaches any terminal state or sessionClosed/continuedBy.
+            for bad_status in (
+                {"state": "done"},
+                {"state": "failed"},
+                {"state": "stopped"},
+                {"state": "running", "sessionClosed": True},
+                {"state": "running", "continuedBy": "hqrun-next"},
+            ):
+                with self.subTest(status=bad_status):
+                    (hq_run_dir / "status.json").write_text(json.dumps(bad_status), encoding="utf-8")
+                    self.assertFalse(
+                        has_raw_agents_grant(granted_env, work_dir, "sess-bound-1", now=issued + timedelta(seconds=10))
+                    )
+            (hq_run_dir / "status.json").write_text(json.dumps({"state": "running"}), encoding="utf-8")
+            self.assertTrue(
+                has_raw_agents_grant(granted_env, work_dir, "sess-bound-1", now=issued + timedelta(seconds=10))
+            )
+
+            # Refused when control.json requests stop.
+            (hq_run_dir / "control.json").write_text(json.dumps({"schema": 1, "action": "stop"}), encoding="utf-8")
+            self.assertFalse(
+                has_raw_agents_grant(granted_env, work_dir, "sess-bound-1", now=issued + timedelta(seconds=10))
+            )
+            (hq_run_dir / "control.json").unlink()
+
+            # Refused when Moru Core finish.json exists.
+            finish_path = work_dir / ".moru" / "runs" / ("a" * 32) / "finish.json"
+            finish_path.write_text("{}", encoding="utf-8")
+            self.assertFalse(
+                has_raw_agents_grant(granted_env, work_dir, "sess-bound-1", now=issued + timedelta(seconds=10))
+            )
+            finish_path.unlink()
+
+            # Refused after explicit revocation.
+            self.assertTrue(revoke_raw_agents_grant(req_project, "hqrun-test-1", reason="run_finished"))
+            self.assertFalse(
+                has_raw_agents_grant(granted_env, work_dir, "sess-bound-1", now=issued + timedelta(seconds=10))
+            )
+
+    def test_other_sessions_and_other_checkouts_remain_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _, work_dir, granted_env = self._make_bound_run(root, allow_raw_agents=True)
             other_dir = (root / "other-checkout").resolve()
             other_dir.mkdir()
 
@@ -380,44 +501,42 @@ class RawAgentsGrantTests(unittest.TestCase):
             self.assertIsNotNone(reason)
             self.assertIn("Moru launcher", reason)
 
-    def test_rebind_placeholder_allows_first_call_and_locks_out_other_sessions_after_claim(self) -> None:
-        token = "f" * 64
+    def test_rebind_placeholder_closes_pre_rebind_window_via_atomic_session_claim(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            work_dir, granted_env = self._make_bound_run(
-                root, session_id="placeholder-1", placeholder="placeholder-1", rebind=True, grant_token=token,
+            req_project, work_dir, granted_env = self._make_bound_run(
+                root, session_id="placeholder-1", placeholder="placeholder-1", rebind=True, allow_raw_agents=True,
             )
-            # Before first rebind claim, the fresh runtime session may run raw CLI.
-            self.assertIsNone(
-                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="real-session-A")
-            )
+            claim_file = req_project / ".moru" / "hq" / "runs" / "hqrun-test-1" / SESSION_CLAIM_FILENAME
 
-            # After rebind claims the run for real-session-A, only real-session-A is allowed.
-            evidence = Path(granted_env["MORU_SUB_RUN_EVIDENCE"])
-            payload = json.loads(evidence.read_text(encoding="utf-8"))
-            payload["runtime_session"]["session_id"] = "real-session-A"
-            evidence.write_text(json.dumps(payload), encoding="utf-8")
-            evidence.with_name("sub-run-rebind.claim").write_text(
-                json.dumps({"sessionId": "real-session-A"}), encoding="utf-8"
-            )
-
-            self.assertIsNone(
-                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="real-session-A")
-            )
-            self.assertIn(
-                "Moru launcher",
-                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="real-session-B"),
-            )
+            # Placeholder itself is refused even before any real session claims the grant.
             self.assertIn(
                 "Moru launcher",
                 denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="placeholder-1"),
             )
+            self.assertFalse(claim_file.exists())
+
+            # First real session call succeeds and immediately claims the HQ-side 0600 session pin.
+            self.assertIsNone(
+                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="real-session-A")
+            )
+            self.assertTrue(claim_file.is_file())
+            self.assertEqual(0o600, stat.S_IMODE(claim_file.stat().st_mode))
+
+            # Immediately afterwards—even before sub-run-rebind.claim exists—another session is refused.
+            self.assertIn(
+                "Moru launcher",
+                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="real-session-B"),
+            )
+            # Claiming session continues to pass.
+            self.assertIsNone(
+                denial("Bash", bash("codex exec 'bench'"), granted_env, work_dir, session_id="real-session-A")
+            )
 
     def test_raw_agents_grant_keeps_moru_allow_background_agents_behavior_unchanged(self) -> None:
-        token = "1" * 64
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            work_dir, granted_env = self._make_bound_run(root, grant_token=token)
+            _, work_dir, granted_env = self._make_bound_run(root, allow_raw_agents=True)
             app_env = {**granted_env, **MORU}
 
             # Foreground raw CLI is allowed by the raw-agents grant.
@@ -445,10 +564,9 @@ class RawAgentsGrantTests(unittest.TestCase):
             )
 
     def test_pretool_gate_forwards_session_id_to_raw_agents_grant_check(self) -> None:
-        token = "2" * 64
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            work_dir, granted_env = self._make_bound_run(root, grant_token=token)
+            _, work_dir, granted_env = self._make_bound_run(root, allow_raw_agents=True)
             base = {
                 **granted_env,
                 "MORU_PRETOOL_RUNTIME": "codex",

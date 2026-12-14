@@ -11,11 +11,9 @@ Verification: PYTHONPATH=tests:scripts python3 -m unittest tests/test_agent_sub_
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import re
-import secrets
 import subprocess
 import sys
 import uuid
@@ -160,7 +158,7 @@ def prepare_sub_run_preflight(
     session_id: str | None = None, requested_effect: str | None = None, approved_effect: str | None = None,
     command: str | None = None, intent: str | None = None, target_summary: str | None = None,
     base_env: dict[str, str] | None = None, rebind_to_runtime_session: bool = False,
-    allow_raw_agents: bool = False,
+    allow_raw_agents: bool = False, raw_agents_ttl_seconds: int | None = None,
 ) -> dict[str, Any]:
     """Start a session-bound Moru run for an HQ sub run and return worker env + prompt.
 
@@ -220,11 +218,25 @@ def prepare_sub_run_preflight(
 
     from agent_sub_run_rebind import write_binding_marker
 
-    grant_token = secrets.token_hex(32) if allow_raw_agents else None
-    grant_digest = hashlib.sha256(grant_token.encode("ascii")).hexdigest() if grant_token else None
     write_binding_marker(resolved_evidence, placeholder=bound_session_id, work_dir=resolved_work,
-                         runtime=moru_runtime, rebind=bool(rebind_to_runtime_session),
-                         raw_agents_grant_digest=grant_digest)
+                         runtime=moru_runtime, rebind=bool(rebind_to_runtime_session))
+    grant_info: dict[str, Any] | None = None
+    if allow_raw_agents:
+        if not hq_run_id:
+            raise ValueError("allow_raw_agents requires --hq-run-id")
+        from agent_raw_agents_grant import DEFAULT_TTL_SECONDS, write_raw_agents_grant
+
+        ttl = DEFAULT_TTL_SECONDS if raw_agents_ttl_seconds is None else raw_agents_ttl_seconds
+        grant_info = write_raw_agents_grant(
+            requesting_project=resolved_req_project,
+            hq_run_id=hq_run_id,
+            core_run_id=core_run_id,
+            work_dir=resolved_work,
+            runtime=moru_runtime,
+            session_id=bound_session_id,
+            rebind=bool(rebind_to_runtime_session),
+            ttl_seconds=ttl,
+        )
     worker_env = {
         "MORU_SUB_RUN_EVIDENCE": str(resolved_evidence),
         "MORU_CORE_RUN_ID": core_run_id,
@@ -233,8 +245,8 @@ def prepare_sub_run_preflight(
         "MORU_HQ_TARGET_REPO": str(resolved_target),
         "MORU_HQ_APPROVED_EFFECT": app_eff,
     }
-    if grant_token:
-        worker_env["MORU_RAW_AGENTS_GRANT"] = grant_token
+    if hq_run_id:
+        worker_env["MORU_HQ_ATTEMPT_RUN_ID"] = hq_run_id
     handoff: dict[str, Any] = {
         "rebind": bool(rebind_to_runtime_session),
         "coreRunId": core_run_id, "evidencePath": str(resolved_evidence),
@@ -244,8 +256,11 @@ def prepare_sub_run_preflight(
         "requestedEffect": req_eff, "approvedEffect": app_eff,
         "env": worker_env,
     }
-    if grant_token:
+    if grant_info:
         handoff["allowRawAgents"] = True
+        handoff["rawAgentsGrantPath"] = grant_info["grantPath"]
+        handoff["rawAgentsGrantTokenFile"] = grant_info["tokenPath"]
+        handoff["rawAgentsGrantExpiresAt"] = grant_info["expiresAt"]
     handoff["prompt"] = format_worker_prompt(prompt, handoff)
     return handoff
 
@@ -265,6 +280,8 @@ def main(argv: list[str] | None = None) -> int:
                                          "help": "--session-id is a placeholder; the worker's first hook rebinds once"}),
         ("--allow-raw-agents", {"action": "store_true",
                                 "help": "bind an owner-approved per-request raw-agent CLI grant to this sub run"}),
+        ("--raw-agents-ttl-seconds", {"type": int,
+                                      "help": "bounded TTL in seconds for --allow-raw-agents (default 14400, max 86400)"}),
     ):
         parser.add_argument(flag, **kw)
     args = parser.parse_args(argv)
@@ -278,6 +295,7 @@ def main(argv: list[str] | None = None) -> int:
             command=args.command, intent=args.intent, target_summary=args.target_summary,
             rebind_to_runtime_session=args.rebind_to_runtime_session,
             allow_raw_agents=args.allow_raw_agents,
+            raw_agents_ttl_seconds=args.raw_agents_ttl_seconds,
         )
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub-run preflight failed: {error}", file=sys.stderr)

@@ -292,36 +292,70 @@ class SubRunPreflightTests(unittest.TestCase):
                 approved_effect="git_write",
             )
 
-    def test_prepare_sub_run_preflight_binds_raw_agents_grant_and_strips_inherited_grant(self):
-        from scripts.moru_visible_workers import denial as visible_denial
+    def test_prepare_sub_run_preflight_binds_hq_raw_agents_grant_without_stdout_token_exposure(self):
+        import io
+        import stat
+        from contextlib import redirect_stdout
+        from scripts.agent_raw_agents_grant import read_raw_agents_grant_token
+        from scripts.moru_visible_workers import RAW_AGENTS_GRANT_ENV, denial as visible_denial
 
-        handoff = preflight.prepare_sub_run_preflight(
-            requesting_project=self.requesting,
-            target_repo=self.target,
-            work_dir=self.work_dir,
-            rules=ROOT,
-            runtime="codex",
-            prompt="Run plain codex exec benchmark.",
-            isolation="worktree",
-            req_id=self.req_id,
-            hq_run_id="hqrun-raw-1",
-            session_id="sub-sess-raw-1",
-            allow_raw_agents=True,
-        )
+        brief_file = self.requesting.parent / "brief-raw.txt"
+        brief_file.write_text("Run plain codex exec benchmark.", encoding="utf-8")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = preflight.main([
+                "--requesting-project", str(self.requesting),
+                "--target", str(self.target),
+                "--work-dir", str(self.work_dir),
+                "--rules", str(ROOT),
+                "--runtime", "codex",
+                "--isolation", "worktree",
+                "--req-id", self.req_id,
+                "--hq-run-id", "hqrun-raw-1",
+                "--session-id", "sub-sess-raw-1",
+                "--brief-file", str(brief_file),
+                "--allow-raw-agents",
+            ])
+        self.assertEqual(0, rc)
+        raw_stdout = buf.getvalue()
+        handoff = json.loads(raw_stdout)
+
         self.assertTrue(handoff.get("allowRawAgents"))
-        token = handoff["env"].get("MORU_RAW_AGENTS_GRANT", "")
+        self.assertNotIn(RAW_AGENTS_GRANT_ENV, handoff["env"])
+        self.assertEqual("hqrun-raw-1", handoff["env"].get("MORU_HQ_ATTEMPT_RUN_ID"))
+
+        grant_path = Path(handoff["rawAgentsGrantPath"])
+        token_path = Path(handoff["rawAgentsGrantTokenFile"])
+        self.assertTrue(grant_path.is_file())
+        self.assertTrue(token_path.is_file())
+        self.assertEqual(0o600, stat.S_IMODE(grant_path.stat().st_mode))
+        self.assertEqual(0o600, stat.S_IMODE(token_path.stat().st_mode))
+        # Both files live under requesting_project HQ state, outside work_dir.
+        self.assertIn((self.requesting / ".moru" / "hq" / "runs" / "hqrun-raw-1").resolve(), grant_path.parents)
+        self.assertNotIn(self.work_dir.resolve(), grant_path.parents)
+        self.assertNotIn(self.work_dir.resolve(), token_path.parents)
+
+        # Raw token is never emitted on preflight stdout JSON or in the handoff prompt.
+        token = read_raw_agents_grant_token(token_path, consume=True)
+        self.assertIsNotNone(token)
         self.assertEqual(64, len(token))
+        self.assertFalse(token_path.exists())
+        self.assertNotIn(token, raw_stdout)
         self.assertNotIn(token, handoff["prompt"])
         self.assertIn("Raw agent CLIs: allowed for this run", handoff["prompt"])
 
+        # Grant record holds only digest, and worktree sub-run-binding.json carries no grant fields.
+        grant_record = json.loads(grant_path.read_text(encoding="utf-8"))
+        self.assertEqual(hashlib.sha256(token.encode("ascii")).hexdigest(), grant_record.get("tokenDigest"))
+        self.assertNotIn(token, grant_path.read_text(encoding="utf-8"))
         marker = json.loads(
             Path(handoff["evidencePath"]).with_name("sub-run-binding.json").read_text(encoding="utf-8")
         )
-        self.assertTrue(marker.get("allowRawAgents"))
-        self.assertEqual(hashlib.sha256(token.encode("ascii")).hexdigest(), marker.get("rawAgentsGrantDigest"))
+        self.assertNotIn("allowRawAgents", marker)
+        self.assertNotIn("rawAgentsGrantDigest", marker)
 
         # End-to-end check against moru_visible_workers.denial: granted session passes, other session fails.
-        harness_env = {**handoff["env"], "MORU_HARNESS_MODE": "injected"}
+        harness_env = {**handoff["env"], RAW_AGENTS_GRANT_ENV: token, "MORU_HARNESS_MODE": "injected"}
         self.assertIsNone(
             visible_denial(
                 "Bash", {"command": "CODEX_HOME=/tmp/clean codex exec 'bench'"},
@@ -352,12 +386,24 @@ class SubRunPreflightTests(unittest.TestCase):
             allow_raw_agents=False,
         )
         self.assertNotIn("allowRawAgents", plain)
+        self.assertNotIn("rawAgentsGrantTokenFile", plain)
         self.assertNotIn("MORU_RAW_AGENTS_GRANT", plain["env"])
-        plain_marker = json.loads(
-            Path(plain["evidencePath"]).with_name("sub-run-binding.json").read_text(encoding="utf-8")
-        )
-        self.assertNotIn("allowRawAgents", plain_marker)
-        self.assertNotIn("rawAgentsGrantDigest", plain_marker)
+        self.assertFalse((self.requesting / ".moru" / "hq" / "runs" / "hqrun-raw-2" / "raw-agents-grant.json").exists())
+
+        # Negative control: allow_raw_agents without hq_run_id is refused.
+        with self.assertRaisesRegex(ValueError, "hq-run-id"):
+            preflight.prepare_sub_run_preflight(
+                requesting_project=self.requesting,
+                target_repo=self.target,
+                work_dir=self.work_dir,
+                rules=ROOT,
+                runtime="codex",
+                prompt="Missing hq_run_id.",
+                isolation="worktree",
+                req_id=self.req_id,
+                session_id="sub-sess-raw-3",
+                allow_raw_agents=True,
+            )
 
 
 if __name__ == "__main__":

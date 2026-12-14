@@ -17,19 +17,16 @@ MORU_ALLOW_BACKGROUND_AGENTS=1 lifts the rule for a run the user asked to keep h
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import json
-import os
 import re
-import stat
 from collections.abc import Mapping
 from pathlib import Path
 
 try:
+    from agent_raw_agents_grant import RAW_AGENTS_GRANT_ENV, has_raw_agents_grant
     from support.native_probe_transport import NativeProbe
     from claude_bash_syntax import without_passive_heredocs
 except ImportError:
+    from scripts.agent_raw_agents_grant import RAW_AGENTS_GRANT_ENV, has_raw_agents_grant
     from scripts.support.native_probe_transport import NativeProbe
     from scripts.claude_bash_syntax import without_passive_heredocs
 
@@ -74,18 +71,6 @@ _SCRIPT_RUN = re.compile(
 )
 _SCRIPT_READ_LIMIT = 64 * 1024
 _SHELL_SCRIPT = re.compile(r"(?:^|[\s;(&|/])(?:ba|z|da)?sh\b(?:\s+-[a-z]*c\b|\s*<<|\s*$)|\|\s*(?:ba|z|da)?sh\b")
-RAW_AGENTS_GRANT_ENV = "MORU_RAW_AGENTS_GRANT"
-_GRANT_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
-_GRANT_MAX_BYTES = 256 * 1024
-_SESSION_ENV_KEYS = (
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_SESSION_ID",
-    "CODEX_THREAD_ID",
-    "ANTIGRAVITY_CONVERSATION_ID",
-    "AGY_CONVERSATION_ID",
-    "GROK_SESSION_ID",
-    "MORU_SESSION_ID",
-)
 
 
 def _shell_text(command: str) -> str:
@@ -163,113 +148,6 @@ def applies(environ: Mapping[str, str]) -> bool:
             and environ.get("MORU_ALLOW_BACKGROUND_AGENTS") != "1")
 
 
-def _read_no_symlink_under(base: Path, *parts: str) -> dict | None:
-    """Read a bounded JSON dict under ``base`` without following symlinks on any relative component."""
-
-    current = base
-    for part in parts[:-1]:
-        current = current / part
-        try:
-            if not stat.S_ISDIR(os.lstat(current).st_mode):
-                return None
-        except OSError:
-            return None
-    target = current / parts[-1]
-    try:
-        fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _GRANT_MAX_BYTES:
-            return None
-        data = json.loads(os.read(fd, _GRANT_MAX_BYTES + 1).decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
-    finally:
-        os.close(fd)
-    return data if isinstance(data, dict) else None
-
-
-def _current_session_id(environ: Mapping[str, str], session_id: str | None) -> str:
-    explicit = str(session_id or "").strip()
-    if explicit:
-        return explicit
-    for key in _SESSION_ENV_KEYS:
-        value = str(environ.get(key) or "").strip()
-        if value:
-            return value
-    return ""
-
-
-def _has_raw_agents_grant(
-    environ: Mapping[str, str], working_dir: Path, session_id: str | None = None
-) -> bool:
-    """True only when this session's bound sub-run evidence carries an owner-issued raw-agents grant."""
-
-    token = str(environ.get(RAW_AGENTS_GRANT_ENV) or "").strip()
-    raw_evidence = str(environ.get("MORU_SUB_RUN_EVIDENCE") or "").strip()
-    placeholder = str(environ.get("MORU_SUB_RUN_SESSION_ID") or "").strip()
-    current_sid = _current_session_id(environ, session_id)
-    if not (_GRANT_HEX_RE.fullmatch(token) and raw_evidence and placeholder and current_sid):
-        return False
-    evidence_input = Path(raw_evidence)
-    if not evidence_input.is_absolute():
-        return False
-    evidence = evidence_input.resolve()
-    if (
-        evidence.name != "preflight.json"
-        or len(evidence.parents) < 4
-        or evidence.parent.parent.name != "runs"
-        or evidence.parent.parent.parent.name != ".moru"
-    ):
-        return False
-    run_id = evidence.parent.name
-    core_run_id = str(environ.get("MORU_CORE_RUN_ID") or "").strip()
-    if core_run_id and core_run_id != run_id:
-        return False
-    project = evidence.parent.parent.parent.parent.resolve()
-    here = working_dir.resolve()
-    if here != project and project not in here.parents:
-        return False
-    marker = _read_no_symlink_under(project, ".moru", "runs", run_id, "sub-run-binding.json")
-    if not marker or marker.get("schema") != 1 or marker.get("allowRawAgents") is not True:
-        return False
-    expected_digest = str(marker.get("rawAgentsGrantDigest") or "")
-    if not _GRANT_HEX_RE.fullmatch(expected_digest):
-        return False
-    actual_digest = hashlib.sha256(token.encode("ascii")).hexdigest()
-    if not hmac.compare_digest(actual_digest, expected_digest):
-        return False
-    if marker.get("placeholderSessionId") != placeholder:
-        return False
-    if Path(str(marker.get("workDir") or "/nonexistent")).resolve() != project:
-        return False
-    payload = _read_no_symlink_under(project, ".moru", "runs", run_id, "preflight.json")
-    if not payload or payload.get("agent_run_id") != run_id:
-        return False
-    if Path(str(payload.get("project") or "/nonexistent")).resolve() != project:
-        return False
-    bound = payload.get("runtime_session")
-    bound_sid = str(bound.get("session_id") or "").strip() if isinstance(bound, dict) else ""
-    if not bound_sid:
-        return False
-    claim_path = project / ".moru" / "runs" / run_id / "sub-run-rebind.claim"
-    if bound_sid == current_sid:
-        if claim_path.exists() or claim_path.is_symlink():
-            claim = _read_no_symlink_under(project, ".moru", "runs", run_id, "sub-run-rebind.claim")
-            if not claim or claim.get("sessionId") != current_sid:
-                return False
-        return True
-    # Before a fresh Codex/AGY/Grok sub run's first rebind, preflight still holds the placeholder.
-    return (
-        marker.get("rebind") is True
-        and bound_sid == placeholder
-        and not claim_path.exists()
-        and not claim_path.is_symlink()
-    )
-
-
 def denial(
     tool_name: str,
     tool_input: Mapping[str, object],
@@ -284,7 +162,7 @@ def denial(
     command = _shell_text(str(tool_input.get("command") or "")) if tool_name == "Bash" else ""
     if command and environ.get("MORU_HARNESS_MODE") == "injected" and (
         _raw_agent_command(command) or _scripts_run_agents(command, working_dir, _RAW_AGENT)
-    ) and not _has_raw_agents_grant(environ, working_dir, session_id):
+    ) and not has_raw_agents_grant(environ, working_dir, session_id):
         return (
             "Start the agent through the Moru launcher in the target checkout: "
             "`moru <claude|codex|agy|grok> --harness -- <runtime args>`. "
