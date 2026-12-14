@@ -74,12 +74,10 @@ Do not infer performance on these hosts from the local Mac benchmark.
 
 ## Release version contract
 
-Native release trains use weekly CalVer `vYY.WW.N` on the Korean Gregorian
-calendar, with Monday as the first weekday, one minimum day in the first week,
-and `Asia/Seoul` as the release timezone. The week containing January 1 starts
-the week-year. `N` starts at zero each week and counts published release trains;
-unpublished build attempts do not advance it. Local publication uses this
-explicit calendar rather than a CI runner's locale or timezone. The release-note
+Native release trains use weekly CalVer `vYY.WW.N`: the ISO 8601 week-year and
+week computed in `Asia/Seoul`, with `N` starting at zero each week and counting
+published release trains; unpublished build attempts do not advance it. Local
+publication pins this timezone rather than a CI runner's. The release-note
 title carries the exact tag, which must identify the verified build source.
 
 ## Install after updating source

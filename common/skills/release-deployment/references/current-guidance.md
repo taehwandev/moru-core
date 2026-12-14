@@ -84,9 +84,10 @@ Keep a documented scheme per artifact, following the canonical versioning card:
 - SemVer for compatibility-sensitive libraries, APIs, SDKs, generated clients,
   plugins, or packages.
 - Weekly CalVer `YY.WW.N` for app display versions, date-based release tags and
-  operational artifacts: two-digit year, country-configured week, and release
-  count starting at `0`. Use the configured country calendar and timezone, with the same
-  settings in local tools and CI, as defined by the release versioning card.
+  operational artifacts: two-digit ISO week-year, two-digit ISO week computed
+  automatically (`Asia/Seoul` unless the repo pins another timezone), and a
+  release count starting at `0` each week, as defined by the release versioning
+  card.
 - Preserve existing monthly or one-based published versions as historical
   records. An approved migration documents ordering and update-client behavior;
   new app and date-based release contracts use the weekly scheme.

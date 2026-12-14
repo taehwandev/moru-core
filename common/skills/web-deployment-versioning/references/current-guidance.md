@@ -85,11 +85,10 @@ separate product release.
    the deployment ids included in that release train when the repo supports it.
 7. Keep cache, service-worker, browser-storage, API, and feature-flag schema
    versions separate from the public release version.
-8. Document the repo-local contract: version scheme, deploy id format, country
-   calendar and timezone, reset rule, tag policy, metadata location, rollback
-   lookup, and release-note rule. Weekly CalVer follows the configured country's
-   week rules and starts the release count at `0`; pin the same settings in
-   local tools and CI according to the release versioning card.
+8. Document the repo-local contract: version scheme, deploy id format,
+   timezone, tag policy, metadata location, rollback lookup, and release-note
+   rule. Weekly CalVer uses the automatic ISO week and starts the release count
+   at `0` each week, as defined by the release versioning card.
 
 ## Common Rationalizations
 
@@ -136,8 +135,7 @@ separate product release.
 - The version would collide with an existing tag, release note, artifact, or
   deployment record.
 - A weekly public release version uses a four-digit year, substitutes a month
-  for the configured week, has a negative deployment count, or skips `.0` for
-  the first release of a week.
+  for the ISO week, or skips `.0` for the first release of a week.
 - Rollback or support lookup cannot map a running site to source revision and
   artifact.
 - A cache, service worker, browser storage, API, or migration change needs a
