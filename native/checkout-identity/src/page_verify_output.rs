@@ -299,7 +299,14 @@ mod tests {
         let notice = |rows: &Value| probe(&json!({"mode":"retry","rows":rows})).unwrap();
         assert_eq!(notice(&rows)["observer"], "observer failed: timeout");
         rows[0]["verdict"] = json!("fail");
+        // Blocking feedback needs a claim on every reported failure.
+        assert!(probe(&json!({"mode":"retry","rows":rows})).is_none());
+        rows[1]["claim"] = json!("responds");
         assert_eq!(notice(&rows)["observer"], "");
+        assert!(notice(&rows)["feedback"]
+            .as_str()
+            .unwrap()
+            .contains("responds"));
         assert!(notice(&rows)["feedback"]
             .as_str()
             .unwrap()
