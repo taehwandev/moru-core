@@ -128,7 +128,8 @@ class PublicationAdmission:
                 if not reviewed_local_unit_matches(project.resolve(), scope['paths'], scope['inputs']):
                     return 'project_changed'
             elif receipt['project_content'] != PublicationAdmission._capture(project.resolve()):
-                if scoped_hashes:
+                # Only a local Git operation can reuse partial review coverage.
+                if required_effect == 'git_write' and scoped_hashes:
                     from agent_incremental_finish import verify_incremental_scope
                     if not verify_incremental_scope(project.resolve(), scoped_hashes).valid:
                         return 'project_changed'

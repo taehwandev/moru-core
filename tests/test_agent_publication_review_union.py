@@ -302,6 +302,8 @@ class PublicationReviewUnionTests(unittest.TestCase):
         self.assertFalse(PublicationAdmission.allows(self.project, self.evidence, "external_write"))
         self.git("add", "unrelated.kt")
         self.assertFalse(PublicationAdmission.allows(self.project, self.evidence, "git_write"))
+        self.assertEqual(PublicationAdmission.refusal(self.project, self.evidence, "external_write"),
+                         "project_changed")
 
 
 if __name__ == "__main__":
