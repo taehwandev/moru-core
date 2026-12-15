@@ -10,6 +10,7 @@ from agent_skill_history import SkillHistory
 from agent_skill_state import CANDIDATE_ID_RE, observation_candidate_ids
 from agent_state_lock import state_lock
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 
 
 DEFAULT_REVIEW_THRESHOLD = 2
@@ -118,7 +119,7 @@ def _drop_spent_drafts(
     to read the proposal it was reviewed against.
     """
 
-    draft_paths = list((root / "skill-learning" / "drafts").glob("*.json"))
+    draft_paths = ordered_paths(root / "skill-learning" / "drafts", "*.json")
     if not draft_paths:
         return 0
     live_candidates = set(counts) if counts is not None else {

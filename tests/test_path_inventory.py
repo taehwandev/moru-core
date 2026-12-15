@@ -96,6 +96,49 @@ class RecursiveInventoryTests(unittest.TestCase):
             self.assertEqual(request_stems(self.root, "subreq-"), ["subreq-a"])
             self.assertEqual(request_stems(self.root, "subreq-"), ["subreq-a"])
 
+    def test_staged_count_accepts_only_bounded_integer_and_falls_back_on_links(self):
+        from agent_skill_state import json_count
+
+        (self.root / "real.json").touch()
+        (self.root / "folder.json").mkdir()
+        (self.root / "link.json").symlink_to("real.json")
+        with patch("support.path_inventory._eligible", return_value=True), patch.object(
+            NativeProbe, "request", side_effect=[
+                {"count": 7}, {"count": True}, {"count": -1}, {"count": 32769}, None,
+            ]
+        ) as query:
+            self.assertEqual(json_count(self.root), 7)
+            self.assertEqual(query.call_args.args[2]["projection"], "json_file_count")
+            for _ in range(4):
+                self.assertEqual(json_count(self.root), 2)
+
+    def test_review_files_fall_back_to_is_file_for_linked_siblings(self):
+        from support.path_inventory import regular_files
+
+        (self.root / "one.rs").touch()
+        (self.root / "dir.rs").mkdir()
+        (self.root / "two.rs").symlink_to("one.rs")
+        with patch("support.path_inventory._eligible", return_value=True), patch.object(
+            NativeProbe, "request", side_effect=[{"paths": ["sample.rs"], "count": 1}, None]
+        ):
+            self.assertEqual(regular_files(self.root), [self.root / "sample.rs"])
+            self.assertEqual(sorted(p.name for p in regular_files(self.root)), ["one.rs", "two.rs"])
+
+    def test_static_page_fingerprint_keeps_the_root_and_source_passes(self):
+        from page_verify.verify_evidence import project_fingerprint
+
+        (self.root / "index.html").write_bytes(b"page")
+        (self.root / "src").mkdir()
+        (self.root / "src/a.js").write_bytes(b"script")
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = project_fingerprint(self.root)
+        with patch.object(NativeProbe, "request", side_effect=[
+            {"paths": ["index.html", "src/a.js"], "count": 2}, {"paths": ["a.js"], "count": 1},
+        ]) as query:
+            self.assertEqual(project_fingerprint(self.root), expected)
+            self.assertEqual([call.args[2]["root"] for call in query.call_args_list],
+                             [str(self.root), str(self.root / "src")])
+
     def test_relative_path_and_small_flat_directory_do_not_spawn(self):
         with patch.object(NativeProbe, "request") as probe:
             self.assertEqual(ordered_paths(Path("no-such-folder"), "*.json"), [])

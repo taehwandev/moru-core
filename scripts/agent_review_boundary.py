@@ -8,6 +8,7 @@ from typing import Any
 
 from agent_review_purpose import ROLE_PATTERNS, role_for_name
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import regular_files
 
 
 CommandRunner = Callable[[list[str], Path], dict[str, Any]]
@@ -102,7 +103,7 @@ def boundary_reasons(
 ) -> list[str]:
     missing_in_head = package_missing_in_head(project, parent, run_command)
     added_names = [path.stem for path in added]
-    sibling_names = [path.stem for path in (project / parent).iterdir() if path.is_file()]
+    sibling_names = [path.stem for path in regular_files(project / parent)]
     native = NativeProbe.request("--completion-probe", "structure-boundary-reasons", {
         "missing_in_head": missing_in_head, "added": added_names,
         "siblings": sibling_names, "rules": ROLE_PATTERNS,

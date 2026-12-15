@@ -25,6 +25,7 @@ from workflow_common import (
     RESUME_SCOPE,
 )
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 from support.stage_timing import stage
 
 SCHEMA_VERSION = 1
@@ -238,7 +239,7 @@ def _summary_parts(path: Path, record_request: dict | None) -> tuple[dict[str, A
     records: list[dict[str, Any]] = []
     now = datetime.now(timezone.utc)
     if path.exists():
-        for lesson_path in sorted(path.glob("*.json")):
+        for lesson_path in ordered_paths(path, "*.json"):
             try:
                 lesson = json.loads(lesson_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):

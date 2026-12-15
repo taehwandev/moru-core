@@ -18,6 +18,7 @@ from agent_lesson_files import (
     update_index as _update_index,
 )
 from agent_state_lock import state_lock
+from support.path_inventory import ordered_paths
 
 
 OCCURRENCE_KEY_HISTORY_LIMIT = 20
@@ -52,7 +53,7 @@ def promote_repaired_candidates(
         return {"promoted": [], "reason": "no_candidates"}
 
     promoted: list[str] = []
-    paths = sorted(inbox.glob("*.json"))
+    paths = ordered_paths(inbox, "*.json")
     selected = native_repair_matches(root, paths, occurrence_key)
     for index, path in enumerate(paths):
         if selected is not None and index not in selected:

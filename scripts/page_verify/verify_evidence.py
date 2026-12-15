@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 
 HERE = Path(__file__).resolve().parent
 
@@ -97,7 +98,10 @@ def project_fingerprint(project: Path) -> str:
     for root in roots:
         if not root.is_dir():
             continue
-        for path in sorted(root.rglob("*")):
+        # The full fingerprint probe only covers projects with a separate build folder.
+        paths = (ordered_paths(root, "*", recursive=True) if dist is None or dist == project
+                 else sorted(root.rglob("*")))
+        for path in paths:
             if path.is_file() and path.stat().st_size < 4_000_000:
                 digest.update(str(path.relative_to(project)).encode())
                 digest.update(path.read_bytes())

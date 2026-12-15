@@ -31,6 +31,7 @@ from agent_skill_state import (
 )
 from agent_skill_draft import draft_binding
 from agent_state_lock import state_lock
+from support.path_inventory import ordered_paths
 
 
 MAX_STAGED = 100
@@ -127,7 +128,7 @@ def _observation_for_occurrence(root: Path, occurrence_key: str) -> dict[str, An
     directory = root / _observation_dir()
     if not directory.is_dir():
         return None
-    paths = sorted(directory.glob("*.json"))
+    paths = ordered_paths(directory, "*.json")
     first = SkillHistory.selected("skill-history-first", paths, occurrence_key)
     if first == []:
         return None

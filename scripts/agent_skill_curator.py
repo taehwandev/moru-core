@@ -32,6 +32,7 @@ from agent_skill_state import (
 )
 from agent_state_lock import state_lock
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 
 
 MAX_CURATED_GROUPS = 100
@@ -427,7 +428,7 @@ def _python_candidates(groups, threshold):
 
 def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str, Any]:
     threshold = max(1, int(min_occurrences))
-    paths = sorted((root / observation_dir()).glob("*.json"))
+    paths = ordered_paths(root / observation_dir(), "*.json")
     batch = _native_groups(paths, threshold)
     if batch is not None:
         prepared, queue_count = batch

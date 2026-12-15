@@ -11,6 +11,7 @@ from typing import Any
 
 from agent_execution_capsule_state import atomic_write_json, is_sha256
 from agent_skill_history import SkillHistory
+from support.path_inventory import json_file_count
 from agent_skill_catalog import (
     LEGACY_FEEDBACK_SIGNAL_MAPPING_VERSION,
     normalize_feedback_signal,
@@ -247,4 +248,4 @@ def read_json(path: Path) -> dict[str, Any]:
 
 
 def json_count(path: Path) -> int:
-    return sum(1 for item in path.glob("*.json") if item.is_file()) if path.exists() else 0
+    return json_file_count(path)

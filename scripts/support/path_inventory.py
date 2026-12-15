@@ -57,14 +57,35 @@ def _utf8(name: str) -> bool:
         return False
 
 
+def _flat_projection(root: Path, pattern: str, projection: str):
+    if not _eligible(root, False):
+        return None
+    return NativeProbe.request("--workflow-query-probe", "path-inventory", {
+        "root": str(root), "patterns": [pattern], "recursive": False,
+        "exclude": [], "projection": projection,
+    })
+
+
+def regular_files(root: Path) -> list[Path]:
+    """Read only the direct file siblings of a reviewed file."""
+    result = _flat_projection(root, "*", "regular_files")
+    paths = _checked(root, result, ("*",), False, frozenset())
+    return paths if paths is not None else [item for item in root.iterdir() if item.is_file()]
+
+
+def json_file_count(root: Path) -> int:
+    result = _flat_projection(root, "*.json", "json_file_count")
+    if (type(result) is dict and set(result) == {"count"}
+            and type(result["count"]) is int and 0 <= result["count"] <= 32768):
+        return result["count"]
+    return sum(1 for item in root.glob("*.json") if item.is_file()) if root.exists() else 0
+
+
 def request_stems(root: Path, prefix: str) -> list[str]:
     """Group HQ request markers by the portion before the first dot."""
     pattern = prefix + "*.json"
-    if prefix in ("subreq-", "delreq-") and _eligible(root, False):
-        result = NativeProbe.request("--workflow-query-probe", "path-inventory", {
-            "root": str(root), "patterns": [pattern], "recursive": False,
-            "exclude": [], "projection": "request_stems",
-        })
+    if prefix in ("subreq-", "delreq-"):
+        result = _flat_projection(root, pattern, "request_stems")
         if type(result) is dict and set(result) == {"count", "stems"}:
             stems = result["stems"]
             if (type(stems) is list and type(result["count"]) is int

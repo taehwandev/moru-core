@@ -14,6 +14,13 @@ from agent_skill_state import (
     opaque_key,
     read_json,
 )
+from support.path_inventory import ordered_paths
+
+
+def _observations(directory: Path) -> Iterable[dict[str, Any]]:
+    # A retrospective that needs no recorded observation must not scan the store.
+    for path in ordered_paths(directory, "*.json"):
+        yield read_json(path)
 
 
 def recorded_observation_failures(
@@ -26,7 +33,7 @@ def recorded_observation_failures(
     return _recorded_observation_failures(
         occurrence_key=opaque_key(str(preflight.get("agent_run_id") or "")),
         fields=fields,
-        observations=(read_json(path) for path in (state_root / observation_dir()).glob("*.json")),
+        observations=_observations(state_root / observation_dir()),
     )
 
 

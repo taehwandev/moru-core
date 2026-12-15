@@ -17,6 +17,34 @@ fn scratch() -> SmokeWorkspace {
 }
 
 #[test]
+fn path_inventory_counts_files_without_following_or_counting_directories() {
+    let workspace = scratch();
+    let root = workspace.path();
+    fs::create_dir(root.join("folder.json")).unwrap();
+    fs::write(root.join("one.json"), "").unwrap();
+    fs::write(root.join("other.rs"), "").unwrap();
+    let mut input = json!({"root":root,"patterns":["*.json"],"recursive":false,
+                            "exclude":[],"projection":"json_file_count"});
+    assert_eq!(
+        query("path-inventory", input.clone()),
+        Some(json!({"count":1}))
+    );
+    let mut names = input.clone();
+    names["projection"] = json!("regular_files");
+    assert_eq!(query("path-inventory", names.clone()), None);
+    names["patterns"] = json!(["*"]);
+    assert_eq!(
+        query("path-inventory", names.clone()),
+        Some(json!({"paths":["one.json","other.rs"], "count":2}))
+    );
+    std::os::unix::fs::symlink("one.json", root.join("link.json")).unwrap();
+    assert_eq!(query("path-inventory", input.clone()), None);
+    assert_eq!(query("path-inventory", names), None);
+    input["recursive"] = json!(true);
+    assert_eq!(query("path-inventory", input), None);
+}
+
+#[test]
 fn path_inventory_groups_hq_markers_only_in_the_selected_queue() {
     let workspace = scratch();
     let root = workspace.path();

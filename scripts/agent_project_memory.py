@@ -26,6 +26,7 @@ from types import FunctionType
 from agent_execution_capsule_state import atomic_write_json
 from agent_evidence_inputs import EvidenceInputs
 from support.global_state import global_state_dir, user_store_write_error
+from support.path_inventory import ordered_paths
 from agent_repository_key import repository_key, _repository_key
 
 
@@ -457,7 +458,7 @@ def scan_records(project: Path) -> tuple[list[dict[str, Any]], int]:
     if not directory.is_dir() or directory.is_symlink():
         return [], 0
     records, unreadable = [], 0
-    for path in sorted(directory.glob("*.json")):
+    for path in ordered_paths(directory, "*.json"):
         record = read_record(path)
         if record is None:
             unreadable += 1
