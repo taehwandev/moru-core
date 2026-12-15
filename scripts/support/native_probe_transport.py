@@ -166,7 +166,7 @@ def _process_environment(protocol, operation):
         "raw-document-refs",
         "doc-graph-required-walk",
         "doc-graph-required-rows", "catalog-supported-values", "catalog-inferred-concern-note",
-        "project-walk-paths", "wikimap-index-signature", "doc-graph-cache-key",
+        "path-inventory", "project-walk-paths", "wikimap-index-signature", "doc-graph-cache-key",
         "guided-sections-markdown", "kmp-project-nested-layout",
         "guidance-node-anatomy-batch",
         "guidance-node-validation",

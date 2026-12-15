@@ -91,6 +91,8 @@ mod doc_graph_projection;
 #[path = "workflow_catalog_projection.rs"]
 mod catalog_projection;
 
+#[path = "path_inventory.rs"]
+mod path_inventory;
 #[path = "workflow_project_walk.rs"]
 mod project_walk;
 
@@ -158,6 +160,7 @@ impl WorkflowQueryProcess {
             "guidance-node-anatomy-batch" => node_anatomy_batch::validate(&payload()?),
             "guidance-node-validation" => raw_document_refs::node_validation::validate(&payload()?),
             "guidance-node-cycles" => doc_node_cycles::validate(&payload()?),
+            "path-inventory" => path_inventory::select(payload()?),
             op @ ("project-walk-paths" | "wikimap-index-signature" | "doc-graph-cache-key") => {
                 project_walk::probe(op, &payload()?)
             }

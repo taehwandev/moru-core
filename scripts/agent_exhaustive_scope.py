@@ -1,7 +1,7 @@
 """Deterministic exhaustive-scope manifest and 4-state ledger for all/every/to-the-end runs.
 
 Owner: exhaustive-scope candidate enumeration and completion ledger (`exhaustive-manifest.json`).
-Allowed imports: Python standard library and `support.native_probe_transport`.
+Allowed imports: Python standard library, native transport and path inventory.
 Forbidden imports: network, provider SDKs, prompt-based authorization inference.
 Callers/tests: `agent_work_completion.work_completion_failures`, `agent_stop_continuation.continuation_reason`,
 `tests/test_agent_exhaustive_scope.py`, `tests/test_exhaustive_scope_native_callers.py`.
@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 
 MANIFEST_FILENAME = "exhaustive-manifest.json"
 VALID_STATUSES = ("unexamined", "verified_done", "preserved", "blocked")
@@ -160,15 +161,16 @@ def enumerate_route_pages(project: Path) -> list[str]:
     """Deterministically list web/app route page files for exhaustive UI redesign requests."""
     root = project.resolve()
     candidates: list[str] = []
+    skip = frozenset({"node_modules", ".next", "dist", ".git"})
+    if skip.intersection(root.parts):
+        return []
     for base_rel in ("src/app", "app"):
         base = root / base_rel
         if not base.is_dir():
             continue
-        for ext in ("tsx", "jsx", "ts", "js"):
-            for page in base.rglob(f"page.{ext}"):
-                if any(part in {"node_modules", ".next", "dist", ".git"} for part in page.parts):
-                    continue
-                candidates.append(page.relative_to(root).as_posix())
+        pages = ordered_paths(base, "page.tsx", "page.jsx", "page.ts", "page.js",
+                              recursive=True, exclude=skip)
+        candidates.extend(page.relative_to(root).as_posix() for page in pages)
     return sorted(dict.fromkeys(candidates))
 
 

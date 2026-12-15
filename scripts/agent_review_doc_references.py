@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 
 
 # `[text](path "title")` is valid Markdown, and a pattern that stops at the
@@ -369,12 +370,7 @@ def _markdown_files(project: Path) -> list[Path]:
         ".git", ".moru", "node_modules", "__pycache__", ".venv", "venv",
         "local",
     }
-    files: list[Path] = []
-    for path in sorted(project.rglob("*.md")):
-        if any(part in skip for part in path.relative_to(project).parts):
-            continue
-        files.append(path)
-    return files
+    return ordered_paths(project, "*.md", recursive=True, exclude=frozenset(skip))
 
 
 def _read(path: Path) -> tuple[str, str | None]:

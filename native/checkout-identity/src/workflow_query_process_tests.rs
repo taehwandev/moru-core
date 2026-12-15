@@ -16,6 +16,48 @@ fn scratch() -> SmokeWorkspace {
     SmokeWorkspace::allocate(&std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
+#[test]
+fn path_inventory_keeps_component_order_and_never_follows_links() {
+    let workspace = scratch();
+    let root = workspace.path();
+    for folder in ["a", "a/.git", "folder.md"] {
+        fs::create_dir(root.join(folder)).unwrap();
+    }
+    for name in ["a/z.md", "a.md", ".hidden.md", "a/.git/no.md", "page.tsx"] {
+        fs::write(root.join(name), "").unwrap();
+    }
+    std::os::unix::fs::symlink(root.join("a"), root.join("linked")).unwrap();
+    let input = json!({"root":root,"patterns":["*.md","page.tsx","a.md"],
+                       "recursive":true,"exclude":[".git"]});
+    assert_eq!(
+        query("path-inventory", input),
+        Some(json!({"count":5,"paths":[".hidden.md","a/z.md","a.md","folder.md","page.tsx"]}))
+    );
+}
+
+#[test]
+fn path_inventory_flat_batch_declines_invalid_patterns_and_missing_roots() {
+    let workspace = scratch();
+    let root = workspace.path();
+    fs::create_dir(root.join("sub")).unwrap();
+    for name in ["sub/id-x.json", "id-.json", "id-y.json", "other.json"] {
+        fs::write(root.join(name), "").unwrap();
+    }
+    let op = "path-inventory";
+    let mut input = json!({"root":root,"patterns":["id-*.json"],"recursive":false,"exclude":[]});
+    assert_eq!(
+        query(op, input.clone()),
+        Some(json!({"count":2,"paths":["id-.json","id-y.json"]}))
+    );
+    for pattern in ["../*", "**", "x?y", "a[b]", ""] {
+        input["patterns"] = json!([pattern]);
+        assert!(query(op, input.clone()).is_none());
+    }
+    input["patterns"] = json!(["*"]);
+    input["root"] = json!(root.join("absent"));
+    assert!(query(op, input).is_none());
+}
+
 // test_cache_miss_delegates_read_normalization_hash_and_vote_once
 #[test]
 fn entrypoint_corpus_normalizes_and_votes_once() {
