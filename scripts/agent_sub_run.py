@@ -347,6 +347,26 @@ def _run_summary(chain: list[str], status: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def mark_result_read(project: Path, result: dict[str, Any]) -> None:
+    """Records that this session read a finished run's result, so Moru Control does not deliver the same report into
+    the session again (a duplicate turn and its context). Best effort; only the run's requesting session counts."""
+    session = _id_or_none(os.environ.get("MORU_SESSION_ID"))
+    run_id = _id_or_none(result.get("runId"))
+    if not session or not run_id or result.get("state") not in TERMINAL_STATES or result.get("timedOut"):
+        return
+    folder = _hq(project) / "runs" / run_id
+    if folder.is_symlink() or not folder.is_dir():
+        return
+    status = _read(folder / "status.json") or {}
+    if status.get("parentSessionId") != session:
+        return
+    try:
+        _write_atomic(folder / "result-read.json",
+                      {"schema": 1, "runId": run_id, "state": result.get("state"), "sessionId": session, "readAt": _now()})
+    except OSError:
+        pass
+
+
 def request_status(project: Path, req_id: str) -> dict[str, Any]:
     if not _id_or_none(req_id):
         raise ValueError("invalid request id")
@@ -790,12 +810,15 @@ def main(argv: list[str] | None = None) -> int:
             result = _native_read(project, "hq-sub-run-status", dict, kind=kind, key=key)
             if result is None:
                 result = run_status(project, key) if kind == "run" else request_status(project, key)
+            if isinstance(result, dict):
+                mark_result_read(project, result)
         elif args.action == "delegate":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             import agent_lead_delegate as delegate
             result = delegate.delegate_project(project, args.inbox_id, args.to, brief, wait_seconds=max(0.0, args.wait))
         elif args.action == "wait" and args.run_id:
             result = wait_run(project, args.run_id, timeout=args.timeout)
+            mark_result_read(project, result)
         elif args.action in ("hand", "report", "wait"):
             import agent_lead_handoff as handoff
             if args.action == "hand":

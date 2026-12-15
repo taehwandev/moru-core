@@ -597,6 +597,23 @@ class SubRunTests(unittest.TestCase):
         git.assert_called_once()
         self.assertNotIn("private command", json.dumps(state))
 
+    def test_reading_a_finished_run_marks_it_read_for_its_requesting_session_only(self):
+        run = self.hq / "runs" / "hqrun-r"
+        run.mkdir(parents=True)
+        (run / "status.json").write_text(json.dumps({"runId": "hqrun-r", "state": "running", "parentSessionId": "LEAD-1"}))
+        marker = run / "result-read.json"
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "LEAD-1"}):
+            sub.mark_result_read(self.project, sub.run_status(self.project, "hqrun-r"))
+        self.assertFalse(marker.exists(), "a running run has no result to read yet")
+        (run / "status.json").write_text(json.dumps({"runId": "hqrun-r", "state": "done", "parentSessionId": "LEAD-1"}))
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "someone-else"}):
+            sub.mark_result_read(self.project, sub.run_status(self.project, "hqrun-r"))
+        self.assertFalse(marker.exists(), "only the requesting session counts")
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "LEAD-1"}):
+            sub.mark_result_read(self.project, sub.wait_run(self.project, "hqrun-r", timeout=0))
+        self.assertEqual({"runId": "hqrun-r", "state": "done", "sessionId": "LEAD-1"},
+                         {k: v for k, v in json.loads(marker.read_text()).items() if k in ("runId", "state", "sessionId")})
+
     def test_isolation_is_recorded_and_defaults_to_worktree(self):
         default = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0)
         chosen = sub.request_sub_run(self.project, "codex", "x", environ={}, wait_seconds=0, isolation="readonly")
