@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 from support.bounded_git import run_git
+from support.path_inventory import ordered_paths
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -86,7 +87,7 @@ def main() -> int:
 def actual_files(source_root: Path) -> set[str]:
     return {
         str(path.relative_to(source_root))
-        for path in source_root.rglob("*")
+        for path in ordered_paths(source_root, "*", recursive=True)
         if is_manifest_relevant(source_root, path)
     }
 

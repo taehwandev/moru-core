@@ -16,6 +16,7 @@ from pathlib import Path
 from agent_review_attestation import ReviewAttestation, _attestation_id, _record_shape_failures
 from agent_review_scope_inputs import scoped_review_binding, scoped_review_digest
 from support.bounded_git import run_git
+from support.path_inventory import ordered_paths
 
 
 def _verify_integrity(record: object) -> None:
@@ -38,7 +39,7 @@ def review_scope_for_receipt(project: Path, evidence: Path, evidence_hash: str) 
     _verify_integrity(latest)
     rules = Path(preflight["rules"]).resolve()
     records = {latest["attestation_id"]: latest}
-    for path in sorted(archive.glob("*.json")):
+    for path in ordered_paths(archive, "*.json"):
         record = json.loads(path.read_text())
         _verify_integrity(record)
         if path.stem != record.get("attestation_id"):

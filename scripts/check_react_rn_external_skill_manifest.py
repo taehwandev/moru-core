@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from support.path_inventory import ordered_paths
+
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = (
@@ -37,7 +39,7 @@ def _source_paths(source_root: Path) -> dict[str, str]:
         path.relative_to(source_root).as_posix(): hashlib.sha256(
             path.read_bytes()
         ).hexdigest()
-        for path in sorted(source_root.rglob("SKILL.md"))
+        for path in ordered_paths(source_root, "SKILL.md", recursive=True)
     }
 
 

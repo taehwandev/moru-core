@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 from verify_backend import chat
 from verify_checklist import parse_array
 from verify_evidence import native_flags, native_projection, native_rows
@@ -327,7 +328,7 @@ def source_candidates(project: Path) -> list[Path]:
             capture_output=True, check=True, timeout=20).stdout
         return sorted(project / name for name in listed.decode(errors="ignore").split("\0") if name)
     except (OSError, subprocess.SubprocessError):
-        return sorted(project.rglob("*"))
+        return ordered_paths(project, "*", recursive=True)
 
 
 def _source_size(file: dict) -> int:

@@ -19,6 +19,7 @@ from agent_review_attestation import ReviewAttestation, _attestation_id, _record
 from agent_route_state import route_fingerprint
 from support.bounded_git import run_git
 from support.global_state import project_state_dir_target
+from support.path_inventory import ordered_paths
 from support.stage_timing import stage
 from agent_review_integration_reuse import reuse_committed_review
 from agent_review_scope_inputs import scoped_review_binding, scoped_review_digest
@@ -429,8 +430,8 @@ def _capture(reuse: ReviewReuse) -> dict[str, Any] | None:
         rules_files = _file_records(reuse.rules, [os.fsdecode(p) for p in rules_names.split(b'\0') if p],
                                     follow_rules=True, memo=memo)
         checker = Path(__file__).resolve().parent
-        checker_files = _file_records(checker, [p.relative_to(checker).as_posix() for p in checker.rglob('*.py')],
-                                      memo=memo)
+        sources = ordered_paths(checker, "*.py", recursive=True)
+        checker_files = _file_records(checker, [p.relative_to(checker).as_posix() for p in sources], memo=memo)
         binding = {'head': head, 'rules_head': reuse.git(reuse.rules, 'rev-parse', '--verify', 'HEAD').decode().strip()}
         if scoped:
             binding = {'scope_inputs': scoped_review_digest(reuse.project, selected)}

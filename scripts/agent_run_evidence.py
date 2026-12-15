@@ -1,7 +1,7 @@
 """Decide which run evidence directories nothing can still resume.
 
 Owner: the run evidence directory's retention boundary.
-Allowed imports: the standard library, shared state locks, and the registry
+Allowed imports: standard library, path inventory, shared state locks and registry
 retention query. No lifecycle mutation is performed by evidence retention.
 Forbidden imports: the workflow route and the agent lifecycle -- a maintenance
 pass must not be able to change what a run means.
@@ -55,6 +55,7 @@ from typing import Iterable
 
 from agent_state_lock import project_state_lock, state_lock
 from support.global_state import project_state_dir_target
+from support.path_inventory import ordered_paths
 
 DEFAULT_KEEP = 10
 DEFAULT_ABANDONED_AFTER_SECONDS = 30 * 24 * 60 * 60
@@ -322,7 +323,7 @@ def plan(
     # human-chosen names, and a report that counts only the opaque ids reads as
     # a total when it is not one.
     unclassified: list[Path] = []
-    for path in sorted(directory.iterdir()):
+    for path in ordered_paths(directory):
         if not is_run_directory(path):
             unclassified.append(path)
             continue

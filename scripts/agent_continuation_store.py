@@ -30,6 +30,7 @@ from support.bounded_git import run_git
 from support.git_read_scope import stable_read
 from support.global_state import project_state_dir_target
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 
 
 RUNS_DIR = "runs"
@@ -48,16 +49,16 @@ def list_continuation_run_ids(project: Path) -> list[str]:
     runs = state / RUNS_DIR
     if state.is_symlink() or runs.is_symlink() or not runs.is_dir():
         return []
-    return sorted(
+    return [
         entry.name
-        for entry in runs.iterdir()
+        for entry in ordered_paths(runs)
         if (
             RUN_ID_RE.match(entry.name)
             and not entry.is_symlink()
             and not (entry / CONTINUATION_FILENAME).is_symlink()
             and (entry / CONTINUATION_FILENAME).is_file()
         )
-    )
+    ]
 
 
 def boundary_failures(project: Path, path: Path) -> list[dict[str, str]]:

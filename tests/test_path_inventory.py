@@ -8,7 +8,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from agent_exhaustive_scope import enumerate_route_pages
 from agent_review_doc_references import _markdown_files
+from check_android_external_skill_manifest import actual_files
+from check_react_rn_external_skill_manifest import _source_paths
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 
 
 class RecursiveInventoryTests(unittest.TestCase):
@@ -36,6 +39,39 @@ class RecursiveInventoryTests(unittest.TestCase):
         names = [".hidden.md", "a/z.md", "a.md"]
         with patch.object(NativeProbe, "request", return_value={"paths": names, "count": 3}):
             self.assertEqual(_markdown_files(self.root), [self.root / name for name in names])
+
+    def test_manifests_keep_local_file_and_content_checks(self):
+        for name in ("a/SKILL.md", "a/references/r.txt", "other"):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        replies = [{"count": 3, "paths": ["a/SKILL.md", "a/references/r.txt", "other"]},
+                   {"count": 1, "paths": ["a/SKILL.md"]}]
+        with patch.object(NativeProbe, "request", side_effect=replies) as probe:
+            self.assertEqual(actual_files(self.root), {"a/SKILL.md", "a/references/r.txt"})
+            self.assertEqual(_source_paths(self.root), {
+                "a/SKILL.md": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"})
+        self.assertEqual([call.args[2]["patterns"] for call in probe.call_args_list], [["*"], ["SKILL.md"]])
+
+    def test_flat_reader_rejects_nested_rows_and_preserves_missing_directory_errors(self):
+        (self.root / "real.json").touch()
+        with patch("support.path_inventory._eligible", return_value=True), patch.object(
+            NativeProbe, "request", return_value={"paths": ["a/fake.json"], "count": 1}
+        ):
+            self.assertEqual(ordered_paths(self.root, "*.json"), [self.root / "real.json"])
+            self.assertEqual(ordered_paths(self.root / "missing", "*.json"), [])
+            with self.assertRaises(FileNotFoundError):
+                ordered_paths(self.root / "missing")
+
+    def test_relative_path_and_small_flat_directory_do_not_spawn(self):
+        with patch.object(NativeProbe, "request") as probe:
+            self.assertEqual(ordered_paths(Path("no-such-folder"), "*.json"), [])
+            mode = self.root.stat().st_mode
+            with patch.object(Path, "stat") as stat:
+                stat.return_value.st_mode = mode
+                stat.return_value.st_size = 128
+                self.assertEqual(ordered_paths(self.root, "*.json"), [])
+        probe.assert_not_called()
 
     def test_bad_batch_discards_all_rows_before_scanning_locally(self):
         (self.root / "actual.md").touch()
