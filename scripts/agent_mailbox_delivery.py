@@ -32,6 +32,7 @@ from agent_mailbox_dedupe import (
 from agent_mailbox_reference import ReferenceMailboxStore
 from agent_mailbox_store import MailboxStore, _aware, _runtime
 from agent_state_lock import state_lock
+from support.path_inventory import ordered_paths
 
 LEASE_SECONDS = 30 * 60
 CLAIMED = "claimed"
@@ -230,7 +231,7 @@ class SessionDelivery:
                     continue
                 pending = {str(packet["message_id"]): (path, receipt, packet)
                            for path, receipt, packet in store.pending(self.runtime)}
-                for lease_path in sorted(lease_dir.glob("*.json")):
+                for lease_path in ordered_paths(lease_dir, "*.json"):
                     lease = _read_lease(lease_path)
                     message_id = lease_path.stem
                     if message_id not in pending:

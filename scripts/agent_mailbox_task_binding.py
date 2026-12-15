@@ -1,7 +1,7 @@
 """Validate exact task continuation bindings; messages never supply authority.
 
 Owner: mailbox task authorization and Stop eligibility checks.
-Allowed imports: stdlib, existing capsule/session/packet validators.
+Allowed imports: stdlib, directory reads, existing capsule/session/packet validators.
 Forbidden imports: provider clients, execution, credentials, prompt classifiers.
 Callers/tests: agent_mailbox_task; test_agent_mailbox_task.
 Verification: stale, foreign, read-only and pending-decision cases fail closed.
@@ -20,6 +20,7 @@ from agent_route_state import request_fingerprint
 from agent_run_registry import ACTIVE_RUN_STATES, registered_run
 from agent_runtime_session import is_run_local_continuation_evidence, resolve_runtime_evidence, same_runtime_session
 from support.global_state import global_state_dir, project_state_dir_target
+from support.path_inventory import ordered_paths
 from workflow_effect_policy import route_minimum_effect
 
 __all__ = []  # Internal predicates for the task queue, not an extension API.
@@ -97,7 +98,7 @@ def stop_signal_ready(payload: dict, identity: dict) -> bool:
     if payload.get("stop_reason") not in (None, "", "end_turn", "completed"):
         return False
     directory = global_state_dir() / "codex-operator-review"
-    paths = list(directory.glob("*.json")) if directory.exists() else []
+    paths = ordered_paths(directory, "*.json") if directory.exists() else []
     if len(paths) > 128:
         return False
     return not any(record.get("session_id") == identity["session_id"] and record.get("status") == "pending"

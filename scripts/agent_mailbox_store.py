@@ -21,6 +21,7 @@ from agent_mailbox_dedupe import (
 )
 from agent_state_lock import state_lock
 from support.global_state import project_state_dir_target
+from support.path_inventory import ordered_paths
 
 
 _MAX_BODY_BYTES = 32 * 1024
@@ -281,7 +282,7 @@ def _run_directories(project: Path, root: Path) -> list[Path]:
     if not runs.exists():
         return []
     _require_local_path(project, runs)
-    selected = sorted(runs.iterdir())
+    selected = ordered_paths(runs)
     if len(selected) > _MAX_SCAN_RUNS:
         raise RuntimeError(f"local agent mailbox run scan limit is {_MAX_SCAN_RUNS}")
     for run_dir in selected:
@@ -353,7 +354,7 @@ def _require_local_path(project: Path, path: Path) -> None:
 
 
 def _json_files(directory: Path) -> list[Path]:
-    paths = sorted(path for path in directory.iterdir() if path.suffix == ".json")
+    paths = [path for path in ordered_paths(directory) if path.suffix == ".json"]
     if len(paths) > _MAX_SCAN_FILES:
         raise RuntimeError(f"local agent mailbox file scan limit is {_MAX_SCAN_FILES}")
     if any(path.is_symlink() for path in paths):

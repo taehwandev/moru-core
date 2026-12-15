@@ -49,6 +49,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+try:
+    import support.path_inventory as path_inventory
+except ModuleNotFoundError as error:
+    # Standalone copies of this script can run without the support package.
+    if error.name not in ("support", "support.path_inventory", "support.native_probe_transport"):
+        raise
+    path_inventory = None
+
 RUNTIMES = ("claude", "codex", "agy", "grok")
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
 MAX_JSON_BYTES = 256 * 1024
@@ -61,6 +69,11 @@ MAX_SUMMARY_CHARS = 4000
 # agy and grok run with every tool auto-approved, so an HQ-started run never starts one.
 BYPASS_RUNTIMES = ("agy", "grok")
 HQ_RUN_ENV = ("MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID")
+
+
+def _processed_requests(folder: Path) -> list[Path]:
+    pattern = "subreq-*.processed.json"
+    return path_inventory.ordered_paths(folder, pattern) if path_inventory else sorted(folder.glob(pattern))
 
 
 def _now() -> str:
@@ -255,8 +268,8 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         raise ValueError(f"run {last} is not a lead sub run")
     if not _id_or_none(status.get("sessionId")) or status.get("sessionClosed"):
         raise ValueError(f"run {last}'s session is closed; start a fresh sub run (`start --for ...`) and say why")
-    original = next((r for r in (_read(path) for path in sorted((_hq(project) / "sub-requests").glob(
-        "subreq-*.processed.json"))) if r and r.get("runId") in chain), None)
+    paths = _processed_requests(_hq(project) / "sub-requests")
+    original = next((r for r in map(_read, paths) if r and r.get("runId") in chain), None)
     if original is None:
         raise ValueError(f"run {run_id} was not started from a sub request in this project")
     lead = _read(_hq(project) / "lead.json") or {}
@@ -448,7 +461,7 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
         raise ValueError(f"run {run_id} is {status.get('state')}, not done; land it once it finished")
     folder = _hq(project) / "sub-requests"
     chain = set(run_chain(project, run_id))
-    record = next((r for r in (_read(path) for path in sorted(folder.glob("subreq-*.processed.json"))) if r
+    record = next((r for r in map(_read, _processed_requests(folder)) if r
                    and r.get("runId") in chain), None) if folder.is_dir() else None
     target_root = Path(str((record or {}).get("targetRepo") or project)).resolve()
     worktrees = (target_root / ".moru" / "worktrees").resolve()
@@ -563,7 +576,8 @@ def _sub_runs_for(project: Path, item_id: str) -> list[str]:
         return found
     # Moru Control replaces `<reqId>.json` with `<reqId>.processed.json` (the request plus its runId) once it starts the
     # run, so both spellings are read; a refused request (`.failed.json`) does not count.
-    stems = sorted({path.name.split(".")[0] for path in folder.glob("subreq-*.json")})
+    stems = (path_inventory.request_stems(folder, "subreq-") if path_inventory else
+             sorted({path.name.split(".")[0] for path in folder.glob("subreq-*.json")}))
     for stem in stems:
         if (folder / f"{stem}.failed.json").exists():
             continue

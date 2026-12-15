@@ -3,7 +3,7 @@
 Owner: the bounded list of checkouts a session-wide settle may look at, the
 content-free question of whether a settled run's checkout still holds
 unfinished work, and whether removing a checkout would lose work or a run.
-Allowed imports: stdlib, the shared state-root selector and the read-only
+Allowed imports: stdlib, directory reads, the shared state-root selector and the read-only
 delivery-retention policy.
 Forbidden here: direct registry/session-control imports or mutation. The
 delivery reader may reuse public read-only binding/evidence discovery; it never
@@ -32,6 +32,7 @@ import subprocess
 from pathlib import Path
 
 from support.global_state import project_state_dir_target
+from support.path_inventory import ordered_paths
 
 # A repository with more registered checkouts than this is not one a start
 # should walk on every call; the excess is left to its own sessions.
@@ -75,7 +76,7 @@ def _fast_worktree_roots(project: Path) -> list[Path] | None:
             roots.append(main_root)
         wt_root = common_dir / "worktrees"
         if wt_root.is_dir():
-            for entry in sorted(wt_root.iterdir(), key=lambda p: p.name):
+            for entry in ordered_paths(wt_root):
                 gitdir_file = entry / "gitdir"
                 if not entry.is_dir() or not gitdir_file.is_file():
                     continue

@@ -1,7 +1,7 @@
 """Explicitly enrolled mailbox tasks: one continuation per user turn.
 
 Owner: session-bound task queue, independent of delivery acknowledgements.
-Allowed imports: stdlib, mailbox/capsule binding and local atomic state helpers.
+Allowed imports: stdlib, mailbox/capsule binding, directory reads and local atomic state helpers.
 Forbidden imports: providers, execution, credentials, inferred consent.
 Callers/tests: mailbox-hook, Claude/Codex Stop; test_agent_mailbox_task.
 Verification: explicit enrollment, exact scope, once-only delivery, separate completion.
@@ -16,6 +16,7 @@ from agent_execution_capsule_state import atomic_write_json, read_json_object
 from agent_mailbox_store import MailboxStore, _MESSAGE_ID, _require_local_path
 from agent_state_lock import state_lock
 from support.global_state import project_state_dir_target
+from support.path_inventory import ordered_paths
 
 __all__ = ["TaskContinuation"]
 
@@ -68,7 +69,7 @@ class TaskContinuation:
                     atomic_write_json(path, {**record, "status": "paused"})
 
     def records(self) -> list[Path]:
-        paths = sorted(self.root.glob("*.json"))
+        paths = ordered_paths(self.root, "*.json")
         if len(paths) > 64 or any(path.is_symlink() for path in paths):
             raise ValueError("task queue is untrusted or exceeds its limit")
         return paths

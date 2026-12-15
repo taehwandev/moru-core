@@ -17,6 +17,7 @@ from typing import Any
 
 import agent_sub_run as sub
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import request_stems
 
 
 def _matching_rows(rows: list[list[bool | None]]) -> list[int]:
@@ -42,7 +43,7 @@ def delegations(project: Path, item_id: str) -> list[dict[str, Any]]:
         return found
     records = []
     matches = []
-    stems = sorted({path.name.split(".")[0] for path in folder.glob("delreq-*.json")})
+    stems = request_stems(folder, "delreq-")
     for stem in stems:
         if (folder / f"{stem}.failed.json").exists():
             continue

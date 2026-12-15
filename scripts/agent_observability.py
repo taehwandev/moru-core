@@ -14,6 +14,7 @@ from agent_state_lock import project_state_lock, state_lock
 from agent_os_api import api_contract_manifest, runtime_adapter_catalog
 from support.global_state import project_state_dir_target
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 
 
 API_VERSION = 2
@@ -69,7 +70,7 @@ def _discover_governed_projects_reference(root: Path) -> list[Path]:
     if not root.is_dir():
         return []
     return [
-        c.resolve() for c in sorted(root.iterdir())
+        c.resolve() for c in ordered_paths(root)
         if c.is_dir() and ((project_state_dir_target(c) / "runs").is_dir() or (project_state_dir_target(c) / "run-registry.json").is_file())
     ]
 
@@ -214,7 +215,7 @@ def _trend_run_sources_reference(state_dir: Path) -> Iterable[tuple]:
     runs_dir = state_dir / "runs"
     if not runs_dir.is_dir():
         return
-    for run_dir in sorted(runs_dir.iterdir()):
+    for run_dir in ordered_paths(runs_dir):
         preflight_path = run_dir / "preflight.json"
         preflight = read_json_object(preflight_path) if preflight_path.is_file() else {}
         if preflight:

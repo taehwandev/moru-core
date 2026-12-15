@@ -1,7 +1,7 @@
 """Shared stale-state recovery and retention implementation.
 
 Owner: the unattended maintenance pass over every Moru-managed checkout.
-Allowed imports: the run registry, retention, run-evidence, scheduler and
+Allowed imports: the run registry, retention, run-evidence, directory reads, scheduler and
 project-search modules; nothing from the workflow route.
 Callers/tests: ``agent-os-maintenance.py`` (the LaunchAgent entry point);
 coverage lives in ``tests/test_runs_prune.py`` and
@@ -37,6 +37,7 @@ from agent_scheduler import recover_stale_tasks, retry_task
 from agent_skill_feedback import record_skill_curation
 from support.global_state import project_state_dir_target
 from support.native_probe_transport import NativeProbe
+from support.path_inventory import ordered_paths
 
 DEFAULT_RETENTION_SECONDS = 30 * 24 * 60 * 60
 # macOS asks the user before a background process reads these folders. A daily
@@ -306,7 +307,7 @@ def _projects_under(root: Path) -> list[Path]:
             return found
         if _has_run_state(root):
             found.append(root)
-        children = sorted(root.iterdir())
+        children = ordered_paths(root)
     except OSError:
         return found
     for child in children:
@@ -323,6 +324,6 @@ def _projects_under(root: Path) -> list[Path]:
 def _linked_worktrees(project: Path) -> list[Path]:
     directory = project_state_dir_target(project) / "worktrees"
     try:
-        return sorted(path for path in directory.iterdir() if path.is_dir())
+        return [path for path in ordered_paths(directory) if path.is_dir()]
     except OSError:
         return []

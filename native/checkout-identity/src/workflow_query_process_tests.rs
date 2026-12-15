@@ -17,6 +17,28 @@ fn scratch() -> SmokeWorkspace {
 }
 
 #[test]
+fn path_inventory_groups_hq_markers_only_in_the_selected_queue() {
+    let workspace = scratch();
+    let root = workspace.path();
+    for name in [
+        "subreq-z.json",
+        "subreq-a.processed.json",
+        "subreq-a.json",
+        "delreq-b.json",
+    ] {
+        fs::write(root.join(name), "").unwrap();
+    }
+    let mut input = json!({"root":root,"patterns":["subreq-*.json"],"recursive":false,
+                            "exclude":[],"projection":"request_stems"});
+    assert_eq!(
+        query("path-inventory", input.clone()),
+        Some(json!({"count":2,"stems":["subreq-a","subreq-z"]}))
+    );
+    input["patterns"] = json!(["*.json"]);
+    assert_eq!(query("path-inventory", input), None);
+}
+
+#[test]
 fn path_inventory_keeps_component_order_and_never_follows_links() {
     let workspace = scratch();
     let root = workspace.path();

@@ -4,8 +4,17 @@
 //! Verification: single-level and recursive fixtures, ordering, exclusions and refusals.
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Projection {
+    #[default]
+    Paths,
+    RequestStems,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +23,8 @@ struct Inventory {
     patterns: Vec<String>,
     exclude: Vec<String>,
     recursive: bool,
+    #[serde(default)]
+    projection: Projection,
 }
 
 impl Inventory {
@@ -69,8 +80,6 @@ impl Inventory {
                 }
             }
         }
-        // Compare components like sorted(Path...), not the joined strings.
-        paths.sort_unstable();
         Some(paths)
     }
 }
@@ -80,6 +89,29 @@ pub(super) fn select(payload: Value) -> Option<Value> {
     if !query.valid() || query.root.components().any(|part| part.as_os_str() == "..") {
         return None;
     }
-    let paths = query.collect()?;
-    Some(json!({"count": paths.len(), "paths": paths}))
+    match query.projection {
+        Projection::Paths => {
+            let mut paths = query.collect()?;
+            // Compare components like sorted(Path...), not the joined strings.
+            paths.sort_unstable();
+            Some(json!({"count": paths.len(), "paths": paths}))
+        }
+        Projection::RequestStems => {
+            if query.recursive
+                || query.patterns.len() != 1
+                || !matches!(
+                    query.patterns[0].as_str(),
+                    "subreq-*.json" | "delreq-*.json"
+                )
+            {
+                return None;
+            }
+            let paths = query.collect()?;
+            let mut stems = BTreeSet::new();
+            for path in &paths {
+                stems.insert(path.to_str()?.split_once('.')?.0);
+            }
+            Some(json!({"count": stems.len(), "stems": stems}))
+        }
+    }
 }

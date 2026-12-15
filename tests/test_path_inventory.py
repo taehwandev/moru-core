@@ -2,6 +2,7 @@
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -62,6 +63,38 @@ class RecursiveInventoryTests(unittest.TestCase):
             self.assertEqual(ordered_paths(self.root / "missing", "*.json"), [])
             with self.assertRaises(FileNotFoundError):
                 ordered_paths(self.root / "missing")
+
+    def test_large_mailbox_still_rejects_oversized_and_symlinked_entries(self):
+        from agent_mailbox_store import _json_files
+
+        link = self.root / "item.json"
+        link.symlink_to(self.root / "missing")
+        with patch("support.path_inventory._eligible", return_value=True), patch.object(
+            NativeProbe, "request", side_effect=[
+                {"paths": ["item.json"], "count": 1},
+                {"paths": [f"{i:03}.json" for i in range(129)], "count": 129},
+            ]
+        ):
+            with self.assertRaises(OSError):
+                _json_files(self.root)
+            with self.assertRaises(RuntimeError):
+                _json_files(self.root)
+
+    def test_hq_stems_are_bounded_to_the_requested_queue(self):
+        from support.path_inventory import request_stems
+
+        for name in ("subreq-a.json", "subreq-a.processed.json", "delreq-b.json"):
+            (self.root / name).touch()
+        with patch.object(Path, "stat", return_value=SimpleNamespace(st_size=8192, st_mode=0o40700)), patch.object(
+            NativeProbe, "request", side_effect=[
+                {"stems": ["subreq-c"], "count": 1},
+                {"stems": ["delreq-b"], "count": 1},
+                {"stems": ["subreq-c/escape"], "count": 1},
+            ]
+        ):
+            self.assertEqual(request_stems(self.root, "subreq-"), ["subreq-c"])
+            self.assertEqual(request_stems(self.root, "subreq-"), ["subreq-a"])
+            self.assertEqual(request_stems(self.root, "subreq-"), ["subreq-a"])
 
     def test_relative_path_and_small_flat_directory_do_not_spawn(self):
         with patch.object(NativeProbe, "request") as probe:

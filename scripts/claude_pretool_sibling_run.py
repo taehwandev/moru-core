@@ -3,7 +3,7 @@
 Owner: the sentence an entry denial adds when the write was aimed at the wrong
 checkout -- the main checkout while the run is open in a linked worktree, or
 the reverse.
-Allowed imports: the standard library.
+Allowed imports: the standard library and the read-only path inventory.
 Forbidden imports: claude_pretool_gate and run evidence; the gate hands in how
 it finds a session's evidence and a checkout's main checkout.
 Callers/tests: claude_pretool_gate.deny_reason;
@@ -22,6 +22,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Iterable
 
+from support.path_inventory import ordered_paths
+
 
 def linked_worktrees(main: Path) -> list[Path]:
     """The checkouts git registered for `main`, read from `.git/worktrees`."""
@@ -29,7 +31,7 @@ def linked_worktrees(main: Path) -> list[Path]:
     found: list[Path] = []
     admin = main / ".git" / "worktrees"
     try:
-        entries = sorted(admin.iterdir())
+        entries = ordered_paths(admin)
     except OSError:
         return found
     for entry in entries:

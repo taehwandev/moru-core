@@ -57,6 +57,25 @@ def _utf8(name: str) -> bool:
         return False
 
 
+def request_stems(root: Path, prefix: str) -> list[str]:
+    """Group HQ request markers by the portion before the first dot."""
+    pattern = prefix + "*.json"
+    if prefix in ("subreq-", "delreq-") and _eligible(root, False):
+        result = NativeProbe.request("--workflow-query-probe", "path-inventory", {
+            "root": str(root), "patterns": [pattern], "recursive": False,
+            "exclude": [], "projection": "request_stems",
+        })
+        if type(result) is dict and set(result) == {"count", "stems"}:
+            stems = result["stems"]
+            if (type(stems) is list and type(result["count"]) is int
+                    and result["count"] == len(stems) <= 32768
+                    and all(type(s) is str and s.startswith(prefix) and _utf8(s)
+                            and not any(c in s for c in ".\0/") for s in stems)
+                    and all(a < b for a, b in zip(stems, stems[1:]))):
+                return stems
+    return sorted({path.name.split(".", 1)[0] for path in root.glob(pattern)})
+
+
 def ordered_paths(root: Path, *patterns: str, recursive: bool = False,
                   exclude: frozenset[str] = frozenset()) -> list[Path]:
     """No patterns means iterdir (including its errors). Explicit patterns use glob."""
