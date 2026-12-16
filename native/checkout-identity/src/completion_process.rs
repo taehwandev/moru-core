@@ -202,6 +202,10 @@ mod structure_removal_redaction;
 mod structure_move_matching;
 #[path = "structure_merge_baseline.rs"]
 mod structure_merge_baseline;
+#[path = "review_merge_baseline_scan.rs"]
+mod review_merge_baseline_scan;
+#[path = "review_rules_inputs.rs"]
+mod review_rules_inputs;
 #[path = "structure_report.rs"]
 mod structure_report;
 #[path = "structure_action_delta.rs"]
@@ -712,6 +716,8 @@ impl CompletionProcess {
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
             Some("structure-move-matching") => structure_move_matching::StructureMoveMatching::compare(&payload),
             Some("structure-merge-baseline") => structure_merge_baseline::StructureMergeBaseline::classify(&payload),
+            Some("review-merge-baseline-scan") => review_merge_baseline_scan::ReviewMergeBaselineScan::scan(&payload),
+            Some("review-rules-digests") => review_rules_inputs::ReviewRulesInputs::digests(&payload),
             Some(
                 operation @ ("review-doc-path-roles"
                 | "review-doc-frontmatter"

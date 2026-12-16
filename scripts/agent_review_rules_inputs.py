@@ -8,6 +8,44 @@ from pathlib import Path
 
 from agent_execution_capsule_state import git_repository_root, observed_git_state
 from agent_worktree_fingerprint import git_output, worktree_signature
+from support.native_probe_transport import NativeProbe
+
+
+def _valid_sha256(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(ch in "0123456789abcdef" for ch in value)
+    )
+
+
+def _native_review_rules_digests(
+    project: Path, rules: Path, required_docs: set[str] | None,
+) -> tuple[bool, tuple[str | None, str | None]]:
+    if not NativeProbe.available():
+        return False, (None, None)
+    observed = observed_git_state(rules)
+    payload: dict[str, object] = {
+        "project": str(project.resolve()),
+        "rules": str(rules.resolve()),
+        "required_docs": sorted(required_docs) if required_docs else [],
+    }
+    if observed is not None:
+        payload["observed_head"], payload["observed_signature"] = observed
+    reply = NativeProbe.request("--completion-probe", "review-rules-digests", payload)
+    if not isinstance(reply, dict) or set(reply) != {"digest", "protected"}:
+        return False, (None, None)
+    digest, protected = reply["digest"], reply["protected"]
+    if digest is None and protected is None:
+        return True, (None, None)
+    if not _valid_sha256(digest):
+        return False, (None, None)
+    if required_docs:
+        if not _valid_sha256(protected):
+            return False, (None, None)
+    elif protected is not None:
+        return False, (None, None)
+    return True, (digest, protected)
 
 
 # These own shell admission, not review/finish acceptance. Unknown production
@@ -62,6 +100,9 @@ def review_rules_digests(
     manifest preserve the legacy digest for existing receipts and callers.
     """
     try:
+        handled, native_result = _native_review_rules_digests(project, rules, required_docs)
+        if handled:
+            return native_result
         rules = rules.resolve()
         if git_repository_root(project) == git_repository_root(rules):
             return None, None
