@@ -351,6 +351,14 @@ mod review_structure_path_policy;
 mod review_structure_advisory;
 #[path = "review_subject_policy.rs"]
 mod review_subject_policy;
+#[path = "unittest_selection_encode.rs"]
+mod unittest_selection_encode;
+#[path = "verification_target_resolve.rs"]
+mod verification_target_resolve;
+#[path = "verification_target_change.rs"]
+mod verification_target_change;
+#[path = "verification_hook_receipt.rs"]
+mod verification_hook_receipt;
 
 impl CompletionProcess {
     fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
@@ -669,6 +677,10 @@ impl CompletionProcess {
             Some("loop-frozen-verifier-selection") => loop_frozen_selection::select(&payload),
             Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
+            Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),
+            Some("verification-target-resolve") => verification_target_resolve::resolve(&payload),
+            Some("verification-target-changed") => verification_target_change::target_changed(&payload),
+            Some("verification-hook-receipt-eval") => verification_hook_receipt::evaluate(&payload),
             Some("loop-double-scan-consistency") => loop_scan_consistency::compare(&payload),
             Some("repair-command-eligibility") => repair_command_eligibility::validate(&payload),
             Some("observed-test-shell-chain") => observed_test_shell_chain::classify(&payload),

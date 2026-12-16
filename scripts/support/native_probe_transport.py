@@ -130,7 +130,7 @@ def _process_environment(protocol, operation):
         "loop-enrollment-config", "loop-unittest-observation",
         "loop-verify-scope", "loop-verify-restored",
         "loop-verify-candidate", "loop-frozen-verifier-selection",
-        "unittest-discovery-validate", "unittest-named-validate",
+        "unittest-discovery-validate", "unittest-named-validate", "unittest-selection-encode", "verification-target-resolve", "verification-target-changed", "verification-hook-receipt-eval",
         "loop-double-scan-consistency", "repair-command-eligibility",
         "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
         "verification-receipt-selection",
