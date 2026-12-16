@@ -214,6 +214,12 @@ mod review_purpose_batch;
 mod review_reuse_snapshot;
 #[path = "review_reuse_verify.rs"]
 mod review_reuse_verify;
+#[path = "review_packet_guard_load.rs"]
+mod review_packet_guard_load;
+#[path = "review_packet_contracts_plan.rs"]
+mod review_packet_contracts_plan;
+#[path = "review_packet_context_plan.rs"]
+mod review_packet_context_plan;
 #[path = "structure_report.rs"]
 mod structure_report;
 #[path = "structure_action_delta.rs"]
@@ -732,6 +738,9 @@ impl CompletionProcess {
             Some("review-purpose-package-roles") => review_purpose_batch::ReviewPurposeBatch::package_roles(&payload),
             Some("review-reuse-capture") => review_reuse_snapshot::ReviewReuseSnapshot::capture(&payload),
             Some("review-reuse-verify") => review_reuse_verify::ReviewReuseVerify::verify(&payload),
+            Some("review-packet-guard-load") => review_packet_guard_load::ReviewPacketGuardLoad::run(&payload),
+            Some("review-packet-contracts-plan") => review_packet_contracts_plan::ReviewPacketContractsPlan::plan(&payload),
+            Some("review-packet-context-plan") => review_packet_context_plan::ReviewPacketContextPlan::plan(&payload),
             Some(
                 operation @ ("review-doc-path-roles"
                 | "review-doc-frontmatter"
