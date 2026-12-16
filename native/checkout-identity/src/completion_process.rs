@@ -133,8 +133,12 @@ mod capsule_doc_drift;
 mod capsule_ledger;
 #[path = "capsule_shape.rs"]
 mod capsule_shape;
+#[path = "capsule_validation_batch.rs"]
+mod capsule_validation_batch;
 #[path = "capsule_worktree_signature.rs"]
 mod capsule_worktree_signature;
+#[path = "incremental_finish_scope.rs"]
+mod incremental_finish_scope;
 
 #[path = "workspace_scope_manifest.rs"]
 mod workspace_scope_manifest;
@@ -776,6 +780,23 @@ impl CompletionProcess {
             }
             Some("capsule-ledger") => capsule_ledger::CapsuleLedger::check(&payload),
             Some("capsule-shape") => capsule_shape::CapsuleShape::validate(&payload),
+            Some("capsule-validate-full") => {
+                capsule_validation_batch::CapsuleValidationBatch::validate_full(&payload)
+            }
+            Some("capsule-validate-source-docs") => {
+                capsule_validation_batch::CapsuleValidationBatch::validate_source_docs(&payload)
+            }
+            Some("capsule-validate-preflight-snapshot") => {
+                capsule_validation_batch::CapsuleValidationBatch::validate_preflight_snapshot(
+                    &payload,
+                )
+            }
+            Some("incremental-scope-hashes") => {
+                incremental_finish_scope::IncrementalFinishScope::hashes(&payload)
+            }
+            Some("incremental-scope-verify") => {
+                incremental_finish_scope::IncrementalFinishScope::verify(&payload)
+            }
             Some("quality") => Quality::inspect(&payload),
             Some("requirements") => Requirements::validate(&payload),
             Some("coverage") => Requirements::coverage(&payload),

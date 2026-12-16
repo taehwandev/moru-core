@@ -109,7 +109,7 @@ def _process_environment(protocol, operation):
         "dispatch-verification-classify", "dispatch-verification-spec",
         "parallel-plan-validate", "runtime-adapter-validate", "runtime-adapter-catalog-validate",
         "route-policy-batch",
-        "finish-ambiguity-evidence", "finish-alignment-evidence",
+        "finish-ambiguity-evidence", "finish-alignment-evidence", "incremental-scope-hashes", "incremental-scope-verify", "capsule-validate-full", "capsule-validate-source-docs", "capsule-validate-preflight-snapshot",
         "page-verify-basic-results", "page-verify-floor-results", "page-verify-normalize-verdicts",
         "page-verify-basic-round",
         "page-verify-settle-input-items", "page-verify-combine-verdicts",
