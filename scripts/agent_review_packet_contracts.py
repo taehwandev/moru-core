@@ -1,5 +1,5 @@
 """Owner: bounded AST-only local call contracts and constant declarations.
-Allowed imports: stdlib AST/path/copy; guarded source is supplied by the caller.
+Allowed imports: stdlib AST/path/copy and private native transport; guarded source is supplied by the caller.
 Forbidden: source imports/evaluation, providers, Git and filesystem writes.
 Callers/tests: ReviewPacket; test_agent_review_packet_contracts.
 Verification: static signatures, referenced constants, privacy and no recursion.
@@ -8,6 +8,8 @@ import ast
 import copy
 import re
 from pathlib import Path
+
+from support.native_probe_transport import NativeProbe
 
 
 def _redact(node):
@@ -99,6 +101,64 @@ def _contract_index(text):
     return tree, index
 
 
+def _native_contract_plan(root, rel, imports, references, index):
+    if not references:
+        return None
+    reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', {
+        'root': str(Path(root).resolve()),
+        'rel': rel,
+        'imports': {name: [mod, imp, lvl] for name, (mod, imp, lvl) in imports.items()},
+        'references': [[name, attr] for name, attr in references],
+        'local_index': sorted(index.keys()),
+        'local_consts': sorted(
+            name for name, node in index.items() if isinstance(node, (ast.Assign, ast.AnnAssign))
+        ),
+    })
+    if not isinstance(reply, dict) or not {'actions', 'omissions'}.issubset(reply):
+        return None
+    actions, omissions = reply['actions'], reply['omissions']
+    if not isinstance(actions, list) or not isinstance(omissions, list):
+        return None
+    for action in actions:
+        if (
+            not isinstance(action, dict)
+            or action.get('kind') not in ('imported', 'local')
+            or not isinstance(action.get('path'), str)
+            or not isinstance(action.get('symbol'), str)
+        ):
+            return None
+    if any(not isinstance(item, dict) for item in omissions):
+        return None
+    return actions, omissions
+
+
+def _apply_native_contract_plan(section_builder, rel, text, index, read_source, actions, plan_omissions):
+    sections, omissions = [], list(plan_omissions)
+    for action in actions:
+        target_rel, symbol = action['path'], action['symbol']
+        if action['kind'] == 'imported':
+            try:
+                source = read_source(target_rel)
+            except (OSError, ValueError):
+                omissions.append(dict(kind='contract', path=target_rel, symbol=symbol, reason='guarded_source_unavailable'))
+                continue
+            _, target_index = _contract_index(source)
+            parts = symbol.split('.')
+            node = (target_index.get(symbol) if all(target_index.get('.'.join(parts[:end])) is not None
+                    for end in range(1, len(parts) + 1)) else None)
+        else:
+            source, node = text, index.get(symbol)
+        try:
+            section = section_builder(target_rel, symbol, node, source) if node is not None else None
+        except RecursionError:
+            section = None
+        if section:
+            sections.append(section)
+        else:
+            omissions.append(dict(kind='contract', path=target_rel, symbol=symbol, reason='explicit_context_required'))
+    return sections, omissions
+
+
 class ReviewContracts:
     @staticmethod
     def _section(rel, symbol, node, text):
@@ -160,6 +220,10 @@ class ReviewContracts:
                     references.append((node.id, ''))
                 elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id not in shadowed:
                     references.append((node.value.id, node.attr))
+        if NativeProbe.available():
+            native_plan = _native_contract_plan(root, rel, imports, references, index)
+            if native_plan is not None:
+                return _apply_native_contract_plan(cls._section, rel, text, index, read_source, *native_plan)
         for name, attribute in dict.fromkeys(references):
             if len(seen) >= 32:
                 omissions.append(dict(kind='contract', path=rel, reason='contract_count_budget'))

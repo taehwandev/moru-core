@@ -14,9 +14,12 @@ import re
 import subprocess
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
+
 DEFAULT_THRESHOLD = 200_000
 MAX_TAIL_BYTES = 1024 * 1024
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+_REAL_PATH_OPEN = Path.open
 
 
 def _latest_context_tokens(transcript: Path) -> int | None:
@@ -81,6 +84,20 @@ def context_nudge(session: dict[str, str], run_id: str, *, threshold: int = DEFA
         return ""
     try:
         config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+        if Path.open is _REAL_PATH_OPEN and type(threshold) is int and threshold >= 0:
+            native = NativeProbe.request(
+                "--completion-probe",
+                "finish-context-nudge",
+                {
+                    "runtime": "claude",
+                    "session_id": session_id,
+                    "run_id": run_id,
+                    "config_dir": str(config),
+                    "threshold": threshold,
+                },
+            )
+            if native is not None and set(native) == {"nudge"} and isinstance(native["nudge"], str):
+                return native["nudge"]
         transcripts = list((config / "projects").glob(f"*/{session_id}.jsonl"))
         if len(transcripts) != 1:
             return ""

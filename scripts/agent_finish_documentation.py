@@ -9,6 +9,7 @@ from typing import Any
 from agent_execution_capsule_docs import validated_required_doc_update_receipt
 from agent_gate_evidence import SCHEMA_VERSION, gate_evidence_path_for_preflight, read_gate_evidence_ledger
 from agent_route_state import preflight_evidence_sha256, required_docs_for_route, route_fingerprint
+from support.native_probe_transport import NativeProbe
 
 
 def documented_required_doc_updates(
@@ -22,6 +23,29 @@ def documented_required_doc_updates(
     if not required_docs:
         return {}
     ledger = read_gate_evidence_ledger(gate_evidence_path_for_preflight(evidence_path))
+    try:
+        native = NativeProbe.request(
+            "--completion-probe",
+            "finish-doc-required-updates",
+            {
+                "ledger": ledger,
+                "required_docs": sorted(required_docs),
+                "expected_schema_version": SCHEMA_VERSION,
+                "expected_preflight_path": str(evidence_path.resolve()),
+                "expected_preflight_sha256": preflight_evidence_sha256(evidence_path),
+                "expected_route_fingerprint": route_fingerprint(route),
+            },
+        )
+    except (OSError, RuntimeError, ValueError):
+        native = None
+    if native is not None and set(native) == {"updates"} and isinstance(native["updates"], dict):
+        if all(
+            isinstance(key, str)
+            and isinstance(val, dict)
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in val.items())
+            for key, val in native["updates"].items()
+        ):
+            return native["updates"]
     if not _ledger_matches_route(ledger, evidence_path, route):
         return {}
     updates: dict[str, dict[str, str]] = {}
@@ -63,6 +87,15 @@ def required_doc_target_failures(*, target: str, route: dict[str, Any]) -> list[
     required_docs = set(required_docs_for_route(route))
     if not normalized or normalized in required_docs:
         return []
+    native = NativeProbe.request(
+        "--completion-probe",
+        "finish-doc-target-check",
+        {"target": target, "required_docs": sorted(required_docs)},
+    )
+    if native is not None and set(native) == {"failures"}:
+        failures = native["failures"]
+        if isinstance(failures, list) and all(isinstance(item, str) for item in failures):
+            return failures
     embedded = sorted(
         path for path in required_docs if _contains_standalone_path(normalized, path)
     )

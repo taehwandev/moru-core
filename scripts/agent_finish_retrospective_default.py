@@ -43,6 +43,36 @@ def retrospective_left_to_finish(evidence: dict, diagnostics: dict) -> bool:
     )
 
 
+def _native_derive_plan(route: dict, evidence: dict, diagnostics: dict) -> dict | None:
+    if not NativeProbe.available():
+        return None
+    req_docs = required_docs_for_route(route) or []
+    if any(type(doc) is not str for doc in req_docs):
+        return None
+    reply = NativeProbe.request("--completion-probe", "finish-retrospective-default-plan", {
+        "kind": "derive_plan",
+        "route": route,
+        "evidence_gates": [k for k in evidence if type(k) is str],
+        "failed_gates": [k for k in (diagnostics.get("failed_gates") or {}) if type(k) is str],
+        "invalid_statuses": [k for k in (diagnostics.get("invalid_statuses") or {}) if type(k) is str],
+        "missing_fields": [k for k in (diagnostics.get("missing_fields") or {}) if type(k) is str],
+        "required_docs": req_docs,
+    })
+    if not isinstance(reply, dict):
+        return None
+    if reply == {"action": "skip"}:
+        return reply
+    if (set(reply) == {"action", "gate", "evidence", "fields", "message"}
+            and reply["action"] == "record" and reply["gate"] == RETROSPECTIVE_GATE
+            and isinstance(reply["evidence"], str) and reply["evidence"]
+            and isinstance(reply["message"], str) and reply["message"]
+            and isinstance(reply["fields"], dict)
+            and set(reply["fields"]) == {"skills_checked", "outcome", "observation"}
+            and all(isinstance(v, str) and v for v in reply["fields"].values())):
+        return reply
+    return None
+
+
 def derive_retrospective_default(evidence_path: Path) -> str:
     """Record the default retrospective when the route needs one and none exists."""
 
@@ -54,6 +84,19 @@ def derive_retrospective_default(evidence_path: Path) -> str:
         if RETROSPECTIVE_GATE not in (route.get("gates") or []):
             return ""
         evidence, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=evidence_path)
+        plan = _native_derive_plan(route, evidence, diagnostics)
+        if plan is not None:
+            if plan["action"] == "skip":
+                return ""
+            record_gate_evidence(
+                evidence_path=evidence_path,
+                preflight=preflight,
+                gate=plan["gate"],
+                evidence=plan["evidence"],
+                fields=plan["fields"],
+                source="finish",
+            )
+            return plan["message"]
         if not retrospective_left_to_finish(evidence, diagnostics):
             return ""
         loaded = sorted(skill_ids_from_doc_paths(required_docs_for_route(route) or []))
@@ -100,11 +143,22 @@ def record_finish_retrospective(args, fields_json: str) -> list[str]:
         preflight_evidence_path, record_hook_gate_batch,
     )
     route = json.loads(preflight_evidence_path(args).read_text())["route"]
-    if RETROSPECTIVE_GATE not in route.get("gates", []):
-        raise ValueError("this route has no retrospective check")
-    fields = json.loads(fields_json)
-    if not isinstance(fields, dict) or not fields:
-        raise ValueError('--retrospective-record expects a JSON object of retrospective gate fields')
+    gates = route.get("gates", [])
+    fields = None
+    if NativeProbe.available() and isinstance(gates, list) and all(type(g) is str for g in gates) and type(fields_json) is str:
+        reply = NativeProbe.request("--completion-probe", "finish-retrospective-default-plan", {
+            "kind": "validate_record", "route_gates": gates, "fields_json": fields_json,
+        })
+        if isinstance(reply, dict) and reply.get("ok") is False and isinstance(reply.get("error"), str):
+            raise ValueError(reply["error"])
+        if isinstance(reply, dict) and set(reply) == {"ok", "fields"} and reply["ok"] is True and isinstance(reply["fields"], dict) and reply["fields"]:
+            fields = reply["fields"]
+    if fields is None:
+        if RETROSPECTIVE_GATE not in gates:
+            raise ValueError("this route has no retrospective check")
+        fields = json.loads(fields_json)
+        if not isinstance(fields, dict) or not fields:
+            raise ValueError('--retrospective-record expects a JSON object of retrospective gate fields')
     record = _normalize_gate_record({"gate": RETROSPECTIVE_GATE, "fields": fields})
     entries = record_hook_gate_batch(args, [record])
     return ["retrospective check: recorded at finish", *_auto_bridge_retrospective_if_needed(args, entries)]

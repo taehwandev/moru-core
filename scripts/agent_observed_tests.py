@@ -227,31 +227,16 @@ def record_observed_shell_result(
 ) -> None:
     """Persist observed test command results without letting non-test calls evict them."""
     cmd = command.strip()
-    if not cmd or not evidence_path.parent.is_dir():
+    if not cmd:
         return
-    path = observed_tests_path(evidence_path)
-    entries: list[dict[str, Any]] = []
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
-                entries = [i for i in loaded["entries"] if isinstance(i, dict) and i.get("is_test_command")]
-        except (OSError, json.JSONDecodeError):
-            entries = []
-    if is_test_or_check_command(cmd):
-        entries.append({
-            "command": cmd[:500],
-            "exit_code": int(exit_code),
-            "is_test_command": True,
-            "worktree_fingerprint": worktree_fingerprint(project),
-            "source": source,
-            "recorded_at": datetime.now(timezone.utc).isoformat(),
-        })
-    atomic_write_json(path, {
-        "schema_version": OBSERVED_TESTS_SCHEMA_VERSION,
-        "observer_active": True,
-        "entries": entries[-MAX_OBSERVED_ENTRIES:],
-    })
+    _persist_observed_entry(
+        evidence_path,
+        command_truncated=cmd[:500],
+        exit_code=int(exit_code),
+        is_test=is_test_or_check_command(cmd),
+        project=project,
+        source=source,
+    )
 
 
 def _claude_exit_code(payload: dict[str, Any]) -> int:
@@ -280,8 +265,55 @@ def _claude_exit_code(payload: dict[str, Any]) -> int:
     return 0
 
 
+def _persist_observed_entry(
+    evidence_path: Path, *, command_truncated: str, exit_code: int, is_test: bool, project: Path, source: str
+) -> None:
+    if not evidence_path.parent.is_dir():
+        return
+    path = observed_tests_path(evidence_path)
+    entries: list[dict[str, Any]] = []
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
+                entries = [i for i in loaded["entries"] if isinstance(i, dict) and i.get("is_test_command")]
+        except (OSError, json.JSONDecodeError):
+            entries = []
+    if is_test:
+        entries.append({
+            "command": command_truncated,
+            "exit_code": int(exit_code),
+            "is_test_command": True,
+            "worktree_fingerprint": worktree_fingerprint(project),
+            "source": source,
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+        })
+    atomic_write_json(path, {
+        "schema_version": OBSERVED_TESTS_SCHEMA_VERSION,
+        "observer_active": True,
+        "entries": entries[-MAX_OBSERVED_ENTRIES:],
+    })
+
+
 def record_claude_post_tool(payload: dict[str, Any], *, root: Path, evidence: Path) -> None:
     """Observe Bash tool completions from Claude Code PostToolUse/PostToolUseFailure."""
+    if NativeProbe.available() and isinstance(payload, dict):
+        reply = NativeProbe.request("--completion-probe", "observed-test-claude-record", {"payload": payload})
+        if isinstance(reply, dict):
+            if reply == {"record": False}:
+                return
+            if (set(reply) == {"record", "command", "command_truncated", "exit_code", "is_test_command"}
+                    and reply["record"] is True and type(reply["command_truncated"]) is str
+                    and type(reply["exit_code"]) is int and type(reply["is_test_command"]) is bool):
+                _persist_observed_entry(
+                    evidence,
+                    command_truncated=reply["command_truncated"],
+                    exit_code=reply["exit_code"],
+                    is_test=reply["is_test_command"],
+                    project=root,
+                    source="claude_post_tool",
+                )
+                return
     if payload.get("tool_name") != "Bash":
         return
     tool_input = payload.get("tool_input")
@@ -403,6 +435,40 @@ def _promotion_text(entry: dict) -> str:
     return f"{cmd}: exit 0 (observed on current worktree)"
 
 
+def _native_enforce_plan(
+    *, has_test_gate: bool, has_gate_evidence: bool, skip_promotion: bool,
+    ledger_source: str, test_evidence: str, evidence_path: Path, project: Path,
+) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    path = observed_tests_path(evidence_path)
+    text_low = test_evidence.lower() if type(test_evidence) is str else ""
+    has_signal = any(p in text_low for p in TEST_PASSED_PHRASES) or _has_falsifiable_result(text_low)
+    current_fp = worktree_fingerprint(project) if (has_test_gate and path.is_file()) else ""
+    reply = NativeProbe.request("--completion-probe", "observed-test-enforce-plan", {
+        "has_test_gate": has_test_gate,
+        "has_gate_evidence": has_gate_evidence,
+        "skip_promotion": skip_promotion,
+        "ledger_source": ledger_source,
+        "test_evidence": test_evidence,
+        "has_falsifiable_or_passed": has_signal,
+        "observed_path": str(path),
+        "current_fp": current_fp,
+    })
+    if not isinstance(reply, dict) or type(reply.get("action")) is not str:
+        return None
+    action = reply["action"]
+    if action == "noop" and set(reply) == {"action"}:
+        return reply
+    if (action == "promote" and set(reply) == {"action", "promoted_text", "failures"}
+            and type(reply["promoted_text"]) is str and reply["promoted_text"] and reply["failures"] == []):
+        return reply
+    if (action in ("valid", "reject") and isinstance(reply.get("failures"), list)
+            and all(type(f) is str and f for f in reply["failures"])):
+        return reply
+    return None
+
+
 def enforce_observed_test_execution(
     *,
     route: dict[str, Any],
@@ -413,13 +479,45 @@ def enforce_observed_test_execution(
     failures: list[str],
 ) -> None:
     """Auto-promote fresh observed passes and reject contradictory self-reported tests."""
-    if TEST_GATE not in (route.get("gates") or []):
+    has_test_gate = TEST_GATE in (route.get("gates") or [])
+    if not has_test_gate:
         return
-    if TEST_GATE not in gate_evidence:
-        if gate_evidence_ledger.get("has_observed_test_attempt") or any(
-            TEST_GATE in (gate_evidence_ledger.get(field) or {})
-            for field in ("failed_gates", "invalid_statuses", "missing_fields")
-        ):
+    has_gate_evidence = TEST_GATE in gate_evidence
+    skip_promotion = bool(gate_evidence_ledger.get("has_observed_test_attempt")) or any(
+        TEST_GATE in (gate_evidence_ledger.get(field) or {})
+        for field in ("failed_gates", "invalid_statuses", "missing_fields")
+    )
+    source = (gate_evidence_ledger.get("sources") or {}).get(TEST_GATE, "")
+    native = _native_enforce_plan(
+        has_test_gate=has_test_gate,
+        has_gate_evidence=has_gate_evidence,
+        skip_promotion=skip_promotion,
+        ledger_source=source,
+        test_evidence=gate_evidence.get(TEST_GATE, ""),
+        evidence_path=evidence_path,
+        project=project,
+    )
+    if native is not None:
+        action = native["action"]
+        if action == "noop":
+            return
+        if action == "promote":
+            gate_evidence[TEST_GATE] = native["promoted_text"]
+            gate_evidence_ledger.setdefault("sources", {})[TEST_GATE] = "observed"
+            gate_evidence_ledger["observed_tests"] = {"valid": True, "promoted": True, "failures": []}
+            return
+        if action == "valid":
+            gate_evidence_ledger["observed_tests"] = {"valid": True, "failures": []}
+            return
+        if not has_gate_evidence:
+            gate_evidence_ledger["observed_tests"] = {"valid": False, "promoted": False, "failures": native["failures"]}
+        else:
+            gate_evidence_ledger["observed_tests"] = {"valid": False, "failures": native["failures"]}
+            gate_evidence.pop(TEST_GATE, None)
+        failures.extend(native["failures"])
+        return
+    if not has_gate_evidence:
+        if skip_promotion:
             return
         promoted, promote_failures = promote_observed_test_evidence(evidence_path, project)
         if promoted:
@@ -431,7 +529,6 @@ def enforce_observed_test_execution(
             gate_evidence_ledger["observed_tests"] = {"valid": False, "promoted": False, "failures": promote_failures}
             failures.extend(promote_failures)
         return
-    source = (gate_evidence_ledger.get("sources") or {}).get(TEST_GATE, "")
     observed_failures = validate_observed_test_execution(
         evidence_path, project, gate_evidence.get(TEST_GATE, ""), ledger_source=source
     )

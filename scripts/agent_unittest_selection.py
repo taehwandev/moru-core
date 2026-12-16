@@ -4,11 +4,44 @@ Callers/tests: verification hook and admitted runner; test_agent_unittest_select
 Verification: scoped names, real selection, duplicate IDs and failed imports.
 """
 import json
+import os
 from pathlib import Path
+import subprocess
 import unittest
 import sys
 from importlib.machinery import EXTENSION_SUFFIXES, BYTECODE_SUFFIXES, SOURCE_SUFFIXES, ModuleSpec
 from importlib.util import module_from_spec
+
+
+def _native_encode_probe(payload):
+    if os.environ.get('MORU_LAUNCHER_BACKEND') == 'python':
+        return None
+    entry = Path.home() / '.moru/bin/moru-hook'
+    binary = entry.with_name('moru-hook-native')
+    if not binary.is_file():
+        return None
+    python_env = {'PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX', 'PYTHONUTF8'}
+    if any(k.startswith(('PYTHON', '_PYTHON')) and k not in python_env for k in os.environ):
+        return None
+    allowed = python_env | {'HOME', 'MORU_HOME', 'MORU_STATE_HOME', 'CLAUDE_PROJECT_DIR', 'CODEX_PROJECT_DIR'}
+    env = {k: v for k, v in os.environ.items() if k in allowed}
+    env['MORU_HOME'] = str(Path(__file__).resolve().parents[1])
+    try:
+        raw = json.dumps(payload, ensure_ascii=True, allow_nan=False).encode()
+        if len(raw) > 1024 * 1024:
+            return None
+        done = subprocess.run(
+            [str(binary), str(entry), '--completion-probe', 'unittest-selection-encode'],
+            input=raw, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, env=env,
+        )
+        if done.returncode == 0 and not done.stderr and len(done.stdout) <= 1024 * 1024:
+            envelope = json.loads(done.stdout)
+            if (isinstance(envelope, dict) and set(envelope) == {'schema_version', 'result'}
+                    and envelope['schema_version'] == 1 and isinstance(envelope['result'], dict)):
+                return envelope['result']
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return None
+    return None
 
 
 def _present(path):
@@ -60,6 +93,18 @@ class UnittestSelection:
     def encode(cls, directory: Path, names) -> str:
         if not isinstance(names, list) or not 1 <= len(names) <= 64:
             raise ValueError('select 1 to 64 named tests')
+        if all(isinstance(n, str) for n in names):
+            reply = _native_encode_probe({
+                'directory': str(directory),
+                'names': names,
+                'source_suffixes': list(SOURCE_SUFFIXES),
+                'other_suffixes': [*BYTECODE_SUFFIXES, *EXTENSION_SUFFIXES],
+            })
+            if isinstance(reply, dict):
+                if set(reply) == {'encoded'} and isinstance(reply['encoded'], str) and reply['encoded'].startswith(cls.PREFIX):
+                    return reply['encoded']
+                if set(reply) == {'error'} and isinstance(reply['error'], str) and reply['error']:
+                    raise ValueError(reply['error'])
         for name in names:
             if not isinstance(name, str) or len(name) > 240 or not all(p.isidentifier() for p in name.split('.')):
                 raise ValueError('test selectors must be dotted Python identifiers')

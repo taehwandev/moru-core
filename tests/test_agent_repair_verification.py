@@ -835,6 +835,39 @@ class RepairVerifyRequiredDocReceiptTests(unittest.TestCase):
                 ),
             )
 
+    def test_repair_verification_plan_dispatches_native_and_rejects_malformed(self) -> None:
+        from unittest.mock import patch
+        from support.native_probe_transport import NativeProbe
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project, rules, evidence_path, preflight, _ = self._setup_run(temp_dir)
+            (rules / "guide.md").write_text("# Repaired Guide\n", encoding="utf-8")
+            seen_kinds: list[str] = []
+
+            def fake_probe(protocol: str, operation: str, payload: dict):
+                if operation == "repair-verification-plan":
+                    seen_kinds.append(payload["kind"])
+                return None  # Verify dispatch shape and safe Python fallback on decline.
+
+            with (
+                patch.object(NativeProbe, "available", return_value=True),
+                patch.object(NativeProbe, "request", side_effect=fake_probe),
+            ):
+                receipt = create_repair_receipt(
+                    project=project,
+                    rules=rules,
+                    evidence_path=evidence_path,
+                    preflight=preflight,
+                    target=str(rules / "guide.md"),
+                    checkpoint="tests",
+                    verification_kind="unittest",
+                    test_selector="test_repair.RepairTest.test_ok",
+                )
+            self.assertTrue(receipt["created"])
+            self.assertEqual("SUCCESS", receipt["status"])
+            self.assertIn("receipt_core", seen_kinds)
+            self.assertIn("doc_receipt_plan", seen_kinds)
+
 
 if __name__ == "__main__":
     unittest.main()

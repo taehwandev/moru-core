@@ -1,0 +1,252 @@
+//! Owner: falsifiable result and test-runner matchers for finish test-gate validation.
+//! Allowed imports: super::negation::NegationMatcher only.
+//! Forbidden imports: filesystem, shells, providers, or lifecycle state writes.
+//! Callers/tests: finish_test_gate_validator; test_finish_test_gate_native_callers.
+//! Verification: focused Python adapter tests and rustfmt --check.
+
+use super::negation::NegationMatcher as M;
+
+const KO_ZERO_ERR: &str = "오류|에러|실패|경고|결함|문제|위반|이슈|크래시";
+const DIRECT_RUNNERS: &str = "gradlew|pytest|unittest|jest|vitest|mocha|rspec|phpunit|mvn|make|cargo|xcodebuild|detekt|ktlint|eslint|mypy|ruff|tsc";
+
+pub(super) struct ResultMatcher;
+
+impl ResultMatcher {
+    pub(super) fn has_result(c: &[char]) -> bool {
+        M::ratio_verdict(c).0
+            || (0..c.len()).any(|i| {
+                M::match_exit_val(c, i, true)
+                    || Self::zero_error_at(c, i)
+                    || Self::count_or_ok_at(c, i)
+                    || Self::path_exec_pass_at(c, i)
+            })
+    }
+
+    pub(super) fn has_runner(c: &[char]) -> bool {
+        for i in 0..c.len() {
+            if (i == 0 || !M::is_word(c[i - 1]))
+                && M::match_any_pipe(c, i, DIRECT_RUNNERS, true).is_some()
+            {
+                return true;
+            }
+            for (a, b) in [
+                ("swift", "test"),
+                ("go", "test"),
+                ("yarn", "test"),
+                ("pnpm", "test"),
+            ] {
+                if let Some(e) = M::match_word(c, i, a) {
+                    let n = M::skip_ws(c, e);
+                    if n > e && M::match_word(c, n, b).is_some() {
+                        return true;
+                    }
+                }
+            }
+            if let Some(e) = M::match_word(c, i, "npm") {
+                let mut n = M::skip_ws(c, e);
+                if n > e {
+                    if let Some(re) = M::match_word(c, n, "run") {
+                        n = M::skip_ws(c, re);
+                    }
+                    if M::match_word(c, n, "test").is_some() {
+                        return true;
+                    }
+                }
+            }
+            if c[i] == '/' && i > 0 && M::is_path_ch(c[i - 1]) {
+                let mut p = i + 1;
+                while p < c.len() && M::is_path_ch(c[p]) {
+                    if M::match_lit(c, p, "test").is_some() && !M::is_word(c[p - 1]) {
+                        return true;
+                    }
+                    p += 1;
+                }
+            }
+            if (i == 0 || !M::is_word(c[i - 1])) && M::match_lit(c, i, "test").is_some() {
+                let mut p = i + 4;
+                while p < c.len() && (M::is_word(c[p]) || matches!(c[p], '.' | '-')) {
+                    p += 1;
+                }
+                let tok: String = c[i..p].iter().collect();
+                let exts = [
+                    "py", "kt", "kts", "swift", "ts", "tsx", "js", "jsx", "rb", "go", "java", "cs",
+                ];
+                if exts.iter().any(|ext| tok.ends_with(&format!(".{ext}"))) {
+                    return true;
+                }
+            }
+            if M::match_lit(c, i, "_test.").is_some()
+                && i > 0
+                && (M::is_word(c[i - 1]) || matches!(c[i - 1], '.' | '-'))
+                && c.get(i + 6).is_some_and(|ch| ch.is_ascii_lowercase())
+            {
+                return true;
+            }
+            if let Some(e) = M::match_any_pipe(c, i, "tests|test|specs|spec", true) {
+                let p = M::skip_ws(c, e);
+                let sep = M::match_lit(c, p, "::")
+                    .or_else(|| M::match_lit(c, p, "#"))
+                    .or_else(|| M::match_lit(c, p, "."));
+                if sep.is_some_and(|after| {
+                    c.get(M::skip_ws(c, after))
+                        .is_some_and(|ch| M::is_word(*ch))
+                }) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn zero_error_at(c: &[char], i: usize) -> bool {
+        if (i == 0 || !M::is_num_prev(c[i - 1]))
+            && (M::match_word(c, i, "0").is_some() || M::match_word(c, i, "zero").is_some())
+        {
+            let mut p = if c[i] == '0' { i + 1 } else { i + 4 };
+            if c[i] == '0' {
+                let mut k = M::skip_ws(c, p);
+                if matches!(c.get(k), Some('건' | '개')) {
+                    k = M::skip_ws(c, k + 1);
+                }
+                if c.get(k) == Some(&'의') && M::skip_ws(c, k + 1) > k + 1 {
+                    k = M::skip_ws(c, k + 1);
+                }
+                if M::match_any_pipe(c, k, KO_ZERO_ERR, false).is_some() {
+                    return true;
+                }
+            }
+            for _ in 0..=4 {
+                let ws = M::skip_ws(c, p);
+                if ws == p {
+                    break;
+                }
+                if M::match_any_pipe(c, ws, M::zero_err_phrases(), true).is_some() {
+                    return true;
+                }
+                let mut t = ws;
+                while t < c.len()
+                    && (c[t].is_ascii_lowercase()
+                        || c[t].is_ascii_digit()
+                        || matches!(c[t], '_' | '/' | '-'))
+                {
+                    t += 1;
+                }
+                if t == ws {
+                    break;
+                }
+                p = t;
+            }
+        }
+        if let Some(e) = M::match_any_pipe(c, i, KO_ZERO_ERR, false) {
+            let mut p = M::skip_ws(c, e);
+            if matches!(c.get(p), Some(':' | '=')) {
+                p = M::skip_ws(c, p + 1);
+            }
+            if c.get(p) == Some(&'0') && !c.get(p + 1).is_some_and(|ch| ch.is_ascii_digit()) {
+                return true;
+            }
+        }
+        if i == 0 || !M::is_word(c[i - 1]) {
+            if let Some(e) = M::match_any_pipe(
+                c,
+                i,
+                "failed|errors|error|failures|failure|findings|finding",
+                true,
+            ) {
+                let mut p = M::skip_ws(c, e);
+                let sep = matches!(c.get(p), Some(':' | '='));
+                if sep {
+                    p = M::skip_ws(c, p + 1);
+                }
+                if c.get(p) == Some(&'[') && c.get(M::skip_ws(c, p + 1)) == Some(&']') {
+                    return true;
+                }
+                if sep
+                    && M::match_word(c, p, "0").is_some()
+                    && M::match_word(c, i, "failed").is_none()
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn count_or_ok_at(c: &[char], i: usize) -> bool {
+        if c[i].is_ascii_digit() && c[i] != '0' && (i == 0 || !M::is_path_ch(c[i - 1])) {
+            if let Some((end, _)) = M::read_digits(c, i) {
+                let ws = M::skip_ws(c, end);
+                if matches!(c.get(ws), Some('개' | '건')) || (ws > end && M::match_adj_unit(c, ws))
+                {
+                    return true;
+                }
+            }
+        }
+        if i == 0 || !M::is_word(c[i - 1]) {
+            if let Some(e) = M::match_any_pipe(
+                c,
+                i,
+                "tests|test|cases|case|specs|spec|checks|check|assertions|assertion",
+                true,
+            ) {
+                let p = M::skip_ws(c, e);
+                if matches!(c.get(p), Some(':' | '=')) {
+                    if let Some((de, d)) = M::read_digits(c, M::skip_ws(c, p + 1)) {
+                        if !d.starts_with('0') && (de == c.len() || !M::is_word(c[de])) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(e) = M::match_word(c, i, "ok") {
+            let mut p = M::skip_ws(c, e);
+            if c.get(p) == Some(&'(') {
+                p = M::skip_ws(c, p + 1);
+            }
+            if c.get(p).is_some_and(|ch| ch.is_ascii_digit() && *ch != '0') {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn path_exec_pass_at(c: &[char], i: usize) -> bool {
+        let exec = M::match_lit(c, i, "./").or_else(|| {
+            M::match_any_pipe(
+                c,
+                i,
+                "python3|python|node|deno|bun|bash|sh|zsh|ruby|perl|php|pwsh",
+                true,
+            )
+            .filter(|&e| M::skip_ws(c, e) > e)
+            .map(|e| M::skip_ws(c, e))
+        });
+        let Some(mut p) = exec else { return false };
+        let start = p;
+        while p < c.len() && M::is_path_ch(c[p]) {
+            p += 1;
+        }
+        let seg: String = c[start..p].iter().collect();
+        let exts = [
+            "py", "mjs", "cjs", "js", "ts", "sh", "bash", "zsh", "rb", "pl", "php",
+        ];
+        if !exts.iter().any(|ext| seg.ends_with(&format!(".{ext}")))
+            || !(seg.contains('/') || (i + 2 <= start && c[i] == '.' && c[i + 1] == '/'))
+        {
+            return false;
+        }
+        let mut q = p;
+        while q < c.len() && !matches!(c[q], '\n' | ';' | ',') {
+            let mut r = M::skip_ws(c, q);
+            if let Some(arrow) = M::match_lit(c, r, "->").or_else(|| M::match_lit(c, r, ":")) {
+                r = M::skip_ws(c, arrow);
+            }
+            if M::match_pass_word(c, r) {
+                return true;
+            }
+            q += 1;
+        }
+        false
+    }
+}

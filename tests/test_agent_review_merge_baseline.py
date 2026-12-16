@@ -139,6 +139,26 @@ class MergeStructureBaselineTests(unittest.TestCase):
         self.assertEqual({}, review["inherited_merge_paths"])
         self.assertTrue(review["failures"])
 
+    def test_runtime_runner_uses_native_merge_baseline_scan_and_validates_reply(self):
+        from unittest.mock import patch
+        from agent_command_runtime import run_command as runtime_run_command
+        from agent_review_merge_baseline import inherited_merge_paths
+        from support.native_probe_transport import NativeProbe
+
+        self.merge()
+        paths = [Path("src/large.py"), Path("src/owners.py"), Path("src/combined.py")]
+        expected = {"src/large.py": self.incoming, "src/owners.py": self.incoming}
+        with patch.object(NativeProbe, "available", return_value=True):
+            with patch.object(NativeProbe, "request", return_value={"inherited": expected}) as request:
+                self.assertEqual(expected, inherited_merge_paths(self.project, paths, runtime_run_command))
+                request.assert_called_once_with("--completion-probe", "review-merge-baseline-scan", {
+                    "project": str(self.project.resolve()),
+                    "selected": ["src/combined.py", "src/large.py", "src/owners.py"],
+                })
+            with patch.object(NativeProbe, "request", return_value={"inherited": {"foreign.py": self.incoming}}):
+                actual = inherited_merge_paths(self.project, paths, runtime_run_command)
+                self.assertEqual(expected, actual)
+
 
 if __name__ == "__main__":
     unittest.main()

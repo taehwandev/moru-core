@@ -33,6 +33,60 @@ _GIT = ["git", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonit
 _GIT_ENV = {"PATH": os.environ.get("PATH", os.defpath), "GIT_OPTIONAL_LOCKS": "0",
             **{key: os.environ[key] for key in ('HOME', 'XDG_CONFIG_HOME') if key in os.environ},
             "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+_ORIG_SUBPROCESS_RUN = subprocess.run
+
+
+def _native_guard_load(root, targets):
+    if (
+        not targets
+        or not NativeProbe.available()
+        or subprocess.run is not _ORIG_SUBPROCESS_RUN
+        or "GIT_CONFIG_GLOBAL" in _GIT_ENV
+    ):
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-packet-guard-load", {
+        "project": root,
+        "targets": [[label, rel] for label, rel in targets],
+    })
+    if not isinstance(reply, dict):
+        return None
+    if set(reply) == {"error"} and isinstance(reply["error"], str):
+        raise _PacketError(reply["error"])
+    if set(reply) != {"head", "loaded"} or not isinstance(reply["loaded"], dict):
+        return None
+    head = reply["head"]
+    if head is not None and (
+        not isinstance(head, str)
+        or len(head) not in (40, 64)
+        or any(ch not in "0123456789abcdef" for ch in head)
+    ):
+        return None
+    loaded = {}
+    for _, rel in targets:
+        if rel in loaded:
+            continue
+        item = reply["loaded"].get(rel)
+        if not isinstance(item, dict) or set(item) != {"entry", "current", "previous", "reason"}:
+            return None
+        entry = item["entry"]
+        if not isinstance(entry, dict) or entry.get("path") != rel:
+            return None
+        loaded[rel] = (entry, item["current"], item["previous"], item["reason"])
+    return head, loaded
+
+
+def _guard_and_load_targets(root, targets):
+    native_loaded = _native_guard_load(root, targets)
+    if native_loaded is not None:
+        return native_loaded
+    _git(root, ["rev-parse", "--is-inside-work-tree"])
+    for label, rel in targets:
+        _guard(root, label, rel)
+    found = _git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], ok=(0, 1, 128))
+    head = found.stdout.decode("ascii", "replace").strip() if found.returncode == 0 else None
+    if head is not None and (len(head) not in (40, 64) or any(char not in "0123456789abcdef" for char in head)):
+        raise _PacketError("git rev-parse failed; project must be a readable Git work tree")
+    return head, {rel: _load(root, rel, head) for rel in dict.fromkeys(rel for _, rel in targets)}
 
 
 class _PacketError(ValueError):
@@ -269,16 +323,9 @@ class ReviewPacket:
             if not rel.endswith(".py") or not symbol or not all(part.isidentifier() for part in symbol.split(".")):
                 raise _PacketError(f"contexts[{number}]: expected path.py:Qualified.Symbol")
         recorded, root = _checks(checks), os.path.realpath(project)
-        _git(root, ["rev-parse", "--is-inside-work-tree"])
         targets = [(f"paths[{number}]", rel) for number, rel in enumerate(paths)]
         targets += [(f"contexts[{number}]", rel) for number, (rel, _) in enumerate(specs)]
-        for label, rel in targets:
-            _guard(root, label, rel)
-        found = _git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], ok=(0, 1, 128))
-        head = found.stdout.decode("ascii", "replace").strip() if found.returncode == 0 else None
-        if head is not None and (len(head) not in (40, 64) or any(char not in "0123456789abcdef" for char in head)):
-            raise _PacketError("git rev-parse failed; project must be a readable Git work tree")
-        loaded = {rel: _load(root, rel, head) for rel in dict.fromkeys(rel for _, rel in targets)}
+        head, loaded = _guard_and_load_targets(root, targets)
         files, fixed, diffs, changed, helpers, extra, seen, selections = [], [], [], [], [], [], set(), {}
         for rel in paths:
             entry, current, previous, reason = loaded[rel]

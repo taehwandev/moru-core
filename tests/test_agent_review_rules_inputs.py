@@ -3,9 +3,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from agent_review_rules_inputs import review_rules_inputs
+from agent_review_rules_inputs import review_rules_digests, review_rules_inputs
+from support.native_probe_transport import NativeProbe
 
 
 class ReviewRulesInputsTests(unittest.TestCase):
@@ -60,3 +62,21 @@ class ReviewRulesInputsTests(unittest.TestCase):
         self.assertNotEqual(before, review_rules_inputs(self.project, self.rules))
         (self.rules / "AGENTS.md").symlink_to(self.project / "AGENTS.md")
         self.assertIsNone(review_rules_inputs(self.project, self.rules))
+
+    def test_native_handoff_validates_digests_and_falls_back_on_malformed_reply(self):
+        expected = review_rules_digests(self.project, self.rules, {"AGENTS.md"})
+        self.assertIsNotNone(expected[0])
+        self.assertIsNotNone(expected[1])
+        with patch.object(NativeProbe, "available", return_value=True):
+            with patch.object(
+                NativeProbe,
+                "request",
+                return_value={"digest": expected[0], "protected": expected[1]},
+            ) as request:
+                self.assertEqual(expected, review_rules_digests(self.project, self.rules, {"AGENTS.md"}))
+                request.assert_called_once()
+                self.assertEqual(("--completion-probe", "review-rules-digests"), request.call_args.args[:2])
+            with patch.object(NativeProbe, "request", return_value={"digest": None, "protected": None}):
+                self.assertEqual((None, None), review_rules_digests(self.project, self.rules, {"AGENTS.md"}))
+            with patch.object(NativeProbe, "request", return_value={"digest": "bad", "protected": expected[1]}):
+                self.assertEqual(expected, review_rules_digests(self.project, self.rules, {"AGENTS.md"}))
