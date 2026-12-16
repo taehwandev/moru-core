@@ -76,6 +76,8 @@ mod finish_test_gate_validator;
 mod finish_documentation;
 #[path = "finish_context_nudge.rs"]
 mod finish_context_nudge;
+#[path = "finish_final_checks.rs"]
+mod finish_final_checks;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -593,6 +595,11 @@ impl CompletionProcess {
             Some("finish-context-nudge") => {
                 finish_context_nudge::FinishContextNudge::evaluate(&payload)
             }
+            Some(
+                operation @ ("finish-final-signals"
+                | "finish-non-git-audit-report"
+                | "finish-review-validation-record"),
+            ) => finish_final_checks::FinishFinalChecks::probe(operation, &payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
