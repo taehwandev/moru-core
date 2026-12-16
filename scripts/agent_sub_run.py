@@ -473,6 +473,16 @@ def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return done.stdout
 
 
+def _sub_run_branch(branch: str, work_dir: Path) -> bool:
+    """True when `branch` is the one Moru Control made for this sub run's worktree folder (`hq-<reqId>`): the
+    owner-prefixed `<owner>/feat/hq-<reqId>` of the branch strategy, or the legacy `hq/<reqId>`. `land` deletes it,
+    so a branch that names another folder is never accepted."""
+    folder = work_dir.name
+    if not folder.startswith("hq-") or len(folder) <= 3:
+        return False
+    return branch == f"hq/{folder[3:]}" or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*/feat/" + re.escape(folder), branch) is not None
+
+
 def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, Any]:
     """Bring a finished worktree sub run's changes into the project folder, uncommitted, like an edit made there.
 
@@ -491,7 +501,7 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     worktrees = (target_root / ".moru" / "worktrees").resolve()
     work_dir = Path(str((record or {}).get("workDir") or "")).resolve() if record and record.get("workDir") else None
     branch = str((record or {}).get("branch") or "")
-    if work_dir is None or work_dir.parent != worktrees or not work_dir.is_dir() or not branch.startswith("hq/"):
+    if work_dir is None or work_dir.parent != worktrees or not work_dir.is_dir() or not _sub_run_branch(branch, work_dir):
         raise ValueError(f"run {run_id} has no worktree to land (a readonly or shared run edits nothing apart)")
     base = _git(target_root, "merge-base", "HEAD", branch).decode().strip()
     _git(work_dir, "add", "-A", "--", ".", ":(exclude).moru")

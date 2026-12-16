@@ -277,14 +277,14 @@ class SubRunTests(unittest.TestCase):
         import subprocess
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
-    def finished_worktree_run(self, run_id="hqrun-9", state="done"):
+    def finished_worktree_run(self, run_id="hqrun-9", state="done", branch="hq/subreq-9"):
         self.git(self.project, "init", "-q", "-b", "main")
         self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
         (self.project / "README.md").write_text("# demo\n")
         self.git(self.project, "add", "README.md")
         self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "-m", "readme")
         work = self.project / ".moru" / "worktrees" / "hq-subreq-9"
-        self.git(self.project, "worktree", "add", "-q", "-b", "hq/subreq-9", str(work), "HEAD")
+        self.git(self.project, "worktree", "add", "-q", "-b", branch, str(work), "HEAD")
         (work / "README.md").write_text("# demo\n\n## 사용법\n")
         (work / "hello.sh").write_text("echo hello\n")
         (work / ".moru" / "runs").mkdir(parents=True)
@@ -293,7 +293,7 @@ class SubRunTests(unittest.TestCase):
         (self.hq / "runs" / run_id / "status.json").write_text(json.dumps({"runId": run_id, "state": state}))
         (self.hq / "sub-requests").mkdir(parents=True)
         (self.hq / "sub-requests" / "subreq-9.processed.json").write_text(json.dumps(
-            {"runId": run_id, "workDir": str(work), "branch": "hq/subreq-9"}))
+            {"runId": run_id, "workDir": str(work), "branch": branch}))
         return work
 
     def test_land_brings_a_finished_sub_runs_changes_into_the_project_uncommitted_and_removes_its_worktree(self):
@@ -307,6 +307,21 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual("readme", self.git(self.project, "log", "-1", "--format=%s").strip(), "nothing is committed")
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", "hq/subreq-9"))
+
+    def test_land_takes_the_owner_prefixed_branch_moru_control_names_sub_runs(self):
+        work = self.finished_worktree_run(branch="tester/feat/hq-subreq-9")
+        result = sub.land_run(self.project, "hqrun-9")
+        self.assertEqual((True, True), (result["landed"], result["worktreeRemoved"]))
+        self.assertTrue((self.project / "hello.sh").is_file())
+        self.assertFalse(work.exists())
+        self.assertEqual("", self.git(self.project, "branch", "--list", "tester/feat/hq-subreq-9"))
+
+    def test_land_refuses_a_branch_that_belongs_to_another_folder_and_changes_nothing(self):
+        self.finished_worktree_run(branch="tester/feat/hq-subreq-8")
+        with self.assertRaisesRegex(ValueError, "no worktree to land"):
+            sub.land_run(self.project, "hqrun-9")
+        self.assertFalse((self.project / "hello.sh").exists())
+        self.assertNotEqual("", self.git(self.project, "branch", "--list", "tester/feat/hq-subreq-8"), "never deleted")
 
     def test_land_refuses_an_unfinished_run_and_a_patch_that_no_longer_applies_changes_nothing(self):
         self.finished_worktree_run(state="running")
