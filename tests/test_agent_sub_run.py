@@ -553,6 +553,18 @@ class SubRunTests(unittest.TestCase):
         again = sub.request_followup(self.project, "hqrun-a", "확인", wait_seconds=0)
         self.assertEqual(("hqrun-b", "hqrun-a"), (again["previousRunId"], again["firstRunId"]))
 
+    def test_start_model_is_written_to_the_request_and_checked_for_shape(self):
+        with patch.object(sys, "stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()):
+            self.assertEqual(0, sub.main(["--project", str(self.project), "start", "--runtime", "claude",
+                                          "--brief-file", "-", "--wait", "0", "--model", "claude-opus-5-5"]))
+        request = next((self.hq / "sub-requests").glob("subreq-*.json"))
+        self.assertEqual("claude-opus-5-5", json.loads(request.read_text())["model"])
+        default = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0)
+        self.assertNotIn("model", json.loads((self.hq / "sub-requests" / f"{default['reqId']}.json").read_text()))
+        for bad in ("", "Opus 5", "../x"):
+            with self.assertRaises(ValueError):
+                sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0, model=bad)
+
     def test_cli_start_for_names_the_inbox_request(self):
         with patch.object(sys, "stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()):
             self.assertEqual(0, sub.main(["--project", str(self.project), "start", "--runtime", "claude",

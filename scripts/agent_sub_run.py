@@ -58,6 +58,7 @@ except ModuleNotFoundError as error:
     path_inventory = None
 
 RUNTIMES = ("claude", "codex", "agy", "grok")
+MODEL_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
 MAX_JSON_BYTES = 256 * 1024
 MAX_PROMPT_CHARS = 20000
@@ -187,7 +188,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     inbox_id: str | None = None, terminal: bool = False,
                     target: Path | str | None = None, requested_effect: str | None = None,
                     approved_effect: str | None = None, command: str | None = None,
-                    allow_raw_agents: bool = False) -> dict[str, Any]:
+                    allow_raw_agents: bool = False, model: str | None = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it.
 
     `isolation` only records the choice; Moru Control creates any worktree. `inbox_id` names the lead inbox request
@@ -206,6 +207,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                          "use claude or codex")
     if allow_raw_agents and any((environ.get(name) or "").strip() for name in HQ_RUN_ENV):
         raise ValueError("an HQ-started run cannot grant --allow-raw-agents")
+    if model is not None and not MODEL_ID.fullmatch(model):
+        raise ValueError("model must be a model id such as opus or gpt-6.2-sol")
     target_repo = _validate_target(target)
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
     lead = _read(_hq(project) / "lead.json") or {}
@@ -225,6 +228,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                 "requestedEffect": req_eff,
                 "approvedEffect": app_eff,
                 "moruCommand": _id_or_none(command),
+                "model": model,
                 "allowRawAgents": True if allow_raw_agents else None}
     request.update({key: value for key, value in optional.items() if value})
     if not request["moruTaskId"]:
@@ -704,6 +708,8 @@ def _build_parser() -> argparse.ArgumentParser:
     start.add_argument("--requested-effect", choices=EFFECTS, help="requested Moru effect ceiling for this sub run")
     start.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this request only")
     start.add_argument("--command", dest="moru_command", help="Moru workflow route for the sub run")
+    start.add_argument("--model", help="model id for the sub run (Moru Control accepts only its listed models "
+                                       "for --runtime; default: the standard model)")
     start.add_argument("--allow-raw-agents", action="store_true",
                        help="owner-approved per-request exception allowing raw agent CLIs inside this sub run")
     pref = sub.add_parser("preflight", help="start a session-bound Moru run for an HQ sub run before the worker runs")
@@ -788,7 +794,7 @@ def main(argv: list[str] | None = None) -> int:
                                           isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
                                           target=args.target, requested_effect=args.requested_effect,
                                           approved_effect=args.approved_effect, command=args.moru_command,
-                                          allow_raw_agents=args.allow_raw_agents)
+                                          allow_raw_agents=args.allow_raw_agents, model=args.model)
             if args.terminal and args.wait is not None and result.get("runId"):
                 result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),
                                        pending_status=True))
