@@ -17,6 +17,7 @@ from agent_finish_gate_validators import (
     documentation_decision_has_any,
     has_any,
 )
+from support.native_probe_transport import NativeProbe
 
 
 DOCUMENTATION_EVIDENCE_REQUIRED = (
@@ -49,6 +50,15 @@ DOCUMENTATION_SKIP_NEEDS_APPROVAL = (
 
 
 def validate_documentation(evidence: str) -> list[str]:
+    result = NativeProbe.request(
+        "--completion-probe",
+        "finish-doc-gate-validate",
+        {"evidence": evidence},
+    )
+    if result is not None and set(result) == {"failures"}:
+        failures = result["failures"]
+        if isinstance(failures, list) and all(isinstance(item, str) for item in failures):
+            return failures
     text = evidence.lower()
     if not text:
         return [DOCUMENTATION_EVIDENCE_REQUIRED]
