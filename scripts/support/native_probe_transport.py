@@ -109,7 +109,7 @@ def _process_environment(protocol, operation):
         "dispatch-verification-classify", "dispatch-verification-spec", "dispatch-verification-plan", "dispatch-verification-verdict",
         "parallel-plan-validate", "runtime-adapter-validate", "runtime-adapter-catalog-validate",
         "route-policy-batch",
-        "finish-ambiguity-evidence", "finish-alignment-evidence", "finish-gate-evidence", "finish-doc-gate-validate", "finish-test-gate-validate", "finish-doc-target-check", "finish-doc-required-updates", "finish-context-nudge", "finish-final-signals", "finish-non-git-audit-report", "finish-review-validation-record", "finish-request-intake-check", "finish-grill-me-check", "finish-readonly-and-vibeguard", "finish-gate-bindings-check",
+        "finish-ambiguity-evidence", "finish-alignment-evidence", "finish-gate-evidence", "finish-doc-gate-validate", "finish-test-gate-validate", "finish-doc-target-check", "finish-doc-required-updates", "finish-context-nudge", "finish-final-signals", "finish-non-git-audit-report", "finish-review-validation-record", "finish-request-intake-check", "finish-grill-me-check", "finish-readonly-and-vibeguard", "finish-gate-bindings-check", "gate-record-template", "hook-gate-records",
         "page-verify-basic-results", "page-verify-floor-results", "page-verify-normalize-verdicts",
         "page-verify-basic-round",
         "page-verify-settle-input-items", "page-verify-combine-verdicts",

@@ -193,5 +193,59 @@ class RemainingGateTemplateTests(unittest.TestCase):
         self.assertNotIn("recorded gate", output)
 
 
+class GateRecordTemplateNativeCallersTest(unittest.TestCase):
+    def test_transport_isolates_gate_record_template_probe(self) -> None:
+        from unittest.mock import patch
+        from support.native_probe_transport import _process_environment
+
+        with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
+            env = _process_environment("--completion-probe", "gate-record-template")
+        self.assertIsNotNone(env)
+        self.assertNotIn("OPENROUTER_API_KEY", env or {})
+
+    def test_native_probe_and_fallback_for_templates_requirements_and_hints(self) -> None:
+        from unittest.mock import patch
+        from agent_gate_record_template import (
+            content_rejection_hints,
+            gate_value_hints,
+            remaining_gate_requirement_lines,
+            remaining_gate_template_lines,
+        )
+        from support.native_probe_transport import NativeProbe
+
+        with patch.object(NativeProbe, "request", return_value={"line": "native-template"}) as probe:
+            self.assertEqual("native-template", gate_record_template("tests"))
+            self.assertEqual("gate-record-template", probe.call_args.args[1])
+            self.assertEqual("record_template", probe.call_args.args[2]["kind"])
+
+        with patch.object(NativeProbe, "request", return_value={"lines": ["native-req"]}) as probe:
+            self.assertEqual(["native-req"], remaining_gate_requirement_lines(["tests"], ["agent_operating_skill"]))
+            self.assertEqual("remaining_requirements", probe.call_args.args[2]["kind"])
+
+        with patch.object(NativeProbe, "request", return_value={"lines": ["native-tpl"]}) as probe:
+            self.assertEqual(["native-tpl"], remaining_gate_template_lines(["tests"], ["agent_operating_skill"]))
+            self.assertEqual("remaining_templates", probe.call_args.args[2]["kind"])
+
+        with patch.object(NativeProbe, "request", return_value={"hints": ["native-hint"]}) as probe:
+            self.assertEqual(["native-hint"], gate_value_hints("tests", ["not falsifiable"]))
+            self.assertEqual("value_hints", probe.call_args.args[2]["kind"])
+
+        with patch.object(NativeProbe, "request", return_value={"hints": ["native-batch-hint"]}) as probe:
+            self.assertEqual(
+                ["native-batch-hint"],
+                content_rejection_hints({"tests": ["not falsifiable"]}, ["agent_operating_skill"], "gate-batch"),
+            )
+            self.assertEqual("content_rejection_hints", probe.call_args.args[2]["kind"])
+
+        # Malformed replies fall back cleanly to Python behavior.
+        for malformed in (None, {}, {"line": 123}, {"lines": [1]}, {"hints": "bad"}):
+            with patch.object(NativeProbe, "request", return_value=malformed):
+                self.assertIn("fill-in template for tests:", gate_record_template("tests"))
+                self.assertIn("Remaining route gates: ['tests']", remaining_gate_requirement_lines(["tests"], []))
+                self.assertIn("Remaining route gates: ['tests']", remaining_gate_template_lines(["tests"], []))
+                self.assertTrue(gate_value_hints("tests", ["not falsifiable"]))
+                self.assertTrue(content_rejection_hints({"tests": ["not falsifiable"]}, [], "gate-batch"))
+
+
 if __name__ == "__main__":
     unittest.main()

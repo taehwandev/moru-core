@@ -80,6 +80,10 @@ mod finish_context_nudge;
 mod finish_final_checks;
 #[path = "finish_check_steps.rs"]
 mod finish_check_steps;
+#[path = "gate_record_template.rs"]
+mod gate_record_template;
+#[path = "hook_gate_records.rs"]
+mod hook_gate_records;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -649,6 +653,10 @@ impl CompletionProcess {
                 | "finish-readonly-and-vibeguard"
                 | "finish-gate-bindings-check"),
             ) => finish_check_steps::FinishCheckSteps::probe(operation, &payload),
+            Some("gate-record-template") => {
+                gate_record_template::GateRecordTemplate::probe(&payload)
+            }
+            Some("hook-gate-records") => hook_gate_records::HookGateRecords::probe(&payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {

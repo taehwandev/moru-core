@@ -510,5 +510,54 @@ class GateRecordFieldTypeTests(unittest.TestCase):
         self.assertNotIn("route-relative path", stdout.getvalue())
 
 
+class HookGateRecordsNativeCallersTest(unittest.TestCase):
+    def test_transport_isolates_hook_gate_records_probe(self) -> None:
+        from support.native_probe_transport import _process_environment
+
+        with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
+            env = _process_environment("--completion-probe", "hook-gate-records")
+        self.assertIsNotNone(env)
+        self.assertNotIn("OPENROUTER_API_KEY", env or {})
+
+    def test_normalize_and_filter_and_batch_parse_use_native_and_fall_back(self) -> None:
+        from agent_hook_gate_records import (
+            _filter_hook_owned_records,
+            _native_parse_gate_records_batch,
+        )
+        from support.native_probe_transport import NativeProbe
+
+        native_record = {
+            "gate": "tests", "status": "SUCCESS", "source": "manual", "evidence": "", "fields": {"check": "pytest"},
+        }
+        with patch.object(NativeProbe, "request", return_value={"ok": True, "record": native_record}) as probe:
+            self.assertEqual(native_record, _normalize_gate_record({"gate": "tests"}))
+            self.assertEqual("hook-gate-records", probe.call_args.args[1])
+            self.assertEqual("normalize_one", probe.call_args.args[2]["kind"])
+
+        with patch.object(NativeProbe, "request", return_value={"ok": False, "error": "native invalid status"}):
+            with self.assertRaisesRegex(ValueError, "native invalid status"):
+                _normalize_gate_record({"gate": "tests", "status": "bad"})
+
+        with patch.object(NativeProbe, "request", return_value={"ok": True, "records": [native_record]}) as probe:
+            self.assertEqual([native_record], _native_parse_gate_records_batch(['{"gate":"tests"}']))
+            self.assertEqual("parse_batch", probe.call_args.args[2]["kind"])
+
+        with patch.object(NativeProbe, "request", return_value={"ok": False, "error_kind": "value", "error": "bad json"}):
+            with self.assertRaisesRegex(ValueError, "bad json"):
+                _native_parse_gate_records_batch(["{}"])
+
+        with patch.object(NativeProbe, "request", return_value={"kept": [native_record], "ignored_hook_owned_gates": 1}) as probe:
+            self.assertEqual(([native_record], 1), _filter_hook_owned_records([native_record, {"gate": "review hook"}]))
+            self.assertEqual("filter_hook_owned", probe.call_args.args[2]["kind"])
+
+        # Malformed replies fall back cleanly to Python behavior.
+        for malformed in (None, {}, {"ok": True, "record": "bad"}, {"kept": "bad", "ignored_hook_owned_gates": 0}):
+            with patch.object(NativeProbe, "request", return_value=malformed):
+                self.assertEqual("SUCCESS", _normalize_gate_record({"gate": "tests", "status": "pass"})["status"])
+                kept, ignored = _filter_hook_owned_records([{"gate": "tests"}, {"gate": "review hook"}])
+                self.assertEqual(1, len(kept))
+                self.assertEqual(1, ignored)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ import json
 from collections.abc import Iterable
 
 from agent_gate_evidence import FIELD_REQUIREMENTS, gate_field_enums
+from support.native_probe_transport import NativeProbe
 
 
 class GateRecordRejected(ValueError):
@@ -41,20 +42,54 @@ _PLACEHOLDERS = {
 }
 
 
+def _retrospective_extra_fields() -> list[str]:
+    from agent_finish_gate_learning_validators import CAUSAL_RETROSPECTIVE_FIELDS, MEMORY_DECISION_FIELDS
+
+    return [*CAUSAL_RETROSPECTIVE_FIELDS, *MEMORY_DECISION_FIELDS[:2]]
+
+
+def _schema_for_gates(gates: Iterable[str]) -> tuple[dict[str, list[str]], dict[str, dict[str, list[str]]]]:
+    gate_fields: dict[str, list[str]] = {}
+    gate_enums: dict[str, dict[str, list[str]]] = {}
+    for gate in dict.fromkeys(gates):
+        gate_fields[gate] = list(FIELD_REQUIREMENTS.get(gate, ()))
+        gate_enums[gate] = {name: list(vals) for name, vals in gate_field_enums(gate).items()}
+    return gate_fields, gate_enums
+
+
+def _is_str_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
 def gate_record_template(gate: str, *, hook: str = "gate-batch", extra_fields: Iterable[str] = ()) -> str:
     """Return one copyable record for exactly this gate, every required field a placeholder."""
 
-    from agent_finish_gate_learning_validators import CAUSAL_RETROSPECTIVE_FIELDS, MEMORY_DECISION_FIELDS
     from agent_collaboration_plan_records import CollaborationPlanRecords
 
-    if gate in CollaborationPlanRecords.GATES:
+    extra_list = list(extra_fields)
+    is_collab = gate in CollaborationPlanRecords.GATES
+    retro_extra = _retrospective_extra_fields()
+    enums = gate_field_enums(gate)
+    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
+        "kind": "record_template",
+        "gate": gate,
+        "hook": hook,
+        "extra_fields": extra_list,
+        "is_collaboration_gate": is_collab,
+        "field_names": list(FIELD_REQUIREMENTS.get(gate, ())),
+        "retrospective_extra_fields": retro_extra,
+        "enums": {name: list(vals) for name, vals in enums.items()},
+    })
+    if isinstance(reply, dict) and set(reply) == {"line"} and isinstance(reply["line"], str):
+        return reply["line"]
+
+    if is_collab:
         return (f"fill-in template for {gate}: gate-batch --from-plan "
                 "validates the existing delegation plan and records its remaining role/scope/brief metadata; "
                 "prepare the plan first. Worker delivery and execution require their own evidence.")
 
-    causal = (*CAUSAL_RETROSPECTIVE_FIELDS, *MEMORY_DECISION_FIELDS[:2]) if gate == "retrospective check" else ()
-    names = list(dict.fromkeys([*FIELD_REQUIREMENTS.get(gate, ()), *causal, *extra_fields]))
-    enums = gate_field_enums(gate)
+    causal = tuple(retro_extra) if gate == "retrospective check" else ()
+    names = list(dict.fromkeys([*FIELD_REQUIREMENTS.get(gate, ()), *causal, *extra_list]))
     fields = {name: _placeholder(gate, name, enums) for name in names}
     if hook == "gate":
         flags = " ".join(f'--field "{name}={value}"' for name, value in fields.items())
@@ -73,15 +108,26 @@ _NOT_RECORDED = {
 def remaining_gate_requirement_lines(remaining: list[str], loaded_skills: Iterable[str]) -> list[str]:
     """Summarize each remaining gate's required fields, loaded slugs, and enums."""
 
-    from agent_finish_gate_learning_validators import CAUSAL_RETROSPECTIVE_FIELDS, MEMORY_DECISION_FIELDS
+    loaded_list = sorted(loaded_skills)
+    retro_extra = _retrospective_extra_fields()
+    gate_fields, gate_enums = _schema_for_gates(remaining)
+    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
+        "kind": "remaining_requirements",
+        "remaining": list(remaining),
+        "loaded_skills": loaded_list,
+        "retrospective_extra_fields": retro_extra,
+        "gate_fields": gate_fields,
+        "gate_enums": gate_enums,
+    })
+    if isinstance(reply, dict) and set(reply) == {"lines"} and _is_str_list(reply["lines"]):
+        return reply["lines"]
 
     lines = [f"Remaining route gates: {remaining}"]
-    loaded_list = sorted(loaded_skills)
     for gate in remaining:
         if gate in _NOT_RECORDED:
             lines.append(_NOT_RECORDED[gate])
             continue
-        extra = (*CAUSAL_RETROSPECTIVE_FIELDS, *MEMORY_DECISION_FIELDS[:2]) if gate == "retrospective check" else ()
+        extra = tuple(retro_extra) if gate == "retrospective check" else ()
         names = list(dict.fromkeys([*FIELD_REQUIREMENTS.get(gate, ()), *extra]))
         if not names:
             continue
@@ -109,9 +155,23 @@ def remaining_gate_requirement_lines(remaining: list[str], loaded_skills: Iterab
 def remaining_gate_template_lines(remaining: list[str], loaded_skills: Iterable[str]) -> list[str]:
     """One copyable record per remaining gate, plus the gates nobody records by hand."""
 
-    lines = [f"Remaining route gates: {remaining}"]
     from agent_collaboration_plan_records import CollaborationPlanRecords
 
+    loaded_list = sorted(loaded_skills)
+    gate_fields, gate_enums = _schema_for_gates(remaining)
+    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
+        "kind": "remaining_templates",
+        "remaining": list(remaining),
+        "loaded_skills": loaded_list,
+        "collaboration_gates": list(CollaborationPlanRecords.GATES),
+        "retrospective_extra_fields": _retrospective_extra_fields(),
+        "gate_fields": gate_fields,
+        "gate_enums": gate_enums,
+    })
+    if isinstance(reply, dict) and set(reply) == {"lines"} and _is_str_list(reply["lines"]):
+        return reply["lines"]
+
+    lines = [f"Remaining route gates: {remaining}"]
     plan_hint_shown = False
     for gate in remaining:
         if gate in CollaborationPlanRecords.GATES:
@@ -129,9 +189,9 @@ def remaining_gate_template_lines(remaining: list[str], loaded_skills: Iterable[
                 "accepted instead of or alongside result (passed>0, failed=0, exit_code=0 passes "
                 "even with skipped>0; all skipped, failed>0, or nonzero exit_code fails)"
             )
-        if gate == "retrospective check" and loaded_skills:
+        if gate == "retrospective check" and loaded_list:
             lines.append("retrospective check: skills_checked takes this run's loaded skills: "
-                         + ", ".join(sorted(loaded_skills)))
+                         + ", ".join(loaded_list))
     return lines
 
 
@@ -143,6 +203,16 @@ def _placeholder(gate: str, name: str, enums: dict[str, tuple[str, ...]]) -> str
 
 def gate_value_hints(gate: str, failures: list[str], loaded_skills: Iterable[str] = ()) -> list[str]:
     """Name the exact field a content rule rejected and one valid value shape."""
+
+    loaded_list = sorted(loaded_skills)
+    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
+        "kind": "value_hints",
+        "gate": gate,
+        "failures": list(failures),
+        "loaded_skills": loaded_list,
+    })
+    if isinstance(reply, dict) and set(reply) == {"hints"} and _is_str_list(reply["hints"]):
+        return reply["hints"]
 
     text = " ".join(failures).lower()
     if gate == "tests":
@@ -156,7 +226,7 @@ def gate_value_hints(gate: str, failures: list[str], loaded_skills: Iterable[str
         return []
     hints: list[str] = []
     if "skill" in text:
-        skills = ", ".join(sorted(loaded_skills)) or "agent_operating_skill"
+        skills = ", ".join(loaded_list) or "agent_operating_skill"
         hints.append(
             "retrospective check: fields.skills_checked takes canonical slugs this run loaded, "
             f'not paths, such as "skills_checked":"{skills}"'
@@ -182,4 +252,44 @@ def gate_value_hints(gate: str, failures: list[str], loaded_skills: Iterable[str
             '"efficiency_evidence":"<what was measured>"; improvement_needed also needs '
             "efficiency_cause, efficiency_reduction and efficiency_verification"
         )
+    return hints
+
+
+def content_rejection_hints(
+    by_gate: dict[str, list[str]], loaded_skills: Iterable[str], hook: str,
+) -> list[str]:
+    """Batch value hints and repair templates for every rejected gate."""
+
+    from agent_collaboration_plan_records import CollaborationPlanRecords
+
+    loaded_list = sorted(loaded_skills)
+    gate_fields, gate_enums = _schema_for_gates(by_gate.keys())
+    reply = NativeProbe.request("--completion-probe", "gate-record-template", {
+        "kind": "content_rejection_hints",
+        "by_gate": [[gate, list(failures)] for gate, failures in by_gate.items()],
+        "loaded_skills": loaded_list,
+        "hook": hook,
+        "collaboration_gates": list(CollaborationPlanRecords.GATES),
+        "retrospective_extra_fields": _retrospective_extra_fields(),
+        "gate_fields": gate_fields,
+        "gate_enums": gate_enums,
+    })
+    if isinstance(reply, dict) and set(reply) == {"hints"} and _is_str_list(reply["hints"]):
+        return reply["hints"]
+
+    hints: list[str] = []
+    for gate, gate_failures in by_gate.items():
+        if gate_failures:
+            hints.extend(gate_value_hints(gate, gate_failures, loaded_list))
+            extra: tuple[str, ...] = ()
+            if gate == "retrospective check" and any("efficiency" in text for text in gate_failures):
+                extra = ("efficiency", "efficiency_evidence", *(
+                    name for name in ("efficiency_cause", "efficiency_reduction", "efficiency_verification")
+                    if any(name.replace("_", " ") in text for text in gate_failures)))
+            if gate == "retrospective check" and any("memory_record" in text for text in gate_failures):
+                if "memory_record must be absent for not_needed" in gate_failures:
+                    hints.append("retrospective check: remove fields.memory_record for not_needed; keep memory_reason")
+                else:
+                    extra = (*extra, "memory_record")
+            hints.append(gate_record_template(gate, hook=hook, extra_fields=extra))
     return hints

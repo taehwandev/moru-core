@@ -27,8 +27,8 @@ from agent_gate_evidence import (
 )
 from agent_gate_record_template import (
     GateRecordRejected,
+    content_rejection_hints,
     gate_record_template,
-    gate_value_hints,
     remaining_gate_requirement_lines,
     remaining_gate_template_lines,
 )
@@ -47,6 +47,7 @@ from agent_runtime_session import (
 )
 from agent_gate_reuse import GateEvidenceReuse
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 HOOK_OWNED_GATES = frozenset({"review hook"})
@@ -181,12 +182,12 @@ def gate_hook(args: argparse.Namespace) -> int:
         return _gate_failure(args, "gate", error, invocation_error=True)
     except OSError as error:
         return _gate_failure(args, "gate", error, invocation_error=False)
-    details = [f"gate evidence recorded: {entry['gate']}" if entry else _IGNORED_HOOK_OWNED]
+    entry_gates = [entry["gate"]] if entry else []
+    progress, details = _hook_progress_and_summary(args, "gate", entry_gates, 0)
     if entry:
         details.extend(_auto_bridge_retrospective_if_needed(args, [entry]))
         from agent_completion_checks import quality_notes
         details.extend(quality_notes([entry]))
-    progress = _gate_progress(args)
     details.extend(_remaining_gate_requirement_lines(args, progress))
     return finish_with_result(
         "gate",
@@ -223,16 +224,13 @@ def gate_batch_hook(args: argparse.Namespace) -> int:
         return _gate_failure(args, "gate-batch", error, invocation_error=True)
     except OSError as error:
         return _gate_failure(args, "gate-batch", error, invocation_error=False)
-    details = [f"{len(entries)} gate evidence entries recorded"]
-    if getattr(args, "ignored_hook_owned_gates", 0):
-        details.append(_IGNORED_HOOK_OWNED)
-    details.extend(f"recorded gate: {entry['gate']}" for entry in entries[:8])
-    if len(entries) > 8:
-        details.append(f"recorded gates truncated: {len(entries) - 8} more")
+    ignored = int(getattr(args, "ignored_hook_owned_gates", 0) or 0)
+    progress, details = _hook_progress_and_summary(
+        args, "gate-batch", [entry["gate"] for entry in entries], ignored
+    )
     details.extend(_auto_bridge_retrospective_if_needed(args, entries))
     from agent_completion_checks import quality_notes
     details.extend(quality_notes(entries))
-    progress = _gate_progress(args)
     details.extend(_remaining_gate_requirement_lines(args, progress))
     return finish_with_result(
         "gate-batch",
@@ -282,6 +280,57 @@ def gate_template_hook(args: argparse.Namespace) -> int:
     return finish_with_result(
         "gate-batch", True, details, args.output, {"gate_progress": progress}, args.repair_cycle
     )
+
+
+def _hook_progress_and_summary(
+    args: argparse.Namespace, hook: str, entry_gates: list[str], ignored_hook_owned: int,
+) -> tuple[dict[str, Any], list[str]]:
+    """Compute remaining-gate progress and hook summary lines in one native batch."""
+    try:
+        path = preflight_evidence_path(args)
+        route = json.loads(path.read_text(encoding="utf-8"))["route"]
+        gates = route["gates"]
+        evidence, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=path)
+        reply = NativeProbe.request("--completion-probe", "hook-gate-records", {
+            "kind": "progress_and_summary",
+            "hook": hook,
+            "gates": gates,
+            "evidence": evidence,
+            "has_warnings": bool(diagnostics["warnings"]),
+            "entry_gates": entry_gates,
+            "ignored_hook_owned_gates": ignored_hook_owned,
+        })
+        if (
+            isinstance(reply, dict)
+            and set(reply) == {"details", "remaining_gates", "ledger_complete"}
+            and isinstance(reply["details"], list)
+            and all(isinstance(line, str) for line in reply["details"])
+            and isinstance(reply["ledger_complete"], bool)
+            and (
+                reply["remaining_gates"] is None
+                or (
+                    isinstance(reply["remaining_gates"], list)
+                    and all(isinstance(g, str) for g in reply["remaining_gates"])
+                )
+            )
+        ):
+            return (
+                {"remaining_gates": reply["remaining_gates"], "ledger_complete": reply["ledger_complete"]},
+                reply["details"],
+            )
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    progress = _gate_progress(args)
+    if hook == "gate":
+        details = [f"gate evidence recorded: {entry_gates[0]}" if entry_gates else _IGNORED_HOOK_OWNED]
+    else:
+        details = [f"{len(entry_gates)} gate evidence entries recorded"]
+        if ignored_hook_owned:
+            details.append(_IGNORED_HOOK_OWNED)
+        details.extend(f"recorded gate: {gate}" for gate in entry_gates[:8])
+        if len(entry_gates) > 8:
+            details.append(f"recorded gates truncated: {len(entry_gates) - 8} more")
+    return progress, details
 
 
 def _gate_progress(args: argparse.Namespace, *, include_evidence: bool = False) -> dict[str, Any]:
@@ -376,8 +425,8 @@ def record_hook_gate_batch(
     preflight = json.loads(evidence_path.read_text(encoding="utf-8"))
     # The review hook records its own gate. A manual copy is accepted and
     # dropped, so it can neither fail the call nor override the attestation.
-    kept = [record for record in records if str(record.get("gate") or "").strip() not in HOOK_OWNED_GATES]
-    args.ignored_hook_owned_gates = len(records) - len(kept)
+    kept, ignored = _filter_hook_owned_records(records)
+    args.ignored_hook_owned_gates = ignored
     if not kept:
         return []
     records = GateEvidenceReuse(preflight).prepare(kept)
@@ -387,6 +436,23 @@ def record_hook_gate_batch(
         preflight=preflight,
         records=records,
     )
+
+
+def _filter_hook_owned_records(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    reply = NativeProbe.request("--completion-probe", "hook-gate-records", {
+        "kind": "filter_hook_owned",
+        "records": records,
+    })
+    if (
+        isinstance(reply, dict)
+        and set(reply) == {"kept", "ignored_hook_owned_gates"}
+        and isinstance(reply["kept"], list)
+        and all(isinstance(item, dict) for item in reply["kept"])
+        and type(reply["ignored_hook_owned_gates"]) is int
+    ):
+        return reply["kept"], reply["ignored_hook_owned_gates"]
+    kept = [record for record in records if str(record.get("gate") or "").strip() not in HOOK_OWNED_GATES]
+    return kept, len(records) - len(kept)
 
 
 def bind_existing_gate_evidence(evidence_path: Path, preflight: dict[str, Any]) -> int:
@@ -435,14 +501,43 @@ def _gate_records_from_args(args: argparse.Namespace) -> list[dict[str, Any]]:
         if remaining is None:
             raise ValueError("cannot resolve this run's remaining gates")
         return CollaborationPlanRecords.build(args.project, remaining, recorded=progress.get('gate_evidence'))
-    records: list[dict[str, Any]] = []
-    for raw_record in args.gate_record:
-        records.extend(_parse_gate_records(raw_record))
+    raw_items = list(args.gate_record)
     if args.gate_json:
-        records.extend(_parse_gate_records(args.gate_json.read_text(encoding="utf-8")))
+        raw_items.append(args.gate_json.read_text(encoding="utf-8"))
+    if not raw_items:
+        raise ValueError("gate-batch requires --gate-record or --gate-json")
+    native_batch = _native_parse_gate_records_batch(raw_items)
+    if native_batch is not None:
+        if not native_batch:
+            raise ValueError("gate-batch requires --gate-record or --gate-json")
+        return native_batch
+    records: list[dict[str, Any]] = []
+    for raw_record in raw_items:
+        records.extend(_parse_gate_records(raw_record))
     if not records:
         raise ValueError("gate-batch requires --gate-record or --gate-json")
     return records
+
+
+def _native_parse_gate_records_batch(raw_items: list[str]) -> list[dict[str, Any]] | None:
+    if not all(isinstance(item, str) for item in raw_items):
+        return None
+    reply = NativeProbe.request("--completion-probe", "hook-gate-records", {
+        "kind": "parse_batch",
+        "raw_records": raw_items,
+    })
+    if not isinstance(reply, dict):
+        return None
+    if reply.get("ok") is False and isinstance(reply.get("error"), str):
+        raise ValueError(reply["error"])
+    if (
+        set(reply) == {"ok", "records"}
+        and reply["ok"] is True
+        and isinstance(reply["records"], list)
+        and all(isinstance(item, dict) for item in reply["records"])
+    ):
+        return reply["records"]
+    return None
 
 
 def _parse_gate_records(raw: str) -> list[dict[str, Any]]:
@@ -457,6 +552,15 @@ def canonical_status(value: str) -> str:
 
 
 def _normalize_gate_record(payload: Any) -> dict[str, Any]:
+    reply = NativeProbe.request("--completion-probe", "hook-gate-records", {
+        "kind": "normalize_one",
+        "payload": payload,
+    })
+    if isinstance(reply, dict):
+        if reply.get("ok") is False and isinstance(reply.get("error"), str):
+            raise ValueError(reply["error"])
+        if set(reply) == {"ok", "record"} and reply["ok"] is True and isinstance(reply["record"], dict):
+            return reply["record"]
     if not isinstance(payload, dict):
         raise ValueError("gate record JSON must be an object or an array of objects")
     gate = str(payload.get("gate") or payload.get("gate_name") or "").strip()
@@ -645,21 +749,4 @@ def _validate_records_before_write(
 def _content_rejection_hints(
     by_gate: dict[str, list[str]], loaded: set[str], hook: str,
 ) -> list[str]:
-    hints: list[str] = []
-    for gate, gate_failures in by_gate.items():
-        if gate_failures:
-            hints.extend(gate_value_hints(gate, gate_failures, loaded))
-            # Opt-in evidence must stay optional in normal templates, but an
-            # error's repair template must actually show the rejected fields.
-            extra = ()
-            if gate == "retrospective check" and any("efficiency" in text for text in gate_failures):
-                extra = ("efficiency", "efficiency_evidence", *(
-                    name for name in ("efficiency_cause", "efficiency_reduction", "efficiency_verification")
-                    if any(name.replace("_", " ") in text for text in gate_failures)))
-            if gate == "retrospective check" and any("memory_record" in text for text in gate_failures):
-                if "memory_record must be absent for not_needed" in gate_failures:
-                    hints.append("retrospective check: remove fields.memory_record for not_needed; keep memory_reason")
-                else:
-                    extra = (*extra, "memory_record")
-            hints.append(gate_record_template(gate, hook=hook, extra_fields=extra))
-    return hints
+    return content_rejection_hints(by_gate, loaded, hook)
