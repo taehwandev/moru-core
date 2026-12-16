@@ -134,7 +134,7 @@ def _process_environment(protocol, operation):
         "loop-double-scan-consistency", "repair-command-eligibility",
         "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion", "observed-test-claude-record", "observed-test-enforce-plan",
         "verification-receipt-selection",
-        "repair-target-owner", "active-verify-batch", "evidence-reference-freshness",
+        "repair-target-owner", "repair-verification-plan", "active-verify-batch", "evidence-reference-freshness",
         "next-verification-targets", "next-verification-advice",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
         "skill-curator-latest-gaps", "skill-curator-recurrence",

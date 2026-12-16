@@ -82,6 +82,8 @@ mod finish_status_read_probe;
 mod next_verify_advice_policy;
 #[path = "observed_test_policy.rs"]
 mod observed_test_policy;
+#[path = "repair_verification_policy.rs"]
+mod repair_verification_policy;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -691,6 +693,7 @@ impl CompletionProcess {
             Some("observed-test-claude-record") => observed_test_policy::ObservedTestPolicy::claude_record(&payload),
             Some("observed-test-enforce-plan") => observed_test_policy::ObservedTestPolicy::enforce_plan(&payload),
             Some("repair-target-owner") => repair_target_owner::select(&payload),
+            Some("repair-verification-plan") => repair_verification_policy::RepairVerificationPolicy::evaluate(&payload),
             Some("active-verify-batch") => active_verify_batch::plan(&payload),
             Some("next-verification-targets") => crate::next_verification::probe::targets(&payload),
             Some("next-verification-advice") => next_verify_advice_policy::NextVerifyAdvicePolicy::evaluate(&payload),
