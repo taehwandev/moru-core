@@ -115,31 +115,32 @@ verify, then re-measure.
 
 ## 3. Do Not Hold Your Turn
 
-Finished sub runs report to you on their own: the result notice reaches this
-session when it is free. End your turn after handing work out; never run
-`wait` in the foreground, because every new request waits behind your turn.
-Check progress without blocking with `wait --for <REQUEST_ID> --timeout 0`. When you must
-wait (for example the owner asked you to hold a reply until a run ends), run
-`wait` as a background command so new requests still reach you:
+Sub runs report their results automatically when this session is free.
+End your turn after delegating work. Never run `wait` in the foreground
+because it delays new requests until your turn ends. To check progress without
+blocking, use `wait --for <REQUEST_ID> --timeout 0`. If you must wait, such as
+when the owner asks you to hold your reply until a run finishes, run `wait` in
+the background so new requests can still reach you:
 
 ```text
 $CLI wait --for <REQUEST_ID>
 $CLI wait --run <RUN_ID> [--timeout <SECONDS>]
 ```
 
-If a sub Lab pauses for CEO permission, `wait` keeps waiting automatically
-through the continuation until the time limit. An explicit `start --terminal
---wait <SECONDS>` uses one time limit for acceptance and completion.
+If a sub Lab pauses for CEO permission, `wait` continues to track the run
+through the continuation until the time limit is reached.
+The `start --terminal --wait <SECONDS>` command uses a single time limit
+for both acceptance and completion.
 
-Use `stop --run <RUN_ID>` to request a stop for a sub run owned by this session.
+Use `stop --run <RUN_ID>` to ask a sub run owned by this session to stop.
 For a long-lived command in a sub run's worktree, have the sub run launch it
 with `scripts/agent_shell_run.py start` and report the shell run ID printed in
 the receipt path. Send `stop --run <RUN_ID> --shell-run <SHELL_RUN_ID>` to
-that command's supervisor. This uses the ID of the sub run that launched it.
+that command's supervisor. Use the ID of the sub run that launched the command.
 
-Sub run sessions stay open for 30 minutes after the request is closed with
-`inbox-done` (or until a long idle time while it is open), so a follow-up can
-still reach them.
+Sub run sessions stay open for 30 minutes after you close the request with
+`inbox-done`, so follow-ups can still reach them. While the request is open,
+its sub run sessions stay open until they have been idle for an extended period.
 
 ## 4. Land and Close
 

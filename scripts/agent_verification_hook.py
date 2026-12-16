@@ -83,29 +83,11 @@ def _verify_selection(args, path, preflight, command):
     code, count, passed = execute_unittest(command, args.project, args.verify_timeout, observed=observed)
     after = _snapshot(preflight, candidate)
     stable = before["reuse_snapshot"] == after["reuse_snapshot"]
-    success = code == 0 and passed and count > 0 and stable
-    counts = "".join(
-        f"; {label}={observed[key]}"
-        for label, key in (("passed", "passed_count"), ("skip_events", "skip_events"))
-        if key in observed
+    success, result, execution_json, failure_sig_input = _evaluate_execution_verdict(
+        binding, code, count, passed, stable, monotonic() - started, observed,
     )
-    result = (f"exit={code}; tests={count}{counts}; elapsed={monotonic() - started:.3f}s; "
-              f"inputs_unchanged={stable}")
     after["fields"]["result"] = result
-    execution = {
-        **binding,
-        "exit_code": code, "tests_run": count, "successful": passed,
-        "inputs_unchanged": stable,
-        "passed_ids": observed.get("passed_ids", []),
-        "failed_ids": observed.get("failed_ids", []),
-        "passed_selectors": observed.get("passed_selectors", []),
-        "failed_selectors": observed.get("failed_selectors", []),
-        "ids_complete": observed.get("ids_complete", False),
-    }
-    for key in ("passed_count", "skip_events"):
-        if key in observed:
-            execution[key] = observed[key]
-    after["fields"]["execution"] = json.dumps(execution, ensure_ascii=False, separators=(",", ":"))
+    after["fields"]["execution"] = execution_json
     after["status"] = "SUCCESS" if success else "FAIL"
     if not success:
         after.pop("reuse_snapshot", None)
@@ -115,7 +97,7 @@ def _verify_selection(args, path, preflight, command):
     else:
         # Keep real failure evidence available if a framework defect is found.
         # Elapsed time is left out so a recurring failure keeps its signature.
-        signature = failure_signature([f"verify exit={code}; tests={count}; inputs_unchanged={stable}"])
+        signature = failure_signature([failure_sig_input])
         record_failure_checkpoints(evidence_path=path, preflight=preflight, checkpoints=["tests"],
                                    signature=signature, checkpoint_signatures={"tests": signature})
     progress, guidance = _verification_progress(args, path, preflight, success)
@@ -200,6 +182,87 @@ def unittest_command(args, *, native_discovery: bool = True) -> list[str]:
     return [python, "-B", str(runner), str(args.project.resolve()), str(directory), pattern]
 
 
+def _evaluate_execution_verdict(binding, code, count, passed, stable, elapsed, observed):
+    if NativeProbe.available():
+        native = NativeProbe.request("--completion-probe", "verification-hook-receipt-eval", {
+            "mode": "evaluate_execution",
+            "binding": binding,
+            "exit_code": code,
+            "count": count,
+            "passed": passed,
+            "stable": stable,
+            "elapsed": elapsed,
+            "observed": observed,
+        })
+        if (isinstance(native, dict)
+                and set(native) == {"success", "result", "execution_json", "failure_signature_input"}
+                and type(native["success"]) is bool
+                and all(isinstance(native[k], str) for k in ("result", "execution_json", "failure_signature_input"))):
+            return (
+                native["success"],
+                native["result"],
+                native["execution_json"],
+                native["failure_signature_input"],
+            )
+    success = code == 0 and passed and count > 0 and stable
+    counts = "".join(
+        f"; {label}={observed[key]}"
+        for label, key in (("passed", "passed_count"), ("skip_events", "skip_events"))
+        if key in observed
+    )
+    result = (f"exit={code}; tests={count}{counts}; elapsed={elapsed:.3f}s; "
+              f"inputs_unchanged={stable}")
+    execution = {
+        **binding,
+        "exit_code": code, "tests_run": count, "successful": passed,
+        "inputs_unchanged": stable,
+        "passed_ids": observed.get("passed_ids", []),
+        "failed_ids": observed.get("failed_ids", []),
+        "passed_selectors": observed.get("passed_selectors", []),
+        "failed_selectors": observed.get("failed_selectors", []),
+        "ids_complete": observed.get("ids_complete", False),
+    }
+    for key in ("passed_count", "skip_events"):
+        if key in observed:
+            execution[key] = observed[key]
+    execution_json = json.dumps(execution, ensure_ascii=False, separators=(",", ":"))
+    return success, result, execution_json, f"verify exit={code}; tests={count}; inputs_unchanged={stable}"
+
+
+def _native_read_receipt(receipt: Path, pattern: str, observed: dict | None) -> tuple[int, bool] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "verification-hook-receipt-eval", {
+        "mode": "receipt_read",
+        "receipt_path": str(receipt),
+        "pattern": pattern,
+    })
+    if not isinstance(reply, dict) or type(reply.get("valid")) is not bool:
+        return None
+    if reply["valid"] is False:
+        return 0, False
+    count = reply.get("count")
+    passed = reply.get("passed")
+    obs = reply.get("observed")
+    if type(count) is not int or count < 0 or type(passed) is not bool or not isinstance(obs, dict):
+        return None
+    if observed is not None:
+        if not all(isinstance(obs.get(k), list) and all(isinstance(v, str) for v in obs[k])
+                   for k in ("passed_ids", "failed_ids", "passed_selectors", "failed_selectors")):
+            return None
+        if type(obs.get("ids_complete")) is not bool:
+            return None
+        for key in ("passed_ids", "failed_ids", "passed_selectors", "failed_selectors", "ids_complete"):
+            observed[key] = obs[key]
+        for key in ("passed_count", "skip_events"):
+            val = obs.get(key)
+            if type(val) is int and val >= 0 and (key != "passed_count" or val <= count):
+                observed[key] = val
+            else:
+                observed.pop(key, None)
+    return count, passed
+
+
 def _native_selection_valid(operation: str, payload: dict) -> bool:
     result = NativeProbe.request("--completion-probe", operation, payload)
     return result is not None and set(result) == {"valid"} and result["valid"] is True
@@ -229,6 +292,9 @@ def execute_unittest(command: list[str], project: Path, timeout: float,
         output.seek(max(0, output.tell() - 16384))
         tail = output.read().decode("utf-8", errors="replace")
         print(tail, end="" if tail.endswith("\n") else "\n")
+        native_receipt = _native_read_receipt(receipt, command[-1], observed)
+        if native_receipt is not None:
+            return code, native_receipt[0], native_receipt[1]
         try:
             if receipt.is_symlink():
                 raise ValueError("invalid unittest receipt path")

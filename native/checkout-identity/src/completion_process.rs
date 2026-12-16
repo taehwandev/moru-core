@@ -84,6 +84,20 @@ mod next_verify_advice_policy;
 mod observed_test_policy;
 #[path = "repair_verification_policy.rs"]
 mod repair_verification_policy;
+#[path = "finish_gate_evidence.rs"]
+mod finish_gate_evidence;
+#[path = "finish_doc_gate_validator.rs"]
+mod finish_doc_gate_validator;
+#[path = "finish_test_gate_validator.rs"]
+mod finish_test_gate_validator;
+#[path = "finish_documentation.rs"]
+mod finish_documentation;
+#[path = "finish_context_nudge.rs"]
+mod finish_context_nudge;
+#[path = "finish_final_checks.rs"]
+mod finish_final_checks;
+#[path = "finish_check_steps.rs"]
+mod finish_check_steps;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -220,6 +234,24 @@ mod structure_removal_redaction;
 mod structure_move_matching;
 #[path = "structure_merge_baseline.rs"]
 mod structure_merge_baseline;
+#[path = "review_merge_baseline_scan.rs"]
+mod review_merge_baseline_scan;
+#[path = "review_rules_inputs.rs"]
+mod review_rules_inputs;
+#[path = "review_scope_inputs.rs"]
+mod review_scope_inputs;
+#[path = "review_purpose_batch.rs"]
+mod review_purpose_batch;
+#[path = "review_reuse_snapshot.rs"]
+mod review_reuse_snapshot;
+#[path = "review_reuse_verify.rs"]
+mod review_reuse_verify;
+#[path = "review_packet_guard_load.rs"]
+mod review_packet_guard_load;
+#[path = "review_packet_contracts_plan.rs"]
+mod review_packet_contracts_plan;
+#[path = "review_packet_context_plan.rs"]
+mod review_packet_context_plan;
 #[path = "structure_report.rs"]
 mod structure_report;
 #[path = "structure_action_delta.rs"]
@@ -361,6 +393,26 @@ mod path_claim_write;
 
 #[path = "exhaustive_scope.rs"]
 mod exhaustive_scope;
+#[path = "review_structure_policy.rs"]
+mod review_structure_policy;
+#[path = "review_structure_path_policy.rs"]
+mod review_structure_path_policy;
+#[path = "review_structure_advisory.rs"]
+mod review_structure_advisory;
+#[path = "review_subject_policy.rs"]
+mod review_subject_policy;
+#[path = "unittest_selection_encode.rs"]
+mod unittest_selection_encode;
+#[path = "verification_target_resolve.rs"]
+mod verification_target_resolve;
+#[path = "verification_target_change.rs"]
+mod verification_target_change;
+#[path = "verification_hook_receipt.rs"]
+mod verification_hook_receipt;
+#[path = "verification_receipt_binding.rs"]
+mod verification_receipt_binding;
+#[path = "dispatch_verification_assess.rs"]
+mod dispatch_verification_assess;
 
 impl CompletionProcess {
     fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
@@ -585,6 +637,9 @@ impl CompletionProcess {
             Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
+            Some(operation @ ("dispatch-verification-plan" | "dispatch-verification-verdict")) => {
+                dispatch_verification_assess::evaluate(operation, &payload)
+            }
             Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),
             Some("route-policy-batch") => route_policy_batch::validate(&payload),
             Some(operation @ ("runtime-adapter-validate" | "runtime-adapter-catalog-validate")) => {
@@ -598,6 +653,26 @@ impl CompletionProcess {
             Some("finish-gate-policy-batch") => finish_gate_policy_batch::FinishGatePolicyBatch::evaluate(&payload),
             Some("finish-retrospective-default-plan") => finish_retrospective_default_policy::FinishRetrospectiveDefaultPolicy::evaluate(&payload),
             Some("finish-status-read") => finish_status_read_probe::FinishStatusReadProbe::read(&payload),
+            Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),
+            Some("finish-doc-gate-validate") => finish_doc_gate_validator::validate(&payload),
+            Some("finish-test-gate-validate") => finish_test_gate_validator::validate(&payload),
+            Some(operation @ ("finish-doc-target-check" | "finish-doc-required-updates")) => {
+                finish_documentation::FinishDocumentation::probe(operation, &payload)
+            }
+            Some("finish-context-nudge") => {
+                finish_context_nudge::FinishContextNudge::evaluate(&payload)
+            }
+            Some(
+                operation @ ("finish-final-signals"
+                | "finish-non-git-audit-report"
+                | "finish-review-validation-record"),
+            ) => finish_final_checks::FinishFinalChecks::probe(operation, &payload),
+            Some(
+                operation @ ("finish-request-intake-check"
+                | "finish-grill-me-check"
+                | "finish-readonly-and-vibeguard"
+                | "finish-gate-bindings-check"),
+            ) => finish_check_steps::FinishCheckSteps::probe(operation, &payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
@@ -685,6 +760,10 @@ impl CompletionProcess {
             Some("loop-frozen-verifier-selection") => loop_frozen_selection::select(&payload),
             Some("unittest-discovery-validate") => unittest_discovery_validation::validate(&payload),
             Some("unittest-named-validate") => unittest_named_validation::validate(&payload),
+            Some("unittest-selection-encode") => unittest_selection_encode::encode(&payload),
+            Some("verification-target-resolve") => verification_target_resolve::resolve(&payload),
+            Some("verification-target-changed") => verification_target_change::target_changed(&payload),
+            Some("verification-hook-receipt-eval") => verification_hook_receipt::evaluate(&payload),
             Some("loop-double-scan-consistency") => loop_scan_consistency::compare(&payload),
             Some("repair-command-eligibility") => repair_command_eligibility::validate(&payload),
             Some("observed-test-shell-chain") => observed_test_shell_chain::classify(&payload),
@@ -740,12 +819,27 @@ impl CompletionProcess {
             Some("path-claim-wait") => path_claim_wait::PathClaimWait::probe(&payload),
             Some("structure-move-matching") => structure_move_matching::StructureMoveMatching::compare(&payload),
             Some("structure-merge-baseline") => structure_merge_baseline::StructureMergeBaseline::classify(&payload),
+            Some("review-merge-baseline-scan") => review_merge_baseline_scan::ReviewMergeBaselineScan::scan(&payload),
+            Some("review-rules-digests") => review_rules_inputs::ReviewRulesInputs::digests(&payload),
+            Some("review-scope-binding") => review_scope_inputs::ReviewScopeInputs::binding(&payload),
+            Some("review-scope-unit-matches") => review_scope_inputs::ReviewScopeInputs::unit_matches(&payload),
+            Some("review-purpose-owner-findings") => review_purpose_batch::ReviewPurposeBatch::owner_findings(&payload),
+            Some("review-purpose-package-roles") => review_purpose_batch::ReviewPurposeBatch::package_roles(&payload),
+            Some("review-reuse-capture") => review_reuse_snapshot::ReviewReuseSnapshot::capture(&payload),
+            Some("review-reuse-verify") => review_reuse_verify::ReviewReuseVerify::verify(&payload),
+            Some("review-packet-guard-load") => review_packet_guard_load::ReviewPacketGuardLoad::run(&payload),
+            Some("review-packet-contracts-plan") => review_packet_contracts_plan::ReviewPacketContractsPlan::plan(&payload),
+            Some("review-packet-context-plan") => review_packet_context_plan::ReviewPacketContextPlan::plan(&payload),
             Some(
                 operation @ ("review-doc-path-roles"
                 | "review-doc-frontmatter"
                 | "review-doc-frontmatter-batch"),
             ) => review_doc_metadata::classify(operation, &payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
+            Some("review-structure-policy-resolve") => review_structure_policy::resolve_policy(&payload),
+            Some("review-structure-path-batch") => review_structure_path_policy::classify_paths(&payload),
+            Some("review-structure-preview-advisory") => review_structure_advisory::render(&payload),
+            Some("review-subject-check") => review_subject_policy::evaluate(&payload),
             Some("structure-action-delta") => structure_action_delta::StructureActionDelta::classify(&payload),
             Some("kotlin-literal-mask") => kotlin_literal_mask::KotlinLiteralMask::mask(&payload),
             Some("structure-block-spans") => structure_block_spans::StructureBlockSpans::batch(&payload),
@@ -788,6 +882,7 @@ impl CompletionProcess {
                 verification_coverage::VerificationCoverage::selection(&payload)
             }
             Some("verification-coverage") => verification_coverage::VerificationCoverage::collect(&payload),
+            Some("verification-receipt-binding") => verification_receipt_binding::evaluate(&payload),
             Some("capsule-binding") => capsule_binding::CapsuleBinding::fingerprint(&payload),
             Some("capsule-replace") => capsule_artifact::CapsuleArtifact::replace(&payload),
             Some("capsule-refresh") => capsule_artifact::CapsuleArtifact::refresh(&payload),

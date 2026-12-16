@@ -727,6 +727,44 @@ class ReviewPacketTest(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual(ReviewPacket.render(packet), out_path.read_text(encoding="utf-8"))
 
+    def test_native_guard_load_and_context_plan_handoffs_and_errors(self):
+        from agent_review_packet_context import ReviewContext
+
+        head = git(self.root, "rev-parse", "HEAD")
+        entry, current, previous, reason = packet_module._load(os.path.realpath(self.root), "app.py", head)
+        loaded_reply = {
+            "head": head,
+            "loaded": {"app.py": {"entry": entry, "current": current, "previous": previous, "reason": reason}},
+        }
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(
+                NativeProbe,
+                "request",
+                side_effect=lambda _, op, payload: loaded_reply if op == "review-packet-guard-load" else None,
+            ) as request,
+        ):
+            packet = ReviewPacket.build(self.root, ["app.py"])
+        self.assertEqual("app.py", packet["files"][0]["path"])
+        self.assertTrue(any(call.args[:2] == ("--completion-probe", "review-packet-guard-load") for call in request.call_args_list))
+
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={"error": "paths[0]: symlinks are not allowed"}),
+        ):
+            with self.assertRaisesRegex(ValueError, "symlinks are not allowed"):
+                ReviewPacket.build(self.root, ["app.py"])
+
+        source = "def helper():\n    return 1\ndef run():\n    return helper()\n"
+        index = ReviewContext.index(source)
+        with patch.object(NativeProbe, "available", return_value=True):
+            with patch.object(NativeProbe, "request", return_value={"names": ["run"], "unindexed": False}) as req:
+                self.assertEqual((["run"], False), ReviewContext.changed_defs(index, ["def helper():", "    return 1"], source.splitlines()))
+                self.assertEqual(("--completion-probe", "review-packet-context-plan"), req.call_args.args[:2])
+            with patch.object(NativeProbe, "request", return_value={"helpers": ["helper"]}) as req:
+                self.assertEqual(["helper"], ReviewContext.helpers(index, "run"))
+                self.assertEqual(("--completion-probe", "review-packet-context-plan"), req.call_args.args[:2])
+
 
 if __name__ == "__main__":
     unittest.main()

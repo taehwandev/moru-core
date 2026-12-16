@@ -82,6 +82,21 @@ def resolve_skill_bundle_target(
     existing = resolve_verification_target(project, rules, target)
     if existing is not None:
         return existing
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "verification-target-resolve", {
+            "mode": "skill_bundle_new",
+            "project": str(project),
+            "rules": str(rules),
+            "target": target,
+        })
+        if isinstance(reply, dict):
+            if reply == {"found": False}:
+                return None
+            if (reply.get("found") is True
+                    and set(reply) == {"found", "resolved", "scope", "relative", "root"}
+                    and reply["scope"] in ("project", "rules")
+                    and all(isinstance(reply[k], str) and reply[k] for k in ("resolved", "relative", "root"))):
+                return Path(reply["resolved"]), reply["scope"], reply["relative"], Path(reply["root"])
     raw = Path(target.strip()).expanduser()
     if not raw.name or raw.name in {".", ".."} or ".." in raw.parts:
         return None
@@ -116,6 +131,19 @@ def resolve_skill_bundle_target(
 
 def _linked_rules_worktree_root(target: Path, rules: Path) -> Path | None:
     """Return the linked worktree root if target sits inside a linked Git worktree of rules."""
+
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "verification-target-resolve", {
+            "mode": "linked_worktree",
+            "target": str(target),
+            "rules": str(rules),
+        })
+        if isinstance(reply, dict) and set(reply) == {"root"}:
+            root = reply["root"]
+            if root is None:
+                return None
+            if isinstance(root, str) and root:
+                return Path(root)
 
     from support.bounded_git import run_git
 
@@ -158,6 +186,17 @@ def verification_target_is_changed(
         ["git", "status", "--porcelain", "--untracked-files=all", "--", relative.as_posix()],
         root,
     )
+    if NativeProbe.available():
+        native = NativeProbe.request("--completion-probe", "verification-target-changed", {
+            "root": str(root),
+            "target": str(target),
+            "git_status_returncode": int(result.get("returncode", 1)),
+            "git_status_stdout": str(result.get("stdout") or ""),
+            "target_relative": target_relative,
+            "preflight": preflight,
+        })
+        if isinstance(native, dict) and set(native) == {"changed"} and type(native["changed"]) is bool:
+            return native["changed"]
     if result["returncode"] == 0 and bool(str(result.get("stdout") or "").strip()):
         return True
     if preflight is None or not target_relative:
