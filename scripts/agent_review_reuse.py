@@ -19,6 +19,7 @@ from agent_review_attestation import ReviewAttestation, _attestation_id, _record
 from agent_route_state import route_fingerprint
 from support.bounded_git import run_git
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 from support.path_inventory import ordered_paths
 from support.stage_timing import stage
 from agent_review_integration_reuse import reuse_committed_review
@@ -386,10 +387,49 @@ def _snapshot_failure_suffix(cause: dict[str, Any] | None) -> str:
     return f" (invalid snapshot state: {cause['exception_type']})"
 
 
+_ORIG_RUN_GIT = run_git
+_ORIG_FILE_RECORDS = _file_records
+
+
+def _native_reuse_enabled() -> bool:
+    return (
+        NativeProbe.available()
+        and run_git is _ORIG_RUN_GIT
+        and _file_records is _ORIG_FILE_RECORDS
+        and RACY_WINDOW_NS == 2_000_000_000
+    )
+
+
 def _capture(reuse: ReviewReuse) -> dict[str, Any] | None:
     kind = reuse.subject.get('kind')
     if kind not in {'working-tree', 'commit-range'}:
         return None
+    if _native_reuse_enabled() and type(reuse).git is ReviewReuse.git:
+        scope = getattr(reuse.args, 'review_scope', 'working-tree')
+        memo_path = None if os.environ.get('MORU_NO_HASH_MEMO', '').strip() == '1' else str(_persistent_memo_path())
+        reply = NativeProbe.request('--completion-probe', 'review-reuse-capture', {
+            'project': str(reuse.project),
+            'rules': str(reuse.rules),
+            'checker_dir': str(Path(__file__).resolve().parent),
+            'subject': reuse.subject,
+            'scope': scope,
+            'paths': list(reuse.paths),
+            'python': sys.version,
+            'limits': {name: getattr(reuse.args, name, default) for name, default in (
+                ('max_source_file_lines', 500), ('max_function_lines', 120),
+                ('max_added_lines', 300), ('max_changed_paths', 25),
+            )},
+            'memo_path': memo_path,
+        })
+        if isinstance(reply, dict) and 'snapshot' in reply:
+            snap = reply['snapshot']
+            if isinstance(snap, dict):
+                return snap
+            if snap is None:
+                failure = reply.get('failure')
+                if isinstance(failure, dict):
+                    reuse.capture_failure = failure
+                return None
     try:
         scope = getattr(reuse.args, 'review_scope', 'working-tree')
         scoped = kind == 'working-tree' and scope == 'pathspec' and bool(reuse.paths)
@@ -460,6 +500,35 @@ def _load(
 ) -> dict[str, Any] | None:
     if reuse.before is None:
         return None
+    if (
+        reuse.subject.get('kind') != 'commit-range'
+        and _native_reuse_enabled()
+        and type(reuse).git is ReviewReuse.git
+        and type(reuse).read is ReviewReuse.read
+    ):
+        reply = NativeProbe.request('--completion-probe', 'review-reuse-verify', {
+            'project': str(reuse.project),
+            'rules': str(reuse.rules),
+            'state_dir': str(reuse.state_dir),
+            'evidence': str(reuse.evidence),
+            'cache_path': str(reuse.path),
+            'before': reuse.before,
+            'paths': list(reuse.paths),
+            'require_fully_staged': require_fully_staged,
+            'require_commit_route': require_commit_route,
+        })
+        if isinstance(reply, dict) and set(reply) == {'reused', 'attestation'}:
+            cached, attestation = reply['reused'], reply['attestation']
+            if cached is None and attestation is None:
+                return None
+            if (
+                isinstance(cached, dict)
+                and isinstance(attestation, dict)
+                and not _record_shape_failures(attestation)
+                and isinstance(cached.get('checks'), dict)
+            ):
+                reuse.reused = cached
+                return cached['checks']
     try:
         current = reuse.read(reuse.evidence)
         command = (current.get('route') or {}).get('command')

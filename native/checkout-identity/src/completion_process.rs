@@ -210,6 +210,10 @@ mod review_rules_inputs;
 mod review_scope_inputs;
 #[path = "review_purpose_batch.rs"]
 mod review_purpose_batch;
+#[path = "review_reuse_snapshot.rs"]
+mod review_reuse_snapshot;
+#[path = "review_reuse_verify.rs"]
+mod review_reuse_verify;
 #[path = "structure_report.rs"]
 mod structure_report;
 #[path = "structure_action_delta.rs"]
@@ -726,6 +730,8 @@ impl CompletionProcess {
             Some("review-scope-unit-matches") => review_scope_inputs::ReviewScopeInputs::unit_matches(&payload),
             Some("review-purpose-owner-findings") => review_purpose_batch::ReviewPurposeBatch::owner_findings(&payload),
             Some("review-purpose-package-roles") => review_purpose_batch::ReviewPurposeBatch::package_roles(&payload),
+            Some("review-reuse-capture") => review_reuse_snapshot::ReviewReuseSnapshot::capture(&payload),
+            Some("review-reuse-verify") => review_reuse_verify::ReviewReuseVerify::verify(&payload),
             Some(
                 operation @ ("review-doc-path-roles"
                 | "review-doc-frontmatter"
