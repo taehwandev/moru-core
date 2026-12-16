@@ -359,6 +359,10 @@ mod verification_target_resolve;
 mod verification_target_change;
 #[path = "verification_hook_receipt.rs"]
 mod verification_hook_receipt;
+#[path = "verification_receipt_binding.rs"]
+mod verification_receipt_binding;
+#[path = "dispatch_verification_assess.rs"]
+mod dispatch_verification_assess;
 
 impl CompletionProcess {
     fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
@@ -583,6 +587,9 @@ impl CompletionProcess {
             Some("dispatch-plan-validate") => dispatch_plan::validate(&payload),
             Some("dispatch-verification-classify") => dispatch_verification_probe::classify(&payload),
             Some("dispatch-verification-spec") => dispatch_verification_spec::spec(&payload),
+            Some(operation @ ("dispatch-verification-plan" | "dispatch-verification-verdict")) => {
+                dispatch_verification_assess::evaluate(operation, &payload)
+            }
             Some("parallel-plan-validate") => parallel_plan_validation::validate(&payload),
             Some("route-policy-batch") => route_policy_batch::validate(&payload),
             Some(operation @ ("runtime-adapter-validate" | "runtime-adapter-catalog-validate")) => {
@@ -784,6 +791,7 @@ impl CompletionProcess {
                 verification_coverage::VerificationCoverage::selection(&payload)
             }
             Some("verification-coverage") => verification_coverage::VerificationCoverage::collect(&payload),
+            Some("verification-receipt-binding") => verification_receipt_binding::evaluate(&payload),
             Some("capsule-binding") => capsule_binding::CapsuleBinding::fingerprint(&payload),
             Some("capsule-replace") => capsule_artifact::CapsuleArtifact::replace(&payload),
             Some("capsule-refresh") => capsule_artifact::CapsuleArtifact::refresh(&payload),
