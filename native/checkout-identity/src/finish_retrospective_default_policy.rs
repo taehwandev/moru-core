@@ -27,15 +27,22 @@ impl FinishRetrospectiveDefaultPolicy {
             return Some(json!({ "action": "skip" }));
         }
         let gates = route.get("gates").and_then(Value::as_array);
-        let has_gate = gates.is_some_and(|items| {
-            items.iter().any(|g| g.as_str() == Some(RETROSPECTIVE_GATE))
-        });
+        let has_gate =
+            gates.is_some_and(|items| items.iter().any(|g| g.as_str() == Some(RETROSPECTIVE_GATE)));
         if !has_gate {
             return Some(json!({ "action": "skip" }));
         }
-        for key in ["evidence_gates", "failed_gates", "invalid_statuses", "missing_fields"] {
+        for key in [
+            "evidence_gates",
+            "failed_gates",
+            "invalid_statuses",
+            "missing_fields",
+        ] {
             let items = obj.get(key)?.as_array()?;
-            if items.iter().any(|item| item.as_str() == Some(RETROSPECTIVE_GATE)) {
+            if items
+                .iter()
+                .any(|item| item.as_str() == Some(RETROSPECTIVE_GATE))
+            {
                 return Some(json!({ "action": "skip" }));
             }
         }
@@ -110,7 +117,9 @@ impl FinishRetrospectiveDefaultPolicy {
         let b = norm.as_bytes();
         ((2..=81).contains(&b.len())
             && b[0].is_ascii_lowercase()
-            && b[1..].iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_'))
-            .then_some(norm)
+            && b[1..]
+                .iter()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_'))
+        .then_some(norm)
     }
 }

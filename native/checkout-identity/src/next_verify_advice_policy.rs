@@ -34,7 +34,11 @@ impl NextVerifyAdvicePolicy {
             return "''".into();
         }
         let safe = value.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-')
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
+                )
         });
         if safe {
             value.to_owned()
@@ -44,15 +48,22 @@ impl NextVerifyAdvicePolicy {
     }
 
     fn build_command(
-        launcher: &str, project: &str, rules: &str, evidence_path: &str,
-        selectors: &[&str], test_directory: Option<&str>,
+        launcher: &str,
+        project: &str,
+        rules: &str,
+        evidence_path: &str,
+        selectors: &[&str],
+        test_directory: Option<&str>,
     ) -> String {
         let mut parts = vec![
             Self::shell_quote(launcher),
             "verify".into(),
-            "--project".into(), Self::shell_quote(project),
-            "--rules".into(), Self::shell_quote(rules),
-            "--evidence".into(), Self::shell_quote(evidence_path),
+            "--project".into(),
+            Self::shell_quote(project),
+            "--rules".into(),
+            Self::shell_quote(rules),
+            "--evidence".into(),
+            Self::shell_quote(evidence_path),
         ];
         if let Some(dir) = test_directory {
             parts.push("--test-directory".into());
@@ -95,7 +106,9 @@ impl NextVerifyAdvicePolicy {
         let suggested = Self::str_list(obj.get("suggested_commands")?)?;
         let total = obj.get("test_selectors_count")?.as_u64()? as usize;
         if next_batch.is_empty() {
-            return Some(json!({ "verify_command": null, "suggested_commands": suggested, "batch_status": null }));
+            return Some(
+                json!({ "verify_command": null, "suggested_commands": suggested, "batch_status": null }),
+            );
         }
         let verify_cmd = Self::build_command(launcher, project, rules, evidence, &next_batch, None);
         let mut commands: Vec<String> = suggested

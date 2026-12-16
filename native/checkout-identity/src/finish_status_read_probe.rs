@@ -38,7 +38,9 @@ impl FinishStatusReadProbe {
     fn load_json(path: &Path) -> Option<PyValue> {
         match PythonInputFile::read(path.as_os_str(), MAX_EVIDENCE_BYTES, true) {
             Some(FileRead::Bytes(bytes)) => {
-                let Ok(text) = std::str::from_utf8(&bytes) else { return Some(PyValue::Null); };
+                let Ok(text) = std::str::from_utf8(&bytes) else {
+                    return Some(PyValue::Null);
+                };
                 match PythonJson::parse_outcome(text) {
                     ParseOutcome::Value(v @ PyValue::Object(_)) => Some(v),
                     ParseOutcome::Value(_) | ParseOutcome::Invalid => Some(PyValue::Null),
@@ -50,15 +52,16 @@ impl FinishStatusReadProbe {
     }
 
     fn valid_id(value: &str) -> bool {
-        (8..=64).contains(&value.len())
-            && value.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+        (8..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
     }
 
     fn preflight_id(path: &PyValue) -> Option<String> {
         let norm = path.as_str()?.replace('\\', "/");
         let trimmed = norm.strip_suffix('\n').unwrap_or(&norm);
         let (parent, file) = trimmed.rsplit_once('/')?;
-        if !file.eq_ignore_ascii_case("preflight.json") { return None; }
+        if !file.eq_ignore_ascii_case("preflight.json") {
+            return None;
+        }
         let (prefix, id) = parent.rsplit_once('/')?;
         (prefix.to_ascii_lowercase().ends_with("/.moru/runs") && Self::valid_id(id))
             .then(|| id.to_owned())
@@ -67,7 +70,10 @@ impl FinishStatusReadProbe {
     fn empty_fields(id: Option<&str>, status: &str) -> Object {
         let mut fields = Object::new();
         for (k, v) in [
-            ("run_id", id.map_or(PyValue::Null, |s| PyValue::String(s.to_owned()))),
+            (
+                "run_id",
+                id.map_or(PyValue::Null, |s| PyValue::String(s.to_owned())),
+            ),
             ("finish_verified", PyValue::Bool(false)),
             ("finish_status", PyValue::String(status.to_owned())),
             ("vibeguard_overall", PyValue::Null),
@@ -84,7 +90,10 @@ impl FinishStatusReadProbe {
         let finish_path = state.join("finish.json");
         let finish = Self::load_json(&finish_path)?;
         let finish_id = Self::preflight_id(&finish["preflight_evidence"]);
-        let Some(target) = requested.filter(|id| !id.is_empty()).or(finish_id.as_deref()) else {
+        let Some(target) = requested
+            .filter(|id| !id.is_empty())
+            .or(finish_id.as_deref())
+        else {
             return Some(Self::empty_fields(None, "unverified"));
         };
         if !Self::valid_id(target.strip_suffix('\n').unwrap_or(target)) {
@@ -93,21 +102,37 @@ impl FinishStatusReadProbe {
         let registry_path = state.join("run-registry.json");
         let registry = Self::load_json(&registry_path)?;
         let entry = registry["runs"].as_array().and_then(|runs| {
-            runs.iter().rev().find(|e| e["run_id"].as_str() == Some(target))
+            runs.iter()
+                .rev()
+                .find(|e| e["run_id"].as_str() == Some(target))
         });
         let mut fields = Self::empty_fields(Some(target), "missing");
         if finish_id.as_deref() == Some(target) {
-            let gates: Vec<PyValue> = finish["missed_gates"].as_array().map_or_else(Vec::new, |items| {
-                items.iter().map(|g| PyValue::String(PythonJson::string(g))).collect()
-            });
-            let has_failures = finish["failures"].as_array().is_some_and(|items| !items.is_empty());
+            let gates: Vec<PyValue> =
+                finish["missed_gates"]
+                    .as_array()
+                    .map_or_else(Vec::new, |items| {
+                        items
+                            .iter()
+                            .map(|g| PyValue::String(PythonJson::string(g)))
+                            .collect()
+                    });
+            let has_failures = finish["failures"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty());
             let reg_ok = entry.map_or(true, |e| e["state"].as_str() == Some("completed"));
             let verified = gates.is_empty() && !has_failures && reg_ok;
             fields.insert("finish_verified".into(), PyValue::Bool(verified));
-            fields.insert("finish_status".into(), PyValue::String(if verified { "completed" } else { "failed" }.into()));
+            fields.insert(
+                "finish_status".into(),
+                PyValue::String(if verified { "completed" } else { "failed" }.into()),
+            );
             let overall = &finish["vibeguard"]["overall"]["status"];
             if !matches!(overall, PyValue::Null) {
-                fields.insert("vibeguard_overall".into(), PyValue::String(PythonJson::string(overall)));
+                fields.insert(
+                    "vibeguard_overall".into(),
+                    PyValue::String(PythonJson::string(overall)),
+                );
             }
             fields.insert("remaining_gates".into(), PyValue::Array(gates));
             let recorded = if PythonJson::truthy(&finish["timestamp"]) {
@@ -116,14 +141,27 @@ impl FinishStatusReadProbe {
                 entry.map_or(PyValue::Null, |e| e["updated_at"].clone())
             };
             fields.insert("recorded_at".into(), recorded);
-            fields.insert("evidence_path".into(), PyValue::String(finish_path.to_str()?.to_owned()));
+            fields.insert(
+                "evidence_path".into(),
+                PyValue::String(finish_path.to_str()?.to_owned()),
+            );
         } else if let Some(entry) = entry {
-            let st = if PythonJson::truthy(&entry["state"]) { PythonJson::string(&entry["state"]) } else { "unverified".into() };
+            let st = if PythonJson::truthy(&entry["state"]) {
+                PythonJson::string(&entry["state"])
+            } else {
+                "unverified".into()
+            };
             fields.insert("finish_status".into(), PyValue::String(st));
             fields.insert("recorded_at".into(), entry["updated_at"].clone());
-            fields.insert("evidence_path".into(), PyValue::String(registry_path.to_str()?.to_owned()));
+            fields.insert(
+                "evidence_path".into(),
+                PyValue::String(registry_path.to_str()?.to_owned()),
+            );
         } else {
-            fields.insert("evidence_path".into(), PyValue::String(finish_path.to_str()?.to_owned()));
+            fields.insert(
+                "evidence_path".into(),
+                PyValue::String(finish_path.to_str()?.to_owned()),
+            );
         }
         Some(fields)
     }

@@ -37,8 +37,19 @@ impl RepairVerificationPolicy {
         let stderr = obj.get("stderr")?.as_str()?;
         let state_dir = obj.get("state_dir")?.as_str()?;
         let test_selector = if kind == "unittest" { raw_sel } else { "" };
-        if ![checkpoint, failure_sig, preflight_sha, route_fp, target_scope, target_rel, target_sha, kind, test_selector]
-            .iter().all(|s| s.is_ascii())
+        if ![
+            checkpoint,
+            failure_sig,
+            preflight_sha,
+            route_fp,
+            target_scope,
+            target_rel,
+            target_sha,
+            kind,
+            test_selector,
+        ]
+        .iter()
+        .all(|s| s.is_ascii())
         {
             return None;
         }
@@ -65,11 +76,15 @@ impl RepairVerificationPolicy {
             let _ = write!(&mut hex, "{byte:02x}");
         }
         let receipt_id = hex[..24].to_owned();
-        let dest = Path::new(state_dir).join("repair-verification").join(format!("{receipt_id}.json"));
+        let dest = Path::new(state_dir)
+            .join("repair-verification")
+            .join(format!("{receipt_id}.json"));
         let dest_str = dest.to_str()?.to_owned();
         let diagnostic = if returncode != 0 {
             let mut diag = format!("verification command failed with exit {returncode}");
-            if kind == "unittest" && stderr.contains(&format!("ModuleNotFoundError: No module named '{raw_sel}'")) {
+            if kind == "unittest"
+                && stderr.contains(&format!("ModuleNotFoundError: No module named '{raw_sel}'"))
+            {
                 diag.push_str(
                     "; unittest could not import the selected module. Use an importable \
                      dotted selector from the target root (for example tests.test_example); \
@@ -93,10 +108,18 @@ impl RepairVerificationPolicy {
         let target_scope = obj.get("target_scope")?.as_str()?;
         let root_matches = obj.get("target_root_matches_rules")?.as_bool()?;
         let target_rel = obj.get("target_relative")?.as_str()?;
-        let req_docs: Vec<&str> = obj.get("required_docs")?.as_array()?
-            .iter().map(|v| v.as_str()).collect::<Option<Vec<_>>>()?;
+        let req_docs: Vec<&str> = obj
+            .get("required_docs")?
+            .as_array()?
+            .iter()
+            .map(|v| v.as_str())
+            .collect::<Option<Vec<_>>>()?;
         let has_baseline = obj.get("has_baseline_sha256")?.as_bool()?;
-        if target_scope != "rules" || !root_matches || !req_docs.contains(&target_rel) || !has_baseline {
+        if target_scope != "rules"
+            || !root_matches
+            || !req_docs.contains(&target_rel)
+            || !has_baseline
+        {
             return Some(json!({ "action": "none" }));
         }
         let current_sha = obj.get("current_sha256")?.as_str()?;
@@ -133,7 +156,8 @@ impl RepairVerificationPolicy {
             let preflight = obj.get("preflight")?.as_object()?;
             let mut failed_checks = Vec::new();
             for name in ["route_command", "git_status", "vibeguard"] {
-                let rc = preflight.get(name)
+                let rc = preflight
+                    .get(name)
                     .and_then(Value::as_object)
                     .and_then(|section| section.get("returncode"))
                     .and_then(Value::as_i64)
@@ -151,7 +175,11 @@ impl RepairVerificationPolicy {
         if obj.get("has_warnings")?.as_bool()? {
             return Some(json!({ "action": "skip" }));
         }
-        let gate = if checkpoint == "review" { "review hook" } else { checkpoint };
+        let gate = if checkpoint == "review" {
+            "review hook"
+        } else {
+            checkpoint
+        };
         let failed_gates = obj.get("failed_gates")?.as_object()?;
         let Some(failed) = failed_gates.get(gate).and_then(Value::as_object) else {
             return Some(json!({ "action": "skip" }));
