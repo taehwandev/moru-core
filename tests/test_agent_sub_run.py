@@ -296,6 +296,38 @@ class SubRunTests(unittest.TestCase):
             {"runId": run_id, "workDir": str(work), "branch": "hq/subreq-9"}))
         return work
 
+    def test_land_matches_owner_branch_to_request_and_registered_checkout(self):
+        work = self.finished_worktree_run()
+        (self.project / ".git/info/exclude").write_text(".moru/\n")
+        path = self.hq / "sub-requests" / "subreq-9.processed.json"
+        record = json.loads(path.read_text())
+        branch = "dev-user/feat/hq-subreq-9"
+        record.update(branch=branch, reqId="subreq-9")
+        path.write_text(json.dumps(record))
+        with self.assertRaises(ValueError):
+            sub.land_run(self.project, "hqrun-9")
+        self.git(work, "branch", "-m", branch)
+        path.write_text(json.dumps(dict(record, reqId="subreq-other")))
+        with self.assertRaises(ValueError):
+            sub.land_run(self.project, "hqrun-9")
+        self.assertTrue(work.is_dir())
+        self.assertFalse((self.project / "hello.sh").exists())
+        path.write_text(json.dumps(record))
+        result = sub.land_run(self.project, "hqrun-9")
+        self.assertTrue(result["landed"])
+        self.assertTrue((self.project / "hello.sh").is_file())
+        self.assertFalse(result["worktreeRemoved"])
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "worker")
+        self.git(self.project, "add", "README.md", "hello.sh")
+        self.git(self.project, "merge", "--ff-only", branch)
+        registry = work / ".moru/run-registry.json"
+        registry.write_text(json.dumps({"runs": [{"state": "running"}]}))
+        self.assertFalse(sub.land_run(self.project, "hqrun-9")["worktreeRemoved"])
+        registry.write_text(json.dumps({"runs": [{"state": "completed"}]}))
+        self.assertTrue(sub.land_run(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(work.exists())
+        self.assertFalse(self.git(self.project, "branch", "--list", branch))
+
     def test_land_brings_a_finished_sub_runs_changes_into_the_project_uncommitted_and_removes_its_worktree(self):
         work = self.finished_worktree_run()
         result = sub.land_run(self.project, "hqrun-9")
