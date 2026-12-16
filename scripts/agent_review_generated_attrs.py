@@ -11,6 +11,27 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
+from support.native_probe_transport import NativeProbe
+
+
+def _native_eval_generated(project: Path, paths: list[str]) -> tuple[bool, list[bool]] | None:
+    if not NativeProbe.available() or len(paths) > 512:
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-generated-attrs-eval", {
+        "project": str(project),
+        "paths": paths,
+    })
+    if (
+        type(reply) is dict
+        and set(reply) == {"declares_generated", "matches"}
+        and type(reply["declares_generated"]) is bool
+        and type(reply["matches"]) is list
+        and len(reply["matches"]) == len(paths)
+        and all(type(item) is bool for item in reply["matches"])
+    ):
+        return reply["declares_generated"], reply["matches"]
+    return None
+
 
 @lru_cache(maxsize=64)
 def _declares_generated(project: Path) -> bool:
@@ -21,9 +42,22 @@ def _declares_generated(project: Path) -> bool:
         return False
 
 
+def linguist_generated_paths(project: Path, paths: list[Path]) -> list[bool]:
+    if not paths:
+        return []
+    native = _native_eval_generated(project, [path.as_posix() for path in paths])
+    if native is not None and not native[0]:
+        return [False] * len(paths)
+    return [linguist_generated_path(project, path) for path in paths]
+
+
 @lru_cache(maxsize=4096)
 def linguist_generated_path(project: Path, path: Path) -> bool:
-    if not _declares_generated(project):
+    native = _native_eval_generated(project, [path.as_posix()])
+    if native is not None:
+        if not native[0]:
+            return False
+    elif not _declares_generated(project):
         return False
     try:
         result = subprocess.run(
@@ -37,6 +71,8 @@ def linguist_generated_path(project: Path, path: Path) -> bool:
         result = None
     if result is not None and result.returncode == 0:
         return result.stdout.rsplit(":", 1)[-1].strip() in {"set", "true"}
+    if native is not None:
+        return native[1][0]
     # Commit-range reviews may read an exported snapshot without .git.
     return _matches_attributes_file(project, path)
 

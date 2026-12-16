@@ -19,6 +19,7 @@ from agent_verification_command import (
     verification_workdir,
 )
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 SCHEMA_VERSION = 1
@@ -35,6 +36,32 @@ def validate_repair_receipt(
     checkpoint: str,
     receipt_path: Path,
 ) -> list[str]:
+    route = preflight.get("route") or {}
+    resolved_target = resolve_verification_target(project, rules, target)
+    native = _native_validate_repair_receipt(
+        project=project,
+        evidence_path=evidence_path,
+        route=route,
+        checkpoint=checkpoint,
+        receipt_path=receipt_path,
+        resolved_target=resolved_target,
+    )
+    if native is not None:
+        ok, failures, verification_kind, test_selector = native
+        if not ok:
+            return failures
+        if resolved_target is None or not resolved_target[0].is_file():
+            return ["--repair-target must name an existing file under project or rules root"]
+        target_path, _, _, target_root = resolved_target
+        return _execute_receipt_verification(
+            project=project,
+            rules=rules,
+            target_path=target_path,
+            target_root=target_root,
+            verification_kind=verification_kind,
+            test_selector=test_selector,
+        )
+
     try:
         resolved_receipt = receipt_path.resolve()
         resolved_receipt.relative_to(project_state_dir_target(project).resolve())
@@ -45,8 +72,6 @@ def validate_repair_receipt(
         return ["--repair-evidence repair receipt must be a JSON object"]
 
     failures: list[str] = []
-    route = preflight.get("route") or {}
-    resolved_target = resolve_verification_target(project, rules, target)
     if resolved_target is None or not resolved_target[0].is_file():
         return ["--repair-target must name an existing file under project or rules root"]
     target_path, target_scope, target_relative, target_root = resolved_target
@@ -84,6 +109,75 @@ def validate_repair_receipt(
         failures.append("repair receipt identity is invalid or has been modified")
     if failures:
         return failures
+    return _execute_receipt_verification(
+        project=project,
+        rules=rules,
+        target_path=target_path,
+        target_root=target_root,
+        verification_kind=verification_kind,
+        test_selector=test_selector,
+    )
+
+
+def _native_validate_repair_receipt(
+    *,
+    project: Path,
+    evidence_path: Path,
+    route: dict[str, Any],
+    checkpoint: str,
+    receipt_path: Path,
+    resolved_target: tuple[Path, str, str, Path] | None,
+) -> tuple[bool, list[str], str, str] | None:
+    if not NativeProbe.available():
+        return None
+    checkpoint_text = checkpoint.strip()
+    payload: dict[str, Any] = {
+        "state_dir": str(project_state_dir_target(project)),
+        "receipt_path": str(receipt_path),
+        "checkpoint": checkpoint_text,
+        "failure_signature": checkpoint_failure_signature(
+            route=route, evidence_path=evidence_path, checkpoint=checkpoint_text
+        ),
+        "preflight_evidence_sha256": preflight_evidence_sha256(evidence_path),
+        "route_fingerprint": route_fingerprint(route),
+    }
+    if resolved_target is not None and resolved_target[0].is_file():
+        target_path, target_scope, target_relative, _ = resolved_target
+        payload["target_path"] = str(target_path)
+        payload["target_scope"] = target_scope
+        payload["target_relative"] = target_relative
+    reply = NativeProbe.request("--completion-probe", "repair-receipt-validate", payload)
+    if not isinstance(reply, dict) or type(reply.get("ok")) is not bool:
+        return None
+    if reply["ok"] is False:
+        failures = reply.get("failures")
+        if (
+            isinstance(failures, list)
+            and failures
+            and all(isinstance(item, str) for item in failures)
+        ):
+            return False, list(failures), "", ""
+        return None
+    verification_kind = reply.get("verification_kind")
+    test_selector = reply.get("test_selector")
+    if (
+        isinstance(verification_kind, str)
+        and verification_kind in VERIFICATION_KINDS
+        and isinstance(test_selector, str)
+    ):
+        return True, [], verification_kind, test_selector
+    return None
+
+
+def _execute_receipt_verification(
+    *,
+    project: Path,
+    rules: Path,
+    target_path: Path,
+    target_root: Path,
+    verification_kind: str,
+    test_selector: str,
+) -> list[str]:
     command = verification_command(
         project=project,
         rules=rules,

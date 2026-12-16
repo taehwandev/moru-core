@@ -58,7 +58,7 @@ class DocReferenceCheckTests(unittest.TestCase):
             failures = doc_reference_failures(
                 self.project, paths, [], require_moru_frontmatter=False,
             )
-        request.assert_called_once_with(
+        request.assert_any_call(
             "--review-packet-probe", "doc-reference-read-batch",
             {"root": str(self.project.absolute()), "paths": paths},
         )
@@ -95,7 +95,11 @@ class DocReferenceCheckTests(unittest.TestCase):
         reply = {"text": text, "headers": [spans]}
         with (
             patch.object(references.NativeProbe, "available", return_value=True),
-            patch.object(references.NativeProbe, "request", side_effect=[reply, None]),
+            patch.object(
+                references.NativeProbe,
+                "request",
+                side_effect=lambda _proto, op, _payload: reply if op == "doc-reference-read" else None,
+            ),
             patch.object(references, "_read", side_effect=AssertionError("unexpected reread")),
             patch.object(references, "FRONTMATTER", wraps=references.FRONTMATTER) as parser,
         ):

@@ -1770,6 +1770,59 @@ class ExecutionCapsuleTests(unittest.TestCase):
 
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
+    def test_native_batch_validation_probes_accept_valid_and_reject_malformed_results(self) -> None:
+        capsule = refresh_execution_capsule(self.project, self.rules, self.evidence_path, self.route)
+        snapshot = create_preflight_snapshot(self.rules, self.route, {})
+        self.assertIsNotNone(snapshot)
+        assert snapshot is not None
+        calls: list[str] = []
+
+        def fake_probe(operation: str, payload: dict) -> dict | None:
+            calls.append(operation)
+            if operation == "capsule-shape":
+                return {"failures": []}
+            if operation in {
+                "capsule-validate-full",
+                "capsule-validate-source-docs",
+                "capsule-validate-preflight-snapshot",
+            }:
+                return {"failures": []}
+            return None
+
+        with patch("agent_execution_capsule_validation.native_capsule_probe", side_effect=fake_probe):
+            self.assertEqual(
+                [],
+                validate_execution_capsule(capsule, self.project, self.rules, self.evidence_path, self.route),
+            )
+            self.assertEqual(
+                [],
+                validate_source_docs_binding(capsule, self.project, self.rules, self.evidence_path, self.route),
+            )
+            self.assertEqual(
+                [],
+                validate_preflight_snapshot(snapshot, self.project, self.evidence_path, self.rules, self.route),
+            )
+        self.assertEqual(
+            calls,
+            [
+                "capsule-shape",
+                "capsule-validate-full",
+                "capsule-validate-source-docs",
+                "capsule-validate-preflight-snapshot",
+            ],
+        )
+
+        # Negative control: malformed native response must fall back to Python and still catch drift.
+        (self.rules / "guide.md").write_text("# Drifted\n", encoding="utf-8")
+        with patch(
+            "agent_execution_capsule_validation.native_capsule_probe",
+            return_value={"failures": [123]},
+        ):
+            failures = validate_source_docs_binding(
+                capsule, self.project, self.rules, self.evidence_path, self.route
+            )
+            self.assertTrue(any("hash changed: guide.md" in item for item in failures))
+
 
 if __name__ == "__main__":
     unittest.main()

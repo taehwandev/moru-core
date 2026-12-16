@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,7 @@ from agent_finish_gate_surface_validators import (
 )
 from agent_finish_gate_policy import validate_gate_evidence
 from agent_gate_evidence import gate_field_enums, synthesize_gate_evidence
+from support.native_probe_transport import NativeProbe
 
 
 def resolved_evidence(*, result: str = "resolved", hops: int = 3) -> str:
@@ -118,6 +120,22 @@ class WorkSurfaceResolutionValidatorTests(unittest.TestCase):
         )
 
         self.assertTrue(any("result" in failure for failure in failures))
+
+    def test_native_probe_accepts_valid_reply_and_falls_back_on_malformed(self) -> None:
+        evidence = resolved_evidence(result="ambiguous")
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={"failures": ["native failure"]}) as probe,
+        ):
+            self.assertEqual(["native failure"], validate_work_surface_resolution(evidence))
+            probe.assert_called_once_with("--completion-probe", "finish-gate-guard-validate", {
+                "kind": "work_surface_resolution",
+                "evidence": evidence,
+            })
+            for malformed in (None, {"failures": [123]}, {"failures": [""]}, {"other": []}):
+                probe.return_value = malformed
+                failures = validate_work_surface_resolution(evidence)
+                self.assertTrue(any("result" in failure for failure in failures))
 
 
 if __name__ == "__main__":

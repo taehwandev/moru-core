@@ -23,6 +23,137 @@ import subprocess
 import threading
 import time
 
+from support.native_probe_transport import NativeProbe
+
+_ACP_SETUP_ERRORS = frozenset({
+    'unsupported_protocol',
+    'session_observation_unavailable',
+    'missing_session',
+    'read_only_mode_unavailable',
+})
+
+
+def _native_acp_setup(payload):
+    if not NativeProbe.available():
+        return None
+    return NativeProbe.request('--completion-probe', 'review-acp-setup-validate', payload)
+
+
+def _validate_time_limits(idle_timeout, max_seconds, cancel_timeout):
+    for value in (idle_timeout, max_seconds, cancel_timeout):
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError('time limits must be finite and positive')
+
+
+def _validate_initialize(initial, resume_session):
+    reply = _native_acp_setup({
+        'mode': 'initialize',
+        'initial': initial,
+        'resume_session': resume_session,
+    })
+    if type(reply) is dict:
+        if reply == {'ok': True}:
+            return
+        if set(reply) == {'ok', 'error'} and reply['ok'] is False and reply['error'] in _ACP_SETUP_ERRORS:
+            raise ValueError(reply['error'])
+    if initial.get('protocolVersion') != 1:
+        raise ValueError('unsupported_protocol')
+    if resume_session and initial.get('agentCapabilities', {}).get('loadSession') is not True:
+        raise ValueError('session_observation_unavailable')
+
+
+def _validate_session_new(result, client, checkpoint):
+    reply = _native_acp_setup({'mode': 'session-new', 'result': result})
+    if type(reply) is dict:
+        if set(reply) == {'ok', 'session_id'} and reply['ok'] is True and isinstance(reply['session_id'], str) and reply['session_id']:
+            client.session = reply['session_id']
+            if checkpoint:
+                checkpoint({'session_id': client.session, 'phase': 'prepared', 'status': 'running'})
+            return
+        if reply.get('ok') is False and reply.get('error') in _ACP_SETUP_ERRORS:
+            if isinstance(reply.get('session_id'), str) and reply['session_id']:
+                client.session = reply['session_id']
+                if checkpoint:
+                    checkpoint({'session_id': client.session, 'phase': 'prepared', 'status': 'running'})
+            raise ValueError(reply['error'])
+    client.session = result.get('sessionId')
+    if not isinstance(client.session, str) or not client.session:
+        raise ValueError('missing_session')
+    if checkpoint:
+        checkpoint({'session_id': client.session, 'phase': 'prepared', 'status': 'running'})
+    modes = result.get('modes', {})
+    available = modes.get('availableModes') if isinstance(modes, dict) else None
+    if not isinstance(available, list) or not any(
+        isinstance(m, dict) and m.get('id') == 'plan'
+        for m in available
+    ):
+        raise ValueError('read_only_mode_unavailable')
+
+
+def _apply_turn_verdict(result, stopped, client, checkpoint):
+    reason = stopped.get('stopReason')
+    prompt_sent = client is not None and client.prompt_sent
+    if NativeProbe.available() and (reason is None or isinstance(reason, str)):
+        reply = NativeProbe.request('--completion-probe', 'review-acp-turn-verdict', {
+            'stop_reason': reason,
+            'response_nonempty': bool(result['response'].strip()),
+            'permissions_denied': int(result['permissions_denied']),
+            'prompt_sent': bool(prompt_sent),
+            'status': str(result['status']),
+            'failure_code': str(result['failure_code']),
+            'next_action': str(result['next_action']),
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {'status', 'failure_code', 'next_action', 'cancellation_confirmed', 'checkpoint_event'}
+            and reply['status'] in {'ok', 'blocked', 'needs_inspection'}
+            and type(reply['failure_code']) is str
+            and type(reply['next_action']) is str
+            and type(reply['cancellation_confirmed']) is bool
+            and (reply['checkpoint_event'] is None or reply['checkpoint_event'] in {
+                'review.cancel_confirmed', 'review.submission_ambiguous', 'review.empty_result',
+            })
+        ):
+            result['cancellation_confirmed'] = reply['cancellation_confirmed']
+            if checkpoint and reply['checkpoint_event']:
+                checkpoint({'_event': reply['checkpoint_event']})
+            result.update(status=reply['status'], failure_code=reply['failure_code'], next_action=reply['next_action'])
+            return
+    result['cancellation_confirmed'] = reason == 'cancelled'
+    if checkpoint:
+        if reason == 'cancelled':
+            checkpoint({'_event': 'review.cancel_confirmed'})
+        elif prompt_sent and reason != 'end_turn':
+            checkpoint({'_event': 'review.submission_ambiguous'})
+        elif reason == 'end_turn' and not result['response'].strip():
+            checkpoint({'_event': 'review.empty_result'})
+    if reason == 'end_turn' and result['response'].strip() and not result['permissions_denied']:
+        result.update(status='ok', failure_code='', next_action='inspect_review_findings')
+    elif result['permissions_denied']:
+        result.update(status='blocked', failure_code='permission_denied',
+                      next_action='review_supplied_source_without_tools')
+    elif reason == 'end_turn':
+        result.update(status='needs_inspection', failure_code='missing_final_response',
+                      next_action='inspect_completed_session')
+    elif prompt_sent and reason != 'cancelled':
+        result.update(status='needs_inspection', next_action='observe_existing_session')
+    elif reason == 'cancelled':
+        result.update(next_action='narrow_review_or_use_available_evidence')
+
+
+def _should_launch_review(state):
+    reply = _native_acp_setup({
+        'mode': 'should-launch',
+        'cleanup_error': bool(state.get('cleanup_error')),
+        'phase': str(state.get('phase') or ''),
+        'status': str(state.get('status') or ''),
+    })
+    if type(reply) is dict and set(reply) == {'launch'} and type(reply['launch']) is bool:
+        return reply['launch']
+    return not state.get('cleanup_error') and (
+        state.get('phase') != 'finished' or state.get('status') == 'needs_inspection'
+    )
+
 
 class _TransportError(Exception):
     pass
@@ -181,29 +312,16 @@ def _signal_owned(pid, sig):
 def _setup(client, cwd, checkpoint, resume_session):
     client.send('initialize', {'protocolVersion': 1, 'clientCapabilities': {}}, 1)
     initial = client.wait(1, 30, 30)
-    if initial.get('protocolVersion') != 1:
-        raise ValueError('unsupported_protocol')
     if resume_session:
         client.session = resume_session
-        if initial.get('agentCapabilities', {}).get('loadSession') is not True:
-            raise ValueError('session_observation_unavailable')
+    _validate_initialize(initial, resume_session)
+    if resume_session:
         client.send('session/load', {'sessionId': resume_session, 'cwd': str(cwd), 'mcpServers': []}, 2)
         client.wait(2, 30, 30)
         return
     client.send('session/new', {'cwd': str(cwd), 'mcpServers': []}, 2)
     result = client.wait(2, 30, 30)
-    client.session = result.get('sessionId')
-    if not isinstance(client.session, str) or not client.session:
-        raise ValueError('missing_session')
-    if checkpoint:
-        checkpoint({'session_id': client.session, 'phase': 'prepared', 'status': 'running'})
-    modes = result.get('modes', {})
-    available = modes.get('availableModes') if isinstance(modes, dict) else None
-    if not isinstance(available, list) or not any(
-        isinstance(m, dict) and m.get('id') == 'plan'
-        for m in available
-    ):
-        raise ValueError('read_only_mode_unavailable')
+    _validate_session_new(result, client, checkpoint)
     client.send('session/set_mode', {'sessionId': client.session, 'modeId': 'plan'}, 3)
     client.wait(3, 30, 30)
 
@@ -211,9 +329,7 @@ def _setup(client, cwd, checkpoint, resume_session):
 def run_review(command, cwd, prompt, *, idle_timeout=120, max_seconds=900, cancel_timeout=15,
                checkpoint=None, resume_session=''):
     """Retry startup once; never replay an accepted or ambiguously submitted turn."""
-    for value in (idle_timeout, max_seconds, cancel_timeout):
-        if not math.isfinite(value) or value <= 0:
-            raise ValueError('time limits must be finite and positive')
+    _validate_time_limits(idle_timeout, max_seconds, cancel_timeout)
     cwd = Path(cwd).resolve(strict=True)
     result = {'status': 'blocked', 'failure_code': '', 'response': '', 'session_id': '',
               'activity_events': 0, 'permissions_denied': 0, 'cancellation_confirmed': False,
@@ -276,27 +392,7 @@ def run_review(command, cwd, prompt, *, idle_timeout=120, max_seconds=900, cance
             if checkpoint:
                 checkpoint({'_event': 'review.startup_retry'})
             continue
-        reason = stopped.get('stopReason')
-        result['cancellation_confirmed'] = reason == 'cancelled'
-        if checkpoint:
-            if reason == 'cancelled':
-                checkpoint({'_event': 'review.cancel_confirmed'})
-            elif client is not None and client.prompt_sent and reason != 'end_turn':
-                checkpoint({'_event': 'review.submission_ambiguous'})
-            elif reason == 'end_turn' and not result['response'].strip():
-                checkpoint({'_event': 'review.empty_result'})
-        if reason == 'end_turn' and result['response'].strip() and not result['permissions_denied']:
-            result.update(status='ok', failure_code='', next_action='inspect_review_findings')
-        elif result['permissions_denied']:
-            result.update(status='blocked', failure_code='permission_denied',
-                          next_action='review_supplied_source_without_tools')
-        elif reason == 'end_turn':
-            result.update(status='needs_inspection', failure_code='missing_final_response',
-                          next_action='inspect_completed_session')
-        elif client is not None and client.prompt_sent and reason != 'cancelled':
-            result.update(status='needs_inspection', next_action='observe_existing_session')
-        elif reason == 'cancelled':
-            result.update(next_action='narrow_review_or_use_available_evidence')
+        _apply_turn_verdict(result, stopped, client, checkpoint)
         return result
 
 
@@ -317,8 +413,7 @@ def _main():
         executable = str(Path(args.executable).resolve(strict=True))
         with ReviewJournal(args.output, args.project, prompt, executable) as journal:
             result = journal.state
-            if not result.get('cleanup_error') and (
-                    result.get('phase') != 'finished' or result.get('status') == 'needs_inspection'):
+            if _should_launch_review(result):
                 result = run_review([executable, 'acp', '--sandbox'], args.project,
                                     prompt, idle_timeout=args.idle_timeout, max_seconds=args.max_seconds,
                                     checkpoint=journal.update, resume_session=journal.state.get('session_id', ''))

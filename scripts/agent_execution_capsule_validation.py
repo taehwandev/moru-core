@@ -46,6 +46,46 @@ def validate_execution_capsule(
     shape_failures = _shape_failures(capsule)
     if shape_failures:
         return shape_failures
+    git_error: str | None = None
+    project_git: dict[str, str] | None = None
+    rules_git: dict[str, str] | None = None
+    try:
+        project_git, rules_git = git_states_for_paths(
+            project,
+            rules,
+            project_record=capsule["project_git"],
+            rules_record=capsule["rules_git"],
+        )
+    except WorktreeFingerprintLimitExceeded:
+        git_error = "limit_exceeded"
+    except (OSError, RuntimeError):
+        git_error = "unavailable"
+    ledger_path = gate_evidence_path_for_preflight(evidence_path)
+    if (
+        type(project) is type(Path())
+        and type(rules) is type(Path())
+        and type(evidence_path) is type(Path())
+    ):
+        git_observation = (
+            {"status": git_error}
+            if git_error is not None
+            else {"status": "ok", "project": project_git, "rules": rules_git}
+        )
+        native = _native_batch_failures(
+            "capsule-validate-full",
+            {
+                "capsule": capsule,
+                "project": str(project),
+                "rules": str(rules),
+                "evidence_path": str(evidence_path),
+                "ledger_path": str(ledger_path),
+                "route": route,
+                "git_observation": git_observation,
+            },
+        )
+        if native is not None:
+            return native
+
     failures: list[str] = []
     if capsule["phase"] != "ready":
         failures.append("execution capsule phase is not ready")
@@ -63,16 +103,9 @@ def validate_execution_capsule(
     if capsule["phase"] == "ready":
         failures.extend(required_doc_failures(capsule["required_docs"], rules, route))
 
-    try:
-        project_git, rules_git = git_states_for_paths(
-            project,
-            rules,
-            project_record=capsule["project_git"],
-            rules_record=capsule["rules_git"],
-        )
-    except WorktreeFingerprintLimitExceeded:
+    if git_error == "limit_exceeded":
         failures.append("execution capsule worktree exceeds bounded fingerprint limits")
-    except (OSError, RuntimeError):
+    elif git_error == "unavailable":
         failures.append("execution capsule project/rules git state is unavailable")
     else:
         failures.extend(
@@ -85,7 +118,6 @@ def validate_execution_capsule(
                 capsule["rules_git"], rules, "rules", current=rules_git
             )
         )
-    ledger_path = gate_evidence_path_for_preflight(evidence_path)
     if capsule.get("gate_ledger") is not None:
         failures.extend(
             file_binding_failures(
@@ -121,6 +153,24 @@ def validate_source_docs_binding(
     project = project.resolve()
     rules = rules.resolve()
     evidence_path = evidence_path.resolve()
+    if (
+        type(project) is type(Path())
+        and type(rules) is type(Path())
+        and type(evidence_path) is type(Path())
+    ):
+        native = _native_batch_failures(
+            "capsule-validate-source-docs",
+            {
+                "capsule": capsule,
+                "project": str(project),
+                "rules": str(rules),
+                "evidence_path": str(evidence_path),
+                "route": route,
+                "updates": documented_updates or {},
+            },
+        )
+        if native is not None:
+            return native
     shape_failures = _shape_failures(capsule)
     if shape_failures:
         return shape_failures
@@ -161,6 +211,24 @@ def validate_preflight_snapshot(
     project = project.resolve()
     evidence_path = evidence_path.resolve()
     rules = rules.resolve()
+    if (
+        type(project) is type(Path())
+        and type(rules) is type(Path())
+        and type(evidence_path) is type(Path())
+    ):
+        native = _native_batch_failures(
+            "capsule-validate-preflight-snapshot",
+            {
+                "snapshot": snapshot,
+                "project": str(project),
+                "rules": str(rules),
+                "evidence_path": str(evidence_path),
+                "route": route,
+                "updates": documented_updates or {},
+            },
+        )
+        if native is not None:
+            return native
     failures = _preflight_snapshot_shape_failures(snapshot)
     if failures:
         return failures
@@ -178,6 +246,16 @@ def validate_preflight_snapshot(
         )
     )
     return list(dict.fromkeys(failures))
+
+
+def _native_batch_failures(operation: str, payload: dict[str, Any]) -> list[str] | None:
+    result = native_capsule_probe(operation, payload)
+    if not isinstance(result, dict) or set(result) != {"failures"}:
+        return None
+    failures = result.get("failures")
+    if type(failures) is list and all(type(item) is str for item in failures):
+        return failures
+    return None
 
 
 def _native_shape(kind: str, record: Any) -> list[str] | None:

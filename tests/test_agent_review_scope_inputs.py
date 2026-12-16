@@ -110,10 +110,16 @@ class CommitRangeProjectionTests(unittest.TestCase):
 
         for reply in ({"authored": [0, 3]}, None, {"authored": [0, 4]}):
             with self.subTest(reply=reply), patch.object(NativeProbe, "available", return_value=True):
-                with patch.object(NativeProbe, "request", return_value=reply) as request:
+                with patch.object(
+                    NativeProbe, "request",
+                    side_effect=lambda proto, op, payload: reply if op == "commit-range-paths" else None,
+                ) as request:
                     result = split_integrated_paths(Path("."), "base", "head", changed, run)
                 self.assertEqual((["authored", "authored"], ["side-a", "side-b"]), result)
-                request.assert_called_once_with("--review-packet-probe", "commit-range-paths", {
+                operations = [call.args[1] for call in request.call_args_list]
+                self.assertEqual(1, operations.count("review-commit-range-classify"))
+                self.assertEqual(1, operations.count("commit-range-paths"))
+                request.assert_called_with("--review-packet-probe", "commit-range-paths", {
                     "changed_paths": changed, "parent_differences": rows,
                 })
 

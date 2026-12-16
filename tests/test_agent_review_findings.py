@@ -116,7 +116,7 @@ class PacketProjectionTests(unittest.TestCase):
                       {**valid, 'counts': [0, 0, 0, 2]}):
             with self.subTest(reply=reply), patch.object(NativeProbe, 'request', return_value=reply) as probe:
                 self.assertEqual(expected, collect_packet_findings(*args, **options))
-                probe.assert_called_once_with('--review-packet-probe', 'finding-context', {
+                probe.assert_any_call('--review-packet-probe', 'finding-context', {
                     'rows': [['open', False, 0], ['reopened', False, 0]],
                 })
 

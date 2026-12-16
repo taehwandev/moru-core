@@ -520,11 +520,18 @@ class ReviewReuseTests(unittest.TestCase):
             with patch.object(
                 NativeProbe,
                 'request',
-                return_value={'reused': cached, 'attestation': attestation},
+                side_effect=lambda proto, op, payload: (
+                    {'reused': cached, 'attestation': attestation}
+                    if op == 'review-reuse-verify' else None
+                ),
             ) as request:
                 loaded = reuse.load()
                 self.assertEqual(cached['checks'], loaded)
-                self.assertEqual(('--completion-probe', 'review-reuse-verify'), request.call_args.args[:2])
+                self.assertEqual(
+                    [('--completion-probe', 'review-reuse-verify'),
+                     ('--completion-probe', 'review-attestation-shape')],
+                    [call.args[:2] for call in request.call_args_list],
+                )
             tampered = dict(attestation, status='FAIL')
             with patch.object(
                 NativeProbe,

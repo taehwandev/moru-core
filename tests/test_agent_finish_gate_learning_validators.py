@@ -3,11 +3,16 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from agent_finish_gate_learning_validators import validate_retrospective_check
+from agent_finish_gate_learning_validators import (
+    retrospective_memory_failures,
+    validate_retrospective_check,
+)
 from agent_gate_evidence import synthesize_gate_evidence
+from support.native_probe_transport import NativeProbe
 
 
 class CompactAssessmentTests(unittest.TestCase):
@@ -166,6 +171,42 @@ class CausalRetrospectiveTests(unittest.TestCase):
         ):
             with self.subTest(grounded=grounded):
                 self.assertEqual([], self.assess(learning_decision=grounded))
+
+    def test_learning_validator_and_policy_batch_dispatch_native_and_reject_malformed(self) -> None:
+        from agent_finish_gate_policy import validate_gate_evidence
+
+        evidence = self.render()
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={"failures": ["native-learning"], "memory_store_check": None}) as probe,
+        ):
+            self.assertEqual(["native-learning"], validate_retrospective_check(evidence, contract="causal_v1"))
+            self.assertEqual(
+                ("--completion-probe", "finish-gate-learning-validate"),
+                probe.call_args.args[:2],
+            )
+            self.assertEqual(["native-learning"], retrospective_memory_failures(
+                evidence, contract="compact_v1", memory_contract="decision_v1", project=None, scope="all",
+            ))
+            for malformed in (None, {"failures": [1], "memory_store_check": None}, {"failures": [""], "memory_store_check": None}):
+                probe.return_value = malformed
+                self.assertTrue(validate_retrospective_check(evidence, contract="causal_v1"))
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={"failures": ["native-batch"], "memory_store_check": None}) as probe,
+        ):
+            self.assertEqual(
+                ["native-batch"],
+                validate_gate_evidence(
+                    {"retrospective check": evidence, "PRD draft": "drafted"},
+                    ["retrospective check", "PRD draft"],
+                    route={"retrospective_contract": "causal_v1", "project_memory_contract": "legacy"},
+                ),
+            )
+            self.assertEqual(
+                ("--completion-probe", "finish-gate-policy-batch"),
+                probe.call_args.args[:2],
+            )
 
 
 if __name__ == "__main__":
