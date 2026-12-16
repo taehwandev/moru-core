@@ -66,6 +66,8 @@ mod route_policy_batch;
 mod runtime_adapter_validation;
 #[path = "finish_evidence_phrases.rs"]
 mod finish_evidence_phrases;
+#[path = "finish_gate_evidence.rs"]
+mod finish_gate_evidence;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -574,6 +576,7 @@ impl CompletionProcess {
             }
             Some("finish-ambiguity-evidence") => finish_evidence_phrases::missing(&payload, 1),
             Some("finish-alignment-evidence") => finish_evidence_phrases::missing(&payload, 4),
+            Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
