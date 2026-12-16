@@ -80,6 +80,8 @@ mod finish_retrospective_default_policy;
 mod finish_status_read_probe;
 #[path = "next_verify_advice_policy.rs"]
 mod next_verify_advice_policy;
+#[path = "observed_test_policy.rs"]
+mod observed_test_policy;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -686,6 +688,8 @@ impl CompletionProcess {
             Some("observed-test-shell-chain") => observed_test_shell_chain::classify(&payload),
             Some("observed-test-diagnostic") => observed_test_history::decide(&payload, false),
             Some("observed-test-promotion") => observed_test_history::decide(&payload, true),
+            Some("observed-test-claude-record") => observed_test_policy::ObservedTestPolicy::claude_record(&payload),
+            Some("observed-test-enforce-plan") => observed_test_policy::ObservedTestPolicy::enforce_plan(&payload),
             Some("repair-target-owner") => repair_target_owner::select(&payload),
             Some("active-verify-batch") => active_verify_batch::plan(&payload),
             Some("next-verification-targets") => crate::next_verification::probe::targets(&payload),

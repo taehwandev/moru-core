@@ -132,7 +132,7 @@ def _process_environment(protocol, operation):
         "loop-verify-candidate", "loop-frozen-verifier-selection",
         "unittest-discovery-validate", "unittest-named-validate",
         "loop-double-scan-consistency", "repair-command-eligibility",
-        "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
+        "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion", "observed-test-claude-record", "observed-test-enforce-plan",
         "verification-receipt-selection",
         "repair-target-owner", "active-verify-batch", "evidence-reference-freshness",
         "next-verification-targets", "next-verification-advice",
