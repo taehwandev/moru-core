@@ -343,6 +343,16 @@ mod path_claim_write;
 
 #[path = "exhaustive_scope.rs"]
 mod exhaustive_scope;
+#[path = "review_attestation_policy.rs"]
+mod review_attestation_policy;
+#[path = "review_findings_normalize.rs"]
+mod review_findings_normalize;
+#[path = "review_commit_range_policy.rs"]
+mod review_commit_range_policy;
+#[path = "review_generated_attrs.rs"]
+mod review_generated_attrs;
+#[path = "review_integration_reuse.rs"]
+mod review_integration_reuse;
 
 impl CompletionProcess {
     fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
@@ -717,6 +727,17 @@ impl CompletionProcess {
                 | "review-doc-frontmatter"
                 | "review-doc-frontmatter-batch"),
             ) => review_doc_metadata::classify(operation, &payload),
+            Some(operation @ ("review-attestation-shape" | "review-attestation-inputs")) => {
+                review_attestation_policy::evaluate(operation, &payload)
+            }
+            Some(operation @ ("review-findings-normalize" | "review-findings-summary")) => {
+                review_findings_normalize::evaluate(operation, &payload)
+            }
+            Some(operation @ ("review-commit-range-parse" | "review-commit-range-classify")) => {
+                review_commit_range_policy::evaluate(operation, &payload)
+            }
+            Some("review-generated-attrs-eval") => review_generated_attrs::evaluate(&payload),
+            Some("review-integration-reuse-match") => review_integration_reuse::evaluate(&payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
             Some("structure-action-delta") => structure_action_delta::StructureActionDelta::classify(&payload),
             Some("kotlin-literal-mask") => kotlin_literal_mask::KotlinLiteralMask::mask(&payload),
