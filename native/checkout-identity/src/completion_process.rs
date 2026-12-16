@@ -74,6 +74,10 @@ mod finish_gate_doc_rules;
 mod finish_gate_learning_rules;
 #[path = "finish_gate_policy_batch.rs"]
 mod finish_gate_policy_batch;
+#[path = "finish_retrospective_default_policy.rs"]
+mod finish_retrospective_default_policy;
+#[path = "finish_status_read_probe.rs"]
+mod finish_status_read_probe;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -586,6 +590,8 @@ impl CompletionProcess {
             Some("finish-gate-doc-validate") => finish_gate_doc_rules::FinishGateDocRules::evaluate(&payload),
             Some("finish-gate-learning-validate") => finish_gate_learning_rules::FinishGateLearningRules::evaluate(&payload),
             Some("finish-gate-policy-batch") => finish_gate_policy_batch::FinishGatePolicyBatch::evaluate(&payload),
+            Some("finish-retrospective-default-plan") => finish_retrospective_default_policy::FinishRetrospectiveDefaultPolicy::evaluate(&payload),
+            Some("finish-status-read") => finish_status_read_probe::FinishStatusReadProbe::read(&payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {

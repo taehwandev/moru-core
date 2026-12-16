@@ -10,8 +10,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from scripts.agent_finish_status import FinishStatusReader
+from scripts.agent_finish_status import FinishStatusReader, NativeProbe
 
 
 class TestDirectFinishStatusCli(unittest.TestCase):
@@ -94,6 +95,32 @@ class TestAgentFinishStatus(unittest.TestCase):
             res = FinishStatusReader.read(root, run_id="../escape")
             self.assertFalse(res["finish_verified"])
             self.assertEqual(res["finish_status"], "invalid_run_id")
+
+    def test_finish_status_read_dispatches_native_and_rejects_malformed_replies(self) -> None:
+        native_reply = {
+            "run_id": "abcd1234",
+            "finish_verified": True,
+            "finish_status": "completed",
+            "vibeguard_overall": "Ready",
+            "remaining_gates": [],
+            "recorded_at": "2026-12-01T00:00:00Z",
+            "evidence_path": "/tmp/finish.json",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with (
+                patch.object(NativeProbe, "available", return_value=True),
+                patch.object(NativeProbe, "request", return_value=native_reply) as probe,
+            ):
+                self.assertEqual(native_reply, FinishStatusReader.read(root, run_id="abcd1234"))
+                probe.assert_called_once_with("--completion-probe", "finish-status-read", {
+                    "project": str(root),
+                    "run_id": "abcd1234",
+                })
+                for malformed in (None, {"finish_status": "completed"}, {**native_reply, "finish_verified": "yes"}):
+                    probe.return_value = malformed
+                    res = FinishStatusReader.read(root, run_id="abcd1234")
+                    self.assertEqual("unavailable", res["finish_status"])
 
 
 if __name__ == "__main__":
