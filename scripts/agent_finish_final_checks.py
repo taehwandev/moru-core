@@ -22,6 +22,7 @@ from agent_workspace_policy import (
     writing_diff_result,
 )
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 REVIEW_VALIDATION_SCHEMA_VERSION = 3
@@ -40,6 +41,13 @@ def non_git_audit_note(project, rules, audit, runner):
         result = runner([*vibeguard_command(project, rules), "--json", "--lang", "en"], project)
         if result["returncode"] != 0:
             return ""
+        native = NativeProbe.request(
+            "--completion-probe",
+            "finish-non-git-audit-report",
+            {"stdout": str(result["stdout"]), "project_resolved": str(project.resolve())},
+        )
+        if native is not None and set(native) == {"note"} and isinstance(native["note"], str):
+            return native["note"]
         report = json.loads(result["stdout"])
         summary = report["summary"]
         findings = report["findings"]
@@ -134,6 +142,44 @@ def _record_final_check_signals(
     gate_signals: list[dict[str, str]],
     failures: list[str],
 ) -> None:
+    native = NativeProbe.request(
+        "--completion-probe",
+        "finish-final-signals",
+        {
+            "validate": {
+                "returncode": validate["returncode"],
+                "reused": bool(validate.get("reused")),
+            },
+            "diff_check": {
+                "returncode": diff_check["returncode"],
+                "skipped": bool(diff_check.get("skipped")),
+                "git_returncode": bool(diff_check.get("git_returncode")),
+                "review_note": str(diff_check.get("review_note") or ""),
+            },
+            "vibeguard": {
+                "returncode": vibeguard["returncode"],
+                "skipped": bool(vibeguard.get("skipped")),
+                "overall_status": str(vibeguard["overall"]["status"]),
+            },
+            "allow_vibeguard_review": allow_vibeguard_review,
+        },
+    )
+    if (
+        native is not None
+        and set(native) == {"signals", "failures"}
+        and isinstance(native["signals"], list)
+        and isinstance(native["failures"], list)
+        and all(
+            isinstance(row, dict)
+            and set(row) == {"gate", "signal", "status", "evidence"}
+            and all(isinstance(v, str) for v in row.values())
+            for row in native["signals"]
+        )
+        and all(isinstance(item, str) for item in native["failures"])
+    ):
+        gate_signals.extend(native["signals"])
+        failures.extend(native["failures"])
+        return
     if validate["returncode"] != 0:
         add_gate_signal(gate_signals, "FAIL", "workflow validate", "failed", "non-zero exit")
         failures.append("workflow validate failed")
@@ -299,6 +345,13 @@ def review_validation_path(project: Path) -> Path:
 
 
 def _valid_review_validation_record(record: dict[str, Any]) -> bool:
+    native = NativeProbe.request(
+        "--completion-probe",
+        "finish-review-validation-record",
+        {"record": record},
+    )
+    if native is not None and set(native) == {"valid"} and type(native["valid"]) is bool:
+        return native["valid"]
     if set(record) != {
         "schema_version",
         "preflight_evidence",

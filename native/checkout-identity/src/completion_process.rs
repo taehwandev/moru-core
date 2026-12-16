@@ -66,6 +66,20 @@ mod route_policy_batch;
 mod runtime_adapter_validation;
 #[path = "finish_evidence_phrases.rs"]
 mod finish_evidence_phrases;
+#[path = "finish_gate_evidence.rs"]
+mod finish_gate_evidence;
+#[path = "finish_doc_gate_validator.rs"]
+mod finish_doc_gate_validator;
+#[path = "finish_test_gate_validator.rs"]
+mod finish_test_gate_validator;
+#[path = "finish_documentation.rs"]
+mod finish_documentation;
+#[path = "finish_context_nudge.rs"]
+mod finish_context_nudge;
+#[path = "finish_final_checks.rs"]
+mod finish_final_checks;
+#[path = "finish_check_steps.rs"]
+mod finish_check_steps;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -597,6 +611,26 @@ impl CompletionProcess {
             }
             Some("finish-ambiguity-evidence") => finish_evidence_phrases::missing(&payload, 1),
             Some("finish-alignment-evidence") => finish_evidence_phrases::missing(&payload, 4),
+            Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),
+            Some("finish-doc-gate-validate") => finish_doc_gate_validator::validate(&payload),
+            Some("finish-test-gate-validate") => finish_test_gate_validator::validate(&payload),
+            Some(operation @ ("finish-doc-target-check" | "finish-doc-required-updates")) => {
+                finish_documentation::FinishDocumentation::probe(operation, &payload)
+            }
+            Some("finish-context-nudge") => {
+                finish_context_nudge::FinishContextNudge::evaluate(&payload)
+            }
+            Some(
+                operation @ ("finish-final-signals"
+                | "finish-non-git-audit-report"
+                | "finish-review-validation-record"),
+            ) => finish_final_checks::FinishFinalChecks::probe(operation, &payload),
+            Some(
+                operation @ ("finish-request-intake-check"
+                | "finish-grill-me-check"
+                | "finish-readonly-and-vibeguard"
+                | "finish-gate-bindings-check"),
+            ) => finish_check_steps::FinishCheckSteps::probe(operation, &payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {

@@ -3,6 +3,22 @@
 from __future__ import annotations
 
 from agent_finish_gate_validators import accepted
+from support.native_probe_transport import NativeProbe
+
+
+def _native_validate(validator: str, evidence: str) -> list[str] | None:
+    if not evidence:
+        return []
+    result = NativeProbe.request(
+        "--completion-probe",
+        "finish-gate-evidence",
+        {"validator": validator, "evidence": evidence},
+    )
+    if result is not None and set(result) == {"failures"}:
+        failures = result["failures"]
+        if isinstance(failures, list) and all(isinstance(item, str) for item in failures):
+            return failures
+    return None
 
 
 RUN_STATE_NAMES = (
@@ -65,6 +81,9 @@ BOUNDARY_PLAN_PHRASES = {
 
 
 def validate_boundary_plan(evidence: str) -> list[str]:
+    native = _native_validate("boundary_plan", evidence)
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []
@@ -92,6 +111,9 @@ def validate_boundary_plan(evidence: str) -> list[str]:
 
 
 def validate_side_effect_audit(evidence: str) -> list[str]:
+    native = _native_validate("side_effect_audit", evidence)
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []
@@ -133,6 +155,9 @@ def validate_side_effect_audit(evidence: str) -> list[str]:
 
 
 def validate_agentic_run_state(evidence: str) -> list[str]:
+    native = _native_validate("agentic_run_state", evidence)
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []
