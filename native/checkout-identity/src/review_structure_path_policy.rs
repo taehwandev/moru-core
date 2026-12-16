@@ -8,13 +8,13 @@ use serde_json::{json, Map, Value};
 use std::path::{Component, Path};
 
 const REVIEW_ASSET_BINARY_EXTENSIONS: &[&str] = &[
-    ".3ds", ".abc", ".avi", ".basis", ".bin", ".blend", ".blend1", ".bmp", ".class", ".dae",
-    ".db", ".dds", ".dll", ".dylib", ".eot", ".exr", ".fbx", ".flac", ".gif", ".glb", ".gltf",
-    ".gz", ".hdr", ".icns", ".ico", ".jar", ".jpeg", ".jpg", ".ktx", ".ktx2", ".m4a", ".mkv",
-    ".mov", ".mp3", ".mp4", ".mtl", ".o", ".obj", ".ogg", ".otf", ".pdf", ".ply", ".png", ".pyc",
-    ".pyo", ".so", ".sqlite", ".sqlite3", ".stl", ".svg", ".tar", ".tga", ".tif", ".tiff", ".ttf",
-    ".usd", ".usda", ".usdc", ".usdz", ".wasm", ".wav", ".webm", ".webp", ".woff", ".woff2",
-    ".xz", ".zip", ".7z",
+    ".3ds", ".abc", ".avi", ".basis", ".bin", ".blend", ".blend1", ".bmp", ".class", ".dae", ".db",
+    ".dds", ".dll", ".dylib", ".eot", ".exr", ".fbx", ".flac", ".gif", ".glb", ".gltf", ".gz",
+    ".hdr", ".icns", ".ico", ".jar", ".jpeg", ".jpg", ".ktx", ".ktx2", ".m4a", ".mkv", ".mov",
+    ".mp3", ".mp4", ".mtl", ".o", ".obj", ".ogg", ".otf", ".pdf", ".ply", ".png", ".pyc", ".pyo",
+    ".so", ".sqlite", ".sqlite3", ".stl", ".svg", ".tar", ".tga", ".tif", ".tiff", ".ttf", ".usd",
+    ".usda", ".usdc", ".usdz", ".wasm", ".wav", ".webm", ".webp", ".woff", ".woff2", ".xz", ".zip",
+    ".7z",
 ];
 
 const STRUCTURE_CODE_EXTENSIONS: &[&str] = &[
@@ -29,24 +29,44 @@ const BROAD_CODE_ROOT_NAMES: &[&str] = &[
 
 pub(super) fn classify_paths(payload: &Value) -> Option<Value> {
     let obj = payload.as_object()?;
-    let exclude_patterns = obj.get("exclude_paths").map(string_list).transpose()?.unwrap_or_default();
-    let creative_patterns = obj.get("creative_paths").map(string_list).transpose()?.unwrap_or_default();
-    let exclude_blender = obj.get("exclude_blender_scripts").and_then(Value::as_bool).unwrap_or(false);
+    let exclude_patterns = obj
+        .get("exclude_paths")
+        .map(string_list)
+        .transpose()?
+        .unwrap_or_default();
+    let creative_patterns = obj
+        .get("creative_paths")
+        .map(string_list)
+        .transpose()?
+        .unwrap_or_default();
+    let exclude_blender = obj
+        .get("exclude_blender_scripts")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if exclude_patterns.iter().any(|p| p.contains('['))
         || creative_patterns.iter().any(|p| p.contains('['))
     {
         return None;
     }
     let safe_creative: Vec<&str> = creative_patterns
-        .iter().map(String::as_str).filter(|p| !is_forbidden_creative_pattern(p)).collect();
+        .iter()
+        .map(String::as_str)
+        .filter(|p| !is_forbidden_creative_pattern(p))
+        .collect();
     let exclude_refs: Vec<&str> = exclude_patterns.iter().map(String::as_str).collect();
     let mut out = Map::new();
     if let Some(paths) = obj.get("exclude_check_paths") {
-        let flags: Vec<bool> = string_list(paths)?.iter().map(|p| is_excluded(p, &exclude_refs, exclude_blender)).collect();
+        let flags: Vec<bool> = string_list(paths)?
+            .iter()
+            .map(|p| is_excluded(p, &exclude_refs, exclude_blender))
+            .collect();
         out.insert("excluded".into(), json!(flags));
     }
     if let Some(paths) = obj.get("creative_check_paths") {
-        let flags: Vec<bool> = string_list(paths)?.iter().map(|p| is_creative(p, &safe_creative)).collect();
+        let flags: Vec<bool> = string_list(paths)?
+            .iter()
+            .map(|p| is_creative(p, &safe_creative))
+            .collect();
         out.insert("creative".into(), json!(flags));
     }
     if let Some(files) = obj.get("review_files") {
@@ -70,7 +90,13 @@ fn review_files_batch(value: &Value) -> Option<Value> {
             .unwrap_or("");
         let added_lines = match metadata.and_then(|m| m.get("additions")) {
             Some(Value::Number(n)) => n.as_i64()?,
-            Some(Value::Null) | None => if status == "A" { line_count } else { 0 },
+            Some(Value::Null) | None => {
+                if status == "A" {
+                    line_count
+                } else {
+                    0
+                }
+            }
             _ => return None,
         };
         let threshold = if line_count > max_lines {
@@ -105,7 +131,10 @@ fn is_excluded(path: &str, exclude_patterns: &[&str], exclude_blender_scripts: b
             })
             .collect();
         if matches!(
-            (parts.first().map(String::as_str), parts.get(1).map(String::as_str)),
+            (
+                parts.first().map(String::as_str),
+                parts.get(1).map(String::as_str)
+            ),
             (Some("tools"), Some("blender"))
                 | (Some("scripts"), Some("blender"))
                 | (Some("blender"), _)
@@ -186,7 +215,9 @@ fn wildcard_ext(segment: &str) -> Option<&str> {
     }
     ext[1..]
         .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'+' | b'.' | b'-'))
+        .all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'+' | b'.' | b'-')
+        })
         .then_some(ext)
 }
 
@@ -274,11 +305,18 @@ mod tests {
         assert!(is_excluded("assets/model.glb", &[], false));
         assert!(is_excluded("tools/blender/export.py", &[], true));
         assert!(!is_excluded("tools/blender/export.py", &[], false));
-        assert!(is_excluded("docs/data/fixture.json", &["docs/data/**"], false));
+        assert!(is_excluded(
+            "docs/data/fixture.json",
+            &["docs/data/**"],
+            false
+        ));
         assert!(is_forbidden_creative_pattern("**/*.py"));
         assert!(is_forbidden_creative_pattern("src/**"));
         assert!(!is_forbidden_creative_pattern("assets/shaders/**"));
-        assert!(is_creative("assets/shaders/water.glsl", &["assets/shaders/**"]));
+        assert!(is_creative(
+            "assets/shaders/water.glsl",
+            &["assets/shaders/**"]
+        ));
         let out = classify_paths(&json!({
             "review_files": [
                 {"path": "b.py", "line_count": 350, "max_file_lines": 500, "review_warning_file_lines": 300, "metadata": {"status": "M", "additions": 15}},

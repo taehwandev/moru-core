@@ -45,9 +45,7 @@ fn plan(payload: &Value) -> Option<Value> {
         .and_then(Value::as_str)
         .is_some_and(|s| !s.is_empty());
     let prepared = obj.get("prepared").and_then(Value::as_object);
-    let has_rules = prepared
-        .and_then(|p| p.get("rules"))
-        .is_some_and(py_truthy);
+    let has_rules = prepared.and_then(|p| p.get("rules")).is_some_and(py_truthy);
     if !has_working_dir || !has_rules {
         return Some(
             json!({"early_verdict": with_reason(&base, "missing_handoff_evidence_context")}),
@@ -121,13 +119,12 @@ fn verdict(payload: &Value) -> Option<Value> {
             best_missing_len = Some(missing.len());
             best_reason = reason.to_owned();
             best_missing = missing;
-            best_retry_evidence = if !best_missing.is_empty()
-                && !FORBIDDEN_RETRY_REASONS.contains(&reason)
-            {
-                Some(evidence_path.to_owned())
-            } else {
-                None
-            };
+            best_retry_evidence =
+                if !best_missing.is_empty() && !FORBIDDEN_RETRY_REASONS.contains(&reason) {
+                    Some(evidence_path.to_owned())
+                } else {
+                    None
+                };
         }
     }
 

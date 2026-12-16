@@ -155,11 +155,56 @@ def _normalize(item, snapshots, observed, claim_bytes, compact):
     return entry
 
 
+def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, source_snapshots, compact, observations):
+    if (
+        not NativeProbe.available()
+        or type(claim_bytes) is not int or claim_bytes < 0
+        or type(max_findings) is not int or max_findings < 0 or max_findings > 256
+        or len(raw_findings) > 256
+    ):
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-findings-normalize", {
+        "raw_findings": list(raw_findings),
+        "claim_bytes": claim_bytes,
+        "max_findings": max_findings,
+        "compact": bool(compact),
+        "source_snapshots": dict(source_snapshots or {}),
+        "observations": dict(observations or {}),
+    })
+    if type(reply) is not dict:
+        return None
+    if reply == {"error": "duplicate finding identity"}:
+        raise ValueError("duplicate finding identity")
+    if set(reply) != {"findings"} or type(reply["findings"]) is not list:
+        return None
+    items = reply["findings"]
+    expected_len = min(len(raw_findings), max_findings)
+    if len(items) != expected_len:
+        return None
+    seen = set()
+    for entry in items:
+        if (
+            type(entry) is not dict
+            or type(entry.get("id")) is not str or not entry["id"] or entry["id"] in seen
+            or entry.get("state") not in {"open", "reopened", "stale", "resolved"}
+            or type(entry.get("source_binding")) is not dict
+        ):
+            return None
+        seen.add(entry["id"])
+    return items
+
+
 def normalize_findings(raw_findings, *, claim_bytes=240, max_findings=MAX_FINDINGS,
                        source_snapshots=None, compact=False, observations=None):
     """Normalize claims; only the caller's separately observed facts can close them."""
     if not isinstance(raw_findings, (list, tuple)):
         return []
+    native = _native_normalize_findings(
+        raw_findings, claim_bytes=claim_bytes, max_findings=max_findings,
+        source_snapshots=source_snapshots, compact=compact, observations=observations,
+    )
+    if native is not None:
+        return native
     result, seen = [], set()
     for raw in raw_findings[:max_findings]:
         item = raw if isinstance(raw, Mapping) else {'claim': str(raw), 'severity': 'info'}
@@ -171,7 +216,36 @@ def normalize_findings(raw_findings, *, claim_bytes=240, max_findings=MAX_FINDIN
     return result
 
 
+def _native_build_re_review_summary(findings, *, provenance, changed_repo_paths):
+    if not NativeProbe.available() or len(findings) > 256 or type(provenance) is not str:
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-findings-summary", {
+        "findings": list(findings),
+        "provenance": provenance,
+        "changed_repo_paths": sorted(str(p) for p in (changed_repo_paths or ())),
+    })
+    expected_keys = {"provenance", "total", "counts", "unresolved_ids", "reopened_ids", "stale_ids", "changed_paths"}
+    if (
+        type(reply) is dict and set(reply) == expected_keys
+        and reply["provenance"] == provenance
+        and type(reply["total"]) is int and reply["total"] == len(findings)
+        and type(reply["counts"]) is dict
+        and set(reply["counts"]) == {"open", "reopened", "stale", "resolved"}
+        and all(type(v) is int and v >= 0 for v in reply["counts"].values())
+        and sum(reply["counts"].values()) == len(findings)
+        and all(type(reply[k]) is list and all(type(x) is str for x in reply[k])
+                for k in ("unresolved_ids", "reopened_ids", "stale_ids", "changed_paths"))
+    ):
+        return reply
+    return None
+
+
 def build_re_review_summary(findings, *, provenance, changed_repo_paths=None):
+    native = _native_build_re_review_summary(
+        findings, provenance=provenance, changed_repo_paths=changed_repo_paths,
+    )
+    if native is not None:
+        return native
     counts = {key: 0 for key in ('open', 'reopened', 'stale', 'resolved')}
     unresolved, reopened, stale, paths = [], [], [], []
     for entry in findings:

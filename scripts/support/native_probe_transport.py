@@ -80,6 +80,7 @@ _WRITE_FAILURES = {
     ("--doc-transcript-probe", "agy-prepared-delivery"): "native prepared delivery outcome could not be determined",
     ("--decision-cache-probe", "write-cached-file"): "native decision cache write outcome could not be determined",
     ("--review-packet-probe", "write-output"): "native review packet write outcome could not be determined",
+    ("--completion-probe", "review-journal-update"): "native review journal update outcome could not be determined",
 }
 
 
@@ -89,8 +90,7 @@ def _process_environment(protocol, operation):
     isolated_completion = protocol == "--completion-probe" and operation in {
         "finish-console-report", "finish-friction-report", "hq-finish-from-signals",
         "input-normalizer-intent-slug", "input-normalizer-decision-source-alias",
-        "review-doc-frontmatter-batch",
-        "review-doc-path-roles", "review-doc-frontmatter", "review-structure-policy-resolve", "review-structure-path-batch", "review-structure-preview-advisory", "review-subject-check",
+        "review-doc-frontmatter-batch", "review-doc-path-roles", "review-doc-frontmatter", "review-attestation-shape", "review-attestation-inputs", "review-findings-normalize", "review-findings-summary", "review-commit-range-parse", "review-commit-range-classify", "review-generated-attrs-eval", "review-integration-reuse-match", "review-doc-link-scan", "review-doc-orphan-scan", "review-boundary-policy", "review-journal-binding", "review-journal-update", "review-acp-setup-validate", "review-acp-turn-verdict", "review-hook-input-policy", "review-hook-scope-policy", "review-hook-verdict-details", "review-purpose-owner-findings", "review-purpose-package-roles", "review-packet-contracts-plan", "review-packet-context-plan", "review-structure-policy-resolve", "review-structure-path-batch", "review-structure-preview-advisory", "review-subject-check",
         "structure-declaration-batch",
         "app-worker-available", "managed-worker-launcher", "managed-worker-raw-cli",
         "skill-backlog-summary", "stage-timing-json", "handoff-timing-count",
@@ -109,7 +109,7 @@ def _process_environment(protocol, operation):
         "dispatch-verification-classify", "dispatch-verification-spec", "dispatch-verification-plan", "dispatch-verification-verdict",
         "parallel-plan-validate", "runtime-adapter-validate", "runtime-adapter-catalog-validate",
         "route-policy-batch",
-        "finish-ambiguity-evidence", "finish-alignment-evidence", "finish-gate-evidence", "finish-doc-gate-validate", "finish-test-gate-validate", "finish-doc-target-check", "finish-doc-required-updates", "finish-context-nudge", "finish-final-signals", "finish-non-git-audit-report", "finish-review-validation-record", "finish-request-intake-check", "finish-grill-me-check", "finish-readonly-and-vibeguard", "finish-gate-bindings-check",
+        "finish-ambiguity-evidence", "finish-alignment-evidence", "finish-gate-guard-validate", "finish-gate-doc-validate", "finish-gate-learning-validate", "finish-gate-policy-batch", "finish-retrospective-default-plan", "finish-status-read", "finish-gate-evidence", "finish-doc-gate-validate", "finish-test-gate-validate", "finish-doc-target-check", "finish-doc-required-updates", "finish-context-nudge", "finish-final-signals", "finish-non-git-audit-report", "finish-review-validation-record", "finish-request-intake-check", "finish-grill-me-check", "finish-readonly-and-vibeguard", "finish-gate-bindings-check",
         "page-verify-basic-results", "page-verify-floor-results", "page-verify-normalize-verdicts",
         "page-verify-basic-round",
         "page-verify-settle-input-items", "page-verify-combine-verdicts",
@@ -135,7 +135,8 @@ def _process_environment(protocol, operation):
         "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
         "verification-receipt-selection", "verification-receipt-binding", "repair-receipt-validate",
         "repair-target-owner", "active-verify-batch", "evidence-reference-freshness",
-        "next-verification-targets",
+        "next-verification-targets", "observed-test-claude-record", "observed-test-enforce-plan",
+        "repair-verification-plan", "next-verification-advice",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
         "skill-curator-latest-gaps", "skill-curator-recurrence",
         "skill-history-first", "skill-history-current", "skill-history-order",

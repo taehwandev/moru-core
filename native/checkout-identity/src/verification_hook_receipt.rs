@@ -103,7 +103,9 @@ fn evaluate_execution(obj: &Map<String, Value>) -> Option<Value> {
         }
     }
     let stable_py = if stable { "True" } else { "False" };
-    let result = format!("exit={code}; tests={count}{counts}; elapsed={elapsed:.3}s; inputs_unchanged={stable_py}");
+    let result = format!(
+        "exit={code}; tests={count}{counts}; elapsed={elapsed:.3}s; inputs_unchanged={stable_py}"
+    );
 
     let mut execution = binding.clone();
     execution.insert("exit_code".into(), json!(code));
@@ -134,7 +136,8 @@ fn evaluate_execution(obj: &Map<String, Value>) -> Option<Value> {
         }
     }
     let execution_json = serde_json::to_string(&Value::Object(execution)).ok()?;
-    let failure_sig_input = format!("verify exit={code}; tests={count}; inputs_unchanged={stable_py}");
+    let failure_sig_input =
+        format!("verify exit={code}; tests={count}; inputs_unchanged={stable_py}");
     Some(json!({
         "success": success,
         "result": result,

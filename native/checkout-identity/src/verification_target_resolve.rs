@@ -95,7 +95,11 @@ fn resolve_missing_ancestor(candidate: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn linked_rules_worktree_root(target: &Path, rules_root: &Path) -> Option<PathBuf> {
-    let current = if target.is_dir() { target } else { target.parent()? };
+    let current = if target.is_dir() {
+        target
+    } else {
+        target.parent()?
+    };
     let rules_common = CheckoutIdentity::common_dir(rules_root.to_str()?).ok()??;
     let rules_common_canon = fs::canonicalize(rules_root.join(&rules_common)).ok()?;
     for parent in current.ancestors() {

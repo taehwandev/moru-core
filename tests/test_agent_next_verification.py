@@ -137,6 +137,43 @@ class AgentNextVerificationTests(unittest.TestCase):
         res = next_ver.discover_verification_targets(self.project, ["src/lib.rs"])
         self.assertEqual(["cargo test"], res["suggested_commands"])
 
+    def test_verify_advice_and_command_dispatch_native_and_reject_malformed(self) -> None:
+        evidence = self.project / ".moru" / "preflight.json"
+        with (
+            patch.object(next_ver.NativeProbe, "available", return_value=True),
+            patch.object(next_ver.NativeProbe, "request", return_value={"command": "native-verify-cmd"}) as probe,
+        ):
+            cmd = next_ver.build_verify_command("/bin/moru-hook", self.project, self.project, evidence, ["test_a"])
+            self.assertEqual("native-verify-cmd", cmd)
+            self.assertEqual(("--completion-probe", "next-verification-advice"), probe.call_args.args[:2])
+            self.assertEqual("build_verify_command", probe.call_args.args[2]["kind"])
+            probe.return_value = {"command": ""}
+            fallback = next_ver.build_verify_command("/bin/moru-hook", self.project, self.project, evidence, ["test_a"])
+            self.assertIn("--test-selector test_a", fallback)
+
+        verification = {
+            "test_selectors": ["test_a", "test_b"],
+            "next_verify_batch": ["test_a"],
+            "remaining_test_selectors": ["test_b"],
+            "suggested_commands": ["PYTHONPATH=tests:scripts python3 -B -m unittest tests.test_a"],
+        }
+        native_advice = {
+            "verify_command": "native-cmd",
+            "suggested_commands": ["native-cmd"],
+            "batch_status": "bounded batch 1 (1 of 2 selectors); 1 remaining selectors must also be verified before the tests gate is complete",
+        }
+        with (
+            patch.object(next_ver.NativeProbe, "available", return_value=True),
+            patch.object(next_ver.NativeProbe, "request", return_value=native_advice) as probe,
+        ):
+            out = next_ver.apply_active_verify_advice(
+                verification, launcher="/bin/moru-hook", project=self.project, rules=self.project, evidence_path=evidence,
+            )
+            self.assertEqual("native-cmd", out)
+            self.assertEqual("native-cmd", verification["verify_command"])
+            self.assertEqual(["native-cmd"], verification["suggested_commands"])
+            self.assertEqual("apply_active_verify_advice", probe.call_args.args[2]["kind"])
+
 
 if __name__ == "__main__":
     unittest.main()

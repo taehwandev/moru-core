@@ -14,6 +14,13 @@ from typing import Any, Callable
 
 from support.native_probe_transport import NativeProbe
 
+def _is_runtime_runner(run_command: Callable[[list[str], Path], dict[str, Any]]) -> bool:
+    return (
+        getattr(run_command, "__module__", None) == "agent_command_runtime"
+        and getattr(run_command, "__name__", None) == "run_command"
+    )
+
+
 def inherited_merge_paths(
     project: Path,
     paths: list[Path],
@@ -22,6 +29,19 @@ def inherited_merge_paths(
     """Keep actual edits checked; uncertain Git state retains ordinary checks."""
     if not paths:
         return {}
+    selected = {str(path) for path in paths}
+    ordered = sorted(selected)
+    if _is_runtime_runner(run_command) and NativeProbe.available():
+        native = NativeProbe.request("--completion-probe", "review-merge-baseline-scan", {
+            "project": str(project.resolve()), "selected": ordered,
+        })
+        inherited = native.get("inherited") if isinstance(native, dict) else None
+        if isinstance(inherited, dict) and all(
+            path in selected and isinstance(ref, str)
+            and (ref == "HEAD" or (len(ref) in (40, 64) and all(ch in "0123456789abcdef" for ch in ref)))
+            for path, ref in inherited.items()
+        ):
+            return inherited
     merge = run_command(["git", "rev-parse", "--verify", "--quiet", "MERGE_HEAD"], project)
     parent = merge.get("stdout", "").strip()
     if merge["returncode"] or len(parent) not in (40, 64) or any(
@@ -32,8 +52,6 @@ def inherited_merge_paths(
     unresolved = run_command(["git", "ls-files", "-u", "-z"], project)
     if quiet["returncode"] or unresolved["returncode"] or unresolved["stdout"]:
         return {}
-    selected = {str(path) for path in paths}
-    ordered = sorted(selected)
     refs = []
     for ref in ("HEAD", parent):
         changed = run_command(

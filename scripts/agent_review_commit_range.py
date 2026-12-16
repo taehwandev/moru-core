@@ -14,6 +14,39 @@ from support.native_probe_transport import NativeProbe
 CommandRunner = Callable[[list[str], Path], dict[str, Any]]
 
 
+def _native_parse(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    return NativeProbe.request("--completion-probe", "review-commit-range-parse", payload)
+
+
+def _validate_refs(base_ref: str, head_ref: str) -> tuple[str, str]:
+    reply = _native_parse({"mode": "validate-refs", "base_ref": base_ref, "head_ref": head_ref})
+    if type(reply) is dict:
+        if (
+            set(reply) == {"ok", "error"}
+            and reply["ok"] is False
+            and isinstance(reply["error"], str)
+            and reply["error"].startswith("commit-range ")
+        ):
+            raise ValueError(reply["error"])
+        if (
+            set(reply) == {"ok", "base_ref", "head_ref"}
+            and reply["ok"] is True
+            and isinstance(reply["base_ref"], str)
+            and isinstance(reply["head_ref"], str)
+            and reply["base_ref"] and not reply["base_ref"].startswith("-")
+            and reply["head_ref"] and not reply["head_ref"].startswith("-")
+        ):
+            return reply["base_ref"], reply["head_ref"]
+    cleaned = []
+    for label, ref in (("base", base_ref.strip()), ("head", head_ref.strip())):
+        if not ref or ref.startswith("-"):
+            raise ValueError(f"commit-range {label} ref is missing or unsafe")
+        cleaned.append(ref)
+    return cleaned[0], cleaned[1]
+
+
 def resolve_commit_range_subject(
     project: Path,
     base_ref: str,
@@ -22,18 +55,37 @@ def resolve_commit_range_subject(
 ) -> dict[str, Any]:
     """Resolve one ordered, non-empty commit range to immutable Git objects."""
 
-    resolved: dict[str, str] = {}
-    for label, ref in (("base", base_ref.strip()), ("head", head_ref.strip())):
-        if not ref or ref.startswith("-"):
-            raise ValueError(f"commit-range {label} ref is missing or unsafe")
+    clean_base, clean_head = _validate_refs(base_ref, head_ref)
+    raw_shas: dict[str, tuple[int, str]] = {}
+    for label, ref in (("base", clean_base), ("head", clean_head)):
         result = run_command(
             ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
             project,
         )
-        sha = str(result.get("stdout") or "").strip()
-        if result.get("returncode") != 0 or not _is_git_sha(sha):
-            raise ValueError(f"commit-range {label} ref does not resolve to a commit")
-        resolved[label] = sha
+        raw_shas[label] = (int(result.get("returncode") or 0), str(result.get("stdout") or "").strip())
+
+    sha_reply = _native_parse({
+        "mode": "validate-shas",
+        "base_sha": raw_shas["base"][1],
+        "head_sha": raw_shas["head"][1],
+    })
+    resolved: dict[str, str] = {}
+    if (
+        type(sha_reply) is dict
+        and set(sha_reply) == {"base_valid", "head_valid", "base_sha", "head_sha"}
+        and type(sha_reply["base_valid"]) is bool and type(sha_reply["head_valid"]) is bool
+        and type(sha_reply["base_sha"]) is str and type(sha_reply["head_sha"]) is str
+    ):
+        for label in ("base", "head"):
+            if raw_shas[label][0] != 0 or not sha_reply[f"{label}_valid"]:
+                raise ValueError(f"commit-range {label} ref does not resolve to a commit")
+            resolved[label] = sha_reply[f"{label}_sha"]
+    else:
+        for label in ("base", "head"):
+            rc, sha = raw_shas[label]
+            if rc != 0 or not _is_git_sha(sha):
+                raise ValueError(f"commit-range {label} ref does not resolve to a commit")
+            resolved[label] = sha
 
     ancestor = run_command(
         ["git", "merge-base", "--is-ancestor", resolved["base"], resolved["head"]],
@@ -99,12 +151,71 @@ def split_integrated_paths(
     )
     if merges.get("returncode") != 0:
         raise ValueError("commit-range merge discovery failed")
-    sources: list[str] = []
-    for line in str(merges.get("stdout") or "").splitlines():
-        sources.extend(line.split()[2:])
+    merges_stdout = str(merges.get("stdout") or "")
+    sources = _parse_merge_sources(merges_stdout)
+    if NativeProbe.available() and len(sources) <= 256:
+        raw_outputs: list[str] = []
+        budget = 512 * 1024 - sum(len(p) + 1 for p in changed_paths)
+        bounded = budget > 0
+        for source in sources:
+            differing = run_command(
+                [
+                    "git",
+                    "diff",
+                    "--name-only",
+                    "-z",
+                    "--diff-filter=ACDMRTUXB",
+                    source,
+                    head,
+                    "--",
+                ],
+                project,
+            )
+            if differing.get("returncode") != 0:
+                raise ValueError("commit-range integrated path discovery failed")
+            out = str(differing.get("stdout") or "")
+            raw_outputs.append(out)
+            budget -= len(out) + 1
+            if budget <= 0:
+                bounded = False
+        if bounded:
+            reply = NativeProbe.request("--completion-probe", "review-commit-range-classify", {
+                "changed_paths": changed_paths,
+                "parent_diff_outputs": raw_outputs,
+            })
+            if (
+                type(reply) is dict
+                and set(reply) == {"authored", "integrated", "integration_only"}
+                and type(reply["authored"]) is list
+                and type(reply["integrated"]) is list
+                and type(reply["integration_only"]) is bool
+                and all(type(p) is str for p in reply["authored"])
+                and all(type(p) is str for p in reply["integrated"])
+                and len(reply["authored"]) + len(reply["integrated"]) == len(changed_paths)
+                and set(reply["authored"]) | set(reply["integrated"]) == set(changed_paths)
+                and reply["integration_only"] == (not reply["authored"])
+            ):
+                return reply["authored"], reply["integrated"]
+        return _classify_paths(changed_paths, (_nul_paths(out) for out in raw_outputs))
     return _classify_paths(changed_paths, _parent_differences(
-        project, head, list(dict.fromkeys(sources)), run_command
+        project, head, sources, run_command
     ))
+
+
+def _parse_merge_sources(stdout: str) -> list[str]:
+    if len(stdout) <= 512 * 1024:
+        reply = _native_parse({"mode": "parse-merges", "stdout": stdout})
+        if (
+            type(reply) is dict
+            and set(reply) == {"sources"}
+            and type(reply["sources"]) is list
+            and all(type(item) is str and item for item in reply["sources"])
+        ):
+            return reply["sources"]
+    sources: list[str] = []
+    for line in stdout.splitlines():
+        sources.extend(line.split()[2:])
+    return list(dict.fromkeys(sources))
 
 
 def _parent_differences(
@@ -225,6 +336,15 @@ def _is_git_sha(value: str) -> bool:
 
 
 def _nul_paths(output: str) -> list[str]:
+    if len(output) <= 512 * 1024:
+        reply = _native_parse({"mode": "parse-discovery", "stdout": output})
+        if (
+            type(reply) is dict
+            and set(reply) == {"paths"}
+            and type(reply["paths"]) is list
+            and all(type(item) is str and item for item in reply["paths"])
+        ):
+            return reply["paths"]
     if "\0" in output:
         return [path for path in output.split("\0") if path]
     return [line.strip() for line in output.splitlines() if line.strip()]

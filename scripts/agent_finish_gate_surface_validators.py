@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 
+from support.native_probe_transport import NativeProbe
+
 
 _LABELS = (
     "result=",
@@ -20,6 +22,15 @@ _EMPTY_VALUES = {"", "none", "n/a", "not applicable", "unknown"}
 
 def validate_work_surface_resolution(evidence: str) -> list[str]:
     """Accept only a bounded, repository-backed resolved owner claim."""
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "finish-gate-guard-validate", {
+            "kind": "work_surface_resolution",
+            "evidence": evidence,
+        })
+        if (isinstance(reply, dict) and set(reply) == {"failures"}
+                and isinstance(reply["failures"], list)
+                and all(isinstance(item, str) and item for item in reply["failures"])):
+            return reply["failures"]
 
     values, missing = _labeled_values(evidence)
     if missing:

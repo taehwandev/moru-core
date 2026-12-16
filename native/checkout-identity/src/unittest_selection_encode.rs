@@ -55,7 +55,9 @@ pub(super) fn encode(payload: &Value) -> Option<Value> {
             }
         }
         if !found {
-            return Some(json!({"error": "test selector must resolve inside the selected test directory"}));
+            return Some(
+                json!({"error": "test selector must resolve inside the selected test directory"}),
+            );
         }
     }
 
@@ -75,9 +77,7 @@ fn check_prefix(
     if exists && candidate.is_dir() && !exact_dir_casing(candidate) {
         return Err("named test selectors require exact filesystem casing");
     }
-    if exists
-        && !fs::canonicalize(candidate).is_ok_and(|resolved| resolved.starts_with(root))
-    {
+    if exists && !fs::canonicalize(candidate).is_ok_and(|resolved| resolved.starts_with(root)) {
         return Err("test selector directory escapes its test directory");
     }
 

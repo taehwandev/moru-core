@@ -213,7 +213,10 @@ mod tests {
             "file_path": "src/b.py"
         }))
         .unwrap();
-        assert_eq!(miss, json!({"ok": false, "reason": "missing_review_file_coverage"}));
+        assert_eq!(
+            miss,
+            json!({"ok": false, "reason": "missing_review_file_coverage"})
+        );
         let _ = fs::remove_file(&path);
     }
 }

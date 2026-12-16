@@ -289,6 +289,39 @@ class AgentObservedTestsCase(unittest.TestCase):
         (self.project / "app.py").write_text("x = 2\n", encoding="utf-8")
         self.assertNotIn("tests", finish_evidence({}))
 
+    def test_claude_record_and_enforce_plan_dispatch_native_and_reject_malformed(self) -> None:
+        from support.native_probe_transport import NativeProbe
+
+        payload = {"tool_name": "Bash", "tool_input": {"command": "pytest tests/"}, "tool_response": {"exit_code": 0}}
+        native_rec = {
+            "record": True, "command": "pytest tests/", "command_truncated": "pytest tests/",
+            "exit_code": 0, "is_test_command": True,
+        }
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value=native_rec) as probe,
+        ):
+            record_claude_post_tool(payload, root=self.project, evidence=self.evidence)
+            probe.assert_called_once_with("--completion-probe", "observed-test-claude-record", {"payload": payload})
+        saved = json.loads(observed_tests_path(self.evidence).read_text(encoding="utf-8"))
+        self.assertEqual(1, len(saved["entries"]))
+        self.assertEqual("pytest tests/", saved["entries"][0]["command"])
+
+        gates, ledger, failures = {}, {}, []
+        with (
+            patch.object(NativeProbe, "available", return_value=True),
+            patch.object(NativeProbe, "request", return_value={
+                "action": "promote", "promoted_text": "pytest tests/: exit 0 (observed on current worktree)", "failures": [],
+            }) as probe,
+        ):
+            enforce_observed_test_execution(
+                route={"gates": ["tests"]}, project=self.project, evidence_path=self.evidence,
+                gate_evidence=gates, gate_evidence_ledger=ledger, failures=failures,
+            )
+            self.assertEqual("observed-test-enforce-plan", probe.call_args.args[1])
+            self.assertEqual("pytest tests/: exit 0 (observed on current worktree)", gates["tests"])
+            self.assertEqual([], failures)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -107,7 +107,10 @@ mod tests {
         let out = render(&payload).expect("rendered");
         let lines = out["lines"].as_array().unwrap();
         assert_eq!(lines.len(), 3);
-        assert!(lines[0].as_str().unwrap().contains("--max-changed-paths 27"));
+        assert!(lines[0]
+            .as_str()
+            .unwrap()
+            .contains("--max-changed-paths 27"));
         assert!(lines[1].as_str().unwrap().contains("f1; f2; and 1 more"));
         assert!(lines[2]
             .as_str()

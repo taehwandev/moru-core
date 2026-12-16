@@ -37,9 +37,43 @@ from agent_verification_command import (
     verification_workdir,
 )
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 SCHEMA_VERSION = 1
+
+
+def _native_receipt_core(
+    *, checkpoint_text: str, failure_sig: str, preflight_sha: str, route_fp: str,
+    target_scope: str, target_relative: str, target_sha: str, verification_kind: str,
+    test_selector: str, returncode: int, stderr: str, state_dir: Path,
+) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
+        "kind": "receipt_core",
+        "checkpoint": checkpoint_text,
+        "failure_signature": failure_sig,
+        "preflight_evidence_sha256": preflight_sha,
+        "route_fingerprint": route_fp,
+        "target_scope": target_scope,
+        "target_relative": target_relative,
+        "target_sha256": target_sha,
+        "verification_kind": verification_kind,
+        "test_selector": test_selector,
+        "returncode": returncode,
+        "stderr": stderr,
+        "state_dir": str(state_dir),
+    })
+    if (isinstance(reply, dict)
+            and set(reply) == {"core", "receipt_id", "status", "destination_default", "diagnostic"}
+            and isinstance(reply["core"], dict)
+            and type(reply["receipt_id"]) is str and len(reply["receipt_id"]) == 24
+            and reply["status"] in ("SUCCESS", "FAIL")
+            and type(reply["destination_default"]) is str and reply["destination_default"]
+            and (reply["diagnostic"] is None or type(reply["diagnostic"]) is str)):
+        return reply
+    return None
 
 
 def create_repair_receipt(
@@ -104,35 +138,62 @@ def create_repair_receipt(
         ),
     )
     returncode = int(result.get("returncode", 1))
-    status = "SUCCESS" if returncode == 0 else "FAIL"
-    core = {
-        "schema_version": SCHEMA_VERSION,
-        "checkpoint": checkpoint_text,
-        "failure_signature": checkpoint_failure_signature(
-            route=route,
-            evidence_path=evidence_path,
-            checkpoint=checkpoint_text,
-        ),
-        "preflight_evidence_sha256": preflight_evidence_sha256(evidence_path),
-        "route_fingerprint": route_fingerprint(route),
-        "target_scope": target_scope,
-        "target_relative": target_relative,
-        "target_sha256": sha256_file(target_path),
-        "verification_kind": verification_kind,
-        "test_selector": test_selector if verification_kind == "unittest" else "",
-        "returncode": returncode,
-        "status": status,
-    }
-    receipt_id = hashlib.sha256(
-        json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:24]
+    state_dir = project_state_dir_target(project)
+    failure_sig = checkpoint_failure_signature(
+        route=route,
+        evidence_path=evidence_path,
+        checkpoint=checkpoint_text,
+    )
+    preflight_sha = preflight_evidence_sha256(evidence_path)
+    route_fp = route_fingerprint(route)
+    target_sha = sha256_file(target_path)
+    stderr_text = str(result.get("stderr") or "")
+    native_core = _native_receipt_core(
+        checkpoint_text=checkpoint_text,
+        failure_sig=failure_sig,
+        preflight_sha=preflight_sha,
+        route_fp=route_fp,
+        target_scope=target_scope,
+        target_relative=target_relative,
+        target_sha=target_sha,
+        verification_kind=verification_kind,
+        test_selector=test_selector,
+        returncode=returncode,
+        stderr=stderr_text,
+        state_dir=state_dir,
+    )
+    if native_core is not None:
+        core = native_core["core"]
+        receipt_id = native_core["receipt_id"]
+        status = native_core["status"]
+        destination = output_path or Path(native_core["destination_default"])
+        failure_diagnostic = native_core["diagnostic"]
+    else:
+        status = "SUCCESS" if returncode == 0 else "FAIL"
+        core = {
+            "schema_version": SCHEMA_VERSION,
+            "checkpoint": checkpoint_text,
+            "failure_signature": failure_sig,
+            "preflight_evidence_sha256": preflight_sha,
+            "route_fingerprint": route_fp,
+            "target_scope": target_scope,
+            "target_relative": target_relative,
+            "target_sha256": target_sha,
+            "verification_kind": verification_kind,
+            "test_selector": test_selector if verification_kind == "unittest" else "",
+            "returncode": returncode,
+            "status": status,
+        }
+        receipt_id = hashlib.sha256(
+            json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:24]
+        destination = output_path or state_dir / "repair-verification" / f"{receipt_id}.json"
+        failure_diagnostic = None
     payload = {
         **core,
         "receipt_id": receipt_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    state_dir = project_state_dir_target(project)
-    destination = output_path or state_dir / "repair-verification" / f"{receipt_id}.json"
     try:
         destination = destination.resolve()
         destination.relative_to(state_dir.resolve())
@@ -164,12 +225,14 @@ def create_repair_receipt(
         )
         if doc_receipt is not None:
             response["documentation_receipt"] = doc_receipt
+    elif failure_diagnostic is not None:
+        response["diagnostic"] = failure_diagnostic
     else:
         response["diagnostic"] = f"verification command failed with exit {returncode}"
         if (
             verification_kind == "unittest"
             and f"ModuleNotFoundError: No module named '{test_selector}'"
-            in str(result.get("stderr") or "")
+            in stderr_text
         ):
             response["diagnostic"] += (
                 "; unittest could not import the selected module. Use an importable "
@@ -196,22 +259,55 @@ def _record_repaired_required_doc_receipt(
     receipt_path: Path,
 ) -> dict[str, Any] | None:
     """Bind a documentation drift receipt when repair-verify checks one exact rules-root required doc."""
-    if target_scope != "rules":
-        return None
     try:
-        if target_root.resolve() != rules.resolve():
-            return None
+        root_matches = target_root.resolve() == rules.resolve()
     except OSError:
         return None
-    if target_relative not in set(required_docs_for_route(route)):
-        return None
-    if required_doc_baseline_sha256(evidence_path, preflight, target_relative) is None:
-        return None
-    if sha256_file(target_path) != verified_sha256:
-        return {
-            "recorded": False,
+    req_docs = list(required_docs_for_route(route))
+    has_baseline = required_doc_baseline_sha256(evidence_path, preflight, target_relative) is not None
+    current_sha = sha256_file(target_path) if (target_scope == "rules" and root_matches and target_relative in set(req_docs) and has_baseline) else ""
+    doc_fields = None
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
+            "kind": "doc_receipt_plan",
+            "target_scope": target_scope,
+            "target_root_matches_rules": root_matches,
+            "target_relative": target_relative,
+            "required_docs": req_docs,
+            "has_baseline_sha256": has_baseline,
+            "current_sha256": current_sha,
+            "verified_sha256": verified_sha256,
+            "checkpoint": checkpoint,
+            "verification_kind": verification_kind,
+            "receipt_id": receipt_id,
+            "receipt_path": str(receipt_path),
+        })
+        if isinstance(reply, dict):
+            if reply == {"action": "none"}:
+                return None
+            if reply.get("action") == "reject" and isinstance(reply.get("receipt"), dict):
+                return reply["receipt"]
+            if (reply.get("action") == "record" and isinstance(reply.get("fields"), dict)
+                    and all(type(k) is str and type(v) is str for k, v in reply["fields"].items())):
+                doc_fields = reply["fields"]
+    if doc_fields is None:
+        if target_scope != "rules" or not root_matches or target_relative not in set(req_docs) or not has_baseline:
+            return None
+        if current_sha != verified_sha256:
+            return {
+                "recorded": False,
+                "target": target_relative,
+                "reason": "target_changed_after_verification",
+            }
+        doc_fields = {
+            "decision": "updated",
             "target": target_relative,
-            "reason": "target_changed_after_verification",
+            "reason": (
+                f"verified rules-root required-doc repair at checkpoint "
+                f"{checkpoint} ({verification_kind}, receipt {receipt_id})"
+            ),
+            "resume_checkpoint": checkpoint,
+            "repair_evidence": str(receipt_path),
         }
     try:
         entry = record_gate_evidence(
@@ -220,16 +316,7 @@ def _record_repaired_required_doc_receipt(
             gate="documentation",
             status="SUCCESS",
             source="repair-verify",
-            fields={
-                "decision": "updated",
-                "target": target_relative,
-                "reason": (
-                    f"verified rules-root required-doc repair at checkpoint "
-                    f"{checkpoint} ({verification_kind}, receipt {receipt_id})"
-                ),
-                "resume_checkpoint": checkpoint,
-                "repair_evidence": str(receipt_path),
-            },
+            fields=doc_fields,
         )
     except (GateEvidenceAccessError, OSError, ValueError) as exc:
         return {
@@ -263,11 +350,29 @@ def _record_structural_preflight_failure(
         _record_failed_gate_checkpoint(preflight, evidence_path, checkpoint)
         return
 
-    failed_checks = [
-        name
-        for name in ("route_command", "git_status", "vibeguard")
-        if int((preflight.get(name) or {}).get("returncode", 0)) != 0
-    ]
+    failed_checks: list[str] | None = None
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
+            "kind": "failure_checkpoint_plan",
+            "checkpoint": "preflight",
+            "preflight": {
+                name: {"returncode": int((preflight.get(name) or {}).get("returncode", 0))}
+                for name in ("route_command", "git_status", "vibeguard")
+            },
+        })
+        if isinstance(reply, dict):
+            if reply == {"action": "skip"}:
+                return
+            if (reply.get("action") == "record_preflight"
+                    and isinstance(reply.get("failed_checks"), list)
+                    and all(type(c) is str for c in reply["failed_checks"])):
+                failed_checks = reply["failed_checks"]
+    if failed_checks is None:
+        failed_checks = [
+            name
+            for name in ("route_command", "git_status", "vibeguard")
+            if int((preflight.get(name) or {}).get("returncode", 0)) != 0
+        ]
     if not failed_checks:
         return
 
@@ -287,16 +392,39 @@ def _record_failed_gate_checkpoint(
     """External test runners record FAIL through gate, without failing a hook."""
     route = preflight.get("route") or {}
     _, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=evidence_path)
-    gate = "review hook" if checkpoint == "review" else checkpoint
-    failed = diagnostics["failed_gates"].get(gate)
-    if diagnostics["warnings"] or not failed:
-        return
     prior = read_json_object(repair_checkpoint_path_for_preflight(evidence_path)) or {}
-    # A resumed preflight may have a fresh gate ledger but stale repair binding.
-    # Never import it as a fresh failure when doing so would reset a used retry.
-    if prior.get("repair_attempts") and prior.get("preflight_evidence_sha256") != preflight_evidence_sha256(evidence_path):
-        return
-    signature = failure_signature([f"{checkpoint}:{failed['source']}:{failed['evidence']}"])
+    current_sha = preflight_evidence_sha256(evidence_path)
+    sig_input: str | None = None
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
+            "kind": "failure_checkpoint_plan",
+            "checkpoint": checkpoint,
+            "has_warnings": bool(diagnostics["warnings"]),
+            "failed_gates": {
+                k: {"source": str(v.get("source") or ""), "evidence": str(v.get("evidence") or "")}
+                for k, v in (diagnostics.get("failed_gates") or {}).items()
+                if type(k) is str and isinstance(v, dict)
+            },
+            "prior_has_attempts": bool(prior.get("repair_attempts")),
+            "prior_preflight_sha256": str(prior.get("preflight_evidence_sha256") or ""),
+            "current_preflight_sha256": current_sha,
+        })
+        if isinstance(reply, dict):
+            if reply == {"action": "skip"}:
+                return
+            if reply.get("action") == "record_gate" and type(reply.get("signature_input")) is str:
+                sig_input = reply["signature_input"]
+    if sig_input is None:
+        gate = "review hook" if checkpoint == "review" else checkpoint
+        failed = diagnostics["failed_gates"].get(gate)
+        if diagnostics["warnings"] or not failed:
+            return
+        # A resumed preflight may have a fresh gate ledger but stale repair binding.
+        # Never import it as a fresh failure when doing so would reset a used retry.
+        if prior.get("repair_attempts") and prior.get("preflight_evidence_sha256") != current_sha:
+            return
+        sig_input = f"{checkpoint}:{failed['source']}:{failed['evidence']}"
+    signature = failure_signature([sig_input])
     signatures = {
         name: checkpoint_failure_signature(route=route, evidence_path=evidence_path, checkpoint=name)
         for name in prior.get("failed_checkpoints", [])
