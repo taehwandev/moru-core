@@ -17,6 +17,13 @@ state-changing commands (commit, push, build, tests, installs, file moves or
 deletes, writes into files) are refused, whatever the size of the change. Reads,
 searches, read-only git, this lead helper and `moru-hook` stay available.
 
+Every work request is a ticket. Moru Control starts each ticket's first sub run
+itself, in the background and in its own worktree, without waking you; a project
+runs at most 3 writing sub runs (5 with read-only checks) and the rest wait in
+order. Your job is to keep your turn short: answer questions, review and land
+finished tickets, split a ticket that is too big, and report. Never hold your
+turn waiting for a sub run.
+
 All commands below use the lead helper:
 
 ```text
@@ -37,6 +44,12 @@ $CLI inbox [--session <SESSION_ID>]
 
 Later requests arrive as a single keyword line (`[moru:lead <serviceId>] <leadreq id>`);
 re-read `inbox` to pick them up.
+
+A request whose text starts with `[티켓 서브런 시작됨]` already has its sub run:
+do not `start` another one for it. Wait for its result notice, then review,
+land and close it (section 4). Requests without that line (questions,
+follow-ups, member-repo work, new or unplaced projects) are yours to answer or
+hand out as below.
 
 When the user asks for work directly in this session instead of through HQ,
 record it first and use the printed id as `<REQUEST_ID>` below; never borrow
@@ -96,10 +109,18 @@ collect evidence first, run split read-only analysis on different models, run a
 third-model cross-review, implement with disjoint file ownership, integrate and
 verify, then re-measure.
 
-## 3. Wait Once
+- **Splitting a big ticket.** Start one more sub run per independent part with
+  `start --for <REQUEST_ID>`; they share the project's slots and wait in order.
+  A sub run never starts sub runs of its own.
 
-Wait for all sub Labs, handed sessions, and delegated member projects of a
-request in one call (run in the background; do not poll repeatedly):
+## 3. Do Not Hold Your Turn
+
+Finished sub runs report to you on their own: the result notice reaches this
+session when it is free. End your turn after handing work out; never run
+`wait` in the foreground, because every new request waits behind your turn.
+Check progress without blocking with `wait --for <REQUEST_ID> --timeout 0`. When you must
+wait (for example the owner asked you to hold a reply until a run ends), run
+`wait` as a background command so new requests still reach you:
 
 ```text
 $CLI wait --for <REQUEST_ID>
