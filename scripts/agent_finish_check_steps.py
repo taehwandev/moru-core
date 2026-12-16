@@ -34,6 +34,7 @@ from workflow_request import (
 )
 from workflow_request_patterns import GRILL_ME_REQUEST_PATTERNS
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 LEGACY_GRILL_ME_FLAGS = (
@@ -273,6 +274,23 @@ def route_gate_capsule_binding_failures(
         return ["execution capsule or preflight snapshot is not ready for route gate evidence"]
 
     bindings = gate_evidence_ledger.get("capsule_bindings") or {}
+    native = NativeProbe.request(
+        "--completion-probe",
+        "finish-gate-bindings-check",
+        {
+            "required_gates": required_gates,
+            "gate_evidence": {str(k): str(v) for k, v in gate_evidence.items() if v},
+            "capsule_bindings": {str(k): str(v) for k, v in bindings.items() if isinstance(v, str)},
+            "expected_binding": expected_binding,
+        },
+    )
+    if (
+        native is not None
+        and set(native) == {"failures"}
+        and isinstance(native["failures"], list)
+        and all(isinstance(item, str) for item in native["failures"])
+    ):
+        return native["failures"]
     for gate in required_gates:
         if not gate_evidence.get(gate):
             continue
@@ -359,6 +377,49 @@ def check_request_intake(
     question_resolution_route = route.get("command") in QUESTION_ROUTE_COMMANDS
     command = str(route.get("command") or "")
     classification_evidence = request_intake.get("classification_evidence", "")
+    block_reason = (
+        classified_route_block_reason(command, classification_evidence)
+        if request_classified and not question_resolution_route
+        else ""
+    )
+    clarification_required = (
+        classification_evidence_requires_clarification(classification_evidence)
+        and not classification_evidence_allows_command_work(command, classification_evidence)
+    )
+    native = NativeProbe.request(
+        "--completion-probe",
+        "finish-request-intake-check",
+        {
+            "request_classified": request_classified,
+            "classification_evidence": str(classification_evidence or ""),
+            "block_reason": block_reason,
+            "clarification_required": clarification_required,
+            "request_text": _request_text(request_intake, request_classification),
+            "request_classification": request_classification if isinstance(request_classification, dict) else {},
+            "gate_evidence": {str(k): str(v) for k, v in gate_evidence.items() if v},
+        },
+    )
+    if (
+        native is not None
+        and set(native) == {"grill_me_required", "signals", "missed_gates", "failures"}
+        and type(native["grill_me_required"]) is bool
+        and isinstance(native["signals"], list)
+        and isinstance(native["missed_gates"], list)
+        and isinstance(native["failures"], list)
+        and all(
+            isinstance(row, dict)
+            and set(row) == {"gate", "signal", "status", "evidence"}
+            and all(isinstance(v, str) for v in row.values())
+            for row in native["signals"]
+        )
+        and all(isinstance(item, str) for item in native["missed_gates"])
+        and all(isinstance(item, str) for item in native["failures"])
+    ):
+        gate_signals.extend(native["signals"])
+        for gate_name in native["missed_gates"]:
+            append_unique(missed_gates, gate_name)
+        failures.extend(native["failures"])
+        return native["grill_me_required"]
 
     if request_classified and not request_intake.get("classification_evidence"):
         append_unique(missed_gates, "request intake")
@@ -371,16 +432,6 @@ def check_request_intake(
         )
         failures.append("--request-classified used without classification evidence")
 
-    if (
-        request_classified
-        and not question_resolution_route
-    ):
-        block_reason = classified_route_block_reason(
-            command,
-            classification_evidence,
-        )
-    else:
-        block_reason = ""
     if block_reason:
         append_unique(missed_gates, "request intake")
         add_gate_signal(
@@ -496,13 +547,44 @@ def check_read_only_execution(
         )
         return
     checked = [("project", current_project), ("rules", current_rules)]
+    same_root = False
     try:
         if Path(rules_value).resolve() == project.resolve():
             # One checkout serving as both roots produces one state, so keep
             # the report to a single drift rather than the same one twice.
+            same_root = True
             checked = checked[:1]
     except OSError:
         pass
+    command = str((preflight.get("route") or {}).get("command") or "")
+    min_effect = ""
+    if not intrinsically_read_only and command:
+        from workflow_effect_policy import route_minimum_effect
+
+        min_effect = route_minimum_effect(command)
+    native = NativeProbe.request(
+        "--completion-probe",
+        "finish-readonly-and-vibeguard",
+        {
+            "kind": "read_only_execution",
+            "recorded": recorded,
+            "rules_present": True,
+            "same_root": same_root,
+            "current_project": current_project,
+            "current_rules": current_rules,
+            "intrinsically_read_only": intrinsically_read_only,
+            "command": command,
+            "route_min_effect": min_effect,
+        },
+    )
+    if (
+        native is not None
+        and set(native) == {"failures"}
+        and isinstance(native["failures"], list)
+        and all(isinstance(item, str) for item in native["failures"])
+    ):
+        failures.extend(native["failures"])
+        return
     for root, current in checked:
         recorded_root = recorded[root]
         head_changed = current["head"] != recorded_root["head"]
@@ -556,6 +638,23 @@ def check_preflight_vibeguard(
     read_only: bool = False,
 ) -> None:
     preflight_vibeguard_command = preflight.get("vibeguard") or {}
+    native = NativeProbe.request(
+        "--completion-probe",
+        "finish-readonly-and-vibeguard",
+        {
+            "kind": "preflight_vibeguard",
+            "vibeguard": preflight_vibeguard_command if isinstance(preflight_vibeguard_command, dict) else {},
+            "read_only": read_only,
+        },
+    )
+    if (
+        native is not None
+        and set(native) == {"failures"}
+        and isinstance(native["failures"], list)
+        and all(isinstance(item, str) for item in native["failures"])
+    ):
+        failures.extend(native["failures"])
+        return
     preflight_vibeguard = preflight_vibeguard_command.get("overall") or {}
     if not preflight_vibeguard:
         failures.append("preflight evidence is missing VibeGuard result")
@@ -568,6 +667,13 @@ def check_preflight_vibeguard(
 
 
 def grill_me_requested(text: str) -> bool:
+    native = NativeProbe.request(
+        "--completion-probe",
+        "finish-grill-me-check",
+        {"mode": "requested", "text": text},
+    )
+    if native is not None and set(native) == {"requested"} and type(native["requested"]) is bool:
+        return native["requested"]
     lowered = text.lower()
     return any(flag in lowered for flag in LEGACY_GRILL_ME_FLAGS) or any(
         re.search(pattern, lowered) for pattern in GRILL_ME_REQUEST_PATTERNS
@@ -589,6 +695,20 @@ def _truthy(value: Any) -> bool:
 
 
 def validate_grill_me_skill_evidence(evidence: str) -> list[str]:
+    if not evidence:
+        return []
+    native = NativeProbe.request(
+        "--completion-probe",
+        "finish-grill-me-check",
+        {"mode": "skill_evidence", "evidence": evidence},
+    )
+    if (
+        native is not None
+        and set(native) == {"failures"}
+        and isinstance(native["failures"], list)
+        and all(isinstance(item, str) for item in native["failures"])
+    ):
+        return native["failures"]
     text = evidence.lower()
     if not text:
         return []

@@ -78,6 +78,8 @@ mod finish_documentation;
 mod finish_context_nudge;
 #[path = "finish_final_checks.rs"]
 mod finish_final_checks;
+#[path = "finish_check_steps.rs"]
+mod finish_check_steps;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -600,6 +602,12 @@ impl CompletionProcess {
                 | "finish-non-git-audit-report"
                 | "finish-review-validation-record"),
             ) => finish_final_checks::FinishFinalChecks::probe(operation, &payload),
+            Some(
+                operation @ ("finish-request-intake-check"
+                | "finish-grill-me-check"
+                | "finish-readonly-and-vibeguard"
+                | "finish-gate-bindings-check"),
+            ) => finish_check_steps::FinishCheckSteps::probe(operation, &payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
