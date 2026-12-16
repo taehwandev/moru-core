@@ -313,7 +313,7 @@ class SubRunTests(unittest.TestCase):
         self.assertTrue(work.is_dir())
         self.assertFalse((self.project / "hello.sh").exists())
         path.write_text(json.dumps(record))
-        result = sub.land_run(self.project, "hqrun-9")
+        result = sub.land_run(self.project, "hqrun-9", remove=False)
         self.assertTrue(result["landed"])
         self.assertTrue((self.project / "hello.sh").is_file())
         self.assertFalse(result["worktreeRemoved"])
@@ -325,6 +325,7 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse(sub.land_run(self.project, "hqrun-9")["worktreeRemoved"])
         registry.write_text(json.dumps({"runs": [{"state": "completed"}]}))
         self.assertTrue(sub.land_run(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertEqual(1, len(list((self.project / ".moru/cleanup-archives").glob("*/runs/x.json"))))
         self.assertFalse(work.exists())
         self.assertFalse(self.git(self.project, "branch", "--list", branch))
 
@@ -339,6 +340,25 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual("readme", self.git(self.project, "log", "-1", "--format=%s").strip(), "nothing is committed")
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", "hq/subreq-9"))
+
+    def test_land_preserves_unmerged_commit_and_reports_successful_transfer(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.finished_worktree_run(branch=branch)
+        self.git(work, "add", "hello.sh")
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "worker")
+        result = sub.land_run(self.project, "hqrun-9")
+        self.assertTrue(result["landed"])
+        self.assertFalse(result["worktreeRemoved"])
+        self.assertTrue(work.exists())
+        self.assertTrue((self.project / "hello.sh").is_file())
+
+    def test_land_takes_the_owner_prefixed_branch_moru_control_names_sub_runs(self):
+        work = self.finished_worktree_run(branch="tester/feat/hq-subreq-9")
+        result = sub.land_run(self.project, "hqrun-9")
+        self.assertEqual((True, True), (result["landed"], result["worktreeRemoved"]))
+        self.assertTrue((self.project / "hello.sh").is_file())
+        self.assertFalse(work.exists())
+        self.assertEqual("", self.git(self.project, "branch", "--list", "tester/feat/hq-subreq-9"))
 
     def test_land_refuses_a_branch_that_belongs_to_another_folder_and_changes_nothing(self):
         self.finished_worktree_run(branch="tester/feat/hq-subreq-8")

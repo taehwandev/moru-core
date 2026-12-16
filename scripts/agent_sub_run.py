@@ -491,13 +491,41 @@ def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, 
     return False
 
 
+def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes) -> bool:
+    """Retain unmerged commits and live work. Only undo the exact transferred patch."""
+    try:
+        from agent_repository_checkouts import checkout_removal_hazard
+    except ImportError:
+        return False
+    if (_git(work, "rev-parse", "HEAD").decode().strip() != base
+            or checkout_removal_hazard(work, count_changes=False)):
+        return False
+    metadata = work / ".moru"
+    if metadata.is_symlink() or (metadata.exists() and not metadata.is_dir()):
+        return False
+    if (_git(work, "ls-files", "--", ".moru")
+            or _git(work, "ls-files", "--others", "--", ".", ":(exclude).moru")):
+        return False
+    if patch:
+        if _git(work, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru") != patch:
+            return False
+        _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
+    if _git(work, "status", "--porcelain", "--ignored", "--", ".", ":(exclude).moru").strip():
+        return False
+    if metadata.exists():
+        archive = _safe_dir(root / ".moru" / "cleanup-archives") / f"{work.name}-{uuid.uuid4().hex}"
+        metadata.rename(archive)
+    _git(root, "worktree", "remove", str(work))
+    _git(root, "branch", "-d", branch)
+    return True
+
+
 def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, Any]:
     """Bring a finished worktree sub run's changes into the project folder, uncommitted, like an edit made there.
 
     The sub run's commits and its uncommitted edits (outside `.moru/`) are applied as one patch; nothing is committed in
     the project. A patch that does not apply cleanly changes nothing and is reported. With `remove`, the sub run's
-    legacy worktrees are consumed after transfer. Owner-prefixed checkouts are
-    retired only after clean integration and settlement.
+    checkout is retired after successful transfer if its commits are merged and runs settled.
     """
     status = run_status(project, run_id)
     if status.get("state") != "done":
@@ -529,18 +557,12 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
             raise RuntimeError(f"the sub run's changes do not apply to the project as it is now; nothing was changed "
                                f"({error})") from None
     removed = False
-    if remove and not branch.startswith("hq/"):
-        from agent_repository_checkouts import checkout_removal_hazard
-
-        if (not patch.strip() and _git(work_dir, "rev-parse", "HEAD").decode().strip() == base
-                and not checkout_removal_hazard(work_dir)):
-            _git(target_root, "worktree", "remove", str(work_dir))
-            _git(target_root, "branch", "-d", branch)
-            removed = True
-    elif remove:
-        _git(target_root, "worktree", "remove", "--force", str(work_dir))
-        _git(target_root, "branch", "-D", branch)
-        removed = True
+    if remove:
+        try:
+            removed = _retire_landed_checkout(target_root, work_dir, branch, base, patch)
+        except (OSError, RuntimeError):
+            # Transfer succeeded. A cleanup refusal must never prompt a second apply.
+            removed = False
     return {"runId": run_id, "landed": bool(patch.strip()), "files": files, "worktreeRemoved": removed}
 
 
