@@ -343,6 +343,14 @@ mod path_claim_write;
 
 #[path = "exhaustive_scope.rs"]
 mod exhaustive_scope;
+#[path = "review_structure_policy.rs"]
+mod review_structure_policy;
+#[path = "review_structure_path_policy.rs"]
+mod review_structure_path_policy;
+#[path = "review_structure_advisory.rs"]
+mod review_structure_advisory;
+#[path = "review_subject_policy.rs"]
+mod review_subject_policy;
 
 impl CompletionProcess {
     fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
@@ -718,6 +726,10 @@ impl CompletionProcess {
                 | "review-doc-frontmatter-batch"),
             ) => review_doc_metadata::classify(operation, &payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
+            Some("review-structure-policy-resolve") => review_structure_policy::resolve_policy(&payload),
+            Some("review-structure-path-batch") => review_structure_path_policy::classify_paths(&payload),
+            Some("review-structure-preview-advisory") => review_structure_advisory::render(&payload),
+            Some("review-subject-check") => review_subject_policy::evaluate(&payload),
             Some("structure-action-delta") => structure_action_delta::StructureActionDelta::classify(&payload),
             Some("kotlin-literal-mask") => kotlin_literal_mask::KotlinLiteralMask::mask(&payload),
             Some("structure-block-spans") => structure_block_spans::StructureBlockSpans::batch(&payload),
