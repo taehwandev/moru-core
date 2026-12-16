@@ -108,18 +108,22 @@ fn parse_iso8601_utc_nanos(input: &str) -> Option<i128> {
     if !input.is_ascii() {
         return None;
     }
-    let (core, offset_secs) = input.strip_suffix('Z').map(|base| (base, 0i64)).or_else(|| {
-        if input.len() >= 19 {
-            let tail = &input[19..];
-            if let Some(pos) = tail.rfind(|c| c == '+' || c == '-') {
-                let sign = if tail.as_bytes()[pos] == b'-' { -1 } else { 1 };
-                let (hh, mm) = tail[pos + 1..].split_once(':')?;
-                let offset = sign * (hh.parse::<i64>().ok()? * 3600 + mm.parse::<i64>().ok()? * 60);
-                return Some((&input[..19 + pos], offset));
+    let (core, offset_secs) = input
+        .strip_suffix('Z')
+        .map(|base| (base, 0i64))
+        .or_else(|| {
+            if input.len() >= 19 {
+                let tail = &input[19..];
+                if let Some(pos) = tail.rfind(|c| c == '+' || c == '-') {
+                    let sign = if tail.as_bytes()[pos] == b'-' { -1 } else { 1 };
+                    let (hh, mm) = tail[pos + 1..].split_once(':')?;
+                    let offset =
+                        sign * (hh.parse::<i64>().ok()? * 3600 + mm.parse::<i64>().ok()? * 60);
+                    return Some((&input[..19 + pos], offset));
+                }
             }
-        }
-        Some((input, 0))
-    })?;
+            Some((input, 0))
+        })?;
     let (dt, frac_ns) = match core.split_once('.') {
         Some((base, frac)) if !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit()) => {
             let mut scaled = frac.chars().take(9).collect::<String>();
@@ -164,7 +168,10 @@ mod tests {
     #[test]
     fn parses_iso8601_and_detects_sha256_change() {
         assert_eq!(parse_iso8601_utc_nanos("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_iso8601_utc_nanos("1970-01-01T09:00:00+09:00"), Some(0));
+        assert_eq!(
+            parse_iso8601_utc_nanos("1970-01-01T09:00:00+09:00"),
+            Some(0)
+        );
         let dir = std::env::temp_dir().join(format!("moru-vtchg-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let file = dir.join("doc.md");

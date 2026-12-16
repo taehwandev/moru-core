@@ -63,7 +63,9 @@ fn check_restored_pathspec(obj: &Map<String, Value>) -> Option<bool> {
         .filter(|s| !s.trim().is_empty())
         .map(py_posix)
         .collect();
-    let subset = review_paths.iter().all(|p| dirty_paths.contains(&py_posix(p)));
+    let subset = review_paths
+        .iter()
+        .all(|p| dirty_paths.contains(&py_posix(p)));
     Some(subset && explicit_existing_paths(project, &review_paths))
 }
 
@@ -87,10 +89,15 @@ fn check_repo_hygiene(obj: &Map<String, Value>) -> Option<bool> {
     let subject_kind = obj.get("review_subject_kind")?.as_str()?;
     let review_scope = obj.get("review_scope")?.as_str()?;
     let review_paths = string_list(obj.get("review_paths")?)?;
-    let Some(evidence_path) = obj.get("evidence").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+    let Some(evidence_path) = obj
+        .get("evidence")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
         return Some(false);
     };
-    if subject_kind != "working-tree" || review_scope != "repo-hygiene" || !review_paths.is_empty() {
+    if subject_kind != "working-tree" || review_scope != "repo-hygiene" || !review_paths.is_empty()
+    {
         return Some(false);
     }
     let Some(evidence) = read_json_object(evidence_path) else {
@@ -118,7 +125,11 @@ fn load_pathspec_evidence<'a>(
     let review_scope = obj.get("review_scope")?.as_str()?;
     let review_paths = string_list(obj.get("review_paths")?)?;
     let project = obj.get("project")?.as_str()?;
-    let Some(evidence_path) = obj.get("evidence").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+    let Some(evidence_path) = obj
+        .get("evidence")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
         return Some(None);
     };
     if subject_kind == "commit-range" || review_scope != "pathspec" || review_paths.is_empty() {
@@ -170,7 +181,10 @@ fn refusal_details(obj: &Map<String, Value>) -> Option<Value> {
         "empty_scope" => {
             let failure = obj.get("failure")?.as_str()?;
             let review_scope = obj.get("review_scope")?.as_str()?;
-            let suggested_range = obj.get("suggested_range").and_then(Value::as_str).unwrap_or("");
+            let suggested_range = obj
+                .get("suggested_range")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let mut details = vec![
                 format!("review scope: {review_scope}"),
                 format!("review scope guard: {failure}"),
@@ -178,7 +192,9 @@ fn refusal_details(obj: &Map<String, Value>) -> Option<Value> {
                 format!("no-diff cleanup: a branch, worktree, stash or other project-state cleanup that leaves nothing to review belongs to `start --command cleanup`, which records cleanup gates and needs no review; a route that still requires review accepts it only from a run started with --approved-effect destructive and --concern {}, with this hook rerun with --review-scope repo-hygiene", REPO_HYGIENE_CONCERNS.join(" or ")),
             ];
             if !suggested_range.is_empty() {
-                details.push(format!("committed branch, rerun the same review with {suggested_range}"));
+                details.push(format!(
+                    "committed branch, rerun the same review with {suggested_range}"
+                ));
             }
             details.push(String::from("review did not start, so no lifecycle checkpoint failed and repair-verify is not required"));
             Some(json!({"details": details}))
@@ -205,7 +221,11 @@ fn read_json_object(path: &str) -> Option<Value> {
 }
 
 fn effective_effect(route: Option<&Map<String, Value>>) -> Option<&str> {
-    route?.get("request_classification")?.get("intent_envelope")?.get("effective_effect")?.as_str()
+    route?
+        .get("request_classification")?
+        .get("intent_envelope")?
+        .get("effective_effect")?
+        .as_str()
 }
 
 fn string_list(value: &Value) -> Option<Vec<&str>> {
@@ -223,9 +243,13 @@ fn py_posix(path: &str) -> String {
             Component::Prefix(_) => {}
         }
     }
-    if rooted { format!("/{}", parts.join("/")) }
-    else if parts.is_empty() { String::from(".") }
-    else { parts.join("/") }
+    if rooted {
+        format!("/{}", parts.join("/"))
+    } else if parts.is_empty() {
+        String::from(".")
+    } else {
+        parts.join("/")
+    }
 }
 
 fn py_truthy(value: &Value) -> bool {
@@ -260,6 +284,8 @@ mod tests {
         }))
         .expect("refusal");
         let lines = refusal["details"].as_array().unwrap();
-        assert!(lines.iter().any(|l| l.as_str().unwrap().contains("branch or state or worktree")));
+        assert!(lines
+            .iter()
+            .any(|l| l.as_str().unwrap().contains("branch or state or worktree")));
     }
 }
