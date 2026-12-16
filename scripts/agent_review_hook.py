@@ -56,6 +56,7 @@ from agent_workspace_policy import (
     is_git_status_review_only, non_git_writing_workspace_note, writing_diff_result,
 )
 from support.git_read_scope import invalidate_worktree_reads
+from support.native_probe_transport import NativeProbe
 from support.stage_timing import stage
 from support.global_state import project_state_dir_target
 
@@ -110,6 +111,23 @@ def _status_line_path(line: str) -> str:
     return text
 
 
+def _status_line_paths(lines: list[str]) -> list[str]:
+    if lines and len(lines) <= 4096 and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "review-hook-scope-policy", {
+            "mode": "status-paths",
+            "lines": lines,
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"paths"}
+            and type(reply["paths"]) is list
+            and len(reply["paths"]) == len(lines)
+            and all(type(item) is str for item in reply["paths"])
+        ):
+            return reply["paths"]
+    return [_status_line_path(line) for line in lines]
+
+
 def _countable_changed_path_count(
     project: Path,
     status_lines: list[str],
@@ -127,8 +145,7 @@ def _countable_changed_path_count(
     repo_max_paths = cfg["limits"].get("max_changed_paths")
     countable = 0
     excluded = 0
-    for line in status_lines:
-        path = _status_line_path(line)
+    for path in _status_line_paths(status_lines):
         if path and is_excluded_asset_or_build_script(
             path, exclude_paths, exclude_blender_scripts=exclude_blender
         ):
@@ -292,6 +309,25 @@ def _accepted_clean_scope(
     The first rule that applies wins; a read-only run is what remains.
     """
 
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "review-hook-scope-policy", {
+            "mode": "clean-scope",
+            "local_config_scope": bool(local_config_scope),
+            "clean_integration_scope": bool(clean_integration_scope),
+            "clean_repo_hygiene_scope": bool(clean_repo_hygiene_scope),
+            "clean_restored_scope": bool(clean_restored_scope),
+            "clean_task_setup_scope": bool(clean_task_setup_scope),
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"key", "reason"}
+            and reply["key"] in {
+                "local_config_scope", "integration_only_scope", "repo_hygiene_clean_scope",
+                "clean_restoration_scope", "task_setup_clean_scope", "read_only_clean_scope",
+            }
+            and type(reply["reason"]) is str and reply["reason"]
+        ):
+            return reply["key"], reply["reason"]
     for applies, key, reason in (
         (
             local_config_scope,
@@ -404,13 +440,7 @@ def _review_scope_verdict(
         if on_invocation_error is not None:
             on_invocation_error()
         return finish_with_result(
-            "review",
-            False,
-            details,
-            args.output,
-            checks,
-            args.repair_cycle,
-            invocation_error=True,
+            "review", False, details, args.output, checks, args.repair_cycle, invocation_error=True,
         )
     elif not status_before_lines and not status_before.get("review_only"):
         clean_scope_key, clean_scope_reason = _accepted_clean_scope(
@@ -432,22 +462,14 @@ def _review_scope_verdict(
         if on_invocation_error is not None:
             on_invocation_error()
         return finish_with_result(
-            "review",
-            False,
+            "review", False,
             review_scope_invocation_failure_details(
-                scope_failure,
-                review_scope,
-                counted,
+                scope_failure, review_scope, counted,
                 small_change_cap=bool(checks.get("small_change_path_cap")),
                 limit=args.max_changed_paths,
             ),
-            args.output,
-            checks,
-            args.repair_cycle,
-            invocation_error=True,
+            args.output, checks, args.repair_cycle, invocation_error=True,
         )
-    else:
-        pass
     return None
 
 
@@ -882,7 +904,32 @@ def record_review_input_evidence(
         side_effect_audit_evidence=side_effect_evidence,
         route_gates=route_gates,
     )
-    if review_outcome.lower() == "findings" and read_only_review_run(args.project, args.evidence):
+    read_only = review_outcome.lower() == "findings" and read_only_review_run(args.project, args.evidence)
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "review-hook-input-policy", {
+            "mode": "input-evidence",
+            "project": str(Path(args.project)),
+            "review_outcome": review_outcome,
+            "read_only_run": bool(read_only),
+            "route_gates": route_gates,
+            "code_review_evidence": review_evidence,
+            "docs_freshness_evidence": docs_evidence,
+            "structure_review_evidence": structure_evidence,
+            "boundary_plan_evidence": boundary_evidence,
+            "side_effect_audit_evidence": side_effect_evidence,
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"reported_findings", "failures"}
+            and type(reply["reported_findings"]) is bool
+            and type(reply["failures"]) is list
+            and all(type(item) is str and item for item in reply["failures"])
+        ):
+            if reply["reported_findings"]:
+                checks["reported_findings"] = True
+            failures.extend(reply["failures"])
+            return
+    if read_only:
         # The findings are this read-only review's product, not a defect in
         # work it owns: record them and close, with no repair cycle.
         checks["reported_findings"] = True
@@ -997,6 +1044,14 @@ def _gate_diagnostics_for(
 ) -> dict[str, Any]:
     """Restrict ledger diagnostics to the gates that precede review."""
 
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "review-hook-scope-policy", {
+            "mode": "gate-diagnostics",
+            "diagnostics": diagnostics,
+            "gates": gates,
+        })
+        if type(reply) is dict and set(reply) == {"diagnostics"} and type(reply["diagnostics"]) is dict:
+            return reply["diagnostics"]
     allowed = set(gates)
     scoped = dict(diagnostics)
     for field in ("invalid_statuses", "failed_gates", "missing_fields"):
@@ -1197,7 +1252,22 @@ def record_review_failure(args: Any, failures: list[str], checks: dict[str, Any]
 
 
 def workflow_validate_failure_detail(validate: dict[str, Any]) -> str:
-    output = str(validate.get("stderr") or validate.get("stdout") or "").strip()
+    stderr_text = str(validate.get("stderr") or "")
+    stdout_text = str(validate.get("stdout") or "")
+    if NativeProbe.available() and len(stderr_text) + len(stdout_text) <= 256 * 1024:
+        reply = NativeProbe.request("--completion-probe", "review-hook-verdict-details", {
+            "mode": "workflow-validate-detail",
+            "stderr": stderr_text,
+            "stdout": stdout_text,
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"detail"}
+            and type(reply["detail"]) is str
+            and reply["detail"].startswith("workflow validate failed")
+        ):
+            return reply["detail"]
+    output = (stderr_text or stdout_text).strip()
     if not output:
         return "workflow validate failed without diagnostic output"
     compact = "; ".join(line.strip() for line in output.splitlines() if line.strip())
@@ -1263,6 +1333,30 @@ STRUCTURE_EVIDENCE_FAILURES = (
 
 
 def structure_evidence_failures(structure: dict[str, Any], structure_evidence: str) -> list[str]:
+    warnings = [str(w) for w in (structure.get("warnings") or [])]
+    boundary_requirements = structure.get("boundary_note_requirements", [])
+    max_added = structure.get("max_added_lines")
+    if (
+        NativeProbe.available()
+        and len(warnings) <= 4096
+        and len(boundary_requirements) <= 4096
+        and len(structure_evidence) <= 256 * 1024
+        and (max_added is None or type(max_added) is int)
+    ):
+        reply = NativeProbe.request("--completion-probe", "review-hook-input-policy", {
+            "mode": "structure-evidence",
+            "warnings": warnings,
+            "max_added_lines": max_added,
+            "boundary_note_requirements": boundary_requirements,
+            "structure_evidence": structure_evidence,
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"failures"}
+            and type(reply["failures"]) is list
+            and all(type(item) is str and item.startswith(STRUCTURE_EVIDENCE_FAILURES) for item in reply["failures"])
+        ):
+            return reply["failures"]
     failures: list[str] = []
     if structure["warnings"] and not structure_evidence:
         warning_summary = "; ".join(structure["warnings"][:5])
@@ -1415,10 +1509,29 @@ def record_review_base_drift(
     if moved["returncode"] != 0:
         drift["skipped"] = "base-side change discovery failed"
         return
+    changed_paths = list(structure.get("discovery", {}).get("path_metadata") or {})
+    if NativeProbe.available() and len(moved["stdout"]) <= 256 * 1024 and len(changed_paths) <= 4096:
+        reply = NativeProbe.request("--completion-probe", "review-hook-scope-policy", {
+            "mode": "base-drift",
+            "base_ref": base_ref,
+            "behind": int(drift["behind"]),
+            "moved_stdout": str(moved["stdout"]),
+            "changed_paths": changed_paths,
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"drifted_paths", "failure"}
+            and type(reply["drifted_paths"]) is list
+            and all(type(item) is str for item in reply["drifted_paths"])
+            and (reply["failure"] is None or (type(reply["failure"]) is str and is_stale_base_invocation_failure(reply["failure"])))
+        ):
+            drift["drifted_paths"] = reply["drifted_paths"]
+            if reply["failure"]:
+                failures.append(reply["failure"])
+            return
     moved_paths = {field for field in moved["stdout"].split("\0") if field} or {
         line.strip() for line in moved["stdout"].splitlines() if line.strip()
     }
-    changed_paths = set(structure.get("discovery", {}).get("path_metadata") or {})
     drifted = sorted(moved_paths.intersection(changed_paths))
     drift["drifted_paths"] = drifted
     if not drifted:
@@ -1435,6 +1548,17 @@ def record_review_base_drift(
 
 
 def review_input_invocation_failure(failures: list[str]) -> bool:
+    if failures and len(failures) <= 2048 and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "review-hook-verdict-details", {
+            "mode": "invocation-classify",
+            "failures": failures,
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"invocation_failure", "has_stale_base", "has_structure_evidence", "has_vibeguard_advisory"}
+            and type(reply["invocation_failure"]) is bool
+        ):
+            return reply["invocation_failure"]
     invocation_failure_prefixes = (
         "structure review evidence is required: ",
         "structure boundary note evidence is required for ",
@@ -1461,11 +1585,43 @@ def is_vibeguard_allow_reason_invocation_failure(failure: str) -> bool:
     return failure == "VibeGuard overall is Needs review"
 
 
+def _native_verdict_details(payload: dict[str, Any]) -> list[str] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-hook-verdict-details", {
+        "mode": "verdict-details",
+        **payload,
+    })
+    if (
+        type(reply) is dict
+        and set(reply) == {"details"}
+        and type(reply["details"]) is list
+        and reply["details"]
+        and all(type(item) is str for item in reply["details"])
+    ):
+        return reply["details"]
+    return None
+
+
 def review_input_invocation_failure_details(
     failures: list[str],
     structure: dict[str, Any],
     review_scope: str,
 ) -> list[str]:
+    net_del = net_deletion_details(structure)
+    has_struct = any(failure.startswith(STRUCTURE_EVIDENCE_FAILURES) for failure in failures)
+    tpl = structure_evidence_template(structure) if has_struct else ""
+    native = _native_verdict_details({
+        "kind": "invocation",
+        "review_scope": review_scope,
+        "structure_scope": str(structure["scope"]),
+        "net_deletions": net_del,
+        "failures": failures,
+        "checked_paths": [str(p) for p in structure.get("checked_paths", [])],
+        "evidence_template": tpl,
+    })
+    if native is not None:
+        return native
     details = [
         f"review scope: {review_scope}",
         f"structure scope: {structure['scope']}",
@@ -1848,6 +2004,21 @@ def review_success_details(
     vibeguard_overall: str = "",
     accepted_vibeguard_reason: str = "",
 ) -> list[str]:
+    net_del = net_deletion_details(structure)
+    checked_count = structure["checked_path_count"]
+    if type(checked_count) is int and checked_count >= 0:
+        native = _native_verdict_details({
+            "kind": "success",
+            "review_scope": review_scope,
+            "structure_scope": str(structure["scope"]),
+            "net_deletions": net_del,
+            "checked_path_count": checked_count,
+            "vibeguard_overall": vibeguard_overall,
+            "accepted_vibeguard_reason": accepted_vibeguard_reason,
+            "warnings": [w for w in (structure.get("warnings") or []) if isinstance(w, str)],
+        })
+        if native is not None:
+            return native
     details = [
         "code review evidence recorded",
         "docs freshness evidence recorded",
@@ -1893,6 +2064,20 @@ def review_failure_details(
     structure: dict[str, Any],
     review_scope: str,
 ) -> list[str]:
+    net_del = net_deletion_details(structure)
+    has_struct = any(failure.startswith(STRUCTURE_EVIDENCE_FAILURES) for failure in failures)
+    tpl = structure_evidence_template(structure) if has_struct else ""
+    native = _native_verdict_details({
+        "kind": "failure",
+        "review_scope": review_scope,
+        "structure_scope": str(structure["scope"]),
+        "net_deletions": net_del,
+        "failures": failures,
+        "checked_paths": [str(p) for p in structure.get("checked_paths", [])],
+        "evidence_template": tpl,
+    })
+    if native is not None:
+        return native
     details = [
         f"review scope: {review_scope}",
         f"structure scope: {structure['scope']}",

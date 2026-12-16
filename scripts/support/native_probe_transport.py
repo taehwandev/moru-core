@@ -91,7 +91,7 @@ def _process_environment(protocol, operation):
         "finish-console-report", "finish-friction-report", "hq-finish-from-signals",
         "input-normalizer-intent-slug", "input-normalizer-decision-source-alias",
         "review-doc-frontmatter-batch", "review-doc-path-roles", "review-doc-frontmatter",
-        "review-attestation-shape", "review-attestation-inputs", "review-findings-normalize", "review-findings-summary", "review-commit-range-parse", "review-commit-range-classify", "review-generated-attrs-eval", "review-integration-reuse-match", "review-doc-link-scan", "review-doc-orphan-scan", "review-boundary-policy", "review-journal-binding", "review-journal-update", "review-acp-setup-validate", "review-acp-turn-verdict",
+        "review-attestation-shape", "review-attestation-inputs", "review-findings-normalize", "review-findings-summary", "review-commit-range-parse", "review-commit-range-classify", "review-generated-attrs-eval", "review-integration-reuse-match", "review-doc-link-scan", "review-doc-orphan-scan", "review-boundary-policy", "review-journal-binding", "review-journal-update", "review-acp-setup-validate", "review-acp-turn-verdict", "review-hook-input-policy", "review-hook-scope-policy", "review-hook-verdict-details",
         "structure-declaration-batch",
         "app-worker-available", "managed-worker-launcher", "managed-worker-raw-cli",
         "skill-backlog-summary", "stage-timing-json", "handoff-timing-count",

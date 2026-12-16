@@ -361,6 +361,10 @@ mod review_boundary_policy;
 mod review_journal_state;
 #[path = "review_acp_protocol.rs"]
 mod review_acp_protocol;
+#[path = "review_hook_policy.rs"]
+mod review_hook_policy;
+#[path = "review_hook_details.rs"]
+mod review_hook_details;
 
 impl CompletionProcess {
     fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
@@ -761,6 +765,10 @@ impl CompletionProcess {
             Some(operation @ ("review-acp-setup-validate" | "review-acp-turn-verdict")) => {
                 review_acp_protocol::evaluate(operation, &payload)
             }
+            Some(operation @ ("review-hook-input-policy" | "review-hook-scope-policy")) => {
+                review_hook_policy::evaluate(operation, &payload)
+            }
+            Some("review-hook-verdict-details") => review_hook_details::evaluate(&payload),
             Some("structure-report") => structure_report::StructureReport::render(&payload),
             Some("structure-action-delta") => structure_action_delta::StructureActionDelta::classify(&payload),
             Some("kotlin-literal-mask") => kotlin_literal_mask::KotlinLiteralMask::mask(&payload),
