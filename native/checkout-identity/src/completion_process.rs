@@ -78,6 +78,8 @@ mod finish_gate_policy_batch;
 mod finish_retrospective_default_policy;
 #[path = "finish_status_read_probe.rs"]
 mod finish_status_read_probe;
+#[path = "next_verify_advice_policy.rs"]
+mod next_verify_advice_policy;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -687,6 +689,7 @@ impl CompletionProcess {
             Some("repair-target-owner") => repair_target_owner::select(&payload),
             Some("active-verify-batch") => active_verify_batch::plan(&payload),
             Some("next-verification-targets") => crate::next_verification::probe::targets(&payload),
+            Some("next-verification-advice") => next_verify_advice_policy::NextVerifyAdvicePolicy::evaluate(&payload),
             Some("evidence-reference-freshness") => evidence_reference_freshness::check(&payload),
             Some("loop-verdict") => loop_verdict::LoopVerdict::decide(&payload),
             Some("maintenance-report") => maintenance_report::render(&payload),

@@ -135,7 +135,7 @@ def _process_environment(protocol, operation):
         "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
         "verification-receipt-selection",
         "repair-target-owner", "active-verify-batch", "evidence-reference-freshness",
-        "next-verification-targets",
+        "next-verification-targets", "next-verification-advice",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
         "skill-curator-latest-gaps", "skill-curator-recurrence",
         "skill-history-first", "skill-history-current", "skill-history-order",

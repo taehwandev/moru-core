@@ -174,17 +174,27 @@ def discover_verification_targets(project: Path, paths: list[str]) -> dict[str, 
 
 
 def _discover_native_targets(project: Path, paths: list[str]) -> dict[str, Any] | None:
-    if not 0 < len(paths) <= 512 or not NativeProbe.available():
+    if len(paths) > 512 or not NativeProbe.available():
         return None
+    if any(type(path) is not str for path in paths):
+        return None
+    if not any(path.endswith(".py") for path in paths):
+        native = NativeProbe.request("--completion-probe", "next-verification-advice", {
+            "kind": "framework_fallback", "project": str(project), "paths": paths,
+        })
+        return _validate_discovery_reply(native, paths)
     if not all(
-        type(path) is str and 0 < len(path) <= 4096
-        and all(part not in ("", ".", "..") for part in path.split("/"))
+        0 < len(path) <= 4096 and all(part not in ("", ".", "..") for part in path.split("/"))
         for path in paths
-    ) or not any(path.endswith(".py") for path in paths):
+    ):
         return None
     native = NativeProbe.request("--completion-probe", "next-verification-targets", {
         "project": str(project), "paths": paths,
     })
+    return _validate_discovery_reply(native, paths)
+
+
+def _validate_discovery_reply(native: Any, paths: list[str]) -> dict[str, Any] | None:
     string_lists = (
         "matched_test_modules", "test_selectors", "next_verify_batch",
         "remaining_test_selectors", "suggested_commands",
@@ -215,6 +225,20 @@ def build_verify_command(
     test_directory: str | None = None,
 ) -> str:
     """Build a shell-quoted `moru-hook verify` command for up to 64 selectors."""
+    if (NativeProbe.available() and type(launcher) is str
+            and (test_directory is None or type(test_directory) is str)
+            and isinstance(selectors, list) and all(type(s) is str for s in selectors)):
+        reply = NativeProbe.request("--completion-probe", "next-verification-advice", {
+            "kind": "build_verify_command",
+            "launcher": launcher,
+            "project": str(project),
+            "rules": str(rules),
+            "evidence_path": str(evidence_path),
+            "selectors": selectors,
+            "test_directory": test_directory,
+        })
+        if isinstance(reply, dict) and set(reply) == {"command"} and isinstance(reply["command"], str) and reply["command"]:
+            return reply["command"]
     parts = [
         shell_quote(launcher),
         "verify",
@@ -288,18 +312,44 @@ def apply_active_verify_advice(
     next_batch = list(verification.get("next_verify_batch") or [])
     if not next_batch:
         return None
+    remaining = list(verification.get("remaining_test_selectors") or [])
+    suggested = list(verification.get("suggested_commands") or [])
+    total = len(verification.get("test_selectors") or [])
+    if (NativeProbe.available() and type(launcher) is str
+            and all(type(s) is str for s in next_batch)
+            and all(type(s) is str for s in remaining)
+            and all(type(c) is str for c in suggested)):
+        reply = NativeProbe.request("--completion-probe", "next-verification-advice", {
+            "kind": "apply_active_verify_advice",
+            "launcher": launcher,
+            "project": str(project),
+            "rules": str(rules),
+            "evidence_path": str(evidence_path),
+            "next_verify_batch": next_batch,
+            "remaining_test_selectors": remaining,
+            "test_selectors_count": total,
+            "suggested_commands": suggested,
+        })
+        if (isinstance(reply, dict) and set(reply) == {"verify_command", "suggested_commands", "batch_status"}
+                and isinstance(reply["verify_command"], str) and reply["verify_command"]
+                and isinstance(reply["suggested_commands"], list)
+                and all(type(c) is str for c in reply["suggested_commands"])
+                and (reply["batch_status"] is None or type(reply["batch_status"]) is str)):
+            verification["suggested_commands"] = reply["suggested_commands"]
+            verification["verify_command"] = reply["verify_command"]
+            if reply["batch_status"] is not None:
+                verification["batch_status"] = reply["batch_status"]
+            return reply["verify_command"]
     verify_cmd = build_verify_command(launcher, project, rules, evidence_path, next_batch)
     commands = [
         cmd
-        for cmd in verification.get("suggested_commands") or []
+        for cmd in suggested
         if not cmd.startswith("PYTHONPATH=tests:scripts python3 -B -m unittest ")
     ]
     commands.append(verify_cmd)
     verification["suggested_commands"] = commands
     verification["verify_command"] = verify_cmd
-    remaining = list(verification.get("remaining_test_selectors") or [])
     if remaining:
-        total = len(verification.get("test_selectors") or [])
         verification["batch_status"] = (
             f"bounded batch 1 ({len(next_batch)} of {total} selectors); "
             f"{len(remaining)} remaining selectors must also be verified before the tests gate is complete"
