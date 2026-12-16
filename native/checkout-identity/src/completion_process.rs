@@ -353,6 +353,14 @@ mod review_commit_range_policy;
 mod review_generated_attrs;
 #[path = "review_integration_reuse.rs"]
 mod review_integration_reuse;
+#[path = "review_doc_reference_scan.rs"]
+mod review_doc_reference_scan;
+#[path = "review_boundary_policy.rs"]
+mod review_boundary_policy;
+#[path = "review_journal_state.rs"]
+mod review_journal_state;
+#[path = "review_acp_protocol.rs"]
+mod review_acp_protocol;
 
 impl CompletionProcess {
     fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
@@ -510,6 +518,13 @@ impl CompletionProcess {
         }
         if args[1] == "pending-publication-encode" {
             return Self::write_encoded(PendingPublicationReceipt::encode(payload));
+        }
+        if args[1] == "review-journal-update" {
+            return match review_journal_state::ReviewJournalState::update(&payload) {
+                Some(Ok(receipt)) => Self::respond(Some(receipt)),
+                Some(Err(_)) => 1,
+                None => 125,
+            };
         }
         let result = match args[1].to_str() {
             Some(
@@ -738,6 +753,14 @@ impl CompletionProcess {
             }
             Some("review-generated-attrs-eval") => review_generated_attrs::evaluate(&payload),
             Some("review-integration-reuse-match") => review_integration_reuse::evaluate(&payload),
+            Some(operation @ ("review-doc-link-scan" | "review-doc-orphan-scan")) => {
+                review_doc_reference_scan::evaluate(operation, &payload)
+            }
+            Some("review-boundary-policy") => review_boundary_policy::evaluate(&payload),
+            Some("review-journal-binding") => review_journal_state::ReviewJournalState::binding(&payload),
+            Some(operation @ ("review-acp-setup-validate" | "review-acp-turn-verdict")) => {
+                review_acp_protocol::evaluate(operation, &payload)
+            }
             Some("structure-report") => structure_report::StructureReport::render(&payload),
             Some("structure-action-delta") => structure_action_delta::StructureActionDelta::classify(&payload),
             Some("kotlin-literal-mask") => kotlin_literal_mask::KotlinLiteralMask::mask(&payload),

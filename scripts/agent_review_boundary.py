@@ -24,6 +24,12 @@ BOUNDARY_NOTE_FIELDS = (
 )
 
 
+def _native_boundary_policy(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    return NativeProbe.request("--completion-probe", "review-boundary-policy", payload)
+
+
 def boundary_note_requirements(
     project: Path,
     paths: list[Path],
@@ -32,9 +38,37 @@ def boundary_note_requirements(
     review_source_path: PathPredicate,
     test_exempt_path: TestPredicate,
 ) -> list[dict[str, str]]:
+    added_all = [
+        path for path in paths
+        if added_runtime_source(project, path, path_metadata, review_source_path, test_exempt_path)
+    ]
+    if not added_all:
+        return []
+    grouped: list[tuple[Path, list[Path]]] | None = None
+    if len(added_all) <= 2048:
+        reply = _native_boundary_policy({
+            "mode": "group-added",
+            "added_paths": [[str(path.parent), str(path)] for path in added_all],
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"groups"}
+            and type(reply["groups"]) is list
+            and all(
+                type(g) is dict and set(g) == {"parent", "added"}
+                and type(g["parent"]) is str and type(g["added"]) is list
+                and all(type(item) is str for item in g["added"])
+                for g in reply["groups"]
+            )
+        ):
+            grouped = [(Path(g["parent"]), [Path(item) for item in g["added"]]) for g in reply["groups"]]
+    if grouped is None:
+        grouped = [
+            (parent, [path for path in added_all if path.parent == parent])
+            for parent in sorted({path.parent for path in added_all})
+        ]
     requirements: list[dict[str, str]] = []
-    for parent in sorted({path.parent for path in paths if added_runtime_source(project, path, path_metadata, review_source_path, test_exempt_path)}):
-        added = [path for path in paths if path.parent == parent and added_runtime_source(project, path, path_metadata, review_source_path, test_exempt_path)]
+    for parent, added in grouped:
         reasons = boundary_reasons(project, parent, added, run_command)
         if reasons:
             requirements.append({"package": str(parent), "reason": "; ".join(reasons), "added": ", ".join(str(path) for path in added)})
@@ -42,11 +76,25 @@ def boundary_note_requirements(
 
 
 def missing_boundary_note_fields(evidence: str) -> list[str]:
+    valid_labels = {label for label, _aliases in BOUNDARY_NOTE_FIELDS}
+    if len(evidence) <= 64 * 1024:
+        reply = _native_boundary_policy({"mode": "missing-fields", "evidence": evidence})
+        if (
+            type(reply) is dict
+            and set(reply) == {"missing"}
+            and type(reply["missing"]) is list
+            and all(type(item) is str and item in valid_labels for item in reply["missing"])
+        ):
+            return reply["missing"]
     normalized = " ".join(evidence.lower().replace("_", " ").replace("-", " ").split())
     return [label for label, aliases in BOUNDARY_NOTE_FIELDS if not any(alias in normalized for alias in aliases)]
 
 
 def format_boundary_note_requirements(requirements: list[dict[str, str]]) -> str:
+    if len(requirements) <= 2048:
+        reply = _native_boundary_policy({"mode": "format-requirements", "requirements": requirements})
+        if type(reply) is dict and set(reply) == {"formatted"} and type(reply["formatted"]) is str:
+            return reply["formatted"]
     visible = [f"{item['package']} ({item['reason']})" for item in requirements[:5]]
     return "; ".join(visible) + ("" if len(requirements) <= 5 else f"; ... (+{len(requirements) - 5} more)")
 
@@ -66,16 +114,32 @@ def structure_evidence_template(structure: dict[str, Any]) -> str:
     """
 
     warnings = [str(item) for item in structure.get("warnings") or []]
+    checked_paths = [str(path) for path in structure.get("checked_paths") or []]
+    has_boundary = bool(structure.get("boundary_note_requirements"))
+    if len(checked_paths) <= 2048 and len(warnings) <= 2048:
+        reply = _native_boundary_policy({
+            "mode": "evidence-template",
+            "checked_paths": checked_paths,
+            "warnings": warnings,
+            "has_boundary_requirements": has_boundary,
+        })
+        if (
+            type(reply) is dict
+            and set(reply) == {"template"}
+            and type(reply["template"]) is str
+            and reply["template"].startswith('fill-in template: --structure-review-evidence "')
+        ):
+            return reply["template"]
     named = [
-        str(path)
-        for path in structure.get("checked_paths") or []
-        if any(str(path) in warning for warning in warnings)
+        path
+        for path in checked_paths
+        if any(path in warning for warning in warnings)
     ] or ["<file>"]
     parts = [
         f"{path}: expands public owner surface? <yes/no>; why the code stays here: <reason>"
         for path in named
     ]
-    if structure.get("boundary_note_requirements"):
+    if has_boundary:
         parts.append(BOUNDARY_NOTE_TEMPLATE)
     return 'fill-in template: --structure-review-evidence "' + " | ".join(parts) + '"'
 
