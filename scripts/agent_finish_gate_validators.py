@@ -148,6 +148,12 @@ def validate_source_docs_evidence(
     *,
     required_docs: list[str] | None = None,
 ) -> list[str]:
+    if required_docs is None or all(type(doc) is str for doc in required_docs):
+        native = _native_guard_failures("finish-gate-doc-validate", {
+            "kind": "source_docs", "evidence": evidence, "required_docs": required_docs,
+        })
+        if native is not None:
+            return native
     text = evidence.lower()
     if not text:
         return []
@@ -249,6 +255,11 @@ def validate_source_docs_evidence(
 
 
 def validate_documentation_impact_evidence(evidence: str) -> list[str]:
+    native = _native_guard_failures("finish-gate-doc-validate", {
+        "kind": "documentation_impact", "evidence": evidence,
+    })
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []
@@ -319,6 +330,13 @@ def validate_documentation_source_to_artifact_evidence(
     source_evidence: str,
     impact_evidence: str,
 ) -> list[str]:
+    native = _native_guard_failures("finish-gate-doc-validate", {
+        "kind": "source_to_artifact",
+        "source_evidence": source_evidence,
+        "impact_evidence": impact_evidence,
+    })
+    if native is not None:
+        return native
     source_text = source_evidence.lower()
     impact_text = impact_evidence.lower()
     if not source_text or not impact_text:
