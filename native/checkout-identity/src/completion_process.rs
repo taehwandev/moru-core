@@ -377,6 +377,8 @@ mod verification_hook_receipt;
 mod verification_receipt_binding;
 #[path = "dispatch_verification_assess.rs"]
 mod dispatch_verification_assess;
+#[path = "repair_receipt_validation.rs"]
+mod repair_receipt_validation;
 
 impl CompletionProcess {
     fn checkout_field(operation: &str, payload: &Value) -> Option<Value> {
@@ -826,6 +828,7 @@ impl CompletionProcess {
             }
             Some("verification-coverage") => verification_coverage::VerificationCoverage::collect(&payload),
             Some("verification-receipt-binding") => verification_receipt_binding::evaluate(&payload),
+            Some("repair-receipt-validate") => repair_receipt_validation::evaluate(&payload),
             Some("capsule-binding") => capsule_binding::CapsuleBinding::fingerprint(&payload),
             Some("capsule-replace") => capsule_artifact::CapsuleArtifact::replace(&payload),
             Some("capsule-refresh") => capsule_artifact::CapsuleArtifact::refresh(&payload),

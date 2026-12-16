@@ -133,7 +133,7 @@ def _process_environment(protocol, operation):
         "unittest-discovery-validate", "unittest-named-validate", "unittest-selection-encode", "verification-target-resolve", "verification-target-changed", "verification-hook-receipt-eval",
         "loop-double-scan-consistency", "repair-command-eligibility",
         "observed-test-shell-chain", "observed-test-diagnostic", "observed-test-promotion",
-        "verification-receipt-selection", "verification-receipt-binding",
+        "verification-receipt-selection", "verification-receipt-binding", "repair-receipt-validate",
         "repair-target-owner", "active-verify-batch", "evidence-reference-freshness",
         "next-verification-targets",
         "skill-catalog-canonical", "skill-catalog-doc-paths",
