@@ -1,0 +1,295 @@
+//! Owner: negation, failing/zero-run, and ratio matchers for finish test-gate validation.
+//! Allowed imports: std only.
+//! Forbidden imports: filesystem, shells, providers, or lifecycle state writes.
+//! Callers/tests: finish_test_gate_validator and finish_test_gate_results; test_finish_test_gate_native_callers.
+//! Verification: focused Python adapter tests and rustfmt --check.
+
+const COUNT_ADJ: &str = "captured|sampled|exact|unit|integration|regression|smoke|e2e|visual|automated|manual|passing|passed|verified|total|changed|exported";
+const COUNT_UNIT: &str = "tests|test|cases|case|specs|spec|scenarios|scenario|checks|check|assertions|assertion|suites|suite|examples|example|frames|frame|stills|still|screenshots|screenshot|shots|shot|captures|capture|renders|render|clips|clip|animations|animation|pages|page|screens|screen|routes|route|views|view|endpoints|endpoint|files|file|modules|module|targets|target|findings|finding(s)|finding";
+const ZERO_ERR: &str = "errors|error|failures|failure|failed|findings|finding(s)|finding|violations|violation|regressions|regression|crashes|crash|exceptions|exception|warnings|warning";
+const KO_FAIL: &str = "오류|에러|실패|결함|크래시";
+
+pub(super) struct NegationMatcher;
+
+impl NegationMatcher {
+    pub(super) fn zero_err_phrases() -> &'static str {
+        ZERO_ERR
+    }
+    pub(super) fn is_word(c: char) -> bool {
+        c.is_alphanumeric() || c == '_'
+    }
+    pub(super) fn is_path_ch(c: char) -> bool {
+        Self::is_word(c) || matches!(c, '.' | '/' | '-')
+    }
+    pub(super) fn is_num_prev(c: char) -> bool {
+        c.is_ascii_digit() || matches!(c, '.' | '-')
+    }
+    pub(super) fn skip_ws(c: &[char], mut i: usize) -> usize {
+        while i < c.len() && c[i].is_whitespace() {
+            i += 1;
+        }
+        i
+    }
+    pub(super) fn match_lit(c: &[char], i: usize, s: &str) -> Option<usize> {
+        let mut p = i;
+        for ch in s.chars() {
+            if c.get(p).copied() != Some(ch) {
+                return None;
+            }
+            p += 1;
+        }
+        Some(p)
+    }
+    pub(super) fn match_word(c: &[char], i: usize, s: &str) -> Option<usize> {
+        if i > 0 && Self::is_word(c[i - 1]) {
+            return None;
+        }
+        let end = Self::match_lit(c, i, s)?;
+        (end == c.len() || !Self::is_word(c[end])).then_some(end)
+    }
+    pub(super) fn match_any_pipe(
+        c: &[char],
+        i: usize,
+        pipe: &str,
+        word_end: bool,
+    ) -> Option<usize> {
+        pipe.split('|').find_map(|tok| {
+            let end = Self::match_lit(c, i, tok)?;
+            (!word_end || end == c.len() || !Self::is_word(c[end])).then_some(end)
+        })
+    }
+    pub(super) fn read_digits(c: &[char], i: usize) -> Option<(usize, String)> {
+        let mut p = i;
+        while p < c.len() && c[p].is_ascii_digit() {
+            p += 1;
+        }
+        (p > i).then(|| (p, c[i..p].iter().collect()))
+    }
+    pub(super) fn match_adj_unit(c: &[char], mut p: usize) -> bool {
+        for _ in 0..2 {
+            let ws = Self::skip_ws(c, p);
+            if let Some(after) = Self::match_any_pipe(c, ws, COUNT_ADJ, true) {
+                let after_ws = Self::skip_ws(c, after);
+                if after_ws > after {
+                    p = after_ws;
+                    continue;
+                }
+            }
+            break;
+        }
+        Self::match_any_pipe(c, p, COUNT_UNIT, true).is_some()
+    }
+    pub(super) fn match_pass_word(c: &[char], p: usize) -> bool {
+        (p == 0 || !Self::is_word(c[p - 1]))
+            && Self::match_any_pipe(c, p, "passed|pass|ok|succeeded", true).is_some()
+            || Self::match_any_pipe(c, p, "통과|성공", false).is_some()
+    }
+    pub(super) fn match_exit_val(c: &[char], i: usize, want_zero: bool) -> bool {
+        let prefixes = ["exit", "returncode", "return", "status", "rc"];
+        let Some(mut p) = prefixes.iter().find_map(|w| Self::match_lit(c, i, w)) else {
+            return false;
+        };
+        p = Self::skip_ws(c, p);
+        if let Some(e) = Self::match_lit(c, p, "code").or_else(|| Self::match_lit(c, p, "status")) {
+            p = Self::skip_ws(c, e);
+        }
+        if matches!(c.get(p), Some(':' | '=')) {
+            p = Self::skip_ws(c, p + 1);
+        }
+        let Some((end, d)) = Self::read_digits(c, p) else {
+            return false;
+        };
+        (end == c.len() || !Self::is_word(c[end]))
+            && if want_zero {
+                d == "0"
+            } else {
+                !d.starts_with('0')
+            }
+    }
+    pub(super) fn ratio_verdict(c: &[char]) -> (bool, bool) {
+        let (mut ok, mut fail, mut i) = (false, false, 0);
+        while i < c.len() {
+            let Some((ne, rn)) = (c[i].is_ascii_digit() && (i == 0 || !Self::is_path_ch(c[i - 1])))
+                .then(|| Self::read_digits(c, i))
+                .flatten()
+            else {
+                i += 1;
+                continue;
+            };
+            let sl = Self::skip_ws(c, ne);
+            let Some((de, rd)) = (c.get(sl) == Some(&'/'))
+                .then(|| Self::read_digits(c, Self::skip_ws(c, sl + 1)))
+                .flatten()
+            else {
+                i += 1;
+                continue;
+            };
+            if de < c.len() && Self::is_path_ch(c[de]) {
+                i += 1;
+                continue;
+            }
+            let (num, den) = (
+                rn.parse::<u128>().unwrap_or(0),
+                rd.parse::<u128>().unwrap_or(0),
+            );
+            if num == 0 {
+                fail = true;
+            } else if !rd.starts_with('0') {
+                let aws = Self::skip_ws(c, de);
+                let unit_after = aws > de && Self::match_adj_unit(c, aws);
+                let mut bs = i;
+                while bs > 0 && c[bs - 1].is_whitespace() {
+                    bs -= 1;
+                }
+                let unit_before = bs < i
+                    && COUNT_UNIT.split('|').any(|u| {
+                        let ul = u.chars().count();
+                        bs >= ul && Self::match_word(c, bs - ul, u) == Some(bs)
+                    });
+                if unit_after || (unit_before && aws > de && Self::match_pass_word(c, aws)) {
+                    if num == den && den > 0 {
+                        ok = true;
+                    } else if num < den {
+                        fail = true;
+                    }
+                }
+            }
+            i = de;
+        }
+        (ok, fail)
+    }
+    pub(super) fn has_hard_neg(c: &[char]) -> bool {
+        let pairs = [("nothing", "ran"), ("not", "loaded"), ("didn't", "run")];
+        (0..c.len()).any(|i| {
+            Self::match_word(c, i, "never").is_some()
+                || pairs.iter().any(|&(a, b)| {
+                    Self::match_word(c, i, a).is_some_and(|e| {
+                        let n = Self::skip_ws(c, e);
+                        n > e && Self::match_word(c, n, b).is_some()
+                    })
+                })
+                || Self::match_word(c, i, "did").is_some_and(|e1| {
+                    let n1 = Self::skip_ws(c, e1);
+                    n1 > e1
+                        && Self::match_word(c, n1, "not").is_some_and(|e2| {
+                            let n2 = Self::skip_ws(c, e2);
+                            n2 > e2 && Self::match_word(c, n2, "run").is_some()
+                        })
+                })
+        })
+    }
+    pub(super) fn has_negation(c: &[char]) -> bool {
+        Self::has_hard_neg(c)
+            || (0..c.len()).any(|i| {
+                Self::match_word(c, i, "skipped").is_some()
+                    && !(i >= 2
+                        && c[i - 1].is_whitespace()
+                        && c[i - 2] == '0'
+                        && (i == 2 || !Self::is_word(c[i - 3])))
+            })
+    }
+    pub(super) fn has_failing_or_zero(c: &[char]) -> bool {
+        (0..c.len()).any(|i| {
+            Self::match_exit_val(c, i, false)
+                || Self::labeled_nonzero(c, i, "failures|failure|failed|errors|error")
+                || Self::numeric_fail_or_zero(c, i)
+                || Self::ko_fail_after(c, i)
+                || Self::zero_run_or_labeled_zero(c, i)
+        })
+    }
+    fn labeled_nonzero(c: &[char], i: usize, pipe: &str) -> bool {
+        if i > 0 && Self::is_word(c[i - 1]) {
+            return false;
+        }
+        let Some(e) = Self::match_any_pipe(c, i, pipe, true) else {
+            return false;
+        };
+        let p = Self::skip_ws(c, e);
+        if !matches!(c.get(p), Some(':' | '=')) {
+            return false;
+        }
+        let Some((de, d)) = Self::read_digits(c, Self::skip_ws(c, p + 1)) else {
+            return false;
+        };
+        !d.starts_with('0') && (de == c.len() || !Self::is_word(c[de]))
+    }
+    fn numeric_fail_or_zero(c: &[char], i: usize) -> bool {
+        if !c[i].is_ascii_digit()
+            || (i > 0 && (Self::is_num_prev(c[i - 1]) || Self::is_word(c[i - 1])))
+        {
+            return false;
+        }
+        let Some((end, d)) = Self::read_digits(c, i) else {
+            return false;
+        };
+        let ws = Self::skip_ws(c, end);
+        if !d.starts_with('0') {
+            let en = ws > end
+                && Self::match_any_pipe(c, ws, "failures|failure|failed|errors|error", true)
+                    .is_some();
+            let mut k = ws;
+            if matches!(c.get(k), Some('건' | '개')) {
+                k = Self::skip_ws(c, k + 1);
+            }
+            if c.get(k) == Some(&'의') && Self::skip_ws(c, k + 1) > k + 1 {
+                k = Self::skip_ws(c, k + 1);
+            }
+            return en || Self::match_any_pipe(c, k, KO_FAIL, false).is_some();
+        }
+        d == "0"
+            && ws > end
+            && Self::match_any_pipe(
+                c,
+                ws,
+                "tests|test|cases|case|specs|spec|checks|check|assertions|assertion|scenarios|scenario|run|passed|executed",
+                true,
+            )
+            .is_some()
+    }
+    fn ko_fail_after(c: &[char], i: usize) -> bool {
+        let Some(e) = Self::match_any_pipe(c, i, KO_FAIL, false) else {
+            return false;
+        };
+        let mut p = Self::skip_ws(c, e);
+        if matches!(c.get(p), Some(':' | '=')) {
+            p = Self::skip_ws(c, p + 1);
+        }
+        let Some((de, d)) = Self::read_digits(c, p) else {
+            return false;
+        };
+        let k = Self::skip_ws(c, de);
+        let after = if matches!(c.get(k), Some('건' | '개')) {
+            k + 1
+        } else {
+            de
+        };
+        !d.starts_with('0') && !c.get(after).is_some_and(|ch| ch.is_ascii_digit())
+    }
+    fn zero_run_or_labeled_zero(c: &[char], i: usize) -> bool {
+        if ["ran", "executed", "run"]
+            .iter()
+            .find_map(|w| Self::match_word(c, i, w))
+            .is_some_and(|e| {
+                let ws = Self::skip_ws(c, e);
+                ws > e && Self::match_word(c, ws, "0").is_some()
+            })
+        {
+            return true;
+        }
+        (i == 0 || !Self::is_word(c[i - 1]))
+            && Self::match_any_pipe(
+                c,
+                i,
+                "tests|test|cases|case|specs|spec|checks|check|passed",
+                true,
+            )
+            .is_some_and(|e| {
+                let p = Self::skip_ws(c, e);
+                matches!(c.get(p), Some(':' | '='))
+                    && Self::match_word(c, Self::skip_ws(c, p + 1), "0").is_some_and(|ze| {
+                        let a = Self::skip_ws(c, ze);
+                        !(a > ze && Self::match_any_pipe(c, a, ZERO_ERR, true).is_some())
+                    })
+            })
+    }
+}

@@ -70,6 +70,8 @@ mod finish_evidence_phrases;
 mod finish_gate_evidence;
 #[path = "finish_doc_gate_validator.rs"]
 mod finish_doc_gate_validator;
+#[path = "finish_test_gate_validator.rs"]
+mod finish_test_gate_validator;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
@@ -580,6 +582,7 @@ impl CompletionProcess {
             Some("finish-alignment-evidence") => finish_evidence_phrases::missing(&payload, 4),
             Some("finish-gate-evidence") => finish_gate_evidence::validate(&payload),
             Some("finish-doc-gate-validate") => finish_doc_gate_validator::validate(&payload),
+            Some("finish-test-gate-validate") => finish_test_gate_validator::validate(&payload),
             Some("hq-delegation-status") => hq_delegation_status::select(&payload),
             Some("hq-lead-wait-observe") => hq_lead_wait_observe::observe(&payload),
             Some(operation @ ("skill-curator-latest-gaps" | "skill-curator-recurrence")) => {
