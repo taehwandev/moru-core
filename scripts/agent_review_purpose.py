@@ -94,6 +94,7 @@ def purpose_failures(
 ) -> list[str]:
     failures = list(owner_findings or [])
     if owner_findings is None:
+        batch: list[tuple[Path, list[dict[str, Any]], list[dict[str, Any]]]] = []
         for path in paths:
             if test_exempt_path(path):
                 continue
@@ -101,13 +102,22 @@ def purpose_failures(
                 lines = (project / path).read_text(encoding="utf-8").splitlines()
             except UnicodeDecodeError:
                 continue
-            failures.extend(
-                top_level_declaration_failures(
-                    path,
-                    top_level_type_declarations(path, lines),
-                    previous_top_level_type_declarations(project, path, path_metadata, run_command),
-                )
+            batch.append((
+                path,
+                top_level_type_declarations(path, lines),
+                previous_top_level_type_declarations(project, path, path_metadata, run_command),
+            ))
+        if batch:
+            native = _native_owner_findings_batch(
+                [_owner_review_input(p, cur, prev) for p, cur, prev in batch],
+                public_limit=MAX_PUBLIC_TOP_LEVEL_OWNERS,
+                visible_limit=MAX_TOP_LEVEL_OWNERS,
             )
+            if native is not None:
+                failures.extend(native)
+            else:
+                for path, cur, prev in batch:
+                    failures.extend(top_level_declaration_failures(path, cur, prev))
     if package_findings is None:
         package_findings = package_role_failures(project, paths, path_metadata, review_source_path, test_exempt_path)
     failures.extend(package_findings)
@@ -450,6 +460,26 @@ def component_or_hook_name(name: str) -> bool:
     return bool(name[:1].isupper() or re.match(r"^use[A-Z]", name))
 
 
+def _native_owner_findings_batch(
+    rows: list[dict[str, Any]],
+    *,
+    public_limit: int,
+    visible_limit: int,
+) -> list[str] | None:
+    if not rows or public_limit < 0 or visible_limit < 0 or not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-purpose-owner-findings", {
+        "files": rows,
+        "public_limit": public_limit,
+        "visible_limit": visible_limit,
+        "role_pairs": [list(pair) for pair in MIXED_ROLE_BLOCKS],
+    })
+    findings = reply.get("failures") if isinstance(reply, dict) else None
+    if isinstance(findings, list) and all(isinstance(item, str) for item in findings):
+        return findings
+    return None
+
+
 def top_level_declaration_failures(
     path: Path,
     declarations: list[dict[str, Any]],
@@ -458,6 +488,17 @@ def top_level_declaration_failures(
     public_limit: int = MAX_PUBLIC_TOP_LEVEL_OWNERS,
     visible_limit: int = MAX_TOP_LEVEL_OWNERS,
 ) -> list[str]:
+    if NativeProbe.available():
+        try:
+            row = _owner_review_input(path, declarations, previous_declarations or [])
+        except (KeyError, TypeError, ValueError):
+            row = None
+        if row is not None:
+            native = _native_owner_findings_batch(
+                [row], public_limit=public_limit, visible_limit=visible_limit,
+            )
+            if native is not None:
+                return native
     return _owner_findings(
         _owner_review_facts(path, declarations, previous_declarations),
         public_limit=public_limit,
@@ -816,6 +857,21 @@ def package_role_failures(
     Lower segments remain signals. Inspect names and added file status,
     never scan unchanged siblings to infer mixed roles.
     """
+
+    if NativeProbe.available():
+        rows = [
+            [path.as_posix(), str(path_metadata.get(str(path), {}).get("status") or "")]
+            for path in paths
+            if not test_exempt_path(path)
+        ]
+        if rows:
+            reply = NativeProbe.request("--completion-probe", "review-purpose-package-roles", {
+                "paths": rows,
+                "generic": sorted(GENERIC_PACKAGE_PARTS),
+            })
+            native = reply.get("failures") if isinstance(reply, dict) else None
+            if isinstance(native, list) and all(isinstance(item, str) for item in native):
+                return native
 
     failures: list[str] = []
     for parent in sorted({path.parent for path in paths if not test_exempt_path(path)}):

@@ -206,6 +206,10 @@ mod structure_merge_baseline;
 mod review_merge_baseline_scan;
 #[path = "review_rules_inputs.rs"]
 mod review_rules_inputs;
+#[path = "review_scope_inputs.rs"]
+mod review_scope_inputs;
+#[path = "review_purpose_batch.rs"]
+mod review_purpose_batch;
 #[path = "structure_report.rs"]
 mod structure_report;
 #[path = "structure_action_delta.rs"]
@@ -718,6 +722,10 @@ impl CompletionProcess {
             Some("structure-merge-baseline") => structure_merge_baseline::StructureMergeBaseline::classify(&payload),
             Some("review-merge-baseline-scan") => review_merge_baseline_scan::ReviewMergeBaselineScan::scan(&payload),
             Some("review-rules-digests") => review_rules_inputs::ReviewRulesInputs::digests(&payload),
+            Some("review-scope-binding") => review_scope_inputs::ReviewScopeInputs::binding(&payload),
+            Some("review-scope-unit-matches") => review_scope_inputs::ReviewScopeInputs::unit_matches(&payload),
+            Some("review-purpose-owner-findings") => review_purpose_batch::ReviewPurposeBatch::owner_findings(&payload),
+            Some("review-purpose-package-roles") => review_purpose_batch::ReviewPurposeBatch::package_roles(&payload),
             Some(
                 operation @ ("review-doc-path-roles"
                 | "review-doc-frontmatter"
