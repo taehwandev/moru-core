@@ -1,0 +1,95 @@
+"""Focused native-probe caller tests for agent_finish_check_steps."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+from agent_finish_check_steps import (
+    check_preflight_vibeguard,
+    check_read_only_execution,
+    check_request_intake,
+    grill_me_requested,
+    validate_grill_me_skill_evidence,
+)
+from support.native_probe_transport import NativeProbe, _process_environment
+
+
+class FinishCheckStepsNativeCallersTest(unittest.TestCase):
+    def test_transport_isolates_check_step_probes(self) -> None:
+        for op in (
+            "finish-request-intake-check",
+            "finish-grill-me-check",
+            "finish-readonly-and-vibeguard",
+            "finish-gate-bindings-check",
+        ):
+            with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
+                env = _process_environment("--completion-probe", op)
+            self.assertIsNotNone(env)
+            self.assertNotIn("OPENROUTER_API_KEY", env or {})
+
+    def test_check_request_intake_uses_native_batch_and_falls_back(self) -> None:
+        route = {"command": "feature", "request_classified": True}
+        reply = {
+            "grill_me_required": True,
+            "signals": [{"gate": "grill-me", "signal": "FAIL", "status": "missed", "evidence": "native"}],
+            "missed_gates": ["grill-me"],
+            "failures": ["native grill failure"],
+        }
+        signals, missed, failures = [], [], []
+        with patch.object(NativeProbe, "request", return_value=reply) as probe:
+            required = check_request_intake(route, {}, {}, {}, signals, missed, failures)
+            self.assertEqual("finish-request-intake-check", probe.call_args.args[1])
+        self.assertTrue(required)
+        self.assertEqual(["grill-me"], missed)
+        self.assertEqual(["native grill failure"], failures)
+
+        for malformed in (None, {}, {"grill_me_required": "yes", "signals": [], "missed_gates": [], "failures": []}):
+            signals, missed, failures = [], [], []
+            with patch.object(NativeProbe, "request", return_value=malformed):
+                check_request_intake(route, {}, {}, {}, signals, missed, failures)
+            self.assertIn("--request-classified used without classification evidence", failures)
+
+    def test_preflight_vibeguard_and_readonly_use_native_and_fall_back(self) -> None:
+        failures: list[str] = []
+        with patch.object(NativeProbe, "request", return_value={"failures": ["native vg"]}) as probe:
+            check_preflight_vibeguard({"vibeguard": {"overall": {"status": "Ready"}, "returncode": 0}}, failures)
+            self.assertEqual("finish-readonly-and-vibeguard", probe.call_args.args[1])
+        self.assertEqual(["native vg"], failures)
+
+        digest = "a" * 64
+        state = {"head": "abc", "worktree_fingerprint": digest, "worktree_signature": digest}
+        preflight = {"rules": str(ROOT), "read_only_execution_state": {"project": state, "rules": state}}
+        failures = []
+        with patch.object(NativeProbe, "request", return_value={"failures": ["native drift"]}) as probe:
+            check_read_only_execution(preflight, ROOT, failures, read_only=True, state_reader=lambda p, r: (state, state))
+            self.assertEqual("finish-readonly-and-vibeguard", probe.call_args.args[1])
+        self.assertEqual(["native drift"], failures)
+
+        failures = []
+        with patch.object(NativeProbe, "request", return_value=None):
+            check_preflight_vibeguard({}, failures)
+        self.assertEqual(["preflight evidence is missing VibeGuard result"], failures)
+
+    def test_grill_me_helpers_use_native_and_fall_back(self) -> None:
+        with patch.object(NativeProbe, "request", return_value={"requested": True}) as probe:
+            self.assertTrue(grill_me_requested("plain request"))
+            self.assertEqual("finish-grill-me-check", probe.call_args.args[1])
+        with patch.object(NativeProbe, "request", return_value={"failures": ["native grill"]}) as probe:
+            self.assertEqual(["native grill"], validate_grill_me_skill_evidence("grill-me session completed"))
+            self.assertEqual("finish-grill-me-check", probe.call_args.args[1])
+        with patch.object(NativeProbe, "request", return_value={"requested": "bad"}):
+            self.assertTrue(grill_me_requested("please grill me on this"))
+        with patch.object(NativeProbe, "request", return_value={"failures": [1]}):
+            self.assertEqual([], validate_grill_me_skill_evidence("ran grill-me skill session and resolved blockers"))
+
+
+if __name__ == "__main__":
+    unittest.main()

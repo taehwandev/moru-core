@@ -1,0 +1,298 @@
+//! owner: review finding batch normalization, deterministic ID hashing, and source binding.
+//! allowed imports: serde_json, sha2, std::collections::BTreeSet, review_findings_resolve.
+//! forbidden imports: filesystem, git/process execution, network, and gate mutation.
+//! callers/tests: scripts/agent_review_findings.py and tests/test_agent_review_findings.py.
+//! verification: deterministic IDs, UTF-8 byte truncation, observed-only closure, and inline tests.
+
+#[path = "review_findings_resolve.rs"]
+mod resolve;
+
+use resolve::FindingResolution;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+const MAX_FINDINGS_LIMIT: usize = 256;
+
+pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
+    match operation {
+        "review-findings-normalize" => normalize_batch(payload),
+        "review-findings-summary" => FindingResolution::build_summary(payload),
+        _ => None,
+    }
+}
+
+fn utf8_truncate(value: &str, max_bytes: usize) -> &str {
+    if value.len() <= max_bytes {
+        return value;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    &value[..end]
+}
+
+fn valid_sha(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?.to_ascii_lowercase();
+    if text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+fn valid_id(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+}
+
+fn finding_id(item: &Map<String, Value>, file: &str, line: i64, severity: &str, claim: &str) -> Option<String> {
+    if let Some(s) = item.get("id").or_else(|| item.get("finding_id")).and_then(Value::as_str) {
+        if valid_id(s) {
+            return Some(s.to_string());
+        }
+    }
+    let second = match item.get("symbol") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => json!(line),
+        Some(Value::String(s)) if s.is_empty() => json!(line),
+        Some(Value::String(s)) => Value::String(s.clone()),
+        Some(Value::Number(n)) if n.as_i64() == Some(0) => json!(line),
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Value::Number(n.clone()),
+        _ => return None,
+    };
+    let encoded = format!(
+        "[{}, {}, {}, {}]",
+        serde_json::to_string(file).ok()?,
+        serde_json::to_string(&second).ok()?,
+        serde_json::to_string(severity).ok()?,
+        serde_json::to_string(claim).ok()?,
+    );
+    let digest = format!("{:x}", Sha256::digest(encoded.as_bytes()));
+    Some(format!("f-{}", &digest[..12]))
+}
+
+fn clean_str(value: Option<&Value>) -> Option<String> {
+    match value {
+        None | Some(Value::Null) => Some(String::new()),
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn normalize_reference(value: Option<&Value>) -> Option<Map<String, Value>> {
+    let mut out = Map::new();
+    let Some(obj) = value.and_then(Value::as_object) else {
+        return Some(out);
+    };
+    for (key, limit) in [
+        ("kind", 32usize), ("outcome", 32), ("file", 160), ("finding_id", 64),
+        ("selector", 240), ("receipt_ref", 160), ("execution_id", 64),
+    ] {
+        if let Some(v) = obj.get(key) {
+            if !v.is_null() && v != &Value::Bool(false) && v.as_str() != Some("") {
+                out.insert(key.to_string(), Value::String(utf8_truncate(v.as_str()?, limit).to_string()));
+            }
+        }
+    }
+    for key in ["exit_code", "tests_run", "executed"] {
+        if let Some(n) = obj.get(key).filter(|v| !v.is_boolean()).and_then(Value::as_i64) {
+            out.insert(key.to_string(), json!(n));
+        }
+    }
+    if let Some(sha) = valid_sha(obj.get("source_sha256")) {
+        out.insert("source_sha256".to_string(), Value::String(sha));
+    }
+    Some(out)
+}
+
+fn normalize_verification(value: Option<&Value>) -> Option<Map<String, Value>> {
+    let Some(obj) = value.and_then(Value::as_object) else {
+        return Some(Map::new());
+    };
+    let mut result = normalize_reference(Some(&Value::Object(obj.clone())))?;
+    for key in ["before_fail", "after_pass"] {
+        if let Some(sub) = obj.get(key) {
+            result.insert(key.to_string(), Value::Object(normalize_reference(Some(sub))?));
+        }
+    }
+    Some(result)
+}
+
+fn build_source_binding(item: &Map<String, Value>, file: &str, snapshots: &Map<String, Value>) -> Map<String, Value> {
+    let empty = Map::new();
+    let raw_binding = item.get("source_binding").and_then(Value::as_object).unwrap_or(&empty);
+    let snap = snapshots.get(file).and_then(Value::as_object);
+    let current = snap.and_then(|s| valid_sha(s.get("sha256")));
+    let original = valid_sha(raw_binding.get("original_sha256"))
+        .or_else(|| valid_sha(item.get("original_sha256")))
+        .or_else(|| valid_sha(item.get("source_sha256")))
+        .or_else(|| current.clone());
+    let snap_status = snap.and_then(|s| s.get("status")).and_then(Value::as_str);
+    let status = if snap.is_none() || snap.is_some_and(|s| s.is_empty()) || snap_status == Some("unverified_file") {
+        "unverified_file"
+    } else if matches!(snap_status, Some("missing" | "deleted")) || current.is_none() {
+        "missing_source"
+    } else if original != current {
+        "changed"
+    } else {
+        "unchanged"
+    };
+    let mut binding = Map::new();
+    binding.insert("status".to_string(), Value::String(status.to_string()));
+    if let Some(o) = original {
+        binding.insert("original_sha256".to_string(), Value::String(o));
+    }
+    if let Some(c) = current {
+        binding.insert("current_sha256".to_string(), Value::String(c));
+    }
+    binding
+}
+
+fn normalize_one(
+    item: &Map<String, Value>,
+    snapshots: &Map<String, Value>,
+    observations: &Map<String, Value>,
+    claim_bytes: usize,
+    compact: bool,
+) -> Option<Map<String, Value>> {
+    let file = utf8_truncate(clean_str(item.get("file"))?.trim(), 160).to_string();
+    let line = match item.get("line") {
+        Some(v) if !v.is_boolean() => v.as_i64().unwrap_or(0),
+        _ => 0,
+    };
+    let sev_raw = clean_str(item.get("severity"))?;
+    let sev_src = if sev_raw.is_empty() { "info".to_string() } else { sev_raw.to_lowercase() };
+    let severity = utf8_truncate(&sev_src, 32).to_string();
+    let full_claim = clean_str(item.get("claim"))?;
+    let fid = finding_id(item, &file, line, &severity, &full_claim)?;
+
+    let mut claimed_src = String::new();
+    for key in ["claimed_state", "resolution", "state", "status"] {
+        let s = clean_str(item.get(key))?;
+        if !s.is_empty() {
+            claimed_src = s;
+            break;
+        }
+    }
+    let claimed = utf8_truncate(
+        &if claimed_src.is_empty() { "open".to_string() } else { claimed_src.to_lowercase() },
+        32,
+    )
+    .to_string();
+
+    let mut entry = Map::new();
+    entry.insert("id".to_string(), Value::String(fid.clone()));
+    entry.insert("file".to_string(), Value::String(file.clone()));
+    entry.insert("line".to_string(), json!(line.max(0)));
+    entry.insert("severity".to_string(), Value::String(severity));
+    entry.insert("claim".to_string(), Value::String(utf8_truncate(&full_claim, claim_bytes).to_string()));
+    entry.insert("claimed_state".to_string(), Value::String(claimed.clone()));
+    entry.insert("source_binding".to_string(), Value::Object(build_source_binding(item, &file, snapshots)));
+    if item.get("reproducible").and_then(Value::as_bool) == Some(true)
+        || item.get("requires_verification").and_then(Value::as_bool) == Some(true)
+    {
+        entry.insert("reproducible".to_string(), Value::Bool(true));
+    }
+    if let Some(sym) = item.get("symbol") {
+        if !(sym.is_null() || sym == &Value::Bool(false) || sym.as_str() == Some("")) {
+            entry.insert("symbol".to_string(), Value::String(utf8_truncate(sym.as_str()?, 120).to_string()));
+        }
+    }
+    let ver = normalize_verification(item.get("verification"))?;
+    if !ver.is_empty() {
+        entry.insert("verification".to_string(), Value::Object(ver));
+    }
+    let facts = observations.get(&fid).and_then(Value::as_object);
+    let (state, reason) = FindingResolution::resolve(&entry, facts);
+    entry.insert("state".to_string(), Value::String(state.to_string()));
+    if let Some(r) = reason {
+        entry.insert("reopen_reason".to_string(), Value::String(r.to_string()));
+    }
+    if state == "resolved" {
+        let after = facts.and_then(|f| f.get("after_pass")).and_then(Value::as_object)?;
+        let mut ev = Map::new();
+        for key in ["id", "kind", "tests_run", "inputs_sha256"] {
+            if let Some(v) = after.get(key) {
+                ev.insert(key.to_string(), v.clone());
+            }
+        }
+        entry.insert("resolution_evidence".to_string(), Value::Object(ev));
+    }
+    if compact && claimed == state {
+        entry.remove("claimed_state");
+    }
+    Some(entry)
+}
+
+fn normalize_batch(payload: &Value) -> Option<Value> {
+    let map = payload.as_object()?;
+    if map.len() != 6 {
+        return None;
+    }
+    let raw = map.get("raw_findings")?.as_array()?;
+    let claim_bytes = usize::try_from(map.get("claim_bytes")?.as_u64()?).ok()?;
+    let max_findings = usize::try_from(map.get("max_findings")?.as_u64()?).ok()?;
+    let compact = map.get("compact")?.as_bool()?;
+    let snapshots = map.get("source_snapshots")?.as_object()?;
+    let observations = map.get("observations")?.as_object()?;
+    if max_findings > MAX_FINDINGS_LIMIT || raw.len() > MAX_FINDINGS_LIMIT {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item_val in raw.iter().take(max_findings) {
+        let obj_owned;
+        let obj = match item_val {
+            Value::Object(m) => m,
+            Value::String(s) => {
+                obj_owned = Map::from_iter([
+                    ("claim".to_string(), Value::String(s.clone())),
+                    ("severity".to_string(), Value::String("info".to_string())),
+                ]);
+                &obj_owned
+            }
+            _ => return None,
+        };
+        let entry = normalize_one(obj, snapshots, observations, claim_bytes, compact)?;
+        let fid = entry.get("id")?.as_str()?.to_string();
+        if !seen.insert(fid) {
+            return Some(json!({"error": "duplicate finding identity"}));
+        }
+        out.push(Value::Object(entry));
+    }
+    Some(json!({"findings": out}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_and_enforces_observed_closure_and_duplicates() {
+        let sha_a = "a".repeat(64);
+        let sha_b = "b".repeat(64);
+        let finding = json!({"id": "F-1", "file": "app.py", "line": 1, "severity": "high",
+            "claim": "bug", "state": "fixed", "original_sha256": sha_a,
+            "verification": {"execution_id": "c".repeat(32)}});
+        let snaps = json!({"app.py": {"sha256": sha_b, "status": "modified"}});
+        let obs = json!({"F-1": {"after_pass": {"ok": true, "id": "c".repeat(32), "successful": true, "tests_run": 1}}});
+        let res = evaluate("review-findings-normalize", &json!({
+            "raw_findings": [finding], "claim_bytes": 240, "max_findings": 50,
+            "compact": false, "source_snapshots": snaps, "observations": obs,
+        })).unwrap();
+        assert_eq!(res["findings"][0]["state"], json!("resolved"));
+        assert_eq!(res["findings"][0]["resolution_evidence"]["id"], json!("c".repeat(32)));
+        let dup = evaluate("review-findings-normalize", &json!({
+            "raw_findings": [{"id": "F-1", "claim": "a"}, {"id": "F-1", "claim": "b"}],
+            "claim_bytes": 240, "max_findings": 50, "compact": false,
+            "source_snapshots": {}, "observations": {},
+        })).unwrap();
+        assert_eq!(dup, json!({"error": "duplicate finding identity"}));
+    }
+}

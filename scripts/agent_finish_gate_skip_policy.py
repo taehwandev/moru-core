@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from agent_finish_gate_validators import accepted, triggers
+from support.native_probe_transport import NativeProbe
 
 # The refusal message renders these, so the wording a validator accepts and the
 # wording it advertises cannot drift apart.
@@ -27,6 +28,17 @@ def validate_required_gate_not_skipped(
     text = evidence.lower()
     if not text:
         return []
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "finish-gate-guard-validate", {
+            "kind": "skip",
+            "gate": gate,
+            "evidence": evidence,
+            "skip_allowed_gates": sorted(skip_allowed_gates),
+        })
+        if (isinstance(reply, dict) and set(reply) == {"failures"}
+                and isinstance(reply["failures"], list)
+                and all(isinstance(item, str) and item for item in reply["failures"])):
+            return reply["failures"]
     failures: list[str] = []
     has_skip = _evidence_records_skip_reason(text)
     if has_skip and gate not in skip_allowed_gates:

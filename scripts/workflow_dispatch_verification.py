@@ -95,11 +95,56 @@ def _native_verification_spec(declaration):
     return None
 
 
+def _native_assessment_plan(classification, required, spec, prepared, working_dir):
+    if not NativeProbe.available():
+        return None
+    prepared_obj = None
+    if isinstance(prepared, Mapping):
+        prepared_obj = {
+            k: str(prepared[k]) if isinstance(prepared.get(k), Path) else prepared.get(k)
+            for k in ("rules", "worker_owned_verification", "worker_preflight_evidence", "preflight_evidence")
+            if k in prepared
+        }
+    reply = NativeProbe.request("--completion-probe", "dispatch-verification-plan", {
+        "classification": classification,
+        "required": required,
+        "spec": spec,
+        "prepared": prepared_obj,
+        "working_dir": str(working_dir) if working_dir else "",
+    })
+    if not isinstance(reply, dict):
+        return None
+    if set(reply) == {"early_verdict"} and isinstance(reply["early_verdict"], dict):
+        return ("early", reply["early_verdict"])
+    paths = reply.get("evidence_paths")
+    if set(reply) == {"evidence_paths"} and isinstance(paths, list) and all(isinstance(p, str) for p in paths):
+        return ("paths", paths)
+    return None
+
+
+def _native_assessment_verdict(classification, candidates):
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "dispatch-verification-verdict", {
+        "classification": classification,
+        "candidates": candidates,
+    })
+    if not isinstance(reply, dict) or not isinstance(reply.get("verdict"), dict):
+        return None
+    retry_path = reply.get("retry_evidence_path")
+    if retry_path is not None and not isinstance(retry_path, str):
+        return None
+    return reply["verdict"], retry_path
+
+
 def assess_completion_verification(packet, *, prepared=None, required_verification=None,
                                   allow_findings=False, working_dir=None, authoring_policy=""):
     classification = classify_worker_checks(packet)
     required, spec = requires_verification(prepared, allow_findings=allow_findings,
         required_verification=required_verification, authoring_policy=authoring_policy)
+    planned = _native_assessment_plan(classification, required, spec, prepared, working_dir)
+    if planned is not None and planned[0] == "early":
+        return planned[1]
     result = {"verification_required": required, "satisfied": not required,
               "classification": classification, "reason": "verification_not_required"}
     if not required:
@@ -109,16 +154,34 @@ def assess_completion_verification(packet, *, prepared=None, required_verificati
     if not isinstance(prepared, Mapping) or not prepared.get("rules") or not working_dir:
         return {**result, "reason": "missing_handoff_evidence_context"}
     reader = ExecutionReceipts(working_dir, prepared["rules"])
-    best = None
-    evidence_keys = ("worker_preflight_evidence",) if prepared.get("worker_owned_verification") is True else (
-        "worker_preflight_evidence", "preflight_evidence")
-    for key in evidence_keys:
-        if not prepared.get(key):
-            continue
+    if planned is not None:
+        evidence_paths = planned[1]
+    else:
+        evidence_keys = ("worker_preflight_evidence",) if prepared.get("worker_owned_verification") is True else (
+            "worker_preflight_evidence", "preflight_evidence")
+        evidence_paths = [str(prepared[key]) for key in evidence_keys if prepared.get(key)]
+    candidates = []
+    for raw_evidence in evidence_paths:
         # Keep the lexical path; resolving first would conceal a symlink.
-        evidence = Path(str(prepared[key]))
+        evidence = Path(raw_evidence)
         observed = reader.inspect_selection(evidence, selectors=spec["selectors"],
                                             test_directory=spec["test_directory"])
+        candidates.append({"evidence_path": raw_evidence, "observed": observed})
+        if observed["ok"]:
+            break
+    native_verdict = _native_assessment_verdict(classification, candidates)
+    if native_verdict is not None:
+        verdict, retry_evidence = native_verdict
+        if retry_evidence and verdict.get("missing_selectors"):
+            verdict["retry_command"] = build_verify_command(
+                str(stable_launcher_path()), Path(working_dir), prepared["rules"],
+                Path(retry_evidence), verdict["missing_selectors"],
+                test_directory=spec["test_directory"])
+        return verdict
+    best = None
+    for row in candidates:
+        evidence = Path(row["evidence_path"])
+        observed = row["observed"]
         if observed["ok"]:
             execution_ids = observed.get("execution_ids") or [observed["id"]]
             reference = {"execution_id": execution_ids[0]} if len(execution_ids) == 1 else {}

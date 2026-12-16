@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_run_registry import registered_run
+from support.native_probe_transport import NativeProbe
 
 
 # Hygiene work removes things and leaves the checkout clean, so there is no
@@ -21,6 +22,44 @@ WRITING_EFFECTS = frozenset({"local_write", "git_write", "external_write", "dest
 
 SETTLED_RUN_STATES = frozenset({"completed", "cancelled"})
 
+
+def _native_subject_bool(mode: str, payload: dict[str, Any]) -> bool | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-subject-check", {"mode": mode, **payload})
+    if isinstance(reply, dict) and set(reply) == {"allowed"} and type(reply["allowed"]) is bool:
+        return reply["allowed"]
+    return None
+
+
+def _native_subject_refusal(kind: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    return NativeProbe.request(
+        "--completion-probe",
+        "review-subject-check",
+        {"mode": "refusal_details", "kind": kind, **payload},
+    )
+
+
+def _subject_probe_payload(
+    args: Any,
+    review_subject: dict[str, Any],
+    review_paths: list[str],
+) -> dict[str, Any] | None:
+    evidence = getattr(args, "evidence", None)
+    project = getattr(args, "project", None)
+    if project is None or not all(isinstance(p, str) for p in review_paths):
+        return None
+    return {
+        "review_subject_kind": str(review_subject.get("kind") or ""),
+        "review_scope": str(getattr(args, "review_scope", "") or ""),
+        "review_paths": list(review_paths),
+        "project": str(project),
+        "evidence": str(evidence) if evidence else None,
+    }
+
+
 def clean_read_only_pathspec_review(
     args: Any,
     review_subject: dict[str, Any],
@@ -28,6 +67,11 @@ def clean_read_only_pathspec_review(
 ) -> bool:
     """Allow evidence-backed inspection of explicit files without inventing a diff."""
 
+    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
+    if probe_payload is not None:
+        native = _native_subject_bool("read_only_pathspec", probe_payload)
+        if native is not None:
+            return native
     if (
         review_subject.get("kind") == "commit-range"
         or getattr(args, "review_scope", "") != "pathspec"
@@ -51,6 +95,11 @@ def clean_restored_pathspec_review(
 ) -> bool:
     """Allow a write-authorized run to attest paths restored to committed bytes."""
 
+    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
+    if probe_payload is not None:
+        native = _native_subject_bool("restored_pathspec", probe_payload)
+        if native is not None:
+            return native
     if (
         review_subject.get("kind") == "commit-range"
         or getattr(args, "review_scope", "") != "pathspec"
@@ -94,6 +143,11 @@ def clean_task_setup_pathspec_review(
     the setup checkout would make the review subject less truthful, not more.
     """
 
+    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
+    if probe_payload is not None:
+        native = _native_subject_bool("task_setup_pathspec", probe_payload)
+        if native is not None:
+            return native
     if (
         review_subject.get("kind") == "commit-range"
         or getattr(args, "review_scope", "") != "pathspec"
@@ -127,6 +181,11 @@ def clean_repo_hygiene_review(
 ) -> bool:
     """Allow a clean checkout after an explicitly destructive Git hygiene task."""
 
+    probe_payload = _subject_probe_payload(args, review_subject, review_paths)
+    if probe_payload is not None:
+        native = _native_subject_bool("repo_hygiene", probe_payload)
+        if native is not None:
+            return native
     if (
         review_subject.get("kind") != "working-tree"
         or getattr(args, "review_scope", "") != "repo-hygiene"
@@ -156,6 +215,13 @@ def clean_repo_hygiene_review(
 def explicit_existing_review_paths(project: Path, review_paths: list[str]) -> bool:
     """Return whether pathspec review paths are concrete existing project paths."""
 
+    if all(isinstance(p, str) for p in review_paths):
+        native = _native_subject_bool(
+            "explicit_existing_paths",
+            {"project": str(project), "review_paths": list(review_paths)},
+        )
+        if native is not None:
+            return native
     project = Path(project).resolve()
     for raw_path in review_paths:
         if any(character in raw_path for character in "*?["):
@@ -170,6 +236,9 @@ def explicit_existing_review_paths(project: Path, review_paths: list[str]) -> bo
     return True
 
 def unavailable_structure_review(reason: str) -> dict[str, Any]:
+    native = _native_subject_refusal("unavailable_structure", {"reason": reason})
+    if isinstance(native, dict) and isinstance(native.get("structure"), dict):
+        return native["structure"]
     return {
         "checked_paths": [],
         "checked_path_count": 0,
@@ -183,6 +252,10 @@ def unavailable_structure_review(reason: str) -> dict[str, Any]:
     }
 
 def invalid_review_subject_details(failure: str) -> list[str]:
+    native = _native_subject_refusal("invalid_subject", {"failure": failure})
+    if (isinstance(native, dict) and isinstance(native.get("details"), list)
+            and all(isinstance(line, str) for line in native["details"])):
+        return native["details"]
     details = [
         f"review subject: {failure}",
         "invocation request: provide an ordered, non-empty commit range whose base and "
@@ -221,6 +294,10 @@ def settled_review_run_state(args: Any) -> str | None:
     return state if state in SETTLED_RUN_STATES else None
 
 def settled_review_run_invocation_failure_details(state: str) -> list[str]:
+    native = _native_subject_refusal("settled_run", {"state": state})
+    if (isinstance(native, dict) and isinstance(native.get("details"), list)
+            and all(isinstance(line, str) for line in native["details"])):
+        return native["details"]
     return [
         f"review lifecycle: bound run is already {state}; its gate ledger remains immutable",
         "invocation request: carry the same bounded objective and approvals into a fresh "
@@ -234,6 +311,13 @@ def empty_review_scope_invocation_failure_details(
     review_scope: str,
     suggested_range: str = "",
 ) -> list[str]:
+    native = _native_subject_refusal(
+        "empty_scope",
+        {"failure": failure, "review_scope": review_scope, "suggested_range": suggested_range},
+    )
+    if (isinstance(native, dict) and isinstance(native.get("details"), list)
+            and all(isinstance(line, str) for line in native["details"])):
+        return native["details"]
     details = [
         f"review scope: {review_scope}",
         f"review scope guard: {failure}",

@@ -33,6 +33,7 @@ from agent_review_removals import classify_net_deletions
 from agent_review_merge_baseline import inherited_merge_paths
 from agent_review_structure_policy import (
     REVIEW_ASSET_BINARY_EXTENSIONS,
+    classify_review_paths_batch,
     is_creative_source_path,
     is_excluded_asset_or_build_script,
     resolve_repo_structure_policy,
@@ -401,6 +402,14 @@ def _collect_file_and_owner_checks(
     max_file_lines = policy["max_file_lines"]
     max_block_lines = policy["max_block_lines"]
     max_added_lines = policy["max_added_lines"]
+    creative_flags: dict[str, bool] | None = None
+    if policy["creative_paths"] and active_paths:
+        batch = classify_review_paths_batch(
+            creative_check_paths=[str(p) for p in active_paths],
+            creative_paths=policy["creative_paths"],
+        )
+        if batch is not None:
+            creative_flags = dict(zip((str(p) for p in active_paths), batch["creative"]))
     for relative, (lines, is_test_path) in zip(active_paths, source_rows):
         if is_test_path is None:
             is_test_path = test_exempt_path(relative)
@@ -419,7 +428,11 @@ def _collect_file_and_owner_checks(
         metadata = path_metadata.get(str(relative), {})
         creative = (
             not is_test_path
-            and is_creative_source_path(relative, policy["creative_paths"])
+            and (
+                creative_flags[str(relative)]
+                if creative_flags is not None
+                else is_creative_source_path(relative, policy["creative_paths"])
+            )
         )
         file_review: dict[str, Any] = {
             "path": str(relative),
@@ -1458,11 +1471,26 @@ def _review_sources(
     exclude_paths: list[str] | tuple[str, ...] = (),
     exclude_blender_scripts: bool = False,
 ) -> list[Path]:
+    meta_paths = list(discovery["path_metadata"]) if discovery is not None else []
+    check_keys = list(dict.fromkeys([*(str(p) for p in paths), *meta_paths]))
+    excluded_map: dict[str, bool] | None = None
+    if check_keys:
+        batch = classify_review_paths_batch(
+            exclude_check_paths=check_keys,
+            exclude_paths=exclude_paths,
+            exclude_blender_scripts=exclude_blender_scripts,
+        )
+        if batch is not None:
+            excluded_map = dict(zip(check_keys, batch["excluded"]))
     filtered_paths = [
         path
         for path in paths
-        if not is_excluded_asset_or_build_script(
-            path, exclude_paths, exclude_blender_scripts=exclude_blender_scripts
+        if not (
+            excluded_map[str(path)]
+            if excluded_map is not None
+            else is_excluded_asset_or_build_script(
+                path, exclude_paths, exclude_blender_scripts=exclude_blender_scripts
+            )
         )
     ]
     if filtered_paths and NativeProbe.available():
@@ -1482,8 +1510,12 @@ def _review_sources(
         if discovery is not None:
             counts = []
             for path, metadata in discovery["path_metadata"].items():
-                if is_excluded_asset_or_build_script(
-                    path, exclude_paths, exclude_blender_scripts=exclude_blender_scripts
+                if (
+                    excluded_map[path]
+                    if excluded_map is not None
+                    else is_excluded_asset_or_build_script(
+                        path, exclude_paths, exclude_blender_scripts=exclude_blender_scripts
+                    )
                 ):
                     continue
                 additions, deletions = metadata.get("additions"), metadata.get("deletions")
@@ -1671,6 +1703,26 @@ def _file_findings(
 
 def _structure_review_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """List changed files crossing the 300/500-line thresholds with exact counts."""
+
+    if files:
+        projected = [
+            {
+                "path": str(row["path"]),
+                "line_count": int(row.get("line_count") or 0),
+                "max_file_lines": int(row.get("max_file_lines") or REVIEW_SOURCE_FILE_LINE_LIMIT),
+                "review_warning_file_lines": int(
+                    row.get("review_warning_file_lines") or REVIEW_FILE_REVIEW_WARNING_LIMIT
+                ),
+                "metadata": {
+                    "status": str((row.get("metadata") or {}).get("status") or ""),
+                    "additions": (row.get("metadata") or {}).get("additions"),
+                },
+            }
+            for row in files
+        ]
+        batch = classify_review_paths_batch(review_files=projected)
+        if batch is not None:
+            return batch["structure_review_files"]
 
     entries: list[dict[str, Any]] = []
     for row in files:

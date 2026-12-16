@@ -3,7 +3,21 @@
 from __future__ import annotations
 
 
+from support.native_probe_transport import NativeProbe
+
+
 def validate_cycle_contract(evidence: str) -> list[str]:
+    if not evidence:
+        return []
+    result = NativeProbe.request(
+        "--completion-probe",
+        "finish-gate-evidence",
+        {"validator": "cycle_contract", "evidence": evidence},
+    )
+    if result is not None and set(result) == {"failures"}:
+        failures = result["failures"]
+        if isinstance(failures, list) and all(isinstance(item, str) for item in failures):
+            return failures
     text = evidence.lower()
     if not text:
         return []

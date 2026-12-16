@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only Moru Core finish evidence lookup for external coordinators (e.g. Moru Control).
 
-owner: FinishStatusReader; allowed imports: Python stdlib only;
+owner: FinishStatusReader; allowed imports: Python stdlib and guarded local NativeProbe;
 forbidden imports: workflow mutators, hook writers, network;
 callers/tests: CLI, tests/test_agent_finish_status.py;
 verification: python3 -m unittest tests/test_agent_finish_status.py.
@@ -17,6 +17,40 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+
+try:
+    from support.native_probe_transport import NativeProbe
+except ImportError:
+    from scripts.support.native_probe_transport import NativeProbe
+
+_FINISH_STATUS_KEYS = frozenset({
+    "run_id",
+    "finish_verified",
+    "finish_status",
+    "vibeguard_overall",
+    "remaining_gates",
+    "recorded_at",
+    "evidence_path",
+})
+
+
+def _native_finish_status_read(project_root: Path, run_id: str | None) -> dict[str, Any] | None:
+    if not NativeProbe.available() or (run_id is not None and type(run_id) is not str):
+        return None
+    reply = NativeProbe.request("--completion-probe", "finish-status-read", {
+        "project": str(project_root),
+        "run_id": run_id,
+    })
+    if (isinstance(reply, dict) and set(reply) == _FINISH_STATUS_KEYS
+            and type(reply["finish_verified"]) is bool
+            and type(reply["finish_status"]) is str
+            and (reply["run_id"] is None or type(reply["run_id"]) is str)
+            and (reply["vibeguard_overall"] is None or type(reply["vibeguard_overall"]) is str)
+            and isinstance(reply["remaining_gates"], list)
+            and all(type(g) is str for g in reply["remaining_gates"])
+            and (reply["evidence_path"] is None or type(reply["evidence_path"]) is str)):
+        return reply
+    return None
 
 RUN_ID_RE = re.compile(r"^[a-f0-9-]{8,64}$", re.IGNORECASE)
 PREFLIGHT_RUN_RE = re.compile(r"/\.moru/runs/([a-f0-9-]{8,64})/preflight\.json$", re.IGNORECASE)
@@ -57,6 +91,9 @@ class FinishStatusReader:
 
     @classmethod
     def read(cls, project_root: Path, run_id: str | None = None) -> dict[str, Any]:
+        native = _native_finish_status_read(project_root, run_id)
+        if native is not None:
+            return native
         moru_dir = project_root.resolve() / ".moru"
         if not moru_dir.is_dir():
             return {

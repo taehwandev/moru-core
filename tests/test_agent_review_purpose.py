@@ -660,6 +660,38 @@ private struct ProfileRow {}
             top_level_declaration_failures(path, declarations(explicit_internal_or_private_content, path)),
         )
 
+    def test_native_purpose_owner_and_package_batches_and_fallback(self) -> None:
+        from unittest.mock import patch
+        from agent_review_purpose import package_role_failures
+        from support.native_probe_transport import NativeProbe
+
+        path = Path("src/utils/Feature.kt")
+        decls = declarations("class First\nclass Second\n", path)
+        with patch.object(NativeProbe, "available", return_value=True):
+            with patch.object(NativeProbe, "request", return_value={"failures": ["native-owner"]}) as request:
+                self.assertEqual(["native-owner"], top_level_declaration_failures(path, decls))
+                self.assertEqual(
+                    ("--completion-probe", "review-purpose-owner-findings"),
+                    request.call_args.args[:2],
+                )
+            with patch.object(NativeProbe, "request", return_value={"failures": [123]}):
+                self.assertTrue(top_level_declaration_failures(path, decls))
+            with patch.object(NativeProbe, "request", return_value={"failures": ["native-pkg"]}) as request:
+                result = package_role_failures(
+                    Path("."), [path], {str(path): {"status": "A"}}, lambda *_: True, lambda _: False,
+                )
+                self.assertEqual(["native-pkg"], result)
+                self.assertEqual(
+                    ("--completion-probe", "review-purpose-package-roles"),
+                    request.call_args.args[:2],
+                )
+            with patch.object(NativeProbe, "request", return_value={"failures": "bad"}):
+                self.assertTrue(
+                    package_role_failures(
+                        Path("."), [path], {str(path): {"status": "A"}}, lambda *_: True, lambda _: False,
+                    )
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

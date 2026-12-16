@@ -163,11 +163,37 @@ def doc_reference_failures(
     return failures
 
 
+def _native_scan_changed_links(
+    project: Path, loaded: list[tuple[str, str]]
+) -> list[str] | None:
+    if not loaded or len(loaded) > 64 or not NativeProbe.available():
+        return None
+    if sum(len(text.encode("utf-8")) for _, text in loaded) > 512 * 1024:
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-doc-link-scan", {
+        "root": str(project.absolute()),
+        "items": [
+            {"relative": relative, "text": text, "vendored": relative.startswith(VENDORED_TREES)}
+            for relative, text in loaded
+        ],
+        "repository_roots": list(REPOSITORY_ROOTS),
+    })
+    if (
+        type(reply) is dict
+        and set(reply) == {"broken"}
+        and type(reply["broken"]) is list
+        and all(type(item) is str and " -> " in item for item in reply["broken"])
+    ):
+        return reply["broken"]
+    return None
+
+
 def _changed_document_failures(project: Path, changed: list[str], check_headers: bool) -> list[str]:
     broken: list[str] = []
     unreadable: list[str] = []
     header_errors: list[str] = []
     records: list[tuple[str, dict[str, str] | None]] = []
+    loaded: list[tuple[str, str]] = []
     selected = [check_headers and not path.startswith(VENDORED_TREES) for path in changed]
     texts, headers = _native_documents(project, changed, selected)
     for relative, text, header, selected_header in zip(changed, texts, headers, selected):
@@ -180,24 +206,31 @@ def _changed_document_failures(project: Path, changed: list[str], check_headers:
             continue
         if selected_header:
             records.append((relative, _header_values(text, header)))
-        for target in MARKDOWN_LINK.findall(text):
-            if target.startswith(EXTERNAL_LINK):
+        loaded.append((relative, text))
+    native_broken = _native_scan_changed_links(project, loaded)
+    if native_broken is not None:
+        broken = native_broken
+    else:
+        for relative, text in loaded:
+            path = project / relative
+            for target in MARKDOWN_LINK.findall(text):
+                if target.startswith(EXTERNAL_LINK):
+                    continue
+                resolved = (path.parent / target.split("#", 1)[0]).resolve()
+                if not resolved.exists():
+                    broken.append(f"{relative} -> {target}")
+            if relative.startswith(VENDORED_TREES):
                 continue
-            resolved = (path.parent / target.split("#", 1)[0]).resolve()
-            if not resolved.exists():
-                broken.append(f"{relative} -> {target}")
-        if relative.startswith(VENDORED_TREES):
-            continue
-        for target in RELATIVE_BACKTICK_PATH.findall(text):
-            if "/..." in target:
-                continue
-            if not (path.parent / target).resolve().exists():
-                broken.append(f"{relative} -> {target}")
-        for target in BACKTICK_PATH.findall(text):
-            if "..." in target or not target.startswith(REPOSITORY_ROOTS):
-                continue
-            if not (project / target).exists():
-                broken.append(f"{relative} -> {target}")
+            for target in RELATIVE_BACKTICK_PATH.findall(text):
+                if "/..." in target:
+                    continue
+                if not (path.parent / target).resolve().exists():
+                    broken.append(f"{relative} -> {target}")
+            for target in BACKTICK_PATH.findall(text):
+                if "..." in target or not target.startswith(REPOSITORY_ROOTS):
+                    continue
+                if not (project / target).exists():
+                    broken.append(f"{relative} -> {target}")
     failures = _unreadable_failure(unreadable)
     if broken:
         failures.append(
@@ -299,6 +332,33 @@ def _frontmatter_failures(records, unreadable: list[str]) -> list[str]:
     return failures
 
 
+def _native_scan_orphans(
+    project: Path, targets: list[str], relatives: list[str]
+) -> tuple[list[str], list[str]] | None:
+    if (
+        not targets
+        or len(targets) > 128
+        or len(relatives) > 4096
+        or not NativeProbe.available()
+    ):
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-doc-orphan-scan", {
+        "root": str(project.absolute()),
+        "removed": targets,
+        "tracked": relatives,
+    })
+    if (
+        type(reply) is dict
+        and set(reply) == {"orphaned", "unreadable"}
+        and type(reply["orphaned"]) is list
+        and type(reply["unreadable"]) is list
+        and all(type(item) is str and " still references " in item for item in reply["orphaned"])
+        and all(type(item) is str for item in reply["unreadable"])
+    ):
+        return reply["orphaned"], reply["unreadable"]
+    return None
+
+
 def _orphaned_reference_failures(
     project: Path, removed: list[str], tracked: list[str] | None = None
 ) -> list[str]:
@@ -320,17 +380,21 @@ def _orphaned_reference_failures(
         if tracked is not None
         else _markdown_files(project)
     )
-    for source in sources:
-        relative = source.relative_to(project).as_posix()
-        if relative in targets:
-            continue
-        text, error = _read(source)
-        if error is not None:
-            unreadable.append(f"{relative} ({error})")
-            continue
-        for target in targets:
-            if _references(text, source, project, target):
-                orphaned.append(f"{relative} still references {target}")
+    relatives = [source.relative_to(project).as_posix() for source in sources]
+    native = _native_scan_orphans(project, targets, relatives)
+    if native is not None:
+        orphaned, unreadable = native
+    else:
+        for source, relative in zip(sources, relatives):
+            if relative in targets:
+                continue
+            text, error = _read(source)
+            if error is not None:
+                unreadable.append(f"{relative} ({error})")
+                continue
+            for target in targets:
+                if _references(text, source, project, target):
+                    orphaned.append(f"{relative} still references {target}")
     failures = _unreadable_failure(unreadable)
     if orphaned:
         failures.append(

@@ -84,14 +84,13 @@ class ReviewAttestation:
 
         scope = review_scope.strip()
         paths = [str(path).strip() for path in review_paths]
-        run_id, vibeguard = _validate_record_inputs(
-            scope, paths, changed_path_count, preflight, checks
+        run_id, vibeguard, subject, paths_fp, subject_fp = _prepare_record_inputs(
+            scope, paths, changed_path_count, preflight, checks, review_subject
         )
 
         project = project.resolve()
         rules = rules.resolve()
         evidence_path = evidence_path.resolve()
-        subject = _normalize_review_subject(review_subject)
         _verify_subject_scope(project, subject, scope, paths, changed_path_count)
         relative = _project_evidence_relative(project, evidence_path)
         project_git, rules_git = _review_git_states(project, rules, git_records, scope, paths)
@@ -112,9 +111,9 @@ class ReviewAttestation:
             **({"protected_rules_inputs": protected} if protected else {}),
             "review_scope": scope,
             "review_paths": paths,
-            "review_paths_fingerprint": _paths_fingerprint(paths),
+            "review_paths_fingerprint": paths_fp,
             "review_subject": subject,
-            "review_subject_fingerprint": _subject_fingerprint(subject),
+            "review_subject_fingerprint": subject_fp,
             "changed_path_count": changed_path_count,
             "checks": {
                 "review_outcome": "pass",
@@ -581,7 +580,96 @@ def _attestation_bytes(payload: dict[str, Any]) -> bytes:
     ).encode("utf-8")
 
 
+def _prepare_record_inputs(
+    scope: str,
+    paths: list[str],
+    changed_path_count: int,
+    preflight: dict[str, Any],
+    checks: dict[str, Any],
+    review_subject: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any], dict[str, Any], str, str]:
+    native_inputs = _native_validate_record_inputs(
+        scope, paths, changed_path_count, preflight, checks, review_subject
+    )
+    if native_inputs is not None:
+        return native_inputs
+    run_id, vibeguard = _validate_record_inputs(scope, paths, changed_path_count, preflight, checks)
+    subject = _normalize_review_subject(review_subject)
+    return run_id, vibeguard, subject, _paths_fingerprint(paths), _subject_fingerprint(subject)
+
+
+def _native_validate_record_inputs(
+    scope: str,
+    paths: list[str],
+    changed_path_count: int,
+    preflight: dict[str, Any],
+    checks: dict[str, Any],
+    review_subject: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any], dict[str, Any], str, str] | None:
+    if not NativeProbe.available() or len(paths) > 4096 or type(changed_path_count) is not int:
+        return None
+    wf_rc = (checks.get("workflow_validate") or {}).get("returncode")
+    diff_rc = (checks.get("diff_check") or {}).get("returncode")
+    vibeguard = checks.get("vibeguard") or {}
+    vg_rc = vibeguard.get("returncode")
+    if any(v is not None and type(v) is not int for v in (wf_rc, diff_rc, vg_rc)):
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-attestation-inputs", {
+        "scope": scope,
+        "paths": paths,
+        "changed_path_count": changed_path_count,
+        "run_id": str(preflight.get("agent_run_id") or ""),
+        "review_outcome": str(checks.get("review_outcome") or ""),
+        "reported_findings": checks.get("reported_findings") is True,
+        "workflow_validate_rc": wf_rc,
+        "diff_check_rc": diff_rc,
+        "vibeguard_rc": vg_rc,
+        "review_subject": review_subject,
+    })
+    if type(reply) is not dict:
+        return None
+    if set(reply) == {"ok", "error"} and reply["ok"] is False and isinstance(reply["error"], str) and reply["error"].startswith("review attestation "):
+        raise ValueError(reply["error"])
+    expected = {"ok", "run_id", "subject", "review_paths_fingerprint", "review_subject_fingerprint"}
+    if (
+        set(reply) == expected
+        and reply["ok"] is True
+        and isinstance(reply["run_id"], str)
+        and reply["run_id"]
+        and isinstance(reply["subject"], dict)
+        and is_sha256(reply["review_paths_fingerprint"])
+        and is_sha256(reply["review_subject_fingerprint"])
+    ):
+        return (
+            reply["run_id"],
+            vibeguard,
+            reply["subject"],
+            reply["review_paths_fingerprint"],
+            reply["review_subject_fingerprint"],
+        )
+    return None
+
+
+def _native_record_shape_failures(record: dict[str, Any]) -> list[str] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-attestation-shape", {"record": record})
+    if type(reply) is not dict or set(reply) != {"failures"}:
+        return None
+    failures = reply["failures"]
+    if (
+        type(failures) is list
+        and len(failures) <= 1
+        and all(type(item) is str and item.startswith("review hook ") for item in failures)
+    ):
+        return failures
+    return None
+
+
 def _record_shape_failures(record: dict[str, Any]) -> list[str]:
+    native = _native_record_shape_failures(record)
+    if native is not None:
+        return native
     legacy_keys = {
         "schema_version",
         "status",

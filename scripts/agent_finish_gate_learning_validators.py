@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from agent_skill_catalog import NO_SKILL_IDS, normalize_skill_id, parse_skill_ids
+from support.native_probe_transport import NativeProbe
 
 
 RETROSPECTIVE_OUTCOMES = {
@@ -29,6 +30,42 @@ EFFICIENCY_ASSESSMENTS = ("no_waste", "unmeasured", "improvement_needed")
 MEMORY_DECISION_FIELDS = ("memory_decision", "memory_reason", "memory_record")
 
 
+def _probe_learning_rules(
+    evidence: str,
+    *,
+    allowed_skill_ids: set[str] | None,
+    loaded_skill_ids: set[str] | None,
+    contract: str,
+    memory_contract: str,
+    project: Path | None,
+    scope: str,
+    memory_only: bool,
+) -> list[str] | None:
+    if (not NativeProbe.available() or type(contract) is not str or type(memory_contract) is not str
+            or "'" in contract or "'" in memory_contract):
+        return None
+    reply = NativeProbe.request("--completion-probe", "finish-gate-learning-validate", {
+        "evidence": evidence,
+        "allowed_skill_ids": sorted(allowed_skill_ids) if allowed_skill_ids is not None else None,
+        "loaded_skill_ids": sorted(loaded_skill_ids) if loaded_skill_ids is not None else None,
+        "contract": contract,
+        "memory_contract": memory_contract,
+        "has_project": project is not None,
+        "memory_only": memory_only,
+    })
+    if (not isinstance(reply, dict) or set(reply) != {"failures", "memory_store_check"}
+            or not isinstance(reply["failures"], list)
+            or not all(isinstance(item, str) and item for item in reply["failures"])):
+        return None
+    store_ref = reply["memory_store_check"]
+    if store_ref is not None and (type(store_ref) is not str or not re.fullmatch(r"[0-9a-f]{16}:[0-9a-f]{64}", store_ref)):
+        return None
+    failures = list(reply["failures"])
+    if store_ref is not None and project is not None:
+        failures.extend(_verify_stored_memory_record(project, scope, store_ref))
+    return failures
+
+
 def validate_retrospective_check(
     evidence: str,
     *,
@@ -40,6 +77,18 @@ def validate_retrospective_check(
     scope: str = "all",
 ) -> list[str]:
     """Require an explicit skill check and same-closeout gap resolution."""
+    native = _probe_learning_rules(
+        evidence,
+        allowed_skill_ids=allowed_skill_ids,
+        loaded_skill_ids=loaded_skill_ids,
+        contract=contract,
+        memory_contract=memory_contract,
+        project=project,
+        scope=scope,
+        memory_only=False,
+    )
+    if native is not None:
+        return native
 
     text = evidence.strip()
     if not text:
@@ -143,6 +192,18 @@ def retrospective_memory_failures(
     Compact success can omit memory fields. Explicit claims and unknown
     contracts remain checked; causal and skill fields belong to the first gate.
     """
+    native = _probe_learning_rules(
+        text,
+        allowed_skill_ids=None,
+        loaded_skill_ids=None,
+        contract=contract,
+        memory_contract=memory_contract,
+        project=project,
+        scope=scope,
+        memory_only=True,
+    )
+    if native is not None:
+        return native
     outcome = _field(text, "outcome").lower()
     compact_success = contract == "compact_v1" and outcome in _COMPACT_SUCCESS_OUTCOMES
     explicit_memory = any(_field(text, name.replace("_", " ")) for name in MEMORY_DECISION_FIELDS)
@@ -226,7 +287,10 @@ def validate_project_memory_decision(text: str, contract: str, project: Path | N
         return ["memory_record must be absent for not_needed"] if reference else []
     if project is None or not re.fullmatch(r"[0-9a-f]{16}:[0-9a-f]{64}", reference):
         return ["stored memory decision requires this project's memory_record as <id>:<digest>"]
+    return _verify_stored_memory_record(project, scope, reference)
 
+
+def _verify_stored_memory_record(project: Path, scope: str, reference: str) -> list[str]:
     from agent_project_memory import _recall, _source_status, recall_lines, scan_records
 
     try:

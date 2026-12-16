@@ -502,6 +502,44 @@ class ReviewReuseTests(unittest.TestCase):
         self.assertEqual(48, commit_args.max_changed_paths)
         self.assertIn('owner: cli;', commit_args.structure_review_evidence)
 
+    def test_native_capture_and_verify_handoffs_preserve_attestation_guards(self):
+        from support.native_probe_transport import NativeProbe
+
+        source = self.publish()
+        commit_args = self.staged_commit()
+        cached = ReviewReuse.read(source.path)
+        attestation = ReviewReuse.read(ReviewAttestation.path(self.source.evidence))
+        expected_before = source.before
+        with patch.object(NativeProbe, 'available', return_value=True):
+            with patch.object(
+                NativeProbe, 'request', return_value={'snapshot': expected_before},
+            ) as request:
+                reuse = ReviewReuse(commit_args, [], {'kind': 'working-tree'})
+                self.assertEqual(expected_before, reuse.before)
+                self.assertEqual(('--completion-probe', 'review-reuse-capture'), request.call_args.args[:2])
+            with patch.object(
+                NativeProbe,
+                'request',
+                return_value={'reused': cached, 'attestation': attestation},
+            ) as request:
+                loaded = reuse.load()
+                self.assertEqual(cached['checks'], loaded)
+                self.assertEqual(('--completion-probe', 'review-reuse-verify'), request.call_args.args[:2])
+            tampered = dict(attestation, status='FAIL')
+            with patch.object(
+                NativeProbe,
+                'request',
+                return_value={'reused': cached, 'attestation': tampered},
+            ):
+                # Invalid attestation shape from native reply falls back to strict local check
+                self.assertEqual(cached['checks'], reuse.load())
+            with patch.object(
+                NativeProbe,
+                'request',
+                return_value={'reused': None, 'attestation': None},
+            ):
+                self.assertIsNone(reuse.load())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -50,13 +50,41 @@ class UnbornReviewTests(unittest.TestCase):
         canonical = json.dumps(binding, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         expected = hashlib.sha256(canonical.encode("ascii")).hexdigest()
         with patch.object(NativeProbe, "available", return_value=True):
-            with patch.object(NativeProbe, "request", return_value={"sha256": expected}) as request:
+            with patch.object(
+                NativeProbe, "request", return_value={"binding": binding, "digest": expected},
+            ) as request:
                 self.assertEqual(expected, scoped_review_digest(self.project, [name], include_index=True))
-                request.assert_called_once_with("--review-packet-probe", "scoped-input-digest", {
+                request.assert_called_once_with("--completion-probe", "review-scope-binding", {
+                    "project": str(self.project.resolve()),
+                    "paths": [name],
+                    "include_index": True,
+                })
+            with patch.object(
+                NativeProbe,
+                "request",
+                side_effect=lambda proto, op, _payload: {"sha256": expected} if op == "scoped-input-digest" else None,
+            ) as request:
+                self.assertEqual(expected, scoped_review_digest(self.project, [name], include_index=True))
+                request.assert_any_call("--review-packet-probe", "scoped-input-digest", {
                     "canonical": canonical,
                 })
             with patch.object(NativeProbe, "request", return_value={"sha256": "invalid"}):
                 self.assertEqual(expected, scoped_review_digest(self.project, [name], include_index=True))
+
+    def test_unit_matches_uses_native_probe_and_falls_back_on_invalid_reply(self):
+        (self.project / "screen.jsx").write_text("reviewed")
+        self.git("add", "screen.jsx")
+        recorded = scoped_review_binding(self.project, ["screen.jsx"], include_index=True)
+        with patch.object(NativeProbe, "available", return_value=True):
+            with patch.object(NativeProbe, "request", return_value={"matched": True}) as request:
+                self.assertTrue(reviewed_local_unit_matches(self.project, ["screen.jsx"], recorded))
+                request.assert_called_once_with("--completion-probe", "review-scope-unit-matches", {
+                    "project": str(self.project.resolve()),
+                    "paths": ["screen.jsx"],
+                    "recorded": recorded,
+                })
+            with patch.object(NativeProbe, "request", return_value={"matched": "bad"}):
+                self.assertTrue(reviewed_local_unit_matches(self.project, ["screen.jsx"], recorded))
 
     def test_first_commit_invalidates_unborn_binding(self):
         (self.project / "screen.jsx").write_text("reviewed")

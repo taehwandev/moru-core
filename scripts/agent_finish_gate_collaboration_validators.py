@@ -3,6 +3,22 @@
 from __future__ import annotations
 
 from agent_finish_gate_validators import accepted
+from support.native_probe_transport import NativeProbe
+
+
+def _native_validate(validator: str, evidence: str) -> list[str] | None:
+    if not evidence:
+        return []
+    result = NativeProbe.request(
+        "--completion-probe",
+        "finish-gate-evidence",
+        {"validator": validator, "evidence": evidence},
+    )
+    if result is not None and set(result) == {"failures"}:
+        failures = result["failures"]
+        if isinstance(failures, list) and all(isinstance(item, str) for item in failures):
+            return failures
+    return None
 
 
 def _has_concrete_serial_reason(text: str) -> bool:
@@ -39,6 +55,9 @@ SERIAL_REASON_PHRASES = (
 
 
 def validate_multi_agent(evidence: str) -> list[str]:
+    native = _native_validate("multi_agent", evidence)
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []
@@ -140,6 +159,9 @@ def validate_multi_agent(evidence: str) -> list[str]:
 
 
 def validate_multi_agent_roles(evidence: str) -> list[str]:
+    native = _native_validate("multi_agent_roles", evidence)
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []
@@ -151,6 +173,9 @@ def validate_multi_agent_roles(evidence: str) -> list[str]:
 
 
 def validate_multi_agent_write_scopes(evidence: str) -> list[str]:
+    native = _native_validate("multi_agent_write_scopes", evidence)
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []
@@ -164,6 +189,9 @@ def validate_multi_agent_write_scopes(evidence: str) -> list[str]:
 
 
 def validate_multi_agent_briefs(evidence: str) -> list[str]:
+    native = _native_validate("multi_agent_briefs", evidence)
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []
@@ -186,6 +214,9 @@ def validate_multi_agent_briefs(evidence: str) -> list[str]:
 
 
 def validate_multi_agent_integration_review(evidence: str) -> list[str]:
+    native = _native_validate("multi_agent_integration_review", evidence)
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []
@@ -200,6 +231,9 @@ def validate_multi_agent_integration_review(evidence: str) -> list[str]:
 
 
 def validate_workspace_scope_checkpoint(evidence: str) -> list[str]:
+    native = _native_validate("workspace_scope_checkpoint", evidence)
+    if native is not None:
+        return native
     text = evidence.lower()
     if not text:
         return []

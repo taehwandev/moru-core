@@ -108,6 +108,28 @@ class ContractTests(unittest.TestCase):
             packet = ReviewPacket.build(self.root, ['app.py'])
         self.assertTrue(any(o['reason'] == 'explicit_context_required' for o in packet['omissions']))
 
+    def test_native_contracts_plan_handoff_and_fallback(self):
+        self.write('api.py', 'LIMIT = 7\n')
+        fixture.git(self.root, 'add', 'api.py')
+        fixture.git(self.root, 'commit', '-qm', 'local api')
+        self.write('app.py', 'from api import LIMIT\ndef run():\n    return LIMIT\n')
+        plan_reply = {
+            'actions': [{'kind': 'imported', 'path': 'api.py', 'symbol': 'LIMIT'}],
+            'omissions': [],
+            'sensitive': {},
+        }
+        with (
+            patch.object(fixture.NativeProbe, 'available', return_value=True),
+            patch.object(
+                fixture.NativeProbe,
+                'request',
+                side_effect=lambda _, op, payload: plan_reply if op == 'review-packet-contracts-plan' else None,
+            ) as request,
+        ):
+            packet = ReviewPacket.build(self.root, ['app.py'])
+        self.assertTrue(any(c['symbol'] == 'LIMIT' and c['path'] == 'api.py' for c in packet['contracts']))
+        self.assertTrue(any(call.args[:2] == ('--completion-probe', 'review-packet-contracts-plan') for call in request.call_args_list))
+
 
 if __name__ == '__main__':
     unittest.main()
