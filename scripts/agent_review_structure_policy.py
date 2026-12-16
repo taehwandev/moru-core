@@ -1,7 +1,7 @@
 """Repo-configured structural path exclusion, creative opt-in, and limit resolution.
 
 owner: structure review path exclusion and repo limit policy resolution
-allowed imports: standard library, agent_structure_imports, agent_structure_rule_config
+allowed imports: standard library, agent_structure_imports, agent_structure_rule_config, support.native_probe_transport
 forbidden imports: lifecycle writers, git mutations, review hook emitters
 callers/tests: scripts/agent_review_structure.py, scripts/agent_review_hook.py; tests/test_agent_structure_limits_config.py
 verification: code extensions are never excluded by exclude_paths and opt-in policies apply only from committed review base
@@ -21,6 +21,7 @@ from agent_structure_rule_config import (
     is_forbidden_creative_pattern,
     load_structure_limits_config,
 )
+from support.native_probe_transport import NativeProbe
 
 CommandRunner = Callable[[list[str], Path], dict[str, Any]]
 
@@ -79,6 +80,109 @@ def is_creative_source_path(
         return False
     candidate = path if isinstance(path, Path) else Path(path)
     return matches_any(candidate.as_posix(), safe_patterns)
+
+
+_POLICY_KEYS = frozenset({
+    "max_file_lines", "max_block_lines", "max_added_lines",
+    "public_owner_limit", "visible_owner_limit", "new_file_pressure_limit",
+    "exclude_paths", "creative_paths", "exclude_blender_scripts",
+    "repo_configured_limits", "relaxed_keys", "config_base_ref",
+    "config_base_label", "config_base_fallback", "warnings",
+})
+
+
+def classify_review_paths_batch(
+    *,
+    exclude_check_paths: list[str] | None = None,
+    creative_check_paths: list[str] | None = None,
+    review_files: list[dict[str, Any]] | None = None,
+    exclude_paths: list[str] | tuple[str, ...] = (),
+    creative_paths: list[str] | tuple[str, ...] = (),
+    exclude_blender_scripts: bool = False,
+) -> dict[str, Any] | None:
+    """Batch exclusion, creative-path, and review-file threshold decisions in Rust."""
+    if not NativeProbe.available():
+        return None
+    payload: dict[str, Any] = {
+        "exclude_paths": list(exclude_paths),
+        "creative_paths": list(creative_paths),
+        "exclude_blender_scripts": bool(exclude_blender_scripts),
+    }
+    if exclude_check_paths is not None:
+        payload["exclude_check_paths"] = exclude_check_paths
+    if creative_check_paths is not None:
+        payload["creative_check_paths"] = creative_check_paths
+    if review_files is not None:
+        payload["review_files"] = review_files
+    reply = NativeProbe.request("--completion-probe", "review-structure-path-batch", payload)
+    if not isinstance(reply, dict):
+        return None
+    if exclude_check_paths is not None:
+        flags = reply.get("excluded")
+        if not (isinstance(flags, list) and len(flags) == len(exclude_check_paths)
+                and all(type(flag) is bool for flag in flags)):
+            return None
+    if creative_check_paths is not None:
+        flags = reply.get("creative")
+        if not (isinstance(flags, list) and len(flags) == len(creative_check_paths)
+                and all(type(flag) is bool for flag in flags)):
+            return None
+    if review_files is not None:
+        entries = reply.get("structure_review_files")
+        if not (isinstance(entries, list) and all(
+            isinstance(item, dict) and set(item) == {"path", "line_count", "limit", "added_lines"}
+            and isinstance(item["path"], str)
+            and all(type(item[k]) is int for k in ("line_count", "limit", "added_lines"))
+            for item in entries
+        )):
+            return None
+    return reply
+
+
+def _native_resolve_policy(
+    cfg: dict[str, Any],
+    *,
+    max_file_lines: int,
+    max_block_lines: int,
+    max_added_lines: int,
+    default_file_lines: int,
+    default_block_lines: int,
+    default_added_lines: int,
+    default_public_owners: int,
+    default_visible_owners: int,
+    default_new_file_pressure: int,
+) -> dict[str, Any] | None:
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-structure-policy-resolve", {
+        "cfg": cfg,
+        "max_file_lines": max_file_lines,
+        "max_block_lines": max_block_lines,
+        "max_added_lines": max_added_lines,
+        "default_file_lines": default_file_lines,
+        "default_block_lines": default_block_lines,
+        "default_added_lines": default_added_lines,
+        "default_public_owners": default_public_owners,
+        "default_visible_owners": default_visible_owners,
+        "default_new_file_pressure": default_new_file_pressure,
+    })
+    if not isinstance(reply, dict) or set(reply) != _POLICY_KEYS:
+        return None
+    if not all(type(reply[k]) is int for k in (
+        "max_file_lines", "max_block_lines", "max_added_lines",
+        "public_owner_limit", "visible_owner_limit", "new_file_pressure_limit",
+    )):
+        return None
+    if not all(type(reply[k]) is bool for k in ("exclude_blender_scripts", "config_base_fallback")):
+        return None
+    if not all(isinstance(reply[k], str) for k in ("config_base_ref", "config_base_label")):
+        return None
+    if not all(isinstance(reply[k], list) and all(isinstance(item, str) for item in reply[k])
+               for k in ("exclude_paths", "creative_paths", "relaxed_keys", "warnings")):
+        return None
+    if not isinstance(reply["repo_configured_limits"], dict):
+        return None
+    return reply
 
 
 def _relaxed_config_keys(
@@ -151,6 +255,20 @@ def resolve_repo_structure_policy(
         head_ref=head_ref,
         run_command=run_command,
     )
+    native_policy = _native_resolve_policy(
+        cfg,
+        max_file_lines=max_file_lines,
+        max_block_lines=max_block_lines,
+        max_added_lines=max_added_lines,
+        default_file_lines=default_file_lines,
+        default_block_lines=default_block_lines,
+        default_added_lines=default_added_lines,
+        default_public_owners=default_public_owners,
+        default_visible_owners=default_visible_owners,
+        default_new_file_pressure=default_new_file_pressure,
+    )
+    if native_policy is not None:
+        return native_policy, failures
     limits = cfg["limits"]
     eff_file = (
         limits["max_source_file_lines"]

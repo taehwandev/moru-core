@@ -47,6 +47,20 @@ def _bound(project, rules, path):
         evidence_binding_key(project, path))
     if not run:
         raise _ReceiptError('unregistered_verification_run')
+    ledger_path = gate_evidence_path_for_preflight(path)
+    native_bound = _native_bound_preflight(project, rules, state, path, ledger_path, run)
+    if native_bound is not None:
+        preflight, preflight_sha, ledger_sha = native_bound
+        route = preflight.get('route') or {}
+        if run.get('route_fingerprint') != route_fingerprint(route):
+            raise _ReceiptError('invalid_verification_binding')
+        _, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=path)
+        if diagnostics.get('warnings'):
+            raise _ReceiptError('invalid_gate_ledger_binding')
+        ledger = read_gate_evidence_ledger(ledger_path)
+        if not _native_verify_unchanged(path, ledger_path, preflight_sha, ledger_sha):
+            raise _ReceiptError('verification_changed_during_read')
+        return preflight, [r for r in ledger.get('entries', []) if isinstance(r, dict)]
     raw = _bounded(path, 1024 * 1024)
     preflight = json.loads(raw)
     if not isinstance(preflight, dict) or not isinstance(preflight.get('rules'), str):
@@ -61,7 +75,6 @@ def _bound(project, rules, path):
             or not isinstance(session, dict) or not session.get('runtime') or not session.get('session_id')
             or session.get('resume_generation', 0) != run.get('resume_generation', 0)):
         raise _ReceiptError('invalid_verification_binding')
-    ledger_path = gate_evidence_path_for_preflight(path)
     ledger_raw = _bounded(ledger_path, 8 * 1024 * 1024)
     _, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=path)
     if diagnostics.get('warnings'):
@@ -71,6 +84,54 @@ def _bound(project, rules, path):
             or raw != _bounded(path, 1024 * 1024)):
         raise _ReceiptError('verification_changed_during_read')
     return preflight, [r for r in ledger.get('entries', []) if isinstance(r, dict)]
+
+
+def _native_bound_preflight(project, rules, state, path, ledger_path, run):
+    if not NativeProbe.available():
+        return None
+    reply = NativeProbe.request('--completion-probe', 'verification-receipt-binding', {
+        'mode': 'bound_preflight',
+        'project': str(project),
+        'rules': str(rules) if rules is not None else None,
+        'state_dir': str(state),
+        'evidence_path': str(path),
+        'ledger_path': str(ledger_path),
+        'run': run,
+    })
+    if not isinstance(reply, dict) or type(reply.get('ok')) is not bool:
+        return None
+    if reply['ok'] is False:
+        reason = reply.get('reason')
+        if isinstance(reason, str) and reason:
+            raise _ReceiptError(reason)
+        return None
+    preflight = reply.get('preflight')
+    preflight_sha = reply.get('preflight_sha256')
+    ledger_sha = reply.get('ledger_sha256')
+    if (isinstance(preflight, dict) and isinstance(preflight_sha, str) and len(preflight_sha) == 64
+            and isinstance(ledger_sha, str) and len(ledger_sha) == 64):
+        return preflight, preflight_sha, ledger_sha
+    return None
+
+
+def _native_verify_unchanged(path, ledger_path, preflight_sha, ledger_sha):
+    reply = NativeProbe.request('--completion-probe', 'verification-receipt-binding', {
+        'mode': 'verify_unchanged',
+        'evidence_path': str(path),
+        'ledger_path': str(ledger_path),
+        'preflight_sha256': preflight_sha,
+        'ledger_sha256': ledger_sha,
+    })
+    if isinstance(reply, dict) and type(reply.get('ok')) is bool:
+        if reply['ok'] is True:
+            return True
+        if reply.get('reason') == 'verification_changed_during_read':
+            return False
+        if isinstance(reply.get('reason'), str) and reply['reason']:
+            raise _ReceiptError(reply['reason'])
+    # Fall back to bounded Python canonical hash check when native declines.
+    return (hashlib.sha256(_bounded(ledger_path, 8 * 1024 * 1024)).hexdigest() == ledger_sha
+            and hashlib.sha256(_bounded(path, 1024 * 1024)).hexdigest() == preflight_sha)
 
 
 def _ids(value):
@@ -329,11 +390,25 @@ def _review_fact(reader, evidence, file_path):
     reviews = [r for r in rows if r.get('gate') == 'review hook']
     if not reviews or reviews[-1].get('status') != 'SUCCESS':
         raise _ReceiptError('missing_source_review')
-    record = json.loads(_bounded(ReviewAttestation.path(Path(evidence)), 4 * 1024 * 1024))
-    # A source review only closes a finding on a file it explicitly covered.
-    if (not str(record.get('review_scope', '')).startswith('pathspec:')
-            or file_path not in record.get('review_paths', [])):
-        raise _ReceiptError('missing_review_file_coverage')
+    att_path = ReviewAttestation.path(Path(evidence))
+    record = None
+    if NativeProbe.available():
+        reply = NativeProbe.request('--completion-probe', 'verification-receipt-binding', {
+            'mode': 'review_attestation_read',
+            'attestation_path': str(att_path),
+            'file_path': file_path,
+        })
+        if isinstance(reply, dict) and type(reply.get('ok')) is bool:
+            if reply['ok'] is False and isinstance(reply.get('reason'), str) and reply['reason']:
+                raise _ReceiptError(reply['reason'])
+            if reply['ok'] is True and isinstance(reply.get('record'), dict):
+                record = reply['record']
+    if record is None:
+        record = json.loads(_bounded(att_path, 4 * 1024 * 1024))
+        # A source review only closes a finding on a file it explicitly covered.
+        if (not str(record.get('review_scope', '')).startswith('pathspec:')
+                or file_path not in record.get('review_paths', [])):
+            raise _ReceiptError('missing_review_file_coverage')
     failures = ReviewAttestation.failures(project=reader.project, rules=Path(preflight['rules']),
         evidence_path=Path(evidence), route=preflight['route'],
         ledger_fields=reviews[-1].get('fields') or {}, ledger_source=reviews[-1].get('source', ''),

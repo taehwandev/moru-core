@@ -473,12 +473,59 @@ def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return done.stdout
 
 
+def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, Any]) -> bool:
+    """Bind both Control branch formats to the registered request checkout."""
+    request = work.name.removeprefix("hq-")
+    if (not work.name.startswith("hq-subreq-") or not _ID_RE.fullmatch(request)
+            or record.get("reqId", request) != request):
+        return False
+    owner = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+    if branch != f"hq/{request}" and not re.fullmatch(rf"{owner}/feat/hq-{re.escape(request)}", branch):
+        return False
+    listing = _git(root, "worktree", "list", "--porcelain", "-z")
+    for block in listing.split(b"\0\0"):
+        fields = block.split(b"\0")
+        if fields[0] == b"worktree " + os.fsencode(work):
+            return (b"branch refs/heads/" + branch.encode() in fields
+                    and not any(field.startswith((b"locked", b"prunable")) for field in fields))
+    return False
+
+
+def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes) -> bool:
+    """Retain unmerged commits and live work. Only undo the exact transferred patch."""
+    try:
+        from agent_repository_checkouts import checkout_removal_hazard
+    except ImportError:
+        return False
+    if (_git(work, "rev-parse", "HEAD").decode().strip() != base
+            or checkout_removal_hazard(work, count_changes=False)):
+        return False
+    metadata = work / ".moru"
+    if metadata.is_symlink() or (metadata.exists() and not metadata.is_dir()):
+        return False
+    if (_git(work, "ls-files", "--", ".moru")
+            or _git(work, "ls-files", "--others", "--", ".", ":(exclude).moru")):
+        return False
+    if patch:
+        if _git(work, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru") != patch:
+            return False
+        _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
+    if _git(work, "status", "--porcelain", "--ignored", "--", ".", ":(exclude).moru").strip():
+        return False
+    if metadata.exists():
+        archive = _safe_dir(root / ".moru" / "cleanup-archives") / f"{work.name}-{uuid.uuid4().hex}"
+        metadata.rename(archive)
+    _git(root, "worktree", "remove", str(work))
+    _git(root, "branch", "-d", branch)
+    return True
+
+
 def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, Any]:
     """Bring a finished worktree sub run's changes into the project folder, uncommitted, like an edit made there.
 
     The sub run's commits and its uncommitted edits (outside `.moru/`) are applied as one patch; nothing is committed in
     the project. A patch that does not apply cleanly changes nothing and is reported. With `remove`, the sub run's
-    worktree and its hq/ branch are removed once the patch applied.
+    checkout is retired after successful transfer if its commits are merged and runs settled.
     """
     status = run_status(project, run_id)
     if status.get("state") != "done":
@@ -491,10 +538,15 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     worktrees = (target_root / ".moru" / "worktrees").resolve()
     work_dir = Path(str((record or {}).get("workDir") or "")).resolve() if record and record.get("workDir") else None
     branch = str((record or {}).get("branch") or "")
-    if work_dir is None or work_dir.parent != worktrees or not work_dir.is_dir() or not branch.startswith("hq/"):
+    if (work_dir is None or work_dir.parent != worktrees or not work_dir.is_dir()
+            or not _hq_checkout_matches(target_root, work_dir, branch, record)):
         raise ValueError(f"run {run_id} has no worktree to land (a readonly or shared run edits nothing apart)")
     base = _git(target_root, "merge-base", "HEAD", branch).decode().strip()
-    _git(work_dir, "add", "-A", "--", ".", ":(exclude).moru")
+    paths = _git(work_dir, "ls-files", "-z", "--modified", "--others", "--exclude-standard",
+                 "--", ".", ":(exclude).moru")
+    if paths:
+        _git(work_dir, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-",
+             "--pathspec-file-nul", stdin=paths)
     patch = _git(work_dir, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru")
     files = [line for line in _git(work_dir, "diff", "--cached", "--name-status", base, "--", ".",
                                    ":(exclude).moru").decode().splitlines() if line.strip()]
@@ -506,9 +558,11 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
                                f"({error})") from None
     removed = False
     if remove:
-        _git(target_root, "worktree", "remove", "--force", str(work_dir))
-        _git(target_root, "branch", "-D", branch)
-        removed = True
+        try:
+            removed = _retire_landed_checkout(target_root, work_dir, branch, base, patch)
+        except (OSError, RuntimeError):
+            # Transfer succeeded. A cleanup refusal must never prompt a second apply.
+            removed = False
     return {"runId": run_id, "landed": bool(patch.strip()), "files": files, "worktreeRemoved": removed}
 
 
