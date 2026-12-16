@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,7 +14,14 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from agent_finish_gate_doc_test_validators import validate_tests
-from agent_finish_gate_validators import validate_platform_selection_evidence
+from agent_finish_gate_skip_policy import validate_required_gate_not_skipped
+from agent_finish_gate_validators import (
+    validate_platform_selection_evidence,
+    validate_prd_draft_evidence,
+    validate_product_reentry_evidence,
+    validate_review_readiness_evidence,
+)
+from support.native_probe_transport import NativeProbe
 
 
 class PlatformSelectionEvidenceValidatorTests(unittest.TestCase):
@@ -33,6 +41,31 @@ class PlatformSelectionEvidenceValidatorTests(unittest.TestCase):
         )
 
         self.assertEqual([], validate_platform_selection_evidence(evidence))
+
+    def test_guard_validators_dispatch_native_and_reject_malformed_replies(self) -> None:
+        cases = (
+            ("skip", lambda: validate_required_gate_not_skipped("review", "skipped because busy", {"tests"}),
+             {"kind": "skip", "gate": "review", "evidence": "skipped because busy", "skip_allowed_gates": ["tests"]}),
+            ("prd_draft", lambda: validate_prd_draft_evidence("drafted notes only"),
+             {"kind": "prd_draft", "evidence": "drafted notes only"}),
+            ("product_reentry", lambda: validate_product_reentry_evidence("build the roadmap"),
+             {"kind": "product_reentry", "evidence": "build the roadmap"}),
+            ("platform_selection", lambda: validate_platform_selection_evidence("python only"),
+             {"kind": "platform_selection", "evidence": "python only"}),
+            ("review_readiness", lambda: validate_review_readiness_evidence("looks fine"),
+             {"kind": "review_readiness", "evidence": "looks fine"}),
+        )
+        for name, call, expected_payload in cases:
+            with self.subTest(name=name):
+                with (
+                    patch.object(NativeProbe, "available", return_value=True),
+                    patch.object(NativeProbe, "request", return_value={"failures": ["native"]}) as probe,
+                ):
+                    self.assertEqual(["native"], call())
+                    probe.assert_called_once_with("--completion-probe", "finish-gate-guard-validate", expected_payload)
+                    for malformed in (None, {"failures": [True]}, {"failures": [""]}, {"bad": []}):
+                        probe.return_value = malformed
+                        self.assertTrue(call())
 
 
 class TestsEvidenceValidatorTests(unittest.TestCase):
