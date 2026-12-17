@@ -67,6 +67,7 @@ EFFECTS = ("read", "local_write", "git_write", "external_write", "destructive")
 _EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
 DONE_STATES = ("done", "failed")
 MAX_SUMMARY_CHARS = 4000
+UNMERGED_CHECKOUT = "branch has commits not merged into the project HEAD"
 # agy and grok run with every tool auto-approved, so an HQ-started run never starts one.
 BYPASS_RUNTIMES = ("agy", "grok")
 HQ_RUN_ENV = ("MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID")
@@ -684,17 +685,24 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
         target_root = Path(str(record.get("targetRepo") or project)).resolve()
         work_dir = Path(str(record["workDir"])).resolve()
         branch = str(record.get("branch") or "")
-        if (work_dir.parent != (target_root / ".moru" / "worktrees").resolve() or not work_dir.is_dir()
-                or not _hq_checkout_matches(target_root, work_dir, branch, record)):
-            return kept("no worktree")
+        if work_dir.parent != (target_root / ".moru" / "worktrees").resolve() or not branch:
+            return kept("invalid checkout identity")
+        if not work_dir.exists() and not _git(target_root, "branch", "--list", "--", branch):
+            listing = _git(target_root, "worktree", "list", "--porcelain", "-z")
+            if b"worktree " + os.fsencode(work_dir) not in listing.split(b"\0"):
+                return kept("already removed")
+        if not work_dir.is_dir() or not _hq_checkout_matches(target_root, work_dir, branch, record):
+            return kept("locked, mismatched or partially removed checkout")
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
-        try:
-            _git(target_root, "merge-base", "--is-ancestor", head, "HEAD")
-        except RuntimeError:
-            return kept("branch has commits not merged into the project HEAD")
+        ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", head, "HEAD"],
+                                  cwd=target_root, capture_output=True, timeout=60)
+        if ancestry.returncode == 1:
+            return kept(UNMERGED_CHECKOUT)
+        if ancestry.returncode != 0:
+            return kept("checkout ancestry verification failed")
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_ended=True)
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
         return kept(str(error)[:200])
 
 
@@ -835,9 +843,61 @@ def _unfinished_runs(project: Path, runs: list[str]) -> list[str]:
     return left
 
 
+def _keep_reasons(options: tuple[str, ...], runs: list[str]) -> dict[str, str]:
+    reasons = {}
+    for option in options:
+        run, _, reason = option.partition(":")
+        reason = " ".join(reason.split())
+        if run not in runs or run.startswith("subreq-") or not reason or run in reasons:
+            raise ValueError("--keep-checkout requires a unique RUN_ID:REASON for a sub run of this request")
+        reasons[run] = reason[:300]
+    return reasons
+
+
+def _recorded_keep_reasons(receipt: dict[str, Any]) -> dict[str, str]:
+    rows = receipt.get("checkouts")
+    return {row["runId"]: row["keepReason"] for row in rows
+            if isinstance(row, dict) and _id_or_none(row.get("runId"))
+            and isinstance(row.get("keepReason"), str) and row["keepReason"]} if isinstance(rows, list) else {}
+
+
+def _checkout_keep_reason(project: Path, run_id: str) -> str | None:
+    chain = set(run_chain(project, run_id))
+    folder = _hq(project) / "lead-inbox"
+    if folder.is_symlink():
+        return None
+    for path in sorted(folder.glob("*.done.json")):
+        receipt = _read(path) or {}
+        if receipt.get("state") == "done":
+            for run, reason in _recorded_keep_reasons(receipt).items():
+                if run in chain or run_id in run_chain(project, run):
+                    return reason
+    return None
+
+
+def _closeout_checkouts(project: Path, runs: list[str], reasons: dict[str, str],
+                        state: str) -> list[dict[str, Any]]:
+    cleanup = []
+    pending = []
+    registered = {row.get("runId") for row in map(_read, _processed_requests(_hq(project) / "sub-requests"))
+                  if row and _id_or_none(row.get("runId")) and row.get("workDir")}
+    for run in runs:
+        row = retire_finished_checkout(project, run)
+        if row.get("kept") == UNMERGED_CHECKOUT and run in reasons:
+            row.update(kept=reasons[run], keepReason=reasons[run])
+        elif (not row["worktreeRemoved"] and row["kept"] not in ("no worktree", "already removed")
+              and registered.intersection(run_chain(project, run))):
+            pending.append(f"{run} ({row['kept']})")
+        cleanup.append(row)
+    if state == "done" and pending:
+        raise ValueError("checkout cleanup pending: " + ", ".join(pending)
+                         + ". Resolve the reported condition or use --keep-checkout RUN_ID:REASON for unmerged commits.")
+    return cleanup
+
+
 def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: str = "done",
                     handed_to: tuple[str, ...] = (), direct: str | None = None,
-                    accept_unfinished: str | None = None) -> dict[str, Any]:
+                    accept_unfinished: str | None = None, keep_checkouts: tuple[str, ...] = ()) -> dict[str, Any]:
     """Close one lead inbox request with its outcome for Moru Control to relay.
 
     A lead directs; it does not do the work itself. A request closes as done only when its work went to a sub run (see
@@ -901,8 +961,15 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         record["direct"] = reason
     if unfinished:
         record["unfinished"] = {"runs": unfinished, "accepted": accepted}
-    _write_atomic(_hq(project) / "lead-inbox" / f"{item_id}.done.json", record)
-    cleanup = [retire_finished_checkout(project, run) for run in runs]
+    receipt_path = _hq(project) / "lead-inbox" / f"{item_id}.done.json"
+    if keep_checkouts and state != "done":
+        raise ValueError("--keep-checkout requires --state done")
+    prior = _read(receipt_path) or {}
+    kept = _recorded_keep_reasons(prior) if prior.get("state") == "done" else {}
+    cleanup = _closeout_checkouts(project, runs, {**kept, **_keep_reasons(keep_checkouts, runs)}, state)
+    if cleanup:
+        record["checkouts"] = cleanup
+    _write_atomic(receipt_path, record)
     return {"id": item_id, "done": True, "state": state, **({"checkouts": cleanup} if cleanup else {}),
             **({"delegation": record["delegation"]}
                                                              if "delegation" in record else {}),
@@ -1022,6 +1089,8 @@ def _build_parser() -> argparse.ArgumentParser:
     done.add_argument("--direct", help="the answer, for a request that needed no change (changes go to sub runs)")
     done.add_argument("--accept-unfinished", metavar="REASON",
                       help="close as done although a sub run has not delivered, and say why (the CEO Room shows it)")
+    done.add_argument("--keep-checkout", action="append", default=[], metavar="RUN_ID:REASON",
+                      help="record why this finished run's unmerged checkout is kept (repeatable)")
     return parser
 
 
@@ -1067,6 +1136,9 @@ def main(argv: list[str] | None = None) -> int:
             elif kind == "request" and result.get("state") == "pending":
                 result = {**result, **_queued_status(_hq(project) / "sub-requests", key)}
             if isinstance(result, dict):
+                run = _id_or_none(result.get("runId"))
+                if run and (kept := _checkout_keep_reason(project, run)):
+                    result["kept"] = kept
                 mark_result_read(project, result)
         elif args.action == "delegate":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
@@ -1089,6 +1161,8 @@ def main(argv: list[str] | None = None) -> int:
             result = land_run(project, args.run_id, remove=not args.keep_worktree)
         elif args.action == "retire":
             result = retire_finished_checkout(project, args.run_id)
+            if result.get("kept") == UNMERGED_CHECKOUT and (kept := _checkout_keep_reason(project, args.run_id)):
+                result.update(kept=kept, keepReason=kept)
         elif args.action == "stop":
             result = (stop_shell_run(project, args.run_id, args.shell_run) if args.shell_run is not None
                       else stop_run(project, args.run_id))
@@ -1109,7 +1183,8 @@ def main(argv: list[str] | None = None) -> int:
                 text = args.summary or ""
             result = mark_inbox_done(project, args.id, summary=text, state=args.state,
                                      handed_to=tuple(args.handed_to), direct=args.direct,
-                                     accept_unfinished=args.accept_unfinished)
+                                     accept_unfinished=args.accept_unfinished,
+                                     keep_checkouts=tuple(args.keep_checkout))
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub run {args.action} failed: {error}", file=sys.stderr)
         return 1

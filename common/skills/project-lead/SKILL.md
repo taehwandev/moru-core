@@ -162,6 +162,10 @@ its sub run sessions stay open until they have been idle for an extended period.
   ```
   - A question answered without any change closes with `--direct "<the answer in one line>"`
     (shown verbatim in the CEO Room); work that changes anything always goes to a sub run.
+  - If verification is complete and a checkout still has unmerged commits,
+    use `--keep-checkout "<RUN_ID>:<reason>"` to close the request as done
+    while preserving that checkout. Repeat the option for each run to keep.
+    The request receipt, run status, and retirement output show the reason.
   - If blocked, close with `--state failed --summary "<reason>"`.
   - A result flagged `⚠️` as unfinished (the run ended without a verified Moru
     finish) is not delivered work: follow up the remaining step and close the

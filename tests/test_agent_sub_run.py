@@ -390,6 +390,65 @@ class SubRunTests(unittest.TestCase):
         self.git(work, "checkout", "--", "README.md")
         return work
 
+    def write_json(self, path, data):
+        target = self.hq / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data))
+
+    def test_inbox_done_keeps_only_named_unmerged_checkouts_and_records_reason(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(branch=branch)
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "review", "--allow-empty")
+        tip = self.git(work, "rev-parse", "HEAD")
+        merged = work.with_name("hq-subreq-10")
+        merged_branch = "tester/feat/hq-subreq-10"
+        self.git(self.project, "worktree", "add", "-qb", merged_branch, str(merged), "HEAD")
+        self.write_json("lead-inbox/leadreq-1.json", {"id": "leadreq-1"})
+        for number, checkout, ref in ((9, work, branch), (10, merged, merged_branch)):
+            run = f"hqrun-{number}"
+            self.write_json(f"sub-requests/subreq-{number}.processed.json",
+                            {"runId": run, "inboxId": "leadreq-1", "workDir": str(checkout), "branch": ref})
+            self.write_json(f"runs/{run}/status.json", {"runId": run, "state": "done"})
+        receipt = self.hq / "lead-inbox/leadreq-1.done.json"
+        with self.assertRaisesRegex(ValueError, "checkout cleanup pending: hqrun-9"):
+            sub.mark_inbox_done(self.project, "leadreq-1")
+        self.assertFalse(receipt.exists())
+        self.assertTrue(work.is_dir())
+        self.assertFalse(merged.exists())
+
+        self.git(self.project, "worktree", "add", "-qb", merged_branch, str(merged), "HEAD")
+        with self.assertRaisesRegex(ValueError, "unique RUN_ID:REASON"):
+            sub.mark_inbox_done(self.project, "leadreq-1", keep_checkouts=("foreign-run: reason",))
+        self.assertTrue(merged.is_dir())
+
+        prefix = ["--project", str(self.project)]
+        reason = "review posted: preserve proof"
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, sub.main(prefix + ["inbox-done", "--id", "leadreq-1",
+                                                  "--keep-checkout", "hqrun-9:" + reason,
+                                                  "--keep-checkout", "hqrun-10: merged case"]))
+        result = json.loads(output.getvalue())
+        self.assertEqual("done", result["state"])
+        self.assertEqual(result["checkouts"], json.loads(receipt.read_text())["checkouts"])
+        rows = {row["runId"]: row for row in result["checkouts"]}
+        self.assertEqual(reason, rows["hqrun-9"]["kept"])
+        self.assertTrue(rows["hqrun-10"]["worktreeRemoved"])
+        self.assertEqual(tip, self.git(work, "rev-parse", "HEAD"))
+        self.assertFalse(merged.exists())
+        self.assertFalse(self.git(self.project, "branch", "--list", merged_branch))
+        for args in (["status", "--run", "hqrun-9"], ["retire", "--run", "hqrun-9"]):
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(0, sub.main(prefix + args))
+            self.assertEqual(reason, json.loads(output.getvalue())["kept"])
+
+    def test_keep_checkout_does_not_accept_open_run(self):
+        self.retire_setup(state="running")
+        self.write_json("lead-inbox/leadreq-1.json", {"id": "leadreq-1"})
+        path = self.hq / "sub-requests/subreq-9.processed.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "inboxId": "leadreq-1"}))
+        with self.assertRaisesRegex(ValueError, "have not delivered yet"):
+            sub.mark_inbox_done(self.project, "leadreq-1", keep_checkouts=("hqrun-9: preserve",))
+
     def test_retire_removes_a_finished_unchanged_worktree_and_its_branch(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(branch=branch)
@@ -666,12 +725,12 @@ class SubRunTests(unittest.TestCase):
         empty = handoff.wait_for(self.project, "leadreq-empty", timeout=60, sleep=lambda _: self.fail("no wait"))
         self.assertEqual((False, "nothing was handed out for this request yet"), (empty["finished"], empty["note"]))
 
-    def _finished_sub_run(self, *, session="lab-1", state="done", origin="lead_sub", **extra):
+    def _finished_sub_run(self, *, session="lab-1", state="done", origin="lead_sub", work_dir="/w", **extra):
         folder = self.hq / "sub-requests"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "subreq-first.processed.json").write_text(json.dumps(
             {"reqId": "subreq-first", "runtime": "codex", "isolation": "worktree", "inboxId": "leadreq-h",
-             "runId": "hqrun-a", "workDir": "/w", "branch": "hq/subreq-first"}))
+             "runId": "hqrun-a", "workDir": work_dir, "branch": "hq/subreq-first"}))
         (self.hq / "runs" / "hqrun-a").mkdir(parents=True, exist_ok=True)
         (self.hq / "runs" / "hqrun-a" / "status.json").write_text(json.dumps(
             {"runId": "hqrun-a", "runtime": "codex", "state": state, "origin": origin, "sessionId": session, **extra}))
@@ -708,7 +767,7 @@ class SubRunTests(unittest.TestCase):
 
     def test_inbox_done_refuses_done_while_a_sub_run_has_not_delivered(self):
         inbox = self.inbox_item()
-        self._finished_sub_run(closeout="unverified")
+        self._finished_sub_run(work_dir=None, closeout="unverified")
         with self.assertRaisesRegex(ValueError, r"hqrun-a \(unverified\).*followup --run"):
             sub.mark_inbox_done(self.project, "leadreq-h", summary="반영했습니다")
         self.assertFalse((inbox / "leadreq-h.done.json").exists())
@@ -726,14 +785,14 @@ class SubRunTests(unittest.TestCase):
 
     def test_inbox_done_closes_a_verified_or_read_only_run_and_waits_for_a_running_one(self):
         inbox = self.inbox_item()
-        self._finished_sub_run(closeout="finished")
+        self._finished_sub_run(work_dir=None, closeout="finished")
         sub.mark_inbox_done(self.project, "leadreq-h", summary="끝")
         self.assertNotIn("unfinished", json.loads((inbox / "leadreq-h.done.json").read_text()))
         (inbox / "leadreq-h.done.json").unlink()
-        self._finished_sub_run(state="running")
+        self._finished_sub_run(work_dir=None, state="running")
         with self.assertRaisesRegex(ValueError, r"hqrun-a \(running\)"):
             sub.mark_inbox_done(self.project, "leadreq-h", summary="끝")
-        folder = self._finished_sub_run(closeout="unverified")
+        folder = self._finished_sub_run(work_dir=None, closeout="unverified")
         record = json.loads((folder / "subreq-first.processed.json").read_text())
         (folder / "subreq-first.processed.json").write_text(json.dumps({**record, "isolation": "readonly"}))
         sub.mark_inbox_done(self.project, "leadreq-h", summary="조회 결과")
