@@ -405,6 +405,38 @@ class SubRunTests(unittest.TestCase):
         self.assertTrue(work.exists())
         self.assertNotEqual("", self.git(self.project, "branch", "--list", branch))
 
+    def test_retire_ignores_an_inner_moru_run_left_open_once_the_hq_run_ended(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(state="stopped", branch=branch)
+        (work / ".moru" / "run-registry.json").write_text(json.dumps({"runs": [{"state": "running"}]}))
+        result = sub.retire_finished_checkout(self.project, "hqrun-9")
+        self.assertTrue(result["worktreeRemoved"], result)
+        self.assertFalse(work.exists())
+        self.assertEqual(1, len(list((self.project / ".moru/cleanup-archives").glob("*/runs/x.json"))))
+
+    def test_retire_with_an_open_inner_run_still_keeps_dirty_unmerged_and_live_checkouts(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(state="stopped", branch=branch)
+        (work / ".moru" / "run-registry.json").write_text(json.dumps({"runs": [{"state": "running"}]}))
+        (work / "scratch.txt").write_text("wip\n")
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"], "dirty")
+        (work / "scratch.txt").unlink()
+        (work / "hello.sh").write_text("echo hi\n")
+        self.git(work, "add", "hello.sh")
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "worker")
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"], "unmerged")
+        status = self.hq / "runs" / "hqrun-9" / "status.json"
+        status.write_text(json.dumps({"runId": "hqrun-9", "state": "running"}))
+        self.assertIn("running", sub.retire_finished_checkout(self.project, "hqrun-9")["kept"])
+        self.assertTrue(work.exists())
+
+    def test_land_still_keeps_a_checkout_holding_an_open_inner_run(self):
+        work = self.finished_worktree_run(branch="tester/feat/hq-subreq-9")
+        (self.project / ".git/info/exclude").write_text(".moru/\n")
+        (work / ".moru" / "run-registry.json").write_text(json.dumps({"runs": [{"state": "running"}]}))
+        self.assertFalse(sub.land_run(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertTrue(work.exists())
+
     def test_retire_never_touches_a_branch_that_is_not_the_requests_own(self):
         work = self.retire_setup(branch="taehwandev/fix/moru-codex-dispatch")
         self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])

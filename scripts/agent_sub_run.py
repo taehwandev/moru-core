@@ -491,14 +491,15 @@ def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, 
     return False
 
 
-def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes) -> bool:
+def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes, *,
+                            run_ended: bool = False) -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch."""
     try:
         from agent_repository_checkouts import checkout_removal_hazard
     except ImportError:
         return False
     if (_git(work, "rev-parse", "HEAD").decode().strip() != base
-            or checkout_removal_hazard(work, count_changes=False)):
+            or checkout_removal_hazard(work, count_changes=False, count_open_runs=not run_ended)):
         return False
     metadata = work / ".moru"
     if metadata.is_symlink() or (metadata.exists() and not metadata.is_dir()):
@@ -578,13 +579,15 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
     """Remove a finished sub run's worktree and branch when nothing in them would be lost.
 
     Runs whose work was merged, never changed anything, or failed before editing leave no reason to keep their
-    checkout. It stays (with the reason reported) when the run is not finished, the checkout is dirty, locked or holds
-    an unsettled Moru run, or its branch has commits the project HEAD does not contain. Never forced.
+    checkout. A run that ended without review/finish (stopped, blocked, cancelled) still leaves its checkout
+    retirable: only the HQ run's end state counts, not an inner Moru run left open. It stays (with the reason
+    reported) when the run is not finished, the checkout is dirty or locked, or its branch has commits the project
+    HEAD does not contain. Never forced.
     """
     kept = lambda reason: {"runId": run_id, "worktreeRemoved": False, "kept": reason}  # noqa: E731
     try:
         status = run_status(project, run_id)
-        if status.get("state") not in ("done", "failed", "stopped"):
+        if status.get("state") not in ("done", "failed", "stopped", "cancelled"):
             return kept(f"run is {status.get('state')}")
         folder = _hq(project) / "sub-requests"
         chain = set(run_chain(project, run_id))
@@ -603,8 +606,8 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
             _git(target_root, "merge-base", "--is-ancestor", head, "HEAD")
         except RuntimeError:
             return kept("branch has commits not merged into the project HEAD")
-        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
-        return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or unsettled"})}
+        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_ended=True)
+        return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except (OSError, RuntimeError, ValueError) as error:
         return kept(str(error)[:200])
 
