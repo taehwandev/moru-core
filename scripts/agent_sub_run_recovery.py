@@ -30,8 +30,9 @@ def unstick_request(project: Path, req_id: str) -> dict[str, Any]:
     if leader_project(os.environ, Path.cwd().resolve()) != project:
         raise ValueError("unstick is available only to this project's running HQ leader")
     folder = _hq(project) / "sub-requests"
-    if _queued_status(folder, req_id)["state"] != "stalled":
-        raise ValueError("request is not stalled; see status --req-id")
+    status = _queued_status(folder, req_id)
+    if status["state"] != "stalled":
+        raise ValueError(f"request is not stalled ({status.get('reason') or status['state']}); see status --req-id")
 
     control = shutil.which("moru-control")
     if not control:
@@ -49,8 +50,12 @@ def unstick_request(project: Path, req_id: str) -> dict[str, Any]:
     worker = None
     try:
         with os.fdopen(fd, "w+", encoding="utf-8") as fence, tempfile.TemporaryFile() as stderr:
-            if processed.exists() or failed.exists() or _pending_request(folder, req_id)["state"] != "stalled":
+            if processed.exists() or failed.exists():
                 raise ValueError("request is no longer stalled; see status --req-id")
+            status = _pending_request(folder, req_id)
+            if status["state"] != "stalled":
+                reason = status.get("reason") or status["state"]
+                raise ValueError(f"request is no longer stalled ({reason}); see status --req-id")
             json.dump({"token": token}, fence)
             fence.flush()
             fence.seek(0)

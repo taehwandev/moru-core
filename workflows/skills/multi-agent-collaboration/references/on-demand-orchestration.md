@@ -51,10 +51,11 @@ is needed merely to name a persona.
    with `hand --for <id> --session <session id> --brief-file -` (that session
    reports back with `report --for <id>`). Wait for all parts with one
    `wait --for <id>` instead of polling each run. If a sub run stays in the
-   queue, use `status --req-id <REQ_ID>` to see the reason. System waits
-   show as `stalled` after three minutes by default
-   (`MORU_HQ_SUB_RUN_STALL_MINUTES`); ordinary slot and quota waits stay
-   `pending`. The running project leader can use `unstick --req-id <REQ_ID>` for a stalled background request.
+   queue, use `status --req-id <REQ_ID>` to see the reason. Madang confirmation
+   waits and requests with no dispatcher decision are immediately eligible for
+   recovery as `stalled`. `MORU_HQ_SUB_RUN_STALL_MINUTES` sets the heartbeat
+   staleness threshold only. Slot and quota waits stay `pending` with their
+   admission reason. The running project leader can use `unstick --req-id <REQ_ID>` for a stalled background request.
    Recovery takes the shared start claim, applies normal admission, and returns the tracked run ID once accepted.
    A sub run refused a command
    waits as `permission_needed` until the CEO answers in the CEO Room, then goes

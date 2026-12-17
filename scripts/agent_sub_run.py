@@ -398,20 +398,16 @@ def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
         detail = waiting.get("detail")
         if isinstance(detail, str):
             result["detail"] = detail[:500]
+        # Unknown waits may be new admission reasons. Only known system waits qualify.
+        if reason in SYSTEM_WAIT_REASONS:
+            result["state"] = "stalled"
+        return result
     try:
         limit = float(os.environ.get("MORU_HQ_SUB_RUN_STALL_MINUTES", "3")) * 60
     except ValueError:
         limit = 180
     if not math.isfinite(limit) or limit <= 0:
         limit = 180
-    now = datetime.now(timezone.utc)
-    if _timestamp_age(request.get("requestedAt"), now) < limit:
-        return result
-    if reason:
-        # Unknown waits may be new admission reasons. Only known system waits qualify.
-        if reason in SYSTEM_WAIT_REASONS:
-            result["state"] = "stalled"
-        return result
     home = Path(os.environ.get("MORU_CONTROL_HOME") or Path.home() / ".moru-control")
     heartbeat = _read(home / "hq-dispatch.heartbeat.json") or {}
     pid = heartbeat.get("pid")
@@ -423,7 +419,7 @@ def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
                     "detail": "The dispatcher process from the last heartbeat is no longer running."}
         except OSError:
             pass
-    if _timestamp_age(heartbeat.get("at"), now) >= limit:
+    if _timestamp_age(heartbeat.get("at"), datetime.now(timezone.utc)) >= limit:
         return {**result, "state": "stalled", "reason": "dispatcher_heartbeat_stale",
                 "detail": "The dispatcher heartbeat has stopped updating."}
     return {**result, "state": "stalled", "reason": "dispatcher_unresponsive",

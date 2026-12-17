@@ -11,7 +11,6 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -134,44 +133,35 @@ class SubRunTests(unittest.TestCase):
                        if not p.name.endswith(".failed.json"))
         self.assertEqual("sess-a", json.loads(request.read_text())["parentSessionId"])
 
-    def test_unpicked_request_is_pending_not_an_error(self):
-        result = sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0.1, poll=0.02)
-        self.assertEqual("pending", result["state"])
-        self.assertEqual("pending", sub.request_status(self.project, result["reqId"])["state"])
-
     def test_system_wait_stalls_but_admission_waits_remain_pending(self):
         result = sub.request_sub_run(self.project, "claude", "Fix the cart slice.", wait_seconds=0)
         req_id = result["reqId"]
         folder = self.hq / "sub-requests"
-        source = folder / f"{req_id}.json"
-        request = json.loads(source.read_text())
-        request["requestedAt"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
-        source.write_text(json.dumps(request))
-        for reason, state in (("madang_pending", "stalled"), ("slots_full", "pending"),
+        for reason, state in (("madang_pending", "stalled"), ("madang_receipt_write_failed", "stalled"),
+                              ("slots_full", "pending"),
                               ("admission_deferred", "pending"), ("codex_reserve", "pending")):
             with self.subTest(reason=reason), patch.dict(os.environ, {"MORU_HQ_SUB_RUN_STALL_MINUTES": "3"}):
                 sub._write_atomic(folder / f"{req_id}.waiting.json",
                                   {"reqId": req_id, "reason": reason, "detail": "Queue detail"})
                 expected = {"reqId": req_id, "state": state, "reason": reason, "detail": "Queue detail"}
                 self.assertEqual(expected, sub.request_status(self.project, req_id))
-                with patch.object(NativeProbe, "request", return_value={"value": result}), \
+                native_pending = {**result, "state": "pending"}
+                with patch.object(NativeProbe, "request", return_value={"value": native_pending}), \
                      redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--req-id", req_id]))
                 self.assertEqual(expected, {key: value for key, value in json.loads(output.getvalue()).items()
                                             if key in expected})
-        with patch.dict(os.environ, {"MORU_HQ_SUB_RUN_STALL_MINUTES": "10"}):
-            sub._write_atomic(folder / f"{req_id}.waiting.json", {"reqId": req_id, "reason": "madang_pending"})
-            self.assertEqual("pending", sub.request_status(self.project, req_id)["state"])
 
-    def test_old_unanswered_requests_report_dispatcher_health(self):
+    def test_new_unanswered_requests_report_dispatcher_health(self):
         home = self.project / "control"
-        with patch.dict(os.environ, {"MORU_CONTROL_HOME": str(home), "MORU_HQ_SUB_RUN_STALL_MINUTES": "3"}), \
-             patch.object(sub, "_now", return_value="2000-01-01T00:00:00Z"):
+        with patch.dict(os.environ, {"MORU_CONTROL_HOME": str(home), "MORU_HQ_SUB_RUN_STALL_MINUTES": "3"}):
             result = sub.request_sub_run(self.project, "claude", "Fix the cart slice.", wait_seconds=0)
             self.assertEqual(("stalled", "dispatcher_unresponsive"), (result["state"], result["reason"]))
             req_id = result["reqId"]
-            sub._write_atomic(home / "hq-dispatch.heartbeat.json", {"pid": os.getpid(), "at": sub._now()})
+            sub._write_atomic(home / "hq-dispatch.heartbeat.json",
+                              {"pid": os.getpid(), "at": "2000-01-01T00:00:00Z"})
             self.assertEqual("dispatcher_heartbeat_stale", sub.request_status(self.project, req_id)["reason"])
+            sub._write_atomic(home / "hq-dispatch.heartbeat.json", {"pid": os.getpid(), "at": sub._now()})
             with patch.object(sub.os, "kill", side_effect=ProcessLookupError):
                 self.assertEqual("dispatcher_missing", sub.request_status(self.project, req_id)["reason"])
 

@@ -6,8 +6,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -37,7 +38,7 @@ class RecoveryTests(unittest.TestCase):
         self.write(self.hq / "lead-inbox" / f"{self.inbox_id}.json", {"id": self.inbox_id})
         self.request = {"schema": 1, "reqId": self.req_id, "inboxId": self.inbox_id,
                         "runtime": "claude", "prompt": "fixture", "isolation": "worktree",
-                        "requestedAt": (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()}
+                        "requestedAt": sub._now()}
         self.write(self.pending, self.request)
 
     def write(self, path, value):
@@ -56,23 +57,51 @@ class RecoveryTests(unittest.TestCase):
                 self.unstick()
         launch.assert_not_called()
 
-    def test_recent_admission_waiting_and_claimed_requests_never_spawn(self):
+    def test_admission_waiting_and_claimed_requests_never_spawn(self):
         note = self.folder / f"{self.req_id}.waiting.json"
         with patch.object(recovery.subprocess, "Popen") as launch:
-            for reason in ("slots_full", "codex_reserve", "unknown_reason"):
+            for reason in ("slots_full", "codex_reserve", "admission_deferred", "unknown_reason"):
                 self.write(note, {"reqId": self.req_id, "reason": reason})
-                with self.assertRaisesRegex(ValueError, "not stalled"):
+                with self.assertRaisesRegex(ValueError, rf"not stalled \({reason}\)"):
                     self.unstick()
             note.unlink()
-            self.write(self.pending, {**self.request, "requestedAt": sub._now()})
-            with self.assertRaisesRegex(ValueError, "not stalled"):
-                self.unstick()
-            self.write(self.pending, self.request)
             self.claim.touch()
             self.assertEqual("claimed", sub.request_status(self.project, self.req_id)["state"])
             with self.assertRaisesRegex(ValueError, "not stalled"):
                 self.unstick()
         launch.assert_not_called()
+
+    def test_concurrent_recovery_of_the_same_fresh_madang_wait_launches_once(self):
+        self.write(self.folder / f"{self.req_id}.waiting.json", {"reqId": self.req_id, "reason": "madang_pending"})
+        both_checked = Barrier(2, timeout=5)
+        read_status = sub._queued_status
+
+        def queued_status(folder, req_id):
+            status = read_status(folder, req_id)
+            both_checked.wait()
+            return status
+
+        def host(*args, **kwargs):
+            self.write(self.folder / f"{self.req_id}.processed.json", {"runId": self.run_id})
+            return Mock(poll=Mock(return_value=0))
+
+        with patch.object(sub, "_queued_status", side_effect=queued_status), \
+             patch.object(recovery.Path, "cwd", return_value=self.project), \
+             patch.object(recovery.shutil, "which", return_value="/fixture/moru-control"), \
+             patch.object(recovery.subprocess, "Popen", side_effect=host) as launch, \
+             ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = [pool.submit(recovery.unstick_request, self.project, self.req_id) for _ in range(2)]
+            accepted = []
+            rejected = []
+            for attempt in attempts:
+                try:
+                    accepted.append(attempt.result()["runId"])
+                except ValueError as error:
+                    rejected.append(str(error))
+        self.assertEqual([self.run_id], accepted)
+        self.assertEqual(1, len(rejected))
+        self.assertRegex(rejected[0], r"already claimed|no longer stalled")
+        launch.assert_called_once()
 
     def test_recovery_receipt_is_observed_by_status_wait_inbox_and_retire(self):
         def git(cwd, *args):
