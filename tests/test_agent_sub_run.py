@@ -430,6 +430,18 @@ class SubRunTests(unittest.TestCase):
         self.assertIn("running", sub.retire_finished_checkout(self.project, "hqrun-9")["kept"])
         self.assertTrue(work.exists())
 
+    def test_retire_tolerates_ignored_tool_caches_but_not_other_ignored_files(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(state="stopped", branch=branch)
+        (self.project / ".git/info/exclude").write_text(".moru/\n.pytest_cache/\nnotes.local\n")
+        (work / ".pytest_cache").mkdir()
+        (work / ".pytest_cache" / "v").write_text("x")
+        (work / "notes.local").write_text("mine\n")
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"], "other ignored file")
+        (work / "notes.local").unlink()
+        self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(work.exists())
+
     def test_land_still_keeps_a_checkout_holding_an_open_inner_run(self):
         work = self.finished_worktree_run(branch="tester/feat/hq-subreq-9")
         (self.project / ".git/info/exclude").write_text(".moru/\n")

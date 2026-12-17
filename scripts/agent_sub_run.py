@@ -491,6 +491,10 @@ def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, 
     return False
 
 
+# Ignored, regenerable tool output a finished run's checks leave behind; it never holds user work.
+_TOOL_CACHE_NAMES = frozenset({".pytest_cache", "__pycache__", ".vibeguard", ".ruff_cache", ".mypy_cache"})
+
+
 def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes, *,
                             run_ended: bool = False) -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch."""
@@ -507,13 +511,16 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
     # The repository tracks only `.moru/.gitignore`; any other tracked file there is real work.
     tracked = set(_git(work, "ls-files", "--", ".moru").decode().split())
     if (tracked - {".moru/.gitignore"}
-            or _git(work, "ls-files", "--others", "--", ".", ":(exclude).moru")):
+            or _git(work, "ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).moru")):
         return False
     if patch:
         if _git(work, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru") != patch:
             return False
         _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
-    if _git(work, "status", "--porcelain", "--ignored", "--", ".", ":(exclude).moru").strip():
+    leftovers = [line for line in _git(work, "status", "--porcelain", "--ignored", "--", ".",
+                                       ":(exclude).moru").decode().splitlines()
+                 if not (line.startswith("!! ") and line[3:].rstrip("/").rsplit("/", 1)[-1] in _TOOL_CACHE_NAMES)]
+    if leftovers:
         return False
     if metadata.exists():
         archive = _safe_dir(root / ".moru" / "cleanup-archives") / f"{work.name}-{uuid.uuid4().hex}"
