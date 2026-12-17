@@ -254,12 +254,15 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
 
 
 def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[str, str] | None = None,
-                     wait_seconds: float = 10.0, poll: float = 0.2) -> dict[str, Any]:
+                     wait_seconds: float = 10.0, poll: float = 0.2, requested_effect: str | None = None,
+                     approved_effect: str | None = None) -> dict[str, Any]:
     """Send a follow-up to the sub run that already did the earlier part of the same request.
 
     Moru Control types the brief into that run's session (same conversation, same worktree) and records the new run as
     the earlier one's `continuedBy`, so `wait`, `land` and `inbox-done` see one run. Refused when the run is unknown,
     still working, already continued, or its session is gone; the lead then starts a fresh sub run and says why.
+    `requested_effect`/`approved_effect` carry the owner's approval for the next step (for example a push the request
+    asked for) to the same run; without them the follow-up keeps Moru Control's default scope.
     """
     environ = dict(os.environ) if environ is None else environ
     if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
@@ -277,6 +280,8 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     original = next((r for r in map(_read, paths) if r and r.get("runId") in chain), None)
     if original is None:
         raise ValueError(f"run {run_id} was not started from a sub request in this project")
+    req_eff, app_eff = _validate_request_effects(original.get("isolation") or "worktree", requested_effect,
+                                                 approved_effect)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
     request = {
@@ -290,6 +295,10 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         request["targetRepo"] = original["targetRepo"]
     if _id_or_none(original.get("inboxId")):
         request["inboxId"] = original["inboxId"]
+    if req_eff is not None:
+        request["requestedEffect"] = req_eff
+    if app_eff is not None:
+        request["approvedEffect"] = app_eff
     folder = _safe_dir(_hq(project) / "sub-requests")
     _write_atomic(folder / f"{req_id}.json", request)
     deadline = time.monotonic() + wait_seconds
@@ -797,13 +806,46 @@ def _sub_runs_for(project: Path, item_id: str) -> list[str]:
     return found
 
 
+UNFINISHED_CLOSEOUTS = ("not_finished", "unverified")
+OPEN_RUN_STATES = ("starting", "running", "permission_needed", "decision_needed")
+
+
+def _unfinished_runs(project: Path, runs: list[str]) -> list[str]:
+    """`<id> (<why>)` for each of `runs` that has not delivered: not started yet, still working or waiting, or a
+    writing run that ended without a verified Moru finish (its `closeout`). A read-only run never runs finish, so
+    its closeout does not count; failed and stopped runs are the lead's to explain and do not block."""
+    isolation = {}
+    for record in map(_read, _processed_requests(_hq(project) / "sub-requests")):
+        if record and _id_or_none(record.get("runId")):
+            isolation[record["runId"]] = record.get("isolation")
+    left = []
+    for run in runs:
+        if run.startswith("subreq-"):
+            left.append(f"{run} (not started yet)")
+            continue
+        chain, status = _read_run_chain(project, run)
+        if status is None:
+            continue
+        state, closeout = status.get("state"), status.get("closeout")
+        readonly = any(isolation.get(link) == "readonly" for link in chain)
+        if state in OPEN_RUN_STATES:
+            left.append(f"{chain[-1]} ({state})")
+        elif state == "done" and closeout in UNFINISHED_CLOSEOUTS and not readonly:
+            left.append(f"{chain[-1]} ({closeout})")
+    return left
+
+
 def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: str = "done",
-                    handed_to: tuple[str, ...] = (), direct: str | None = None) -> dict[str, Any]:
+                    handed_to: tuple[str, ...] = (), direct: str | None = None,
+                    accept_unfinished: str | None = None) -> dict[str, Any]:
     """Close one lead inbox request with its outcome for Moru Control to relay.
 
     A lead directs; it does not do the work itself. A request closes as done only when its work went to a sub run (see
     `_sub_runs_for`) or to other open sessions (`handed_to`), or with `direct`, the answer to a request that needed no
     change (a lead never changes anything itself), which the CEO Room shows. A failed request needs neither.
+    A request does not close as done while one of its sub runs has not delivered (see `_unfinished_runs`): the lead
+    sends the remaining step with `followup`, closes it as failed, or names why it is acceptable in
+    `accept_unfinished`, which the record and the summary the CEO Room shows both keep.
     """
     if not _id_or_none(item_id) or not (_hq(project) / "lead-inbox" / f"{item_id}.json").is_file():
         raise ValueError("no such lead inbox item")
@@ -830,6 +872,15 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     if state == "done" and unfinished_projects:
         raise ValueError(f"delegated projects have not finished yet: {', '.join(unfinished_projects)}; wait with "
                          f"`wait --for {item_id}`, or close it with --state failed")
+    unfinished = _unfinished_runs(project, runs) if state == "done" else []
+    accepted = " ".join((accept_unfinished or "").split())[:300]
+    if unfinished and not accepted:
+        raise ValueError(f"sub runs of this request have not delivered yet: {', '.join(unfinished)}; send the remaining "
+                         f"step with `followup --run <run>` (add --requested-effect/--approved-effect when the owner "
+                         f"approved a push), wait with `wait --for {item_id}`, close it with --state failed, or "
+                         f"name why it is acceptable with --accept-unfinished \"<reason>\"")
+    if unfinished:
+        summary = f"⚠️ 마무리 안 된 서브런: {', '.join(unfinished)} — {accepted}\n\n{summary}"
     sessions += [hand["sessionId"] for hand in handed if hand["sessionId"] not in sessions]
     projects = [str(d["serviceId"]) for d in delegated if d.get("serviceId")]
     if state == "done" and not runs and not sessions and not projects and not reason:
@@ -848,6 +899,8 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         record["delegation"] = delegation_record
     if reason:
         record["direct"] = reason
+    if unfinished:
+        record["unfinished"] = {"runs": unfinished, "accepted": accepted}
     _write_atomic(_hq(project) / "lead-inbox" / f"{item_id}.done.json", record)
     cleanup = [retire_finished_checkout(project, run) for run in runs]
     return {"id": item_id, "done": True, "state": state, **({"checkouts": cleanup} if cleanup else {}),
@@ -911,6 +964,9 @@ def _build_parser() -> argparse.ArgumentParser:
     follow.add_argument("--run", "--run-id", dest="run_id", required=True)
     follow.add_argument("--brief-file", required=True, help="brief file, or - for stdin; only what is new")
     follow.add_argument("--wait", type=float, default=10.0)
+    follow.add_argument("--requested-effect", choices=EFFECTS,
+                        help="effect ceiling for the follow-up, e.g. external_write for an owner-approved push")
+    follow.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this follow-up only")
     status = sub.add_parser("status", help="state of a sub run or request, including stalled queue reasons",
                             description="For a pending request, show its wait reason. System stalls default to "
                                         "3 minutes (MORU_HQ_SUB_RUN_STALL_MINUTES overrides the threshold).")
@@ -964,6 +1020,8 @@ def _build_parser() -> argparse.ArgumentParser:
     done.add_argument("--handed-to", action="append", default=[], metavar="SESSION_ID",
                       help="another open session this request's work was sent to (repeatable)")
     done.add_argument("--direct", help="the answer, for a request that needed no change (changes go to sub runs)")
+    done.add_argument("--accept-unfinished", metavar="REASON",
+                      help="close as done although a sub run has not delivered, and say why (the CEO Room shows it)")
     return parser
 
 
@@ -995,7 +1053,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.action == "followup":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
-            result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait))
+            result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait),
+                                      requested_effect=args.requested_effect, approved_effect=args.approved_effect)
         elif args.action == "unstick":
             from agent_sub_run_recovery import unstick_request
 
@@ -1049,7 +1108,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 text = args.summary or ""
             result = mark_inbox_done(project, args.id, summary=text, state=args.state,
-                                     handed_to=tuple(args.handed_to), direct=args.direct)
+                                     handed_to=tuple(args.handed_to), direct=args.direct,
+                                     accept_unfinished=args.accept_unfinished)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub run {args.action} failed: {error}", file=sys.stderr)
         return 1

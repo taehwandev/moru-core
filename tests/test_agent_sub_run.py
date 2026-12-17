@@ -289,10 +289,13 @@ class SubRunTests(unittest.TestCase):
         (folder / "subreq-2.json").write_text(json.dumps({"parentSessionId": rep, "requestedAt": "2026-11-30T02:30:00Z"}))
         (folder / "subreq-3.json").write_text(json.dumps({"parentSessionId": rep, "requestedAt": "2026-11-30T02:40:00Z"}))
         (folder / "subreq-3.failed.json").write_text(json.dumps({"error": "cap"}))
-        sub.mark_inbox_done(self.project, "leadreq-a")
+        # subreq-2 has not started yet, so done needs the lead to say why that is acceptable.
+        with self.assertRaisesRegex(ValueError, r"subreq-2 \(not started yet\)"):
+            sub.mark_inbox_done(self.project, "leadreq-a")
+        sub.mark_inbox_done(self.project, "leadreq-a", accept_unfinished="결과는 따로 받아요")
         self.assertEqual({"runs": ["hqrun-1", "subreq-2"], "sessions": []},
                          json.loads((inbox / "leadreq-a.done.json").read_text())["delegation"])
-        sub.mark_inbox_done(self.project, "leadreq-b")
+        sub.mark_inbox_done(self.project, "leadreq-b", accept_unfinished="결과는 따로 받아요")
         self.assertEqual(["subreq-2"], json.loads((inbox / "leadreq-b.done.json").read_text())["delegation"]["runs"])
         # A sub run from before the request, or one Moru Control refused, is not this request's.
         with self.assertRaisesRegex(ValueError, "not handed out"):
@@ -685,6 +688,56 @@ class SubRunTests(unittest.TestCase):
                           "inboxId": "leadreq-h", "prompt": "배포 승인됨: 이어서 배포", "parentSessionId": "LEAD-1"},
                          {key: written[key] for key in ("runtime", "isolation", "previousRunId", "inboxId", "prompt",
                                                         "parentSessionId")})
+
+    def test_followup_carries_an_owner_approved_push_and_never_widens_it(self):
+        self.inbox_item()
+        folder = self._finished_sub_run()
+        result = sub.request_followup(self.project, "hqrun-a", "검수 끝: push", wait_seconds=0,
+                                      requested_effect="external_write", approved_effect="external_write")
+        written = json.loads((folder / f"{result['reqId']}.json").read_text())
+        self.assertEqual(("external_write", "external_write"), (written["requestedEffect"], written["approvedEffect"]))
+        plain = sub.request_followup(self.project, "hqrun-a", "하나 더", wait_seconds=0)
+        written = json.loads((folder / f"{plain['reqId']}.json").read_text())
+        self.assertNotIn("approvedEffect", written)
+        before = sorted(p.name for p in folder.iterdir())
+        for requested, approved in (("external_write", None), (None, "external_write"), ("git_write", "external_write")):
+            with self.assertRaises(ValueError):
+                sub.request_followup(self.project, "hqrun-a", "x", wait_seconds=0,
+                                     requested_effect=requested, approved_effect=approved)
+        self.assertEqual(before, sorted(p.name for p in folder.iterdir()), "a refused follow-up writes nothing")
+
+    def test_inbox_done_refuses_done_while_a_sub_run_has_not_delivered(self):
+        inbox = self.inbox_item()
+        self._finished_sub_run(closeout="unverified")
+        with self.assertRaisesRegex(ValueError, r"hqrun-a \(unverified\).*followup --run"):
+            sub.mark_inbox_done(self.project, "leadreq-h", summary="반영했습니다")
+        self.assertFalse((inbox / "leadreq-h.done.json").exists())
+        # Closing it as failed says it did not deliver, so it needs no reason.
+        sub.mark_inbox_done(self.project, "leadreq-h", summary="push 못 함", state="failed")
+        self.assertEqual("failed", json.loads((inbox / "leadreq-h.done.json").read_text())["state"])
+        (inbox / "leadreq-h.done.json").unlink()
+        done = sub.mark_inbox_done(self.project, "leadreq-h", summary="조사 결과",
+                                   accept_unfinished="  조사만 하는 요청이라 finish가 필요 없음 ")
+        record = json.loads((inbox / "leadreq-h.done.json").read_text())
+        self.assertEqual({"runs": ["hqrun-a (unverified)"], "accepted": "조사만 하는 요청이라 finish가 필요 없음"},
+                         record["unfinished"])
+        self.assertTrue(record["summary"].startswith("⚠️ 마무리 안 된 서브런: hqrun-a (unverified) — 조사만"))
+        self.assertTrue(done["done"])
+
+    def test_inbox_done_closes_a_verified_or_read_only_run_and_waits_for_a_running_one(self):
+        inbox = self.inbox_item()
+        self._finished_sub_run(closeout="finished")
+        sub.mark_inbox_done(self.project, "leadreq-h", summary="끝")
+        self.assertNotIn("unfinished", json.loads((inbox / "leadreq-h.done.json").read_text()))
+        (inbox / "leadreq-h.done.json").unlink()
+        self._finished_sub_run(state="running")
+        with self.assertRaisesRegex(ValueError, r"hqrun-a \(running\)"):
+            sub.mark_inbox_done(self.project, "leadreq-h", summary="끝")
+        folder = self._finished_sub_run(closeout="unverified")
+        record = json.loads((folder / "subreq-first.processed.json").read_text())
+        (folder / "subreq-first.processed.json").write_text(json.dumps({**record, "isolation": "readonly"}))
+        sub.mark_inbox_done(self.project, "leadreq-h", summary="조회 결과")
+        self.assertEqual("done", json.loads((inbox / "leadreq-h.done.json").read_text())["state"])
 
     def test_followup_refuses_an_unknown_working_closed_or_foreign_run_and_writes_nothing(self):
         self.inbox_item()
