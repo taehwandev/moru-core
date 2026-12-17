@@ -387,6 +387,54 @@ class SubRunTests(unittest.TestCase):
         self.git(work, "checkout", "--", "README.md")
         return work
 
+    def test_transient_branch_refusal_retries_without_reapplying_patch(self):
+        work = self.retire_setup(branch="tester/feat/hq-subreq-9")
+        original, attempts = sub._git, []
+
+        def refuse_once(root, *args, **kw):
+            if args[:2] == ("branch", "-d"):
+                attempts.append(args)
+                if len(attempts) == 1:
+                    raise RuntimeError("branch busy")
+            return original(root, *args, **kw)
+
+        with patch.object(sub, "_git", refuse_once):
+            self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(work.exists())
+        self.assertEqual(2, len(attempts))
+
+    def test_inbox_waits_for_cleanup_and_does_not_lose_branch_only_failure(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(branch=branch)
+        inbox = self.hq / "lead-inbox"
+        inbox.mkdir()
+        (inbox / "leadreq-a.json").write_text('{"id":"leadreq-a"}')
+        request = self.hq / "sub-requests" / "subreq-9.processed.json"
+        request.write_text(json.dumps(dict(json.loads(request.read_text()), inboxId="leadreq-a")))
+        receipt = inbox / "leadreq-a.done.json"
+        self.git(self.project, "worktree", "lock", str(work))
+        with self.assertRaisesRegex(ValueError, "cleanup"):
+            sub.mark_inbox_done(self.project, "leadreq-a")
+        self.assertFalse(receipt.exists())
+        self.git(self.project, "worktree", "unlock", str(work))
+        original = sub._git
+
+        def refuse_delete(root, *args, **kw):
+            if args[:2] == ("branch", "-d"):
+                raise RuntimeError("branch busy")
+            return original(root, *args, **kw)
+
+        with patch.object(sub, "_git", refuse_delete):
+            with self.assertRaisesRegex(ValueError, "cleanup"):
+                sub.mark_inbox_done(self.project, "leadreq-a")
+        self.assertFalse(work.exists())
+        self.assertFalse(receipt.exists())
+        with self.assertRaisesRegex(ValueError, "cleanup"):
+            sub.mark_inbox_done(self.project, "leadreq-a")
+        self.git(self.project, "branch", "-d", branch)
+        self.assertTrue(sub.mark_inbox_done(self.project, "leadreq-a")["done"])
+        self.assertTrue(receipt.exists())
+
     def test_retire_removes_a_finished_unchanged_worktree_and_its_branch(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(branch=branch)

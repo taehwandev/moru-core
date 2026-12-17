@@ -37,6 +37,29 @@ def git(project, *args):
                           capture_output=True, text=True).stdout.strip()
 
 
+class RetirementTests(unittest.TestCase):
+    def test_stop_continues_once_only_after_local_integration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            initialize_git(project)
+            task = project / "task"
+            git(project, "worktree", "add", "-b", "topic", str(task))
+            evidence = task / ".moru" / "runs" / "abc" / "preflight.json"
+            evidence.parent.mkdir(parents=True)
+            evidence.write_text("{}")
+            item = {"checkpoint": "publication.integrate/main", "state": "pending"}
+            record = {"schema_version": 2, "source_branch": "topic", "items": [item],
+                      "run_id": "abc", "base_head": git(task, "rev-parse", "HEAD"),
+                      "evidence_sha256": pending._sha(evidence)}
+            pending._path(evidence).write_text(json.dumps(record))
+            self.assertFalse(pending._retirement_notice(task, evidence))
+            item["state"] = "observed"
+            pending._path(evidence).write_text(json.dumps(record))
+            self.assertFalse(pending._retirement_notice(project, evidence))
+            self.assertIn("topic", pending._retirement_notice(task, evidence))
+            self.assertFalse(pending._retirement_notice(task, evidence))
+
+
 class SplitTests(unittest.TestCase):
     def test_native_status_treats_empty_project_as_current_directory(self):
         from native_launcher_support import NATIVE

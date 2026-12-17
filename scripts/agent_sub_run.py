@@ -552,13 +552,8 @@ def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, 
     owner = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
     if branch != f"hq/{request}" and not re.fullmatch(rf"{owner}/feat/hq-{re.escape(request)}", branch):
         return False
-    listing = _git(root, "worktree", "list", "--porcelain", "-z")
-    for block in listing.split(b"\0\0"):
-        fields = block.split(b"\0")
-        if fields[0] == b"worktree " + os.fsencode(work):
-            return (b"branch refs/heads/" + branch.encode() in fields
-                    and not any(field.startswith((b"locked", b"prunable")) for field in fields))
-    return False
+    from agent_checkout_retirement import inspect_checkout
+    return inspect_checkout(root, work, branch, _git) == "attached"
 
 
 # Ignored, regenerable tool output a finished run's checks leave behind; it never holds user work.
@@ -602,8 +597,16 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         else:
             metadata.rename(archive)
     _git(root, "worktree", "remove", str(work))
-    _git(root, "branch", "-d", branch)
-    return True
+    from agent_checkout_retirement import inspect_checkout
+    try:
+        _git(root, "branch", "-d", branch)
+    except RuntimeError:
+        # Retry a transient refusal only while the original merged tip is still ours.
+        if _git(root, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip() != base:
+            raise
+        _git(root, "merge-base", "--is-ancestor", base, "HEAD")
+        _git(root, "branch", "-d", branch)
+    return inspect_checkout(root, work, branch, _git) == "absent"
 
 
 def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, Any]:
@@ -646,7 +649,7 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     if remove:
         try:
             removed = _retire_landed_checkout(target_root, work_dir, branch, base, patch)
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
             # Transfer succeeded. A cleanup refusal must never prompt a second apply.
             removed = False
     return {"runId": run_id, "landed": bool(patch.strip()), "files": files, "worktreeRemoved": removed}
@@ -675,9 +678,13 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
         target_root = Path(str(record.get("targetRepo") or project)).resolve()
         work_dir = Path(str(record["workDir"])).resolve()
         branch = str(record.get("branch") or "")
-        if (work_dir.parent != (target_root / ".moru" / "worktrees").resolve() or not work_dir.is_dir()
-                or not _hq_checkout_matches(target_root, work_dir, branch, record)):
-            return kept("no worktree")
+        if work_dir.parent != (target_root / ".moru" / "worktrees").resolve() or not branch:
+            return kept("invalid checkout identity")
+        from agent_checkout_retirement import inspect_checkout
+        if not work_dir.is_dir() and inspect_checkout(target_root, work_dir, branch, _git) == "absent":
+            return kept("already removed")
+        if not _hq_checkout_matches(target_root, work_dir, branch, record):
+            return kept("locked, mismatched or partially removed checkout")
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
         try:
             _git(target_root, "merge-base", "--is-ancestor", head, "HEAD")
@@ -685,8 +692,8 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
             return kept("branch has commits not merged into the project HEAD")
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_ended=True)
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
-    except (OSError, RuntimeError, ValueError) as error:
-        return kept(str(error)[:200])
+    except (OSError, RuntimeError, ValueError, ImportError, subprocess.TimeoutExpired) as error:
+        return kept("checkout verification failed (" + type(error).__name__ + ")")
 
 
 def _assigned_session(folder: Path, item_id: str) -> str | None:
@@ -848,12 +855,27 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         record["delegation"] = delegation_record
     if reason:
         record["direct"] = reason
-    _write_atomic(_hq(project) / "lead-inbox" / f"{item_id}.done.json", record)
     cleanup = [retire_finished_checkout(project, run) for run in runs]
+    if cleanup:
+        record["checkouts"] = cleanup
+    pending = [f"{row['runId']} ({row['kept']})" for row in cleanup
+               if not row["worktreeRemoved"] and row["kept"] not in ("no worktree", "already removed")
+               and _has_checkout(project, row["runId"])]
+    if state == "done" and pending:
+        raise ValueError("checkout cleanup pending: " + ", ".join(pending)
+                         + ". Resolve the reported condition and retry inbox-done, not land.")
+    _write_atomic(_hq(project) / "lead-inbox" / f"{item_id}.done.json", record)
     return {"id": item_id, "done": True, "state": state, **({"checkouts": cleanup} if cleanup else {}),
             **({"delegation": record["delegation"]}
                                                              if "delegation" in record else {}),
             **({"direct": reason} if reason else {})}
+
+
+def _has_checkout(project: Path, run: str) -> bool:
+    folder = _hq(project) / "sub-requests"
+    chain = set(run_chain(project, run))
+    return any(r and r.get("runId") in chain and r.get("workDir")
+               for r in map(_read, _processed_requests(folder)))
 
 
 def _native_read(project: Path, operation: str, expected: type, **arguments: Any) -> Any:

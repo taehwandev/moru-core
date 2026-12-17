@@ -383,7 +383,33 @@ def _pending_checkout_reason(project: Path, identity: dict[str, str]) -> str:
                           "Perform only the already authorized commit/integration. Closeout observes Git automatically. "
                           + observation_error)
             reasons.append(f"{reason} Run {evidence.parent.name} in {project}.")
+        elif record and record.get("schema_version") == 2:
+            reminder = _retirement_notice(project, evidence)
+            if reminder:
+                reasons.append(reminder)
     return "\n".join(reasons)
+
+
+def _retirement_notice(project: Path, evidence: Path) -> str:
+    """One bounded stop continuation after verified local integration, never a deletion grant."""
+    from agent_checkout_retirement import inspect_checkout
+
+    marker = evidence.with_name("retirement-notified.json")
+    if marker.exists() or not (project / ".git").is_file():
+        return ""
+    record, _ = _load(evidence)
+    if not record or not all(item["state"] == "observed" for item in record["items"]):
+        return ""
+    branch = record.get("source_branch")
+    if not branch or not any(kind(i["checkpoint"]) == LocalDeliveryProof.INTEGRATION
+                             and i["checkpoint"].partition("/")[2] != branch for i in record["items"]):
+        return ""
+    if inspect_checkout(project, project, branch, _git) != "attached":
+        return ""
+    atomic_write_json(marker, {"branch": branch})
+    return (f"Integrated checkout {project} ({branch}) remains. Apply Branch Cleanup checks from the "
+            "primary checkout, verify both local entries are absent or report the preservation reason. "
+            "Honor explicit keep requests. Never force removal or push for cleanup.")
 
 
 def _upstream_config(project: Path) -> tuple[str, str]:

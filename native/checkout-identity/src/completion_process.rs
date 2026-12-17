@@ -105,6 +105,8 @@ mod hook_gate_records;
 
 #[path = "hq_sub_run_read.rs"]
 mod hq_sub_run_read;
+#[path = "checkout_retirement.rs"]
+mod checkout_retirement;
 #[path = "hq_decision_ingress.rs"]
 pub(crate) mod hq_decision_ingress;
 #[path = "hq_decision_cli.rs"]
@@ -733,6 +735,7 @@ impl CompletionProcess {
             ) => skill_history::read(operation, &payload),
             Some("lesson-repair-selection") => lesson_repair_selection::select(&payload),
             Some("skill-backlog-summary") => skill_backlog::SkillBacklog::summary(&payload),
+            Some("checkout-retirement") => checkout_retirement::inspect(&payload),
             Some("lab-continuation-task") => lab_continuation_task::select(&payload),
             Some("skill-catalog-canonical") => skill_catalog::SkillCatalog::canonical(&payload),
             Some("skill-catalog-doc-paths") => skill_catalog::SkillCatalog::doc_paths(&payload),
