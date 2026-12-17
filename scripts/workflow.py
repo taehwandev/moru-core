@@ -570,17 +570,12 @@ def _print_advisory_once(route: dict[str, object], root: Path, payload_text: str
             f"Moru workflow route `triage`: read-only answer_first "
             f"(unchanged; digest {digest[:12]}). No lifecycle needed unless editing."
         )
-    elif session_id and already_delivered(root, session_id, digest):
-        # Named rather than silent: a session whose context was compacted has
-        # to be able to tell that a route exists and how to ask for it again.
-        print(
-            f"Moru workflow route `{route['command']}`: unchanged since this "
-            f"session already received it (digest {digest[:12]}). Rerun "
-            "`moru-hook workflow route <command>` to see it again."
-        )
-    else:
+    elif not session_id or not already_delivered(root, session_id, digest):
         sys.stdout.write(text)
         record_delivery(root, session_id, digest)
+    elif os.environ.get("MORU_LEAD_GUIDANCE_BY_ADAPTER") == "1":
+        # The adapters consume this marker to check for new project-entry guidance.
+        print("Moru workflow route unchanged since this session already received it")
     # Per turn, unlike the route: whether the last run is finished changes
     # between turns, and the turn after a finish is when it matters.
     # Read-only answer_first turns need no start, so skip the followup lookup.

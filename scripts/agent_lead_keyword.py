@@ -269,19 +269,16 @@ def deliver_lead_guidance(
     moru_root: Path | None = None,
     skill_path: Path | None = None,
 ) -> str:
-    """Return full project-lead guidance once per session, or the short repeat line."""
+    """Return project-lead guidance once per session and guidance revision."""
 
     kw = parse_keyword(prompt)
     if kw is None:
         return ""
     guidance = render_guidance(project_root, kw.service_id, moru_root=moru_root, skill_path=skill_path)
     digest = hashlib.sha256(guidance.encode("utf-8")).hexdigest()
+    if session_id and already_delivered(project_root, session_id, digest):
+        return ""
+    record_delivery(project_root, session_id, digest)
     cmd = inbox_command(project_root, moru_root=moru_root)
     extra = f" (+{kw.extra_count} more)" if kw.extra_count > 0 else ""
-    if session_id and already_delivered(project_root, session_id, digest):
-        return (
-            f"Moru project-lead: unchanged since this session already received it "
-            f"(digest {digest[:12]}). Check {kw.leadreq_id}{extra} with `{cmd}`."
-        )
-    record_delivery(project_root, session_id, digest)
     return f"{guidance}\n\nOpen request: {kw.leadreq_id}{extra} — `{cmd}`"

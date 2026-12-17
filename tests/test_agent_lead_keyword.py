@@ -58,7 +58,7 @@ class LeadGuidanceDeliveryTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
-    def test_first_full_then_short_repeat_then_redeliver_on_context_change(self) -> None:
+    def test_first_full_then_silent_then_redeliver_on_context_change(self) -> None:
         ctx = self.project / ".moru" / "hq" / "lead-context.json"
         ctx.write_text(json.dumps({"schema": 1, "groupBrief": '그룹 "keyflow" 멤버: core=keyflow(베이스), cli=keyflow-cli'}),
                        encoding="utf-8")
@@ -72,10 +72,7 @@ class LeadGuidanceDeliveryTests(unittest.TestCase):
         self.assertNotIn("<MORU_ROOT>", first)
 
         second = lead.deliver_lead_guidance(self.project, "sess-1", "[moru:lead keyflow] leadreq-2 +1")
-        self.assertNotIn("# Project Lead Playbook", second)
-        self.assertIn("Moru project-lead: unchanged since this session already received it (digest ", second)
-        self.assertIn("leadreq-2 (+1 more)", second)
-        self.assertIn(f"--project {self.project} inbox", second)
+        self.assertEqual("", second)
 
         # Updating lead-context.json changes the digest -> full guidance delivered again.
         ctx.write_text(json.dumps({"schema": 1, "groupBrief": '그룹 "keyflow" 멤버: core=keyflow(베이스), cli=keyflow-cli, web=keyflow-web'}),
@@ -121,7 +118,7 @@ class RuntimeHookAdapterLeadInjectionTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
-    def test_claude_workflow_hook_injects_once_then_short_line_and_skips_non_keyword(self) -> None:
+    def test_claude_workflow_hook_injects_once_then_stays_silent_and_skips_non_keyword(self) -> None:
         route = resolve_docs("triage", None, [], advisory=True)
 
         def run_claude(prompt: str, session_id: str = "claude-s1") -> str:
@@ -136,16 +133,13 @@ class RuntimeHookAdapterLeadInjectionTests(unittest.TestCase):
         self.assertIn("leadreq-c1", first)
 
         second = run_claude("[moru:lead keyflow] leadreq-c2")
-        self.assertNotIn("# Project Lead Playbook", second)
-        self.assertIn("Moru project-lead: unchanged since this session already received it (digest ", second)
-        self.assertIn("leadreq-c2", second)
-        self.assertIn(f"--project {self.project} inbox", second)
+        self.assertEqual("", second)
 
         plain = run_claude("Explain this function", session_id="claude-s2")
         self.assertNotIn("Project Lead Playbook", plain)
         self.assertNotIn("Moru project-lead:", plain)
 
-    def test_agy_adapter_injects_once_then_short_line_even_when_route_unchanged(self) -> None:
+    def test_agy_adapter_injects_once_then_stays_silent_even_when_route_unchanged(self) -> None:
         marker_dir = self.root / "agy-markers"
         calls = {"route": 0}
 
@@ -173,11 +167,7 @@ class RuntimeHookAdapterLeadInjectionTests(unittest.TestCase):
                 "conversationId": "agy-s1", "workspacePaths": [str(self.project)],
                 "lastUserInput": "[moru:lead keyflow] leadreq-a2",
             })
-            second_msg = second["injectSteps"][0]["systemMessage"]["systemMessage"]
-            self.assertNotIn("# Project Lead Playbook", second_msg)
-            self.assertIn("Moru project-lead: unchanged since this session already received it (digest ", second_msg)
-            self.assertIn("leadreq-a2", second_msg)
-            self.assertIn(f"--project {self.project} inbox", second_msg)
+            self.assertEqual({}, second)
 
             plain = agy_adapter.pre_invocation({
                 "conversationId": "agy-s2", "workspacePaths": [str(self.project)],
@@ -187,7 +177,7 @@ class RuntimeHookAdapterLeadInjectionTests(unittest.TestCase):
             self.assertNotIn("Project Lead Playbook", plain_msg)
             self.assertNotIn("Moru project-lead:", plain_msg)
 
-    def test_grok_adapter_injects_once_then_short_line_even_when_route_unchanged(self) -> None:
+    def test_grok_adapter_injects_once_then_stays_silent_even_when_route_unchanged(self) -> None:
         calls = {"route": 0}
 
         def fake_run(name, args, stdin, cwd, env=None):
@@ -214,13 +204,10 @@ class RuntimeHookAdapterLeadInjectionTests(unittest.TestCase):
                 "sessionId": "grok-s1", "cwd": str(self.project), "workspaceRoot": str(self.project),
                 "prompt": "[moru:lead keyflow] leadreq-g2",
             })
-            second_ctx = grok_adapter.pre_tool({
+            second_out = grok_adapter.pre_tool({
                 "sessionId": "grok-s1", "cwd": str(self.project), "toolName": "read_file", "toolInput": {},
-            })["hookSpecificOutput"]["additionalContext"]
-            self.assertNotIn("# Project Lead Playbook", second_ctx)
-            self.assertIn("Moru project-lead: unchanged since this session already received it (digest ", second_ctx)
-            self.assertIn("leadreq-g2", second_ctx)
-            self.assertIn(f"--project {self.project} inbox", second_ctx)
+            })
+            self.assertNotIn("hookSpecificOutput", second_out)
 
             grok_adapter.user_prompt_submit({
                 "sessionId": "grok-s2", "cwd": str(self.project), "workspaceRoot": str(self.project),
@@ -233,7 +220,7 @@ class RuntimeHookAdapterLeadInjectionTests(unittest.TestCase):
             self.assertNotIn("Project Lead Playbook", plain_ctx)
             self.assertNotIn("Moru project-lead:", plain_ctx)
 
-    def test_codex_mailbox_hook_injects_once_then_short_line_and_claude_does_not_duplicate(self) -> None:
+    def test_codex_mailbox_hook_injects_once_then_stays_silent_and_claude_does_not_duplicate(self) -> None:
         guidance_file = self.root / "empty-guidance.md"
         guidance_file.write_text("# No continuity heading\n", encoding="utf-8")
 
@@ -252,12 +239,7 @@ class RuntimeHookAdapterLeadInjectionTests(unittest.TestCase):
         self.assertIn("# Project Lead Playbook", first_ctx)
         self.assertIn("leadreq-x1", first_ctx)
 
-        second = json.loads(run_mailbox("codex", "codex-s1", "[moru:lead keyflow] leadreq-x2"))
-        second_ctx = second["hookSpecificOutput"]["additionalContext"]
-        self.assertNotIn("# Project Lead Playbook", second_ctx)
-        self.assertIn("Moru project-lead: unchanged since this session already received it (digest ", second_ctx)
-        self.assertIn("leadreq-x2", second_ctx)
-        self.assertIn(f"--project {self.project} inbox", second_ctx)
+        self.assertEqual("", run_mailbox("codex", "codex-s1", "[moru:lead keyflow] leadreq-x2"))
 
         self.assertEqual("", run_mailbox("codex", "codex-s2", "normal prompt"))
         self.assertEqual("", run_mailbox("claude", "claude-s3", "[moru:lead keyflow] leadreq-x3"))

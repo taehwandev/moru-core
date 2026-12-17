@@ -340,7 +340,7 @@ class ClaudeStopGateTests(unittest.TestCase):
         self.assertIn(str(gate.stable_launcher_path()), reason)
         self.assertNotIn("~/.moru", reason)
 
-    def test_block_reason_says_why_finish_matters_and_does_not_offer_a_silent_exit(self) -> None:
+    def test_block_reason_keeps_finish_and_failure_visible_in_a_short_message(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project = _opt_in_project(Path(tmp))
             _record_edit(project, "s1")
@@ -348,8 +348,9 @@ class ClaudeStopGateTests(unittest.TestCase):
             _, out = _decide(_payload(project, "s1"))
 
         reason = json.loads(out)["reason"]
-        self.assertIn("Why it matters", reason)
-        self.assertIn("confirms the tests and the review really ran", reason)
+        self.assertEqual("block", json.loads(out)["decision"])
+        self.assertIn("Record tests and review", reason)
+        self.assertLess(len(out.encode()), 400)
         self.assertIn("begin your final answer with `NOT FINISHED:`", reason)
         self.assertNotIn("does not block the same edits twice", reason)
 
@@ -540,7 +541,7 @@ class SessionStampReaderTests(unittest.TestCase):
 
         from agent_runtime_session import recorded_session_id, runtime_session
 
-        with patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-42"}, clear=False):
+        with patch.dict(os.environ, {"MORU_AI_TOOL": "claude", "CLAUDE_CODE_SESSION_ID": "s-42"}):
             stamped = {"runtime_session": runtime_session()}
 
         self.assertEqual("s-42", gate.recorded_session_id(stamped))

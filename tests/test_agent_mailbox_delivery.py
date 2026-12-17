@@ -316,7 +316,7 @@ class HQSessionTargetedMailboxTests(unittest.TestCase):
         return json.loads(raw) if raw else {}
 
     def test_claude_stop_gate_blocks_once_for_targeted_and_never_for_untargeted(self):
-        self._send(sender="codex", kind="task", body="untargeted")
+        ordinary = self._send(sender="codex", kind="task", body="untargeted")
         payload = {"session_id": "claude-lead-1", "cwd": str(self.project), "stop_hook_active": False}
         env = {"MORU_SESSION_ID": self.TARGET_UUID, "MORU_STOP_RUNTIME": "claude"}
 
@@ -330,10 +330,16 @@ class HQSessionTargetedMailboxTests(unittest.TestCase):
         self.assertIn("from=hq kind=result", first.get("reason", ""))
         self.assertIn("HQ 결과 도착", first.get("reason", ""))
 
-        # Second Stop acknowledges the delivered packet and does not block again.
+        # The next prompt acknowledges the Stop delivery without re-injecting it.
+        with patch.dict(os.environ, env), redirect_stdout(io.StringIO()) as prompt_output:
+            hook.deliver(payload, "claude")
+        self.assertNotIn(targeted["message_id"], prompt_output.getvalue())
+        self.assertIn(ordinary["message_id"], prompt_output.getvalue())
+
+        # Second Stop does not block again.
         second = self._run_claude_stop({**payload, "stop_hook_active": True}, env)
         self.assertEqual({}, second)
-        self.assertEqual(1, self.store.status("claude")["acked"])
+        self.assertEqual(2, self.store.status("claude")["acked"])
 
     def test_claude_stop_gate_fails_open_when_targeted_delivery_errors(self):
         self._send(moru_session_id=self.TARGET_UUID, body="HQ 결과")
@@ -485,7 +491,8 @@ class ExplicitDedupeKeyMailboxTests(unittest.TestCase):
         stop_one = self._run_claude_stop(payload, env)
         self.assertEqual("block", stop_one.get("decision"))
         self.assertIn(first["message_id"], stop_one.get("reason", ""))
-        self.assertIn("전체 보고서", stop_one.get("reason", ""))
+        self.assertIn("runId=hqrun-ceffacea-beba-4dc9-a292-ef171e2d0ce3", stop_one["reason"])
+        self.assertNotIn("전체 보고서", stop_one["reason"])
 
         # Second Stop acknowledges and does not re-deliver.
         self.assertEqual({}, self._run_claude_stop({**payload, "stop_hook_active": True}, env))
@@ -529,9 +536,7 @@ class ExplicitDedupeKeyMailboxTests(unittest.TestCase):
             self.assertNotIn(packet["message_id"], output)
         self.assertEqual(1, self.store.status("claude")["acked"])
 
-    def test_typed_user_prompt_never_suppresses_mailbox_full_report(self):
-        # Negative control: a one-line typed prompt must NOT suppress a pending mailbox packet
-        # carrying the full report, even when the packet has an explicit dedupe_key.
+    def test_typed_summary_still_gets_one_mailbox_notice_across_prompt_and_stop(self):
         key = "hq:run:hqrun-e76fd133-cdf2-41cb-8a5e-1c8d1a07ab09:done"
         summary = "HQ 서브 hqrun-e76fd133-cdf2-41cb-8a5e-1c8d1a07ab09 done: A 완료"
         full_body = f"{summary}\n\n## 상세 리포트\n- 변경 파일 3개\n- 테스트 통과"
@@ -544,14 +549,19 @@ class ExplicitDedupeKeyMailboxTests(unittest.TestCase):
             self.assertEqual(0, hook.deliver(payload, "claude"))
         rendered = buf.getvalue()
         self.assertIn(pkt["message_id"], rendered)
-        self.assertIn("상세 리포트", rendered)
+        self.assertIn(summary, rendered)
+        self.assertIn("runId=hqrun-e76fd133-cdf2-41cb-8a5e-1c8d1a07ab09", rendered)
+        self.assertNotIn("상세 리포트", rendered)
+        self.assertEqual({}, self._run_claude_stop(payload, env))
 
-        # AGY/Grok helper also delivers the full mailbox packet without prompt suppression.
-        pkt_agy = self._send_hq(full_body, recipient="antigravity", dedupe_key=key)
+        # Other prompt adapters use the same summary and length limit.
+        pkt_agy = self._send_hq("x" * 2000 + "\n" + full_body, recipient="antigravity", dedupe_key=key)
         with patch.dict(os.environ, {"MORU_SESSION_ID": self.TARGET_UUID}):
             text = hook.deliver_mailbox_text(self.project, "antigravity", "agy-lead")
         self.assertIn(pkt_agy["message_id"], text)
-        self.assertIn("상세 리포트", text)
+        self.assertNotIn("상세 리포트", text)
+        self.assertTrue(text.endswith("x" * 239 + "…"))
+        self.assertLess(len(text.encode()), 600)
 
     def test_distinct_keys_sessions_and_expired_ttl_are_delivered(self):
         k1 = "hq:run:hqrun-11111111-2222-3333-4444-555555555555:permission_needed"

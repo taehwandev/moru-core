@@ -204,14 +204,12 @@ class AdvisoryRouteCommandLineTests(unittest.TestCase):
 
         self.assertIn("# Moru Core Workflow Route", output)
 
-    def test_the_next_prompt_gets_one_line_instead(self) -> None:
+    def test_the_next_prompt_is_silent(self) -> None:
         self._route("triage", '{"session_id": "s1"}', "--hook-stdin")
 
         output = self._route("triage", '{"session_id": "s1"}', "--hook-stdin")
 
-        self.assertNotIn("# Moru Core Workflow Route", output)
-        self.assertIn("already received it", output)
-        self.assertLess(len(output), 300)
+        self.assertEqual("", output)
 
     def test_without_the_flag_every_call_prints_the_route(self) -> None:
         """A person running this by hand asked for the route, not a receipt."""
@@ -236,8 +234,7 @@ class AdvisoryRouteCommandLineTests(unittest.TestCase):
         second = self._route("auto", payload, "--hook-stdin")
 
         self.assertIn("Command: `release`", first)
-        self.assertIn("`release`", second)
-        self.assertIn("already received it", second)
+        self.assertEqual("", second)
 
 
 class AdvisoryListingIsCompactTests(unittest.TestCase):
@@ -285,12 +282,12 @@ class AdvisoryListingIsCompactTests(unittest.TestCase):
                     self.assertNotIn(section, output)
                 self.assertLess(len(output.encode("utf-8")), 3000)
 
-    def test_the_repeat_receipt_names_the_digest_of_the_printed_listing(self) -> None:
+    def test_the_compact_listing_is_silent_after_delivery(self) -> None:
         first = self._route('{"session_id": "digest"}', "--advisory", "--hook-stdin")
         second = self._route('{"session_id": "digest"}', "--advisory", "--hook-stdin")
 
-        digest = hashlib.sha256(first.encode("utf-8")).hexdigest()[:12]
-        self.assertIn(digest, second)
+        self.assertIn("# Moru Core Workflow Route", first)
+        self.assertEqual("", second)
 
     def test_missing_documents_and_blocking_conditions_are_never_dropped(self) -> None:
         route = resolve_docs("triage", None, [], advisory=True)

@@ -138,7 +138,10 @@ class ClaudeMutationAdapterTests(unittest.TestCase):
                     ClaudeContinuationAdapter.run({**post, **invalid})
                     self.assertIsNotNone(fixture.packet()["checkpoint"]["mutation_pending"])
 
-            ClaudeContinuationAdapter.run(post)
+            with patch("sys.stdin", io.StringIO(json.dumps(post))), \
+                    patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(0, claude_continuation_hook._main())
+            self.assertEqual("", output.getvalue())
             self.assertIsNone(fixture.packet()["checkpoint"]["mutation_pending"])
             self.assertEqual([{"path": "src/module.py", "role": "modified"}],
                              fixture.packet()["work"]["changed_scope"])
