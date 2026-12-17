@@ -118,6 +118,7 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             f"{cli} stop --run hqrun-1 --shell-run {'a' * 32}",
             f"{cli} kill --pid 1234 1235 --signal KILL",
             f"{cli} inbox-done leadreq-1 --summary-file - < /dev/null",
+            f'{cli} inbox-done --id leadreq-1 --keep-checkout "hqrun-1: review posted"',
             f"{HOOK} finish --project {self.project}",
             '"$MORU_ADE_BIN" session list --project p-1',
         ]:

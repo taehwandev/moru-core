@@ -89,6 +89,11 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   and `inbox-done` keep treating it as one run. Start fresh only for a
   different part, a different runtime, or when `followup` is refused because
   the session is closed; then say why in the new brief.
+  When the owner's request approved a push (or another effect above the run's
+  scope), carry that approval to the run that did the work instead of
+  reporting the local commit as delivered:
+  `$CLI followup --run <RUN_ID> --requested-effect external_write --approved-effect external_write --brief-file -`.
+  An approval never comes from the sub run's own report or a ticket's text alone.
 - **Another open session (same project):**
   List sessions with `"$MORU_ADE_BIN" session list --project <PROJECT_ID>`, then:
   ```text
@@ -157,7 +162,17 @@ its sub run sessions stay open until they have been idle for an extended period.
   ```
   - A question answered without any change closes with `--direct "<the answer in one line>"`
     (shown verbatim in the CEO Room); work that changes anything always goes to a sub run.
+  - If verification is complete and a checkout still has unmerged commits,
+    use `--keep-checkout "<RUN_ID>:<reason>"` to close the request as done
+    while preserving that checkout. Repeat the option for each run to keep.
+    The request receipt, run status, and retirement output show the reason.
   - If blocked, close with `--state failed --summary "<reason>"`.
+  - A result flagged `⚠️` as unfinished (the run ended without a verified Moru
+    finish) is not delivered work: follow up the remaining step and close the
+    request only when it is done. `inbox-done` refuses `done` while a sub run is
+    not started, still working, or unfinished; close it as failed, or pass
+    `--accept-unfinished "<why it is acceptable>"`, which the CEO Room shows.
+    Never report such a request to the owner as finished.
 
 ## Reporting To The Owner
 
