@@ -368,6 +368,17 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", branch))
 
+    def test_retire_handles_the_tracked_moru_gitignore_and_archives_the_rest(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(branch=branch)
+        (work / ".moru" / ".gitignore").write_text("*\n!.gitignore\n")
+        self.git(work, "add", "-f", ".moru/.gitignore")
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "track gitignore")
+        self.git(self.project, "merge", "--ff-only", branch)
+        self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(work.exists())
+        self.assertEqual(1, len(list((self.project / ".moru/cleanup-archives").glob("*/runs/x.json"))))
+
     def test_retire_removes_a_failed_run_and_a_merged_branch(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(state="failed", branch=branch)

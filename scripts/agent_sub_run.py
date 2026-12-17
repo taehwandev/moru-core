@@ -503,7 +503,9 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
     metadata = work / ".moru"
     if metadata.is_symlink() or (metadata.exists() and not metadata.is_dir()):
         return False
-    if (_git(work, "ls-files", "--", ".moru")
+    # The repository tracks only `.moru/.gitignore`; any other tracked file there is real work.
+    tracked = set(_git(work, "ls-files", "--", ".moru").decode().split())
+    if (tracked - {".moru/.gitignore"}
             or _git(work, "ls-files", "--others", "--", ".", ":(exclude).moru")):
         return False
     if patch:
@@ -514,7 +516,13 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         return False
     if metadata.exists():
         archive = _safe_dir(root / ".moru" / "cleanup-archives") / f"{work.name}-{uuid.uuid4().hex}"
-        metadata.rename(archive)
+        if tracked:
+            archive.mkdir()
+            for entry in metadata.iterdir():
+                if f".moru/{entry.name}" not in tracked:
+                    entry.rename(archive / entry.name)
+        else:
+            metadata.rename(archive)
     _git(root, "worktree", "remove", str(work))
     _git(root, "branch", "-d", branch)
     return True
