@@ -40,6 +40,10 @@ MAX_CHECKOUTS = 64
 # agent_run_registry.SETTLED_RUN_STATES, repeated because that module may not
 # be imported here; a test holds the two equal.
 SETTLED_RUN_STATES = frozenset({"completed", "cancelled"})
+# Unsettled states no agent is still working in: a stop, refusal or crash left
+# them behind. Only these give way, and only for a clean, merged checkout.
+STALE_RUN_STATES = frozenset({"interrupted", "blocked", "failed"})
+_INTEGRATION_REFS = ("origin/HEAD", "origin/main", "origin/master")
 _REAL_SUBPROCESS_RUN = subprocess.run
 _GIT_ENV_OVERRIDES = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")
 
@@ -213,12 +217,14 @@ def checkout_removal_hazard(checkout: Path, *, count_changes: bool = True) -> st
     either -- a task branch with no commits of its own sits at an ancestor of
     main from the moment it is created -- so neither is inferred from it.
     A status git cannot produce is no evidence of work, and stays silent.
+    One exception: a run left interrupted, blocked or failed does not hold a
+    clean checkout whose HEAD the remote integration branch already has.
     ``count_changes=False`` is for a checkout declared disposable, whose files
     are scratch by definition; its open run still counts.
     """
 
     states = unsettled_run_states(checkout)
-    if states:
+    if states and not (count_changes and _stale_run_on_merged_clean_checkout(checkout, states)):
         return f"it holds an unsettled Moru run ({', '.join(states)})"
     try:
         from agent_delivery_retention import DeliveryRetention
@@ -241,6 +247,31 @@ def checkout_removal_hazard(checkout: Path, *, count_changes: bool = True) -> st
     if status.returncode == 0 and status.stdout.strip():
         return "it has uncommitted or untracked changes"
     return ""
+
+
+def _stale_run_on_merged_clean_checkout(checkout: Path, states: list[str]) -> bool:
+    """True when the only open runs are stale and git keeps everything: the checkout is clean and its HEAD is
+    already in the remote integration branch. A running, paused or claiming run, an unreadable registry, local
+    changes, or a HEAD the remote does not have keep the checkout."""
+    if not set(states) <= STALE_RUN_STATES:
+        return False
+
+    def git(*args: str) -> subprocess.CompletedProcess | None:
+        try:
+            return subprocess.run(["git", "-C", str(checkout), *args], check=False,
+                                  capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    status = git("status", "--porcelain=v1", "--untracked-files=normal")
+    if status is None or status.returncode != 0 or status.stdout.strip():
+        return False
+    for ref in _INTEGRATION_REFS:
+        known = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if known is not None and known.returncode == 0:
+            merged = git("merge-base", "--is-ancestor", "HEAD", ref)
+            return merged is not None and merged.returncode == 0
+    return False
 
 
 def _resolved(path: Path) -> Path | None:

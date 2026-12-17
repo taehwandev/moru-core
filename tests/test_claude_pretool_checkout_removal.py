@@ -21,7 +21,7 @@ from tests.test_claude_pretool_gate import _decide  # also puts scripts/ on sys.
 from support.global_state import STATE_HOME_ENV
 import agent_run_registry
 from agent_repository_checkouts import (
-    SETTLED_RUN_STATES, checkout_keeps_unfinished_work, checkout_removal_hazard,
+    SETTLED_RUN_STATES, STALE_RUN_STATES, checkout_keeps_unfinished_work, checkout_removal_hazard,
     checkouts_with_run_state, unsettled_run_states,
 )
 from agent_worktree_identity import WorktreeSessionError, new_worktree_path, resolve_base_ref
@@ -281,3 +281,47 @@ class WorkerWorktreeRunTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StaleRunOnMergedCheckoutTests(_Repository):
+    """A run left interrupted, blocked or failed gives way once the remote integration branch has the checkout."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        remote = self.base / "remote.git"
+        _git(self.base, "init", "-q", "--bare", str(remote))
+        _git(self.main, "remote", "add", "origin", str(remote))
+        (self.task / "module.py").write_text("value = 2\n", encoding="utf-8")
+        _git(self.task, "commit", "-qam", "task")
+        _git(self.task, "push", "-q", "origin", "HEAD:main")
+        _git(self.main, "fetch", "-q", "origin")
+        _git(self.main, "merge", "-q", "--ff-only", "origin/main")
+
+    def test_stale_states_on_a_clean_checkout_the_remote_has_are_removable(self) -> None:
+        for state in sorted(STALE_RUN_STATES):
+            with self.subTest(state=state):
+                _write_registry(self.task, "completed", state)
+                self.assertEqual("", checkout_removal_hazard(self.task))
+        self.assertNotIn("deletes the checkout", self.decision(f"git worktree remove {self.task}")[1])
+
+    def test_a_live_run_still_keeps_the_merged_checkout(self) -> None:
+        for state in ("running", "paused", "resuming", "claiming", "reconcile_required"):
+            with self.subTest(state=state):
+                _write_registry(self.task, "interrupted", state)
+                self.assertIn(state, checkout_removal_hazard(self.task))
+
+    def test_local_changes_or_an_unpushed_commit_still_keep_it(self) -> None:
+        _write_registry(self.task, "interrupted")
+        (self.task / "scratch.txt").write_text("x\n", encoding="utf-8")
+        self.assertIn("unsettled Moru run (interrupted)", checkout_removal_hazard(self.task))
+        (self.task / "scratch.txt").unlink()
+        (self.task / "module.py").write_text("value = 3\n", encoding="utf-8")
+        _git(self.task, "commit", "-qam", "local only")
+        self.assertIn("unsettled Moru run (interrupted)", checkout_removal_hazard(self.task))
+        verdict, reason = self.decision(f"git worktree remove {self.task}")
+        self.assertEqual("deny", verdict)
+        self.assertIn("unsettled Moru run", reason)
+
+    def test_disposable_checkouts_keep_the_old_rule(self) -> None:
+        _write_registry(self.task, "blocked")
+        self.assertIn("blocked", checkout_removal_hazard(self.task, count_changes=False))
