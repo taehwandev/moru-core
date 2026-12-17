@@ -352,6 +352,53 @@ class SubRunTests(unittest.TestCase):
         self.assertTrue(work.exists())
         self.assertTrue((self.project / "hello.sh").is_file())
 
+    def retire_setup(self, **kw):
+        work = self.finished_worktree_run(**kw)
+        (self.project / ".git/info/exclude").write_text(".moru/\n")
+        # A run that changed nothing: drop the edits the fixture makes.
+        (work / "hello.sh").unlink()
+        self.git(work, "checkout", "--", "README.md")
+        return work
+
+    def test_retire_removes_a_finished_unchanged_worktree_and_its_branch(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(branch=branch)
+        result = sub.retire_finished_checkout(self.project, "hqrun-9")
+        self.assertTrue(result["worktreeRemoved"], result)
+        self.assertFalse(work.exists())
+        self.assertEqual("", self.git(self.project, "branch", "--list", branch))
+
+    def test_retire_removes_a_failed_run_and_a_merged_branch(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(state="failed", branch=branch)
+        (work / "hello.sh").write_text("echo hi\n")
+        self.git(work, "add", "hello.sh")
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "worker")
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"], "unmerged")
+        self.git(self.project, "merge", "--ff-only", branch)
+        self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(work.exists())
+
+    def test_retire_keeps_dirty_unmerged_running_and_locked_checkouts(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(branch=branch)
+        (work / "scratch.txt").write_text("wip\n")
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"], "dirty")
+        (work / "scratch.txt").unlink()
+        status = self.hq / "runs" / "hqrun-9" / "status.json"
+        status.write_text(json.dumps({"runId": "hqrun-9", "state": "running"}))
+        self.assertIn("running", sub.retire_finished_checkout(self.project, "hqrun-9")["kept"])
+        status.write_text(json.dumps({"runId": "hqrun-9", "state": "done"}))
+        self.git(self.project, "worktree", "lock", str(work))
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"], "locked")
+        self.assertTrue(work.exists())
+        self.assertNotEqual("", self.git(self.project, "branch", "--list", branch))
+
+    def test_retire_never_touches_a_branch_that_is_not_the_requests_own(self):
+        work = self.retire_setup(branch="taehwandev/fix/moru-codex-dispatch")
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertTrue(work.exists())
+
     def test_land_takes_the_owner_prefixed_branch_moru_control_names_sub_runs(self):
         work = self.finished_worktree_run(branch="tester/feat/hq-subreq-9")
         result = sub.land_run(self.project, "hqrun-9")

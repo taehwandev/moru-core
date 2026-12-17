@@ -566,6 +566,41 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     return {"runId": run_id, "landed": bool(patch.strip()), "files": files, "worktreeRemoved": removed}
 
 
+def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
+    """Remove a finished sub run's worktree and branch when nothing in them would be lost.
+
+    Runs whose work was merged, never changed anything, or failed before editing leave no reason to keep their
+    checkout. It stays (with the reason reported) when the run is not finished, the checkout is dirty, locked or holds
+    an unsettled Moru run, or its branch has commits the project HEAD does not contain. Never forced.
+    """
+    kept = lambda reason: {"runId": run_id, "worktreeRemoved": False, "kept": reason}  # noqa: E731
+    try:
+        status = run_status(project, run_id)
+        if status.get("state") not in ("done", "failed", "stopped"):
+            return kept(f"run is {status.get('state')}")
+        folder = _hq(project) / "sub-requests"
+        chain = set(run_chain(project, run_id))
+        record = next((r for r in map(_read, _processed_requests(folder)) if r and r.get("runId") in chain),
+                      None) if folder.is_dir() else None
+        if not record or not record.get("workDir"):
+            return kept("no worktree")
+        target_root = Path(str(record.get("targetRepo") or project)).resolve()
+        work_dir = Path(str(record["workDir"])).resolve()
+        branch = str(record.get("branch") or "")
+        if (work_dir.parent != (target_root / ".moru" / "worktrees").resolve() or not work_dir.is_dir()
+                or not _hq_checkout_matches(target_root, work_dir, branch, record)):
+            return kept("no worktree")
+        head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
+        try:
+            _git(target_root, "merge-base", "--is-ancestor", head, "HEAD")
+        except RuntimeError:
+            return kept("branch has commits not merged into the project HEAD")
+        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
+        return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or unsettled"})}
+    except (OSError, RuntimeError, ValueError) as error:
+        return kept(str(error)[:200])
+
+
 def _assigned_session(folder: Path, item_id: str) -> str | None:
     """The open session HQ handed this request to (`.<id>.hq.json`), or None when it is the project owner's."""
     meta = _read(folder / f".{item_id}.hq.json")
@@ -726,7 +761,9 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     if reason:
         record["direct"] = reason
     _write_atomic(_hq(project) / "lead-inbox" / f"{item_id}.done.json", record)
-    return {"id": item_id, "done": True, "state": state, **({"delegation": record["delegation"]}
+    cleanup = [retire_finished_checkout(project, run) for run in runs]
+    return {"id": item_id, "done": True, "state": state, **({"checkouts": cleanup} if cleanup else {}),
+            **({"delegation": record["delegation"]}
                                                              if "delegation" in record else {}),
             **({"direct": reason} if reason else {})}
 
@@ -793,6 +830,8 @@ def _build_parser() -> argparse.ArgumentParser:
     land = sub.add_parser("land", help="bring a finished worktree sub run's changes into the project, uncommitted")
     land.add_argument("--run-id", required=True)
     land.add_argument("--keep-worktree", action="store_true", help="keep the sub run's worktree and branch")
+    retire = sub.add_parser("retire", help="remove a finished sub run's worktree and branch when nothing is lost")
+    retire.add_argument("--run-id", required=True)
     hand = sub.add_parser("hand", help="send a part of a request to another open session; it reports back")
     hand.add_argument("--for", dest="inbox_id", required=True)
     hand.add_argument("--session", required=True)
@@ -891,6 +930,8 @@ def main(argv: list[str] | None = None) -> int:
                 result = handoff.wait_for(project, args.inbox_id, timeout=args.timeout, poll_metrics=args.poll_metrics)
         elif args.action == "land":
             result = land_run(project, args.run_id, remove=not args.keep_worktree)
+        elif args.action == "retire":
+            result = retire_finished_checkout(project, args.run_id)
         elif args.action == "stop":
             result = (stop_shell_run(project, args.run_id, args.shell_run) if args.shell_run is not None
                       else stop_run(project, args.run_id))
