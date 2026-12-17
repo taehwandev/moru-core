@@ -133,7 +133,10 @@ def _observe(project: Path, item_id: str, *, poll_metrics: bool = False) -> tupl
         if not run_id.startswith("hqrun-"):
             runs.append({"reqId": run_id, "state": "pending"})
             continue
-        chain, status = sub._status_record(project, run_id)
+        chain, status = sub._read_run_chain(project, run_id)
+        if not status:
+            runs.append({"runId": chain[-1], "state": "accepted"})
+            continue
         folder = sub._hq(project) / "runs" / chain[-1]
         permission, summary = _observe_permission(project, folder, status.get("summary"))
         asking = permission.get("state") == "waiting"

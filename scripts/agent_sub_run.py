@@ -5,9 +5,8 @@ runs sub runs in the background by default. Use `start --terminal` only
 when the owner explicitly asked to watch this run.
 Allowed imports: standard library, the read-only native probe transport,
 and the leader identity and local process signaling helpers.
-Forbidden imports: lifecycle gates, ledgers, provider runtimes; this never
-spawns an agent itself. Moru Control owns the process (it also recovers
-orphans), so a sub run survives the lead session closing.
+Forbidden imports: lifecycle mutators, ledgers, provider runtimes. Moru Control
+owns worker processes, including the standalone host used by unstick.
 Callers/tests: a lead agent per
 workflows/skills/multi-agent-collaboration/references/on-demand-orchestration.md;
 tests/test_agent_sub_run.py.
@@ -38,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import signal
@@ -70,6 +70,7 @@ MAX_SUMMARY_CHARS = 4000
 # agy and grok run with every tool auto-approved, so an HQ-started run never starts one.
 BYPASS_RUNTIMES = ("agy", "grok")
 HQ_RUN_ENV = ("MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID")
+SYSTEM_WAIT_REASONS = frozenset({"madang_pending", "madang_receipt_write_failed"})
 
 
 def _processed_requests(folder: Path) -> list[Path]:
@@ -248,8 +249,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         if failed:
             raise RuntimeError(f"Moru Control refused the sub run: {str(failed.get('error') or 'unknown')[:300]}")
         time.sleep(poll)
-    return {"reqId": req_id, "runId": None, "state": "pending",
-            "note": "Moru Control has not picked it up yet; check `status --req-id` later or confirm the HQ dispatcher is running."}
+    return {**_pending_request(folder, req_id), "runId": None,
+            "note": "Check `status --req-id` for the current queue state and reason."}
 
 
 def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[str, str] | None = None,
@@ -371,17 +372,88 @@ def mark_result_read(project: Path, result: dict[str, Any]) -> None:
         pass
 
 
+def _timestamp_age(value: object, now: datetime) -> float:
+    if not isinstance(value, str):
+        return -1
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return (now - stamp).total_seconds()
+    except (TypeError, ValueError):
+        return -1
+
+
+def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
+    result: dict[str, Any] = {"reqId": req_id, "state": "pending"}
+    request = _read(folder / f"{req_id}.json")
+    if not request or request.get("reqId") != req_id:
+        return result
+    waiting = _read(folder / f"{req_id}.waiting.json") or {}
+    if waiting.get("reqId") != req_id:
+        waiting = {}
+    reason = waiting.get("reason")
+    if not isinstance(reason, str):
+        reason = ""
+    if reason:
+        result["reason"] = reason[:120]
+        detail = waiting.get("detail")
+        if isinstance(detail, str):
+            result["detail"] = detail[:500]
+    try:
+        limit = float(os.environ.get("MORU_HQ_SUB_RUN_STALL_MINUTES", "3")) * 60
+    except ValueError:
+        limit = 180
+    if not math.isfinite(limit) or limit <= 0:
+        limit = 180
+    now = datetime.now(timezone.utc)
+    if _timestamp_age(request.get("requestedAt"), now) < limit:
+        return result
+    if reason:
+        # Unknown waits may be new admission reasons. Only known system waits qualify.
+        if reason in SYSTEM_WAIT_REASONS:
+            result["state"] = "stalled"
+        return result
+    home = Path(os.environ.get("MORU_CONTROL_HOME") or Path.home() / ".moru-control")
+    heartbeat = _read(home / "hq-dispatch.heartbeat.json") or {}
+    pid = heartbeat.get("pid")
+    if type(pid) is int and 0 < pid <= 2**31 - 1:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return {**result, "state": "stalled", "reason": "dispatcher_missing",
+                    "detail": "The dispatcher process from the last heartbeat is no longer running."}
+        except OSError:
+            pass
+    if _timestamp_age(heartbeat.get("at"), now) >= limit:
+        return {**result, "state": "stalled", "reason": "dispatcher_heartbeat_stale",
+                "detail": "The dispatcher heartbeat has stopped updating."}
+    return {**result, "state": "stalled", "reason": "dispatcher_unresponsive",
+            "detail": "The dispatcher has not recorded a decision for this request."}
+
+
+def _queued_status(folder: Path, req_id: str) -> dict[str, Any]:
+    if (folder / f".{req_id}.claim").exists():
+        return {"reqId": req_id, "state": "claimed", "reason": "start_claim_held"}
+    return _pending_request(folder, req_id)
+
+
 def request_status(project: Path, req_id: str) -> dict[str, Any]:
     if not _id_or_none(req_id):
         raise ValueError("invalid request id")
     folder = _hq(project) / "sub-requests"
     done = _read(folder / f"{req_id}.processed.json")
-    if done:
-        return run_status(project, str(done.get("runId")))
+    run_id = _id_or_none((done or {}).get("runId"))
+    if run_id:
+        try:
+            return run_status(project, run_id)
+        except ValueError:
+            # The receipt fences dispatch just before the host publishes its first status.
+            pass
     failed = _read(folder / f"{req_id}.failed.json")
     if failed:
         return {"reqId": req_id, "state": "refused", "error": str(failed.get("error") or "")[:300]}
-    return {"reqId": req_id, "state": "pending"}
+    if run_id:
+        return {"reqId": req_id, "runId": run_id, "state": "accepted"}
+    return _queued_status(folder, req_id)
 
 
 def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool = False) -> dict[str, Any]:
@@ -395,7 +467,9 @@ def wait_run(project: Path, run_id: str, *, timeout: float, pending_status: bool
             result = _run_summary(chain, status)
             if result.get("state") in TERMINAL_STATES:
                 return result
-        elif pending_status or len(chain) > 1:
+        elif pending_status or len(chain) > 1 or any(
+            (_read(path) or {}).get("runId") == run_id for path in _processed_requests(_hq(project) / "sub-requests")
+        ):
             result = {"runId": chain[-1], "state": "accepted"}
         else:
             raise ValueError("no such run in this project")
@@ -841,10 +915,14 @@ def _build_parser() -> argparse.ArgumentParser:
     follow.add_argument("--run", "--run-id", dest="run_id", required=True)
     follow.add_argument("--brief-file", required=True, help="brief file, or - for stdin; only what is new")
     follow.add_argument("--wait", type=float, default=10.0)
-    status = sub.add_parser("status", help="state of a sub run or request")
+    status = sub.add_parser("status", help="state of a sub run or request, including stalled queue reasons",
+                            description="For a pending request, show its wait reason. System stalls default to "
+                                        "3 minutes (MORU_HQ_SUB_RUN_STALL_MINUTES overrides the threshold).")
     group = status.add_mutually_exclusive_group(required=True)
     group.add_argument("--run-id")
     group.add_argument("--req-id")
+    unstick = sub.add_parser("unstick", help="recover one system-stalled HQ sub request")
+    unstick.add_argument("--req-id", required=True)
     land = sub.add_parser("land", help="bring a finished worktree sub run's changes into the project, uncommitted")
     land.add_argument("--run-id", required=True)
     land.add_argument("--keep-worktree", action="store_true", help="keep the sub run's worktree and branch")
@@ -922,11 +1000,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "followup":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait))
+        elif args.action == "unstick":
+            from agent_sub_run_recovery import unstick_request
+
+            result = unstick_request(project, args.req_id)
         elif args.action == "status":
             kind, key = ("run", args.run_id) if args.run_id else ("request", args.req_id)
             result = _native_read(project, "hq-sub-run-status", dict, kind=kind, key=key)
             if result is None:
                 result = run_status(project, key) if kind == "run" else request_status(project, key)
+            elif kind == "request" and result.get("state") == "pending":
+                result = {**result, **_queued_status(_hq(project) / "sub-requests", key)}
             if isinstance(result, dict):
                 mark_result_read(project, result)
         elif args.action == "delegate":

@@ -50,7 +50,13 @@ is needed merely to name a persona.
    creates it; use the runtime the operator names) or to another open session
    with `hand --for <id> --session <session id> --brief-file -` (that session
    reports back with `report --for <id>`). Wait for all parts with one
-   `wait --for <id>` instead of polling each run; a sub run refused a command
+   `wait --for <id>` instead of polling each run. If a sub run stays in the
+   queue, use `status --req-id <REQ_ID>` to see the reason. System waits
+   show as `stalled` after three minutes by default
+   (`MORU_HQ_SUB_RUN_STALL_MINUTES`); ordinary slot and quota waits stay
+   `pending`. The running project leader can use `unstick --req-id <REQ_ID>` for a stalled background request.
+   Recovery takes the shared start claim, applies normal admission, and returns the tracked run ID once accepted.
+   A sub run refused a command
    waits as `permission_needed` until the CEO answers in the CEO Room, then goes
    on by itself. Use `status --run-id` and `stop --run-id` as needed, check the results,
    bring a finished worktree run's changes into the project uncommitted with
