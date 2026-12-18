@@ -1,0 +1,7 @@
+[
+  {"protocol_version":"0.1","event_id":"e1","request_id":"r1","idempotency_key":"k1","sender_id":"worker","event_type":"participant","payload":{"id":"worker","name":"Worker","role":"agent","connections":["api","mcp","mailbox","docs-sync"]}},
+  {"protocol_version":"0.1","event_id":"e2","request_id":"r1","idempotency_key":"k2","sender_id":"owner","event_type":"ticket","payload":{"id":"yard:42","project":"demo","requester_id":"owner","recipient_ids":["worker"],"title":"Review draft","body":"Check examples","status":"open"}},
+  {"protocol_version":"0.1","event_id":"e3","request_id":"r1","idempotency_key":"k3","sender_id":"worker","event_type":"comment","payload":{"id":"yard:42:1","ticket_id":"yard:42","author_id":"worker","body":"Reviewed","created_at":1797552000}},
+  {"protocol_version":"0.1","event_id":"e4","request_id":"r1","idempotency_key":"k4","sender_id":"owner","event_type":"permission","payload":{"id":"grant1","approver_id":"owner","grantee_id":"worker","effect":"git_write","scope":"repo:demo","expires_at":1797555600}},
+  {"protocol_version":"0.1","event_id":"e5","request_id":"r1","idempotency_key":"k5","sender_id":"worker","event_type":"result","payload":{"ticket_id":"yard:42","result":{"summary":"Draft reviewed","evidence":{"verdict":"passed","checks":[{"name":"schema","status":"passed"}]}}}}
+]

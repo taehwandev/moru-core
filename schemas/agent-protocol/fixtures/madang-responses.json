@@ -1,0 +1,4 @@
+{
+  "profiles": {"ok":true,"profiles":{},"agents":[{"id":"worker","name":"Worker","role":"agent"}]},
+  "issues": {"ok":true,"agent":"owner","issues":[{"id":42,"title":"Review draft","project":"demo","kind":"task","priority":"normal","status":"open","from":"owner","to":["worker"],"claimed_by":null,"request_id":"r1","comment_count":0,"last_comment_author":null,"updated_at":1797552000,"version":1,"result":null,"verified_by":null,"unverified":true}]}
+}

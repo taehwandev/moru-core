@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://getmoru.com/schemas/agent-protocol/protocol.schema.json",
+  "title": "Moru shared agent protocol 0.1",
+  "type": "object",
+  "required": ["protocol_version", "event_id", "request_id", "idempotency_key", "sender_id", "event_type", "payload"],
+  "properties": {
+    "protocol_version": {"type": "string", "pattern": "^0\\.[1-9][0-9]*$"},
+    "event_id": {"$ref": "#/$defs/id"},
+    "request_id": {"$ref": "#/$defs/id"},
+    "idempotency_key": {"$ref": "#/$defs/id"},
+    "sender_id": {"$ref": "#/$defs/id"},
+    "session_id": {"$ref": "#/$defs/id"}
+  },
+  "oneOf": [
+    {"properties": {"event_type": {"const": "participant"}, "payload": {"$ref": "#/$defs/participant"}}},
+    {"properties": {"event_type": {"const": "ticket"}, "payload": {"$ref": "#/$defs/ticket"}}},
+    {"properties": {"event_type": {"const": "comment"}, "payload": {"$ref": "#/$defs/comment"}}},
+    {"properties": {"event_type": {"const": "permission"}, "payload": {"$ref": "#/$defs/permission"}}},
+    {"properties": {"event_type": {"const": "result"}, "payload": {"$ref": "#/$defs/result"}}}
+  ],
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "timestamp": {"type": "integer", "minimum": 0},
+    "participant": {
+      "type": "object",
+      "required": ["id", "name", "role", "connections"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "name": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "connections": {"type": "array", "minItems": 1, "uniqueItems": true,
+          "items": {"enum": ["api", "mcp", "mailbox", "docs-sync"]}}
+      }
+    },
+    "ticket": {
+      "type": "object",
+      "required": ["id", "project", "requester_id", "recipient_ids", "title", "body", "status"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "project": {"$ref": "#/$defs/id"},
+        "requester_id": {"$ref": "#/$defs/id"},
+        "recipient_ids": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+        "assignee_id": {"$ref": "#/$defs/id"},
+        "title": {"type": "string", "minLength": 1}, "body": {"type": "string"},
+        "status": {"enum": ["open", "in_progress", "closed", "cancelled"]}
+      }
+    },
+    "comment": {
+      "type": "object",
+      "required": ["id", "ticket_id", "author_id", "body", "created_at"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "ticket_id": {"$ref": "#/$defs/id"},
+        "author_id": {"$ref": "#/$defs/id"}, "body": {"type": "string", "minLength": 1},
+        "created_at": {"$ref": "#/$defs/timestamp"}
+      }
+    },
+    "permission": {
+      "type": "object",
+      "required": ["id", "approver_id", "grantee_id", "effect", "scope", "expires_at"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "approver_id": {"$ref": "#/$defs/id"},
+        "grantee_id": {"$ref": "#/$defs/id"},
+        "effect": {"enum": ["read", "local_write", "git_write", "external_write", "destructive"]},
+        "scope": {"$ref": "#/$defs/id"}, "expires_at": {"$ref": "#/$defs/timestamp"}
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["ticket_id", "result"],
+      "properties": {
+        "ticket_id": {"$ref": "#/$defs/id"},
+        "result": {"$ref": "../hq-contract/ticket-result.schema.json"}
+      }
+    }
+  }
+}
