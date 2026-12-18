@@ -571,7 +571,7 @@ _TOOL_CACHE_NAMES = frozenset({".pytest_cache", "__pycache__", ".vibeguard", ".r
 
 
 def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes, *,
-                            run_ended: bool = False) -> bool:
+                            run_ended: bool = False, run_id: str = "") -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch."""
     try:
         from agent_repository_checkouts import checkout_removal_hazard
@@ -614,8 +614,17 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         # Retry a transient refusal only while the original merged tip is still ours.
         if _git(root, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip() != base:
             raise
-        _git(root, "merge-base", "--is-ancestor", base, "HEAD")
-        _git(root, "branch", "-d", branch)
+        from agent_checkout_judgment import retirement_allowed
+        if not retirement_allowed(root, base, "HEAD", branch=branch, run_id=run_id):
+            raise
+        try:
+            _git(root, "merge-base", "--is-ancestor", base, "HEAD")
+        except RuntimeError:
+            if inspect_checkout(root, work, branch, _git) != "remaining":
+                raise
+            _git(root, "update-ref", "-d", "refs/heads/" + branch, base)
+        else:
+            _git(root, "branch", "-d", branch)
     return inspect_checkout(root, work, branch, _git) == "absent"
 
 
@@ -696,13 +705,10 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
         if not _hq_checkout_matches(target_root, work_dir, branch, record):
             return kept("locked, mismatched or partially removed checkout")
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
-        ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", head, "HEAD"],
-                                  cwd=target_root, capture_output=True, timeout=60)
-        if ancestry.returncode == 1:
+        from agent_checkout_judgment import retirement_allowed
+        if not retirement_allowed(target_root, head, "HEAD", branch=branch, run_id=run_id):
             return kept(UNMERGED_CHECKOUT)
-        if ancestry.returncode != 0:
-            return kept("checkout ancestry verification failed")
-        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_ended=True)
+        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_ended=True, run_id=run_id)
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except (OSError, RuntimeError, ValueError, ImportError, subprocess.TimeoutExpired) as error:
         return kept("checkout verification failed (" + type(error).__name__ + ")")

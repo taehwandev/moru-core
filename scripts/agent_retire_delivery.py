@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 from agent_checkout_retirement import inspect_checkout
+from agent_checkout_judgment import retirement_allowed
 from agent_repository_checkouts import checkout_removal_hazard
 
 
@@ -125,10 +126,12 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         _git(root, "merge", "--ff-only", tip)
         if _git(root, "rev-parse", "HEAD").decode().strip() != tip or _git(root, "status", "--porcelain"):
             raise ValueError("integration did not finish cleanly at the reviewed tip")
-    _git(root, "merge-base", "--is-ancestor", tip, base)
+    if not retirement_allowed(root, tip, base, branch=branch):
+        raise ValueError("branch is not integrated or explicitly approved for discard")
     if not local_only and not integrate:
         remote = _remote(root, url, ref, base)
-        _git(root, "merge-base", "--is-ancestor", tip, remote[base])
+        if not retirement_allowed(root, tip, remote[base], branch=branch):
+            raise ValueError("branch is not integrated into the published base")
         if ref in remote and remote[ref] != tip:
             raise ValueError("remote branch moved")
     print(f"integrated\t{branch}\t{tip}\t{base}", flush=True)
@@ -142,7 +145,9 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         _git(root, "worktree", "remove", str(work))
         if _git(root, "rev-parse", "--verify", ref).decode().strip() != tip:
             raise ValueError("branch moved")
-        _git(root, "branch", "-d", "--", branch)
+        if not retirement_allowed(root, tip, base, branch=branch):
+            raise ValueError("retirement judgment changed")
+        _git(root, "update-ref", "-d", ref, tip)
     if inspect_checkout(root, work, branch, _git) != "absent":
         raise ValueError("local checkout or reference remains")
     print("verified local removal" + (" and remote removal" if delete_remote else ""))

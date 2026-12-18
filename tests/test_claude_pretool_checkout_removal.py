@@ -229,6 +229,42 @@ class MergedCleanupWithoutRunTests(_Repository):
                 self.assertEqual("deny", self.decision(f"git worktree remove {flag} {self.task}")[0])
         self.assertTrue(self.task.is_dir())
 
+    def test_patch_equivalent_checkout_removal(self) -> None:
+        (self.task / "module.py").write_text("value = 2\n")
+        _git(self.task, "commit", "-qam", "topic")
+        _git(self.main, "cherry-pick", "owner/fix/task")
+        self.assertNotEqual(_git(self.main, "rev-parse", "HEAD"), _git(self.task, "rev-parse", "HEAD"))
+        self.assertEqual("allow", self.decision(f"git worktree remove {self.task}")[0])
+        (self.task / "module.py").write_text("value = 3\n")
+        self.assertEqual("deny", self.decision(f"git worktree remove {self.task}")[0])
+
+    def test_named_destructive_discard(self) -> None:
+        from agent_checkout_judgment import retirement_allowed
+        _git(self.task, "commit", "--allow-empty", "-qm", "unique")
+        evidence = self.base / "preflight.json"
+        record = {"route": {"request_classification": {"intent_envelope": {
+            "authority": "envelope", "effective_effect": "destructive",
+            "schema_valid": True, "failures": []}}},
+            "request_intake": {"request": "Discard branch owner/fix/task"}}
+        with patch("agent_runtime_session.resolve_runtime_evidence", return_value=evidence):
+            for request, effect, expected in (
+                ("Discard branch owner/fix/task", "destructive", True),
+                ("Discard branches", "destructive", False),
+                ("Discard branch owner/fix/task-other", "destructive", False),
+                ("Discard branch owner/fix/task", "external_write", False),
+            ):
+                record["request_intake"]["request"] = request
+                record["route"]["request_classification"]["intent_envelope"]["effective_effect"] = effect
+                evidence.write_text(json.dumps(record))
+                self.assertEqual(expected, retirement_allowed(self.main, "owner/fix/task", "HEAD",
+                    branch="owner/fix/task", session={"runtime": "codex", "session_id": "test"}))
+                self.assertEqual("allow" if expected else "deny",
+                                 self.decision(f"git worktree remove {self.task}")[0])
+            record["route"]["request_classification"]["intent_envelope"]["effective_effect"] = "destructive"
+            evidence.write_text(json.dumps(record))
+            _git(self.main, "worktree", "lock", str(self.task))
+            self.assertEqual("deny", self.decision(f"git worktree remove --force {self.task}")[0])
+
     def test_dirty_merged_worktree_stays_denied(self) -> None:
         (self.task / "module.py").write_text("value = 2\n")
         self.assertEqual("deny", self.decision(f"git worktree remove --force {self.task}")[0])
@@ -249,6 +285,11 @@ class MergedCleanupWithoutRunTests(_Repository):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("not fully merged", result.stderr)
         _git(self.main, "show-ref", "--verify", "refs/heads/unmerged")
+
+    def test_forced_branch_delete_requires_exact_discard_for_unique_work(self) -> None:
+        _git(self.task, "commit", "--allow-empty", "-qm", "unique")
+        _git(self.main, "branch", "unique", "owner/fix/task")
+        self.assertEqual("deny", self.decision("git branch -D unique")[0])
 
 
 class WorkerWorktreeRunTests(unittest.TestCase):

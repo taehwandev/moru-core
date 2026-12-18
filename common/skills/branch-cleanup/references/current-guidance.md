@@ -87,7 +87,11 @@ Use the cheapest authoritative evidence and stop once it decides the branch:
    do not run content-equivalence heuristics trying to turn it into a deletion.
 3. Without an authoritative PR record, fall back to
    `git merge-base --is-ancestor <branch> origin/<integration>` against the
-   remote integration branch. Do not rely on `git branch -d`.
+   remote integration branch. Use the shared `agent_checkout_judgment.retirement_allowed`
+   judgment for ancestry and complete `git cherry` patch equivalence (merge commits
+   require ancestry). A current destructive-approved run may name an exact discard
+   with a whole request line `Discard branch <branch>` or `Discard run <run-id>`.
+   Preserve active, locked and dirty checkouts. Do not rely on `git branch -d`.
 4. When the user requests investigation of locally integrated work without a PR,
    inspect all branch-only commits with patch equivalence and compare candidate
    integration commits and paths when patches differ. Treat matches as evidence

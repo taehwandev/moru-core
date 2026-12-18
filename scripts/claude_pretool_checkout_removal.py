@@ -25,6 +25,7 @@ import subprocess
 from pathlib import Path
 
 from agent_repository_checkouts import checkout_removal_hazard
+from agent_checkout_judgment import retirement_allowed
 from claude_bash_git import git_subcommand
 from claude_scratch_checkout import throwaway_checkout
 
@@ -34,7 +35,7 @@ _SEPARATORS = frozenset({";", "&", "&&", "|", "||"})
 _MAX_CHILDREN = 256
 
 
-def checkout_removal_denial(tokens: list[str], cwd: Path) -> str:
+def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | None = None) -> str:
     """The refusal for this command, or "" when it removes no checkout at risk."""
 
     here = cwd
@@ -42,6 +43,8 @@ def checkout_removal_denial(tokens: list[str], cwd: Path) -> str:
         if segment[0] == "cd" and len(segment) == 2:
             here = _absolute(segment[1], here)
             continue
+        if reason := _branch_discard_denial(segment, here, session):
+            return reason
         for target in _removed_paths(segment, here):
             for checkout in _checkouts_at(target):
                 # A temp checkout of a project kept elsewhere is disposable by
@@ -58,7 +61,7 @@ def checkout_removal_denial(tokens: list[str], cwd: Path) -> str:
                     )
                 if (Path(segment[0]).name == "git"
                         and not throwaway_checkout(checkout)
-                        and _merged_into_main(checkout) is False):
+                        and _merged_into_main(checkout, session=session) is not True):
                     return (
                         f"This command deletes the checkout {checkout}, but its HEAD is "
                         "not merged into the main checkout's current branch. Merge its "
@@ -67,7 +70,30 @@ def checkout_removal_denial(tokens: list[str], cwd: Path) -> str:
     return ""
 
 
-def merged_worktree_removal(tokens: list[str], cwd: Path) -> bool:
+def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None) -> str:
+    if Path(segment[0]).name != "git":
+        return ""
+    subcommand, arguments = git_subcommand(segment)
+    if subcommand != "branch":
+        return ""
+    flags = {arg for arg in arguments if arg.startswith("-")}
+    short = {letter for arg in flags if not arg.startswith("--") for letter in arg[1:]}
+    if not ("D" in short or (("d" in short or "--delete" in flags)
+                              and ("f" in short or "--force" in flags))):
+        return ""
+    root = _git_cwd(segment, arguments, cwd)
+    common = _git_output(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    if not common:
+        return ""
+    main = Path(common).parent
+    for branch in _operands(arguments):
+        tip = _git_output(main, ["rev-parse", "--verify", "refs/heads/" + branch])
+        if tip and not retirement_allowed(main, tip, "HEAD", branch=branch, session=session):
+            return f"Branch {branch} has unmerged work and no current named destructive approval."
+    return ""
+
+
+def merged_worktree_removal(tokens: list[str], cwd: Path, *, session: dict | None = None) -> bool:
     """Admit only an exact removal of a clean, settled, merged linked checkout.
 
     `--force` alone proves nothing. Resolve the actual repository, require its
@@ -104,7 +130,7 @@ def merged_worktree_removal(tokens: list[str], cwd: Path) -> bool:
         return False
     status = _git_output(target, ["status", "--porcelain=v1", "--untracked-files=normal"])
     return (status == "" and not checkout_removal_hazard(target)
-            and _merged_into_main(target) is True)
+            and _merged_into_main(target, session=session or {}) is True)
 
 
 def _git_output(checkout: Path, arguments: list[str]) -> str | None:
@@ -116,7 +142,7 @@ def _git_output(checkout: Path, arguments: list[str]) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def _merged_into_main(checkout: Path) -> bool | None:
+def _merged_into_main(checkout: Path, *, session: dict | None = None) -> bool | None:
     """Ancestry of an actual linked checkout; None when it cannot be verified."""
 
     if not (checkout / ".git").is_file():
@@ -125,10 +151,18 @@ def _merged_into_main(checkout: Path) -> bool | None:
     head = _git_output(checkout, ["rev-parse", "--verify", "HEAD"])
     if not common or not head:
         return None
+    if _git_output(checkout, ["status", "--porcelain=v1", "--untracked-files=normal"]) != "":
+        return False
     main = Path(common).parent
     if not _git_output(main, ["symbolic-ref", "--quiet", "HEAD"]):
         return None
-    return _git_output(main, ["merge-base", "--is-ancestor", head, "HEAD"]) == ""
+    branch = _git_output(checkout, ["symbolic-ref", "--short", "HEAD"]) or ""
+    listing = _git_output(main, ["worktree", "list", "--porcelain", "-z"])
+    if listing is None or any(block.startswith(f"worktree {checkout}\0") and
+                              any(field.startswith(("locked", "prunable")) for field in block.split("\0"))
+                              for block in listing.split("\0\0")):
+        return False
+    return retirement_allowed(main, head, "HEAD", branch=branch, session=session)
 
 
 def worktree_removal_targets(tokens: list[str], cwd: Path) -> list[Path]:

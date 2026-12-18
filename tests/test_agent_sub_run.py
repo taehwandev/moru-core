@@ -566,6 +566,18 @@ class SubRunTests(unittest.TestCase):
         self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
         self.assertFalse(work.exists())
 
+    def test_retire_removes_patch_equivalent_worktree(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(branch=branch)
+        (work / "hello.sh").write_text("echo hi\n")
+        self.git(work, "add", "hello.sh")
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "worker")
+        self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "advance")
+        self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "cherry-pick", branch)
+        self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(work.exists())
+        self.assertEqual("", self.git(self.project, "branch", "--list", branch))
+
     def test_retire_keeps_dirty_unmerged_running_and_locked_checkouts(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(branch=branch)
