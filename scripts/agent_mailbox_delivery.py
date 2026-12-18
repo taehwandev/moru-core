@@ -158,6 +158,31 @@ def _record_acked_dedupe(store, runtime: str, packet: dict[str, object], now: da
         pass
 
 
+def pending_hq_results(project: Path, runtime: str, moru_session_id: str) -> list[str]:
+    """Return result keys still awaiting delivery to this terminal."""
+    runtime = _runtime(runtime)
+    now = datetime.now(timezone.utc)
+    keys = set()
+    for store in _stores(project, lambda: now):
+        if not store.root.exists():
+            continue
+        with state_lock(store.lock_path):
+            for _, _, packet in store.pending(runtime):
+                key = packet_dedupe_key(packet)
+                if (packet.get("sender") != "hq" or not key.startswith("hq:run:")
+                        or not packet_moru_session_id(packet)
+                        or not matches_moru_session(packet, moru_session_id)):
+                    continue
+                lease = _read_lease(store.lease_dir(runtime) / f"{packet['message_id']}.json")
+                if _live(lease, now) and lease.get("state") == DELIVERED:
+                    continue
+                record = check_dedupe_record(store.dedupe_dir(runtime), "hq", runtime,
+                                             moru_session_id, key, now)
+                if not record or record.get("state") != "acked":
+                    keys.add(key)
+    return sorted(keys)
+
+
 class SessionDelivery:
     """Claim, mark and acknowledge mailbox messages for one runtime session."""
 

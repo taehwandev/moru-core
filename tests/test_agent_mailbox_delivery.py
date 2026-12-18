@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import agent_mailbox_hook as hook
 from agent_mailbox import AgentMailbox
-from agent_mailbox_delivery import LEASE_SECONDS, SessionDelivery
+from agent_mailbox_delivery import LEASE_SECONDS, SessionDelivery, pending_hq_results
 from agent_mailbox_reference import ReferenceMailboxStore
 
 
@@ -59,6 +59,20 @@ class SessionDeliveryTests(unittest.TestCase):
         self.assertEqual([packet["message_id"]], delivery.acknowledge())
         self.assertEqual(0, self.store.status("claude")["pending"])
         self.assertEqual([], delivery.acknowledge(), "acknowledging again changes nothing")
+
+    def test_hq_wake_only_for_undelivered_targeted_results(self):
+        target = "AAAAAAAA-1111-2222-3333-444444444444"
+        key = "hq:run:hqrun-1:done"
+        packet = self.store.enqueue(sender="hq", recipient="claude", kind="task", body="Result",
+                                    ttl_seconds=3600, moru_session_id=target, dedupe_key=key)
+        self.assertEqual([key], pending_hq_results(self.project, "claude", target))
+        self.assertEqual([], pending_hq_results(self.project, "claude", "other"))
+        delivery = SessionDelivery(self.project, "claude", "runtime", moru_session_id=target)
+        delivery.claim()
+        delivery.mark_delivered([packet["message_id"]])
+        self.assertEqual([], pending_hq_results(self.project, "claude", target))
+        delivery.acknowledge()
+        self.assertEqual([], pending_hq_results(self.project, "claude", target))
 
     def test_a_claim_that_never_reached_the_conversation_is_offered_again(self):
         packet = self.send()

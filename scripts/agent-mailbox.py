@@ -41,6 +41,7 @@ def main() -> int:
     _add_project(status)
     status.add_argument("--runtime", choices=_RUNTIMES, default="")
     status.add_argument("--json", action="store_true")
+    status.add_argument("--to-moru-session", default="")
     args = parser.parse_args()
 
     from agent_mailbox import AgentMailbox
@@ -67,7 +68,11 @@ def main() -> int:
             selected = args.runtime or str(runtime_session().get("runtime") or "")
             if not selected:
                 raise RuntimeError("mailbox status requires --runtime outside a bound runtime session")
-            _print_status(mailbox.status(selected), args.json)
+            if args.to_moru_session:
+                from agent_mailbox_delivery import pending_hq_results
+                print(json.dumps(pending_hq_results(project, selected, args.to_moru_session)))
+            else:
+                _print_status(mailbox.status(selected), args.json)
     except (OSError, RuntimeError, ValueError) as error:
         print(f"local agent mailbox failed: {error}", file=sys.stderr)
         return 1
