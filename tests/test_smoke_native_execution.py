@@ -80,7 +80,10 @@ class SmokeNativeExecutionTests(unittest.TestCase):
         self.native.rename(binary)
         self.native.write_text(
             '#!/bin/sh\n"$(dirname "$0")/real-native" "$@"\n'
-            'status=$?\nprintf "%s\\n" "$status" >> "$PWD/probe-status"\nexit "$status"\n'
+            'status=$?\n'
+            'if [ "$2" = "--smoke-hook-suite" ] && [ "$3" = "--unittest-report" ]; then\n'
+            '    printf "%s\\n" "$status" >> "$PWD/probe-status"\n'
+            'fi\nexit "$status"\n'
         )
         self.native.chmod(0o755)
         suite = self.base / "test_local.py"

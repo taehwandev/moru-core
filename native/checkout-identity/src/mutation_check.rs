@@ -270,6 +270,8 @@ mod tests {
 
     #[test]
     fn mutation_check_runs_dot_relative_and_in_root_absolute_targets() {
+        let _lock = crate::cards_resume_signal::TEST_LOCK.lock().unwrap();
+        let _interrupt = ResumeInterrupt::install().unwrap();
         let directory =
             std::env::temp_dir().join(format!("moru-mutation-target-{}", std::process::id()));
         fs::create_dir(&directory).unwrap();

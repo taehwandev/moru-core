@@ -29,16 +29,14 @@ const BROAD_CODE_ROOT_NAMES: &[&str] = &[
 
 pub(super) fn classify_paths(payload: &Value) -> Option<Value> {
     let obj = payload.as_object()?;
-    let exclude_patterns = obj
-        .get("exclude_paths")
-        .map(string_list)
-        .transpose()?
-        .unwrap_or_default();
-    let creative_patterns = obj
-        .get("creative_paths")
-        .map(string_list)
-        .transpose()?
-        .unwrap_or_default();
+    let exclude_patterns = match obj.get("exclude_paths") {
+        Some(value) => string_list(value)?,
+        None => Vec::new(),
+    };
+    let creative_patterns = match obj.get("creative_paths") {
+        Some(value) => string_list(value)?,
+        None => Vec::new(),
+    };
     let exclude_blender = obj
         .get("exclude_blender_scripts")
         .and_then(Value::as_bool)
@@ -298,6 +296,13 @@ fn string_list(value: &Value) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_patterns_default_when_absent_and_reject_invalid_lists() {
+        assert_eq!(classify_paths(&json!({})), Some(json!({})));
+        assert_eq!(classify_paths(&json!({"exclude_paths": [1]})), None);
+        assert_eq!(classify_paths(&json!({"creative_paths": null})), None);
+    }
 
     #[test]
     fn exclusion_creative_and_review_files_match_policy() {

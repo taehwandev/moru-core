@@ -67,7 +67,11 @@ fn remaining_fields(obj: &Map<String, Value>) -> BTreeMap<&str, &Value> {
     out
 }
 
-fn snapshot_matches(root: &str, snapshot: &Map<String, Value>, current: &Map<String, Value>) -> bool {
+fn snapshot_matches(
+    root: &str,
+    snapshot: &Map<String, Value>,
+    current: &Map<String, Value>,
+) -> bool {
     if snapshot.get("project").and_then(Value::as_str) != Some(root) {
         return false;
     }
@@ -136,13 +140,18 @@ mod tests {
         .unwrap();
         assert_eq!(parsed, json!({"too_many": false, "roots": ["/a", "/b"]}));
 
-        let current = json!({"base": "sha1", "files": ["b.py", "a.py"], "rules_sha256": "r1"});
+        let files = json!({"b.py": {"sha256": "b"}, "a.py": {"sha256": "a"}});
+        let current = json!({"base": "sha1", "files": files, "rules_sha256": "r1"});
         let candidates = json!([
-            {"root": "/a", "snapshot": {"project": "/a", "scope": "working-tree", "head": "sha1", "paths": ["a.py"], "rules_sha256": "r1"}},
-            {"root": "/b", "snapshot": {"project": "/b", "scope": "working-tree", "head": "sha1", "paths": ["a.py", "b.py"], "rules_sha256": "r1"}},
-            {"root": "/c", "snapshot": {"project": "/c", "scope": "working-tree", "head": "sha1", "paths": [], "rules_sha256": "r1"}},
+            {"root": "/a", "snapshot": {"project": "/a", "scope": "working-tree", "head": "sha1", "paths": ["a.py"], "files": files, "rules_sha256": "r1"}},
+            {"root": "/b", "snapshot": {"project": "/b", "scope": "working-tree", "head": "sha1", "paths": ["a.py", "b.py"], "files": files, "rules_sha256": "r1"}},
+            {"root": "/c", "snapshot": {"project": "/c", "scope": "working-tree", "head": "sha1", "paths": [], "files": files, "rules_sha256": "r1"}},
+            {"root": "/d", "snapshot": {"project": "/d", "scope": "working-tree", "head": "sha1", "paths": [], "rules_sha256": "r1"}},
         ]);
-        let matched = evaluate(&json!({"mode": "match-snapshots", "current": current, "candidates": candidates})).unwrap();
+        let matched = evaluate(
+            &json!({"mode": "match-snapshots", "current": current, "candidates": candidates}),
+        )
+        .unwrap();
         assert_eq!(matched, json!({"matched_indices": [1, 2]}));
     }
 }
