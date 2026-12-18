@@ -260,7 +260,7 @@ def _native_assembly(operation, request):
                               or any(type(item) is not str for item in record["decisionOptions"])))
             or record.get("runId") != request["run_id"]
             or record.get("finishedAt") != request["finished_at"] or record.get("schema") != SCHEMA_VERSION
-            or record.get("status") != ("decision_needed" if decision else "finished")
+            or record.get("status") != ("decision_needed" if decision else "failed" if request.get("failure") else "finished")
             or (decision and len(encoded) > MAX_REPORT_BYTES)
             or not record["projectId"] or not record["taskId"]
             or (decision and not record["decisionNeeded"])):
@@ -292,18 +292,27 @@ def _finish_projection(preflight, environ, gates):
     return {"env": env, "preflight": fields, "gates": gates}
 
 
+def finish_hq_run_id(preflight, environ):
+    # Sub-run dispatch exports the attempt ID instead of the legacy run ID.
+    if not _one_line(environ.get("MORU_HQ_RUN_ID")) and not _one_line(preflight.get("hq_run_id")):
+        if attempt := _one_line(environ.get("MORU_HQ_ATTEMPT_RUN_ID")):
+            return _resolve_hq_run_id(preflight, {"MORU_HQ_RUN_ID": attempt})
+    return _resolve_hq_run_id(preflight, environ)
+
+
 def emit_hq_finish_report(
     *,
     project: Path,
     preflight: dict[str, Any],
     passed_gates: list[str],
     gate_signals: list[dict[str, str]] | None = None,
+    failure: str | None = None,
     env: Mapping[str, str] | None = None,
 ) -> Path | None:
     """Write `<project>/.moru/hq/reports/<runId>.json` for HQ-originated runs."""
 
     environ = os.environ if env is None else env
-    run_id = _resolve_hq_run_id(preflight, environ)
+    run_id = finish_hq_run_id(preflight, environ)
     if run_id is None:
         return None
     encoded = project_name = finished_at = None
@@ -324,6 +333,8 @@ def emit_hq_finish_report(
             project_name = "" if any(_one_line(value) for value in explicit_project) else project.resolve().name
             finished_at = int(time.time() * 1000)
             request.update(run_id=run_id, project_name=project_name, finished_at=finished_at)
+            if failure:
+                request["failure"] = failure
             if signals is not None:
                 request["signals"] = signals
             encoded = _native_assembly(operation, request)
@@ -333,16 +344,23 @@ def emit_hq_finish_report(
                 row["gate"] for row in gate_signals
                 if row.get("signal") == "SUCCESS" and row.get("gate")
             ))
-        encoded = _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, project_name, finished_at)
+        encoded = _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, project_name, finished_at, failure)
     reports_dir = project / ".moru" / "hq" / "reports"
     target = reports_dir / f"{run_id}.json"
     if target.parent != reports_dir or target.name != f"{run_id}.json":
         return None
+    if failure and target.is_file() and not target.is_symlink():
+        try:
+            previous = json.loads(target.read_bytes())
+        except (ValueError, RecursionError):
+            previous = None
+        if isinstance(previous, dict) and previous.get("status") == "decision_needed":
+            return None
     _atomic_write_bytes(target, encoded)
     return target
 
 
-def _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, project_name, finished_at):
+def _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, project_name, finished_at, failure=None):
     payload: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "runId": run_id,
@@ -374,6 +392,8 @@ def _finish_bytes_reference(project, preflight, passed_gates, environ, run_id, p
         ),
         "finishedAt": finished_at if finished_at is not None else int(time.time() * 1000),
     }
+    if failure:
+        payload.update(status="failed", result="finish failed", evidence=failure, decisionNeeded="")
     return _bound_payload(payload, MAX_REPORT_BYTES)
 
 

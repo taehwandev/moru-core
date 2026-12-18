@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "run_id": "0123456789abcdef0123456789abcdef",
+  "hq_run_id": "hq-run-1",
+  "verdict": "passed",
+  "core_version": "26.51.0"
+}

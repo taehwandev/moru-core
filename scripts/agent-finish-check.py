@@ -46,6 +46,7 @@ from agent_gate_evidence import (
     merge_gate_evidence_from_ledger,
 )
 from agent_hq_report import emit_hq_report_for_finish
+from agent_finish_evidence import write_run_finish
 from agent_repair_ledger import failure_signature, record_failure_checkpoints
 from agent_review_attestation import REVIEW_HOOK_GATE
 from agent_skill_backlog import skill_backlog_notice
@@ -697,7 +698,7 @@ def main() -> int:
     # finish counts; recording a failed run would let it satisfy the gate.
     if not failures:
         result["runtime_session"] = runtime_session()
-    write_json(output_path, result)
+    write_run_finish(write_json, output_path, project, preflight, result, failures)
     if not failures:
         record_session_finished(project, result["runtime_session"])
     print_result(output_path, required_gates, overall, result)

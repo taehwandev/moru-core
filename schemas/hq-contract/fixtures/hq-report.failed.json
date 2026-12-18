@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "runId": "hq-run-1",
+  "projectId": "moru-control",
+  "taskId": "madang-145",
+  "operatorLabel": "moru-core",
+  "status": "failed",
+  "result": "finish failed",
+  "evidence": "missing gate: tests",
+  "decisionNeeded": "",
+  "finishedAt": 1797552005000
+}

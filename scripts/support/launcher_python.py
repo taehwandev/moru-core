@@ -108,7 +108,7 @@ def main():
         help_only = passthrough_args in (["--help"], ["-h"])
         print("usage: moru-hook codex-statusline-setup", file=sys.stdout if help_only else sys.stderr)
         return 0 if help_only or _env("MORU_HOOK_SOFT_FAIL") == "1" else 2
-    if script_alias in HOOK_ALIASES:
+    if script_alias in HOOK_ALIASES or script_alias == "--version":
         script_name = "agent-hook.py"
         passthrough_args.insert(0, script_alias)
     elif script_alias == "agent-finish-check" and _env(DIRECT_FINISH_CHECK_ENV) != "1":

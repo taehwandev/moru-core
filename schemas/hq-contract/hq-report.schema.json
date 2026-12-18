@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HQ run report (.moru/hq/reports/<runId>.json)",
+  "type": "object",
+  "required": [
+    "schema",
+    "runId",
+    "projectId",
+    "taskId",
+    "status",
+    "result",
+    "evidence",
+    "finishedAt"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "runId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "projectId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "taskId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "operatorLabel": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "finished",
+        "failed",
+        "decision_needed"
+      ]
+    },
+    "result": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence": {
+      "type": "string",
+      "minLength": 1
+    },
+    "decisionNeeded": {
+      "type": [
+        "string",
+        "boolean"
+      ]
+    },
+    "decisionOptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "recommendation": {
+      "type": "string"
+    },
+    "finishedAt": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Unix epoch milliseconds. Readers also accept a legacy ISO 8601 string."
+    }
+  }
+}

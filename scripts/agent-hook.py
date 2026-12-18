@@ -3191,6 +3191,10 @@ def _name_timing_sink(args: argparse.Namespace) -> None:
         return
 
 def main() -> int:
+    if sys.argv[1:] == ["--version"]:
+        from agent_finish_evidence import core_version
+        print(core_version())
+        return 0
     parser = build_parser()
     args = _parse_args(parser)
     from agent_lookup_start import lookup_start

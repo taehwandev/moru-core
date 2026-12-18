@@ -48,6 +48,13 @@ fn decision_text(value: &Value, default: &str) -> Option<String> {
 }
 
 fn finish(request: &Value, pre: &Value, env: &Value, payload: &mut Value) -> Option<()> {
+    if let Some(reason) = request.get("failure") {
+        payload["status"] = json!("failed");
+        payload["result"] = json!("finish failed");
+        payload["evidence"] = json!(reason.as_str()?);
+        payload["decisionNeeded"] = json!("");
+        return Some(());
+    }
     let mut result = first(
         &[
             &env["MORU_HQ_RESULT"],
@@ -158,6 +165,14 @@ pub(super) fn assemble(request: &Value, decision: bool) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_overrides_success_defaults() {
+        let output = report(json!({"preflight": {}, "failure": "missing gate"}), false);
+        assert_eq!(output["status"], "failed");
+        assert_eq!(output["evidence"], "missing gate");
+        assert_eq!(output["finishedAt"], 1);
+    }
 
     fn report(fields: Value, decision: bool) -> Value {
         let mut request = json!({

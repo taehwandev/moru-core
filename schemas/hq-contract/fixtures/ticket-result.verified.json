@@ -1,0 +1,18 @@
+{
+  "summary": "contract linked",
+  "links": [
+    "https://example.com/pr/1"
+  ],
+  "evidence": {
+    "commit": "e69ad529",
+    "pr": null,
+    "checks": [
+      {
+        "name": "tests",
+        "status": "passed"
+      }
+    ],
+    "core_version": "26.51.0",
+    "verdict": "passed"
+  }
+}

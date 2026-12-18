@@ -31,7 +31,7 @@ fn valid_report(run: &str, encoded: &str) -> Option<()> {
     let report: Value = serde_json::from_str(encoded).ok()?;
     let fields = report.as_object()?;
     let decision = match fields.get("status")?.as_str()? {
-        "finished" => false,
+        "finished" | "failed" => false,
         "decision_needed" => true,
         _ => return None,
     };
