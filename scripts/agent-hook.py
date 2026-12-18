@@ -152,7 +152,7 @@ from support.global_state import ensure_local_only_state_dir, project_state_dir_
 from support.git_read_scope import git_read_scope
 from support.stable_launcher import stable_launcher_path
 from workflow_catalog import COMMANDS, CONCERNS, PLATFORM_CONCERNS
-from support.stage_timing import append_recorded_stages, set_timing_sink, stage
+from support.stage_timing import append_recorded_stages, begin_hook, set_timing_sink, stage
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -3183,8 +3183,11 @@ def _name_timing_sink(args: argparse.Namespace) -> None:
         ):
             sink_dir = preflight_evidence_path(args).resolve().parent
             if not any(part in (".moru", ".tao") for part in sink_dir.parts):
-                from support.global_state import global_state_dir
+                from support.global_state import STATE_HOME_ENV, UNDER_TEST_ENV, global_state_dir
 
+                # A test's temporary evidence must not land in the user's real timings.
+                if os.environ.get(UNDER_TEST_ENV) and not os.environ.get(STATE_HOME_ENV):
+                    return
                 sink_dir = global_state_dir()
             set_timing_sink(sink_dir / "timings.jsonl")
     except (OSError, RuntimeError, TypeError, ValueError):
@@ -3195,6 +3198,7 @@ def main() -> int:
         from agent_finish_evidence import core_version
         print(core_version())
         return 0
+    begin_hook()
     parser = build_parser()
     args = _parse_args(parser)
     from agent_lookup_start import lookup_start

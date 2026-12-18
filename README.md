@@ -379,7 +379,7 @@ Run the end-to-end smoke checks in a temporary sandbox:
 python3 scripts/run_smoke_checks.py
 ```
 
-Unit tests: `PYTHONPATH=tests:scripts python3 -B -m unittest discover -s tests`.
+Unit tests: `python3 tests/run_parallel.py` (whole suite, one process per module), or `PYTHONPATH=tests:scripts python3 -B -m unittest discover -s tests -p <module>.py` for one module.
 
 ## Moru Maintenance Audit
 

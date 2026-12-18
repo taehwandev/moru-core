@@ -446,7 +446,7 @@ class OnlyTheHookProcessNamesTheSinkTests(unittest.TestCase):
 
             module._name_timing_sink(args)
 
-            self.assertEqual(args.evidence.parent / "timings.jsonl", timing_sink())
+            self.assertEqual(args.evidence.resolve().parent / "timings.jsonl", timing_sink())
 
     def test_a_listing_hook_adopts_no_run(self) -> None:
         """`resume` promises to leave the registry byte-identical."""
@@ -461,6 +461,45 @@ class OnlyTheHookProcessNamesTheSinkTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             module._name_timing_sink(self._args(Path(directory), hook="resume"))
+
+        self.assertIsNone(timing_sink())
+
+
+class EachHookHasItsOwnClockTests(unittest.TestCase):
+    def test_a_later_hook_in_one_process_does_not_inherit_the_earlier_time(self) -> None:
+        from unittest.mock import patch
+
+        from support import stage_timing
+
+        reset_stages()
+        self.addCleanup(reset_stages)
+        with patch.object(stage_timing, "_HOOKS_BEGUN", 0), \
+                patch.object(stage_timing, "_PROCESS_START", stage_timing.time.monotonic() - 500):
+            stage_timing.begin_hook()
+            # The first hook still counts the time since import.
+            self.assertGreaterEqual(stage_timing._hook_total_ms(), 500_000)
+            with stage_timing.stage("preflight"):
+                pass
+            stage_timing.begin_hook()
+
+            self.assertLess(stage_timing._hook_total_ms(), 5_000)
+            self.assertEqual({}, stage_timing.recorded_stages())
+
+    def test_temporary_evidence_under_test_names_no_user_wide_sink(self) -> None:
+        import importlib.util
+        import os
+        import types
+        from unittest.mock import patch
+
+        reset_stages()
+        self.addCleanup(reset_stages)
+        spec = importlib.util.spec_from_file_location("agent_hook_no_global", ROOT / "scripts" / "agent-hook.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"MORU_UNDER_UNITTEST": "1"}):
+            os.environ.pop("MORU_STATE_HOME", None)
+            module._name_timing_sink(types.SimpleNamespace(
+                project=Path(directory), evidence=Path(directory) / "preflight.json", hook="gate"))
 
         self.assertIsNone(timing_sink())
 

@@ -38,6 +38,7 @@ if TYPE_CHECKING:  # `Path` is only ever a value the caller hands us.
 _PROCESS_START = time.monotonic()
 _STAGES: dict[str, float] = {}
 _SINK: "Path | None" = None
+_HOOKS_BEGUN = 0
 
 
 def set_timing_sink(path: "Path | None") -> None:
@@ -153,6 +154,23 @@ def _hook_total_ms() -> int:
     """Milliseconds since this module was imported, which starts a hook."""
 
     return round((time.monotonic() - _PROCESS_START) * 1000)
+
+
+def begin_hook() -> None:
+    """Start one hook's clock.
+
+    The first hook of a process keeps the import time as its start. A later one
+    in the same process (a test run, a batched caller) restarts the clock and
+    stages; without that its total was the whole process lifetime, and 500
+    second test runs were read as 500 second gates.
+    """
+
+    global _HOOKS_BEGUN, _PROCESS_START, _SINK
+    if _HOOKS_BEGUN:
+        _PROCESS_START = time.monotonic()
+        _STAGES.clear()
+        _SINK = None
+    _HOOKS_BEGUN += 1
 
 
 def reset_stages() -> None:
