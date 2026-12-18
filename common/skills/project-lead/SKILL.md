@@ -18,9 +18,8 @@ deletes, writes into files) are refused, whatever the size of the change. Reads,
 searches, read-only git, this lead helper and `moru-hook` stay available.
 
 Every work request is a ticket. Moru Control starts each ticket's first sub run
-itself, in the background and in its own worktree, without waking you; a project
-runs at most 3 writing sub runs (5 with read-only checks) and the rest wait in
-order. Your job is to keep your turn short: answer questions, review and land
+itself, in the background and in its target repository's worktree, without waking
+you. There is no default concurrency cap. Your job is to keep your turn short: answer questions, review and land
 finished tickets, split a ticket that is too big, and report. Never hold your
 turn waiting for a sub run.
 
@@ -77,13 +76,17 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   $CLI start --for <REQUEST_ID> --runtime <claude|codex|agy> [--isolation readonly] [--target <TARGET_REPO>] --brief-file -
   ```
   - Writing sub Labs default to `--isolation worktree` (one isolated worktree per run).
-  - Read-only research or verification sub Labs use `--isolation readonly`.
+  - Read-only research or verification sub Labs use `--requested-effect read`
+    (or `--isolation readonly`) and create no worktree. Answer leader lookups
+    directly; delegate only when the work merits a separate run.
   - Deleting worktrees, branches or files the owner asked to remove uses
     `--requested-effect destructive --approved-effect destructive`; such a sub run starts Moru's `cleanup`
     route, which needs no tests. Always pass `--target <TARGET_REPO>` naming the repo whose items it removes.
   - A run whose finish names an exhaustive manifest resolves each listed item with the command that failure
     prints (items outside the request are marked `--remaining preserved --reason "..."`).
-  - Pass `--target <TARGET_REPO>` when the execution target is a registered member repo separate from the requesting project; HQ validates target, worktree `cwd`, and approved scope before starting and refuses mismatches.
+  - Pass `--target <TARGET_REPO>` for work in a registered member repository, including research.
+    Split work across repositories into separate target-specific requests. HQ validates the target,
+    worktree cwd and approved scope before starting.
   - Sub runs receive a session-bound Moru preflight run for the current request's target and approved effect (never inherited from earlier runs) before their first tool call.
   - All runtimes default to the background. Pass `--terminal` only when the
     owner explicitly asked to watch this run. Keep long or looping work in

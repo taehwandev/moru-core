@@ -212,6 +212,10 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     if model is not None and not MODEL_ID.fullmatch(model):
         raise ValueError("model must be a model id such as opus or gpt-6.2-sol")
     target_repo = _validate_target(target)
+    if requested_effect == "read" or approved_effect == "read" or command in ("review", "triage"):
+        isolation = "readonly"
+    elif isolation != "readonly" and (requested_effect or approved_effect):
+        isolation = "worktree"
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
@@ -646,6 +650,12 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     worktrees = (target_root / ".moru" / "worktrees").resolve()
     work_dir = Path(str((record or {}).get("workDir") or "")).resolve() if record and record.get("workDir") else None
     branch = str((record or {}).get("branch") or "")
+    if work_dir is not None and work_dir.parent == worktrees and not work_dir.exists():
+        from agent_checkout_retirement import inspect_checkout
+        latest = _read(_hq(project) / "runs" / status["runId"] / "status.json") or {}
+        retirement = latest.get("checkoutRetirement") or {}
+        if branch and retirement.get("worktreeRemoved") and inspect_checkout(target_root, work_dir, branch, _git) == "absent":
+            return {"runId": run_id, "landed": False, "files": [], "worktreeRemoved": True}
     if (work_dir is None or work_dir.parent != worktrees or not work_dir.is_dir()
             or not _hq_checkout_matches(target_root, work_dir, branch, record)):
         raise ValueError(f"run {run_id} has no worktree to land (a readonly or shared run edits nothing apart)")
@@ -706,7 +716,7 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
             return kept("locked, mismatched or partially removed checkout")
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
         from agent_checkout_judgment import retirement_allowed
-        if not retirement_allowed(target_root, head, "HEAD", branch=branch, run_id=run_id):
+        if not retirement_allowed(target_root, head, "refs/heads/main"):
             return kept(UNMERGED_CHECKOUT)
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_ended=True, run_id=run_id)
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
@@ -1184,8 +1194,13 @@ def main(argv: list[str] | None = None) -> int:
                 result = {**result, **_queued_status(_hq(project) / "sub-requests", key)}
             if isinstance(result, dict):
                 run = _id_or_none(result.get("runId"))
-                if run and (kept := _checkout_keep_reason(project, run)):
-                    result["kept"] = kept
+                if run:
+                    status = _read(_hq(project) / "runs" / run / "status.json") or {}
+                    retirement = status.get("checkoutRetirement")
+                    if isinstance(retirement, dict):
+                        result["checkoutRetirement"] = retirement
+                    if kept := _checkout_keep_reason(project, run):
+                        result["kept"] = kept
                 mark_result_read(project, result)
         elif args.action == "delegate":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
