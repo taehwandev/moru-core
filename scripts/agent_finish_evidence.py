@@ -2,6 +2,7 @@
 forbidden imports: providers; callers/tests: agent-hook, agent-finish-check, test_hq_contract;
 verification: unittest test_hq_contract.
 """
+import json
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,24 @@ def core_version() -> str:
     return max(versions, key=lambda v: tuple(map(int, v.split("."))), default="unknown")
 
 
+def registered_hq_run_id(project, run):
+    """The HQ run id `start` recorded for exactly this run in the registry.
+
+    A runtime may not hand the dispatch environment to a later `finish`; HQ then
+    rejects a passing finish.json whose `hq_run_id` is null.
+    """
+    from agent_hq_report import finish_hq_run_id
+    from support.global_state import project_state_dir_target
+
+    try:
+        registry = json.loads(
+            (project_state_dir_target(project) / "run-registry.json").read_text(encoding="utf-8"))
+        entry = next((item for item in reversed(registry["runs"]) if item.get("run_id") == run), None)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return finish_hq_run_id({"hq_run_id": entry.get("hq_run_id")}, {}) if entry else None
+
+
 def write_run_finish(write_shared, output_path, project, preflight, result, failures):
     from agent_execution_capsule_state import atomic_write_json
     from agent_hq_report import finish_hq_run_id, emit_hq_finish_report
@@ -35,7 +54,7 @@ def write_run_finish(write_shared, output_path, project, preflight, result, fail
             raise OSError("Symbolic link detected in runs directory")
         atomic_write_json(runs / run / "finish.json", {
             **result, "schema_version": 1, "run_id": run,
-            "hq_run_id": finish_hq_run_id(preflight, os.environ),
+            "hq_run_id": finish_hq_run_id(preflight, os.environ) or registered_hq_run_id(project, run),
             "verdict": "failed" if failures else "passed", "core_version": core_version(),
         })
     if failures:

@@ -203,6 +203,25 @@ class CompoundShellCommandTests(unittest.TestCase):
             f"ps -p 13527 -o pid=,command= && ls -d .next/dev && cat {ROOT}/AGENTS.md"
         ), "read_only")
 
+    def test_xargs_feeding_one_reader_is_a_lookup(self) -> None:
+        for command in (
+            "find . -name status.json -print | xargs jq -c .state",
+            "find . -name x | head -1 | xargs dirname | xargs ls -la",
+            "git ls-files | xargs -n 20 grep -c needle",
+            "find . -type f -print0 | xargs -0 -P4 cat",
+            "find . -name stderr.log | xargs rg -c -i blocked --",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual("read_only", self._kind(command))
+        for command in (
+            "find . | xargs rm", "find . | xargs sh -c 'id'", "find . | xargs rg needle",
+            "find . | xargs rg --pre=sh needle --", "find . | xargs sort -o out",
+            "find . | xargs -I {} cat {}", "find . | xargs -a list cat", "find . | xargs awk '{print}'",
+            "find . | xargs uniq", "find . | xargs",
+        ):
+            with self.subTest(command=command):
+                self.assertNotEqual("read_only", self._kind(command))
+
     def test_xargs_allowance_does_not_admit_executors_or_output_writes(self) -> None:
         for command in (
             "rg --files -0 | xargs -0 rm", "xargs -0 sh -c 'touch file'",

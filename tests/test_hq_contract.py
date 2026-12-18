@@ -87,6 +87,23 @@ class Contract(unittest.TestCase):
                     self.assertEqual(json.loads(report.read_bytes()), record)
 
     @patch.dict(os.environ, {}, clear=True)
+    def test_finish_without_dispatch_env_uses_the_registered_hq_run(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".moru") as tmp:
+            project = Path(tmp)
+            (project / ".moru").mkdir()
+            (project / ".moru/run-registry.json").write_text(json.dumps({"runs": [
+                {"run_id": "abc12345", "hq_run_id": "hqrun-mine"},
+                {"run_id": "def12345", "hq_run_id": None},
+                {"run_id": "bad12345", "hq_run_id": "../escape"},
+            ]}))
+            # Only the run's own safe record counts; another run's id is never borrowed.
+            for run, expected in (("abc12345", "hqrun-mine"), ("def12345", None),
+                                  ("bad12345", None), ("fff12345", None)):
+                write_run_finish(lambda *_: None, None, project, {"agent_run_id": run}, {}, [])
+                data = json.loads((project / ".moru/runs" / run / "finish.json").read_bytes())
+                self.assertEqual(data["hq_run_id"], expected, run)
+
+    @patch.dict(os.environ, {}, clear=True)
     def test_finish_check_writes_both_files(self):
         main = runpy.run_path(str(ROOT / "scripts/agent-finish-check.py"))["main"]
         with tempfile.TemporaryDirectory(dir=ROOT / ".moru") as tmp:

@@ -1644,6 +1644,40 @@ def _trusted_installed_executable(
             and any(target.is_relative_to(root) for root in installed_roots))
 
 
+# Programs with no option that writes a file or runs another program, so input
+# that `xargs` appends to them cannot turn a lookup into anything else.
+_XARGS_READERS = frozenset({
+    "basename", "cat", "dirname", "du", "egrep", "fgrep", "grep", "head", "jq",
+    "ls", "md5", "readlink", "realpath", "sha256sum", "shasum", "stat", "tail", "wc",
+})
+
+
+def xargs_runs_reader(arguments: list[str]) -> bool:
+    """`xargs` feeding one reader. Replacement (`-I`) and unknown options are refused.
+
+    `rg` runs a program for `--pre`, so it qualifies only when the appended
+    input lands after `--` and therefore cannot become an option.
+    """
+    index = 0
+    while index < len(arguments) and arguments[index].startswith("-"):
+        word = arguments[index]
+        if word in {"-0", "-r", "--null", "--no-run-if-empty"}:
+            index += 1
+        elif word in {"-n", "-L", "-P"}:
+            index += 2
+        elif word[:2] in {"-n", "-L", "-P"} and word[2:].isdigit():
+            index += 1
+        else:
+            return False
+    program = arguments[index:]
+    if not program:
+        return False
+    if program[0] == "rg":
+        return "--" in program and not any(
+            word == "--pre" or word.startswith("--pre=") for word in program)
+    return program[0] in _XARGS_READERS
+
+
 def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
     if tokens in (["break"], ["continue"], [f"f={SUBSTITUTION_PLACEHOLDER}"]):
         return "read_only"
@@ -1688,11 +1722,8 @@ def simple_command_kind(tokens: list[str], cwd: Path | None = None) -> str:
         return "bootstrap"
     if executable == "curl":
         return "read_only" if curl_read_only(command[1:]) else "mutating"
-    # Bound the observed inventory pipeline to one inert consumer. Input may
-    # become wc operands/options, but cannot choose a program or write output.
-    # No general xargs, replacement, or interpreter-wrapper exemption.
-    if executable == "xargs" and command[1:] == ["-0", "wc", "-l"]:
-        return "read_only"
+    if executable == "xargs":
+        return "read_only" if xargs_runs_reader(command[1:]) else "mutating"
     if executable in READ_ONLY_COMMANDS:
         if executable == "rg" and any(arg == "--pre" or arg.startswith("--pre=") for arg in command[1:]):
             return "mutating"

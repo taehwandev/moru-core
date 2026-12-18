@@ -159,6 +159,11 @@ class SubRunRouteDefaultTests(unittest.TestCase):
                          preflight._resolve_effects("worktree", "git_write", "git_write", None))
         self.assertEqual(("feature", "local_write", "local_write"),
                          preflight._resolve_effects("shared", None, None, None))
+        # A read-only request gets a route without a tests gate; an explicit route still wins.
+        self.assertEqual(("analysis", "read", "read"),
+                         preflight._resolve_effects("worktree", "read", "read", None))
+        self.assertEqual(("feature", "read", "read"),
+                         preflight._resolve_effects("shared", "read", None, "feature"))
         self.assertEqual(("commit", "destructive", "destructive"),
                          preflight._resolve_effects("shared", "destructive", "destructive", "commit"),
                          "an explicit route wins")
