@@ -148,9 +148,22 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
     print("verified local removal" + (" and remote removal" if delete_remote else ""))
 
 
+def registered_checkout(root, branch, tip):
+    """Resolve the unique linked checkout from Git, never a guessed directory."""
+    blocks = _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0\0")
+    matches = [block.split(b"\0") for block in blocks
+               if os.fsencode("branch refs/heads/" + branch) in block.split(b"\0")]
+    if len(matches) != 1 or os.fsencode("HEAD " + tip) not in matches[0]:
+        raise ValueError("expected one registered checkout at the reviewed branch tip")
+    path = Path(os.fsdecode(matches[0][0].removeprefix(b"worktree ")))
+    if not path.is_absolute() or path.resolve() != path or path == root:
+        raise ValueError("unsafe checkout registration")
+    return path
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False, description=__doc__)
-    parser.add_argument("worktree", type=Path)
+    parser.add_argument("worktree", type=Path, nargs="?", help="former path for remote-only follow-up")
     parser.add_argument("branch")
     parser.add_argument("tip")
     mode = parser.add_mutually_exclusive_group()
@@ -160,7 +173,9 @@ if __name__ == "__main__":
                       help="authorized fast-forward and immediate local cleanup of this finished task")
     args = parser.parse_args()
     try:
-        retire(Path.cwd().resolve(), args.worktree.resolve(), args.branch, args.tip,
+        root = Path.cwd().resolve()
+        work = args.worktree.resolve() if args.worktree else registered_checkout(root, args.branch, args.tip)
+        retire(root, work, args.branch, args.tip,
                args.delete_remote, args.local_only, args.integrate_local)
     except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
         sys.exit(f"cleanup incomplete: {error}")

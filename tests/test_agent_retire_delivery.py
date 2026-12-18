@@ -57,6 +57,13 @@ class RetirementTests(unittest.TestCase):
         self.assertFalse(self.git("branch", "--list", self.branch))
         self.assertTrue(self.git("ls-remote", "origin", self.branch))
 
+    def test_resolve_registered_branch_requires_exact_tip_and_linked_checkout(self):
+        resolve = delivery.registered_checkout
+        self.assertEqual(self.work, resolve(self.repo, self.branch, self.tip))
+        for branch, tip in ((self.branch, "0" * 40), ("main", self.tip), ("unknown", self.tip)):
+            with self.assertRaises(ValueError):
+                resolve(self.repo, branch, tip)
+
     def test_remote_and_local_cleanup(self):
         self.git("branch", "--set-upstream-to", "origin/" + self.branch, self.branch)
         self.cleanup(delete_remote=True)

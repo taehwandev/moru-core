@@ -1305,10 +1305,10 @@ def _fast_forward_line(project: Path) -> str:
         "in that command HEAD is main's own HEAD. Do not open a commit route for it."
         " If delivery checkpoints remain, merge and settle them before separate cleanup. "
         "For authorized immediate local integration and cleanup of a settled task, use "
-        "python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <worktree> <branch> <full-tip> "
+        "python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <branch> <full-tip> "
         "--integrate-local from the primary checkout instead of a separate merge. "
         "Otherwise after authorized integration and settlement, unless asked to keep it, "
-        "run python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <worktree> <branch> <full-tip> "
+        "run python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <branch> <full-tip> "
         "from the primary checkout. Use --local-only only for explicitly requested immediate local "
         "cleanup and --delete-remote only with explicit remote deletion authority."
     )

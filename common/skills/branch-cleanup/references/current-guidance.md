@@ -30,7 +30,10 @@ after each delivery, before opening its replacement. Never push just to clean up
 Keep the other ownership, protected branch and PR checks below.
 
 For one owned GitHub task, run from the primary checkout after settlement:
-`python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <worktree> <branch> <full-reviewed-tip>`.
+`python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <branch> <full-reviewed-tip>`.
+Use the primary checkout cleanup workflow. Git must register exactly one
+matching checkout at that tip. For a remote-only follow-up after local
+removal, supply the former worktree path before the branch to verify absence.
 This checks origin integration and removes the local pair. For authorized
 fast-forward integration with immediate local cleanup and no outstanding
 delivery checkpoints, run the command with

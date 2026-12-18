@@ -408,7 +408,7 @@ def _retirement_notice(project: Path, evidence: Path) -> str:
         return ""
     atomic_write_json(marker, {"branch": branch})
     return (f"Integrated checkout {project} ({branch}) remains. Run "
-            "python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <worktree> <branch> <full-tip> "
+            "python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <branch> <full-tip> "
             "under Branch Cleanup rules from the "
             "primary checkout, verify both local entries are absent or report the preservation reason. "
             "Honor explicit keep requests. Never force removal or push for cleanup.")
