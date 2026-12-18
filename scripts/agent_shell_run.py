@@ -38,22 +38,6 @@ def update(path, **fields):
         _write_atomic(path, {**record, **fields, "updatedAt": _now()})
 
 
-def notify(name, state, log):
-    if sys.platform != "darwin":
-        return
-    title = {"done": "완료", "failed": "실패", "stopped": "중단", "timed_out": "시간 초과",
-             "quota_limited": "사용 한도 중단"}[state]
-    script = 'on run argv\n display notification (item 1 of argv) with title "Moru"\nend run'
-    try:
-        result = subprocess.run(["/usr/bin/osascript", "-e", script, f"{name} · {title}"],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=5)
-        outcome = f"exit={result.returncode}"
-    except (OSError, subprocess.TimeoutExpired) as error:
-        outcome = type(error).__name__
-    print(f"\n[moru] osascript display notification {outcome}", file=log, flush=True)
-
-
 def execute(args, path, log):
     deadline = time.monotonic() + args.timeout if args.timeout else None
     env = {**os.environ, "MORU_SHELL_RUN_DIR": str(path.parent)}
@@ -91,7 +75,7 @@ def execute(args, path, log):
             child.wait()
 
 
-def run(args):
+def run(args, notifier=None):
     folder = _safe_dir(args.project.resolve() / ".moru/shell-runs" / uuid.uuid4().hex)
     path = folder / "status.json"
     now = _now()
@@ -105,7 +89,11 @@ def run(args):
         except KeyboardInterrupt:
             state, code = "failed", 130
         update(path, state=state, exitCode=code)
-        notify(args.name, state, log)
+        # The desktop owns notifications. Without an app receiver, the durable
+        # status is the only completion receipt. Tests may inject a local callback.
+        if notifier is not None and not os.environ.get("CI"):
+            with suppress(OSError):
+                notifier(path)
         return code
 
 

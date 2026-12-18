@@ -48,8 +48,9 @@ Wait on the existing handle only when its result is needed.
 For multi-minute shell jobs, launch from the project root with
 `python3 <MORU_ROOT>/scripts/agent_shell_run.py start --name NAME -- COMMAND`
 (Moru Core: this checkout). Immediately send the user the status command
-`python3 <MORU_ROOT>/scripts/agent-os-status.py --long-runs` and explain macOS
-notifies on completion/failure. Do not poll. Suggest a new chat for unrelated work.
+`python3 <MORU_ROOT>/scripts/agent-os-status.py --long-runs` and explain the status
+receipt records completion/failure. Moru desktop owns its notifications; standalone
+shell runs never send system notifications. Do not poll. Suggest a new chat for unrelated work.
 
 Before reporting, reconcile the full user-requested scope against results.
 Continue any authorized, independent work that remains despite a passed hook,

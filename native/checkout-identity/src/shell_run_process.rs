@@ -79,7 +79,7 @@ fn dispatch(launcher: &OsStr, args: &[OsString]) -> io::Result<i32> {
             drop(stdout);
             let (result, code) = supervise(&state, &mut log, command, timeout, quota)?;
             state.update(json!({"state": result, "exitCode": code}))?;
-            notify(name, result, &mut log);
+            // Desktop attention owns notification delivery; preserve the status receipt.
             Ok(code)
         }
         _ => Err(invalid()),
@@ -218,41 +218,4 @@ fn label(value: &OsStr) -> io::Result<&str> {
 
 fn invalid() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidInput)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn notify(_: &str, _: &str, _: &mut File) {}
-
-#[cfg(target_os = "macos")]
-fn notify(name: &str, state: &str, log: &mut File) {
-    let title = match state {
-        "done" => "완료",
-        "quota_limited" => "사용 한도 중단",
-        "timed_out" => "시간 초과",
-        _ => "실패",
-    };
-    let script = "on run argv\n display notification (item 1 of argv) with title \"Moru\"\nend run";
-    let outcome = Command::new("/usr/bin/osascript")
-        .args(["-e", script, &format!("{name} · {title}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .and_then(|mut child| {
-            let began = Instant::now();
-            while began.elapsed() < Duration::from_secs(5) {
-                if let Some(status) = child.try_wait()? {
-                    return Ok(format!("exit={}", exit_code(status)));
-                }
-                thread::sleep(POLL);
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            Ok("TimeoutExpired".into())
-        });
-    let _ = writeln!(
-        log,
-        "\n[moru] osascript display notification {}",
-        outcome.as_deref().unwrap_or("OSError")
-    );
 }

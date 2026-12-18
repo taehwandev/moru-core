@@ -1,6 +1,8 @@
+import argparse
 import io
 import json
 import os
+import re
 import runpy
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -16,7 +18,18 @@ import agent_shell_run as runner
 import agent_sub_run as sub
 
 
+def assert_no_direct_notifications(source):
+    if re.search(r"osascript|display notification|terminal-notifier|NSUserNotification|UNUserNotificationCenter", source):
+        raise AssertionError("shell runners must not issue system notifications")
+
+
 class ShellRunTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Fail before launching any real child, even if the old path returns.
+        assert_no_direct_notifications(Path(runner.__file__).read_text())
+        assert_no_direct_notifications((SCRIPTS.parent / "native/checkout-identity/src/shell_run_process.rs").read_text())
+
     def test_hq_stop_only_signals_the_supervisors_live_child(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory).resolve()
@@ -83,20 +96,35 @@ class ShellRunTests(unittest.TestCase):
             project = Path(folder).resolve()
             command = [sys.executable, str(SCRIPTS / "agent_shell_run.py"), "step", "measuring"]
             child = "import subprocess,sys; subprocess.run(sys.argv[1:-1],check=True); sys.exit(77)"
-            argv = ["agent_shell_run.py", "run", "--project", folder, "--name", "comparison",
-                    "--quota-exit-code", "77", "--", sys.executable, "-c", child, *command, "argv-canary"]
-            with patch.object(sys, "argv", argv), patch.object(sys, "platform", "darwin"), \
-                    patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}), \
-                    patch.object(subprocess, "run", side_effect=OSError) as notification, redirect_stdout(io.StringIO()):
-                self.assertEqual(77, runner.main())
-            notification.assert_called_once()
-            self.assertEqual("/usr/bin/osascript", notification.call_args.args[0][0])
+            args = argparse.Namespace(project=project, name="comparison", timeout=None,
+                                      quota_exit_code=77, command=[sys.executable, "-c", child, *command, "argv-canary"])
+            with patch.dict(os.environ, {"CI": "", "MORU_LAUNCHER_BACKEND": "python"}), \
+                    patch.object(subprocess, "run", side_effect=AssertionError("unexpected subprocess")), \
+                    redirect_stdout(io.StringIO()):
+                receipts = []
+                def unavailable(path):
+                    receipts.append(json.loads(path.read_bytes()))
+                    raise OSError("app unavailable")
+                self.assertEqual(77, runner.run(args, notifier=unavailable))
+            self.assertEqual("quota_limited", receipts[0]["state"])
             path, = project.glob(".moru/shell-runs/*/status.json")
             state = json.loads(path.read_bytes())
             self.assertEqual(("quota_limited", "measuring", 77), (state["state"], state["phase"], state["exitCode"]))
             self.assertNotIn("argv-canary", path.read_text())
             self.assertEqual(0o600, path.stat().st_mode & 0o777)
             self.assertEqual(0o600, (path.parent / state["log"]).stat().st_mode & 0o777)
+
+    def test_ci_suppresses_injected_notifier(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"CI": "true"}):
+            args = argparse.Namespace(project=Path(folder), name="probe", timeout=None,
+                                      quota_exit_code=None, command=[sys.executable, "-c", "pass"])
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(0, runner.run(args, notifier=lambda _: self.fail("notification in CI")))
+
+    def test_shell_runners_have_no_direct_os_notification_path(self):
+        # Negative control: the former command would fail before a child starts.
+        with self.assertRaises(AssertionError):
+            assert_no_direct_notifications('Command::new("/usr/bin/osascript")')
 
     def test_list_reads_existing_hq_records_and_never_finalizes_stale_runs(self):
         with tempfile.TemporaryDirectory() as folder:
