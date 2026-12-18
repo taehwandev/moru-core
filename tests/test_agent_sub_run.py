@@ -546,6 +546,17 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", branch))
 
+    def test_land_after_automatic_retirement_is_a_noop(self):
+        work = self.retire_setup(branch="tester/feat/hq-subreq-9")
+        result = sub.retire_finished_checkout(self.project, "hqrun-9")
+        self.assertTrue(result["worktreeRemoved"])
+        self.write_json("runs/hqrun-9/status.json", {
+            "runId": "hqrun-9", "state": "done", "checkoutRetirement": result,
+        })
+        self.assertFalse(work.exists())
+        self.assertEqual({"runId": "hqrun-9", "landed": False, "files": [], "worktreeRemoved": True},
+                         sub.land_run(self.project, "hqrun-9"))
+
     def test_retire_handles_the_tracked_moru_gitignore_and_archives_the_rest(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(branch=branch)
@@ -1132,6 +1143,12 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual(0, code)
         recorded = sorted(json.loads(p.read_text())["isolation"] for p in folder.glob("subreq-*.json"))
         self.assertEqual(["readonly", "shared", "worktree"], recorded)
+
+    def test_read_effect_overrides_default_worktree(self):
+        result = sub.request_sub_run(self.project, "codex", "inspect", environ={}, wait_seconds=0,
+                                     requested_effect="read", approved_effect="read")
+        record = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
+        self.assertEqual("readonly", record["isolation"])
 
     def test_cli_start_records_display(self):
         for flags, display in (([], "background"), (["--terminal"], "terminal")):
