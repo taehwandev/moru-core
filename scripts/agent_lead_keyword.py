@@ -281,4 +281,5 @@ def deliver_lead_guidance(
     record_delivery(project_root, session_id, digest)
     cmd = inbox_command(project_root, moru_root=moru_root)
     extra = f" (+{kw.extra_count} more)" if kw.extra_count > 0 else ""
-    return f"{guidance}\n\nOpen request: {kw.leadreq_id}{extra} — `{cmd}`"
+    return (f"{guidance}\n\nOpen request: {kw.leadreq_id}{extra} — read it with `{cmd} show --id {kw.leadreq_id}`; "
+            f"`{cmd}` lists open requests one row each")

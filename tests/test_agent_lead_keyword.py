@@ -67,6 +67,7 @@ class LeadGuidanceDeliveryTests(unittest.TestCase):
         self.assertIn("# Project Lead Playbook", first)
         self.assertIn('그룹 "keyflow" 멤버: core=keyflow(베이스), cli=keyflow-cli', first)
         self.assertIn("Open request: leadreq-1", first)
+        self.assertIn("inbox show --id leadreq-1", first, "the wake names the one request to read")
         self.assertIn(f"--project {self.project} inbox", first)
         self.assertNotIn("## Verification", first)
         self.assertNotIn("<MORU_ROOT>", first)

@@ -36,16 +36,23 @@ cannot see what a shell variable holds, so `$CLI start ...` is refused while
 
 ## 1. Read Open Requests
 
-List open requests handed to this leader:
+List open requests handed to this leader, one short row each (`id`, `title`,
+`preview`, `chars`, and `ticketStarted` when its sub run already started):
 
 ```text
 $CLI inbox [--session <SESSION_ID>]
+$CLI inbox show --id <REQUEST_ID> [--session <SESSION_ID>]
 ```
+
+Read a request's whole text with `inbox show` only when you act on it (review,
+answer, follow-up); the list is enough to see what is open. `inbox --full`
+prints every whole request and is rarely needed. The sub run gets the whole
+request in its own brief, so the leader never copies it into a follow-up.
 
 Later requests arrive as a single keyword line (`[moru:lead <serviceId>] <leadreq id>`);
 re-read `inbox` to pick them up.
 
-A request whose text starts with `[티켓 서브런 시작됨]` already has its sub run:
+A request with `ticketStarted` (its text starts with `[티켓 서브런 시작됨]`) already has its sub run:
 do not `start` another one for it. Wait for its result notice, then review,
 land and close it (section 4). Requests without that line (questions,
 follow-ups, member-repo work, new or unplaced projects) are yours to answer or

@@ -78,8 +78,8 @@ class SubRunTests(unittest.TestCase):
             (["status", "--run-id", "r0"], sub.run_status(self.project, "r0")),
             *[(["status", "--req-id", key], sub.request_status(self.project, key))
               for key in ("accepted", "refused", "pending")],
-            (["inbox", "--session", "lead"], sub.open_inbox(self.project, session="lead")),
-            (["inbox"], sub.open_inbox(self.project)),
+            (["inbox", "--session", "lead"], sub.inbox_rows(sub.open_inbox(self.project, session="lead"))),
+            (["inbox", "--full"], sub.open_inbox(self.project)),
         ]
         with patch.dict(os.environ, environment(self.project, root), clear=True):
             for args, reference in fixtures:
@@ -89,6 +89,45 @@ class SubRunTests(unittest.TestCase):
                          patch.object(sub, "request_status", side_effect=AssertionError("Python request status ran")):
                         self.assertEqual(0, sub.main(["--project", str(self.project), *args]))
                     self.assertEqual(json.dumps(reference, ensure_ascii=False) + "\n", output.getvalue())
+
+    def test_inbox_lists_one_short_row_per_request_and_show_reads_one_whole(self):
+        folder = self.hq / "lead-inbox"
+        folder.mkdir(parents=True)
+        note = "[티켓 서브런 시작됨] Moru Control이 이 요청의 서브런을 이미 시작했어요. 새로 `start --for` 하지 말고 검수하세요."
+        long_request = f"{note}\n\n" + "모루 데스크탑앱 입력이 느려요.\n" * 40
+        items = {"leadreq-a": {"id": "leadreq-a", "title": "느린 입력", "request": long_request, "createdAt": "2026-12-18T00:50:00Z"},
+                 "leadreq-b": {"id": "leadreq-b", "title": "질문", "request": "상태 알려줘", "createdAt": "2026-12-18T00:51:00Z"}}
+        for key, item in items.items():
+            (folder / f"{key}.json").write_text(json.dumps(item, ensure_ascii=False), encoding="utf-8")
+
+        def cli(*args):
+            with redirect_stdout(io.StringIO()) as output, patch.object(NativeProbe, "request", return_value=None):
+                code = sub.main(["--project", str(self.project), "inbox", *args])
+            return code, output.getvalue()
+
+        code, text = cli()
+        self.assertEqual(0, code)
+        rows = json.loads(text)
+        self.assertEqual(["leadreq-a", "leadreq-b"], [row["id"] for row in rows])
+        self.assertTrue(rows[0]["ticketStarted"])
+        self.assertNotIn("ticketStarted", rows[1])
+        self.assertNotIn("request", rows[0])
+        self.assertNotIn("start --for", text, "the ticket note stays out of the list")
+        self.assertLessEqual(len(rows[0]["preview"]), sub.INBOX_PREVIEW_CHARS + 1)
+        self.assertTrue(rows[0]["preview"].endswith("…"))
+        self.assertEqual(len(long_request) - len(note) - 2, rows[0]["chars"])
+        self.assertEqual({"id": "leadreq-b", "title": "질문", "createdAt": "2026-12-18T00:51:00Z",
+                          "preview": "상태 알려줘", "chars": 6}, rows[1])
+        self.assertLess(len(text), len(long_request) / 2)
+
+        code, text = cli("show", "--id", "leadreq-a")
+        self.assertEqual(0, code)
+        self.assertEqual(long_request, json.loads(text)["request"], "show prints the whole stored request")
+        code, text = cli("--full")
+        self.assertEqual([items["leadreq-a"], items["leadreq-b"]], json.loads(text))
+        for args in (("show",), ("show", "--id", "leadreq-missing")):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()):
+                self.assertNotEqual(0, cli(*args)[0])
 
     def control_accepts(self, run_id="hqrun-1", refuse=None):
         """Stand in for Moru Control: accept the first request it sees."""

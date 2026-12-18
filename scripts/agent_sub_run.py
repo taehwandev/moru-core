@@ -755,6 +755,42 @@ def open_inbox(project: Path, *, session: str | None = None) -> list[dict[str, A
     return items
 
 
+TICKET_STARTED_TAG = "[티켓 서브런 시작됨]"
+INBOX_PREVIEW_CHARS = 160
+
+
+def _ticket_body(request: Any) -> tuple[bool, str]:
+    """(ticket sub run already started, request text without Moru Control's leading ticket note)."""
+    text = request if isinstance(request, str) else ""
+    if not text.startswith(TICKET_STARTED_TAG):
+        return False, text
+    _, separator, body = text.partition("\n\n")
+    return True, body if separator else ""
+
+
+def inbox_rows(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One short row per open request, so a leader's context holds the list, not every request text."""
+    rows = []
+    for item in items:
+        started, body = _ticket_body(item.get("request"))
+        line = " ".join(body.split())
+        preview = line if len(line) <= INBOX_PREVIEW_CHARS else line[:INBOX_PREVIEW_CHARS].rstrip() + "…"
+        row = {"id": item.get("id"), "title": item.get("title"), "createdAt": item.get("createdAt"),
+               "preview": preview, "chars": len(body)}
+        if started:
+            row["ticketStarted"] = True
+        rows.append(row)
+    return rows
+
+
+def inbox_item(items: list[dict[str, Any]], item_id: str) -> dict[str, Any]:
+    """The whole open request `item_id` (as `inbox` lists it for this session)."""
+    for item in items:
+        if item.get("id") == item_id:
+            return item
+    raise ValueError(f"no open lead inbox request {item_id} for this session")
+
+
 def handoffs(project: Path, item_id: str) -> list[dict[str, Any]]:
     """Open sessions this request was handed to with `hand`, each with its `report` once the session sent one."""
     native = _native_read(project, "hq-sub-run-handoffs", list, itemId=item_id)
@@ -1080,6 +1116,9 @@ def _build_parser() -> argparse.ArgumentParser:
     take.add_argument("--title", help="short title (default: the request's first line)")
     inbox = sub.add_parser("inbox", help="open requests the secretary handed to this lead")
     inbox.add_argument("--session", help="only requests handed to this open session (its id from the HQ line)")
+    inbox.add_argument("--full", action="store_true", help="print every request's whole text instead of one row each")
+    inbox.add_argument("view", nargs="?", choices=("show",), help="show: print one request's whole text (with --id)")
+    inbox.add_argument("--id", dest="item_id", help="the request to show")
     done = sub.add_parser("inbox-done", help="mark a lead inbox request handled")
     done.add_argument("--id", required=True)
     summary = done.add_mutually_exclusive_group()
@@ -1178,6 +1217,12 @@ def main(argv: list[str] | None = None) -> int:
             result = _native_read(project, "hq-sub-run-inbox", list, session=session)
             if result is None:
                 result = open_inbox(project, session=session)
+            if args.view == "show":
+                if not _id_or_none(args.item_id):
+                    raise ValueError("inbox show needs --id <REQUEST_ID>")
+                result = inbox_item(result, args.item_id.strip())
+            elif not args.full:
+                result = inbox_rows(result)
         else:
             if args.summary_file:
                 text = sys.stdin.read() if args.summary_file == "-" else Path(args.summary_file).read_text(encoding="utf-8")
