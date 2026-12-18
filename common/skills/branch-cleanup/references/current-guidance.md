@@ -29,6 +29,18 @@ evidence before normal removal. Check both the worktree list and local refs
 after each delivery, before opening its replacement. Never push just to clean up.
 Keep the other ownership, protected branch and PR checks below.
 
+For one owned GitHub task, run from the primary checkout after settlement:
+`python3 <MORU_ROOT>/scripts/agent_retire_delivery.py <worktree> <branch> <full-reviewed-tip>`.
+This checks origin integration and removes the local pair. For authorized
+fast-forward integration with immediate local cleanup and no outstanding
+delivery checkpoints, run the command with
+`--integrate-local` before merging. It verifies the reviewed tip on the
+integration branch and retires the local pair in one invocation. Use `--local-only`
+for the explicit immediate local exception. Only after showing the classification
+and obtaining explicit remote deletion authority, use `--delete-remote` to
+include the matching origin branch. On refusal, inspect and report retained
+items. Do not retry a transfer or force removal.
+
 ## Inspect First
 
 1. Repo-local policy for integration and protected branches. Resolve the work

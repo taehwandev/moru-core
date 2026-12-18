@@ -1,0 +1,114 @@
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import agent_retire_delivery as delivery
+
+
+class RetirementTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.repo, self.work, self.remote = root / "repo", root / "task", root / "origin"
+        self.branch = "tester/fix/topic"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Tester")
+        self.git("config", "user.email", "tester@example.org")
+        (self.repo / ".gitignore").write_text(".moru/\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "initial")
+        self.git("clone", "-q", "--bare", ".", str(self.remote))
+        self.git("remote", "add", "origin", str(self.remote))
+        self.git("worktree", "add", "-b", self.branch, str(self.work))
+        self.tip = self.git("rev-parse", "HEAD")
+        self.git("push", "origin", self.branch)
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, capture_output=True,
+                              check=True, text=True).stdout.strip()
+
+    def cleanup(self, **options):
+        with patch.object(delivery, "_forge"):
+            delivery.retire(self.repo, self.work, self.branch, self.tip, **options)
+
+    def test_local_default_preserves_origin_and_archives_evidence(self):
+        (self.work / ".moru").mkdir()
+        (self.work / ".moru" / "receipt").write_text("proof")
+        self.cleanup()
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.git("branch", "--list", self.branch))
+        self.assertIn(self.tip, self.git("ls-remote", "origin", self.branch))
+        self.assertEqual("proof", next((self.repo / ".git" / "moru-cleanup-archives").rglob("receipt")).read_text())
+        self.cleanup(delete_remote=True)
+        self.assertFalse(self.git("ls-remote", "origin", self.branch))
+
+    def test_integration_automatically_retires_only_the_local_pair(self):
+        self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "task")
+        self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
+        self.cleanup(integrate=True)
+        self.assertEqual(self.tip, self.git("rev-parse", "main"))
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.git("branch", "--list", self.branch))
+        self.assertTrue(self.git("ls-remote", "origin", self.branch))
+
+    def test_remote_and_local_cleanup(self):
+        self.git("branch", "--set-upstream-to", "origin/" + self.branch, self.branch)
+        self.cleanup(delete_remote=True)
+        self.assertFalse(self.git("ls-remote", "origin", self.branch))
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.git("branch", "--list", self.branch))
+        self.assertFalse(self.git("branch", "-r", "--list", "origin/" + self.branch))
+        self.assertIn(self.tip, self.git("ls-remote", "origin", "main"))
+
+    def test_dirty_and_locked_preserve_everything(self):
+        self.git("worktree", "lock", str(self.work))
+        with self.assertRaises(ValueError):
+            self.cleanup(delete_remote=True)
+        self.git("worktree", "unlock", str(self.work))
+        (self.work / "keep").write_text("work")
+        with self.assertRaises(ValueError):
+            self.cleanup(delete_remote=True)
+        self.assertIn(self.tip, self.git("ls-remote", "origin", self.branch))
+        self.assertTrue(self.work.exists())
+
+    def test_lease_rejects_racing_remote_update(self):
+        self.git("commit", "--allow-empty", "-qm", "other")
+        self.git("push", "origin", "main")
+        moved = self.git("rev-parse", "HEAD")
+        original = delivery._remote
+
+        def race(*args):
+            seen = original(*args)
+            self.git("push", "origin", "main:refs/heads/" + self.branch)
+            return seen
+
+        with patch.object(delivery, "_remote", race), self.assertRaises(ValueError):
+            self.cleanup(delete_remote=True)
+        self.assertIn(moved, self.git("ls-remote", "origin", self.branch))
+        self.assertTrue(self.work.exists())
+
+    def test_unmerged_tip_and_ignored_work_block_deletion(self):
+        self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "pending")
+        self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
+        with self.assertRaises(ValueError):
+            self.cleanup(local_only=True)
+        self.git("merge", "--ff-only", self.tip)
+        (self.repo / ".git/info/exclude").write_text("private.tmp\n")
+        (self.work / "private.tmp").write_text("keep")
+        with self.assertRaisesRegex(ValueError, "ignored"):
+            self.cleanup(local_only=True)
+        self.assertTrue(self.work.exists())
+
+    def test_foreign_owner_and_open_pr_refused(self):
+        url = "https://github.com/tester/repo.git"
+        with patch.object(delivery, "_run", return_value=b"other"), self.assertRaises(ValueError):
+            delivery._forge(self.repo, url, self.branch, "main", self.tip)
+        with patch.object(delivery, "_run", side_effect=[b"tester", b'[{"merged_at":null}]']):
+            with self.assertRaises(ValueError):
+                delivery._forge(self.repo, url, self.branch, "main", self.tip)
