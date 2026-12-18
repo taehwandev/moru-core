@@ -34,6 +34,7 @@ _CONTINUATION_POST_TOOL_MATCHER = f"{_EDIT_TOOL_MATCHER}|Bash"
 _PRETOOL_GATE_ALIAS = "claude-pretool-gate"
 _STOP_GATE_ALIAS = "claude-stop-gate"
 _MAILBOX_HOOK_ALIAS = "mailbox-hook"
+_PROMPT_HOOK_ALIAS = "claude-prompt-hook"
 _STATUSLINE_ALIAS = "claude-statusline"
 # Identify the managed status line by a token nothing else would open with.
 # The alias alone is not that token: the terminal integration that already held
@@ -54,34 +55,26 @@ def configure_claude(
     # Install roles first: a missing or invalid template stops before any write.
     results = install_claude_agents(root, Path.home() / ".claude" / "agents", dry_run)
     target = Path.home() / ".claude" / "settings.json"
-    # This hook fires on every prompt and never sees the prompt text, so it has
-    # no request to classify and nothing to assert about intake. It used to say
-    # --request-classified, which claimed the request was already resolved and
-    # was exactly the self-asserting bypass that flag no longer allows. The
-    # advisory route emits the same listing without writing label context, satisfying
-    # no downstream gate.
-    # --hook-stdin lets that same listing be delivered once per session instead
-    # of on every turn. The listing is identical for every prompt, so repeating
-    # it spent thousands of tokens a turn restating what the session already
-    # held. Label context is written by a successful real task start instead.
-    baseline_cmd = (
-        f"MORU_HOOK_SOFT_FAIL=1 SPILL_AI_TOOL=claude {quote(str(launcher_path))}"
-        " workflow"
-        " route triage --advisory --hook-stdin"
+    # One UserPromptSubmit entry per prompt. `claude-prompt-hook` runs the
+    # advisory route (once per session and digest) and the whole mailbox
+    # delivery in one process; installing those two beside it did the same work
+    # twice, and the parallel copies raced past each other's session dedupe.
+    prompt_cmd = (
+        f"MORU_HOOK_SOFT_FAIL=1 SPILL_AI_TOOL=claude {quote(str(launcher_path))} {_PROMPT_HOOK_ALIAS}"
+    )
+    mailbox_cmd = (
+        f"MORU_HOOK_SOFT_FAIL=1 {quote(str(launcher_path))} {_MAILBOX_HOOK_ALIAS} deliver --runtime claude"
     )
 
     # No ~/.claude/CLAUDE.md bridge: the `moru` launcher brings Moru's instructions at launch.
     if spill_available:
-        status = _merge_claude_user_prompt_submit(target, baseline_cmd, dry_run)
+        status = _merge_claude_user_prompt_submit(target, prompt_cmd, dry_run)
+        mailbox_status = _remove_claude_mailbox_delivery(target, dry_run)
     else:
         status = _remove_claude_user_prompt_submit(target, dry_run)
+        mailbox_status = _merge_claude_mailbox_delivery(target, mailbox_cmd, dry_run)
     results.append({"tool": "claude", "hook": "UserPromptSubmit_spill_bridge", "status": status, "path": str(target)})
-
-    mailbox_cmd = (
-        f"MORU_HOOK_SOFT_FAIL=1 {quote(str(launcher_path))} {_MAILBOX_HOOK_ALIAS} deliver --runtime claude"
-    )
-    status = _merge_claude_mailbox_delivery(target, mailbox_cmd, dry_run)
-    results.append({"tool": "claude", "hook": "UserPromptSubmit_mailbox_delivery", "status": status, "path": str(target)})
+    results.append({"tool": "claude", "hook": "UserPromptSubmit_mailbox_delivery", "status": mailbox_status, "path": str(target)})
 
     gate_cmd = (
         f"MORU_HOOK_SOFT_FAIL=1 {quote(str(launcher_path))} {_PRETOOL_GATE_ALIAS}"
@@ -233,7 +226,7 @@ def _merge_claude_user_prompt_submit(target: Path, command: str, dry_run: bool) 
     )
     cleaned.append({
         "matcher": ".*",
-        "hooks": [{"type": "command", "command": command, "timeout": 5}],
+        "hooks": [{"type": "command", "command": command, "timeout": 10}],
     })
     hooks["UserPromptSubmit"] = cleaned
     config["hooks"] = hooks
@@ -270,6 +263,24 @@ def _merge_claude_mailbox_delivery(target: Path, command: str, dry_run: bool) ->
     config["hooks"] = hooks
     write_json(target, config)
     return "installed"
+
+
+def _remove_claude_mailbox_delivery(target: Path, dry_run: bool) -> str:
+    """Drop the separate delivery entry that the unified prompt hook replaced."""
+    config = read_json(target)
+    hooks = config.get("hooks", {})
+    groups = hooks.get("UserPromptSubmit", []) if isinstance(hooks, dict) else []
+    if not isinstance(groups, list):
+        return "ok"
+    cleaned = _remove_managed_hook_objects(groups, _is_managed_claude_mailbox_command)
+    if cleaned == groups:
+        return "ok"
+    if dry_run:
+        return "would_remove"
+    hooks["UserPromptSubmit"] = cleaned
+    config["hooks"] = hooks
+    write_json(target, config)
+    return "removed"
 
 
 def _is_managed_claude_pre_tool_gate_command(command: str) -> bool:
@@ -433,8 +444,8 @@ def _remove_claude_user_prompt_submit(target: Path, dry_run: bool) -> str:
 
 def _is_managed_claude_spill_bridge_command(command: str) -> bool:
     return bool(
-        _BASELINE_COMMAND_RE.search(command)
-        and "SPILL_AI_TOOL=claude" in command
+        "SPILL_AI_TOOL=claude" in command
+        and (_BASELINE_COMMAND_RE.search(command) or command.rstrip().endswith(f" {_PROMPT_HOOK_ALIAS}"))
     )
 
 

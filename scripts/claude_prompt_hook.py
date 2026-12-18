@@ -7,12 +7,14 @@ Python invocation instead of spawning two separate interpreters per prompt.
 Owner: Claude prompt hook; allowed imports: workflow, agent_mailbox_hook,
 agent_inprocess.
 Forbidden imports: none beyond existing hook modules.
-Callers/tests: moru-hook claude-prompt-hook; test_mailbox_memory_sharing.
+Callers/tests: moru-hook claude-prompt-hook; test_claude_prompt_hook.
 Verification: returns combined advisory + mailbox context in one process.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -31,10 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(payload, dict):
         payload = {}
     cwd = str(payload.get("cwd") or os.getcwd())
-    sid = str(payload.get("session_id") or "")
 
     from agent_inprocess import run_hook_script_inprocess
-    from agent_mailbox_hook import deliver_mailbox_text
 
     advisory = run_hook_script_inprocess(
         SCRIPTS / "workflow.py",
@@ -43,16 +43,29 @@ def main(argv: list[str] | None = None) -> int:
         Path(cwd) if cwd else None,
         {"SPILL_AI_TOOL": "claude"},
     ).strip()
-    mailbox = ""
-    try:
-        mailbox = deliver_mailbox_text(Path(cwd), "claude", sid) if (cwd and sid) else ""
-    except Exception:  # noqa: BLE001 - mailbox must never break prompt delivery
-        mailbox = ""
-
-    parts = [part for part in (advisory, mailbox) if part]
+    parts = [part for part in (advisory, _mailbox_context(payload)) if part]
     if parts:
         sys.stdout.write("\n\n".join(parts) + "\n")
     return 0
+
+
+def _mailbox_context(payload: dict) -> str:
+    """Run the whole `mailbox-hook deliver` in this process and return its context.
+
+    The standalone entry is no longer installed beside this hook, so everything
+    it did (request record, continuation guidance, task and packet delivery)
+    has to happen here.
+    """
+    from agent_mailbox_hook import deliver
+
+    captured = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(captured):
+            deliver(payload, "claude")
+        output = captured.getvalue().strip()
+        return json.loads(output)["hookSpecificOutput"]["additionalContext"] if output else ""
+    except Exception:  # noqa: BLE001 - mailbox must never break prompt delivery
+        return ""
 
 
 if __name__ == "__main__":
