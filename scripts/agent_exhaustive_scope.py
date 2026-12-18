@@ -1,9 +1,10 @@
 """Deterministic exhaustive-scope manifest and 4-state ledger for all/every/to-the-end runs.
 
 Owner: exhaustive-scope candidate enumeration and completion ledger (`exhaustive-manifest.json`).
-Allowed imports: Python standard library, native transport and path inventory.
+Allowed imports: Python standard library, native transport and path inventory, `agent_exhaustive_record` (lazily, for the command a failure names).
 Forbidden imports: network, provider SDKs, prompt-based authorization inference.
 Callers/tests: `agent_work_completion.work_completion_failures`, `agent_stop_continuation.continuation_reason`,
+`agent_exhaustive_record.py` (its item-state command line),
 `tests/test_agent_exhaustive_scope.py`, `tests/test_exhaustive_scope_native_callers.py`.
 Verification: `python3 -m unittest tests.test_agent_exhaustive_scope tests.test_exhaustive_scope_native_callers`.
 """
@@ -345,6 +346,12 @@ def reconcile_manifest(
     )
 
 
+def _record_command(evidence: Path) -> str:
+    from agent_exhaustive_record import record_command
+
+    return record_command(evidence)
+
+
 def exhaustive_completion_failures(project: Path, evidence: Path) -> list[str]:
     """Return finish-blocking failures if an exhaustive manifest has unexamined or blocked items."""
     data = load_manifest(evidence)
@@ -360,13 +367,14 @@ def exhaustive_completion_failures(project: Path, evidence: Path) -> list[str]:
         sample = ", ".join(report.unexamined_ids[:4])
         failures.append(
             f"exhaustive manifest has {report.unexamined} unexamined item(s) ({report.summary_line}); "
-            f"continue the next batch now: {sample}"
+            f"continue the next batch now: {sample}; record each result with {_record_command(evidence)}"
         )
     if report.blocked > 0:
         sample = ", ".join(report.blocked_ids[:4])
         failures.append(
             f"exhaustive manifest has {report.blocked} blocked item(s) ({report.summary_line}); "
-            f"report partial progress with per-item blockers: {sample}"
+            f"report partial progress with per-item blockers: {sample}; change a resolved item with "
+            f"{_record_command(evidence)}"
         )
     return failures
 

@@ -77,7 +77,9 @@ def _resolve_effects(
         app_eff = approved_effect
     else:
         app_eff = approved_effect or req_eff
-    return (command or "feature"), req_eff, app_eff
+    # A deletion the owner approved (destructive) is cleanup work: its route has no tests gate, which a run that only
+    # removes worktrees or branches could never pass under `feature`.
+    return (command or ("cleanup" if req_eff == "destructive" else "feature")), req_eff, app_eff
 
 
 def _verify_target_and_workdir(

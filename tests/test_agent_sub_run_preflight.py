@@ -151,6 +151,21 @@ class SubRunTargetRequestTests(unittest.TestCase):
         self.assertFalse((self.project / "hello.txt").exists())
 
 
+class SubRunRouteDefaultTests(unittest.TestCase):
+    def test_an_approved_deletion_starts_the_cleanup_route_and_other_writes_stay_feature(self):
+        self.assertEqual(("cleanup", "destructive", "destructive"),
+                         preflight._resolve_effects("worktree", "destructive", "destructive", None))
+        self.assertEqual(("feature", "git_write", "git_write"),
+                         preflight._resolve_effects("worktree", "git_write", "git_write", None))
+        self.assertEqual(("feature", "local_write", "local_write"),
+                         preflight._resolve_effects("shared", None, None, None))
+        self.assertEqual(("commit", "destructive", "destructive"),
+                         preflight._resolve_effects("shared", "destructive", "destructive", "commit"),
+                         "an explicit route wins")
+        with self.assertRaises(ValueError):
+            preflight._resolve_effects("worktree", "destructive", None, None)
+
+
 class SubRunPreflightTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

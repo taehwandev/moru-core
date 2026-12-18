@@ -78,6 +78,11 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   ```
   - Writing sub Labs default to `--isolation worktree` (one isolated worktree per run).
   - Read-only research or verification sub Labs use `--isolation readonly`.
+  - Deleting worktrees, branches or files the owner asked to remove uses
+    `--requested-effect destructive --approved-effect destructive`; such a sub run starts Moru's `cleanup`
+    route, which needs no tests. Always pass `--target <TARGET_REPO>` naming the repo whose items it removes.
+  - A run whose finish names an exhaustive manifest resolves each listed item with the command that failure
+    prints (items outside the request are marked `--remaining preserved --reason "..."`).
   - Pass `--target <TARGET_REPO>` when the execution target is a registered member repo separate from the requesting project; HQ validates target, worktree `cwd`, and approved scope before starting and refuses mismatches.
   - Sub runs receive a session-bound Moru preflight run for the current request's target and approved effect (never inherited from earlier runs) before their first tool call.
   - All runtimes default to the background. Pass `--terminal` only when the
