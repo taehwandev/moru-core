@@ -11,7 +11,10 @@ answer the same question and fail the same way when one spelling is forgotten.
 
 from __future__ import annotations
 
+import json
 import os
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -33,6 +36,157 @@ from test_claude_pretool_gate import (
 
 
 class TargetProtectionTests(unittest.TestCase):
+    def test_hq_leader_commands_keep_receipts_separate_from_checkout_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = _opt_in_project(base / "registered main")
+            other = _opt_in_project(base / "other main")
+            unregistered = _opt_in_project(base / "unregistered")
+            ticket = _opt_in_project(base / "ticket")
+            outside = base / "outside"
+            outside.mkdir()
+            session = "fixture-leader"
+            for project, owner in ((target, session), (other, "other-leader"), (unregistered, session)):
+                _require_linked_worktree(project)
+                hq = project / ".moru" / "hq"
+                hq.mkdir()
+                (hq / "owner.json").write_text(json.dumps(
+                    {"schema": 1, "kind": "leader", "state": "running", "sessionId": owner}
+                ))
+            _require_linked_worktree(ticket, linked=True)
+            registry = base / "projects.json"
+            registry.write_text(json.dumps({"projects": [{"root": str(root)} for root in (target, other, ticket)]}))
+            cli = Path(gate.__file__).resolve().with_name("agent_sub_run.py")
+            fake = target / "agent_sub_run.py"
+            fake.write_text("pass\n")
+            fake_python = target / "python3"
+            fake_python.write_text("#!/bin/sh\nexit 0\n")
+            fake_python.chmod(0o700)
+            prefix = shlex.join(["python3", str(cli), "--project", str(target)])
+            receipt = f"{prefix} inbox-done --id leadreq-test --record-only --summary 'verified; complete'"
+
+            def verdict(command: str, cwd: Path = ticket) -> str:
+                return _decision_of(_decide({
+                    "tool_name": "Bash", "cwd": str(cwd), "session_id": session,
+                    "tool_input": {"command": command},
+                })[1])
+
+            with patch.dict(os.environ, {
+                "MORU_PROJECT_REGISTRY": str(registry), "MORU_SESSION_ID": session,
+                "MORU_PRETOOL_RUNTIME": "claude",
+            }):
+                reads = (
+                    f"{prefix} inbox",
+                    f"python3 {shlex.quote(str(cli))} --project={shlex.quote(str(target))} inbox show --id leadreq-test",
+                    f"{prefix} wait --for leadreq-test --timeout 0",
+                )
+                receipts = (
+                    f"{prefix} status --run-id hqrun-test",
+                    f"{prefix} status --req-id subreq-test",
+                    f"{prefix} wait --run hqrun-test --timeout 0",
+                    receipt,
+                )
+                for command in (*reads, *receipts):
+                    for cwd in (ticket, outside):
+                        with self.subTest(command=command, cwd=cwd):
+                            self.assertEqual("allow", verdict(command, cwd))
+                for command, kind in (
+                    *((command, "read_only") for command in reads),
+                    *((command, "hq_mark_read") for command in receipts[:-1]),
+                    (receipt, "hq_close_receipt"),
+                ):
+                    self.assertEqual((kind, target.resolve()), gate.hq_lead_effect(command))
+                self._check_record_only_cli(prefix, target, ticket, verdict)
+
+                for command in (
+                    f"{prefix} inbox-done --id leadreq-test --direct answer",
+                    f"{prefix} land --run-id hqrun-test",
+                    f"{prefix} retire --run-id hqrun-test",
+                    f"{prefix} start --for leadreq-test --runtime codex --brief-file note",
+                    f"{prefix} inbox --project={shlex.quote(str(other))}",
+                    f"{prefix} inbox --pro={shlex.quote(str(other))}",
+                    f"{prefix} inbox-done --id leadreq-test --summary='--record-only'",
+                    f"{prefix} --project={shlex.quote(str(other))} inbox",
+                    shlex.join(["python3", str(cli), "--project", str(other), "inbox"]),
+                    shlex.join(["python3", str(cli), "--project", str(unregistered), "status", "--run-id", "hqrun-test"]),
+                    shlex.join(["python3", str(fake), "--project", str(target), "inbox"]),
+                    shlex.join([str(fake_python), str(cli), "--project", str(target), "inbox"]),
+                    f"{receipt} --summary=\$(echo unexpected)",
+                    f"touch {shlex.quote(str(target / 'tracked.txt'))}",
+                ):
+                    with self.subTest(command=command):
+                        self.assertEqual("deny", verdict(command))
+
+                for command in (
+                    f"{prefix} inbox && touch {shlex.quote(str(target / 'unexpected'))}",
+                    f"{receipt} > {shlex.quote(str(target / 'unexpected'))}",
+                ):
+                    with self.subTest(command=command):
+                        self.assertIn(verdict(command), {"deny", "defer"})
+
+                evidence = base / "readonly.json"
+                evidence.write_text(json.dumps({"route": {"command": "analysis"}, "execution_mode": {"read_only": True}}))
+                with patch.object(gate, "session_evidence",
+                                  side_effect=lambda root, _: evidence if root == ticket.resolve() else None):
+                    for command in reads:
+                        self.assertEqual("allow", verdict(command))
+                    for command in receipts:
+                        self.assertEqual("deny", verdict(command))
+
+    def _check_record_only_cli(self, prefix, target, ticket, verdict):
+        hq = target / ".moru" / "hq"
+        inbox = hq / "lead-inbox"
+        inbox.mkdir()
+        request = inbox / "leadreq-test.json"
+        request.write_text(json.dumps({"id": "leadreq-test", "request": "fixture work"}))
+        receipt = inbox / "leadreq-test.done.json"
+        close = f"{prefix} inbox-done --id leadreq-test --record-only --summary 'verified; complete'"
+
+        def invoke(command, code, error=""):
+            self.assertEqual("allow", verdict(command))
+            result = subprocess.run(shlex.split(command), cwd=ticket, capture_output=True, text=True, timeout=10)
+            self.assertEqual(code, result.returncode, result.stderr)
+            if error:
+                self.assertIn(error, result.stderr)
+            return result.stdout
+
+        invoke(close, 1, "not handed out")
+        self.assertFalse(receipt.exists())
+        run_id = "hqrun-test"
+        checkout = target / ".moru" / "worktrees" / "hq-subreq-test"
+        checkout.mkdir(parents=True)
+        canary = checkout / "work.txt"
+        canary.write_text("keep this file\n")
+        record = hq / "sub-requests" / "subreq-test.processed.json"
+        record.parent.mkdir()
+        record.write_text(json.dumps({"inboxId": "leadreq-test", "runId": run_id,
+                                      "workDir": str(checkout), "isolation": "worktree"}))
+        status = hq / "runs" / run_id / "status.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"runId": run_id, "state": "done", "closeout": "unverified"}))
+        invoke(close, 1, "have not delivered yet")
+        self.assertFalse(receipt.exists())
+
+        status.write_text(json.dumps({"runId": run_id, "state": "done", "closeout": "finished"}))
+        before = {path: path.read_bytes() for path in target.rglob("*") if path.is_file()}
+        incompatible = f"{close} --keep-checkout '{run_id}: preserve'"
+        self.assertEqual("deny", verdict(incompatible))
+        invalid = subprocess.run(shlex.split(incompatible), cwd=ticket, capture_output=True, text=True, timeout=10)
+        self.assertEqual(2, invalid.returncode, invalid.stderr)
+        self.assertIn("--keep-checkout", invalid.stderr)
+        self.assertFalse(receipt.exists())
+
+        result = json.loads(invoke(close, 0))
+        original = receipt.read_bytes()
+        self.assertEqual("done", result["state"])
+        self.assertEqual("verified; complete", json.loads(original)["summary"])
+        self.assertEqual({"runs": [run_id], "sessions": []}, result["delegation"])
+        self.assertNotIn("checkouts", json.loads(original))
+        invoke(close, 1, "already closed")
+        self.assertEqual(original, receipt.read_bytes())
+        self.assertEqual(before, {path: path.read_bytes() for path in target.rglob("*")
+                                  if path.is_file() and path != receipt})
+
     def test_sibling_checkout_rename_is_owned_by_source_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp) / "workspace"

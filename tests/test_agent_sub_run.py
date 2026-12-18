@@ -280,6 +280,10 @@ class SubRunTests(unittest.TestCase):
         inbox.mkdir(parents=True)
         for item in ("leadreq-a", "leadreq-b", "leadreq-c"):
             (inbox / f"{item}.json").write_text(json.dumps({"id": item, "title": item, "request": "do it"}))
+        with self.assertRaisesRegex(ValueError, "recorded"):
+            sub.mark_inbox_done(self.project, "leadreq-a", handed_to=("SESS-OTHER",))
+        self.write_json("lead-inbox/.leadreq-a.hand-SESS-OTHER.json", {"sessionId": "SESS-OTHER"})
+        self.write_json("lead-inbox/.leadreq-a.report-SESS-OTHER.json", {"summary": "verified"})
         sub.mark_inbox_done(self.project, "leadreq-a", summary="  장바구니 수정 완료, 테스트 통과  ",
                             handed_to=("SESS-OTHER",))
         done = json.loads((inbox / "leadreq-a.done.json").read_text(encoding="utf-8"))
@@ -319,7 +323,7 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse((inbox / "leadreq-a.done.json").exists())
         with self.assertRaisesRegex(ValueError, "another open session"):
             sub.mark_inbox_done(self.project, "leadreq-a", handed_to=(rep,))
-        # A sub run named for the request, and one the representative started after it arrived, both count.
+        # A shared lead session and a later timestamp cannot prove ticket ownership.
         folder = self.hq / "sub-requests"
         folder.mkdir(parents=True)
         # Moru Control leaves only `.processed.json` (the request plus its run id) once it took the request.
@@ -328,14 +332,12 @@ class SubRunTests(unittest.TestCase):
         (folder / "subreq-2.json").write_text(json.dumps({"parentSessionId": rep, "requestedAt": "2026-11-30T02:30:00Z"}))
         (folder / "subreq-3.json").write_text(json.dumps({"parentSessionId": rep, "requestedAt": "2026-11-30T02:40:00Z"}))
         (folder / "subreq-3.failed.json").write_text(json.dumps({"error": "cap"}))
-        # subreq-2 has not started yet, so done needs the lead to say why that is acceptable.
-        with self.assertRaisesRegex(ValueError, r"subreq-2 \(not started yet\)"):
-            sub.mark_inbox_done(self.project, "leadreq-a")
-        sub.mark_inbox_done(self.project, "leadreq-a", accept_unfinished="결과는 따로 받아요")
-        self.assertEqual({"runs": ["hqrun-1", "subreq-2"], "sessions": []},
+        self.write_json("runs/hqrun-1/status.json", {"runId": "hqrun-1", "state": "done"})
+        sub.mark_inbox_done(self.project, "leadreq-a")
+        self.assertEqual({"runs": ["hqrun-1"], "sessions": []},
                          json.loads((inbox / "leadreq-a.done.json").read_text())["delegation"])
-        sub.mark_inbox_done(self.project, "leadreq-b", accept_unfinished="결과는 따로 받아요")
-        self.assertEqual(["subreq-2"], json.loads((inbox / "leadreq-b.done.json").read_text())["delegation"]["runs"])
+        with self.assertRaisesRegex(ValueError, "not handed out"):
+            sub.mark_inbox_done(self.project, "leadreq-b", accept_unfinished="결과는 따로 받아요")
         # A sub run from before the request, or one Moru Control refused, is not this request's.
         with self.assertRaisesRegex(ValueError, "not handed out"):
             sub.mark_inbox_done(self.project, "leadreq-c")
@@ -676,6 +678,100 @@ class SubRunTests(unittest.TestCase):
         (inbox / f".{item}.hq.json").write_text(json.dumps({"sessionId": rep, "projectId": "PROJ-1"}))
         return inbox
 
+    def test_cli_inbox_uses_requesting_project_from_a_ticket_checkout(self):
+        inbox = self.inbox_item()
+        work = self.project / ".moru/worktrees/hq-subreq-ticket"
+        work.mkdir(parents=True)
+        with patch.object(NativeProbe, "request", return_value=None):
+            for project, expected in ((work, []), (self.project, ["leadreq-h"])):
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(0, sub.main(["--project", str(project), "inbox"]))
+                self.assertEqual(expected, [row["id"] for row in json.loads(output.getvalue())])
+            with redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(1, sub.main(["--project", str(work), "inbox-done",
+                                              "--id", "leadreq-h", "--state", "failed"]))
+            self.assertIn("--project <REQUESTING_PROJECT>", error.getvalue())
+            with redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(1, sub.main(["--project", str(work), "start", "--runtime", "codex",
+                                              "--for", "leadreq-h", "--brief-file", "-", "--wait", "0"]))
+            self.assertIn("--project <REQUESTING_PROJECT>", error.getvalue())
+        self.assertFalse((work / ".moru/hq/sub-requests").exists())
+        self.assertFalse((inbox / "leadreq-h.done.json").exists())
+
+    def test_cli_refuses_unassigned_summary_and_direct_on_a_started_ticket(self):
+        inbox = self.inbox_item()
+        args = ["--project", str(self.project), "inbox-done", "--id", "leadreq-h"]
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(1, sub.main(args + ["--summary", "work is done"]))
+        self.assertIn("not handed out", error.getvalue())
+        self.write_json("lead-inbox/leadreq-h.json", {"id": "leadreq-h", "request": sub.TICKET_STARTED_TAG})
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(1, sub.main(args + ["--direct", "work is done"]))
+        self.assertIn("answer", error.getvalue())
+        self.assertFalse((inbox / "leadreq-h.done.json").exists())
+
+    def test_cli_preserves_original_receipt_on_repeated_close(self):
+        inbox = self.inbox_item()
+        args = ["--project", str(self.project), "inbox-done", "--id", "leadreq-h"]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(0, sub.main(args + ["--direct", "original answer"]))
+        receipt = inbox / "leadreq-h.done.json"
+        original = receipt.read_bytes()
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(1, sub.main(args + ["--state", "failed", "--summary", "replacement"]))
+        self.assertIn("already closed", error.getvalue())
+        self.assertEqual(original, receipt.read_bytes())
+
+    def test_cli_wait_and_close_refuse_an_accepted_followup_without_its_link(self):
+        inbox = self.inbox_item()
+        self._finished_sub_run(work_dir=None, summary="earlier result", closeout="finished")
+        record = self.hq / "sub-requests/subreq-first.processed.json"
+        record.write_text(json.dumps({**json.loads(record.read_text()), "isolation": "readonly"}))
+        self.write_json("sub-requests/subreq-next.processed.json", {
+            "inboxId": "leadreq-h", "previousRunId": "hqrun-a", "runId": "hqrun-b", "isolation": "worktree",
+        })
+        self.write_json("runs/hqrun-b/status.json", {
+            "runId": "hqrun-b", "state": "done", "summary": "later result", "closeout": "unverified",
+        })
+        prefix = ["--project", str(self.project)]
+        for args in (["wait", "--for", "leadreq-h", "--timeout", "0"],
+                     ["inbox-done", "--id", "leadreq-h", "--summary", "work is done"]):
+            with self.subTest(args=args), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(1, sub.main(prefix + args))
+                self.assertIn("continuation", error.getvalue())
+        self.assertFalse((inbox / "leadreq-h.done.json").exists())
+        self.write_json("runs/hqrun-a/status.json", {
+            "runId": "hqrun-a", "state": "done", "closeout": "finished", "continuedBy": "hqrun-b",
+        })
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, sub.main(prefix + ["wait", "--for", "leadreq-h", "--timeout", "0"]))
+        self.assertEqual([{"runId": "hqrun-b", "firstRunId": "hqrun-a", "state": "done",
+                           "summary": "later result", "closeout": "unverified", "files": []}],
+                         json.loads(output.getvalue())["runs"])
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(1, sub.main(prefix + ["inbox-done", "--id", "leadreq-h"]))
+        self.assertIn("hqrun-b (unverified)", error.getvalue())
+        self.write_json("runs/hqrun-b/status.json", {"runId": "hqrun-b", "state": "done"})
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(1, sub.main(prefix + ["inbox-done", "--id", "leadreq-h"]))
+        self.assertIn("hqrun-b (closeout not published)", error.getvalue())
+        self.write_json("sub-requests/subreq-next.processed.json", {
+            "inboxId": "leadreq-other", "previousRunId": "hqrun-a", "runId": "hqrun-b",
+        })
+        with redirect_stderr(io.StringIO()) as error, \
+             patch.object(sub, "retire_finished_checkout", side_effect=AssertionError("unowned checkout touched")):
+            self.assertEqual(1, sub.main(prefix + ["inbox-done", "--id", "leadreq-h", "--direct", "x"]))
+        self.assertIn("continuation", error.getvalue())
+        self.assertFalse((inbox / "leadreq-h.done.json").exists())
+        self.write_json("sub-requests/subreq-next.processed.json", {
+            "inboxId": "leadreq-h", "previousRunId": "hqrun-a", "runId": "hqrun-b", "isolation": "worktree",
+        })
+        self.write_json("runs/hqrun-b/status.json", {"runId": "hqrun-b", "state": "done", "closeout": "finished"})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(0, sub.main(prefix + ["inbox-done", "--id", "leadreq-h", "--summary", "verified"]))
+        receipt = json.loads((inbox / "leadreq-h.done.json").read_text())
+        self.assertEqual({"runs": ["hqrun-a"], "sessions": []}, receipt["delegation"])
+
     def test_a_part_handed_to_another_session_must_report_before_the_request_closes(self):
         import agent_lead_handoff as handoff
         self.inbox_item()
@@ -767,7 +863,7 @@ class SubRunTests(unittest.TestCase):
             with self.subTest(bad=bad), patch.object(NativeProbe, "request", return_value=bad):
                 self.assertEqual(expected, sub.handoffs(self.project, "leadreq-h"))
 
-    def test_sub_runs_for_uses_native_read_and_falls_back_on_invalid_shape(self):
+    def test_sub_runs_for_requires_explicit_ticket_ownership_even_with_older_native_probe(self):
         self.inbox_item("leadreq-a", rep="REP-1")
         folder = self.hq / "sub-requests"
         folder.mkdir(parents=True)
@@ -777,15 +873,8 @@ class SubRunTests(unittest.TestCase):
         (folder / "subreq-2.json").write_text(json.dumps({
             "parentSessionId": "REP-1", "requestedAt": "2026-11-30T02:30:00Z",
         }))
-        expected = sub._sub_runs_for(self.project, "leadreq-a")
-        with patch.object(NativeProbe, "request", return_value={"value": ["hqrun-1", "subreq-2"]}) as probe, \
-             patch.object(sub, "_read", side_effect=AssertionError("Python sub_runs_for read ran")):
-            self.assertEqual(expected, sub._sub_runs_for(self.project, "leadreq-a"))
-        probe.assert_called_once_with("--completion-probe", "hq-sub-run-runs-for",
-                                      {"project": str(self.project), "itemId": "leadreq-a"})
-        for bad in (None, {"value": {}}, {"value": [123]}):
-            with self.subTest(bad=bad), patch.object(NativeProbe, "request", return_value=bad):
-                self.assertEqual(expected, sub._sub_runs_for(self.project, "leadreq-a"))
+        with patch.object(NativeProbe, "request", return_value={"value": ["hqrun-1", "subreq-2"]}):
+            self.assertEqual(["hqrun-1"], list(sub._sub_runs_for(self.project, "leadreq-a")))
 
     def test_wait_follows_a_run_through_the_ceos_permission_answer_and_returns_one_compact_result(self):
         import agent_lead_handoff as handoff
@@ -814,7 +903,8 @@ class SubRunTests(unittest.TestCase):
                          (first["runs"][0]["state"], first["runs"][0]["waitingFor"], first["finished"]))
         result = handoff.wait_for(self.project, "leadreq-h", timeout=60, poll=0, sleep=sleep)
         self.assertEqual(1, len(ticks))
-        self.assertEqual({"runId": "hqrun-a", "state": "done", "summary": "chmod 하고 실행: hi", "files": []},
+        self.assertEqual({"runId": "hqrun-b", "firstRunId": "hqrun-a", "state": "done",
+                          "summary": "chmod 하고 실행: hi", "files": []},
                          result["runs"][0])
         self.assertEqual("hqrun-b", sub.run_status(self.project, "hqrun-a")["runId"])
         self.assertEqual("hqrun-a", sub.run_status(self.project, "hqrun-a")["firstRunId"])
@@ -943,9 +1033,9 @@ class SubRunTests(unittest.TestCase):
         (self.hq / "runs" / "hqrun-b" / "status.json").write_text(json.dumps(
             {"runId": "hqrun-b", "state": "running", "origin": "lead_sub", "sessionId": "lab-1"}))
         running = handoff.snapshot(self.project, "leadreq-h")
-        self.assertEqual([{"runId": "hqrun-a", "state": "running"}],
-                         [{k: r[k] for k in ("runId", "state")} for r in running["runs"]])
-        self.assertEqual(["hqrun-a"], sub._sub_runs_for(self.project, "leadreq-h"))
+        self.assertEqual([{"runId": "hqrun-b", "firstRunId": "hqrun-a", "state": "running"}],
+                         [{k: r[k] for k in ("runId", "firstRunId", "state")} for r in running["runs"]])
+        self.assertEqual(["hqrun-a"], list(sub._sub_runs_for(self.project, "leadreq-h")))
         # A second follow-up names the latest run of the chain.
         (self.hq / "runs" / "hqrun-b" / "status.json").write_text(json.dumps(
             {"runId": "hqrun-b", "state": "done", "origin": "lead_sub", "sessionId": "lab-1"}))
@@ -965,6 +1055,7 @@ class SubRunTests(unittest.TestCase):
                 sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0, model=bad)
 
     def test_cli_start_for_names_the_inbox_request(self):
+        self.inbox_item("leadreq-a")
         with patch.object(sys, "stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()):
             self.assertEqual(0, sub.main(["--project", str(self.project), "start", "--runtime", "claude",
                                           "--brief-file", "-", "--wait", "0", "--for", "leadreq-a"]))

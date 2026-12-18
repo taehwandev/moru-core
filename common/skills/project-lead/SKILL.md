@@ -27,12 +27,22 @@ turn waiting for a sub run.
 All commands below use the lead helper:
 
 ```text
-CLI="python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <REPO>"
+CLI="python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <REQUESTING_PROJECT>"
 ```
 
 `$CLI` below is shorthand: type the full command each time. The tool gate
 cannot see what a shell variable holds, so `$CLI start ...` is refused while
-`python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <REPO> start ...` runs.
+`python3 <MORU_ROOT>/scripts/agent_sub_run.py --project <REQUESTING_PROJECT> start ...` runs.
+
+`<REQUESTING_PROJECT>` is the registered lead checkout that owns
+`.moru/hq/lead-inbox` for this request. Keep that same absolute path for
+`inbox`, `start --for`, `followup`, `wait`, `report`, and `inbox-done`.
+The ticket worktree is where the sub run executes. Omitting `--project`
+uses the current Git checkout, so calling from the ticket worktree can show
+`[]` or “no such lead inbox item.” Run `inbox` and `inbox show --id
+<REQUEST_ID>` against the requesting project and check the assigned session.
+Already closed requests are absent from the open list. Confirm the original
+project and ID with the lead or Moru Control if the item is still missing.
 
 ## 1. Read Open Requests
 
@@ -101,6 +111,9 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   and `inbox-done` keep treating it as one run. Start fresh only for a
   different part, a different runtime, or when `followup` is refused because
   the session is closed; then say why in the new brief.
+  When a follow-up arrives with a new inbox ID, use `start --for <NEW_ID>`
+  or a recorded handoff for that ticket. `followup --run` retains the original
+  inbox ID. An earlier closed ticket keeps its original completion receipt.
   When the owner's request approved a push (or another effect above the run's
   scope), carry that approval to the run that did the work instead of
   reporting the local commit as delivered:
@@ -146,6 +159,15 @@ $CLI wait --run <RUN_ID> [--timeout <SECONDS>]
 
 If a sub Lab pauses for CEO permission, `wait` continues to track the run
 through the continuation until the time limit is reached.
+For a linked continuation, `wait --for` reports the run that produced the
+result as `runId` and the original run as `firstRunId`. A terminal run can
+still have `closeout: unverified`. If a continuation cannot be verified,
+check `status --req-id <FOLLOWUP_REQUEST_ID>` and
+`status --run-id <RUN_ID>` with the requesting project path. Compare the
+accepted request's inbox and predecessor IDs with the predecessor's
+`continuedBy` and the successor's status. If a record is missing or they
+disagree, ask Moru Control to reconcile those original IDs. Preserve the
+checkout and existing receipts while blocked.
 The `start --terminal --wait <SECONDS>` command uses a single time limit
 for both acceptance and completion.
 
@@ -161,7 +183,7 @@ its sub run sessions stay open until they have been idle for an extended period.
 
 ## 4. Land and Close
 
-- Bring each finished worktree sub Lab's changes into `<REPO>` uncommitted (do
+- Bring each finished worktree sub Lab's changes into its target repo uncommitted (do
   not commit unless the request explicitly asks to commit):
   ```text
   $CLI land --run-id <RUN_ID>
@@ -170,14 +192,19 @@ its sub run sessions stay open until they have been idle for an extended period.
   follow up the run that did the work or start an `--isolation readonly` sub
   run (the leader runs no builds or tests itself). Then close each request:
   ```text
-  $CLI inbox-done --id <REQUEST_ID> --summary "<what changed and how it was verified>"
+  $CLI inbox-done --id <REQUEST_ID> --record-only --summary "<what changed and how it was verified>"
   ```
+  - Use `--record-only` for every lead close, including direct answers and
+    failures. This writes the request receipt and preserves all checkouts.
   - A question answered without any change closes with `--direct "<the answer in one line>"`
     (shown verbatim in the CEO Room); work that changes anything always goes to a sub run.
-  - If verification is complete and a checkout still has unmerged commits,
-    use `--keep-checkout "<RUN_ID>:<reason>"` to close the request as done
-    while preserving that checkout. Repeat the option for each run to keep.
-    The request receipt, run status, and retirement output show the reason.
+  - If `--summary` is refused because the ticket has no delegation, verify
+    the inbox ID in the processed request or handoff. A shared lead session
+    and request time do not establish which ticket a run belongs to. For
+    work still owed, use `start --for <REQUEST_ID>` or a recorded handoff.
+    If ownership remains unresolved, report the blocker. Use
+    `--state failed --summary "<reason>"` when closing undelivered work
+    whose records are consistent.
   - If blocked, close with `--state failed --summary "<reason>"`.
   - A result flagged `⚠️` as unfinished (the run ended without a verified Moru
     finish) is not delivered work: follow up the remaining step and close the

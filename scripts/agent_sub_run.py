@@ -108,7 +108,7 @@ def _safe_dir(path: Path) -> Path:
     return path
 
 
-def _write_atomic(path: Path, payload: dict[str, Any]) -> None:
+def _write_atomic(path: Path, payload: dict[str, Any], *, exclusive: bool = False) -> None:
     _safe_dir(path.parent)
     temp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -117,7 +117,11 @@ def _write_atomic(path: Path, payload: dict[str, Any]) -> None:
             json.dump(payload, stream, ensure_ascii=False)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temp, path)
+        if exclusive:
+            os.link(temp, path)
+            temp.unlink()
+        else:
+            os.replace(temp, path)
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
@@ -278,9 +282,12 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     if not _id_or_none(status.get("sessionId")) or status.get("sessionClosed"):
         raise ValueError(f"run {last}'s session is closed; start a fresh sub run (`start --for ...`) and say why")
     paths = _processed_requests(_hq(project) / "sub-requests")
-    original = next((r for r in map(_read, paths) if r and r.get("runId") in chain), None)
+    records = [r for r in map(_read, paths) if r and r.get("runId") in chain]
+    original = min(records, key=lambda r: chain.index(r["runId"]), default=None)
     if original is None:
         raise ValueError(f"run {run_id} was not started from a sub request in this project")
+    if inbox_id := _id_or_none(original.get("inboxId")):
+        _sub_runs_for(project, inbox_id)
     req_eff, app_eff = _validate_request_effects(original.get("isolation") or "worktree", requested_effect,
                                                  approved_effect)
     lead = _read(_hq(project) / "lead.json") or {}
@@ -720,6 +727,17 @@ def _assigned_session(folder: Path, item_id: str) -> str | None:
     return _id_or_none(meta.get("sessionId")) if meta else None
 
 
+INBOX_LOCATION = "use --project <REQUESTING_PROJECT> (the lead inbox owner) and check `inbox` there"
+
+
+def _require_inbox_item(project: Path, item_id: str) -> dict[str, Any]:
+    folder = _hq(project) / "lead-inbox"
+    item = _read(folder / f"{item_id}.json") if _id_or_none(item_id) and not folder.is_symlink() else None
+    if not item or item.get("id") != item_id:
+        raise ValueError(f"no such lead inbox item in {project}; {INBOX_LOCATION}")
+    return item
+
+
 MAX_TITLE_CHARS = 80
 
 
@@ -794,7 +812,7 @@ def inbox_item(items: list[dict[str, Any]], item_id: str) -> dict[str, Any]:
     for item in items:
         if item.get("id") == item_id:
             return item
-    raise ValueError(f"no open lead inbox request {item_id} for this session")
+    raise ValueError(f"no open lead inbox request {item_id} for this session; {INBOX_LOCATION}")
 
 
 def handoffs(project: Path, item_id: str) -> list[dict[str, Any]]:
@@ -822,18 +840,12 @@ def handoffs(project: Path, item_id: str) -> list[dict[str, Any]]:
     return found
 
 
-def _sub_runs_for(project: Path, item_id: str) -> list[str]:
-    """Sub requests made for this inbox request: named with `start --for`, or started by the session it was handed to
-    after it arrived. Returns their run ids (or request ids while Moru Control has not taken them)."""
-    native = _native_read(project, "hq-sub-run-runs-for", list, itemId=item_id)
-    if native is not None and all(isinstance(row, str) for row in native):
-        return native
+def _sub_runs_for(project: Path, item_id: str) -> dict[str, tuple[list[str], dict[str, Any] | None]]:
+    """Return explicitly linked roots and pending requests, with each observed chain and tail."""
     folder = _hq(project) / "sub-requests"
-    item = _read(_hq(project) / "lead-inbox" / f"{item_id}.json") or {}
-    session = (_assigned_session(_hq(project) / "lead-inbox", item_id)
-               or _id_or_none((_read(_hq(project) / "lead.json") or {}).get("sessionId")))
-    since = str(item.get("createdAt") or "")
-    found = []
+    found: dict[str, tuple[list[str], dict[str, Any] | None]] = {}
+    accepted_by_run: dict[str, list[dict[str, Any]]] = {}
+    followups = set()
     if not folder.is_dir() or folder.is_symlink():
         return found
     # Moru Control replaces `<reqId>.json` with `<reqId>.processed.json` (the request plus its runId) once it starts the
@@ -844,25 +856,58 @@ def _sub_runs_for(project: Path, item_id: str) -> list[str]:
         if (folder / f"{stem}.failed.json").exists():
             continue
         accepted = _read(folder / f"{stem}.processed.json") or {}
-        request = _read(folder / f"{stem}.json") or accepted
-        # An accepted follow-up goes on in its earlier run, which is listed already and reaches it as `continuedBy`;
-        # one Moru Control has not taken yet is listed by request id so `wait` waits for it.
-        if request.get("previousRunId") and _id_or_none(accepted.get("runId")):
+        request = accepted or _read(folder / f"{stem}.json") or {}
+        run = _id_or_none(accepted.get("runId"))
+        if run:
+            accepted_by_run.setdefault(run, []).append(accepted)
+        if request.get("inboxId") == item_id:
+            if run and request.get("previousRunId"):
+                followups.add(run)
+            else:
+                found[run or stem] = ([], None)
+
+    linked = set()
+    for root in found:
+        if root not in accepted_by_run:
             continue
-        named = request.get("inboxId") == item_id
-        # ISO-8601 UTC strings with or without milliseconds compare correctly to the second.
-        by_session = (session and request.get("parentSessionId") == session and not request.get("inboxId")
-                      and str(request.get("requestedAt") or "")[:19] >= since[:19])
-        if named or by_session:
-            found.append(_id_or_none(accepted.get("runId")) or stem)
+        chain: list[str] = []
+        run = root
+        previous = None
+        status = None
+        while run:
+            if run in chain or len(chain) == MAX_CHAIN:
+                raise _continuation_error(run)
+            records = accepted_by_run.get(run, [])
+            if records and (len(records) != 1 or records[0].get("inboxId") != item_id
+                            or records[0].get("requestingProject", str(project)) != str(project)
+                            or records[0].get("previousRunId") != previous):
+                raise _continuation_error(run)
+            if previous and not records and (status or {}).get("state") != "permission_needed":
+                raise _continuation_error(run)
+            chain.append(run)
+            status = _read(_hq(project) / "runs" / run / "status.json")
+            following = (status or {}).get("continuedBy")
+            if ((status or {}).get("runId", run) != run or (following and not _id_or_none(following))):
+                raise _continuation_error(run)
+            previous, run = run, following
+        found[root] = (chain, status)
+        linked.update(chain[1:])
+    if unattached := followups - linked:
+        raise _continuation_error(", ".join(sorted(unattached)))
     return found
+
+
+def _continuation_error(run: str) -> ValueError:
+    return ValueError(f"continuation ownership or link could not be verified for {run}; "
+                      "check `status --req-id` and `status --run-id` in the requesting project. "
+                      "Ask Moru Control to reconcile the original request and run records before closing.")
 
 
 UNFINISHED_CLOSEOUTS = ("not_finished", "unverified")
 OPEN_RUN_STATES = ("starting", "running", "permission_needed", "decision_needed")
 
 
-def _unfinished_runs(project: Path, runs: list[str]) -> list[str]:
+def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, Any] | None]]) -> list[str]:
     """`<id> (<why>)` for each of `runs` that has not delivered: not started yet, still working or waiting, or a
     writing run that ended without a verified Moru finish (its `closeout`). A read-only run never runs finish, so
     its closeout does not count; failed and stopped runs are the lead's to explain and do not block."""
@@ -871,19 +916,20 @@ def _unfinished_runs(project: Path, runs: list[str]) -> list[str]:
         if record and _id_or_none(record.get("runId")):
             isolation[record["runId"]] = record.get("isolation")
     left = []
-    for run in runs:
-        if run.startswith("subreq-"):
+    for run, (chain, status) in runs.items():
+        if not chain:
             left.append(f"{run} (not started yet)")
             continue
-        chain, status = _read_run_chain(project, run)
         if status is None:
+            left.append(f"{chain[-1]} (status not published)")
             continue
         state, closeout = status.get("state"), status.get("closeout")
-        readonly = any(isolation.get(link) == "readonly" for link in chain)
+        readonly = next((isolation[link] for link in reversed(chain) if link in isolation), None) == "readonly"
         if state in OPEN_RUN_STATES:
             left.append(f"{chain[-1]} ({state})")
-        elif state == "done" and closeout in UNFINISHED_CLOSEOUTS and not readonly:
-            left.append(f"{chain[-1]} ({closeout})")
+        elif state == "done" and not readonly:
+            if closeout in UNFINISHED_CLOSEOUTS or (len(chain) > 1 and not closeout):
+                left.append(f"{chain[-1]} ({closeout or 'closeout not published'})")
     return left
 
 
@@ -941,7 +987,8 @@ def _closeout_checkouts(project: Path, runs: list[str], reasons: dict[str, str],
 
 def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: str = "done",
                     handed_to: tuple[str, ...] = (), direct: str | None = None,
-                    accept_unfinished: str | None = None, keep_checkouts: tuple[str, ...] = ()) -> dict[str, Any]:
+                    accept_unfinished: str | None = None, keep_checkouts: tuple[str, ...] = (),
+                    record_only: bool = False) -> dict[str, Any]:
     """Close one lead inbox request with its outcome for Moru Control to relay.
 
     A lead directs; it does not do the work itself. A request closes as done only when its work went to a sub run (see
@@ -950,11 +997,16 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     A request does not close as done while one of its sub runs has not delivered (see `_unfinished_runs`): the lead
     sends the remaining step with `followup`, closes it as failed, or names why it is acceptable in
     `accept_unfinished`, which the record and the summary the CEO Room shows both keep.
+    With `record_only`, close with a receipt and leave all checkouts to their existing owners.
     """
-    if not _id_or_none(item_id) or not (_hq(project) / "lead-inbox" / f"{item_id}.json").is_file():
-        raise ValueError("no such lead inbox item")
+    if record_only and keep_checkouts:
+        raise ValueError("--record-only cannot be combined with --keep-checkout")
+    item = _require_inbox_item(project, item_id)
     if state not in DONE_STATES:
         raise ValueError(f"state must be one of {', '.join(DONE_STATES)}")
+    receipt_path = _hq(project) / "lead-inbox" / f"{item_id}.done.json"
+    if receipt_path.exists() or receipt_path.is_symlink():
+        raise ValueError(f"lead inbox item {item_id} is already closed; keep its receipt and use a new request for new work")
     sessions = []
     for value in handed_to:
         if not _id_or_none(value):
@@ -965,8 +1017,14 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     reason = " ".join((direct or "").split())[:300]
     runs = _sub_runs_for(project, item_id)
     handed = handoffs(project, item_id)
+    if set(sessions) - {hand["sessionId"] for hand in handed}:
+        raise ValueError("--handed-to requires a recorded `hand --for <id>` for this request")
     import agent_lead_delegate as delegate
     delegated = delegate.delegations(project, item_id)
+    if reason and (state != "done" or summary or runs or sessions or handed or delegated
+                   or _ticket_body(item.get("request"))[0]):
+        raise ValueError("--direct is only for a standalone answer to a question requiring no changes; "
+                         "use --summary with verified delegation, or --state failed --summary for blocked work")
     silent = [hand["sessionId"] for hand in handed if "report" not in hand]
     if state == "done" and silent:
         raise ValueError(f"sessions you handed this request to have not reported yet: {', '.join(silent)}; wait with "
@@ -990,14 +1048,14 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     if state == "done" and not runs and not sessions and not projects and not reason:
         raise ValueError(
             "this request was not handed out: start a sub run for it (`start --for <id> ...`), delegate to a member "
-            "project (`delegate --for <id> --to <project> ...`), or pass the other open sessions you sent it to "
-            "(`--handed-to <session id>`); a question answered without any change closes with `--direct \"<answer>\"`")
+            "project (`delegate --for <id> --to <project> ...`), or record a session handoff with `hand --for <id>`; "
+            "a question answered without any change closes with `--direct \"<answer>\"`")
     # Kept exactly as written (line breaks included); only an over-long summary is cut, at its end.
     if len(summary) > MAX_SUMMARY_CHARS:
         summary = summary[:MAX_SUMMARY_CHARS - 1] + "\u2026"
     record: dict[str, Any] = {"schema": 1, "id": item_id, "state": state, "summary": summary, "doneAt": _now()}
     if runs or sessions or projects:
-        delegation_record: dict[str, Any] = {"runs": runs, "sessions": sessions}
+        delegation_record: dict[str, Any] = {"runs": list(runs), "sessions": sessions}
         if projects:
             delegation_record["projects"] = projects
         record["delegation"] = delegation_record
@@ -1005,15 +1063,15 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         record["direct"] = reason
     if unfinished:
         record["unfinished"] = {"runs": unfinished, "accepted": accepted}
-    receipt_path = _hq(project) / "lead-inbox" / f"{item_id}.done.json"
     if keep_checkouts and state != "done":
         raise ValueError("--keep-checkout requires --state done")
-    prior = _read(receipt_path) or {}
-    kept = _recorded_keep_reasons(prior) if prior.get("state") == "done" else {}
-    cleanup = _closeout_checkouts(project, runs, {**kept, **_keep_reasons(keep_checkouts, runs)}, state)
+    cleanup = []
+    if not record_only:
+        related_ids = list(runs)
+        cleanup = _closeout_checkouts(project, related_ids, _keep_reasons(keep_checkouts, related_ids), state)
     if cleanup:
         record["checkouts"] = cleanup
-    _write_atomic(receipt_path, record)
+    _write_atomic(receipt_path, record, exclusive=True)
     return {"id": item_id, "done": True, "state": state, **({"checkouts": cleanup} if cleanup else {}),
             **({"delegation": record["delegation"]}
                                                              if "delegation" in record else {}),
@@ -1035,7 +1093,7 @@ def _native_read(project: Path, operation: str, expected: type, **arguments: Any
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Sub runs and inbox for a Moru project lead.")
-    parser.add_argument("--project", type=Path)
+    parser.add_argument("--project", type=Path, help="requesting project that owns the lead inbox, not the ticket worktree")
     sub = parser.add_subparsers(dest="action", required=True)
     start = sub.add_parser("start", help="start a sub run in the background by default")
     start.add_argument("--runtime", required=True, choices=RUNTIMES)
@@ -1132,12 +1190,14 @@ def _build_parser() -> argparse.ArgumentParser:
     summary.add_argument("--summary-file", help="summary file, or - for stdin")
     done.add_argument("--state", choices=DONE_STATES, default="done")
     done.add_argument("--handed-to", action="append", default=[], metavar="SESSION_ID",
-                      help="another open session this request's work was sent to (repeatable)")
+                      help="another session with a recorded handoff for this request (repeatable)")
     done.add_argument("--direct", help="the answer, for a request that needed no change (changes go to sub runs)")
     done.add_argument("--accept-unfinished", metavar="REASON",
                       help="close as done although a sub run has not delivered, and say why (the CEO Room shows it)")
-    done.add_argument("--keep-checkout", action="append", default=[], metavar="RUN_ID:REASON",
-                      help="record why this finished run's unmerged checkout is kept (repeatable)")
+    checkout = done.add_mutually_exclusive_group()
+    checkout.add_argument("--record-only", action="store_true", help="write the receipt without retiring checkouts")
+    checkout.add_argument("--keep-checkout", action="append", default=[], metavar="RUN_ID:REASON",
+                          help="record why this finished run's unmerged checkout is kept (repeatable)")
     return parser
 
 
@@ -1146,6 +1206,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         project = resolve_project(args.project)
         if args.action == "start":
+            if args.inbox_id is not None:
+                _require_inbox_item(project, args.inbox_id)
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             budget = 10.0 if args.wait is None else max(0.0, args.wait)
             deadline = time.monotonic() + budget
@@ -1237,7 +1299,7 @@ def main(argv: list[str] | None = None) -> int:
             result = mark_inbox_done(project, args.id, summary=text, state=args.state,
                                      handed_to=tuple(args.handed_to), direct=args.direct,
                                      accept_unfinished=args.accept_unfinished,
-                                     keep_checkouts=tuple(args.keep_checkout))
+                                     keep_checkouts=tuple(args.keep_checkout), record_only=args.record_only)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"sub run {args.action} failed: {error}", file=sys.stderr)
         return 1

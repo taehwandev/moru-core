@@ -76,6 +76,7 @@ try:  # The gate must never fail to load; the import is only used for a message.
         protected_checkout_verdict,
     )
     from claude_command_effect import INTERPRETER_REASON, command_effect, unknown_recovery
+    from claude_hq_lead_command import HQ_RECEIPT_KINDS, hq_lead_effect
     from claude_scratch_checkout import scratch_command, scratch_script_command, throwaway_checkout
     from claude_pretool_checkout_removal import (
         checkout_removal_denial, merged_worktree_removal, worktree_removal_targets,
@@ -2674,12 +2675,18 @@ def _call_scope(payload: dict, tool: str, cwd: Path) -> _CallScope:
         return _CallScope("", [], True, cwd, cwd, found, list(found))
     effective_cwd, tokens, syntax_is_simple = bash_invocation(payload, cwd)
     command_cwd = _git_effective_cwd(tokens, effective_cwd)
+    command = bash_command(payload)
+    hq_effect = hq_lead_effect(command) if syntax_is_simple and not _BROKEN_INSTALL else None
+    if hq_effect is not None:
+        kind, project = hq_effect
+        cwd_root = find_project_root(cwd)
+        roots = list(dict.fromkeys(root for root in (project, cwd_root) if root is not None))
+        return _CallScope(kind, tokens, True, command_cwd, effective_cwd, roots, [cwd_root] if cwd_root else [])
     kind, detail = command_effect(tokens, syntax_is_simple, bash_command_kind(tokens, syntax_is_simple, effective_cwd))
     if syntax_is_simple and merged_worktree_removal(tokens, effective_cwd, session={
             "runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")}):
         kind = "bootstrap" if {"-f", "--force"}.intersection(tokens) else MERGED_WORKTREE_REMOVAL_KIND
         detail = ""
-    command = bash_command(payload)
     # A helper script kept in the session scratchpad lands in no project, so
     # running it needs no run in any project -- unless the line visibly
     # reaches one (an argument, assignment or redirect), which keeps its verdict.
@@ -3340,6 +3347,8 @@ def _decide(payload: dict) -> int:
     )
     if read_denial:
         return _read_only_verdict(read_denial, scope.unknown_reason)
+    if not _BROKEN_INSTALL and bash_kind in HQ_RECEIPT_KINDS:
+        return allow()
     if (held := _foreground_cli_worker_verdict(tool, payload)) is not None:
         return held
     if tool in BASH_TOOLS and _user_approved_main_checkout_write(payload, tokens):

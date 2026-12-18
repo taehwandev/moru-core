@@ -43,8 +43,7 @@ def hand_session(project: Path, item_id: str, session_id: str, brief: str, *, en
     request cannot close as done before that session reports."""
     environ = dict(os.environ) if environ is None else environ
     folder = sub._hq(project) / "lead-inbox"
-    if not sub._id_or_none(item_id) or not (folder / f"{item_id}.json").is_file():
-        raise ValueError("no such lead inbox item")
+    sub._require_inbox_item(project, item_id)
     if not sub._id_or_none(session_id):
         raise ValueError("invalid session id")
     if session_id == sub._assigned_session(folder, item_id):
@@ -73,6 +72,7 @@ def report(project: Path, item_id: str, summary: str, *, session: str | None = N
            environ: dict[str, str] | None = None) -> dict[str, Any]:
     """The session a part was handed to reports its result for the lead."""
     environ = dict(os.environ) if environ is None else environ
+    sub._require_inbox_item(project, item_id)
     folder = sub._hq(project) / "lead-inbox"
     session = sub._id_or_none(session) or sub._id_or_none(environ.get("MORU_SESSION_ID"))
     if not sub._id_or_none(item_id) or not session or not (folder / f".{item_id}.hand-{session}.json").is_file():
@@ -129,18 +129,22 @@ def _observe(project: Path, item_id: str, *, poll_metrics: bool = False) -> tupl
     runs = []
     live = {}
     finished_runs = []
-    for run_id in sub._sub_runs_for(project, item_id):
-        if not run_id.startswith("hqrun-"):
+    for run_id, (chain, status) in sub._sub_runs_for(project, item_id).items():
+        if not chain:
             runs.append({"reqId": run_id, "state": "pending"})
             continue
-        chain, status = sub._read_run_chain(project, run_id)
+        identity = {"runId": chain[-1]}
+        if len(chain) > 1:
+            identity["firstRunId"] = chain[0]
         if not status:
-            runs.append({"runId": chain[-1], "state": "accepted"})
+            runs.append({**identity, "state": "accepted"})
             continue
         folder = sub._hq(project) / "runs" / chain[-1]
         permission, summary = _observe_permission(project, folder, status.get("summary"))
         asking = permission.get("state") == "waiting"
-        row = {"runId": run_id, "state": status.get("state"), "summary": summary}
+        row = {**identity, "state": status.get("state"), "summary": summary}
+        if status.get("closeout"):
+            row["closeout"] = status["closeout"]
         if row["state"] == "permission_needed" or asking:
             row["waitingFor"] = "CEO"
         if row["state"] == "done":
@@ -175,8 +179,7 @@ def wait_for(project: Path, item_id: str, *, timeout: float = 540.0, poll: float
     A run waiting for the CEO's permission answer keeps the wait going. The default timeout stays under a tool call's
     10-minute limit; on timeout the result says so and the lead waits again.
     """
-    if not sub._id_or_none(item_id) or not (sub._hq(project) / "lead-inbox" / f"{item_id}.json").is_file():
-        raise ValueError("no such lead inbox item")
+    sub._require_inbox_item(project, item_id)
     deadline = clock() + max(0.0, timeout)
     previous: dict = {}
     metrics = {"polls": 0, "unchangedLiveObservations": 0, "deferredCompletedFileListings": 0}
