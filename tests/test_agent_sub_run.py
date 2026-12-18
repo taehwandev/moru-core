@@ -348,11 +348,17 @@ class SubRunTests(unittest.TestCase):
         import subprocess
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
-    def finished_worktree_run(self, run_id="hqrun-9", state="done", branch="hq/subreq-9"):
+    def finished_worktree_run(self, run_id="hqrun-9", state="done", branch="hq/subreq-9", *, ticket_policy=False):
         self.git(self.project, "init", "-q", "-b", "main")
         self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
         (self.project / "README.md").write_text("# demo\n")
         self.git(self.project, "add", "README.md")
+        if ticket_policy:
+            policy = self.project / ".agents/shared/worktree-policy.json"
+            policy.parent.mkdir(parents=True)
+            policy.write_text(json.dumps({"schema_version": 1, "require_ticketed_product_branch": True,
+                                          "ticket_key_pattern": r"(?:LAB|DEMO)_[0-9]+"}))
+            self.git(self.project, "add", ".agents")
         self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "-m", "readme")
         work = self.project / ".moru" / "worktrees" / "hq-subreq-9"
         self.git(self.project, "worktree", "add", "-q", "-b", branch, str(work), "HEAD")
@@ -364,7 +370,8 @@ class SubRunTests(unittest.TestCase):
         (self.hq / "runs" / run_id / "status.json").write_text(json.dumps({"runId": run_id, "state": state}))
         (self.hq / "sub-requests").mkdir(parents=True)
         (self.hq / "sub-requests" / "subreq-9.processed.json").write_text(json.dumps(
-            {"runId": run_id, "workDir": str(work), "branch": branch}))
+            {"runId": run_id, "workDir": str(work), "branch": branch,
+             **({"reqId": "subreq-9"} if ticket_policy else {})}))
         return work
 
     def test_land_matches_owner_branch_to_request_and_registered_checkout(self):
@@ -662,6 +669,61 @@ class SubRunTests(unittest.TestCase):
         self.assertTrue((self.project / "hello.sh").is_file())
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", "tester/feat/hq-subreq-9"))
+
+    def test_land_transfers_a_policy_ticket_branch(self):
+        branch = "demo-owner/feat/LAB_123-hq-subreq-9"
+        work = self.finished_worktree_run(branch=branch, ticket_policy=True)
+        result = sub.land_run(self.project, "hqrun-9")
+        self.assertTrue(result["landed"])
+        self.assertEqual("echo hello\n", (self.project / "hello.sh").read_text())
+        self.assertTrue(result["worktreeRemoved"])
+        self.assertFalse(work.exists())
+        self.assertFalse(self.git(self.project, "branch", "--list", branch))
+
+    def test_retire_preserves_a_dirty_or_locked_policy_ticket_checkout(self):
+        branch = "demo-owner/feat/DEMO_42-hq-subreq-9"
+        work = self.retire_setup(branch=branch, ticket_policy=True)
+        extra = work / "untracked.txt"
+        extra.write_text("keep\n")
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertEqual("keep\n", extra.read_text())
+        extra.unlink()
+        self.git(self.project, "worktree", "lock", str(work))
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertTrue(work.is_dir())
+        self.git(self.project, "worktree", "unlock", str(work))
+        self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(work.exists())
+        self.assertFalse(self.git(self.project, "branch", "--list", branch))
+
+    def test_land_and_retire_reject_forged_ticket_checkout_evidence(self):
+        branch = "demo-owner/feat/LAB_123-hq-subreq-9"
+        work = self.retire_setup(branch=branch, ticket_policy=True)
+        receipt = self.hq / "sub-requests" / "subreq-9.processed.json"
+        record = json.loads(receipt.read_text())
+        for forged in (dict(record, reqId="subreq-8"), dict(record, reqId=None),
+                       dict(record, branch=f"other-owner/{branch.split('/', 1)[1]}"),
+                       dict(record, workDir=str(self.hq))):
+            with self.subTest(evidence=tuple(key for key in record if forged[key] != record[key])):
+                receipt.write_text(json.dumps(forged))
+                with self.assertRaisesRegex(ValueError, "no worktree to land"):
+                    sub.land_run(self.project, "hqrun-9")
+                self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+                self.assertTrue(work.is_dir())
+                self.assertTrue(self.git(self.project, "branch", "--list", branch))
+        # A matching receipt and registration still need policy at the shared revision.
+        forged_branch = "demo-owner/feat/OTHER_123-hq-subreq-9"
+        self.git(work, "branch", "-m", forged_branch)
+        receipt.write_text(json.dumps(dict(record, branch=forged_branch)))
+        policy = work / ".agents/shared/worktree-policy.json"
+        policy.write_text(policy.read_text().replace("LAB|DEMO", "OTHER"))
+        self.git(work, "add", ".agents")
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "worker policy")
+        with self.assertRaisesRegex(ValueError, "no worktree to land"):
+            sub.land_run(self.project, "hqrun-9")
+        self.assertIn("mismatched", sub.retire_finished_checkout(self.project, "hqrun-9")["kept"])
+        self.assertTrue(work.is_dir())
+        self.assertTrue(self.git(self.project, "branch", "--list", forged_branch))
 
     def test_land_refuses_a_branch_that_belongs_to_another_folder_and_changes_nothing(self):
         self.finished_worktree_run(branch="tester/feat/hq-subreq-8")

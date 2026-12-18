@@ -565,16 +565,39 @@ def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
 
 
 def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, Any]) -> bool:
-    """Bind both Control branch formats to the registered request checkout."""
+    """Bind Control branch names to the registered request checkout."""
     request = work.name.removeprefix("hq-")
     if (not work.name.startswith("hq-subreq-") or not _ID_RE.fullmatch(request)
             or record.get("reqId", request) != request):
         return False
     owner = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
-    if branch != f"hq/{request}" and not re.fullmatch(rf"{owner}/feat/hq-{re.escape(request)}", branch):
-        return False
+    suffix = f"hq-{re.escape(request)}"
+    ticket_key = None
+    if branch != f"hq/{request}" and not re.fullmatch(rf"{owner}/feat/{suffix}", branch):
+        ticket = re.fullmatch(rf"{owner}/feat/([A-Za-z0-9][A-Za-z0-9_-]{{0,63}})-{suffix}", branch)
+        if not ticket or record.get("reqId") != request:
+            return False
+        ticket_key = ticket[1]
     from agent_checkout_retirement import inspect_checkout
-    return inspect_checkout(root, work, branch, _git) == "attached"
+    if inspect_checkout(root, work, branch, _git) != "attached":
+        return False
+    return ticket_key is None or _hq_ticket_allowed(root, branch, ticket_key)
+
+
+def _hq_ticket_allowed(root: Path, branch: str, key: str) -> bool:
+    # Use committed policy shared with the target, excluding changes made only by the worker.
+    try:
+        base = _git(root, "merge-base", "HEAD", f"refs/heads/{branch}").decode().strip()
+        policy = json.loads(_git(root, "show", f"{base}:.agents/shared/worktree-policy.json"))
+        if (not isinstance(policy, dict) or policy.get("schema_version") != 1
+                or policy.get("schema_version") is True
+                or policy.get("require_ticketed_product_branch") is not True):
+            return False
+        pattern = policy.get("ticket_key_pattern")
+        match = re.search(pattern, key) if isinstance(pattern, str) and pattern.strip() else None
+        return match is not None and match[0] == key
+    except (OSError, RuntimeError, ValueError, re.error, subprocess.TimeoutExpired):
+        return False
 
 
 # Ignored, regenerable tool output a finished run's checks leave behind; it never holds user work.
