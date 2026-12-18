@@ -15,6 +15,7 @@ from typing import Callable, Mapping
 
 from agent_gate_evidence import gate_evidence_path_for_preflight
 from agent_run_registry import latest_run_id
+from agent_aux_worktrees import record_owner
 from agent_ipc import emit_event, emit_heartbeat, emit_worker_failure, emit_worker_result
 from agent_scheduler import claim_task, choose_capacity, enqueue_task, heartbeat_task, retry_task, resume_task, transition_task
 from support.bg_worker_protocol import require_moru_launcher
@@ -126,6 +127,8 @@ def execute_dispatch_manifest(
                                      task_context=task_context)
     try:
         working_dir, worktree_path = worker_checkout or _bind_worker_working_dir(manifest, project)
+        if worktree_path:
+            record_owner(working_dir, project, str(scheduler_task['run_id']))
     except BaseException:
         # The scheduler task is already marked running; a worktree-creation
         # failure here must transition it to a terminal failed state rather than

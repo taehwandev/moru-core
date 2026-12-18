@@ -55,6 +55,8 @@ Branches follow `common/skills/branch-strategy/SKILL.md`; CalVer is `YY.WW.N` (n
 
 After verified integration and delivery settlement, default to removing the task's merged local worktree and branch before reporting completion. Use the non-forced commands and the [Branch Cleanup checks](common/skills/branch-cleanup/references/current-guidance.md) without a separate confirmation. Keep active, dirty, locked, unverified, or unrelated checkouts and refs. An explicit request to keep the worktree takes precedence.
 
+For detached baseline comparisons and auxiliary test checkouts under `.moru/worktrees`, use `scripts/agent_aux_worktrees.py <repository> --create <name> --base <ref> --owner-project <run-checkout> --run-id <run-id>` with the current running Moru run. This records ownership in Git's linked-worktree metadata. HQ ticks can retire settled owners and old, clean, merged, unused legacy detached checkouts.
+
 ## Runtime And Ownership Rules
 
 Use the installed absolute launcher; keep `<MORU_ROOT>` and `<MORU_LAUNCHER>` placeholders in committed docs (never commit personal paths). Permission rules bind only parameter-free absolute paths. Preserve Spill metering/label handoff across bridges, hooks, workflows, installers, docs, and releases. OpenRouter key: `$OPENROUTER_API_KEY` from `~/.moru/research.env`, only on user request; never print or ask. Unless asked, do not mention Moru setup, hook, permission, helper, or label commands, or whether labels/hooks/metering ran (exception: relay a finish `For the user:` context nudge as one line).
