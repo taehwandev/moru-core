@@ -13,6 +13,43 @@ from figma_analyze import summarize_component_blueprints, summarize_components, 
 from figma_report import build_summary
 
 
+class CombinedTextSummaryTests(unittest.TestCase):
+    def test_text_styles_and_runs_share_one_projection_and_decline_independently(self):
+        import figma_color_analysis as color
+        import figma_layout_analysis as layout
+        import figma_summary as summary
+
+        nodes = [{"type": "FRAME"}, {"type": "TEXT", "id": "1-2", "characters": "한🙂z",
+                 "style": {}, "characterStyleOverrides": [0, 1, 1],
+                 "styleOverrideTable": {"1": {"fontSize": 17}}, "unused": True}]
+        styles = color._summarize_text_styles_reference(nodes)
+        runs = layout._summarize_text_runs_reference(nodes)
+        self.assertEqual(runs[0]["text"], "🙂z")
+        receipt = {"rows_json": json.dumps(styles), "runs_json": json.dumps(runs)}
+        with patch.object(summary, "_probe", return_value=receipt) as probe, \
+             patch.object(color.ColorAnalysis, "summarize_text_styles", return_value=styles) as style_fallback, \
+             patch.object(layout.LayoutAnalysis, "summarize_text_runs", return_value=runs) as run_fallback:
+            self.assertEqual(summary._summary_text_rows(nodes), (styles, runs))
+            probe.assert_called_once()
+            operation, payload, _ = probe.call_args.args
+            self.assertEqual(operation, "figma-text-styles")
+            self.assertEqual(len(payload["nodes"]), 1)
+            self.assertNotIn("unused", payload["nodes"][0])
+            style_fallback.assert_not_called()
+            run_fallback.assert_not_called()
+            for invalid in (None, "{", "[{}]", "true"):
+                run_fallback.reset_mock()
+                probe.return_value = dict(receipt, runs_json=invalid)
+                self.assertEqual(summary._summary_text_rows(nodes), (styles, runs))
+                run_fallback.assert_called_once_with(nodes)
+                style_fallback.assert_not_called()
+            run_fallback.reset_mock()
+            probe.return_value = dict(receipt, rows_json="[{}]")
+            self.assertEqual(summary._summary_text_rows(nodes), (styles, runs))
+            style_fallback.assert_called_once_with(nodes)
+            run_fallback.assert_not_called()
+
+
 class NamedStyleSummaryTests(unittest.TestCase):
     def test_grouped_named_styles_preserve_order_defaults_and_decline_bad_rows(self):
         from figma_summary import _named_style_groups

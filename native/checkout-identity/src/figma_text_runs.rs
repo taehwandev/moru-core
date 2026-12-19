@@ -107,48 +107,8 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         return None;
     }
     let input = PythonJson::parse(text)?;
-    let empty = Object::new();
-    let mut out = String::from("[");
-    for node in input.as_array()? {
-        node.as_object()?;
-        if node["type"].as_str() != Some("TEXT") {
-            continue;
-        }
-        let (Some(ids), Some(table)) = (
-            node["characterStyleOverrides"].as_array(),
-            node["styleOverrideTable"].as_object(),
-        ) else {
-            continue;
-        };
-        let Some(mut current) = ids.first() else {
-            continue;
-        };
-        let characters = node
-            .get("characters")
-            .map(PythonJson::string)
-            .unwrap_or_default();
-        if characters.is_empty() {
-            continue;
-        }
-        let boundaries: Vec<_> = characters.char_indices().map(|(i, _)| i).collect();
-        let final_end = ids.len().min(boundaries.len());
-        let runs = Runs {
-            node,
-            text: characters,
-            boundaries,
-            base: node["style"].as_object().unwrap_or(&empty),
-            table,
-        };
-        let mut start = 0;
-        for (i, next) in ids.iter().enumerate().skip(1) {
-            if !same(current, next)? {
-                runs.append(&mut out, start, i, current)?;
-                current = next;
-                start = i;
-            }
-        }
-        runs.append(&mut out, start, final_end, current)?;
-    }
-    out.push(']');
-    Some(json!({"rows_json":out}))
+    Some(json!({"rows_json":projection::project(input.as_array()?)?}))
 }
+
+#[path = "figma_text_run_projection.rs"]
+pub(super) mod projection;

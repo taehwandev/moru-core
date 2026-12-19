@@ -87,7 +87,14 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         groups: Vec::new(),
         remaining: 8 * 1024 * 1024,
     };
-    for node in input.as_array()? {
+    let combined = input.is_object();
+    let nodes = if combined {
+        input.get("nodes")?
+    } else {
+        &input
+    }
+    .as_array()?;
+    for node in nodes {
         styles.node(node)?;
     }
     // Stable sort retains the first observation for equal frequencies.
@@ -104,5 +111,28 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         );
         rows.push(Value::Object(group.style));
     }
-    Some(serde_json::json!({"rows_json":PythonJson::render(&Value::Array(rows),false,false)?}))
+    let encoded = PythonJson::render(&Value::Array(rows), false, false)?;
+    if combined {
+        let runs = super::text_runs::projection::project(nodes);
+        Some(serde_json::json!({"rows_json":encoded,"runs_json":runs}))
+    } else {
+        Some(serde_json::json!({"rows_json":encoded}))
+    }
+}
+
+#[test]
+fn paired_text_uses_the_same_rows_as_the_individual_projections() {
+    let nodes = serde_json::json!([{"type":"TEXT","id":"1-2","characters":"한🙂z","style":{},
+        "characterStyleOverrides":[0,1,1],"styleOverrideTable":{"1":{"fontSize":17}}}]);
+    let styles = summarize(&nodes.to_string()).unwrap();
+    let runs = super::text_runs::summarize(&nodes.to_string()).unwrap();
+    assert!(styles.get("runs_json").is_none());
+    let mut request = serde_json::json!({"nodes":nodes});
+    let combined = summarize(&request.to_string()).unwrap();
+    assert_eq!(combined["rows_json"], styles["rows_json"]);
+    assert_eq!(combined["runs_json"], runs["rows_json"]);
+    request["nodes"][0]["characterStyleOverrides"] = serde_json::json!([{}, 1]);
+    let partial = summarize(&request.to_string()).unwrap();
+    assert_eq!(partial["rows_json"], styles["rows_json"]);
+    assert!(partial["runs_json"].is_null());
 }

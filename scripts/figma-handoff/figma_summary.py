@@ -79,11 +79,12 @@ def build_summary(
         ),
     }
     colors, gradients, effects = ColorAnalysis.summarize_paint_effect_candidates(implementation_nodes, parsed_variables)
+    text_styles, text_runs = _summary_text_rows(implementation_nodes)
     summary.update({
         "colors": colors,
         "gradients": gradients,
-        "textStyles": ColorAnalysis.summarize_text_styles(implementation_nodes),
-        "textRuns": LayoutAnalysis.summarize_text_runs(implementation_nodes),
+        "textStyles": text_styles,
+        "textRuns": text_runs,
         "effects": ColorAnalysis.summarize_effects(implementation_nodes) if effects is None else effects,
         "layoutMetrics": LayoutAnalysis.summarize_layout_metrics(implementation_nodes),
         "layoutNodes": layout_nodes,
@@ -93,6 +94,34 @@ def build_summary(
         "warnings": warnings,
     })
     return summary
+
+
+def _summary_text_rows(nodes):
+    fields = ("type", "id", "name", "characters", "style", "styleOverrideTable", "characterStyleOverrides")
+    selected = [{key: node[key] for key in fields if key in node}
+                for node in nodes if node.get("type") == "TEXT"] if len(nodes) <= 32000 else []
+    receipt = _probe("figma-text-styles", {"nodes": selected}, __file__) if selected else None
+    styles = runs = None
+    if type(receipt) is dict and set(receipt) == {"rows_json", "runs_json"}:
+        styles = _text_section(receipt["rows_json"], ("count", "samples"))
+        runs = _text_section(receipt["runs_json"], ("nodeId", "range", "text", "overrideId", "resolvedStyle"))
+    if styles is None:
+        styles = ColorAnalysis.summarize_text_styles(nodes)
+    if runs is None:
+        runs = LayoutAnalysis.summarize_text_runs(nodes)
+    return styles, runs
+
+
+def _text_section(encoded, required):
+    if type(encoded) is not str:
+        return None
+    try:
+        rows = json.loads(encoded)
+    except (ValueError, RecursionError):
+        return None
+    if type(rows) is list and all(type(row) is dict and all(key in row for key in required) for row in rows):
+        return rows
+    return None
 
 
 def _named_style_groups(named_styles, documents):
