@@ -164,6 +164,20 @@ class ProjectMemoryTests(unittest.TestCase):
                 self.assertEqual(main(["--project", str(self.project), "history", first["id"]]), 0)
             probe.assert_called_once()
 
+    def test_history_store_output_requires_bounded_unique_projected_rows(self):
+        from support.native_memory import store_items
+        row = {"id": "a", "body": "original"}
+        with mock.patch("support.native_memory.NativeProbe.request") as probe:
+            for render in (True, False):
+                def read(rows):
+                    probe.return_value = {"text": json.dumps(rows)} if render else {"items": rows}
+                    return store_items("history", self.project, record_id="a",
+                                       fields=("id", "body"), render=render)
+                self.assertEqual(read([row]), json.dumps([row]) if render else [row])
+                for invalid in ([], [row, row], [dict(row, digest="hidden")],
+                                [dict(row, id=str(i)) for i in range(21)]):
+                    self.assertIsNone(read(invalid))
+
     def test_history_follows_a_replacement_after_its_predecessor_retire_fails(self) -> None:
         first = self.candidate("First advice")
         with mock.patch("agent_project_memory._retire", side_effect=OSError("interrupted retire")):

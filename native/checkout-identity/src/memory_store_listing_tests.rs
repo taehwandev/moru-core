@@ -200,6 +200,26 @@ fn raw_recall_preserves_selected_rows_without_cli_projection() {
 }
 
 #[test]
+fn history_render_and_items_share_the_same_bounded_projection() {
+    let mut records = Vec::new();
+    for i in 0..21 {
+        let mut record = row(&i.to_string(), "item");
+        record["digest"] = json!("hidden");
+        if i > 0 {
+            record["replaces"] = json!((i - 1).to_string());
+        }
+        records.push(record);
+    }
+    let mut input = chain(json!(records), "0");
+    let rows = rendered("store-history", input.clone());
+    assert_eq!(rows.as_array().unwrap().len(), 20);
+    assert_eq!(rows[19]["id"], "1");
+    assert!(rows[0].get("digest").is_none());
+    input.as_object_mut().unwrap().remove("render");
+    assert_eq!(listing("store-history", input), Some(json!({"items":rows})));
+}
+
+#[test]
 fn library_history_projects_only_public_fields_and_declines_absent_start() {
     let mut record = row("a", "first");
     record["digest"] = json!("internal");

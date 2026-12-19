@@ -123,6 +123,17 @@ class NativeMemory:
         return False
 
 
+def _history_rows(rows, fields):
+    if type(rows) is not list or not 1 <= len(rows) <= 20 or type(fields) not in (tuple, list):
+        return False
+    if any(type(key) is not str for key in fields):
+        return False
+    allowed = set(fields)
+    return (all(type(row) is dict and type(row.get("id")) is str and row.keys() <= allowed
+                for row in rows)
+            and len({row["id"] for row in rows}) == len(rows))
+
+
 def store_profile(operation, path, **fields):
     if type(path) is not type(Path()):
         return None
@@ -141,10 +152,14 @@ def store_profile(operation, path, **fields):
             rows = json.loads(text)
         except (ValueError, RecursionError):
             return None
-        if (type(rows) is list and (operation == "recall" or rows)
+        if operation == "history":
+            return text if _history_rows(rows, fields.get("fields")) else None
+        if (type(rows) is list
                 and all(type(row) is dict and type(row.get("id")) is str
-                        and (operation != "recall" or "source_files" not in row) for row in rows)):
+                        and "source_files" not in row for row in rows)):
             return text
+        return None
+    if operation == "history" and not _history_rows(result.get("items"), fields.get("fields")):
         return None
     return result
 
