@@ -167,7 +167,19 @@ impl MemoryAnalysis {
             return None;
         }
         let scope = object.get("scope")?.as_str()?;
-        let (question, context) = Self::target(object.get("binding")?)?;
+        let binding = object.get("binding")?;
+        let criteria = binding.as_object()?;
+        if sparse {
+            if criteria.is_empty()
+                || criteria.iter().any(|(key, value)| {
+                    !matches!(key.as_str(), "question" | "context") || !value.is_string()
+                })
+            {
+                return None;
+            }
+        } else {
+            Self::target(binding)?;
+        }
         let records = object.get("records")?.as_array()?;
         let mut indices = Vec::new();
         for (index, item) in records.iter().enumerate() {
@@ -179,23 +191,23 @@ impl MemoryAnalysis {
                 return None;
             }
             let row_scope = row.get("scope")?.as_str()?;
-            let matched = match row.get("analysis")? {
-                Value::Null if !sparse => false,
-                Value::Object(fields)
-                    if sparse
-                        && fields
-                            .keys()
-                            .all(|k| matches!(k.as_str(), "question" | "context")) =>
-                {
-                    Self::matches(&row["analysis"], question, context)? && row_scope == scope
-                }
-                Value::Object(analysis) if analysis.len() == 2 => {
-                    analysis.get("question")?;
-                    analysis.get("context")?;
-                    Self::matches(&row["analysis"], question, context)? && row_scope == scope
-                }
-                _ => return None,
-            };
+            let analysis = row.get("analysis")?;
+            if !sparse && analysis.is_null() {
+                continue;
+            }
+            let fields = analysis.as_object()?;
+            if (!sparse && fields.len() != 2)
+                || fields.iter().any(|(key, value)| {
+                    !matches!(key.as_str(), "question" | "context")
+                        || !(value.is_null() || value.is_string())
+                })
+            {
+                return None;
+            }
+            let matched = row_scope == scope
+                && criteria
+                    .iter()
+                    .all(|(key, value)| fields.get(key) == Some(value));
             if matched {
                 indices.push(index);
             }

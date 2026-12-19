@@ -604,3 +604,29 @@ fn sparse_candidate_identity_requires_both_fields() {
         assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
     }
 }
+
+#[test]
+fn sparse_candidates_match_only_requested_fields() {
+    let mut packet = candidates_request(
+        "task",
+        "q",
+        "c",
+        vec![
+            json!({"scope":"task","analysis":{"question":"q"}}),
+            json!({"scope":"task","analysis":{"context":"c"}}),
+            json!({"scope":"other","analysis":{"context":"c"}}),
+        ],
+    );
+    packet["sparse"] = json!(true);
+    for (key, value, index) in [("question", "q", 0), ("context", "c", 1)] {
+        packet["binding"] = json!({(key): value});
+        assert_eq!(
+            MemoryAnalysis::evaluate("analysis-candidates", &packet),
+            Some(json!({"indices":[index]}))
+        );
+    }
+    for bad in [json!({}), json!({"unknown":"q"}), json!({"question":null})] {
+        packet["binding"] = bad;
+        assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
+    }
+}
