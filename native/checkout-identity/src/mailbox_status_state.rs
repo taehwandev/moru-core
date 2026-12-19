@@ -127,7 +127,7 @@ impl MailboxStatusState {
             || fields.get("recipient")?.as_str()? != runtime
             || !matches!(
                 fields.get("sender")?.as_str()?,
-                "antigravity" | "claude" | "codex" | "grok"
+                "antigravity" | "agy" | "claude" | "codex" | "grok" | "hq"
             )
             || !matches!(
                 fields.get("kind")?.as_str()?,
@@ -155,14 +155,41 @@ impl MailboxStatusState {
     }
 
     fn utc_micros(value: &str) -> Option<i64> {
-        // The reference writer emits UTC ISO timestamps, with an optional
-        // six-digit fraction. Other Python-compatible spellings defer.
-        let value = value.strip_suffix("+00:00")?;
+        // Parse only explicit HH:MM offsets. Other ISO spellings defer to
+        // the host Python version, whose fromisoformat support varies.
+        if !value.is_ascii() || !matches!(value.len(), 25 | 29 | 32) {
+            return None;
+        }
+        let (value, zone) = value.split_at(value.len() - 6);
+        let sign = match zone.as_bytes()[0] {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        if !zone.bytes().enumerate().skip(1).all(|(i, b)| {
+            if i == 3 {
+                b == b':'
+            } else {
+                b.is_ascii_digit()
+            }
+        }) {
+            return None;
+        }
+        let hours = zone[1..3].parse::<i64>().ok()?;
+        let minutes = zone[4..].parse::<i64>().ok()?;
+        if hours > 23 || minutes > 59 {
+            return None;
+        }
+        let offset = sign * (hours * 3600 + minutes * 60);
         let (seconds, fraction) = match value.split_once('.') {
             Some((seconds, fraction))
-                if fraction.len() == 6 && fraction.bytes().all(|b| b.is_ascii_digit()) =>
+                if matches!(fraction.len(), 3 | 6)
+                    && fraction.bytes().all(|b| b.is_ascii_digit()) =>
             {
-                (seconds, fraction.parse::<i64>().ok()?)
+                (
+                    seconds,
+                    fraction.parse::<i64>().ok()? * if fraction.len() == 3 { 1000 } else { 1 },
+                )
             }
             Some(_) => return None,
             None => (value, 0),
@@ -180,7 +207,7 @@ impl MailboxStatusState {
         }
         let part = |start, end| seconds.get(start..end)?.parse::<i32>().ok();
         let year = part(0, 4)?;
-        if year == 0 {
+        if year == 0 || (offset != 0 && matches!(year, 1 | 9999)) {
             return None;
         }
         let mut time: libc::tm = unsafe { std::mem::zeroed() };
@@ -210,7 +237,10 @@ impl MailboxStatusState {
         ) {
             return None;
         }
-        (epoch as i64).checked_mul(1_000_000)?.checked_add(fraction)
+        (epoch as i64)
+            .checked_sub(offset)?
+            .checked_mul(1_000_000)?
+            .checked_add(fraction)
     }
 
     fn json_count(base: &Path, directory: &Path) -> Option<usize> {
@@ -255,5 +285,22 @@ fn status_metadata_preserves_distinct_identifier_profiles() {
     assert!(!MailboxStatusState::identifier("a:b", 128, false));
     for invalid in ["", " ", "a/b", "한글"] {
         assert!(!MailboxStatusState::identifier(invalid, 160, true));
+    }
+}
+
+#[test]
+fn mailbox_offsets_cross_calendar_boundaries_before_ttl_comparison() {
+    let parse = MailboxStatusState::utc_micros;
+    let utc = parse("2025-12-31T18:30:00.123000+00:00").unwrap();
+    assert_eq!(parse("2026-01-01T00:00:00.123+05:30"), Some(utc));
+    assert_eq!(parse("2025-12-31T15:00:00.123-03:30"), Some(utc));
+    for invalid in [
+        "2026-01-01T00:00:00+24:00",
+        "2026-01-01T00:00:00+01:60",
+        "2026-01-01T00:00:00+aa:00",
+        "2026-01-01T00:00:00",
+        "0001-01-01T00:00:00+09:00",
+    ] {
+        assert!(parse(invalid).is_none());
     }
 }

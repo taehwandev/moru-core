@@ -38,6 +38,23 @@ class MailboxStatusOracleTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     _read_reference_packet(path, "synthetic", "claude")
 
+    def test_offset_packet_lifetime_and_sender_oracle(self):
+        from agent_mailbox_reference import _read_reference_packet
+        with tempfile.TemporaryDirectory() as temp:
+            packet = dict(result_packet("synthetic"), sender="hq",
+                          created_at="2026-01-01T00:00:00.123+05:30",
+                          expires_at="2025-12-31T15:00:00.123001-03:30")
+            path = Path(temp) / (packet["message_id"] + ".json")
+            for sender in ("hq", "agy"):
+                packet["sender"] = sender
+                path.write_text(json.dumps(packet))
+                self.assertEqual(packet, _read_reference_packet(path, "synthetic", "claude"))
+            for invalid in (dict(sender="foreign"), dict(expires_at="2025-12-31T15:00:00.123-03:30"),
+                            dict(expires_at="2026-01-01T00:00:00+24:00")):
+                path.write_text(json.dumps({**packet, **invalid}))
+                with self.assertRaises(ValueError):
+                    _read_reference_packet(path, "synthetic", "claude")
+
     def test_explicit_grok_and_inline_options_are_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp).resolve()
@@ -213,6 +230,15 @@ class NativeMailboxStatusTests(unittest.TestCase):
                 self.assertEqual(1, self.parity()[mode])
                 self.parity(self.args(json_output=False))
             path.unlink()
+
+    def test_hq_result_offset_status(self):
+        packet = dict(result_packet(self.store.repository_id), sender="hq",
+                      created_at="2000-01-01T09:00:00.123+09:00",
+                      expires_at="1999-12-31T19:00:01.123-05:00")
+        path = self.store.root / "inbox/claude" / (packet["message_id"] + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(packet))
+        self.assertEqual(1, self.parity()["expired"])
 
     def test_result_status_with_optional_metadata(self):
         packet = result_packet(self.store.repository_id)
