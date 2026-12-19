@@ -1,5 +1,5 @@
 //! Owner: ordinary Grok statusline rendering for payload and local session snapshots.
-//! Allowed imports: Python JSON and existing pure model/location formatters.
+//! Allowed imports: JSON, offline window decisions and pure segment formatters.
 //! Forbidden imports: filesystem, subprocesses, cache refresh and state writes.
 //! Callers/tests: statusline process and offline Grok launcher parity.
 use super::{Location, ModelName};
@@ -8,6 +8,29 @@ use crate::python_json::{Object as Map, ParseOutcome, PythonJson, Value};
 pub(crate) struct GrokStatusline;
 
 impl GrokStatusline {
+    pub(crate) fn plan(raw: &str, now: f64, color: bool) -> Option<String> {
+        let record: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let fetched = record.get("fetched_at")?.as_f64()?;
+        let request = serde_json::json!({
+            "now": now, "fetched": fetched, "max_age": 3600,
+            "data": record.get("data")?,
+        });
+        let reply = crate::grok_offline_decisions::probe("grok-cached-windows", &request)?;
+        let mut segments = Vec::new();
+        for window in reply.get("windows")?.as_array()? {
+            let label = window.get(0)?.as_str()?;
+            if label.len() > 8 {
+                return None;
+            }
+            segments.push(super::Quota::segment(
+                label,
+                window.get(1)?.as_f64()?,
+                color,
+            ));
+        }
+        Some(segments.join(" · "))
+    }
+
     pub(crate) fn render(
         text: &str,
         home: &str,

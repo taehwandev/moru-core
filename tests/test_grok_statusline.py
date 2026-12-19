@@ -118,10 +118,34 @@ class GrokStatuslineTests(unittest.TestCase):
 
         overlay = base / "home" / ".moru/grok-statusline/plan-usage.json"
         overlay.parent.mkdir(parents=True)
+        for fetched in (1, 4102444800):
+            overlay.write_text(json.dumps({"fetched_at": fetched, "data": {
+                "five_hour": {"used_percent": 40}, "week": {"percent": 90}}}))
+            for color in ("1", ""):
+                expected = invoke(launcher, base, project, "grok-statusline", self.payload().encode(),
+                                  backend="python", NO_COLOR=color)
+                observed = invoke(launcher, base, project, "grok-statusline", self.payload().encode(),
+                                  PATH=str(empty), NO_COLOR=color)
+                self.assertEqual(0, observed.returncode)
+                self.assertEqual(result(expected), result(observed))
         overlay.write_text("{}")
         observed = invoke(launcher, base, project, "grok-statusline", self.payload().encode(), PATH=str(empty))
         self.assertEqual(127, observed.returncode)
         self.assertEqual(b"", observed.stdout)
+
+    def test_local_plan_expiry_and_low_remaining_display(self):
+        cache = grok_plan_usage.cache_path()
+        cache.parent.mkdir(parents=True)
+        cache.write_text(json.dumps({"fetched_at": 100, "data": {
+            "five_hour": {"used_percent": 40}, "week": {"percent": 90}}}))
+        with patch.object(grok_plan_usage, "fetch_plan_usage", side_effect=AssertionError("offline")):
+            with patch("time.time", return_value=3700):
+                line = grok_statusline.render(self.payload())
+                self.assertIn("5h ", line)
+                self.assertIn("60% · !7d ", line)
+                self.assertTrue(line.endswith("10%"))
+            with patch("time.time", return_value=3701):
+                self.assertNotIn("5h ", grok_statusline.render(self.payload()))
 
     def test_refresh_run_fetches_and_state_runs_read_the_cache(self):
         usage = {"limits": [{"name": "five_hour", "used_percent": 40}, {"window_minutes": 10080, "utilization": 90}]}

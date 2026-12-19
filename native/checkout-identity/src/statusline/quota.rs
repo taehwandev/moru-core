@@ -56,7 +56,7 @@ impl Quota {
         Some(segments.join(" · "))
     }
 
-    fn segment(label: &str, used: f64, color: bool) -> String {
+    pub(super) fn segment(label: &str, used: f64, color: bool) -> String {
         let remaining = (100.0 - used).round_ties_even().clamp(0.0, 100.0) as u32;
         let mark = if remaining <= 15 { "!" } else { "" };
         let text = format!("{mark}{label} {} {remaining:>3}%", Gauge::render(remaining));

@@ -34,7 +34,7 @@ impl StatuslineProcess {
         if !Self::same_root(launcher, &home)
             || !Self::encoding_supported(!grok, &chain, env::var_os("PYTHONIOENCODING").as_deref())
             || env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
-            || (grok && !Self::grok_overlays_absent(&home))
+            || (grok && !Self::grok_marker_absent(&home))
         {
             crate::exec_python(launcher, args)
         }
@@ -53,6 +53,7 @@ impl StatuslineProcess {
         let text = Self::newlines(text);
         let mine = if grok {
             GrokStatusline::render(&text, &home, color, Self::grok_usage)
+                .and_then(|line| Self::with_grok_plan(line, &home, color))
         } else {
             Renderer::render(&text, &home, color)
         };
@@ -82,17 +83,21 @@ impl StatuslineProcess {
     }
 
     fn grok_usage(transcript: &str) -> Option<String> {
-        const LIMIT: u64 = 128 * 1024;
         let parent = Path::new(transcript).parent()?;
+        Self::local_snapshot(parent, c"usage.json")
+    }
+
+    fn local_snapshot(parent: &Path, name: &std::ffi::CStr) -> Option<String> {
+        const LIMIT: u64 = 128 * 1024;
         if !parent.is_absolute() || parent.starts_with("/dev") || parent.starts_with("/proc") {
             return None;
         }
         let directory = AtomicSibling::open_directory(parent)?;
-        let named = std::fs::symlink_metadata(parent.join("usage.json")).ok()?;
+        let named = std::fs::symlink_metadata(parent.join(name.to_str().ok()?)).ok()?;
         if !named.is_file() || named.len() > LIMIT {
             return None;
         }
-        let file = AtomicSibling::open_relative(&directory, c"usage.json", libc::O_RDONLY)?;
+        let file = AtomicSibling::open_relative(&directory, name, libc::O_RDONLY)?;
         if !file.metadata().ok()?.is_file() {
             return None;
         }
@@ -101,16 +106,30 @@ impl StatuslineProcess {
         (text.len() as u64 <= LIMIT).then_some(text)
     }
 
-    fn grok_overlays_absent(home: &str) -> bool {
-        [
-            "grok-hook/rate-limit.json",
-            "grok-statusline/plan-usage.json",
-        ]
-        .iter()
-        .all(|relative| {
-            std::fs::symlink_metadata(Path::new(home).join(".moru").join(relative))
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        })
+    fn grok_marker_absent(home: &str) -> bool {
+        std::fs::symlink_metadata(Path::new(home).join(".moru/grok-hook/rate-limit.json"))
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    }
+
+    fn with_grok_plan(line: String, home: &str, color: bool) -> Option<String> {
+        let parent = Path::new(home).join(".moru/grok-statusline");
+        if std::fs::symlink_metadata(parent.join("plan-usage.json"))
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        {
+            return Some(line);
+        }
+        let raw = Self::local_snapshot(&parent, c"plan-usage.json")?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        let plan = GrokStatusline::plan(&raw, now.as_secs_f64(), color)?;
+        Some(
+            [line, plan]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · "),
+        )
     }
 
     fn chain(args: &[OsString]) -> Option<String> {
