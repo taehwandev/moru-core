@@ -80,8 +80,11 @@ def keyword_template_indices(tags: Sequence[tuple[str, str]], tier: str, lang: s
         type(tag) is str and tag.isascii() and len(tag) <= 32
         for tag in (tier, lang, *(part for pair in tags for part in pair))
     ):
+        standard = [(kind, locale) for kind in ("pain_point", "workflow", "comparison", "activation")
+                    for locale in ("en", "ko")]
+        catalog = {"catalog": 1} if list(tags) == standard else {"tags": tags}
         reply = NativeProbe.request("--completion-probe", "marketing-keyword-templates", {
-            "tags": tags, "filters": [tier, lang],
+            **catalog, "filters": [tier, lang],
         })
         if reply is not None and set(reply) == {"selected"}:
             indices = reply["selected"]
