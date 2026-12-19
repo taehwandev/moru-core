@@ -45,18 +45,7 @@ def requires_verification(prepared, *, allow_findings=False, required_verificati
         native = _native_verification_spec(required_verification)
         if native is not None:
             return native
-        selectors = required_verification.get("selectors", [])
-        directory = required_verification.get('test_directory', 'tests')
-        if (type(required_verification.get('required', True)) is not bool
-                or set(required_verification) - {'required', 'selectors', 'test_directory'}
-                or not isinstance(selectors, list) or len(selectors) > 64
-                or not all(isinstance(s, str) and s and len(s) <= 240
-                           and all(part.isidentifier() for part in s.split('.')) for s in selectors)
-                or not isinstance(directory, str) or not directory or Path(directory).is_absolute()
-                or '..' in Path(directory).parts):
-            return True, {'invalid': True}
-        return required_verification.get("required", True) is True, {
-            "selectors": selectors, "test_directory": str(required_verification.get("test_directory") or "tests")}
+        return _reference_spec(required_verification)
     if required_verification is False:
         return False, {}
     if required_verification is not None:
@@ -69,6 +58,21 @@ def requires_verification(prepared, *, allow_findings=False, required_verificati
         # Legacy worker completion never certifies those gates. Only an explicit
         # per-worker declaration opts into execution-backed completion checks.
     return False, {}
+
+
+def _reference_spec(required_verification):
+    selectors = required_verification.get("selectors", [])
+    directory = required_verification.get('test_directory', 'tests')
+    if (type(required_verification.get('required', True)) is not bool
+            or set(required_verification) - {'required', 'selectors', 'test_directory'}
+            or not isinstance(selectors, list) or len(selectors) > 64
+            or not all(isinstance(s, str) and s and len(s) <= 240
+                       and all(part.isidentifier() for part in s.split('.')) for s in selectors)
+            or not isinstance(directory, str) or not directory or Path(directory).is_absolute()
+            or '..' in Path(directory).parts):
+        return True, {'invalid': True}
+    return required_verification.get("required", True) is True, {
+        "selectors": selectors, "test_directory": str(required_verification.get("test_directory") or "tests")}
 
 
 def _prepared_declaration(declaration):
@@ -95,14 +99,13 @@ def _native_verification_spec(declaration):
 
 
 def _bound_spec(declaration, result):
-    selectors = declaration.get("selectors", [])
     if not isinstance(result, dict) or set(result) != {"required", "spec"} or type(result["required"]) is not bool:
         return None
     spec = result["spec"]
     if result["required"] is True and spec == {"invalid": True} and spec["invalid"] is True:
         return True, spec
-    expected = {"selectors": selectors, "test_directory": declaration.get("test_directory", "tests")}
-    if spec == expected and result["required"] is declaration.get("required", True):
+    required, expected = _reference_spec(declaration)
+    if spec == expected and result["required"] is required:
         return result["required"], spec
     return None
 
@@ -200,30 +203,36 @@ def assess_completion_verification(packet, *, prepared=None, required_verificati
         candidates.append({"evidence_path": raw_evidence, "observed": observed})
         if observed["ok"]:
             break
-    native_verdict = _native_assessment_verdict(classification, candidates)
-    if native_verdict is not None:
-        verdict, retry_evidence = native_verdict
-        if retry_evidence and verdict.get("missing_selectors"):
-            verdict["retry_command"] = build_verify_command(
-                str(stable_launcher_path()), Path(working_dir), prepared["rules"],
-                Path(retry_evidence), verdict["missing_selectors"],
-                test_directory=spec["test_directory"])
-        return verdict
-    best = None
+    native = _native_assessment_verdict(classification, candidates)
+    expected, retry = _observed_verdict(result, candidates)
+    if (native is not None and native[0] == expected and native[1] == retry
+            and native[0]["satisfied"] is expected["satisfied"]
+            and native[0]["verification_required"] is True):
+        verdict = dict(native[0])
+    else:
+        verdict = expected
+    if retry:
+        verdict["retry_command"] = build_verify_command(
+            str(stable_launcher_path()), Path(working_dir), prepared["rules"],
+            Path(retry), verdict["missing_selectors"], test_directory=spec["test_directory"])
+    return verdict
+
+
+def _observed_verdict(result, candidates):
+    """Bind the native decision to inspected receipts before using a retry path."""
+    best = retry = None
     for row in candidates:
-        evidence = Path(row["evidence_path"])
         observed = row["observed"]
         if observed["ok"]:
             execution_ids = observed.get("execution_ids") or [observed["id"]]
             reference = {"execution_id": execution_ids[0]} if len(execution_ids) == 1 else {}
             return {**result, "satisfied": True, "classification": OBSERVED_VERIFICATION,
-                    "reason": observed["reason"], "execution_ids": execution_ids, **reference}
+                    "reason": observed["reason"], "execution_ids": execution_ids, **reference}, None
         missing = observed.get("missing_selectors", [])
-        if best is None or len(missing) < len(best.get("missing_selectors", [])):
+        if best is None or len(missing) < len(best["missing_selectors"]):
             best = {"reason": observed["reason"], "missing_selectors": missing}
+            retry = None
             if missing and observed["reason"] not in {"foreign_verification_path", "foreign_preflight_binding",
                                                       "noncanonical_verification_path", "mismatched_test_directory"}:
-                best["retry_command"] = build_verify_command(
-                    str(stable_launcher_path()), Path(working_dir), prepared["rules"], evidence, missing,
-                    test_directory=spec["test_directory"])
-    return {**result, **(best or {"reason": "missing_canonical_preflight"})}
+                retry = row["evidence_path"]
+    return {**result, **(best or {"reason": "missing_canonical_preflight"})}, retry

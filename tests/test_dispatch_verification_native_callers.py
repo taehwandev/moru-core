@@ -64,3 +64,31 @@ class NativeDispatchVerificationCallersTest(unittest.TestCase):
                 self.assertNotIn("log", probe.call_args_list[0].args[2]["checks"][0])
                 inspect.assert_called_once_with(verification.Path("/worker"), selectors=["test_worker"],
                                                test_directory="tests")
+
+    def test_invalid_optional_declaration_cannot_be_echoed_as_valid(self):
+        declaration = {"required": False, "selectors": ["bad-name"]}
+        with patch.object(verification.NativeProbe, "request", return_value={
+            "required": False, "spec": {"selectors": ["bad-name"], "test_directory": "tests"},
+        }):
+            self.assertEqual((True, {"invalid": True}), verification.requires_verification(
+                None, required_verification=declaration))
+
+    def test_final_verdict_needs_observed_success_and_bound_retry_path(self):
+        prepared = {"rules": "/rules"}
+        with (patch.object(verification.NativeProbe, "available", return_value=True),
+              patch.object(verification.NativeProbe, "request") as probe,
+              patch.object(verification, "build_verify_command") as command):
+            def assess():
+                return verification.assess_completion_verification(
+                    {}, required_verification=True, prepared=prepared, working_dir="/work")
+
+            probe.return_value = {"verdict": {"satisfied": True, "classification": "observed_verification"}}
+            self.assertFalse(assess()["satisfied"])
+            prepared["worker_preflight_evidence"] = "/worker"
+            failed = {"ok": False, "reason": "foreign_preflight_binding", "missing_selectors": ["test_a"]}
+            with patch.object(verification.ExecutionReceipts, "inspect_selection", return_value=failed):
+                probe.return_value = {"retry_evidence_path": "/foreign", "verdict": {
+                    "verification_required": True, "satisfied": False, "classification": "missing",
+                    "reason": failed["reason"], "missing_selectors": ["test_a"]}}
+                self.assertEqual(failed["reason"], assess()["reason"])
+                command.assert_not_called()
