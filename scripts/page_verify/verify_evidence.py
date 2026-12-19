@@ -153,7 +153,7 @@ def native_verdict_fields(results: list[dict], limit: int) -> list[dict] | None:
 
 def native_finalized(results: list[dict], blockers: list[str], probed: bool) -> list[dict] | None:
     """Admit only complete, ordered verdicts before restoring the original item metadata."""
-    rows = native_verdict_fields(results, 128)
+    rows = native_verdict_fields(results, 4096)
     if rows is None or any(row["verdict"] not in ("pass", "fail", "unobserved") for row in rows):
         return None
     # Only unobserved reasons are read by normalization. Pointer reasons
@@ -164,11 +164,30 @@ def native_finalized(results: list[dict], blockers: list[str], probed: bool) -> 
         used = row["id"] != pointer and row["verdict"] == "unobserved"
         row["reason"] = row["reason"][:400 - len(prefix)] if used else ""
     visible = _visible_blockers(blockers) if any(row["id"] == pointer for row in rows) else []
+    batch = rows
+    positions = []
+    if len(rows) > 128:
+        # Only the pointer ID has special semantics. All other identifiers
+        # and the original reasons stay local when sharing a decision.
+        batch = []
+        groups = {}
+        for row in rows:
+            key = (row["id"] == pointer, row["verdict"], row.get("basis"), row["reason"])
+            index = groups.setdefault(key, len(groups))
+            if index >= 128:
+                return None
+            if index == len(batch):
+                batch.append({**row, "id": pointer if row["id"] == pointer else str(index)})
+            positions.append(index)
     finalized = native_rows("page-verify-output", {
-        "mode": "finalized", "rows": rows, "invisible_blockers": visible, "probed": probed,
+        "mode": "finalized", "rows": batch, "invisible_blockers": visible, "probed": probed,
     })
-    if finalized is None or len(finalized) != len(rows):
+    if finalized is None or len(finalized) != len(batch):
         return None
+    if positions:
+        if any(after.get("id") != before["id"] for before, after in zip(batch, finalized)):
+            return None
+        finalized = [{**finalized[index], "id": row["id"]} for index, row in zip(positions, rows)]
     restored = []
     for item, before, after in zip(results, rows, finalized):
         verdict = after.get("verdict")

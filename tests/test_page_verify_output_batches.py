@@ -15,6 +15,37 @@ class PageOutputBatchTests(unittest.TestCase):
         self.rows = [{"id": "item", "claim": "Visible", "verdict": "fail", "reason": "missing",
                       "basis": "unverified"}]
 
+    def test_large_checklists_share_verdict_classes_and_restore_local_identity(self):
+        pointer = "input-reaches-controls"
+        results = [{"id": f"local-{i}", "verdict": "fail", "reason": str(i), "claim": [i]}
+                   for i in range(4096)]
+        results[1].update(id=pointer)
+        results[2].update(verdict="unobserved", reason="timeout")
+        results[3].update(basis="unchecked")
+        results[-1].update(id=pointer)
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.finalize(results, {})
+        reply = [{"id": "0", "verdict": "fail", "basis": "contradicted", "reason": ""},
+                 {"id": pointer, "verdict": "fail", "basis": "unverified", "reason": "unverified: input was not probed"},
+                 {"id": "2", "verdict": "fail", "basis": "unverified", "reason": "unverified: timeout"},
+                 {"id": "3", "verdict": "fail", "basis": "unchecked", "reason": ""}]
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": reply}) as send:
+            actual = verify.native_finalized(results, [], False)
+            self.assertEqual(actual, expected)
+            self.assertIs(actual[-1]["claim"], results[-1]["claim"])
+            send.assert_called_once()
+            wire = send.call_args.args[-1]["rows"]
+            self.assertEqual(len(wire), 4)
+            self.assertNotIn("local-", str(wire))
+            reply.reverse()
+            self.assertIsNone(verify.native_finalized(results, [], False))
+            send.reset_mock()
+            distinct = [dict(row, verdict="unobserved", id=str(i), reason=str(i))
+                        for i, row in enumerate(results[:129])]
+            self.assertIsNone(verify.native_finalized(distinct, [], False))
+            self.assertIsNone(verify.native_finalized(results + results[:1], [], False))
+            send.assert_not_called()
+
     def test_long_finalization_restores_local_reasons_and_checks_pointer_text(self):
         original = "界" * 401000
         rows = [{"id": "a", "verdict": "pass", "reason": original},
