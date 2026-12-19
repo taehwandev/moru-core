@@ -6,7 +6,7 @@ use crate::{
     completion_process::{status_trend_pipeline, status_trend_projects},
     discovery_fs::DiscoveryFs,
     pretool_guard::CallbackGuard,
-    python_json::PythonJson,
+    python_json::{Number, Object, PythonJson, Value as PythonValue},
     python_text::PythonText,
     status_snapshot::StatusSnapshot,
 };
@@ -246,14 +246,12 @@ mod cohort_tests {
 impl StatusOptions<'_> {
     pub(crate) fn goal_report(&self, launcher: &OsStr) -> Option<String> {
         CallbackGuard::root(launcher, "agent-os-status")?;
-        let mut report = crate::goal_rollout_usage::read(
+        let report = crate::goal_rollout_usage::read(
             Path::new(self.goal_usage?),
             self.work_type.unwrap_or("unknown"),
         )
         .ok()??;
-        report.sort_all_objects();
-        let value = PythonJson::parse(&serde_json::to_string(&report).ok()?)?;
-        Some(PythonJson::render(&value, false, true)? + "\n")
+        report_line(report, true)
     }
 
     pub(crate) fn trend_snapshot(&self, launcher: &OsStr) -> Option<String> {
@@ -293,8 +291,64 @@ impl StatusOptions<'_> {
             "captured_at".into(),
             Value::String(StatusSnapshot::capture_time()?),
         );
-        report.sort_all_objects();
-        let value = PythonJson::parse(&serde_json::to_string(&report).ok()?)?;
-        Some(PythonJson::render(&value, false, false)? + "\n")
+        report_line(report, false)
+    }
+}
+
+// Keep the report's existing strings. Only its final Python-compatible
+// representation needs a text buffer.
+fn report_line(mut report: Value, ascii: bool) -> Option<String> {
+    report.sort_all_objects();
+    let mut line = PythonJson::render(&project(report, 0)?, false, ascii)?;
+    line.push('\n');
+    Some(line)
+}
+
+fn project(value: Value, depth: usize) -> Option<PythonValue> {
+    if depth > 128 {
+        return None;
+    }
+    Some(match value {
+        Value::Null => PythonValue::Null,
+        Value::Bool(flag) => PythonValue::Bool(flag),
+        Value::String(text) => PythonValue::String(text),
+        Value::Number(n) => PythonValue::Number(if n.is_f64() {
+            Number::Float(n.as_f64()?)
+        } else {
+            Number::Integer(n.to_string())
+        }),
+        Value::Array(items) => PythonValue::Array(
+            items
+                .into_iter()
+                .map(|item| project(item, depth + 1))
+                .collect::<Option<_>>()?,
+        ),
+        Value::Object(items) => {
+            let mut object = Object::new();
+            for (key, item) in items {
+                object.insert(key, project(item, depth + 1)?);
+            }
+            PythonValue::Object(object)
+        }
+    })
+}
+
+#[cfg(test)]
+mod rendering {
+    use super::*;
+
+    #[test]
+    fn direct_projection_matches_text_round_trip() {
+        let mut value =
+            json!({"한": [null, true, -0.0, 1e-8, u64::MAX], "a": {"z": "😀", "b": -1}});
+        value.sort_all_objects();
+        let original = PythonJson::parse(&value.to_string()).unwrap();
+        for ascii in [true, false] {
+            assert_eq!(
+                report_line(value.clone(), ascii).unwrap(),
+                PythonJson::render(&original, false, ascii).unwrap() + "\n"
+            );
+        }
+        assert!(project(Value::Null, 129).is_none());
     }
 }
