@@ -2347,6 +2347,19 @@ class NativeCompletionTests(unittest.TestCase):
         ):
             self.assertEqual(reference, doctor.inspect_project_health(self.project))
 
+    def test_doctor_counts_legacy_sequences_without_publishing_values(self):
+        manifest = self.project / "package.json"
+        payload = {"project": str(self.project)}
+        for scripts in (["a", "a *", "a", "install"], "한a한", []):
+            manifest.write_text(json.dumps({"scripts": scripts}))
+            with patch.dict(os.environ, {**self.env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
+                expected = len(project_type_detection.detect_project_permissions(self.project))
+            self.assertEqual({"count": expected}, self.check("doctor-permission-count", payload))
+            self.assertEqual(125, self.raw("doctor-node-manifests", payload).returncode)
+        for scripts in (["a", 1], "x" * 4097, None):
+            manifest.write_text(json.dumps({"scripts": scripts}))
+            self.assertEqual(125, self.raw("doctor-permission-count", payload).returncode)
+
     def test_doctor_manifest_distinguishes_long_strings_from_integer_tokens(self):
         manifest = self.project / "package.json"
         payload = {"project": str(self.project)}

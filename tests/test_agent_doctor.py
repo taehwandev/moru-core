@@ -75,6 +75,17 @@ class AgentDoctorTests(unittest.TestCase):
             expanded = _entries_for_scripts([*names, *names])
             self.assertEqual(expected, len(set(expanded)), names)
 
+    def test_legacy_script_sequences_count_once_per_distinct_name(self):
+        manifest = self.project / "package.json"
+        with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
+            baseline = doctor._permission_count(self.project)
+            for scripts, size in ((["z", "z", "한"], 34), ("한a한", 34), ([], 18)):
+                manifest.write_bytes(b"{\r\n" + json.dumps({"scripts": scripts}).encode()[1:-1] + b"\r}")
+                self.assertEqual(baseline + size, doctor._permission_count(self.project))
+            manifest.write_text('{"scripts":null}')
+            with self.assertRaises(TypeError):
+                doctor._permission_count(self.project)
+
     def test_node_command_text_is_opaque_to_permission_counts(self):
         manifest = self.project / "package.json"
         with mock.patch.object(doctor.NativeProbe, "request", return_value=None):

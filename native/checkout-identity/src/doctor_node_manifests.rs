@@ -6,7 +6,6 @@
 use crate::{
     atomic_sibling::AtomicSibling,
     python_json::{InputDiagnostic, PythonJson, Value as Source},
-    text::Text,
 };
 use serde_json::{json, Value};
 use std::{
@@ -25,13 +24,17 @@ const EXCLUDED_NAMES: [&str; 5] = ["node_modules", ".git", "dist", ".next", "bui
 impl DoctorNodeManifests {
     pub(super) fn inspect(payload: &Value) -> Option<Value> {
         let project = super::doctor_project::DoctorProject::project(payload)?;
-        Some(json!({"scripts": Self::script_groups(project)?}))
+        Some(json!({"scripts": Self::scan(project, false)?}))
     }
 
     pub(super) fn script_groups(project: &Path) -> Option<Vec<Vec<String>>> {
+        Self::scan(project, true)
+    }
+
+    fn scan(project: &Path, count_only: bool) -> Option<Vec<Vec<String>>> {
         let mut groups = Vec::new();
         let mut remaining = MAX_TOTAL;
-        if let Some(names) = Self::read(project, &mut remaining)? {
+        if let Some(names) = Self::read(project, &mut remaining, count_only)? {
             groups.push(names);
         }
         for (index, entry) in fs::read_dir(project).ok()?.enumerate() {
@@ -47,7 +50,7 @@ impl DoctorNodeManifests {
                 return None;
             }
             if kind.is_dir() {
-                if let Some(names) = Self::read(&entry.path(), &mut remaining)? {
+                if let Some(names) = Self::read(&entry.path(), &mut remaining, count_only)? {
                     groups.push(names);
                 }
             }
@@ -55,7 +58,7 @@ impl DoctorNodeManifests {
         Some(groups)
     }
 
-    fn read(parent: &Path, remaining: &mut u64) -> Option<Option<Vec<String>>> {
+    fn read(parent: &Path, remaining: &mut u64, count_only: bool) -> Option<Option<Vec<String>>> {
         match fs::symlink_metadata(parent.join("package.json")) {
             Ok(metadata) if metadata.is_dir() => return Some(None),
             Ok(metadata) if metadata.is_file() => {}
@@ -78,10 +81,11 @@ impl DoctorNodeManifests {
         let Ok(text) = std::str::from_utf8(&bytes) else {
             return Some(None);
         };
-        let text = Text::universal_newlines(text);
+        // JSON accepts CR and LF between tokens and rejects either inside a
+        // string. Syntax errors are skipped without exposing line positions.
         // Apply the portable limit to JSON integers only. Script bodies and
         // metadata often contain long digit strings that need no conversion.
-        let object = match PythonJson::parse_with_diagnostic(&text, Some(640), None) {
+        let object = match PythonJson::parse_with_diagnostic(text, Some(640), None) {
             Ok(Some(Source::Object(object))) => object,
             Err(InputDiagnostic::Syntax(_)) => return Some(None),
             _ => return None,
@@ -89,6 +93,17 @@ impl DoctorNodeManifests {
         match object.get("scripts") {
             Some(Source::Object(scripts)) => {
                 Some(Some(scripts.iter().map(|(name, _)| name.clone()).collect()))
+            }
+            // Python iterates legacy sequences when expanding permissions.
+            // Never publish their values through the script-name probe.
+            Some(Source::Array(names)) if count_only && names.len() <= MAX_ENTRIES => Some(Some(
+                names
+                    .iter()
+                    .map(|v| Some(v.as_str()?.to_owned()))
+                    .collect::<Option<Vec<_>>>()?,
+            )),
+            Some(Source::String(text)) if count_only && text.len() <= MAX_ENTRIES => {
+                Some(Some(text.chars().map(|ch| ch.to_string()).collect()))
             }
             None => Some(Some(Vec::new())),
             _ => None,
