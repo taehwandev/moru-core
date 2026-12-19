@@ -5,19 +5,22 @@
 use super::super::next_verify_advice_policy::NextVerifyAdvicePolicy;
 use serde_json::{json, Value};
 
-pub(crate) fn plan(
+pub(crate) fn plan<'a>(
     payload: &Value,
-    selectors: &[&str],
+    selectors: impl ExactSizeIterator<Item = Option<&'a str>>,
     covered: impl Fn(&str) -> bool,
 ) -> Option<Value> {
-    if selectors.len() > 8192 {
+    let total = selectors.len();
+    if total > 8192 {
         return None;
     }
-    let pending: Vec<_> = selectors
-        .iter()
-        .copied()
-        .filter(|selector| !covered(selector))
-        .collect();
+    let mut pending = Vec::new();
+    for selector in selectors {
+        let label = selector?;
+        if !covered(label) {
+            pending.push(label);
+        }
+    }
     let (next, remaining) = pending.split_at(pending.len().min(64));
     let mut result = json!({"next": next, "remaining": remaining});
     let mut suggested = None;
@@ -45,7 +48,7 @@ pub(crate) fn plan(
                 context.as_object()?,
                 next,
                 remaining.len(),
-                selectors.len(),
+                total,
                 suggested?,
             )?;
             result["advice"] = advice;
@@ -64,13 +67,13 @@ mod tests {
         let mut payload = json!({"advice":context,"commands":["keep"]});
         let mut labels = vec!["a"; 65];
         labels.push("done");
-        let batch = plan(&payload, &labels, |s| s == "done").unwrap();
+        let batch = plan(&payload, labels.iter().copied().map(Some), |s| s == "done").unwrap();
         assert!(batch["advice"]["batch_status"]
             .as_str()
             .unwrap()
             .contains("64 of 66 selectors"));
         assert_eq!(batch["advice"]["suggested_commands"][0], "keep");
         payload.as_object_mut().unwrap().remove("commands");
-        assert!(plan(&payload, &labels, |_| false).is_none());
+        assert!(plan(&payload, labels.into_iter().map(Some), |_| false).is_none());
     }
 }

@@ -17,9 +17,22 @@ pub(crate) fn plan(payload: &Value) -> Option<Value> {
         .iter()
         .map(Value::as_str)
         .collect::<Option<HashSet<_>>>()?;
-    let selectors = selectors
-        .iter()
-        .map(Value::as_str)
-        .collect::<Option<Vec<_>>>()?;
-    pending::plan(payload, &selectors, |selector| covered.contains(selector))
+    pending::plan(payload, selectors.iter().map(Value::as_str), |selector| {
+        covered.contains(selector)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    #[test]
+    fn late_invalid_selectors_decline_even_after_a_full_batch() {
+        let mut input = json!({"selectors":vec!["a"; 65], "covered":[]});
+        let result = super::plan(&input).unwrap();
+        assert_eq!(result["next"], json!(vec!["a"; 64]));
+        assert_eq!(result["remaining"], json!(["a"]));
+        input["selectors"][64] = Value::Null;
+        assert!(super::plan(&input).is_none());
+    }
 }

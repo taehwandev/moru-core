@@ -139,9 +139,11 @@ impl VerificationCoverage {
     ) -> Option<Value> {
         let batch = payload.get("batch")?;
         batch.get("commands")?;
-        super::active_verify_batch::pending::plan(batch, selectors, |label| {
-            positions.contains_key(label)
-        })
+        super::active_verify_batch::pending::plan(
+            batch,
+            selectors.iter().copied().map(Some),
+            |label| positions.contains_key(label),
+        )
     }
 
     fn coverage<'a>(payload: &'a Value, facts: impl Iterator<Item = &'a Value>) -> Option<Value> {
