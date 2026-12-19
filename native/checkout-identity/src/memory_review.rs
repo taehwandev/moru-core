@@ -39,7 +39,14 @@ impl MemoryReview {
             }
             _ => return None,
         };
-        Self::classify(records, live, "review", today, horizon)
+        Self::classify(
+            records,
+            live,
+            "review",
+            today,
+            horizon,
+            operation == "review-findings",
+        )
     }
 
     pub(crate) fn findings(
@@ -54,6 +61,7 @@ impl MemoryReview {
             date_key,
             review.get("today")?.as_str()?,
             review.get("horizon")?.as_str()?,
+            true,
         )
     }
 
@@ -63,27 +71,49 @@ impl MemoryReview {
         date_key: &str,
         today: &str,
         horizon: &str,
+        sorted: bool,
     ) -> Option<Value> {
         if !MemoryRecord::date(today) || !MemoryRecord::date(horizon) {
             return None;
         }
+        let mut expired = Vec::new();
+        let mut expiring = Vec::new();
+        let mut emit = |review: &str, indices: &[usize]| {
+            if review <= today {
+                expired.extend_from_slice(indices);
+            } else if review <= horizon {
+                expiring.extend_from_slice(indices);
+            }
+        };
         let mut dates = HashMap::new();
-        for &index in &live {
+        let mut start = 0;
+        for (position, &index) in live.iter().enumerate() {
             let row = &records[index];
             let review = row.get(date_key)?.as_str()?;
             if !MemoryRecord::date(review) {
                 return None;
             }
-            dates.insert(row.get("id")?.as_str()?, review);
+            let id = row.get("id")?.as_str()?;
+            if !sorted {
+                dates.insert(id, review);
+                continue;
+            }
+            // live_indices sorts stably by id. Validate every date, then use
+            // the final one for the entire run, including earlier duplicates.
+            let next = live
+                .get(position + 1)
+                .and_then(|&i| records[i]["id"].as_str());
+            if next != Some(id) {
+                emit(review, &live[start..=position]);
+                start = position + 1;
+            }
         }
-        let mut expired = Vec::new();
-        let mut expiring = Vec::new();
-        for &index in &live {
-            let review = dates.get(records[index].get("id")?.as_str()?)?;
-            if *review <= today {
-                expired.push(index);
-            } else if *review <= horizon {
-                expiring.push(index);
+        if !sorted {
+            for index in &live {
+                emit(
+                    dates.get(records[*index].get("id")?.as_str()?)?,
+                    std::slice::from_ref(index),
+                );
             }
         }
         Some(json!({"live":live,"expired":expired,"expiring":expiring}))

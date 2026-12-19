@@ -69,6 +69,37 @@ fn fused_inputs_sort_live_statuses_stably_and_ignore_retired_dates() {
 }
 
 #[test]
+fn sorted_runs_match_unsorted_lookup_even_when_first_date_is_overwritten() {
+    let days = ["2026-11-13", "2026-11-27", "2026-11-28"];
+    for first in days {
+        for last in days {
+            let mut records = vec![
+                json!({"id":"a","review":first}),
+                json!({"id":"b","review":first}),
+                json!({"id":"a","review":last}),
+                json!({"id":"b","review":last}),
+            ];
+            let check = |rows: &[Value], sorted| {
+                MemoryReview::classify(
+                    rows,
+                    vec![0, 2, 1, 3],
+                    "review",
+                    "2026-11-13",
+                    "2026-11-27",
+                    sorted,
+                )
+            };
+            assert_eq!(
+                check(&records, true).unwrap(),
+                check(&records, false).unwrap()
+            );
+            records[0]["review"] = json!("2026-02-29");
+            assert!(check(&records, true).is_none());
+        }
+    }
+}
+
+#[test]
 fn strict_date_parser_preserves_leap_centuries_and_calendar_extremes() {
     for valid in ["0001-01-01", "2000-02-29", "2024-02-29", "9999-12-31"] {
         assert!(MemoryReview::evaluate(
