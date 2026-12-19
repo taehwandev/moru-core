@@ -18,6 +18,18 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_live_indices_cover_all_active_rows_in_stable_order(self):
+        from support.native_memory_review import NativeMemoryReview, NativeMemoryUpkeep
+        records = self.records() + [{"id":"b", "status":"pending"}, {"id":"a", "status":"retired"}]
+        statuses = source.RECALLABLE_STATUSES
+        for indices in ([1,0,2], [1,0], [1,2,0], [1,3,0], [1,0,0], []):
+            expected = [records[i] for i in indices] if indices == [1,0,2] else None
+            packet = {"live":indices, "expired":[], "expiring":[]}
+            actual = NativeMemoryReview._decode(packet, records, statuses)
+            self.assertEqual(None if actual is None else actual[0], expected)
+            with patch.object(NativeMemoryUpkeep, "_request", return_value={"indices":indices}):
+                self.assertEqual(NativeMemoryUpkeep.live(records,statuses), expected)
+
     def records(self):
         return [{"id":name,"body":"one two","scope":"task","source":"Guide!",
                  "status":"active","review_on":"2099-01-01"} for name in ("b","a")]

@@ -42,6 +42,7 @@ class NativeMemoryUpkeep:
         result = NativeMemoryUpkeep._request("upkeep-live", rows, statuses=sorted(statuses))
         if (type(result) is not dict or set(result) != {"indices"}
                 or not NativeMemoryUpkeep._ordered(result["indices"], records)
+                or len(result["indices"]) != sum(row["status"] in statuses for row in records)
                 or any(records[i]["status"] not in statuses for i in result["indices"])):
             return None
         return [records[i] for i in result["indices"]]

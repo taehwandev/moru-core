@@ -100,17 +100,17 @@ impl MemoryUpkeep {
             .iter()
             .map(Value::as_str)
             .collect::<Option<HashSet<_>>>()?;
-        let mut ids = Vec::with_capacity(records.len());
-        let mut indices = Vec::new();
+        let mut live = Vec::new();
         for (index, item) in records.iter().enumerate() {
             let row = item.as_object()?;
-            ids.push(row.get("id")?.as_str()?);
+            let id = row.get("id")?.as_str()?;
             if allowed.contains(row.get("status")?.as_str()?) {
-                indices.push(index);
+                live.push((id, index));
             }
         }
-        indices.sort_by_key(|&index| ids[index]);
-        Some(indices)
+        // Original positions break ties without allocating a stable-sort buffer.
+        live.sort_unstable();
+        Some(live.into_iter().map(|(_, index)| index).collect())
     }
 
     fn replacements(records: &[Value]) -> Option<Value> {

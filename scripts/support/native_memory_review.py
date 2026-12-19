@@ -26,13 +26,12 @@ class NativeMemoryReview:
         if type(result) is not dict or set(result) != {"live","expired","expiring"}:
             return None
         live = result["live"]
-        if (type(live) is not list or any(type(i) is not int or not 0 <= i < len(records) for i in live)
-                or len(set(live)) != len(live)):
-            return None
         if statuses is None:
-            if live != list(range(len(records))):
+            if (type(live) is not list or len(live) != len(records)
+                    or any(type(index) is not int or index != slot for slot, index in enumerate(live))):
                 return None
         elif (not NativeMemoryUpkeep._ordered(live, records)
+              or len(live) != sum(row["status"] in statuses for row in records)
               or any(records[i]["status"] not in statuses for i in live)):
             return None
         positions = {index:slot for slot,index in enumerate(live)}
