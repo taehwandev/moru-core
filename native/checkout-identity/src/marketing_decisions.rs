@@ -18,7 +18,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         ("marketing-copy-claims", Some(version)) if version == 3 || version == 4 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
-        ("marketing-profile-ledger", Some(version)) if version == 6 => {
+        ("marketing-profile-ledger", Some(version)) if version == 6 || version == 7 => {
             5 + usize::from(payload.get("ledger").is_some())
         }
         _ => 2,
@@ -820,6 +820,16 @@ mod tests {
         assert_eq!(result["intro"], 4096);
         assert_eq!(result["primary"], 512);
         assert_eq!(result["signals"], json!([false, false, true, false]));
+        data["ledger"] = json!({"defaults":["9"],"tokens":vec!["7";4097]});
+        let ranked = project(&data).unwrap();
+        assert_eq!(ranked["selected"], json!([1, 0]));
+        assert_eq!(ranked["intro"], 4096);
+        let mut extra = data.clone();
+        extra["unexpected"] = json!(true);
+        assert!(project(&extra).is_none());
+        let mut incomplete = data.clone();
+        incomplete.as_object_mut().unwrap().remove("evidence");
+        assert!(project(&incomplete).is_none());
         for invalid in ["0x".to_string(), "0".repeat(16385)] {
             data["url_masks"] = json!(invalid);
             assert!(project(&data).is_none());

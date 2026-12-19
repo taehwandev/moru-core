@@ -111,6 +111,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                       patch.object(self.mod.NativeProbe, "request", return_value=result) as probe):
                     self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
                     packet = probe.call_args.args[-1]
+                    self.assertEqual(set(packet), {"version", "markers", "url_masks", "prefixes", "evidence"})
                     self.assertEqual(packet["version"], 7)
                     self.assertEqual(packet["url_masks"], "2" * 512 + "0")
                     self.assertEqual(packet["prefixes"], "#" * 4096 + "." * 514)
@@ -194,6 +195,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
                     send.assert_called_once()
                     data = send.call_args.args[-1]
+                    self.assertEqual(set(data), {"version", "markers", "url_masks", "prefixes", "evidence", "ledger"})
                     self.assertEqual((data["version"], data["url_masks"]), (7, "0"))
                     self.assertEqual(data["ledger"]["tokens"], tokens)
             self.assertFalse(_ledger_fits(base, tokens))
