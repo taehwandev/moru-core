@@ -590,12 +590,23 @@ class OfflineProbeCallerTests(unittest.TestCase):
         }
         prefix = "mobile primary: input at (1,2) for the main action lands on invisible <div> '"
         blocker = prefix + "🧪" * 400 + "'"
-        self.assert_probe(
-            "page-verify-settle-input-items",
-            {"results": results, "invisible_blockers": [blocker], "probed": True},
-            lambda: verify_evidence.settle_input_items(results, evidence),
-            [{**target, "verdict": "fail", "reason": blocker[:400]}, unrelated],
-        )
+        results.append({**target, "source": "derived"})
+        decision = {"id": target["id"], "verdict": "fail", "reason": blocker[:400]}
+        for rows in ([decision], [], [decision, decision], [{**decision, "verdict": "pass"}],
+                     [{**decision, "source": "changed"}], [{**decision, "reason": blocker}]):
+            def respond(protocol, operation, payload):
+                return {"rows": rows} if operation == "page-verify-settle-input-items" else None
+
+            with patch.object(verify.NativeProbe, "request", side_effect=respond) as request:
+                actual = verify_evidence.settle_input_items(results, evidence)
+                self.assertEqual(actual, [{**target, **decision}, unrelated, {**results[-1], **decision}])
+                self.assertIs(actual[1], unrelated)
+                request.assert_any_call("--completion-probe", "page-verify-settle-input-items", {
+                    "results": [{"id": target["id"]}], "invisible_blockers": [blocker], "probed": True,
+                })
+        with patch.object(verify.NativeProbe, "request") as request:
+            self.assertEqual(verify_evidence.settle_input_items([unrelated], {}, blockers=[]), [unrelated])
+            request.assert_not_called()
 
     def test_verdict_reconciliation_keeps_failure_precedence_and_both_winning_reasons(self):
         losing = {"id": "losing", "verdict": "pass", "reason": "saw success"}
