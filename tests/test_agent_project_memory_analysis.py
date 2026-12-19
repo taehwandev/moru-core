@@ -16,6 +16,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import agent_project_memory as memory
 
 
+class AnalysisProjectionTests(unittest.TestCase):
+    def test_separate_output_probe_rejects_crossed_rows_and_missing_fields(self):
+        from support import native_memory_analysis as owner
+        records = [{"id": "a", "body": "".join(map(chr, range(32))) + '"\\한😀'},
+                   {"id": "b", "body": "other"}]
+        rows = [dict(zip(("item", "size"), memory._analysis_output_reference(row))) for row in records]
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+                patch.object(owner.NativeProbe, "request") as probe:
+            probe.return_value = {"rows": rows}
+            self.assertEqual(owner.project_output(records), rows)
+            probe.return_value = {"rows": rows[::-1]}
+            self.assertIsNone(owner.project_output(records))
+            probe.return_value = {"rows": rows}
+            del rows[0]["item"]["body"]
+            self.assertIsNone(owner.project_output(records))
+
+
 class AnalysisReuseTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

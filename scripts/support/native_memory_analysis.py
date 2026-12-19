@@ -133,7 +133,7 @@ def project_output(records):
     except (OSError, ValueError, RuntimeError):
         return None
     packet = NativeMemoryAnalysis._request("analysis-output", {"records": records})
-    return _output_rows(packet, records)
+    return _matching_rows(packet, records)
 
 
 def store_output(path, scope, today, binding):
@@ -156,8 +156,8 @@ def _matching_rows(packet, records):
     rows = _output_rows(packet, records)
     if rows is not None:
         for row, record in zip(rows, records):
-            if row["size"] == 0 or any(
-                    row["item"].get(key) != record.get(key)
+            if type(record) is not dict or row["size"] == 0 or any(
+                    (key in row["item"]) != (key in record) or row["item"].get(key) != record.get(key)
                     for key in ("id", "digest", "body", "source", "applies_when", "not_when")):
                 return None
     return rows
