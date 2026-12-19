@@ -48,6 +48,21 @@ class PageOutputBatchTests(unittest.TestCase):
                     blockers.assert_called_once()
                     self.assertEqual(1, send.call_count)
 
+    def test_judged_floor_keeps_claims_local_and_restores_duplicate_failures(self):
+        items = [{"id": key, "claim": claim} for claim in ("first", "last")
+                 for key in ("loads-clean", "later")]
+        evidence = {"steps": [{"label": "start"}], "consoleErrors": ["broken"]}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify._judged_floor(items, evidence)
+        rows = [{k: v for k, v in row.items() if k != "claim"} for row in expected[:2]]
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as probe:
+            self.assertEqual(verify._judged_floor(items, evidence), expected)
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(probe.call_args.args[-1]["floor"]["items"], [{"id": "loads-clean"}, {"id": "later"}])
+        with patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                          {"rows": [{**rows[0], "claim": "bad"}, rows[1]]} if data.get("mode") == "floor" else None):
+            self.assertEqual(verify._judged_floor(items, evidence), expected)
+
     def test_floor_does_not_hide_observed_failure_or_allow_judging(self):
         cases = [
             ("loads-clean", {"steps": [{"label": "first"}], "consoleErrors": ["broken"]}),
