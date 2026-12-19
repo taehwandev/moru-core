@@ -32,33 +32,51 @@ impl MemoryHistory {
         }
         let record_id = object.get("record_id")?.as_str()?;
         let records = object.get("records")?.as_array()?;
-        for item in records {
+        let indices = Self::chain(records, record_id)?;
+        let mut projection = HashMap::new();
+        if fields.is_some() {
+            for &index in &indices {
+                projection.insert(index, Vec::new());
+            }
+        }
+        let mut keys = HashSet::new();
+        for (index, item) in records.iter().enumerate() {
             let row = item.as_object()?;
             if row.len() != 3 + usize::from(fields.is_some()) {
                 return None;
             }
             row.get("replaces")?;
             row.get("replaced_by")?;
-            if fields.is_some() {
-                Self::field_names(row.get("keys")?)?;
+            if let Some(fields) = &fields {
+                let names = row.get("keys")?.as_array()?;
+                // Reuse the validation set without keeping an unusually wide
+                // schema alive across many narrow rows.
+                if keys.capacity() > names.len().saturating_mul(4) {
+                    keys = HashSet::with_capacity(names.len());
+                } else {
+                    keys.clear();
+                }
+                for name in names {
+                    if !keys.insert(name.as_str()?) {
+                        return None;
+                    }
+                }
+                if let Some(positions) = projection.get_mut(&index) {
+                    for (position, key) in fields.iter().enumerate() {
+                        if keys.contains(*key) {
+                            positions.push(Value::from(position));
+                        }
+                    }
+                }
             }
         }
-        let indices = Self::chain(records, record_id)?;
         let mut result = json!({"indices":indices});
-        if let Some(fields) = fields {
-            let mut projection = Vec::new();
+        if fields.is_some() {
+            let mut rows = Vec::with_capacity(indices.len());
             for index in indices {
-                let keys = records[index].get("keys")?.as_array()?;
-                let positions: Vec<_> = fields
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, key)| {
-                        keys.iter().any(|v| v.as_str() == Some(*key)).then_some(i)
-                    })
-                    .collect();
-                projection.push(positions);
+                rows.push(Value::Array(projection.remove(&index)?));
             }
-            result["fields"] = json!(projection);
+            result["fields"] = Value::Array(rows);
         }
         Some(result)
     }
