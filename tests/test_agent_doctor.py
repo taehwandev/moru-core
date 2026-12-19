@@ -50,6 +50,15 @@ class AgentDoctorTests(unittest.TestCase):
             (child / "visible.py").touch()
             self.assertEqual(before + 5, doctor._permission_count(self.project))
 
+    def test_node_command_text_is_opaque_to_permission_counts(self):
+        manifest = self.project / "package.json"
+        with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
+            baseline = doctor._permission_count(self.project)
+            manifest.write_text(json.dumps({"scripts": {"test": "7" * 641}}))
+            self.assertEqual(baseline + 26, doctor._permission_count(self.project))
+            manifest.write_text('{"scripts":')
+            self.assertEqual(baseline, doctor._permission_count(self.project))
+
     def test_detect_project_stacks_identifies_manifests(self) -> None:
         self.assertEqual([], doctor.detect_project_stacks(self.project))
         (self.project / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
