@@ -142,7 +142,7 @@ def _ids(value):
     return value
 
 
-def _fact(row, preflight, reuse, *, live, timeline=False):
+def _fact(row, preflight, reuse, *, live, timeline=False, required=()):
     fields = row.get('fields') or {}
     raw = fields.get('execution', '') if isinstance(fields, dict) else ''
     pending = timeline and not raw and isinstance(fields, dict) and 'execution_started' in fields
@@ -195,28 +195,40 @@ def _fact(row, preflight, reuse, *, live, timeline=False):
             raise _ReceiptError('invalid_observed_selectors')
     if successful and not passed and not passed_labels:
         raise _ReceiptError('missing_executed_test_ids')
+    if not timeline and successful != live:
+        raise _ReceiptError('verification_not_passing' if live else 'before_fail_did_not_fail')
     return _project_fact(data, snapshot, {
         'successful': successful, 'pending': pending, 'pattern': pattern,
         'passed_ids': passed, 'failed_ids': failed, 'passed_selectors': passed_labels,
         'failed_selectors': failed_labels, 'selectors': selectors, 'test_directory': argv[4],
         'ids_complete': data.get('ids_complete') is True,
-    }, native=not timeline)
+    }, native=not timeline, required=required)
 
 
-def _project_fact(data, snapshot, fields, *, native):
+def _project_fact(data, snapshot, fields, *, native, required):
     snapshot_json = json.dumps(snapshot, sort_keys=True)
     observed = {'id': data['id'], 'exit_code': data.get('exit_code'),
                 'tests_run': data.get('tests_run', 0)}
-    # Timeline admission projects rows locally to avoid one subprocess per row.
-    if native and NativeProbe.available():
+    fact = {**fields, **observed, 'inputs_sha256': hashlib.sha256(snapshot_json.encode()).hexdigest()}
+    if not native:
+        return fact
+    prefix = 'passed' if fields['successful'] else 'failed'
+    ids = fields[prefix + '_ids'] + fields[prefix + '_selectors']
+    if NativeProbe.available():
         projected = NativeProbe.request('--completion-probe', 'verification-receipt-fact',
-                                        {**fields, 'data': observed, 'snapshot_json': snapshot_json})
+                                        {**fields, 'data': observed, 'snapshot_json': snapshot_json,
+                                         'required': required})
         if isinstance(projected, dict):
-            digest = projected.get('inputs_sha256')
-            if (isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
-                    and projected == {**fields, **observed, 'inputs_sha256': digest}):
-                return projected
-    return {**fields, **observed, 'inputs_sha256': hashlib.sha256(snapshot_json.encode()).hexdigest()}
+            positions = projected.get('matches')
+            if (isinstance(positions, list) and len(positions) == len(required)
+                    and projected == {**fact, 'matches': positions}
+                    and all(type(index) is int and 0 <= index < len(ids)
+                            and _selection_covers(fact, selector, [ids[index]])
+                            for selector, index in zip(required, positions))):
+                return fact
+    if any(not _selection_covers(fact, selector, ids) for selector in required):
+        raise _ReceiptError('missing_required_selector')
+    return fact
 
 
 def _covers(ids, selectors):
@@ -467,13 +479,8 @@ class ExecutionReceipts:
             if execution_id and len(selected) != 1:
                 raise _ReceiptError('ambiguous_execution_observation')
             row = selected[-1]
-            fact = _fact(row, preflight, reuse, live=not historical_failure)
-            if fact['successful'] == historical_failure:
-                raise _ReceiptError('verification_not_passing' if not historical_failure else 'before_fail_did_not_fail')
-            prefix = 'failed' if historical_failure else 'passed'
-            ids = fact[prefix + '_ids'] + fact[prefix + '_selectors']
-            if any(not _selection_covers(fact, selector, ids) for selector in selectors):
-                raise _ReceiptError('missing_required_selector')
+            fact = _fact(row, preflight, reuse, live=not historical_failure,
+                         required=selectors)
             if test_directory is not None and Path(fact['test_directory']).resolve() != (self.project / test_directory).resolve():
                 raise _ReceiptError('mismatched_test_directory')
             later = rows[rows.index(row) + 1:]

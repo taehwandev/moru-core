@@ -128,6 +128,28 @@ class ExecutionReceiptTests(unittest.TestCase):
                                  reader.inspect(f.path, execution_id=earlier)['reason'])
             self.assertIn('verification-receipt-fact', [call.args[1] for call in request.call_args_list])
 
+    def test_projection_binds_witnesses_and_snapshot_to_local_evidence(self):
+        f = self.fixture()
+        self.assertEqual(0, f.run(['test_sample']))
+        from agent_verification_receipts import NativeProbe
+        reader = ExecutionReceipts(f.project)
+        with patch.object(NativeProbe, 'available', return_value=False):
+            fact, = reader.history(f.path)
+        target = ['test_sample.Case.test_ok']
+        with patch.object(NativeProbe, 'available', return_value=True), \
+                patch.object(NativeProbe, 'request') as probe:
+            for positions in ([0], [False], [-1], [], [999], None):
+                probe.return_value = {**fact, 'matches': positions}
+                result = reader.inspect(f.path, selectors=target)
+                self.assertTrue(result['ok'])
+                self.assertNotIn('matches', result)
+                self.assertEqual(target, probe.call_args.args[2]['required'])
+                self.assertEqual('missing_required_selector', reader.inspect(
+                    f.path, selectors=['test_sample.Case.test_skip'])['reason'])
+            probe.return_value = {**fact, 'inputs_sha256': '0' * 64, 'matches': [0]}
+            self.assertEqual(fact['inputs_sha256'], reader.inspect(
+                f.path, selectors=target)['inputs_sha256'])
+
     def test_a_skipped_target_is_not_proven_by_another_passing_target(self):
         f = self.fixture()
         self.assertEqual(0, f.run(['test_sample']))

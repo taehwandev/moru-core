@@ -22,6 +22,26 @@ impl VerificationCoverage {
             data.get("tests_run").cloned().unwrap_or_else(|| json!(0)),
         );
         fact.insert("inputs_sha256".into(), json!(format!("{digest:x}")));
+        if let Some(required) = fact.remove("required") {
+            let prefix = if fact.get("successful")?.as_bool()? {
+                "passed"
+            } else {
+                "failed"
+            };
+            let mut ids = strings(fact.get(&format!("{prefix}_ids"))?)?;
+            ids.extend(strings(fact.get(&format!("{prefix}_selectors"))?)?);
+            let chosen = strings(fact.get("selectors")?)?;
+            let matches: Vec<_> = strings(&required)?
+                .into_iter()
+                .map(|selector| {
+                    if !chosen.is_empty() && !chosen.iter().any(|item| descendant(selector, item)) {
+                        return None;
+                    }
+                    ids.iter().position(|item| covers(item, selector))
+                })
+                .collect();
+            fact.insert("matches".into(), json!(matches));
+        }
         Some(Value::Object(fact))
     }
 
