@@ -618,6 +618,10 @@ fn sparse_candidates_match_only_requested_fields() {
         ],
     );
     packet["sparse"] = json!(true);
+    packet["records"].as_array_mut().unwrap().extend([
+        json!({"scope":null,"analysis":{"question":"q"}}),
+        json!({"scope":null}),
+    ]);
     for (key, value, index) in [("question", "q", 0), ("context", "c", 1)] {
         packet["binding"] = json!({(key): value});
         assert_eq!(
@@ -634,7 +638,7 @@ fn sparse_candidates_match_only_requested_fields() {
     ]);
     assert_eq!(
         MemoryAnalysis::evaluate("analysis-candidates", &packet),
-        Some(json!({"indices":[0,1,4]}))
+        Some(json!({"indices":[0,1,6]}))
     );
     packet["records"] = json!([{"scope":"task","analysis":true},{"scope":"other","analysis":true}]);
     assert_eq!(

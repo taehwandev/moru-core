@@ -299,6 +299,19 @@ class SparseCandidateTests(unittest.TestCase):
                     self.assertIsNone(NativeMemoryAnalysis.candidates("task", binding, rows))
                     self.assertEqual(expected, source._analysis_candidates("task", binding, rows))
 
+    def test_null_scope_is_skipped_but_missing_scope_still_raises(self):
+        binding = {"question":"q"}
+        rows = [{"scope":None,"analysis":binding}, {"scope":None},
+                {"scope":"task","analysis":binding}]
+        expected = source._analysis_candidates_reference("task", binding, rows)
+        with patch.object(NativeMemoryAnalysis, "_request", return_value={"indices":[2]}) as probe:
+            self.assertEqual(expected, source._analysis_candidates("task", binding, rows))
+            self.assertEqual(rows, probe.call_args.args[1]["records"])
+            probe.return_value = {"indices":[0]}
+            self.assertIsNone(NativeMemoryAnalysis.candidates("task", binding, rows))
+            with self.assertRaises(KeyError):
+                source._analysis_candidates("task", binding, [{}])
+
     def test_presence_ignores_opaque_values(self):
         rows = [{"scope":"task","analysis":value} for value in (None, False, object())]
         expected = source._analysis_candidates_reference("task", {}, rows)
