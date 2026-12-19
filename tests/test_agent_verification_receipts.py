@@ -109,7 +109,8 @@ class ExecutionReceiptTests(unittest.TestCase):
             self.assertEqual('verification-receipt-timeline', operation)
             if len(payload['facts']) == 1:
                 self.assertTrue(payload['facts'][0]['pending'])
-                return {'positions': [0]}
+                self.assertEqual(expected[0]['test_directory'], payload['target']['test_directory'])
+                return reply
             self.assertEqual([True, False, True], [fact['pending'] for fact in payload['facts']])
             return {'positions': positions}
 
@@ -119,8 +120,12 @@ class ExecutionReceiptTests(unittest.TestCase):
             # An incomplete reply that drops the terminal row must fall back.
             positions[:] = [0]
             self.assertEqual(expected, reader.history(f.path))
-            self.assertEqual('later_matching_verification_failed',
-                             reader.inspect(f.path, execution_id=earlier)['reason'])
+            positions[:] = [1]
+            self.assertEqual(expected, reader.history(f.path))
+            for reply in ({'invalidated_by': 0}, {'invalidated_by': True}, {'invalidated_by': 9},
+                          {'positions': []}, {'positions': [0]}):
+                self.assertEqual('later_matching_verification_failed',
+                                 reader.inspect(f.path, execution_id=earlier)['reason'])
             self.assertIn('verification-receipt-fact', [call.args[1] for call in request.call_args_list])
 
     def test_a_skipped_target_is_not_proven_by_another_passing_target(self):

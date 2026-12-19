@@ -304,21 +304,36 @@ def _admitted_facts(rows, preflight, reuse, *, live):
     return facts
 
 
-def _timeline(rows, preflight, reuse, *, live):
+def _timeline(rows, preflight, reuse, *, live, target=None):
     """Pair a start with its terminal result, retaining interrupted attempts."""
     facts = _admitted_facts(rows, preflight, reuse, live=live)
     if facts and NativeProbe.available():
-        result = NativeProbe.request('--completion-probe', 'verification-receipt-timeline',
-                                     {'facts': [fact for _, fact in facts]})
+        payload = {'facts': [fact for _, fact in facts]}
+        if target is not None:
+            payload['target'] = target
+        result = NativeProbe.request('--completion-probe', 'verification-receipt-timeline', payload)
+        if target is not None and type(result) is dict and set(result) == {'invalidated_by'}:
+            pos = result['invalidated_by']
+            if type(pos) is int and 0 <= pos < len(facts):
+                # Only accept a witness retained after pairing. An unmatched
+                # native claim must never mask a later real failure.
+                witness = facts[pos]
+                if _invalidates(witness[1], target) and witness in _newest_first(facts):
+                    return iter((witness,))
         positions = result.get('positions') if isinstance(result, dict) else None
         if (isinstance(positions, list)
                 and all(type(pos) is int and 0 <= pos < len(facts) for pos in positions)
                 and positions == sorted(set(positions), reverse=True)):
-            retained = set(positions)
-            if all(pos in retained or (fact is not None and fact['pending'])
-                   for pos, (_, fact) in enumerate(facts)):
+            if (len(positions) == len(facts) and not any(f and f['pending'] for _, f in facts)
+                    or [facts[pos] for pos in positions] == list(_pair_timeline(facts))):
                 return (facts[pos] for pos in positions)
     return _pair_timeline(facts)
+
+
+def _invalidates(fact, target):
+    return fact is None or (not fact['successful']
+        and fact['test_directory'] == target['test_directory']
+        and ExecutionReceipts.failure_overlaps(fact, target['selectors']))
 
 
 def _pair_timeline(facts):
@@ -452,10 +467,10 @@ class ExecutionReceipts:
             if test_directory is not None and Path(fact['test_directory']).resolve() != (self.project / test_directory).resolve():
                 raise _ReceiptError('mismatched_test_directory')
             later = rows[rows.index(row) + 1:]
-            for _, subsequent in () if historical_failure else _timeline(later, preflight, reuse, live=True):
-                if subsequent is None or (not subsequent['successful']
-                        and subsequent['test_directory'] == fact['test_directory']
-                        and self.failure_overlaps(subsequent, selectors)):
+            target = {'selectors': selectors, 'test_directory': fact['test_directory']}
+            for _, subsequent in () if historical_failure else _timeline(
+                    later, preflight, reuse, live=True, target=target):
+                if _invalidates(subsequent, target):
                     raise _ReceiptError('later_matching_verification_failed')
             return {'ok': True, 'reason': 'observed_verification_verified', **fact}
         except _ReceiptError as error:

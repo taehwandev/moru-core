@@ -26,7 +26,32 @@ impl VerificationCoverage {
     }
 
     pub(super) fn pair_timeline(payload: &Value) -> Option<Value> {
-        let positions = Self::paired_positions(payload["facts"].as_array()?)?;
+        let facts = payload["facts"].as_array()?;
+        let positions = Self::paired_positions(facts)?;
+        if let Some(target) = payload.get("target") {
+            let selectors = strings(&target["selectors"])?;
+            let directory = target["test_directory"].as_str()?;
+            for &pos in &positions {
+                let fact = &facts[pos];
+                if fact.is_null() {
+                    return Some(json!({"invalidated_by": pos}));
+                }
+                if fact["successful"].as_bool()? || fact["test_directory"].as_str()? != directory {
+                    continue;
+                }
+                let affected = affected_selectors(fact, strings(&fact["selectors"])?)?;
+                if selectors.is_empty()
+                    || affected.is_empty()
+                    || selectors.iter().any(|selector| {
+                        affected
+                            .iter()
+                            .any(|item| covers(item, selector) || descendant(selector, item))
+                    })
+                {
+                    return Some(json!({"invalidated_by": pos}));
+                }
+            }
+        }
         Some(json!({"positions": positions}))
     }
 
@@ -163,6 +188,18 @@ mod tests {
             "successful": !pending, "passed_ids": [selector], "passed_selectors": [],
             "ids_complete": false, "failed_ids": [],
         })
+    }
+
+    #[test]
+    fn later_failure_is_bound_to_selection_and_directory() {
+        let mut input = json!({"facts": [observation("2", "a", true)],
+            "target": {"selectors": ["a.case"], "test_directory": "tests"}});
+        let check = |p: &Value| VerificationCoverage::pair_timeline(p).unwrap();
+        assert_eq!(check(&input), json!({"invalidated_by": 0}));
+        input["target"]["test_directory"] = json!("other");
+        assert_eq!(check(&input), json!({"positions": [0]}));
+        input["facts"][0] = Value::Null;
+        assert_eq!(check(&input), json!({"invalidated_by": 0}));
     }
 
     #[test]
