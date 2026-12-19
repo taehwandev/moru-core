@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from figma_native_probe import bundle_projection
+
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -20,18 +22,48 @@ def _sequence(value: Any) -> list[Any]:
 def coverage_report(summary: Any) -> dict[str, Any]:
     root = _mapping(summary)
     layout_nodes = [item for item in _sequence(root.get("layoutNodes")) if isinstance(item, dict)]
-    assets = [item for item in _sequence(root.get("assetCandidates")) if isinstance(item, dict)]
-    unique_assets: dict[str, dict[str, Any]] = {}
-    for asset in assets:
-        asset_id = asset.get("id")
-        if isinstance(asset_id, str) and asset_id and asset_id not in unique_assets:
-            unique_assets[asset_id] = asset
-    asset_values = list(unique_assets.values())
-    image_fills = [asset for asset in asset_values if asset.get("imageRefs")]
+    candidates = _sequence(root.get("assetCandidates"))
+    counts = bundle_projection("asset-coverage", candidates, __file__) if candidates else None
+    keys = ("total", "withPath", "imageFillTotal", "imageFillWithPath",
+            "withFallbackChain", "withNearestComponent")
+    if (counts and len(counts) == len(keys)
+            and all(type(n) is int and 0 <= n <= counts[0] <= len(candidates) for n in counts)
+            and counts[3] <= min(counts[1], counts[2])):
+        asset_stats = dict(zip(keys, counts))
+    else:
+        assets = [item for item in candidates if isinstance(item, dict)]
+        unique_assets: dict[str, dict[str, Any]] = {}
+        for asset in assets:
+            asset_id = asset.get("id")
+            if isinstance(asset_id, str) and asset_id and asset_id not in unique_assets:
+                unique_assets[asset_id] = asset
+        asset_values = list(unique_assets.values())
+        image_fills = [asset for asset in asset_values if asset.get("imageRefs")]
+        asset_stats = {
+            "total": len(asset_values),
+            "withPath": sum(bool(item.get("assetPath")) for item in asset_values),
+            "imageFillTotal": len(image_fills),
+            "imageFillWithPath": sum(bool(item.get("assetPath")) for item in image_fills),
+            "withFallbackChain": sum(bool(item.get("renderFallbackIds")) for item in asset_values),
+            "withNearestComponent": sum(bool(item.get("nearestComponentName")) for item in asset_values),
+        }
     warnings = [warning for warning in _sequence(root.get("warnings")) if isinstance(warning, str)]
     variables = _sequence(_mapping(_mapping(root.get("designTokens")).get("variables")).get("variables"))
     components = [item for item in _sequence(root.get("components")) if isinstance(item, dict)]
     inventory = [item for item in _sequence(root.get("assetInventory")) if isinstance(item, dict)]
+    stats = bundle_projection("icon-coverage", inventory, __file__) if inventory else None
+    if (stats and len(stats) == 3 and all(type(n) is int for n in stats)
+            and 0 <= stats[2] <= stats[1] <= stats[0] == len(inventory)):
+        icons = dict(zip(("unique", "nameUnclear", "namedByComponent"), stats))
+    else:
+        icons = {
+            "unique": len(inventory),
+            "nameUnclear": sum(bool(item.get("nameUnclear")) for item in inventory),
+            "namedByComponent": sum(
+                bool(item.get("nameUnclear") and item.get("nearestComponentName"))
+                for item in inventory
+            ),
+        }
     implementation_inventory = _mapping(root.get("implementationInventory"))
     rendered_node_ids = {
         item
@@ -77,22 +109,8 @@ def coverage_report(summary: Any) -> dict[str, Any]:
         "textStyles": len(_sequence(root.get("textStyles"))),
         "textRuns": len(_sequence(root.get("textRuns"))),
         "effects": len(_sequence(root.get("effects"))),
-        "assets": {
-            "total": len(asset_values),
-            "withPath": sum(bool(item.get("assetPath")) for item in asset_values),
-            "imageFillTotal": len(image_fills),
-            "imageFillWithPath": sum(bool(item.get("assetPath")) for item in image_fills),
-            "withFallbackChain": sum(bool(item.get("renderFallbackIds")) for item in asset_values),
-            "withNearestComponent": sum(bool(item.get("nearestComponentName")) for item in asset_values),
-        },
-        "iconInventory": {
-            "unique": len(inventory),
-            "nameUnclear": sum(bool(item.get("nameUnclear")) for item in inventory),
-            "namedByComponent": sum(
-                bool(item.get("nameUnclear") and item.get("nearestComponentName"))
-                for item in inventory
-            ),
-        },
+        "assets": asset_stats,
+        "iconInventory": icons,
         "variables": {"count": len(variables), "metadataAvailable": bool(variables)},
         "warnings": {
             "total": len(warnings),

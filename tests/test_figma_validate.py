@@ -186,5 +186,34 @@ class OfflineReportTests(unittest.TestCase):
                     self.assertEqual(report.format_report(issues, coverage), expected)
 
 
+class AssetCoverageTests(unittest.TestCase):
+    def test_projection_and_invalid_counts(self):
+        from unittest.mock import patch
+
+        candidates = [None, {"id": False}, {"id": ""}, {"id": "a", "imageRefs": ["x"]},
+                      {"id": "a", "assetPath": "ignored"},
+                      {"id": "b", "assetPath": "p", "renderFallbackIds": [1]}]
+        summary = {"assetCandidates": candidates}
+        with patch("figma_coverage.bundle_projection") as probe:
+            probe.return_value = None
+            expected = coverage_report(summary)
+            self.assertEqual(list(expected["assets"].values()), [2, 1, 1, 0, 1, 0])
+            for result in ([2, 1, 1, 0, 1, 0], [False] * 6, [1], [2, 0, 1, 1, 0, 0]):
+                probe.return_value = result
+                self.assertEqual(coverage_report(summary), expected)
+            probe.return_value = [1, 0, 0, 0, 0, 0]
+            self.assertEqual(coverage_report(summary)["assets"]["total"], 1)
+
+
+    def test_icon_counts(self):
+        from unittest.mock import patch
+
+        summary = {"assetInventory": [None, {"nameUnclear": True, "nearestComponentName": "x"}, {}]}
+        with patch("figma_coverage.bundle_projection") as probe:
+            for result in (None, [2, 1, 1], [2, 0, 1], [2, False, False]):
+                probe.return_value = result
+                self.assertEqual(list(coverage_report(summary)["iconInventory"].values()), [2, 1, 1])
+
+
 if __name__ == "__main__":
     unittest.main()

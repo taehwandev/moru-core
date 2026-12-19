@@ -12,6 +12,20 @@ pub(super) fn compute(text: &str) -> Option<String> {
         return None;
     };
     let rows = match kind.as_str()? {
+        "icon-coverage" => {
+            let rows = data.as_array()?;
+            let mut unclear = 0;
+            let mut named = 0;
+            for row in rows {
+                let icon = row.as_object()?;
+                if icon.get("nameUnclear").is_some_and(Py::truthy) {
+                    unclear += 1;
+                    named += usize::from(icon.get("nearestComponentName").is_some_and(Py::truthy));
+                }
+            }
+            vec![index(rows.len()), index(unclear), index(named)]
+        }
+        "asset-coverage" => asset_coverage(data)?,
         "validation-report" => validation_report(data)?,
         "summary-index" => summary_index(data)?,
         "unique-nodes" => node_indices(data, false)?,
@@ -341,4 +355,42 @@ fn validation_report(data: &Value) -> Option<Vec<Value>> {
     variables.get("metadataAvailable")?;
     let report = crate::figma_validation_report::FigmaReport::render(coverage, &problems)?;
     Some(vec![Value::String(report)])
+}
+
+fn asset_coverage(data: &Value) -> Option<Vec<Value>> {
+    let mut seen = HashSet::new();
+    let mut counts = [0usize; 6];
+    for row in data.as_array()? {
+        let Some(asset) = row.as_object() else {
+            continue;
+        };
+        let Some(id) = asset.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if id.is_empty() || !seen.insert(id) {
+            continue;
+        }
+        let has = |key| asset.get(key).is_some_and(Py::truthy);
+        let path = has("assetPath");
+        let image = has("imageRefs");
+        let flags = [
+            true,
+            path,
+            image,
+            image && path,
+            has("renderFallbackIds"),
+            has("nearestComponentName"),
+        ];
+        for (count, flag) in counts.iter_mut().zip(flags) {
+            *count += usize::from(flag);
+        }
+    }
+    Some(counts.into_iter().map(index).collect())
+}
+
+#[test]
+fn asset_coverage_keeps_first_valid_id() {
+    let input = r#"["asset-coverage",[null,{"id":false},{"id":""},{"id":"a","imageRefs":["x"]},{"id":"a","assetPath":"ignored"},{"id":"b","assetPath":"p","renderFallbackIds":[1]}]]"#;
+    assert_eq!(compute(input).unwrap().replace(' ', ""), "[2,1,1,0,1,0]");
+    assert!(compute(r#"["asset-coverage",{}]"#).is_none());
 }
