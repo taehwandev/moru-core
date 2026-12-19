@@ -129,10 +129,16 @@ fn build_source_binding(item: &Map<String, Value>, file: &str, snapshots: &Map<S
     let raw_binding = item.get("source_binding").and_then(Value::as_object).unwrap_or(&empty);
     let snap = snapshots.get(file).and_then(Value::as_object);
     let current = snap.and_then(|s| valid_sha(s.get("sha256")));
-    let original = valid_sha(raw_binding.get("original_sha256"))
-        .or_else(|| valid_sha(item.get("original_sha256")))
-        .or_else(|| valid_sha(item.get("source_sha256")))
-        .or_else(|| current.clone());
+    // Python selects the first nonempty source before validating its digest.
+    let source = [
+        raw_binding.get("original_sha256"),
+        item.get("original_sha256"),
+        item.get("source_sha256"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|v| !v.is_null() && v.as_str() != Some(""));
+    let original = valid_sha(source).or_else(|| current.clone());
     let snap_status = snap.and_then(|s| s.get("status")).and_then(Value::as_str);
     let status = if snap.is_none() || snap.is_some_and(|s| s.is_empty()) || snap_status == Some("unverified_file") {
         "unverified_file"

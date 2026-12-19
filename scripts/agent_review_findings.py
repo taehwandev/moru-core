@@ -111,12 +111,7 @@ def _resolution(entry, observed):
     return 'resolved', None
 
 
-def _normalize(item, snapshots, observed, claim_bytes, compact):
-    file = utf8_truncate(str(item.get('file') or '').strip(), 160)
-    line = item.get('line', 0) if type(item.get('line')) is int else 0
-    severity = utf8_truncate(str(item.get('severity') or 'info').lower(), 32)
-    full_claim = str(item.get('claim') or '')
-    fid = _finding_id(item, file, line, severity, full_claim)
+def _claim_binding(item, file, snapshots):
     raw_binding, snap = item.get('source_binding') or {}, snapshots.get(file) or {}
     raw_binding = raw_binding if isinstance(raw_binding, Mapping) else {}
     current = _sha(snap.get('sha256'))
@@ -131,6 +126,16 @@ def _normalize(item, snapshots, observed, claim_bytes, compact):
         binding['current_sha256'] = current
     claimed = utf8_truncate(str(item.get('claimed_state') or item.get('resolution') or
         item.get('state') or item.get('status') or 'open').lower(), 32)
+    return binding, claimed
+
+
+def _normalize(item, snapshots, observed, claim_bytes, compact):
+    file = utf8_truncate(str(item.get('file') or '').strip(), 160)
+    line = item.get('line', 0) if type(item.get('line')) is int else 0
+    severity = utf8_truncate(str(item.get('severity') or 'info').lower(), 32)
+    full_claim = str(item.get('claim') or '')
+    fid = _finding_id(item, file, line, severity, full_claim)
+    binding, claimed = _claim_binding(item, file, snapshots)
     entry = {'id': fid, 'file': file, 'line': max(0, line), 'severity': severity,
              'claim': utf8_truncate(full_claim, claim_bytes), 'claimed_state': claimed,
              'source_binding': binding}
@@ -153,6 +158,26 @@ def _normalize(item, snapshots, observed, claim_bytes, compact):
     if compact and claimed == state:
         entry.pop('claimed_state')
     return entry
+
+
+def _bound_finding(entry, raw, snapshots, observations, claim_bytes, compact):
+    item = raw if isinstance(raw, Mapping) else {"claim": str(raw), "severity": "info"}
+    file = utf8_truncate(str(item.get("file") or "").strip(), 160)
+    binding, claimed = _claim_binding(item, file, snapshots)
+    if entry.get("file") != file or entry["source_binding"] != binding:
+        return False
+    if claimed in _CLOSED:
+        # Receipt lookup and closure must bind to the caller's actual reference.
+        return entry == _normalize(item, snapshots, observations, claim_bytes, compact)
+    state, reason = _resolution({"claimed_state": claimed, "source_binding": binding}, {})
+    if compact and claimed == state:
+        if "claimed_state" in entry:
+            return False
+    elif entry.get("claimed_state") != claimed:
+        return False
+    return (entry["state"] == state and entry.get("reopen_reason") == reason
+            and "resolution_evidence" not in entry and type(entry.get("severity")) is str
+            and type(entry.get("line")) is int and type(entry.get("claim")) is str)
 
 
 def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, source_snapshots, compact, observations):
@@ -182,12 +207,13 @@ def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, sourc
     if len(items) != expected_len:
         return None
     seen = set()
-    for entry in items:
+    for entry, raw in zip(items, raw_findings):
         if (
             type(entry) is not dict
             or type(entry.get("id")) is not str or not entry["id"] or entry["id"] in seen
-            or entry.get("state") not in {"open", "reopened", "stale", "resolved"}
+            or type(entry.get("state")) is not str or entry["state"] not in {"open", "reopened", "stale", "resolved"}
             or type(entry.get("source_binding")) is not dict
+            or not _bound_finding(entry, raw, source_snapshots or {}, observations or {}, claim_bytes, compact)
         ):
             return None
         seen.add(entry["id"])

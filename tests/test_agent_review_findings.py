@@ -92,6 +92,24 @@ class ReviewFindingsTests(unittest.TestCase):
 
 
 class PacketProjectionTests(unittest.TestCase):
+    def test_unobserved_packet_rejects_missing_fields_and_false_closure(self):
+        from unittest.mock import patch
+        from agent_review_findings import NativeProbe, collect_packet_findings
+
+        args = (".", [{"id": "F", "file": "a", "claim": "open"}], lambda _: {})
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(
+            NativeProbe, "request", return_value=None
+        ):
+            expected = collect_packet_findings(*args)
+        row = expected[0][0]
+        for bad in (dict(row, state="resolved"), dict(row, state=[]),
+                    {k: v for k, v in row.items() if k != "file"},
+                    {k: v for k, v in row.items() if k != "claimed_state"}):
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value={"findings": [bad]}
+            ):
+                self.assertEqual(expected, collect_packet_findings(*args))
+
     def test_observed_batch_binds_summary_and_skips_repeat_normalization(self):
         from unittest.mock import patch
         from agent_review_findings import NativeProbe, collect_packet_findings
