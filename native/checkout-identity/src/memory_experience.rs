@@ -76,6 +76,10 @@ impl ExperienceMetrics {
             return None;
         }
         let mut report = RetrievalReport::default();
+        if cases.is_empty() {
+            return Some(report.finish());
+        }
+        let project = MemoryContext::projector(records, limits)?;
         let mut observation_bytes = 0;
         for case in cases {
             let scope = string_or(case, "scope", "task")?;
@@ -91,7 +95,7 @@ impl ExperienceMetrics {
                 .iter()
                 .map(|&index| records.get(index)?.get("id")?.as_str())
                 .collect::<Option<_>>()?;
-            let projected = MemoryContext::project(records, &indices, limits)?;
+            let projected = project(&indices)?;
             let rendered: Vec<_> = projected
                 .iter()
                 .map(|(item, _)| item.get("id")?.as_str())

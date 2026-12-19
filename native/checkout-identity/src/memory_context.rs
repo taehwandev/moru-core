@@ -99,11 +99,18 @@ impl MemoryContext {
         json!({"lines":lines})
     }
 
-    pub(crate) fn project(
+    fn project(
         records: &[Value],
         indices: &[usize],
         limits: &Value,
     ) -> Option<Vec<(Value, String)>> {
+        Self::projector(records, limits)?(indices)
+    }
+
+    pub(crate) fn projector<'a>(
+        records: &'a [Value],
+        limits: &Value,
+    ) -> Option<impl Fn(&[usize]) -> Option<Vec<(Value, String)>> + 'a> {
         let limits = limits.as_object()?;
         if limits.len() != 3 {
             return None;
@@ -130,38 +137,41 @@ impl MemoryContext {
             }
             by_id.insert(fields.get("id")?.as_str()?, row);
         }
-        let mut result = Vec::new();
-        let mut used = 0;
-        for &index in indices {
-            if result.len() >= items {
-                break;
-            }
-            let row = records.get(index)?;
-            // Only emitted candidates require a workspace status check. A
-            // predecessor contributes its body alone, even in a mixed store.
-            if let Some(files) = row.get("source_files") {
-                if !files.as_array()?.is_empty() {
-                    return None;
+        // The store and limits are shared. Each query has its own budget.
+        Some(move |indices: &[usize]| {
+            let mut result = Vec::new();
+            let mut used = 0;
+            for &index in indices {
+                if result.len() >= items {
+                    break;
+                }
+                let row = records.get(index)?;
+                // Only emitted candidates require a workspace status check. A
+                // predecessor contributes its body alone, even in a mixed store.
+                if let Some(files) = row.get("source_files") {
+                    if !files.as_array()?.is_empty() {
+                        return None;
+                    }
+                }
+                let mut fields = Map::new();
+                for key in REQUIRED.into_iter().chain(OPTIONAL) {
+                    if let Some(value) = row.get(key) {
+                        fields.insert(key.to_owned(), value.clone());
+                    }
+                }
+                let target = row.get("replaces").and_then(Value::as_str).unwrap_or("");
+                if let Some(old) = by_id.get(target) {
+                    fields.insert("previously".to_owned(), Self::previous_body(old, previous)?);
+                }
+                let payload = Self::python_payload(&fields)?;
+                let size = payload.chars().count();
+                if used + size <= budget {
+                    used += size;
+                    result.push((Value::Object(fields), payload));
                 }
             }
-            let mut fields = Map::new();
-            for key in REQUIRED.into_iter().chain(OPTIONAL) {
-                if let Some(value) = row.get(key) {
-                    fields.insert(key.to_owned(), value.clone());
-                }
-            }
-            let target = row.get("replaces").and_then(Value::as_str).unwrap_or("");
-            if let Some(old) = by_id.get(target) {
-                fields.insert("previously".to_owned(), Self::previous_body(old, previous)?);
-            }
-            let payload = Self::python_payload(&fields)?;
-            let size = payload.chars().count();
-            if used + size <= budget {
-                used += size;
-                result.push((Value::Object(fields), payload));
-            }
-        }
-        Some(result)
+            Some(result)
+        })
     }
 
     pub(crate) fn previous_body(record: &Value, limit: usize) -> Option<Value> {
