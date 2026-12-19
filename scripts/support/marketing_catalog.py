@@ -144,10 +144,13 @@ def _ledger_tokens(text):
     return re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text)
 
 
-def _ledger_fits(defaults, tokens):
-    return (type(defaults) is list and 0 < len(defaults) <= 60 and len(tokens) <= 4096
+def _ledger_fits(defaults, tokens, *, layout=False):
+    if layout and len(tokens) > 4096:
+        fits = len(tokens) <= 16_384 and sum(4 + len(n) for n in tokens) <= 4096 * 32
+    else:
+        fits = len(tokens) <= 4096 and len(tokens) + sum(len(n) > 32 for n in tokens) <= 4096
+    return (fits and type(defaults) is list and 0 < len(defaults) <= 60
             and all(type(v) is str and re.fullmatch(r"[0-9.]{1,32}", v) for v in defaults)
-            and len(tokens) + sum(len(n) > 32 for n in tokens) <= 4096
             and all(len(n) <= 32 or len(n) - n.count(",") <= 32 for n in tokens))
 
 
@@ -301,7 +304,8 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
     batch = False
     if use_layout and project_layout:
         tokens = _ledger_tokens(readme_text)
-        batch = bool(tokens) and _ledger_fits(base, tokens)
+        batch = bool(tokens) and _ledger_fits(base, tokens, layout=True)
+        dense = dense or (batch and len(tokens) > 4096)
         nums = None if batch else _local_ledger(base, tokens)
     else:
         nums = _profile_ledger(readme_text, base)

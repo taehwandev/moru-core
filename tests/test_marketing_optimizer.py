@@ -175,6 +175,32 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     self.assertEqual(payload["prefixes"], ".|``")
                     self.assertNotIn("Private", str(payload))
 
+    def test_dense_layout_ranks_unicode_grouped_tokens_after_the_original_limit(self):
+        from support.marketing_catalog import _ledger_fits
+        with tempfile.TemporaryDirectory() as tmp:
+            tokens = ["7"] * 4096 + ["١,٢٣٤", "١٢٣٤"]
+            (Path(tmp) / "README.md").write_text("# Private\n|---| " + " ".join(tokens) + "\nhttps://example.org",
+                                                 encoding="utf-8")
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.resolve_profile(project=tmp)
+            base = self.mod.ARCHETYPES[expected["archetype"]]["defaults"]["verified_numbers"]
+            values = base + [n.replace(",", "") for n in tokens]
+            selected = [values.index(n) for n in expected["verified_numbers"]]
+            reply = dict(primary=0, intro=2, evidence=[False, False], signals=[True, False, True, False],
+                         selected=selected)
+            for result in (reply, dict(reply, selected=selected[:-1]), None):
+                with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", return_value=result) as send):
+                    self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                    send.assert_called_once()
+                    data = send.call_args.args[-1]
+                    self.assertEqual((data["version"], data["url_masks"]), (7, "0"))
+                    self.assertEqual(data["ledger"]["tokens"], tokens)
+            self.assertFalse(_ledger_fits(base, tokens))
+            self.assertTrue(_ledger_fits(base, ["7777"] * 16384, layout=True))
+            self.assertFalse(_ledger_fits(base, ["7777"] * 16383 + ["1,234"], layout=True))
+            self.assertFalse(_ledger_fits(base, ["1"] * 16385, layout=True))
+
     def test_markdown_numeric_table_uses_single_ranked_projection_or_local_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "README.md").write_text(

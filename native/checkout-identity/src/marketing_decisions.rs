@@ -199,7 +199,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                     if ledger.as_object()?.len() != 2 || numeric {
                         return None;
                     }
-                    let mut ranked = profile_ledger(ledger)?;
+                    let mut ranked = rank_ledger(ledger, dense)?;
                     let selected = ranked.get_mut("selected")?.take();
                     signals[0] =
                         selected.as_array()?.len() >= 3 && ((pipe && rule) || table || list);
@@ -347,9 +347,15 @@ fn number_token(value: &Value) -> Option<&str> {
 }
 
 fn profile_ledger(payload: &Value) -> Option<Value> {
+    rank_ledger(payload, false)
+}
+
+fn rank_ledger(payload: &Value, dense: bool) -> Option<Value> {
     let defaults = payload.get("defaults")?.as_array()?;
     let tokens = payload.get("tokens")?.as_array()?;
-    if !(1..=60).contains(&defaults.len()) || tokens.len() > 4096 {
+    let packed = dense && tokens.len() > 4096;
+    let limit = if packed { 16_384 } else { 4096 };
+    if !(1..=60).contains(&defaults.len()) || tokens.len() > limit {
         return None;
     }
     let mut ledger = BTreeMap::new();
@@ -360,9 +366,17 @@ fn profile_ledger(payload: &Value) -> Option<Value> {
     }
     // The first occurrence identifies each distinct spelling after grouping commas
     // are removed. Keep the lexicographically smallest 60 without parsing floats.
-    let mut spare = 4096 - tokens.len();
+    // Larger layout inventories share the old total character allowance,
+    // reserving four slots per token for framing and positional metadata.
+    let mut spare = if packed {
+        4096 * 32
+    } else {
+        4096 - tokens.len()
+    };
     for (index, value) in tokens.iter().enumerate() {
-        if value.as_str()?.chars().nth(32).is_some() {
+        if packed {
+            spare = spare.checked_sub(4 + value.as_str()?.chars().count())?;
+        } else if value.as_str()?.chars().nth(32).is_some() {
             spare = spare.checked_sub(1)?;
         }
         ledger
@@ -850,6 +864,19 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn dense_layout_orders_late_numbers_and_debits_duplicate_tokens() {
+        let mut data = json!({"defaults":["9"], "tokens":vec!["7777"; 16384]});
+        data["tokens"][16383] = json!("٠");
+        assert_eq!(
+            rank_ledger(&data, true).unwrap()["selected"],
+            json!([1, 0, 16384])
+        );
+        data["tokens"][16383] = json!("1,234");
+        assert!(rank_ledger(&data, true).is_none());
+        assert!(rank_ledger(&data, false).is_none());
     }
 
     #[test]
