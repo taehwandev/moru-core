@@ -102,6 +102,23 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
 }
 
 fn funnel_stage_projection(payload: &Value) -> Option<Value> {
+    if payload.get("version") == Some(&json!(2)) {
+        let observations = payload.get("observations")?.as_array()?;
+        if !(1..=512).contains(&observations.len()) {
+            return None;
+        }
+        let mut beta = Vec::with_capacity(observations.len());
+        for pair in observations {
+            let [trials, hits]: [i64; 2] = serde_json::from_value(pair.clone()).ok()?;
+            if trials.unsigned_abs().max(hits.unsigned_abs()) >= 1 << 53 {
+                return None;
+            }
+            let trials = trials.max(1);
+            let hits = hits.clamp(0, trials);
+            beta.push([hits + 1, trials - hits + 1]);
+        }
+        return Some(json!({"beta": beta}));
+    }
     let counts = payload.get("counts")?.as_array()?;
     let thresholds = payload.get("thresholds")?.as_array()?;
     if !counts.first()?.is_array() {
@@ -277,6 +294,23 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn posterior_clamps_hits_before_adding_priors() {
+        let project = |rows: Value| {
+            probe(
+                "marketing-funnel-stage",
+                &json!({"version":2,"observations":rows}),
+            )
+        };
+        assert_eq!(
+            project(json!([[0, -1], [4, 9], [5, 2]])),
+            Some(json!({"beta":[[1,2],[5,1],[3,4]]}))
+        );
+        for invalid in [json!([]), json!([[1, true]]), json!([[1u64 << 53, 0]])] {
+            assert!(project(invalid).is_none());
+        }
+    }
 
     #[test]
     fn extended_copy_rows_share_space_with_duplicate_ledger_entries() {

@@ -170,11 +170,28 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                   patch.object(self.mod.NativeProbe, "available", return_value=True),
                   patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe):
                 self.assertEqual(self.mod.compute_thompson_allocation(variants, draws=20, seed=27), expected)
-            probe.assert_called_once_with("--completion-probe", "marketing-funnel-stage", {
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(probe.call_args_list[0].args[2], {
+                "version": 2, "observations": [[200, 25], [200, 25]],
+            })
+            probe.assert_called_with("--completion-probe", "marketing-funnel-stage", {
                 "counts": [[200, 60, 25, 15], [200, 60, 25, 15]],
                 "thresholds": [[self.mod.ARCHETYPES[variant["archetype"]]["thresholds"][key]
                                 for key in ("engaged", "activated", "connected")] for variant in variants],
             })
+
+    def test_posterior_projection_custom_keys_and_invalid_replies(self):
+        variants = [{"n": n, "k": k} for n, k in [(0, -1), (4, 9), (5, 2)]]
+        def allocate():
+            return self.mod.compute_thompson_allocation(
+                variants, trial_key="n", success_key="k", draws=100, seed=27)
+        with patch.object(self.mod.NativeProbe, "available", return_value=False):
+            expected = allocate()
+        for beta in ([[1, 2], [5, 1], [3, 4]], [], [[True, 2], [5, 1], [3, 4]],
+                     [[1, 2], [5, 1], [1, 1]]):
+            with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch.object(self.mod.NativeProbe, "request", side_effect=[{"beta": beta}, None])):
+                self.assertEqual(allocate(), expected)
 
     def test_traffic_projection_rounding_and_invalid_replies(self):
         split = self.mod.split_dual_lane_traffic
