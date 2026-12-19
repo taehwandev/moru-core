@@ -230,7 +230,33 @@ fn normalize_one(
     Some(entry)
 }
 
+fn observed_packet(payload: &Value) -> Option<Value> {
+    let mut findings = payload.get("findings")?.as_array()?.clone();
+    let observations = payload.get("observations")?.as_object()?;
+    if findings.len() > MAX_FINDINGS_LIMIT || observations.len() > findings.len() {
+        return None;
+    }
+    let mut decisions = Vec::new();
+    for finding in &mut findings {
+        let entry = finding.as_object_mut()?;
+        let id = entry.get("id")?.as_str()?;
+        let facts = observations.get(id).and_then(Value::as_object);
+        let (state, reason) = FindingResolution::resolve(entry, facts);
+        decisions.push(json!([state, reason]));
+        entry.insert("state".into(), json!(state));
+    }
+    let summary = FindingResolution::build_summary(&json!({
+        "findings": findings,
+        "provenance": "registered_observations_and_caller_claims",
+        "changed_repo_paths": payload.get("changed_repo_paths")?,
+    }))?;
+    Some(json!({"decisions": decisions, "summary": summary}))
+}
+
 fn normalize_batch(payload: &Value) -> Option<Value> {
+    if payload.get("mode").and_then(Value::as_str) == Some("observed_packet") {
+        return observed_packet(payload);
+    }
     let map = payload.as_object()?;
     if map.len() != 6 {
         return None;

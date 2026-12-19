@@ -92,6 +92,29 @@ class ReviewFindingsTests(unittest.TestCase):
 
 
 class PacketProjectionTests(unittest.TestCase):
+    def test_observed_batch_binds_summary_and_skips_repeat_normalization(self):
+        from unittest.mock import patch
+        from agent_review_findings import NativeProbe, collect_packet_findings
+
+        raw = [{"id": "F", "file": "a", "claim": "private", "state": "closed"}]
+        args = (".", raw, lambda _: {})
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = collect_packet_findings(*args)
+        reply = {"decisions": [["reopened", "missing_source_binding"]], "summary": expected[1]}
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", side_effect=[None, reply]
+        ) as probe:
+            self.assertEqual(expected, collect_packet_findings(*args))
+            payload = probe.call_args.args[2]
+            self.assertEqual("observed_packet", payload["mode"])
+            self.assertNotIn("claim", payload["findings"][0])
+        for bad in (dict(reply, decisions=[["resolved", None]]),
+                    dict(reply, summary=dict(expected[1], unresolved_ids=[]))):
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", side_effect=lambda *a: bad if "mode" in a[2] else None
+            ):
+                self.assertEqual(expected, collect_packet_findings(*args))
+
     def test_projection_and_invalid_reply_fallback(self):
         from unittest.mock import patch
         from agent_review_findings import NativeProbe, collect_packet_findings

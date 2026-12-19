@@ -246,6 +246,10 @@ def build_re_review_summary(findings, *, provenance, changed_repo_paths=None):
     )
     if native is not None:
         return native
+    return _local_summary(findings, provenance, changed_repo_paths)
+
+
+def _local_summary(findings, provenance, changed_repo_paths):
     counts = {key: 0 for key in ('open', 'reopened', 'stale', 'resolved')}
     unresolved, reopened, stale, paths = [], [], [], []
     for entry in findings:
@@ -332,6 +336,44 @@ def _observe(reader, project, entry, ref, *, before=False):
                           historical_failure=before)
 
 
+def _observed_packet(first, observations, changed_repo_paths):
+    if not NativeProbe.available() or len(first) > MAX_FINDINGS:
+        return None
+    reply = NativeProbe.request("--completion-probe", "review-findings-normalize", {
+        "mode": "observed_packet",
+        "findings": [{k: v for k, v in row.items() if k not in ("claim", "symbol")} for row in first],
+        "observations": observations,
+        "changed_repo_paths": sorted({row["file"] for row in first if row["file"] in (changed_repo_paths or ())}),
+    })
+    if type(reply) is not dict or set(reply) != {"decisions", "summary"}:
+        return None
+    decisions = reply["decisions"]
+    if type(decisions) is not list or len(decisions) != len(first):
+        return None
+    findings = []
+    for row, decision in zip(first, decisions):
+        facts = observations.get(row["id"]) or {}
+        if decision != list(_resolution(row, facts)):
+            return None
+        state, reason = decision
+        entry = dict(row, state=state)
+        entry.pop("reopen_reason", None)
+        entry.pop("resolution_evidence", None)
+        if reason:
+            entry["reopen_reason"] = reason
+        if state == "resolved":
+            after = facts["after_pass"]
+            entry["resolution_evidence"] = {key: after[key] for key in
+                ("id", "kind", "tests_run", "inputs_sha256") if key in after}
+        findings.append(entry)
+    expected = _local_summary(findings, "registered_observations_and_caller_claims", changed_repo_paths)
+    summary = reply["summary"]
+    if (summary != expected or type(summary["total"]) is not int
+            or any(type(n) is not int for n in summary["counts"].values())):
+        return None
+    return findings, summary
+
+
 def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_findings=50,
                             changed_repo_paths=None):
     """Read guarded source and registered observations without executing a check."""
@@ -354,6 +396,11 @@ def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_f
         if 'before_fail' in verification:
             observation['before_fail'] = _observe(reader, Path(project), entry, verification['before_fail'], before=True)
         observations[entry['id']] = observation
+    if not observations:
+        return first, _project_packet_context(first, changed_repo_paths)
+    packet = _observed_packet(first, observations, changed_repo_paths)
+    if packet is not None:
+        return packet
     normalized = normalize_findings(raw, claim_bytes=claim_bytes, max_findings=max_findings,
                                    source_snapshots=snapshots, observations=observations)
     summary = _project_packet_context(normalized, changed_repo_paths)
