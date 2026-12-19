@@ -12,19 +12,25 @@ def probe_route_policies(rows: list[dict], expected: dict, validators: set[str])
     """Submit all eligible plans together. A partial reply cannot clear a finding."""
     if not rows or len(rows) > 64:
         return {}
+    eligible = []
     for row in rows:
         plan, gates = row["plan"], row["gates"]
         if (type(plan) is not dict or not _plain_plan(plan)
                 or type(gates) is not list or any(type(gate) is not str for gate in gates)):
-            return {}
+            continue
+        eligible.append(row)
+    if not eligible:
+        return {}
     reply = NativeProbe.request("--completion-probe", "route-policy-batch", {
-        "routes": rows, "expected": expected, "validators": sorted(validators),
+        "allow_decline": True, "routes": eligible, "expected": expected, "validators": sorted(validators),
     })
     results = reply.get("routes") if isinstance(reply, dict) and set(reply) == {"routes"} else None
-    if not isinstance(results, list) or len(results) != len(rows):
+    if not isinstance(results, list) or len(results) != len(eligible):
         return {}
     groups = ("lifecycle", "automatic", "required")
-    for source, result in zip(rows, results):
+    for source, result in zip(eligible, results):
+        if result is None:
+            continue
         if (not isinstance(result, dict) or set(result) != {"command", *groups}
                 or result["command"] != source["command"]):
             return {}
@@ -32,7 +38,7 @@ def probe_route_policies(rows: list[dict], expected: dict, validators: set[str])
             items = result[group]
             if not isinstance(items, list) or not all(isinstance(item, str) and item for item in items):
                 return {}
-    return {result["command"]: result for result in results}
+    return {result["command"]: result for result in results if result is not None}
 
 
 def validate_parallel_execution_plan(plan: object, gates: list[str]) -> list[str]:

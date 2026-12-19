@@ -61,3 +61,33 @@ class RoutePoliciesTest(unittest.TestCase):
         for rows in ([row], [other, row], [row, dict(other, automatic=[True])]):
             with self.subTest(rows=rows):
                 self.assertEqual(self.check_routes({"routes": rows}), expected)
+
+    def test_mixed_declines_keep_valid_routes_batched(self):
+        original = validator.resolve_docs
+        commands = ["analysis", "multi-agent", "product", "test"]
+        submitted = []
+
+        def resolve(command, *args, **kwargs):
+            route = original(command, *args, **kwargs)
+            if command == "multi-agent":
+                route["parallel_execution"] = None
+            return route
+
+        def request(protocol, operation, payload):
+            if operation != "route-policy-batch":
+                return None
+            self.assertTrue(payload["allow_decline"])
+            submitted.extend(row["command"] for row in payload["routes"])
+            return {"routes": [None if command == "product" else {
+                "command": command, "lifecycle": ["native"], "automatic": [], "required": []
+            } for command in submitted]}
+
+        with (patch.object(validator, "COMMANDS", commands),
+              patch.object(validator, "resolve_docs", side_effect=resolve),
+              patch.object(validator, "validate_spill_label_contracts", return_value=[]),
+              patch.object(validator.NativeProbe, "request", side_effect=request),
+              patch.object(validator, "validate_parallel_execution_plan", return_value=["local"]) as fallback):
+            failures = validator.validate_route_contracts()
+        self.assertEqual(["analysis", "product", "test"], submitted)
+        self.assertEqual(2, fallback.call_count)
+        self.assertEqual(["analysis: native", "multi-agent: local", "product: local", "test: native"], failures)
