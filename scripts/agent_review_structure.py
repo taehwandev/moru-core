@@ -145,27 +145,50 @@ STYLE_BLOCK_RE = re.compile(r"^\s*[^@{}][^{}]*\{\s*$")
 
 def android_action_delta_failures(project, path, lines, metadata, run_command, *, baseline_text=None):
     """Block new violations; report violations on unchanged baseline lines."""
+    row = _action_input(project, path, lines, metadata, run_command, baseline_text)
+    return _action_batch([row])[0]
+
+
+def _action_input(project, path, lines, metadata, run_command, baseline_text):
     current = AndroidActionBoundary.failures(path, "\n".join(lines))
     if not current or metadata.get("status") == "A" or baseline_text is False:
-        return current, []
+        return current, None
     if baseline_text is None:
         previous_path = str(metadata.get("previous_path") or path.as_posix())
         previous = run_command(["git", "show", f"HEAD:{previous_path}"], project)
         if previous.get("returncode") != 0:
-            return current, []
+            return current, None
         baseline_text = previous.get("stdout", "")
     previous_lines = baseline_text.splitlines()
     prior = AndroidActionBoundary.failures(path, "\n".join(previous_lines))
     prior_keys = [_action_key(finding) for finding in prior]
     current_keys = [_action_key(finding) for finding in current]
-    native = NativeProbe.request("--completion-probe", "structure-action-delta", {
-        "previous": previous_lines, "current": lines,
-        "prior_keys": prior_keys, "current_keys": current_keys,
-    })
-    flags = native.get("inherited") if native is not None else None
+    return current, {"previous": previous_lines, "current": lines,
+                     "prior_keys": prior_keys, "current_keys": current_keys}
+
+
+def _action_batch(rows):
+    files = [data for _, data in rows if data is not None]
+    if not files:
+        return [(current, []) for current, _ in rows]
+    flags = None
+    if len(files) <= 128:
+        single = len(files) == 1
+        reply = NativeProbe.request("--completion-probe", "structure-action-delta",
+                                    files[0] if single else {"files": files})
+        if type(reply) is dict:
+            flags = [reply.get("inherited")] if single else reply.get("files")
+    if type(flags) is not list or len(flags) != len(files):
+        flags = [None] * len(files)
+    batches = iter(flags)
+    return [(current, []) if data is None else _action_result(current, data, next(batches))
+            for current, data in rows]
+
+
+def _action_result(current, data, flags):
     if (not isinstance(flags, list) or len(flags) != len(current)
             or not all(type(flag) is bool for flag in flags)):
-        flags = _inherited_action_findings(previous_lines, lines, prior_keys, current_keys)
+        flags = _inherited_action_findings(**data)
     failures, warnings = [], []
     for finding, inherited in zip(current, flags):
         if inherited:
@@ -385,6 +408,7 @@ def _collect_file_and_owner_checks(
 ) -> tuple[list[tuple[int, int, dict[str, Any]]], list[dict[str, Any]], dict[Path, Any]]:
     file_checks: list[tuple[int, int, dict[str, Any]]] = []
     owner_checks: list[dict[str, Any]] = []
+    action_checks = []
     source_rows = _review_source_batch(source_root, active_paths)
     baselines: dict[Path, Any] = {}
     if run_command is review_runtime_command:
@@ -457,9 +481,9 @@ def _collect_file_and_owner_checks(
                     baseline_text=baseline_text,
                 ),
             ))
-            file_review["actions"] = android_action_delta_failures(
-                project, relative, lines, metadata, subject_run_command, baseline_text=baseline_text,
-            )
+            action_checks.append((file_review, _action_input(
+                project, relative, lines, metadata, subject_run_command, baseline_text,
+            )))
             if len(lines) > max_block_lines:
                 prepared = _block_span_input(relative, lines)
                 if "lines" in prepared or prepared["starts"]:
@@ -472,6 +496,9 @@ def _collect_file_and_owner_checks(
                         "warn_new": warn_new,
                     }
         file_checks.append((len(result["failures"]), len(result["warnings"]), file_review))
+    actions = _action_batch([entry for _, entry in action_checks])
+    for (review, _), outcome in zip(action_checks, actions):
+        review["actions"] = outcome
     return file_checks, owner_checks, baselines
 
 

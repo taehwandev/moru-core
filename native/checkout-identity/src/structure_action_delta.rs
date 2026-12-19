@@ -11,6 +11,23 @@ pub(super) struct StructureActionDelta;
 
 impl StructureActionDelta {
     pub(super) fn classify(input: &Value) -> Option<Value> {
+        if let Some(rows) = input.get("files") {
+            let files = rows.as_array()?;
+            if !(2..=128).contains(&files.len()) {
+                return None;
+            }
+            let mut budget = StructureMoveMatching::WORK_BUDGET;
+            let flags = files
+                .iter()
+                .map(|file| Self::inherited(file, &mut budget))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(json!({"files": flags}));
+        }
+        let mut budget = StructureMoveMatching::WORK_BUDGET;
+        Some(json!({"inherited": Self::inherited(input, &mut budget)?}))
+    }
+
+    fn inherited(input: &Value, budget: &mut usize) -> Option<Vec<bool>> {
         let previous = StructureMoveMatching::lines(input.get("previous")?)?;
         let current = StructureMoveMatching::lines(input.get("current")?)?;
         let mut prior = BTreeMap::<usize, Vec<&str>>::new();
@@ -22,12 +39,11 @@ impl StructureActionDelta {
         }
         let mut inherited = HashSet::new();
         let positions = StructureMoveMatching::positions(&current);
-        let mut budget = StructureMoveMatching::WORK_BUDGET;
         StructureMoveMatching::matching_blocks(
             &previous,
             &current,
             &positions,
-            &mut budget,
+            budget,
             |left, right, size| {
                 // Block indexes are zero-based; diagnostics use one-based lines.
                 for (&line, reasons) in prior.range((left + 1)..=(left + size)) {
@@ -51,7 +67,7 @@ impl StructureActionDelta {
                 }
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(json!({"inherited": flags}))
+        Some(flags)
     }
 
     fn key(value: &Value) -> Option<(usize, &str)> {

@@ -25,6 +25,26 @@ class AndroidActionDeltaTests(unittest.TestCase):
         )
         return result, commands
 
+    def test_batch_omits_new_files_and_falls_back_for_malformed_flags(self):
+        import agent_review_structure as structure
+        from unittest.mock import patch
+
+        rows = [structure._action_input(Path("."), self.path, self.baseline.splitlines(),
+                                         {"status": status}, None, baseline)
+                for status, baseline in (("M", self.baseline), ("A", False), ("M", ""))]
+        with patch.object(structure.NativeProbe, "request", return_value=None) as probe:
+            expected = structure._action_batch(rows)
+            self.assertEqual([(0, 1), (1, 0), (1, 0)], [(len(f), len(w)) for f, w in expected])
+            probe.reset_mock()
+            probe.return_value = {"files": [[True], [False]]}
+            with patch.object(structure, "SequenceMatcher", side_effect=AssertionError("fallback")):
+                self.assertEqual(expected, structure._action_batch(rows))
+            self.assertEqual(1, probe.call_count)
+            self.assertEqual(2, len(probe.call_args.args[2]["files"]))
+            for bad in ([[True]], [[1], [False]], [[True], []]):
+                probe.return_value = {"files": bad}
+                self.assertEqual(expected, structure._action_batch(rows))
+
     def test_unmodified_violation_after_line_shift_is_warning(self):
         (failures, warnings), _ = self.review("// unrelated copy change\n" + self.baseline)
         self.assertEqual([], failures)
