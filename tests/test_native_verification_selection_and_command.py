@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -198,6 +199,23 @@ class NativeVerificationHookReceiptTests(unittest.TestCase):
                 )
                 self.assertEqual("receipt_read", probe.call_args.args[2]["mode"])
                 self.assertEqual(1, observed["passed_count"])
+                for bad in (dict(native_reply, count=2), dict(native_reply, passed=False),
+                            dict(native_reply, observed=dict(native_reply["observed"], passed_count=True)),
+                            dict(native_reply, observed=dict(native_reply["observed"], passed_ids=["other"]))):
+                    probe.return_value = bad
+                    untouched = {}
+                    self.assertIsNone(hook_mod._native_read_receipt(receipt, '@selectors:["t.Case.test_a"]', untouched))
+                    self.assertEqual({}, untouched)
+                probe.return_value = native_reply
+                self.assertIsNone(hook_mod._native_read_receipt(receipt, "test_*.py", {}))
+                alias = receipt.with_name("alias")
+                alias.symlink_to(receipt)
+                self.assertEqual((0, False), hook_mod._native_read_receipt(alias, "test_*.py", {}))
+                if hasattr(os, "mkfifo"):
+                    fifo = receipt.with_name("fifo")
+                    os.mkfifo(fifo)
+                    with patch.object(hook_mod.os, "open", side_effect=AssertionError("FIFO open")):
+                        self.assertEqual((0, False), hook_mod._native_read_receipt(fifo, "test_*.py", {}))
                 probe.return_value = {"valid": False, "count": 0, "passed": False}
                 self.assertEqual((0, False), hook_mod._native_read_receipt(receipt, "test_*.py", observed))
 

@@ -1,5 +1,5 @@
 //! owner: verification hook unittest receipt validation, bounds enforcement, and execution verdict assembly.
-//! allowed imports: serde_json and read-only standard filesystem/IO helpers.
+//! allowed imports: serde_json and read-only filesystem/IO helpers and libc open flags.
 //! forbidden imports: process execution, lifecycle writes, git mutations, and authority grants.
 //! callers/tests: agent_verification_hook, test_agent_verification_hook, test_verification_admission_native_callers.
 //! verification: symlink rejection, 256KiB cap, ID/selector bounds, and execution verdict serialization.
@@ -30,12 +30,22 @@ fn receipt_read(obj: &Map<String, Value>) -> Option<Value> {
     let Ok(meta) = fs::symlink_metadata(receipt_path) else {
         return invalid();
     };
-    if meta.file_type().is_symlink() {
+    if !meta.is_file() || meta.len() > MAX_RECEIPT_BYTES as u64 {
         return invalid();
     }
-    let Ok(file) = fs::File::open(receipt_path) else {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let Ok(file) = options.open(receipt_path) else {
         return invalid();
     };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return invalid();
+    }
     let mut raw = Vec::new();
     if file
         .take((MAX_RECEIPT_BYTES + 1) as u64)

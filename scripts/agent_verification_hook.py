@@ -11,6 +11,7 @@ import json
 import hashlib
 import os
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -248,6 +249,42 @@ def _valid_test_counts(fields, count, observed):
             and fields.get("skipped") == str(skipped) and fields.get("failed") == fields.get("exit_code") == "0")
 
 
+def _read_receipt_facts(receipt, pattern, observed):
+    if not stat.S_ISREG(receipt.lstat().st_mode):
+        raise ValueError("invalid unittest receipt path")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(receipt, flags), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("invalid unittest receipt file")
+        payload = stream.read(262145)
+    if len(payload) > 262144:
+        raise ValueError("oversized unittest receipt")
+    result = json.loads(payload)
+    count = result["tests_run"]
+    passed = result["successful"]
+    if type(count) is not int or count < 0 or type(passed) is not bool:
+        raise ValueError("invalid unittest result")
+    if observed is not None:
+        for key in ('passed_ids', 'failed_ids'):
+            values = result.get(key, [])
+            observed[key] = values if (isinstance(values, list) and len(values) <= 1024
+                and all(isinstance(value, str) and len(value.encode('utf-8')) <= 512 for value in values)
+                and sum(len(value.encode('utf-8')) for value in values) <= 65536) else []
+        observed['ids_complete'] = result.get('ids_complete') is True
+        allowed = json.loads(pattern[len('@selectors:'):]) if pattern.startswith('@selectors:') else []
+        for key in ('passed_selectors', 'failed_selectors'):
+            labels = result.get(key, [])
+            observed[key] = labels if (isinstance(labels, list) and len(labels) <= 64
+                and all(isinstance(label, str) and label in allowed for label in labels)) else []
+        for key in ('passed_count', 'skip_events'):
+            value = result.get(key)
+            if type(value) is int and value >= 0 and (key != 'passed_count' or value <= count):
+                observed[key] = value
+            else:
+                observed.pop(key, None)
+    return count, passed
+
+
 def _native_read_receipt(receipt: Path, pattern: str, observed: dict | None) -> tuple[int, bool] | None:
     if not NativeProbe.available():
         return None
@@ -265,20 +302,18 @@ def _native_read_receipt(receipt: Path, pattern: str, observed: dict | None) -> 
     obs = reply.get("observed")
     if type(count) is not int or count < 0 or type(passed) is not bool or not isinstance(obs, dict):
         return None
+    facts = {}
+    try:
+        expected = _read_receipt_facts(receipt, pattern, facts)
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return 0, False
+    if ((count, passed) != expected or obs != facts or type(obs.get("ids_complete")) is not bool
+            or any(type(obs[key]) is not int for key in ("passed_count", "skip_events") if key in obs)):
+        return None
     if observed is not None:
-        if not all(isinstance(obs.get(k), list) and all(isinstance(v, str) for v in obs[k])
-                   for k in ("passed_ids", "failed_ids", "passed_selectors", "failed_selectors")):
-            return None
-        if type(obs.get("ids_complete")) is not bool:
-            return None
-        for key in ("passed_ids", "failed_ids", "passed_selectors", "failed_selectors", "ids_complete"):
-            observed[key] = obs[key]
         for key in ("passed_count", "skip_events"):
-            val = obs.get(key)
-            if type(val) is int and val >= 0 and (key != "passed_count" or val <= count):
-                observed[key] = val
-            else:
-                observed.pop(key, None)
+            observed.pop(key, None)
+        observed.update(obs)
     return count, passed
 
 
@@ -315,37 +350,8 @@ def execute_unittest(command: list[str], project: Path, timeout: float,
         if native_receipt is not None:
             return code, native_receipt[0], native_receipt[1]
         try:
-            if receipt.is_symlink():
-                raise ValueError("invalid unittest receipt path")
-            with receipt.open('rb') as stream:
-                payload = stream.read(262145)
-            if len(payload) > 262144:
-                raise ValueError("oversized unittest receipt")
-            result = json.loads(payload)
-            count = result["tests_run"]
-            passed = result["successful"]
-            if type(count) is not int or count < 0 or type(passed) is not bool:
-                raise ValueError("invalid unittest result")
-            if observed is not None:
-                for key in ('passed_ids', 'failed_ids'):
-                    values = result.get(key, [])
-                    observed[key] = values if (isinstance(values, list) and len(values) <= 1024
-                        and all(isinstance(value, str) and len(value.encode('utf-8')) <= 512 for value in values)
-                        and sum(len(value.encode('utf-8')) for value in values) <= 65536) else []
-                observed['ids_complete'] = result.get('ids_complete') is True
-                pattern = command[-1]
-                allowed = json.loads(pattern[len('@selectors:'):]) if pattern.startswith('@selectors:') else []
-                for key in ('passed_selectors', 'failed_selectors'):
-                    labels = result.get(key, [])
-                    observed[key] = labels if (isinstance(labels, list) and len(labels) <= 64
-                        and all(isinstance(label, str) and label in allowed for label in labels)) else []
-                for key in ('passed_count', 'skip_events'):
-                    value = result.get(key)
-                    if type(value) is int and value >= 0 and (key != 'passed_count' or value <= count):
-                        observed[key] = value
-                    else:
-                        observed.pop(key, None)
-        except (OSError, ValueError, KeyError, TypeError):
+            count, passed = _read_receipt_facts(receipt, command[-1], observed)
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             count, passed = 0, False
         return code, count, passed
 
