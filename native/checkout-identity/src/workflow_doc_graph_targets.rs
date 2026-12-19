@@ -84,7 +84,7 @@ pub(super) fn graph_rows(input: &Value) -> Option<Value> {
     }
     let root = root.canonicalize().ok()?;
     let mut read_bytes = 0;
-    let mut output_bytes = 0;
+    let mut budget = super::super::markdown_validation::response_budget::Budget::new(900 * 1024);
     let mut rows = Vec::with_capacity(paths.len());
     let mut sources = Sources::new();
     for path in paths {
@@ -97,8 +97,7 @@ pub(super) fn graph_rows(input: &Value) -> Option<Value> {
                     .then(|| super::row(text, true))
             })
             .unwrap_or(Value::Null);
-        output_bytes += serde_json::to_vec(&parsed).ok()?.len() + 1;
-        if read_bytes > 16 * 1024 * 1024 || output_bytes > 900 * 1024 {
+        if read_bytes > 16 * 1024 * 1024 || !budget.accepts(&parsed, 1) {
             return None;
         }
         let admitted = (!parsed.is_null()).then_some(rows.len());
@@ -114,7 +113,9 @@ pub(super) fn graph_rows(input: &Value) -> Option<Value> {
             *row = projected;
         }
     }
-    Some(json!({"rows": rows}))
+    let mut result = json!({});
+    result["rows"] = Value::Array(rows);
+    Some(result)
 }
 
 // Resolve references from an existing text snapshot without reading it again.

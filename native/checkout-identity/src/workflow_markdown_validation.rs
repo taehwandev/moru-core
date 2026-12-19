@@ -9,6 +9,9 @@ use super::{
 };
 use serde_json::{json, Value};
 
+#[path = "workflow_response_budget.rs"]
+pub(super) mod response_budget;
+
 pub(super) fn validate(input: &Value) -> Option<Value> {
     let long = input.get("long_texts").is_some();
     let partial = long || input.get("partial") == Some(&Value::Bool(true));
@@ -92,7 +95,7 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
         }
         result["references"] = refs["rows"].take();
         // An optional projection must not crowd out the original 1 MiB reply.
-        if serde_json::to_vec(&result).ok()?.len() > 1024 * 1024 - 128 {
+        if !response_budget::Budget::new(1024 * 1024 - 128).accepts(&result, 0) {
             result.as_object_mut()?.remove("references");
             result.as_object_mut()?.remove("nodes");
         }
