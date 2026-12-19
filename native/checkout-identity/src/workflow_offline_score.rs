@@ -24,6 +24,8 @@ fn normalized(field: &Value) -> Option<Cow<'_, str>> {
             .all(|c| {
                 matches!(c,
                     '\0'..='\u{024f}' | 'А'..='я' | 'Ё' | 'ё' | '가'..='힣' |
+                    '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' |
+                    '\u{a960}'..='\u{a97f}' | '\u{d7b0}'..='\u{d7ff}' |
                     '぀'..='ヿ' | '一'..='鿿' | '\u{2000}'..='\u{206f}' |
                     '\u{2190}'..='\u{23ff}' | '\u{2500}'..='\u{27bf}' |
                     '\u{fe00}'..='\u{fe0f}' | '\u{1f300}'..='\u{1faff}' |
@@ -128,6 +130,10 @@ fn ascii_fields_and_prepared_unicode() {
         normalized(&serde_json::json!({"raw":"İЁÉ한…Ａ→✅️🦀"})).as_deref(),
         Some("i\u{307}ёé한…ａ→✅️🦀")
     );
+    input["rows"][0][1][0] = serde_json::json!({"raw":"한ㄱABCꥠퟰ"});
+    assert_eq!(OfflineScore::batch(&input), Some(vec![15]));
+    input["rows"][0][1][0] = serde_json::json!({"raw":"ㄱΣ"});
+    assert_eq!(OfflineScore::batch(&input), None);
     assert_eq!(normalized(&serde_json::json!({"raw":"ΟΣ"})), None);
     assert_eq!(
         normalized(&serde_json::json!({"raw":"x","ascii":"x"})),
