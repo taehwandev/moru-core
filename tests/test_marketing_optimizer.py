@@ -71,6 +71,19 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertIn("42", prof["verified_numbers"])
             self.assertIn("14", prof["verified_numbers"])
 
+    def test_seo_mixed_signals_keep_cli_exception_and_private_text_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "src/seo/sitePages.ts"
+            source.parent.mkdir(parents=True)
+            source.write_text("PrivateName Android CLI", encoding="utf-8")
+            for reply in (None, {"kind": 4}, {"kind": True}, {"kind": 2}, {"kind": -1}, {"kind": 8}):
+                with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
+                    profile = self.mod.resolve_profile(project=tmp)
+                    self.assertEqual(profile["archetype"], "devtool")
+                    probe.assert_called_once_with("--completion-probe", "marketing-profile-ledger", {
+                        "version": 2, "signals": [False, False, True, False, True, True],
+                    })
+
     def test_discovery_projects_large_numeric_ledgers_without_sending_project_text(self):
         defaults = self.mod.ARCHETYPES["saas"]["defaults"]["verified_numbers"]
         tokens = ["1,234.50", "1234.50", "10", "007", "0.50"] + [str(i) for i in range(90)]

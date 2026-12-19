@@ -152,6 +152,30 @@ def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
     return sorted(numbers)[:60]
 
 
+def _content_archetype(lower: str) -> str:
+    groups = (
+        ("tycoon", "gameplay", "unity", "godot", "city-builder"),
+        ("add to cart", "storefront", "shopify", "ecommerce"),
+        ("ios", "android", "swiftui", "jetpack compose", "pedometer", "walk"),
+        ("publishing service", "technical blogs", "writingapplication", "next-intl", "saas", "dashboard"),
+        ("cli", "mcp", "sdk", "coding agent", "open-source", "developer"),
+    )
+    hits = [any(term in lower for term in group) for group in groups]
+    cli = "cli" in lower
+    kinds = ("game", "ecommerce", "mobile_app", "saas", "devtool")
+    # Only mixed evidence needs precedence resolution. Never send source text.
+    if sum(hits) > 1:
+        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
+            "version": 2, "signals": [*hits, cli],
+        })
+        if isinstance(reply, dict) and set(reply) == {"kind"}:
+            index = reply["kind"]
+            if type(index) is int and 0 <= index < len(kinds) and hits[index] and not (index == 2 and cli):
+                return kinds[index]
+    hits[2] &= not cli
+    return next((kind for kind, hit in zip(kinds, hits) if hit), "saas")
+
+
 def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     root = project_dir.resolve()
     readme_text = ""
@@ -172,18 +196,7 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         except Exception:
             pkg_json = {}
     lower = readme_text.lower()
-    if any(k in lower for k in ("tycoon", "gameplay", "unity", "godot", "city-builder")):
-        archetype = "game"
-    elif any(k in lower for k in ("add to cart", "storefront", "shopify", "ecommerce")):
-        archetype = "ecommerce"
-    elif any(k in lower for k in ("ios", "android", "swiftui", "jetpack compose", "pedometer", "walk")) and "cli" not in lower:
-        archetype = "mobile_app"
-    elif any(k in lower for k in ("publishing service", "technical blogs", "writingapplication", "next-intl", "saas", "dashboard")):
-        archetype = "saas"
-    elif any(k in lower for k in ("cli", "mcp", "sdk", "coding agent", "open-source", "developer")):
-        archetype = "devtool"
-    else:
-        archetype = "saas"
+    archetype = _content_archetype(lower)
     defaults = dict(ARCHETYPES[archetype]["defaults"])
     heading_match = re.search(r"^#\s+(.+)$", readme_text, flags=re.MULTILINE)
     name = heading_match.group(1).strip() if heading_match else str(pkg_json.get("name") or root.name)

@@ -37,6 +37,18 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             Some(json!({"scores": [on_score, off_score]}))
         }
         "marketing-copy-claims" => copy_claims(payload),
+        "marketing-profile-ledger" if payload.get("version") == Some(&json!(2)) => {
+            let [game, store, mobile, saas, dev, cli]: [bool; 6] =
+                serde_json::from_value(payload.get("signals")?.clone()).ok()?;
+            if cli && !dev {
+                return None;
+            }
+            let kind = [game, store, mobile && !cli, saas, dev]
+                .iter()
+                .position(|hit| *hit)
+                .unwrap_or(3);
+            Some(json!({"kind": kind}))
+        }
         "marketing-profile-ledger" => profile_ledger(payload),
         "marketing-keyword-templates" => keyword_templates(payload),
         _ => None,
@@ -196,6 +208,30 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_precedence() {
+        let classify = |signals: Value| {
+            probe(
+                "marketing-profile-ledger",
+                &json!({"version":2,"signals":signals}),
+            )
+        };
+        assert_eq!(
+            classify(json!([true, true, true, true, true, true])),
+            Some(json!({"kind":0}))
+        );
+        assert_eq!(
+            classify(json!([false, false, true, false, true, true])),
+            Some(json!({"kind":4}))
+        );
+        assert_eq!(
+            classify(json!([false, false, true, true, true, false])),
+            Some(json!({"kind":2}))
+        );
+        assert!(classify(json!([false, false, true, false, false, true])).is_none());
+        assert!(classify(json!([1, 0, 0, 0, 0, 0])).is_none());
+    }
 
     #[test]
     fn bot_signals() {
