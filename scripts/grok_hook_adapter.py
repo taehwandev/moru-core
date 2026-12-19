@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Adapt Grok Build lifecycle hooks to Moru's shared Claude gates.
 
-Owner: Grok hook translation. Allowed imports: stdlib, grok_hook_state and, lazily, agy_hook_adapter's workspace-entry trim and agent_lead_keyword. Forbidden imports:
+Owner: Grok hook translation. Allowed imports: stdlib, adapter_gate_policy, grok_hook_state and, lazily, agy_hook_adapter's workspace-entry trim and agent_lead_keyword. Forbidden imports:
 gate policy, registry and lifecycle writers -- every decision stays in the gate the
 adapter runs as a subprocess. Callers/tests: `moru-hook grok-hook <event>` from
 ~/.grok/hooks/moru-core.json; tests/test_grok_hook_adapter.py. Verification:
@@ -16,8 +16,9 @@ Events:
 - ``user-prompt-submit``: build the advisory workflow route and project entry for the
   prompt. Grok discards an allowing UserPromptSubmit hook's stdout, so the text is
   queued and handed to the model as ``additionalContext`` on the turn's first tool call.
-- ``pre-tool``: run the shared pre-mutation gate for shell, edit and write tools. A deny
-  or ask becomes advisory context unless MORU_GROK_GATE=strict.
+- ``pre-tool``: run the shared pre-mutation gate for shell, edit and write tools. A deny is
+  enforced; an ask is passed on only when someone can answer it, otherwise it is a deny that
+  names the approval needed. MORU_GROK_GATE=advisory makes both a note (adapter_gate_policy.py).
 - ``stop``: run the shared Stop gate on a genuine turn end (``reason == "end_turn"``);
   its block becomes Grok's ``{"decision": "block"}``. Grok caps continuations per turn.
 - ``stop-failure``: observe-only; a ``rate_limit`` failure records the plan-limit marker
@@ -35,6 +36,7 @@ import sys
 import time
 from pathlib import Path
 
+import adapter_gate_policy
 from grok_hook_state import (
     clear_rate_limit, entry_already_delivered, queue_guidance, record_process_session, record_rate_limit, take_guidance,
 )
@@ -238,12 +240,15 @@ def pre_tool(payload: dict) -> dict:
         reason = worker_launch_denial(mapped[0], mapped[1], os.environ, workdir, session_id=sid)
         if reason:
             return {"decision": "deny", "reason": reason}
-    decision, reason = gate_verdict(payload, name, tool_input)
+    try:
+        decision, reason = gate_verdict(payload, name, tool_input)
+    except Exception as error:  # noqa: BLE001 - a gate that could not run allows, visibly
+        decision, reason = "allow", adapter_gate_policy.failure_note(error)
     if decision in {"deny", "ask"}:
-        if os.environ.get("MORU_GROK_GATE", "").strip().lower() == "strict":
+        decision, reason = adapter_gate_policy.apply(RUNTIME, decision, reason)
+        if decision != "allow":
             # A deny drops additionalContext, so queued guidance waits for the next call.
-            return {"decision": "deny", "reason": reason or "Blocked by the Moru workflow gate."}
-        reason = f"Moru workflow note (not enforced): {reason}".strip()
+            return {"decision": decision, "reason": reason}
     guidance = take_guidance(sid)
     context = "\n\n".join(part for part in (guidance, reason) if part)
     return _with_context(NO_OPINION, context)

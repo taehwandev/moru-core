@@ -14,6 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import adapter_gate_policy as policy  # noqa: E402
 import agent_run_owner  # noqa: E402
 import agent_runtime_identity  # noqa: E402
 import grok_hook_adapter as adapter  # noqa: E402
@@ -105,15 +106,40 @@ class ToolTranslationTests(HomeCase):
         self.assertEqual("/w", seen[0][1]["cwd"])
         self.assertEqual({"MORU_PRETOOL_RUNTIME": "grok"}, seen[0][2])
 
-    def test_deny_is_advisory_context_by_default_and_enforced_in_strict_mode(self):
+    def test_a_gate_deny_is_enforced_by_default_and_advisory_only_on_opt_out(self):
         payload = pre_tool_payload("write", {"file_path": "/w/a.txt", "content": ""})
         with patch.object(adapter, "run_script", return_value=gate_output("deny", "start first")):
+            for value in ("", "strict"):
+                with patch.dict(os.environ, {"MORU_GROK_GATE": value}):
+                    self.assertEqual({"decision": "deny", "reason": "start first"}, adapter.pre_tool(payload))
+            with patch.dict(os.environ, {"MORU_GROK_GATE": "advisory"}):
+                verdict = adapter.pre_tool(payload)
+        self.assertNotIn("decision", verdict, "an advisory note must not approve past Grok's prompt")
+        self.assertIn("not enforced): start first", verdict["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual("PreToolUse", verdict["hookSpecificOutput"]["hookEventName"])
+
+    def test_an_ask_is_denied_headless_and_asked_when_someone_can_answer(self):
+        payload = pre_tool_payload("run_terminal_command", {"command": "git push origin :main"})
+        with patch.object(adapter, "run_script", return_value=gate_output("ask", "deletes main")):
+            for argv in (["grok", "-p", "x", "--always-approve"], ["grok", "--prompt-file=p"],
+                         ["grok", "agent", "stdio"], []):
+                with self.subTest(argv=argv), patch.object(policy, "runtime_argv", return_value=argv):
+                    verdict = adapter.pre_tool(payload)
+                    self.assertEqual("deny", verdict["decision"])
+                    self.assertIn("deletes main", verdict["reason"])
+                    self.assertIn("approval", verdict["reason"])
+            with patch.object(policy, "runtime_argv", return_value=["grok", "--always-approve"]):
+                self.assertEqual({"decision": "ask", "reason": "deletes main"}, adapter.pre_tool(payload))
+
+    def test_a_gate_that_cannot_run_allows(self):
+        payload = pre_tool_payload("write", {"file_path": "/w/a.txt", "content": ""})
+        with patch.object(adapter, "run_script", side_effect=TimeoutError("gate hung")):
             verdict = adapter.pre_tool(payload)
-            self.assertNotIn("decision", verdict, "an advisory note must not approve past Grok's prompt")
-            self.assertIn("start first", verdict["hookSpecificOutput"]["additionalContext"])
-            self.assertEqual("PreToolUse", verdict["hookSpecificOutput"]["hookEventName"])
-            with patch.dict(os.environ, {"MORU_GROK_GATE": "strict"}):
-                self.assertEqual({"decision": "deny", "reason": "start first"}, adapter.pre_tool(payload))
+        self.assertNotIn("decision", verdict)
+        self.assertIn("could not run", verdict["hookSpecificOutput"]["additionalContext"])
+        for broken in ("", "Traceback (most recent call last):"):
+            with patch.object(adapter, "run_script", return_value=broken):
+                self.assertEqual({}, adapter.pre_tool(payload))
 
 
 class GuidanceQueueTests(HomeCase):
@@ -139,10 +165,9 @@ class GuidanceQueueTests(HomeCase):
         self.assertEqual({}, second)
         self.assertEqual({}, third, "unchanged guidance is not re-sent")
 
-    def test_strict_deny_keeps_the_guidance_queued(self):
+    def test_a_deny_keeps_the_guidance_queued(self):
         adapter.queue_guidance(SID, "route text")
-        with patch.dict(os.environ, {"MORU_GROK_GATE": "strict"}), \
-                patch.object(adapter, "run_script", return_value=gate_output("deny", "no")):
+        with patch.object(adapter, "run_script", return_value=gate_output("deny", "no")):
             adapter.pre_tool(pre_tool_payload("write", {"file_path": "/w/a", "content": ""}))
         self.assertEqual("route text", adapter.take_guidance(SID))
 

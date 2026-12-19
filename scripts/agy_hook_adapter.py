@@ -10,7 +10,8 @@ Events:
   guidance once per user input, plus any unread ``required_docs`` for an active
   run (and again after a compaction ``CHECKPOINT``), as system messages.
 - ``pre-tool``: run the shared pre-mutation gate for run_command/write_file/
-  edit_file. A deny or ask becomes advisory context unless MORU_AGY_GATE=strict.
+  edit_file. A deny is enforced; an ask is passed on only when someone can answer it, otherwise it is a
+  deny that names the approval needed. MORU_AGY_GATE=advisory makes both a note (adapter_gate_policy.py).
   Inside the Moru app invoke_subagent/run_subagent (and a backgrounded agent CLI)
   are always refused in favour of a visible agent terminal.
 - ``stop``: run the shared Stop gate; its block becomes ``continue`` once. For a session routed
@@ -39,6 +40,7 @@ from agy_hook_state import (
     workspace,
 )
 from agy_hook_verify import unverified_reminder, verify_in_session
+import adapter_gate_policy
 import agy_required_docs_hook
 from moru_project_leader import denial as project_leader_denial
 from moru_visible_workers import AGY_SUBAGENT_TOOLS, denial as hidden_worker_denial
@@ -346,7 +348,7 @@ def pre_tool(payload: dict) -> dict:
         background = {"run_in_background": True} if args.get("IsDaemon") is True else {}
         tool, tool_input = "Bash", {"command": str(args.get("CommandLine") or ""), **background}
         # Inside the Moru app a delegated agent opens as a visible agent terminal; this rule is enforced even when the
-        # rest of the workflow gate only advises (MORU_AGY_GATE not strict).
+        # rest of the workflow gate only advises (MORU_AGY_GATE=advisory).
         hidden = hidden_worker_denial(tool, tool_input, os.environ, Path(cwd) if cwd else None, session_id=session_id(payload))
         if hidden:
             return {"decision": "deny", "reason": hidden}
@@ -361,14 +363,16 @@ def pre_tool(payload: dict) -> dict:
         return {"decision": "deny", "reason": leader}
     claude = {"session_id": session_id(payload), "cwd": cwd, "tool_name": tool, "tool_input": tool_input,
               "hook_event_name": "PreToolUse"}
-    out = parse_json(run_script("claude_pretool_gate.py", [], claude, cwd, {"MORU_PRETOOL_RUNTIME": RUNTIME}))
+    try:
+        out = parse_json(run_script("claude_pretool_gate.py", [], claude, cwd, {"MORU_PRETOOL_RUNTIME": RUNTIME}))
+    except Exception as error:  # noqa: BLE001 - a gate that could not run allows, visibly
+        return {"decision": "allow", "reason": adapter_gate_policy.failure_note(error)}
     specific = out.get("hookSpecificOutput") if isinstance(out.get("hookSpecificOutput"), dict) else {}
     decision = specific.get("permissionDecision")
     reason = str(specific.get("permissionDecisionReason") or specific.get("additionalContext") or "")
     if decision in {"deny", "ask"}:
-        if os.environ.get("MORU_AGY_GATE", "").strip().lower() == "strict":
-            return {"decision": "deny", "reason": reason or "Blocked by the Moru workflow gate."}
-        return {"decision": "allow", "reason": f"Moru workflow note (not enforced): {reason}".strip()}
+        decision, reason = adapter_gate_policy.apply(RUNTIME, decision, reason)
+        return {"decision": decision, "reason": reason}
     verdict = {"decision": "allow"}
     if reason:
         verdict["reason"] = reason

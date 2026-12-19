@@ -164,6 +164,35 @@ the user gives that product its next normal prompt; the runtime then consumes
 the addressed local brief once and continues under its own current request and
 normal lifecycle.
 
+## AGY And Grok Gate Enforcement
+
+The `PreToolUse` adapters (`moru-hook agy-hook pre-tool`, `moru-hook grok-hook
+pre-tool`) enforce the shared gate the same way Claude's hook does.
+`scripts/adapter_gate_policy.py` owns the mapping:
+
+| Gate result | Runtime receives |
+| --- | --- |
+| deny | deny with the gate's reason |
+| ask, someone at the screen | ask |
+| ask, headless or auto-approving run, or unknown | deny naming the approval needed |
+| gate could not run | allow, with a repair note |
+
+- `MORU_AGY_GATE=advisory` / `MORU_GROK_GATE=advisory` opts out: deny and ask
+  become a "not enforced" note. `strict` is no longer needed. `...=0` still
+  disables the gate itself.
+- Headless means the runtime process was started with a prompt (`agy -p`,
+  `--print`, `--prompt`; `grok -p`, `--single`, `--prompt-json`,
+  `--prompt-file`, `grok agent`). AGY with `--dangerously-skip-permissions`
+  also gets a deny, because nothing documents that it still shows a hook's ask.
+- Project-leader and hidden-subagent refusals are unaffected by the opt-out.
+- Skipping permission prompts does not skip hooks. Grok documents that `deny`
+  rules and hooks still apply under `--always-approve`, and that `grok -p`
+  trusts the folder for the user's own `~/.grok/hooks/`. AGY loads
+  `~/.gemini/config/hooks.json` in print mode with
+  `--dangerously-skip-permissions`; its hook documentation does not state how a
+  `deny` behaves there, so confirm that live after an AGY update.
+- Both runtimes fail open when the hook process itself crashes or times out.
+
 ## Status Line
 
 Setup installs a managed `statusLine` entry. Claude and AGY use the shared

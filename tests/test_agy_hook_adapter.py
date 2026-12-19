@@ -11,6 +11,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import adapter_gate_policy as policy
 import agy_hook_adapter as adapter
 import agy_hook_state
 import agy_hook_verify
@@ -60,15 +61,39 @@ class PreToolTranslationTests(unittest.TestCase):
         self.assertEqual("c1", seen[0][1]["session_id"])
         self.assertEqual("antigravity", seen[0][2]["MORU_PRETOOL_RUNTIME"])
 
-    def test_a_deny_is_advisory_by_default_and_enforced_in_strict_mode(self):
+    def test_a_gate_deny_is_enforced_by_default_and_advisory_only_on_opt_out(self):
+        call = self.call("write_file", {"Path": "/w/a.txt"})
         with patch.object(adapter, "run_script", return_value=gate_output("deny", "start first")):
-            with patch.dict(os.environ, {"MORU_AGY_GATE": ""}):
-                verdict = adapter.pre_tool(self.call("write_file", {"Path": "/w/a.txt"}))
-            self.assertEqual("allow", verdict["decision"])
-            self.assertIn("start first", verdict["reason"])
-            with patch.dict(os.environ, {"MORU_AGY_GATE": "strict"}):
-                strict = adapter.pre_tool(self.call("write_file", {"Path": "/w/a.txt"}))
-            self.assertEqual({"decision": "deny", "reason": "start first"}, strict)
+            for value in ("", "strict"):
+                with patch.dict(os.environ, {"MORU_AGY_GATE": value}):
+                    self.assertEqual({"decision": "deny", "reason": "start first"}, adapter.pre_tool(call))
+            with patch.dict(os.environ, {"MORU_AGY_GATE": "advisory"}):
+                verdict = adapter.pre_tool(call)
+        self.assertEqual("allow", verdict["decision"])
+        self.assertIn("not enforced): start first", verdict["reason"])
+
+    def test_an_ask_is_denied_headless_and_asked_when_someone_can_answer(self):
+        call = self.call("run_command", {"CommandLine": "git push origin :main"})
+        with patch.object(adapter, "run_script", return_value=gate_output("ask", "deletes main")):
+            for argv in (["agy-real", "--mode", "accept-edits", "-p=do it"],
+                         ["agy-real", "--dangerously-skip-permissions"], ["agy", "--print", "x"], []):
+                with self.subTest(argv=argv), patch.object(policy, "runtime_argv", return_value=argv):
+                    verdict = adapter.pre_tool(call)
+                    self.assertEqual("deny", verdict["decision"])
+                    self.assertIn("deletes main", verdict["reason"])
+                    self.assertIn("approval", verdict["reason"])
+            with patch.object(policy, "runtime_argv", return_value=["agy-real", "-i", "hi"]):
+                self.assertEqual({"decision": "ask", "reason": "deletes main"}, adapter.pre_tool(call))
+
+    def test_a_gate_that_cannot_run_allows(self):
+        call = self.call("write_file", {"Path": "/w/a.txt"})
+        with patch.object(adapter, "run_script", side_effect=TimeoutError("gate hung")):
+            verdict = adapter.pre_tool(call)
+        self.assertEqual("allow", verdict["decision"])
+        self.assertIn("could not run", verdict["reason"])
+        for broken in ("", "Traceback (most recent call last):"):
+            with patch.object(adapter, "run_script", return_value=broken):
+                self.assertEqual({"decision": "allow"}, adapter.pre_tool(call))
 
 
 class VisibleLabRuleTests(unittest.TestCase):
