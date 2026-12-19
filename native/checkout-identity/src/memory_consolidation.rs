@@ -68,11 +68,19 @@ impl MemoryConsolidation {
             })
             .collect();
         let mut plan = Self::report_plan(&rows, review)?;
-        let mut report = plan.as_object_mut()?.remove("group_entries")?;
-        let dates = plan.get("date_entries")?;
-        report["expired"] = dates.get("expired")?.clone();
-        report["expiring"] = dates.get("expiring")?.clone();
-        report["unfinished_replacements"] = plan.get("replacement_entries")?.clone();
+        let mut report = json!({
+            "today": review.get("today")?,
+            "within_days": review.get("render_days")?
+        });
+        let dates = plan.get_mut("date_entries")?;
+        for key in ["expired", "expiring"] {
+            report[key] = dates.get_mut(key)?.take();
+        }
+        let groups = plan.get_mut("group_entries")?;
+        for key in ["duplicate_groups", "shared_source_groups"] {
+            report[key] = groups.get_mut(key)?.take();
+        }
+        report["unfinished_replacements"] = plan.get_mut("replacement_entries")?.take();
         let by_id: BTreeMap<_, _> = records
             .iter()
             .filter_map(|row| Some((row["id"].as_str()?, row)))
@@ -85,8 +93,6 @@ impl MemoryConsolidation {
                 Self::restore_conditions(group.get_mut("records")?, &by_id)?;
             }
         }
-        report["today"] = review.get("today")?.clone();
-        report["within_days"] = review.get("render_days")?.clone();
         report["unreadable"] = unreadable.clone();
         if render {
             if let Some(text) = MemoryJson::command_output(&report) {
@@ -102,10 +108,19 @@ impl MemoryConsolidation {
     fn restore_conditions(entries: &mut Value, records: &BTreeMap<&str, &Value>) -> Option<()> {
         for entry in entries.as_array_mut()? {
             let row = records.get(entry["id"].as_str()?)?;
+            // Remove trailing fields in reverse order before restoring Python's entry order.
+            let replacements = entry.as_object_mut()?.remove("replaced_by");
+            let reason = entry.as_object_mut()?.remove("reason");
             for key in ["applies_when", "not_when"] {
                 if let Some(value) = row.get(key) {
                     entry[key] = value.clone();
                 }
+            }
+            if let Some(value) = reason {
+                entry["reason"] = value;
+            }
+            if let Some(value) = replacements {
+                entry["replaced_by"] = value;
             }
         }
         Some(())

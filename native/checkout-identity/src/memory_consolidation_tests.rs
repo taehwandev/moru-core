@@ -752,3 +752,48 @@ fn rendered_report_uses_sorted_command_json_and_declines_false_flag() {
     input["render"] = json!(false);
     assert!(MemoryConsolidation::store_report(&input, &json!(2)).is_none());
 }
+
+#[test]
+fn library_report_preserves_python_insertion_order_before_cli_sorting() {
+    let mut old = store_row("a", "First", "one", "2026-11-01");
+    old["not_when"] = json!("offline");
+    old["applies_when"] = json!("connected");
+    let mut new = store_row("b", "Second", "two", "2027-01-01");
+    new["replaces"] = json!("a");
+    let report = stored(json!([old, new]));
+    fn keys(value: &Value) -> Vec<&str> {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+    assert_eq!(
+        keys(&report),
+        [
+            "today",
+            "within_days",
+            "expired",
+            "expiring",
+            "duplicate_groups",
+            "shared_source_groups",
+            "unfinished_replacements",
+            "unreadable"
+        ]
+    );
+    let mut expected = vec![
+        "id",
+        "scope",
+        "body",
+        "source",
+        "review_on",
+        "applies_when",
+        "not_when",
+        "reason",
+    ];
+    assert_eq!(keys(&report["expired"][0]), expected);
+    expected.push("replaced_by");
+    assert_eq!(keys(&report["unfinished_replacements"][0]), expected);
+    assert!(report["expired"][0].get("replaced_by").is_none());
+}
