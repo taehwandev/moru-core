@@ -243,17 +243,27 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
             or not all(type(item) is dict and type(item.get("id")) is str and "basis" not in item for item in items)):
         return None
     # Claims and checklist metadata stay local. Reattach them only to a complete, ordered result.
-    keys = [{"id": item["id"]} for item in items]
+    last = {item["id"]: item for item in items}
+    keys = [{"id": key} for key in last]
     payload = _floor_payload(keys, evidence, steps, errors, invisible_blockers(evidence))
     payload.update(observer_error=error, probed=bool(evidence.get("inputProbes")))
     rows = native_rows("page-verify-basic-round", payload)
-    if rows and len(rows) == len(items) and all(
+    if rows and len(rows) == len(keys) and all(
         row.get("id") == item["id"] and type(row.get("reason")) is str
         and ((row.get("verdict") == "pass" and len(row) == 3)
              or (row.get("verdict") == "fail" and len(row) == 4 and row.get("basis") in ("contradicted", "unverified")))
-        for row, item in zip(rows, items)
+        for row, item in zip(rows, keys)
     ):
-        return [{**item, **row} for item, row in zip(items, rows)]
+        by_id = {row["id"]: row for row in rows}
+        restored = []
+        for item in items:
+            row = by_id[item["id"]]
+            # Only a floor failure replaces the item in basic_results. Observer
+            # errors bypass those failures even if input settlement later fails.
+            failed = not error and row.get("basis") == "contradicted"
+            original = last[item["id"]] if failed else item
+            restored.append({**original, **row})
+        return restored
     return None
 
 
