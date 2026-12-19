@@ -25,7 +25,7 @@ from workflow_common import (
     SCOPE_CHANGE_LIFECYCLE_COMMANDS,
 )
 from workflow_doc_graph_refs import _valid_graph_tokens, frontmatter_relation_raw_refs
-from workflow_doc_node_rules import is_node_doc, node_graph_failures
+from workflow_doc_node_rules import graph_literals_match, is_node_doc, node_graph_failures
 from workflow_doc_resolution import doc_size
 from workflow_doc_surfaces import _validation_rules, load_doc_surface_rules, surface_rule_doc_refs
 from workflow_gate_policy import (
@@ -981,18 +981,7 @@ def _references_match(text, row):
     if row["relations"] or (text.startswith("---\n") and text.find(".md", 4, text.find("\n---", 4)) >= 0):
         if [tuple(pair) for pair in row["relations"]] != frontmatter_relation_raw_refs(text):
             return False
-    # Inline references and links have independent source order and can overlap.
-    for tokens in (
-        (f"`{raw}`" for raw in row["inline"]),
-        (f"]({raw}" for raw in row["links"]),
-    ):
-        start = 0
-        for token in tokens:
-            pos = text.find(token, start)
-            if pos < 0:
-                return False
-            start = pos + len(token)
-    return True
+    return graph_literals_match(text, row)
 
 
 def _legacy_markdown_rows(texts):

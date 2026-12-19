@@ -129,6 +129,24 @@ class DocValidationTransportTests(unittest.TestCase):
                     self.assertEqual(saved, {("guide.md", text): row} if supplied == relations else {})
             probe.assert_not_called()
 
+    def test_reference_cache_binds_every_duplicate_before_repacking_graph_batches(self):
+        from workflow_doc_node_rules import _probe_raw_document_refs
+
+        text = "`guide.md` `guide.md` [next](next.md#x)"
+        row = {"relations": [], "inline": ["guide.md", "guide.md"], "links": ["next.md"]}
+        docs = {f"{i}.md": text for i in range(15)}
+        docs["area/nodes/short.md"] = "short"
+        saved = {}
+        for doc in list(docs)[:-1]:
+            workflow_validate._remember_references(saved, [ROOT / doc], {0: text}, [row])
+        self.assertEqual(len(saved), 15)
+        for invalid in (dict(row, inline=["guide.md"]), dict(row, links=[]), dict(row, links=["n.md"])):
+            self.assertFalse(workflow_validate._references_match(text, invalid))
+        with patch.object(workflow_validate.NativeProbe, "request", return_value=None) as probe:
+            found, _ = _probe_raw_document_refs(docs, {"area/nodes/short.md"}, saved)
+        self.assertEqual(len(found), 15)
+        probe.assert_called_once_with("--workflow-query-probe", "raw-document-refs", {"texts": ["short"]})
+
     def test_plain_header_keeps_cached_body_links_without_reparsing(self):
         text = "---\nstatus: stable\n---\n[guide](guide.md#start)"
         row = {"relations": [], "inline": [], "links": ["guide.md"]}

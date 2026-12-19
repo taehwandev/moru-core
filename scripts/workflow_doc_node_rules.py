@@ -195,40 +195,48 @@ def _snapshot_resolver(root, docs, texts, prepared, *, grouped=None):
     return resolve
 
 
+def graph_literals_match(text, row):
+    """Reject omitted or reordered references, including duplicate source occurrences."""
+    return (row["inline"] == INLINE_DOC_RE.findall(text)
+            and ("links" not in row or row["links"] == re.findall(r"\]\(([^)\s]+?\.md)(?:#[^)]*)?\)", text)))
+
+
+def _source_tokens_match(text, row):
+    if type(row) is not dict:
+        return False
+    candidate = row if "links" in row else {"links": [], **row}
+    return (_valid_graph_tokens(candidate) and graph_literals_match(text, row)
+            and [tuple(pair) for pair in row["relations"]] == frontmatter_relation_raw_refs(text))
+
+
 def _graph_batch(batch, indices):
     reply = NativeProbe.request("--workflow-query-probe", "guidance-node-validation", {
         "texts": [text for _, text in batch], "nodes": indices,
     })
-    if reply is None or set(reply) != {"rows", "nodes"}:
+    if type(reply) is not dict or set(reply) != {"rows", "nodes"}:
         return None
     rows, facts = reply["rows"], reply["nodes"]
-    if (type(rows) is not list or len(rows) != len(batch) or not all(map(_valid_graph_tokens, rows))
+    if (type(rows) is not list or len(rows) != len(batch)
+            or not all(_source_tokens_match(text, row) for (_, text), row in zip(batch, rows))
             or type(facts) is not list or len(facts) != len(indices)):
         return None
     for i, row in zip(indices, facts):
         text = batch[i][1]
         if type(row) is not list or len(row) != 3 or not _valid_anatomy(text, row[:2]):
             return None
-        offset, _, literals = row
-        if type(literals) is not list:
+        body, expected, _ = _node_contract(text, None)
+        if (row[0] != len(text) - len(body) or row[1] != expected
+                or row[2] != [raw for raw in INLINE_DOC_RE.findall(body) if "<" not in raw and "*" not in raw]):
             return None
-        for raw in literals:
-            if type(raw) is not str or not raw.endswith(".md") or "<" in raw or "*" in raw:
-                return None
-            start = text.find(f"`{raw}`", offset)
-            if start < 0:
-                return None
-            offset = start + len(raw) + 2
     return rows, facts
 
 
 def _probe_raw_document_refs(texts, nodes, markdown_refs):
     found, anatomy = {}, {}
-    # Long text already scanned by Markdown validation never enters the short
-    # reference probe. Reuse only this validation pass's exact document bytes.
+    # Remove exact validated inputs before packing the remaining graph requests.
     if markdown_refs:
         found.update((doc, markdown_refs[(doc, text)]) for doc, text in texts.items()
-                     if 8192 < len(text) <= 65536 and doc not in nodes and (doc, text) in markdown_refs)
+                     if 0 < len(text) <= 65536 and doc not in nodes and (doc, text) in markdown_refs)
         for doc, text in texts.items():
             if doc not in nodes:
                 continue
@@ -258,25 +266,17 @@ def _probe_raw_document_refs(texts, nodes, markdown_refs):
                     anatomy.update((batch[i][0], row) for i, row in zip(indices, facts))
                     continue
                 try_batch = False
-        # Reuse exact inputs only after preserving the original node dispatch.
-        if markdown_refs:
-            found.update((doc, markdown_refs[(doc, text)]) for doc, text in batch
-                         if doc not in nodes and (doc, text) in markdown_refs)
-            batch = [pair for pair in batch if pair[0] not in found]
-            if not batch:
-                continue
         reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
             "texts": [text for _, text in batch],
         })
-        if reply is None or set(reply) != {"rows"}:
+        if type(reply) is not dict or set(reply) != {"rows"}:
             continue
         rows = reply["rows"]
         if not isinstance(rows, list) or len(rows) != len(batch):
             continue
-        for (doc, _), row in zip(batch, rows):
-            # Old launchers omit links. Validate that shape but keep the omission for Python.
-            candidate = {"links": [], **row} if type(row) is dict and "links" not in row else row
-            if _valid_graph_tokens(candidate):
+        for (doc, text), row in zip(batch, rows):
+            # Legacy replies omit links. Preserve that omission for Python.
+            if _source_tokens_match(text, row):
                 found[doc] = row
     return found, anatomy
 
@@ -323,7 +323,7 @@ def _probe_node_anatomy(nodes, texts):
         reply = NativeProbe.request("--workflow-query-probe", "guidance-node-anatomy-batch", {
             "nodes": [text for _, text in batch],
         })
-        if reply is None or set(reply) != {"rows"}:
+        if type(reply) is not dict or set(reply) != {"rows"}:
             break
         rows = reply["rows"]
         if type(rows) is not list or len(rows) != len(batch):
