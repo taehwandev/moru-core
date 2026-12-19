@@ -134,6 +134,27 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(payload["evidence"], [False] * 8 + [True, False, False, True])
                 self.assertNotIn("private", str(payload).lower())
 
+    def test_offline_seo_guide_combines_table_schema_and_code_without_urls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "README.md").write_text(
+                "Private guide\n|---| 9 ٣ 42\n```json-ld\n```", encoding="utf-8")
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.resolve_profile(project=tmp)
+            defaults = self.mod.ARCHETYPES[expected["archetype"]]["defaults"]["verified_numbers"]
+            values = defaults + ["9", "٣", "42"]
+            selected = [values.index(n) for n in expected["verified_numbers"]]
+            reply = dict(primary=0, intro=0, evidence=[False, False], signals=[True, True, True, False],
+                         selected=selected)
+            for response in (reply, dict(reply, selected=[]), None):
+                with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", return_value=response) as send):
+                    self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                    send.assert_called_once()
+                    payload = send.call_args.args[-1]
+                    self.assertEqual(payload["url_masks"], [])
+                    self.assertEqual(payload["prefixes"], ".|``")
+                    self.assertNotIn("Private", str(payload))
+
     def test_markdown_numeric_table_uses_single_ranked_projection_or_local_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "README.md").write_text(

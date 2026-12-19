@@ -271,8 +271,15 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
     )
     selected = None
     use_layout = 0 < len(lines) <= 4096 and (len(candidates) == 1 or lines[0][0] in markup)
-    # Avoid a second projection for standalone number inventories.
-    use_layout = use_layout and bool(candidates or any(boundaries) or any(tests))
+    # URL-free guides can still carry executable examples and structured evidence.
+    # Leave standalone number inventories on the single ledger path.
+    pipe, rule, table, listing, schema, json_ld, fence, github = (
+        marker in lower for marker in ("|", "---", "<table", "<dl", "application/ld+json",
+                                       "json-ld", "```", "github.com/")
+    )
+    offline = not candidates and (llms or sitemap or schema or json_ld or fence or github)
+    use_layout = (use_layout and bool(candidates or any(boundaries) or any(tests))) or (
+        offline and 0 < len(lines) <= 4096)
     project_layout = len(candidates) <= 512 and (len(candidates) >= 2 or use_layout) and NativeProbe.available()
     batch = False
     if use_layout and project_layout:
@@ -294,9 +301,8 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
                 layout["ledger"] = {"defaults": base, "tokens": tokens}
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
             "version": 6 if layout else 4, "url_masks": masks, **layout,
-            "markers": ["|" in lower, "---" in lower, "<table" in lower, "<dl" in lower,
-                        nums is not None and len(nums) >= 3, llms, "application/ld+json" in lower, "json-ld" in lower,
-                        "```" in lower, sitemap, "github.com/" in lower],
+            "markers": [pipe, rule, table, listing, nums is not None and len(nums) >= 3,
+                        llms, schema, json_ld, fence, sitemap, github],
         })
         keys = {"primary", "signals", "intro", "evidence"} if layout else {"primary", "signals"}
         if batch:
@@ -329,11 +335,11 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
     if selected is None:
         selected = next((i for i, url in enumerate(candidates)
                          if not any(term in url for term in exclusions)), len(candidates))
-        has_table = ("|" in lower and "---" in lower) or "<table" in lower or "<dl" in lower
+        has_table = (pipe and rule) or table or listing
         numeric_table = has_table and len(nums) >= 3
-        has_llms_or_jsonld = llms or "application/ld+json" in lower or "json-ld" in lower
-        has_quickstart = "```" in lower or selected < len(candidates)
-        has_canonical_graph = sitemap or "github.com/" in lower
+        has_llms_or_jsonld = llms or schema or json_ld
+        has_quickstart = fence or selected < len(candidates)
+        has_canonical_graph = sitemap or github
     primary_url = candidates[selected].rstrip(".,;)") if selected < len(candidates) else defaults["url"]
     return {
         "benefit": lines[intro][:180] if intro < len(lines) else defaults["benefit"],
