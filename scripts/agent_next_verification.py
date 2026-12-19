@@ -46,6 +46,10 @@ def _check_selector_eligibility(
     selector = ".".join(parts)
     if len(selector) > MAX_SELECTOR_LENGTH or not all(part.isidentifier() for part in parts):
         return None, "invalid_selector_identifier"
+    return _bound_test_path(tests_dir, rel_under_tests, selector)
+
+
+def _bound_test_path(tests_dir: Path, rel_under_tests: tuple[str, ...], selector: str):
     if not tests_dir.is_dir():
         return None, "missing_or_deleted"
     resolved_tests = tests_dir.resolve()
@@ -54,8 +58,8 @@ def _check_selector_eligibility(
         return None, "missing_or_deleted"
     if not candidate.is_file() or not candidate.resolve().is_relative_to(resolved_tests):
         return None, "escapes_test_directory"
-    for end in range(1, len(parts)):
-        prefix = tests_dir.joinpath(*parts[:end])
+    for end in range(1, len(rel_under_tests)):
+        prefix = tests_dir.joinpath(*rel_under_tests[:end])
         if prefix.exists() and not prefix.resolve().is_relative_to(resolved_tests):
             return None, "escapes_test_directory"
         if prefix.with_suffix(".py").exists():
@@ -138,21 +142,7 @@ def discover_verification_targets(project: Path, paths: list[str], *, porcelain:
             count=len(compile_targets) - COMPILE_TARGET_LIMIT,
         )
 
-    commands: list[str] = []
-    if compile_batch:
-        quoted = " ".join(compile_arg_quote(target) for target in compile_batch)
-        commands.append(f"python3 -B -m py_compile {quoted}")
-    if matched_modules:
-        for idx in range(0, len(matched_modules), RUNNER_SELECTOR_LIMIT):
-            chunk = matched_modules[idx : idx + RUNNER_SELECTOR_LIMIT]
-            module_args = " ".join(shell_quote(mod) for mod in chunk)
-            commands.append(f"PYTHONPATH=tests:scripts python3 -B -m unittest {module_args}")
-    else:
-        for marker, cmd in _FRAMEWORK_MARKERS:
-            if (resolved / marker).is_file():
-                commands.append(cmd)
-                break
-
+    commands = _discovery_commands(resolved, compile_batch, matched_modules)
     if selectors:
         coverage_note = (
             "Selected tests cover only matched Python test targets; "
@@ -178,6 +168,25 @@ def discover_verification_targets(project: Path, paths: list[str], *, porcelain:
     }
 
 
+def _discovery_commands(resolved: Path, compile_batch: list[str], matched_modules: list[str]) -> list[str]:
+    commands: list[str] = []
+    if compile_batch:
+        quoted = " ".join(compile_arg_quote(target) for target in compile_batch)
+        commands.append(f"python3 -B -m py_compile {quoted}")
+    if matched_modules:
+        for idx in range(0, len(matched_modules), RUNNER_SELECTOR_LIMIT):
+            chunk = matched_modules[idx : idx + RUNNER_SELECTOR_LIMIT]
+            module_args = " ".join(shell_quote(mod) for mod in chunk)
+            commands.append(f"PYTHONPATH=tests:scripts python3 -B -m unittest {module_args}")
+    else:
+        for marker, cmd in _FRAMEWORK_MARKERS:
+            if (resolved / marker).is_file():
+                commands.append(cmd)
+                break
+
+    return commands
+
+
 def _discover_native_targets(project: Path, paths: list[str], porcelain: str | None) -> dict[str, Any] | None:
     if len(paths) > 512 or not NativeProbe.available():
         return None
@@ -187,7 +196,7 @@ def _discover_native_targets(project: Path, paths: list[str], porcelain: str | N
         native = NativeProbe.request("--completion-probe", "next-verification-advice", {
             "kind": "framework_fallback", "project": str(project), "paths": paths,
         })
-        return _validate_discovery_reply(native, paths)
+        return _validate_discovery_reply(native, paths, project)
     if not all(
         0 < len(path) <= 4096 and all(part not in ("", ".", "..") for part in path.split("/"))
         for path in paths
@@ -200,10 +209,10 @@ def _discover_native_targets(project: Path, paths: list[str], porcelain: str | N
     native = NativeProbe.request("--completion-probe", "next-verification-targets", {
         "project": str(project), **source,
     })
-    return _validate_discovery_reply(native, paths)
+    return _validate_discovery_reply(native, paths, project)
 
 
-def _validate_discovery_reply(native: Any, paths: list[str]) -> dict[str, Any] | None:
+def _validate_discovery_reply(native: Any, paths: list[str], project: Path) -> dict[str, Any] | None:
     string_lists = (
         "matched_test_modules", "test_selectors", "next_verify_batch",
         "remaining_test_selectors", "suggested_commands",
@@ -220,6 +229,32 @@ def _validate_discovery_reply(native: Any, paths: list[str]) -> dict[str, Any] |
     if (native["next_verify_batch"] != selectors[:RUNNER_SELECTOR_LIMIT]
             or native["remaining_test_selectors"] != selectors[RUNNER_SELECTOR_LIMIT:]
             or native["matched_test_modules"] != [f"tests.{selector}" for selector in selectors]):
+        return None
+    if selectors != sorted(set(selectors)):
+        return None
+    files = {Path(path) for path in paths if Path(path).suffix == ".py"}
+    candidates = set()
+    for rel in files:
+        if rel.parts[0] == "tests" and rel.name.startswith("test_"):
+            candidates.add(rel.parts[1:])
+        else:
+            stem = rel.stem.replace("-", "_")
+            candidates.update([(f"test_{stem}.py",), (f"test_support_{stem}.py",)])
+    for selector in selectors:
+        parts = selector.split(".")
+        target = (*parts[:-1], parts[-1] + ".py")
+        if (len(selector) > MAX_SELECTOR_LENGTH or not all(part.isidentifier() for part in parts)
+                or target not in candidates
+                or _bound_test_path(project / "tests", target, selector)[0] != selector):
+            return None
+        candidates.remove(target)
+    # A missing eligible selector could replace targeted tests with a framework command.
+    for target in candidates:
+        if (project / "tests").joinpath(*target).is_file() and _check_selector_eligibility(
+                project / "tests", target)[0]:
+            return None
+    compile_batch = sorted(rel.as_posix() for rel in files if (project / rel).is_file())[:COMPILE_TARGET_LIMIT]
+    if native["suggested_commands"] != _discovery_commands(project, compile_batch, native["matched_test_modules"]):
         return None
     return native
 

@@ -79,6 +79,28 @@ class AgentNextVerificationTests(unittest.TestCase):
             next_ver.discover_verification_targets(self.project, ["../outside.py"])
         probe.assert_called_once()
 
+    def test_native_advice_cannot_substitute_commands_or_unrelated_selectors(self):
+        (self.project / "tests/test_elsewhere.py").write_text("")
+        (self.project / "tests/test_target.py").write_text("")
+        (self.project / "package.json").write_text("{}")
+        (self.project / "Cargo.toml").write_text("")
+        (self.project / "-a'b.py").write_text("")
+        for paths in (["README.md"], ["target.py", "-a'b.py"]):
+            with patch.object(next_ver.NativeProbe, "available", return_value=False):
+                expected = next_ver.discover_verification_targets(self.project, paths)
+            wrong = dict(expected, test_selectors=["test_elsewhere"], next_verify_batch=["test_elsewhere"],
+                         matched_test_modules=["tests.test_elsewhere"])
+            wrong["suggested_commands"] = next_ver._discovery_commands(
+                self.project, ["-a'b.py"] if len(paths) > 1 else [], wrong["matched_test_modules"])
+            omitted = dict(expected, test_selectors=[], next_verify_batch=[], matched_test_modules=[],
+                           suggested_commands=next_ver._discovery_commands(
+                               self.project, ["-a'b.py"] if len(paths) > 1 else [], []))
+            for reply in (wrong, omitted, dict(expected, suggested_commands=["cargo test"]),
+                          dict(expected, suggested_commands=expected["suggested_commands"] + ["extra"])):
+                with patch.object(next_ver.NativeProbe, "available", return_value=True), patch.object(
+                        next_ver.NativeProbe, "request", return_value=reply):
+                    self.assertEqual(next_ver.discover_verification_targets(self.project, paths), expected)
+
     def test_more_than_ten_tests_are_not_silently_sliced(self) -> None:
         paths = []
         for idx in range(14):
