@@ -18,6 +18,18 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_false_forward_link_uses_reverse_lookup(self):
+        records = [{"id":"a","replaced_by":False}, {"id":"b","replaces":"a"}]
+        with patch.object(NativeProbe, "request", return_value={"indices":[1,0]}) as probe:
+            selected = NativeMemoryHistory.select("a", records)
+            self.assertEqual(records, probe.call_args.args[2]["records"])
+            self.assertEqual(source._history_reference("a", records),
+                             [source._history_fields(row) for row in selected])
+            for value in (True, 0, []):
+                records[0]["replaced_by"] = value
+                self.assertIsNone(NativeMemoryHistory.select("a", records))
+            probe.assert_called_once()
+
     def test_sparse_links_match_reference_and_preserve_explicit_null(self):
         records = [{"id":"a","body":"private"}, {"id":"b","replaces":"a","replaced_by":None}]
         with patch.object(NativeProbe, "request", return_value={"indices":[1,0]}) as probe:

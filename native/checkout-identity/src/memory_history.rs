@@ -34,7 +34,7 @@ impl MemoryHistory {
         }
         let record_id = object.get("record_id")?.as_str()?;
         let records = object.get("records")?.as_array()?;
-        let indices = Self::chain(records, record_id)?;
+        let indices = Self::chain(records, record_id, sparse)?;
         let mut projection = HashMap::new();
         if fields.is_some() {
             for &index in &indices {
@@ -99,7 +99,7 @@ impl MemoryHistory {
         let mut source = payload.get_mut("records")?.take();
         let records = source.as_array_mut()?;
         let fields = Self::field_names(payload.get("fields")?)?;
-        let indices = Self::chain(records, payload.get("record_id")?.as_str()?)?;
+        let indices = Self::chain(records, payload.get("record_id")?.as_str()?, false)?;
         // Resolve both directions before moving any links. Each position
         // occurs once even in a cycle, and field_names rejects repeated keys.
         let mut items = Vec::with_capacity(indices.len());
@@ -117,7 +117,7 @@ impl MemoryHistory {
         Some(packet)
     }
 
-    fn chain(records: &[Value], record_id: &str) -> Option<Vec<usize>> {
+    fn chain(records: &[Value], record_id: &str, sparse: bool) -> Option<Vec<usize>> {
         let mut ordered: Vec<Row<'_>> = Vec::with_capacity(records.len());
         let mut by_id: HashMap<&str, usize> = HashMap::new();
         for (index, item) in records.iter().enumerate() {
@@ -127,7 +127,11 @@ impl MemoryHistory {
                 following: None,
                 visited: false,
                 replaces: Self::link(&item["replaces"])?,
-                replaced_by: Self::link(&item["replaced_by"])?,
+                replaced_by: match &item["replaced_by"] {
+                    // A false forward link permits reverse lookup like Python's or.
+                    Value::Bool(false) if sparse => "",
+                    value => Self::link(value)?,
+                },
             };
             if let Some(&slot) = by_id.get(id) {
                 ordered[slot] = entry;

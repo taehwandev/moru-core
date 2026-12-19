@@ -21,6 +21,7 @@ class NativeMemoryHistory:
             if (type(record) is not dict or any(type(key) is not str for key in record)
                     or type(record.get("id")) is not str
                     or any(record.get(key) is not None and type(record[key]) is not str
+                           and not (key == "replaced_by" and record[key] is False)
                            for key in ("replaces", "replaced_by"))):
                 return None
             links.append({key: record[key] for key in ("id", "replaces", "replaced_by") if key in record})
