@@ -43,8 +43,42 @@ pub(super) fn resolve(payload: &Value) -> Option<Value> {
     let mut result = json!({"actions": actions});
     if let Some(order) = payload.get("order") {
         result["slots"] = json!(first_slots(order, &actions)?);
+    } else if let Some(rows) = payload.get("mixed") {
+        result["slots"] = json!(mixed_slots(rows, &actions)?);
     }
     Some(result)
+}
+
+// Deduplicate by opaque path after applying the action. A plain path
+// may name a reference that was already expanded from another skill.
+fn mixed_slots(rows: &Value, actions: &[&str]) -> Option<Vec<usize>> {
+    let rows = rows.as_array()?;
+    if rows.len() > MAX_ROWS / 2 {
+        return None;
+    }
+    let mut seen = vec![false; rows.len() * 2];
+    let mut slots = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let [skill, doc, reference] = row.as_array()?.as_slice() else {
+            return None;
+        };
+        let action = if skill.is_null() && reference.is_null() {
+            "entrypoint"
+        } else {
+            *actions.get(usize::try_from(skill.as_u64()?).ok()?)?
+        };
+        for (side, path) in [doc, reference].into_iter().enumerate() {
+            if (side == 0 && action == "reference") || (side == 1 && action == "entrypoint") {
+                continue;
+            }
+            let used = seen.get_mut(usize::try_from(path.as_u64()?).ok()?)?;
+            if !*used {
+                *used = true;
+                slots.push(index * 2 + side);
+            }
+        }
+    }
+    Some(slots)
 }
 
 // Each distinct admitted skill has one action. Preserve the offsets of its

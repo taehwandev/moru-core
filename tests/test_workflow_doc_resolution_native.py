@@ -41,14 +41,19 @@ class DocResolutionFixtureTests(unittest.TestCase):
             with patch.object(resolution, "is_pointer_entrypoint", side_effect=lambda _, p: p == pointer), patch.object(
                 resolution, "is_core_contract_entrypoint", side_effect=AssertionError("unexpected Python read")
             ), patch.object(resolution.NativeProbe, "request") as request:
-                request.side_effect = [{"actions": ["reference", "entrypoint", "both"]}, None]
-                self.assertEqual(resolution.resolve_guidance_docs(root, docs), expected)
-                self.assertEqual(request.call_count, 2)
-                self.assertEqual(request.call_args_list[0].args, (
-                    "--workflow-query-probe", "doc-guidance-batch",
-                    {"root": str(root), "paths": [None, core, full]},
-                ))
-                self.assertEqual(request.call_args.args[1], "doc-first-seen")
+                actions = ["reference", "entrypoint", "both"]
+                slots = [1, 2, 4, 6, 7, 8, 12]
+                for reply in ({"actions": actions}, {"actions": actions, "slots": slots}):
+                    request.reset_mock()
+                    request.return_value = reply
+                    self.assertEqual(resolution.resolve_guidance_docs(root, docs), expected)
+                    request.assert_called_once_with("--workflow-query-probe", "doc-guidance-batch", {
+                        "root": str(root), "paths": [None, core, full],
+                        "mixed": [[0, 0, 1], [None, 2, None], [1, 3, 4], [2, 5, 6],
+                                  [None, 7, None], [2, 5, 6], [None, 4, None]],
+                    })
+                for invalid in (slots[::-1], slots[:-1], [True, *slots[1:]], [*slots, 10]):
+                    self.assertIsNone(resolution._checked_mixed_slots(request.call_args.args[2]["mixed"], actions, invalid))
 
     def test_guidance_batch_invalid_replies_restore_full_python_selection(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -165,7 +170,7 @@ class DocResolutionFixtureTests(unittest.TestCase):
             with patch.object(resolution, "is_pointer_entrypoint", return_value=True), patch.object(
                 resolution.NativeProbe, "request"
             ) as request:
-                for reply in ({"ids": [1, 0]}, None, {"ids": [0, 0]}, {"ids": [True, 0]}, {"ids": [2, 0]}):
+                for reply in ({"ids": [1, 0]}, {"ids": [0, 1]}, None, {"ids": [0, 0]}, {"ids": [True, 0]}, {"ids": [2, 0]}):
                     with self.subTest(reply=reply):
                         request.reset_mock(return_value=True)
                         request.return_value = reply

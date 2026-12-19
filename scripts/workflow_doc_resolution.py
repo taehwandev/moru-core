@@ -164,7 +164,7 @@ def _first_seen_docs(docs: list[str]) -> list[str]:
             selected = reply["ids"]
             if (type(selected) is list and len(selected) == len(paths)
                     and all(type(index) is int and 0 <= index < len(paths) for index in selected)
-                    and len(set(selected)) == len(paths)):
+                    and selected == list(dict.fromkeys(ids[path] for path in docs))):
                 return [paths[index] for index in selected]
     return list(dict.fromkeys(docs))
 
@@ -321,7 +321,33 @@ def _checked_slots(plan, actions, slots) -> list[int] | None:
     return slots
 
 
-def _guidance_actions(root: Path, skills: dict[str, bool], plan=None) -> dict[str, str] | list[int]:
+def _mixed_order(skills, prepared):
+    if (not 2 <= len(skills) <= len(prepared) <= _MAX_PROBE_ROWS // 2
+            or len(skills) - sum(skills.values()) < 2):
+        return None
+    indices = {name: i for i, name in enumerate(skills)}
+    paths = {}
+    rows = []
+    for doc, reference in prepared:
+        rows.append([indices.get(doc) if reference is not None else None, paths.setdefault(doc, len(paths)),
+                     paths.setdefault(reference, len(paths)) if reference is not None else None])
+    return rows if len(paths) < len(rows) + sum(row[2] is not None for row in rows) else None
+
+
+def _checked_mixed_slots(rows, actions, slots):
+    if type(slots) is not list or any(type(slot) is not int for slot in slots):
+        return None
+    first = {}
+    for i, (skill, doc, reference) in enumerate(rows):
+        action = "entrypoint" if skill is None else actions[skill]
+        if action != "reference":
+            first.setdefault(doc, 2 * i)
+        if action != "entrypoint":
+            first.setdefault(reference, 2 * i + 1)
+    return slots if slots == list(first.values()) else None
+
+
+def _guidance_actions(root: Path, skills: dict[str, bool], plan=None, mixed=None) -> dict[str, str] | list[int]:
     # Keep reference admission and the corpus vote local. Only non-pointers
     # need a contract read, and one read alone does not warrant a batch.
     if not 2 <= len(skills) <= _MAX_PROBE_ROWS or not root.is_absolute():
@@ -332,8 +358,10 @@ def _guidance_actions(root: Path, skills: dict[str, bool], plan=None) -> dict[st
     payload = {"root": str(root), "paths": paths}
     if plan is not None:
         payload["order"] = plan[0]
+    elif mixed is not None:
+        payload["mixed"] = mixed
     reply = NativeProbe.request("--workflow-query-probe", "doc-guidance-batch", payload)
-    extended = plan is not None and type(reply) is dict and set(reply) == {"actions", "slots"}
+    extended = (plan is not None or mixed is not None) and type(reply) is dict and set(reply) == {"actions", "slots"}
     if not extended and (type(reply) is not dict or set(reply) != {"actions"}):
         return {}
     actions = reply["actions"]
@@ -344,7 +372,10 @@ def _guidance_actions(root: Path, skills: dict[str, bool], plan=None) -> dict[st
         if action not in allowed:
             return {}
     if extended:
-        slots = _checked_slots(plan, actions, reply["slots"])
+        if mixed is not None:
+            slots = _checked_mixed_slots(mixed, actions, reply["slots"])
+        else:
+            slots = _checked_slots(plan, actions, reply["slots"])
         return slots if slots is not None else {}
     return dict(zip(skills, actions))
 
@@ -378,7 +409,8 @@ def resolve_guidance_docs(root: Path, docs: list[str]) -> list[str]:
             pointers[doc] = is_pointer_entrypoint(root, doc)
 
     plan = _skill_order(root, pointers, prepared)
-    actions = _guidance_actions(root, pointers, plan)
+    mixed = _mixed_order(pointers, prepared) if plan is None else None
+    actions = _guidance_actions(root, pointers, plan, mixed)
     if isinstance(actions, list):
         return [prepared[slot // 2][slot % 2] for slot in actions]
     resolved: list[str] = []
@@ -397,7 +429,7 @@ def resolve_guidance_docs(root: Path, docs: list[str]) -> list[str]:
         if action != "entrypoint":
             resolved.append(reference)
     # An older launcher can return actions alone. Never replay a fused request.
-    return list(dict.fromkeys(resolved)) if plan is not None else _first_seen_docs(resolved)
+    return list(dict.fromkeys(resolved)) if plan is not None or mixed is not None else _first_seen_docs(resolved)
 
 
 def doc_size(root: Path, path: str) -> int:
