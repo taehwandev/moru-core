@@ -49,7 +49,13 @@ impl OverheadProcess {
                     if args[1] == "aggregate" {
                         Self::strict(&OverheadAggregate::aggregate(v["sessions"].as_array()?)?)
                     } else if args[1] == "analyze" {
-                        Self::strict(&OverheadAggregate::analyze(&v)?)
+                        let mut result = Self::strict(&OverheadAggregate::analyze(&v)?)?;
+                        if let Some(counters) = v.get("leaders") {
+                            result["leaders"] = crate::overhead_report::OverheadReport::leaders(
+                                &Self::strict(counters)?,
+                            )?;
+                        }
+                        Some(result)
                     } else {
                         crate::overhead_format::OverheadFormat::format(&v)
                     }

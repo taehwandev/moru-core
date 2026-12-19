@@ -115,14 +115,14 @@ class NativeOverheadReport:
         return result if NativeOverheadReport._aggregate(result, len(rows)) else None
 
     @staticmethod
-    def analyze(sessions, hooks):
+    def analyze(sessions, hooks, *, counters=None):
         rows = NativeOverheadReport._rows(sessions, core=True)
         if (rows is None or type(hooks) not in (dict, collections.defaultdict)
                 or any(type(k) is not str or type(v) is not list
                        or any(type(x) not in (int, float, type(None)) for x in v)
                        for k, v in hooks.items())):
             return None
-        result = NativeProbe.request("--overhead-probe", "analyze", {"sessions": rows, "hook_latency": hooks})
+        result, leaders = _request_analysis(rows, hooks, counters)
         if type(result) is not dict or set(result) != {
                 "all", "moru_core", "other_projects", "moru_hook_latency_ms_from_transcripts"}:
             return None
@@ -134,6 +134,8 @@ class NativeOverheadReport:
         if (type(latency) is not dict or set(latency) != set(hooks)
                 or any(not NativeOverheadReport._summary(v) for v in latency.values())):
             return None
+        if leaders is not None:
+            return {**result, "leaders": leaders}
         return result
 
     @staticmethod
@@ -153,12 +155,28 @@ class NativeOverheadReport:
         return result
 
 
+def _request_analysis(rows, hooks, counters):
+    payload = {"sessions": rows, "hook_latency": hooks}
+    if counters is not None and any(counters) and all(map(NativeOverheadReport._counter, counters)):
+        notes, denials = counters
+        payload["leaders"] = {"notes": dict(notes), "denials": dict(denials)}
+    result = NativeProbe.request("--overhead-probe", "analyze", payload)
+    if "leaders" in payload and type(result) is dict and "leaders" in result:
+        result = result.copy()
+        return result, _validated_leaders(result.pop("leaders"), notes, denials)
+    return result, None
+
+
 def native_report_leaders(notes, denials):
     if not (notes or denials) or not all(map(NativeOverheadReport._counter, (notes, denials))):
         return None
     result = NativeProbe.request("--overhead-probe", "leaders", {
         "notes": dict(notes), "denials": dict(denials),
     })
+    return _validated_leaders(result, notes, denials)
+
+
+def _validated_leaders(result, notes, denials):
     fields = {"top_policy_notes": notes, "top_hook_denials": denials}
     if type(result) is not dict or result.keys() != fields.keys():
         return None

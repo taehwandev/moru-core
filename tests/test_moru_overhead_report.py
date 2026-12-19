@@ -8,9 +8,11 @@ import math
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from moru_overhead_report import build_report, parse_args, render_markdown
+from moru_overhead_report import aggregate, build_report, parse_args, render_markdown
+from support.native_overhead_report import NativeProbe, NativeOverheadReport
 
 NOW = dt.datetime(2026, 10, 18, tzinfo=dt.timezone.utc)
 
@@ -49,6 +51,21 @@ class OverheadReportTests(unittest.TestCase):
             "--moru-root", "/w/moru-core", "--until", NOW.isoformat(), *extra,
         ])
         return build_report(args, NOW)
+
+    def test_batched_leaders_preserve_ties_and_decline_invalid_counts(self):
+        with patch.object(NativeProbe, "request", return_value=None):
+            empty = aggregate([])
+        base = dict.fromkeys(("all", "moru_core", "other_projects"), empty)
+        base["moru_hook_latency_ms_from_transcripts"] = {}
+        notes = {"z": 1, "a": 1}
+        leaders = {"top_policy_notes": [{"message": k, "count": 1} for k in notes],
+                   "top_hook_denials": []}
+        for extra in ({"leaders": leaders}, {}, {"leaders": {**leaders, "top_hook_denials": [False]}}):
+            with patch.object(NativeProbe, "request", return_value={**base, **extra}) as probe:
+                result = NativeOverheadReport.analyze([], {}, counters=(notes, {}))
+                probe.assert_called_once()
+                self.assertEqual(["z", "a"], list(probe.call_args.args[2]["leaders"]["notes"]))
+                self.assertEqual({**base, **extra} if extra.get("leaders") == leaders else base, result)
 
     def test_window_and_project_split(self) -> None:
         report = self._report("--days", "30")

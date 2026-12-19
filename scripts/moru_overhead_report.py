@@ -154,7 +154,9 @@ def build_report(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any]:
         raise SystemExit("--since/--until must be ISO timestamps")
     shared = new_shared_counters()
     sessions = collect_sessions(args, roots, since, until, shared)
-    analysis = NativeOverheadReport.analyze(sessions, shared["hook_latency"])
+    counters = (shared["notes"], shared["denials"])
+    analysis = NativeOverheadReport.analyze(sessions, shared["hook_latency"], counters=counters)
+    leaders = analysis.pop("leaders", None) if analysis is not None else None
     if analysis is None:
         analysis = {
             "all": aggregate(sessions),
@@ -164,7 +166,8 @@ def build_report(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any]:
                 key: summarize(values) for key, values in sorted(shared["hook_latency"].items())},
         }
     timings = read_timings(args.timings)
-    leaders = native_report_leaders(shared["notes"], shared["denials"])
+    if leaders is None:
+        leaders = native_report_leaders(*counters)
     if leaders is None:
         leaders = {
             "top_policy_notes": [{"count": c, "message": m} for m, c in shared["notes"].most_common(5)],
