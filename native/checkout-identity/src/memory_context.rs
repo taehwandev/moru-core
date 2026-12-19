@@ -14,7 +14,9 @@ impl MemoryContext {
         let object = payload.as_object()?;
         let render = object.contains_key("render");
         let evidence = object.contains_key("evidence");
-        if object.len() != 6 + usize::from(render) + usize::from(evidence)
+        let indexed = object.contains_key("indexed");
+        if object.len() != 6 + usize::from(render) + usize::from(evidence) + usize::from(indexed)
+            || (indexed && (!evidence || !object.get("indexed")?.as_bool()?))
             || (evidence && (!render || !object.get("evidence")?.as_bool()?))
             || (render && !object.get("render")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
@@ -55,6 +57,11 @@ impl MemoryContext {
                         return Some(Self::lines(prefix));
                     }
                 }
+            }
+            // Preloaded callers already own every row and predecessor.
+            // Return positions so duplicate ids retain their original evidence.
+            if indexed {
+                return Some(json!({"indices": indices}));
             }
             let by_id = records
                 .iter()

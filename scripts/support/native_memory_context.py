@@ -40,28 +40,10 @@ class NativeMemoryContext:
             return result
         if type(result) is not dict or set(result) != {"lines"}:
             return None
-        lines = result["lines"]
-        if type(lines) is not list or len(lines) > limits["items"]:
-            return None
-        remaining = limits["chars"]
-        for line in lines:
-            if type(line) is not str or not line.startswith("- ") or len(line) - 2 > remaining:
-                return None
-            remaining -= len(line) - 2
-            try:
-                item = json.loads(line[2:])
-            except (ValueError, RecursionError):
-                return None
-            if (type(item) is not dict or any(k not in item for k in _REQUIRED)
-                    or list(item) != [k for k in (*_REQUIRED, *_OPTIONAL, "previously") if k in item]
-                    or any(type(v) is not str for v in item.values())
-                    or len(item.get("previously", "")) > limits["previous"]
-                    or json.dumps(item, ensure_ascii=False) != line[2:]):
-                return None
-        return lines
+        return _checked_lines(result["lines"], limits)
 
     @staticmethod
-    def render(scope, today, records, request, summary, paths, limits):
+    def render(scope, today, records, request, summary, paths, limits, *, valid_files=None):
         if (type(scope) is not str or re.fullmatch(r"[a-z][a-z0-9_-]{1,40}", scope) is None
                 or type(today) is not date or type(records) is not list
                 or type(request) is not str or type(summary) is not str
@@ -76,9 +58,12 @@ class NativeMemoryContext:
             if (type(row) is not dict
                     or any(type(row.get(k)) is not str for k in (*_REQUIRED, "status", "scope"))
                     or any(k in row and type(row[k]) is not str for k in _OPTIONAL)
-                    or ("source_files" in row and (type(row["source_files"]) is not list or row["source_files"]))):
+                    or ("source_files" in row and type(row["source_files"]) is not list)):
                 return None, False
         if not NativeMemory._ordinary(records):
+            return None, False
+        sourced = [row for row in records if row.get("source_files")]
+        if sourced and (valid_files is None or any(not valid_files(row["source_files"]) for row in sourced)):
             return None, False
         if not records:
             return [], False
@@ -88,9 +73,12 @@ class NativeMemoryContext:
             result = NativeProbe.request("--memory-probe", "recall-context", {
                 "unicode": unicodedata.unidata_version, "scope": scope, "today": today.isoformat(),
                 "records": records, "context": " ".join((request, summary, *map(str, paths))),
-                "limits": limits, "render": True})
+                "limits": limits, "render": True,
+                **({"evidence": True, "indexed": True} if sourced else {})})
         except (OSError, ValueError, RuntimeError):
             return None, True
+        if sourced:
+            return _indexed_context(result, records, limits), True
         if type(result) is dict and set(result) == {"lines"}:
             lines = result["lines"]
             if (type(lines) is list and len(lines) <= limits["items"]
@@ -118,3 +106,42 @@ class NativeMemoryContext:
                 return None, True
             lines.append("- " + payload)
         return lines, True
+
+
+def _indexed_context(packet, records, limits):
+    if type(packet) is not dict:
+        return None
+    if set(packet) == {"indices"}:
+        indices = packet["indices"]
+        if (type(indices) is list and indices
+                and all(type(i) is int and 0 <= i < len(records) for i in indices)
+                and len(set(indices)) == len(indices)):
+            return {"selected": [records[i] for i in indices]}
+        return None
+    if set(packet) != {"lines"}:
+        return None
+    plain = {row["id"] for row in records if not row.get("source_files")}
+    plain.difference_update(row["id"] for row in records if row.get("source_files"))
+    return _checked_lines(packet["lines"], limits, plain)
+
+
+def _checked_lines(lines, limits, plain=None):
+    if type(lines) is not list or len(lines) > limits["items"]:
+        return None
+    remaining = limits["chars"]
+    for line in lines:
+        if type(line) is not str or not line.startswith("- ") or len(line) - 2 > remaining:
+            return None
+        remaining -= len(line) - 2
+        try:
+            item = json.loads(line[2:])
+        except (ValueError, RecursionError):
+            return None
+        if (type(item) is not dict or any(k not in item for k in _REQUIRED)
+                or list(item) != [k for k in (*_REQUIRED, *_OPTIONAL, "previously") if k in item]
+                or any(type(v) is not str for v in item.values())
+                or (plain is not None and item["id"] not in plain)
+                or len(item.get("previously", "")) > limits["previous"]
+                or json.dumps(item, ensure_ascii=False) != line[2:]):
+            return None
+    return lines

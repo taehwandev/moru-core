@@ -415,6 +415,26 @@ class ProjectMemoryTests(unittest.TestCase):
                         return_value={"selected": [bad], "previous": {}}):
             self.assertEqual(recall_lines(self.project, "task"), expected)
 
+    def test_preloaded_evidence_reuses_indices_and_declines_crossed_source_lines(self):
+        from support.native_probe_transport import NativeProbe
+        self.tracked_source()
+        record = self.candidate("evidence", source_paths=("src/queue.py",))
+        records = [record]
+        expected = agent_project_memory._recall_lines_reference(self.project, "task", records=records)
+        plain = {key: record[key] for key in ("id", "body", "source", "review_on")}
+        with mock.patch.object(NativeProbe, "available", return_value=True), \
+                mock.patch.object(NativeProbe, "request", return_value={"indices": [0]}) as probe, \
+                mock.patch("support.native_memory_status.NativeMemoryStatus.evaluate", return_value=None), \
+                mock.patch("agent_project_memory._source_blob", return_value=record["source_files"][0]["blob"]):
+            with mock.patch.object(agent_project_memory, "_recall_reference", side_effect=AssertionError("replay")):
+                self.assertEqual(recall_lines(self.project, "task", records=records), expected)
+            probe.assert_called_once()
+            self.assertIs(probe.call_args.args[2]["indexed"], True)
+            for bad in ({"indices": [0, 0]}, {"indices": [True]}, {"indices": [1]},
+                        {"lines": ["- " + json.dumps(plain)]}, None):
+                probe.return_value = bad
+                self.assertEqual(recall_lines(self.project, "task", records=records), expected)
+
     def test_one_recall_hashes_each_source_file_once(self) -> None:
         files = tuple(f"src/f{number}.py" for number in range(4))
         for path in files:

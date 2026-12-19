@@ -12,6 +12,28 @@ fn payload(records: Value) -> Value {
 }
 
 #[test]
+fn preloaded_evidence_hands_off_only_ranked_positions() {
+    let mut sourced = row("a", "same");
+    sourced["source_files"] = json!([{"path":"src/a.rs","blob":"a".repeat(40)}]);
+    let mut request = payload(json!([row("z", "other"), sourced, row("a", "same")]));
+    request["render"] = json!(true);
+    request["indexed"] = json!(true);
+    assert!(MemoryContext::evaluate(&request).is_none());
+    request["evidence"] = json!(true);
+    assert_eq!(
+        MemoryContext::evaluate(&request),
+        Some(json!({"indices":[1,2,0]}))
+    );
+    request["context"] = json!("other");
+    assert!(MemoryContext::evaluate(&request)
+        .unwrap()
+        .get("lines")
+        .is_some());
+    request["indexed"] = json!(false);
+    assert!(MemoryContext::evaluate(&request).is_none());
+}
+
+#[test]
 fn projected_key_order_and_last_duplicate_predecessor_match_python() {
     let mut first = row("old", "first");
     first["status"] = json!("retired");
