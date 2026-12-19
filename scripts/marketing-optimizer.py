@@ -209,8 +209,8 @@ def _validate_copy_batch(variants, allowed_numbers):
     claims = [numbers for _, numbers in evidence]
     rejected = None
     # Only numeric tokens from the extraction regex cross the boundary.
-    if any(claims) and all(
-        len(row) <= 64 and all(len(n) <= 32 for n in row) for row in claims
+    if 0 < sum(map(len, claims)) <= 4096 and all(
+        len(n) <= 32 for row in claims for n in row
     ):
         reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", {
             "claims": claims, "verified": list(allowed_numbers),

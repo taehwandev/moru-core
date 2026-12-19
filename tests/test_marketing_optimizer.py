@@ -268,7 +268,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
                 probe.assert_called_once()
 
-    def test_optimize_claims_defer_legacy_unicode_and_over_limit_batches(self):
+    def test_optimize_claims_fallback_for_legacy_unicode_and_long_rows(self):
         prof = self.mod.resolve_profile(archetype="saas", benefit="Grow ٤٢")
         with patch.object(self.mod.NativeProbe, "request", return_value=None) as probe:
             result = self.mod.generate_candidate_variants(prof, "headline", "example-model")
@@ -278,7 +278,24 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             prof["benefit"] = " ".join(["42"] * 65)
             result = self.mod.generate_candidate_variants(prof, "headline", "example-model")
             self.assertEqual(result["results"][0]["issues"], ["unverified_number:42"] * 65)
-        probe.assert_not_called()
+        probe.assert_called_once()
+
+    def test_copy_shared_budget_preserves_positions_and_fallback(self):
+        row = {"headline": "42 " * 1024, "subhead": "42 " * 1024, "cta": "Try"}
+        tail = {"headline": "7 " * 2047 + "٤٢", "cta": "Try"}
+        variants = [row, tail]
+        allowed = ["42", "7"]
+        expected = [self.mod.validate_copy_variant(v, allowed) for v in variants]
+        with patch.object(self.mod.NativeProbe, "request", return_value={"rejected": [[], [2047]]}) as probe:
+            self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
+            probe.assert_called_once()
+            probe.return_value = {"rejected": [[], [2048]]}
+            self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
+            probe.reset_mock()
+            extra = {"headline": "9", "cta": "Try"}
+            self.assertEqual(self.mod._validate_copy_batch(variants + [extra], allowed),
+                             expected + [self.mod.validate_copy_variant(extra, allowed)])
+            probe.assert_not_called()
 
     def test_keywords_cli_batches_template_filters_and_keeps_utm_rendering(self):
         args = ["keywords", "--archetype", "ecommerce", "--name", "Desk Craft",

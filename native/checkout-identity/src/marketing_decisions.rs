@@ -164,11 +164,11 @@ fn copy_claims(payload: &Value) -> Option<Value> {
         .map(number_token)
         .collect::<Option<HashSet<_>>>()?;
     let mut rejected = Vec::with_capacity(claims.len());
+    // Share the existing 64 x 64 token budget across uneven rows.
+    let mut remaining = 4096usize;
     for row in claims {
         let row = row.as_array()?;
-        if row.len() > 64 {
-            return None;
-        }
+        remaining = remaining.checked_sub(row.len())?;
         let mut indices = Vec::new();
         for (index, value) in row.iter().enumerate() {
             if !verified.contains(grouped_claim(value)?.as_str()) {
@@ -343,7 +343,11 @@ mod tests {
             None
         );
         assert_eq!(
-            copy_claims(&json!({"claims": [vec!["5"; 65]], "verified": []})),
+            copy_claims(&json!({"claims": [vec!["5"; 4095], ["6"]], "verified": ["5"]})),
+            Some(json!({"rejected": [[], [0]]}))
+        );
+        assert_eq!(
+            copy_claims(&json!({"claims": [vec!["5"; 4096], ["6"]], "verified": []})),
             None
         );
     }
