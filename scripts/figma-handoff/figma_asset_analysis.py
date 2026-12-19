@@ -71,7 +71,7 @@ def _build_asset_inventory(candidates: list[dict[str, Any]]) -> list[dict[str, A
         # Geometry, export settings and render ancestors do not affect grouping.
         payload = [{key: row[key] for key in _INVENTORY_FIELDS if key in row} for row in candidates]
         assets = _native_assets("figma-asset-inventory", payload)
-        if assets is not None:
+        if assets is not None and _matches_inventory(candidates, assets):
             return assets
     return _build_asset_inventory_reference(candidates)
 
@@ -194,12 +194,20 @@ def _matches_inventory(candidates, inventory):
             ids.append(candidate["id"])
     if len(groups) != len(inventory):
         return False
+    previous = None
     for row in inventory:
+        if (type(row.get("name")) is not str or type(row.get("type")) is not str
+                or type(row.get("nameUnclear")) is not bool):
+            return False
         key = row.get("dedupKey")
         if type(key) is not str or key not in groups or row.get("nodeIds") != groups[key]:
             return False
         if type(row.get("usageCount")) is not int or row["usageCount"] != len(groups.pop(key)):
             return False
+        rank = (-row["usageCount"], key)
+        if previous is not None and rank <= previous:
+            return False
+        previous = rank
     return True
 
 

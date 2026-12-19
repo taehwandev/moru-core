@@ -75,6 +75,21 @@ def _valid_v4_summary() -> dict:
 
 
 class FigmaValidatorShapeTests(unittest.TestCase):
+    def test_inventory_requires_display_fields_and_frequency_then_key_order(self):
+        from unittest.mock import patch
+        import figma_asset_analysis as assets
+
+        candidates = [{"id": str(i), "dedupKey": key, "name": "Save", "type": "VECTOR"}
+                      for i, key in enumerate(["b", "a", "c", "c"])]
+        groups = assets._build_asset_inventory_reference(candidates)
+        self.assertEqual(["c", "a", "b"], [group["dedupKey"] for group in groups])
+        malformed = [groups[::-1], [groups[0], groups[2], groups[1]]]
+        for field in ("name", "type", "nameUnclear"):
+            malformed.append([{k: v for k, v in groups[0].items() if k != field}, *groups[1:]])
+        for rows in malformed:
+            with patch.object(assets, "_probe", return_value={"assets_json": json.dumps(rows)}):
+                self.assertEqual(groups, assets.AssetAnalysis.build_asset_inventory(candidates))
+
     def test_inventory_receipt_keeps_candidates_on_partial_decline(self):
         from unittest.mock import patch
         import figma_asset_analysis as assets
@@ -93,7 +108,6 @@ class FigmaValidatorShapeTests(unittest.TestCase):
                     self.assertEqual((candidates, groups),
                                      figma_summary._asset_candidates_with_fallback([icon], {"1:1": icon}))
                     self.assertEqual(1 if inventory == groups else 2, probe.call_count)
-
 
     def test_non_object_summary_returns_violation_and_safe_coverage(self) -> None:
         self.assertEqual(validate_summary([]), ["summary is not an object"])
