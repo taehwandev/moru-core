@@ -21,6 +21,19 @@ from native_launcher_support import copied_build_root
 from test_figma_validate import _valid_summary, _valid_v4_summary
 
 
+class LoadedFigmaReceipt(unittest.TestCase):
+    def test_loaded_status(self):
+        import figma_validate
+        for code in (0, 1):
+            with patch.object(figma_validate, "_probe", return_value={"code": code, "report": "report"}) as probe:
+                self.assertEqual(("report", code), figma_validate._native_loaded_report({}))
+                self.assertEqual(("figma-validate-loaded", {}), probe.call_args.args[:2])
+        for receipt in (None, {"code": True, "report": "bad"}, {"code": 2, "report": "bad"},
+                        {"code": 0, "report": None}, {"report": "old", "problems": []}):
+            with patch.object(figma_validate, "_probe", return_value=receipt):
+                self.assertIsNone(figma_validate._native_loaded_report({}))
+
+
 class NativeFigmaValidate(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="native-figma-")
@@ -1362,7 +1375,7 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
             self.assertEqual(result(reference), result(actual))
             probes = [f"figma-validate-cli {probe_status}"]
             if probe_status == 125:
-                probes.append("figma-smoke-analysis 125")
+                probes.append("figma-validate-cli 125")
             self.assertEqual(probes, log.read_text().splitlines())
             self.assertEqual(original_input, self.summary.read_bytes())
 

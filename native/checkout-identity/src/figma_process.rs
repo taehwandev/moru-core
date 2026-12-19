@@ -475,6 +475,11 @@ impl FigmaProcess {
         request: &serde_json::Value,
         root: &std::path::Path,
     ) -> Option<serde_json::Value> {
+        if request.get("text").is_some() {
+            let text = Self::bound_input(request, root, "text")?;
+            let (report, code) = Self::validation_report(&PythonJson::parse(text)?)?;
+            return Self::receipt(serde_json::json!({"report": report, "code": code}));
+        }
         let path = Self::bound_input(request, root, "path")?;
         if !std::path::Path::new(path).is_file() {
             return None;
@@ -534,16 +539,21 @@ impl FigmaProcess {
             Some(summary) => summary,
             None => return Some(Self::read_error(PythonJson::error(&text)?)),
         };
-        let problems = FigmaValidation::validate(&summary)?;
-        let coverage = FigmaCoverage::compute(&summary)?;
-        let mut output = FigmaReport::render(&coverage, &problems)?;
+        let (mut output, code) = Self::validation_report(&summary)?;
         // Python print(format_report(...)) adds a second final newline.
         output.push('\n');
         Some(Outcome {
-            code: if problems.is_empty() { 0 } else { 1 },
+            code,
             stdout: output,
             stderr: String::new(),
         })
+    }
+
+    fn validation_report(summary: &Value) -> Option<(String, i32)> {
+        let problems = FigmaValidation::validate(summary)?;
+        let coverage = FigmaCoverage::compute(summary)?;
+        let report = FigmaReport::render(&coverage, &problems)?;
+        Some((report, if problems.is_empty() { 0 } else { 1 }))
     }
 
     fn read_error(error: String) -> Outcome {

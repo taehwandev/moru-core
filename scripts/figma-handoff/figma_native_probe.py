@@ -108,6 +108,12 @@ def request(operation, value, source_file):
         if text is None:
             return None
         payload = {"text": text}
+    elif operation == "figma-validate-loaded":
+        text = _summary_text(value)
+        if text is None:
+            return None
+        operation = "figma-validate-cli"
+        payload = {"text": text}
     elif operation == "figma-validate-cli":
         payload = {"path": value}
     else:

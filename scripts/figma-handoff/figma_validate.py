@@ -25,18 +25,12 @@ def _native_report(path: str) -> dict | None:
 def _native_loaded_report(summary: object) -> tuple[str, int] | None:
     if _probe is None:
         return None
-    # The file probe deliberately leaves streams unread and bounds regular
-    # file reads. Once Python has loaded the input, the existing summary probe
-    # can validate and render it without reopening the original path.
-    result = _probe("figma-smoke-analysis", summary, __file__)
-    if type(result) is not dict:
+    result = _probe("figma-validate-loaded", summary, __file__)
+    if (type(result) is not dict or set(result) != {"report", "code"}
+            or type(result["report"]) is not str
+            or type(result["code"]) is not int or result["code"] not in (0, 1)):
         return None
-    problems = result.get("problems")
-    report = result.get("report")
-    if (type(problems) is not list or any(type(item) is not str for item in problems)
-            or type(report) is not str):
-        return None
-    return report, int(bool(problems))
+    return result["report"], result["code"]
 
 
 def main(argv: list[str]) -> int:
