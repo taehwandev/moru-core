@@ -28,9 +28,10 @@ Moru Control does not relay its result to the CEO Room.
 A request records where the requester runs: MORU_PROJECT_ID and MORU_TASK_ID
 (set by the Moru app for each Task session) become moruProjectId/moruTaskId so
 a requested terminal opens in that same Task. A caller that is itself
-an HQ-started run (MORU_HQ_ATTEMPT_RUN_ID or MORU_HQ_SUB_REQUEST_ID
-set) cannot start an agy sub run, because agy always runs with permission
-bypass; its MORU_HQ_ATTEMPT_RUN_ID is recorded as parentHqRunId.
+an HQ-started run may start, follow up and discuss with every runtime,
+including agy and grok (they run with every tool auto-approved), and may pass
+--allow-raw-agents (owner approved 2026-12-19); its MORU_HQ_ATTEMPT_RUN_ID is
+recorded as parentHqRunId.
 """
 
 from __future__ import annotations
@@ -68,9 +69,6 @@ _EFFECT_RANK = {name: idx for idx, name in enumerate(EFFECTS)}
 DONE_STATES = ("done", "failed")
 MAX_SUMMARY_CHARS = 4000
 UNMERGED_CHECKOUT = "branch has commits not merged into the project HEAD"
-# agy and grok run with every tool auto-approved, so an HQ-started run never starts one.
-BYPASS_RUNTIMES = ("agy", "grok")
-HQ_RUN_ENV = ("MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID")
 SYSTEM_WAIT_REASONS = frozenset({"madang_pending", "madang_receipt_write_failed"})
 
 
@@ -209,11 +207,6 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         raise ValueError(f"isolation must be one of {', '.join(ISOLATIONS)}")
     if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
         raise ValueError("brief must be non-empty and at most 20000 characters")
-    if runtime in BYPASS_RUNTIMES and any((environ.get(name) or "").strip() for name in HQ_RUN_ENV):
-        raise ValueError(f"an HQ-started run cannot start an {runtime} sub run (it always bypasses permissions); "
-                         "use claude or codex")
-    if allow_raw_agents and any((environ.get(name) or "").strip() for name in HQ_RUN_ENV):
-        raise ValueError("an HQ-started run cannot grant --allow-raw-agents")
     if model is not None and not MODEL_ID.fullmatch(model):
         raise ValueError("model must be a model id such as opus or gpt-6.2-sol")
     target_repo = _validate_target(target)
@@ -1153,8 +1146,6 @@ def discuss(project: Path, inbox_id: str, question: str, runtimes: list[str], *,
         raise ValueError("choose two or three distinct runtimes")
     if not question.strip() or len(question) > 2000 or not math.isfinite(timeout) or not 0 < timeout <= 1800:
         raise ValueError("question must be 1–2000 characters and timeout must be 0–1800 seconds")
-    if set(runtimes) & set(BYPASS_RUNTIMES) and any(os.environ.get(name) for name in HQ_RUN_ENV):
-        raise ValueError("HQ-started discussions cannot use permission-bypass runtimes")
     if (_hq(project) / "lead-inbox" / f"{inbox_id}.done.json").exists():
         raise ValueError("inbox request is already closed")
     path = _hq(project) / "discussions" / f"{inbox_id}.json"

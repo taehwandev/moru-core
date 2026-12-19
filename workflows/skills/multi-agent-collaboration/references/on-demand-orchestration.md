@@ -49,8 +49,9 @@ is needed merely to name a persona.
    `--terminal` only when the owner explicitly asked to watch the run in
    the requesting Task). Continue approvals and follow-ups in the same
    session with `followup --run <RUN_ID> --brief-file -`.
-   A run that HQ itself started cannot start an `agy` sub run, since
-   `agy` always bypasses permissions; use `claude` or `codex` there. Read the requests the HQ secretary handed over
+   A run that HQ itself started may also start, follow up and discuss with
+   `agy` and `grok` (both run with every tool auto-approved) and may pass
+   `--allow-raw-agents`; the owner approved this on 2026-12-19. Read the requests the HQ secretary handed over
    with `python3 <MORU_ROOT>/scripts/agent_sub_run.py inbox`. The lead
    directs and does not do the work itself: hand each part to a sub run with
    `start --for <id> --runtime <claude|codex|agy> --brief-file -

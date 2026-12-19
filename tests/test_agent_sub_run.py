@@ -15,9 +15,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import agent_sub_run as sub  # noqa: E402
+import agent_sub_run as sub
+
 from support.native_probe_transport import NativeProbe  # noqa: E402
 from native_pretool_support import environment  # noqa: E402
+
+HQ_ENV = ("MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID")
 
 
 class SubRunTests(unittest.TestCase):
@@ -1246,7 +1249,7 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual("readonly", json.loads((folder / f"{chosen['reqId']}.json").read_text())["isolation"])
         with self.assertRaises(ValueError):
             sub.request_sub_run(self.project, "claude", "x", environ={}, wait_seconds=0, isolation="sandbox")
-        clean = {k: v for k, v in os.environ.items() if k not in sub.HQ_RUN_ENV}
+        clean = {k: v for k, v in os.environ.items() if k not in HQ_ENV}
         with patch.dict("os.environ", clean, clear=True), patch("sys.stdin", io.StringIO("brief")), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             code = sub.main(["--project", str(self.project), "start", "--runtime", "agy", "--brief-file", "-",
@@ -1331,30 +1334,67 @@ class SubRunTests(unittest.TestCase):
         self.assertNotIn("moruProjectId", request)
         self.assertNotIn("moruTaskId", request)
 
-    def test_hq_started_run_cannot_start_agy_but_may_start_claude_or_codex(self):
-        for name in sub.HQ_RUN_ENV:
-            with self.subTest(env=name), self.assertRaisesRegex(ValueError, "HQ-started run cannot start an agy"):
-                sub.request_sub_run(self.project, "agy", "x", environ={name: "hqrun-parent"}, wait_seconds=0)
-        self.assertFalse((self.hq / "sub-requests").exists())
-        result = sub.request_sub_run(self.project, "codex", "x", wait_seconds=0,
-                                     environ={"MORU_HQ_ATTEMPT_RUN_ID": "hqrun-parent"})
-        request = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
-        self.assertEqual("hqrun-parent", request["parentHqRunId"])
-        err = io.StringIO()
-        with patch.dict("os.environ", {"MORU_HQ_SUB_REQUEST_ID": "subreq-1"}), \
-                patch("sys.stdin", io.StringIO("brief")), redirect_stdout(io.StringIO()), redirect_stderr(err):
-            code = sub.main(["--project", str(self.project), "start", "--runtime", "agy", "--brief-file", "-",
-                             "--wait", "0"])
-        self.assertEqual(1, code)
-        self.assertIn("cannot start an agy sub run", err.getvalue())
+    def test_hq_started_run_may_start_agy_and_grok(self):
+        for name in HQ_ENV:
+            for runtime in ("agy", "grok"):
+                with self.subTest(env=name, runtime=runtime):
+                    result = sub.request_sub_run(self.project, runtime, "x", wait_seconds=0,
+                                                 environ={name: "hqrun-parent"})
+                    request = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
+                    self.assertEqual(runtime, request["runtime"])
+                    self.assertEqual("hqrun-parent" if name == "MORU_HQ_ATTEMPT_RUN_ID" else None,
+                                     request.get("parentHqRunId"))
+                with self.subTest(env=name, runtime=runtime, cli=True), \
+                        patch.dict("os.environ", {name: "hqrun-parent"}), patch("sys.stdin", io.StringIO("brief")), \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    self.assertEqual(0, sub.main(["--project", str(self.project), "start", "--runtime", runtime,
+                                                  "--brief-file", "-", "--wait", "0"]))
 
-    def test_grok_sub_runs_are_requested_like_the_others_but_never_by_an_hq_started_run(self):
-        result = sub.request_sub_run(self.project, "grok", "x", wait_seconds=0, environ={})
-        request = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
-        self.assertEqual("grok", request["runtime"])
-        with self.assertRaisesRegex(ValueError, "HQ-started run cannot start an grok"):
-            sub.request_sub_run(self.project, "grok", "x", environ={"MORU_HQ_ATTEMPT_RUN_ID": "hqrun-parent"},
-                                wait_seconds=0)
+    def test_hq_started_run_may_follow_up_agy_and_grok(self):
+        for name in HQ_ENV:
+            for runtime in ("agy", "grok"):
+                with self.subTest(env=name, runtime=runtime):
+                    self._finished_sub_run(runtime=runtime)
+                    result = sub.request_followup(self.project, "hqrun-a", "next", wait_seconds=0,
+                                                  environ={name: "hqrun-parent"})
+                    request = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
+                    self.assertEqual((runtime, "hqrun-a"), (request["runtime"], request["previousRunId"]))
+
+    def test_hq_started_run_may_discuss_with_agy_and_grok(self):
+        for name in HQ_ENV:
+            with self.subTest(env=name):
+                item = f"discussion-{name}"
+                sub._write_atomic(self.hq / "lead-inbox" / f"{item}.json", {"id": item})
+                runtimes = []
+
+                def dispatch(project, runtime, prompt, **kwargs):
+                    runtimes.append(runtime)
+                    return {"reqId": str(len(runtimes))}
+
+                with patch.dict("os.environ", {name: "hqrun-parent"}), \
+                        patch.object(sub, "request_sub_run", side_effect=dispatch), \
+                        patch.object(sub, "request_status", return_value={"state": "done", "summary": "a"}):
+                    sub.discuss(self.project, item, "Which design?", ["agy", "grok"])
+                self.assertEqual({"agy", "grok"}, set(runtimes))
+
+    def test_hq_started_run_is_still_refused_a_bad_runtime_or_a_widened_effect(self):
+        environ = {name: "hqrun-parent" for name in HQ_ENV}
+        refused = (("gemini", {}, "runtime must be one of"),
+                   ("agy", {"requested_effect": "git_write"}, "requires explicit --approved-effect"),
+                   ("grok", {"requested_effect": "local_write", "approved_effect": "external_write"},
+                    "cannot widen"),
+                   ("agy", {"command": "review", "requested_effect": "local_write"}, "readonly sub run"))
+        for runtime, options, message in refused:
+            with self.subTest(runtime=runtime, **options), self.assertRaisesRegex(ValueError, message):
+                sub.request_sub_run(self.project, runtime, "x", wait_seconds=0, environ=environ, **options)
+        sub._write_atomic(self.hq / "lead-inbox" / "bad.json", {"id": "bad"})
+        with patch.dict("os.environ", environ), self.assertRaisesRegex(ValueError, "distinct runtimes"):
+            sub.discuss(self.project, "bad", "Which design?", ["agy", "gemini"])
+        self.assertFalse((self.hq / "sub-requests").exists())
+        self._finished_sub_run(runtime="agy")
+        with self.assertRaisesRegex(ValueError, "cannot widen"):
+            sub.request_followup(self.project, "hqrun-a", "next", wait_seconds=0, environ=environ,
+                                 requested_effect="local_write", approved_effect="external_write")
 
     def test_live_delegation_status_batches_only_match_flags_and_preserves_precedence(self):
         import agent_lead_delegate as delegate

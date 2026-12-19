@@ -104,7 +104,7 @@ class SubRunTargetRequestTests(unittest.TestCase):
         self.assertNotIn("requestedEffect", saved)
         self.assertNotIn("allowRawAgents", saved)
 
-    def test_request_sub_run_allow_raw_agents_and_worker_escalation_guard(self):
+    def test_request_sub_run_allow_raw_agents_from_owner_and_hq_runs(self):
         self._accept_first()
         res = sub.request_sub_run(
             self.project, "codex", "Benchmark Codex without Moru.",
@@ -114,14 +114,13 @@ class SubRunTargetRequestTests(unittest.TestCase):
         saved = json.loads((self.hq / "sub-requests" / f"{res['reqId']}.json").read_text(encoding="utf-8"))
         self.assertTrue(saved.get("allowRawAgents"))
 
-        # An HQ-started worker run must not be able to grant --allow-raw-agents to a child sub run.
+        # An HQ-started run may grant it too (owner approved 2026-12-19).
         for env_key in ("MORU_HQ_ATTEMPT_RUN_ID", "MORU_HQ_SUB_REQUEST_ID"):
             with self.subTest(env_key=env_key):
-                with self.assertRaisesRegex(ValueError, "cannot grant --allow-raw-agents"):
-                    sub.request_sub_run(
-                        self.project, "codex", "Escalate.",
-                        allow_raw_agents=True, environ={env_key: "hq-1"},
-                    )
+                res = sub.request_sub_run(self.project, "codex", "Benchmark.", allow_raw_agents=True,
+                                          environ={env_key: "hq-1"}, wait_seconds=0)
+                saved = json.loads((self.hq / "sub-requests" / f"{res['reqId']}.json").read_text(encoding="utf-8"))
+                self.assertTrue(saved.get("allowRawAgents"))
 
     def test_land_run_applies_patch_to_target_repo_when_worktree_lives_in_target(self):
         _init_git_repo(self.target)
