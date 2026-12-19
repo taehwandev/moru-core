@@ -1,5 +1,5 @@
 //! owner: ordered Figma asset candidate extraction and vector geometry hashing;
-//! allowed imports: ordered Python JSON, Figma inventory, node IDs and SHA-1; forbidden
+//! allowed imports: ordered Python JSON, Figma inventory, paints, node IDs and SHA-1; forbidden
 //! imports: filesystem and network; callers/tests: guarded asset candidate probe
 //! and offline extraction fixtures.
 use super::target::Target;
@@ -71,11 +71,9 @@ fn candidate(node: &Value) -> Option<Option<Value>> {
     let export = node.get("exportSettings").filter(|v| PythonJson::truthy(v));
     let mut refs = Vec::new();
     for key in ["fills", "strokes"] {
-        if let Some(paints) = node.get(key).filter(|v| PythonJson::truthy(v)) {
-            for p in paints.as_array()? {
-                if p["type"].as_str() == Some("IMAGE") && PythonJson::truthy(&p["imageRef"]) {
-                    refs.push(PythonJson::string(&p["imageRef"]));
-                }
+        for p in super::paint::Paint::items(&node[key])? {
+            if p["type"].as_str() == Some("IMAGE") && PythonJson::truthy(&p["imageRef"]) {
+                refs.push(PythonJson::string(&p["imageRef"]));
             }
         }
     }
@@ -89,7 +87,7 @@ fn candidate(node: &Value) -> Option<Option<Value>> {
     {
         return Some(None);
     }
-    let id = Target::normalize(&PythonJson::string(&field(node, "id")))?;
+    let id = Target::offline_id(&PythonJson::string(&field(node, "id")))?;
     let key = dedup(node, &refs)?;
     let mut out = Object::new();
     for (k, v) in [
@@ -142,4 +140,21 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         reply["inventory_json"] = serde_json::Value::String(groups);
     }
     Some(reply)
+}
+
+#[test]
+fn document_ids_link_asset_ancestors_and_inventory() {
+    let mut input = serde_json::json!({
+        "nodes":[{"id":"٣-４","type":"VECTOR","fills":{"skip":{}}}],
+        "documents":{"1:1":{"id":"1-1","children":[{"id":"２-٢","componentId":"９-1","children":[{"id":"٣:４"}]}]}},
+        "component_labels":{"９:1":"Label"}
+    });
+    let reply = summarize(&input.to_string()).unwrap();
+    let rows: serde_json::Value =
+        serde_json::from_str(reply["assets_json"].as_str().unwrap()).unwrap();
+    assert_eq!(rows[0]["id"], "٣:４");
+    assert_eq!(rows[0]["nearestComponentName"], "Label");
+    assert_eq!(rows[0]["renderFallbackIds"][0]["id"], "２:٢");
+    input["nodes"][0]["fills"] = serde_json::json!(1);
+    assert!(summarize(&input.to_string()).is_none());
 }

@@ -90,6 +90,20 @@ class FigmaValidatorShapeTests(unittest.TestCase):
             with patch.object(assets, "_probe", return_value={"assets_json": json.dumps(rows)}):
                 self.assertEqual(groups, assets.AssetAnalysis.build_asset_inventory(candidates))
 
+    def test_unicode_asset_parent_and_component_lookup(self):
+        from figma_summary import _asset_candidates_with_fallback_reference
+        from figma_asset_analysis import _summarize_asset_candidates_reference
+
+        asset = {"id": "٣-４", "type": "VECTOR", "fills": {"skip": {}}}
+        parent = {"id": "２-٢", "componentId": "９-1", "children": [{"id": "٣:４"}]}
+        docs = {"1:1": {"id": "1-1", "children": [parent]}}
+        row, = _asset_candidates_with_fallback_reference([asset], docs, {"９:1": "Label"})
+        self.assertEqual(row["id"], "٣:４")
+        self.assertEqual(row["nearestComponentName"], "Label")
+        self.assertEqual(row["renderFallbackIds"], [{"id": "２:٢", "name": ""}])
+        with self.assertRaises(TypeError):
+            _summarize_asset_candidates_reference([{**asset, "fills": 1}])
+
     def test_inventory_receipt_uses_id_then_empty_group_key(self):
         from unittest.mock import patch
         import figma_asset_analysis as assets

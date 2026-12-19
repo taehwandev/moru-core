@@ -18,13 +18,13 @@ fn index(documents: &Object) -> Option<HashMap<String, Node>> {
         while let Some((node, parent)) = stack.pop() {
             node.as_object()?;
             let raw = node.get("id").map(PythonJson::string).unwrap_or_default();
-            let id = Target::normalize(&raw)?;
+            let id = Target::offline_id(&raw)?;
             let current = if id.is_empty() {
                 parent
             } else {
                 if !nodes.contains_key(&id) {
                     let component = match node["componentId"].as_str().filter(|v| !v.is_empty()) {
-                        Some(c) => Some(Target::normalize(c)?),
+                        Some(c) => Some(Target::offline_id(c)?),
                         None => None,
                     };
                     nodes.insert(
