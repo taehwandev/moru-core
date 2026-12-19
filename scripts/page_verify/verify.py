@@ -447,21 +447,37 @@ def basic_results(items: list[dict], evidence: dict, failing: list[dict]) -> lis
     """Verdicts for the checks that need no model, used when no judge is configured."""
 
     observer_error = evidence.get("observerError")
-    if not observer_error or isinstance(observer_error, str):
+    by_id = {} if observer_error else {r["id"]: r for r in failing}
+    if (type(items) is list and 0 < len(items) <= 4096 and NativeProbe.available()
+            and all(type(item) is dict and type(item.get("id")) is str for item in items)):
+        # Only a prior failure and the action check affect the basic decision.
+        # Preserve the original row, including the last failure for duplicate IDs.
+        roles = ["failed" if item["id"] in by_id else
+                 "action-responds" if item["id"] == "action-responds" else "other" for item in items]
+        unique = list(dict.fromkeys(roles))
+        primary = bool(evidence.get("primaryAction"))
         native = native_rows("page-verify-basic-results", {
-            "items": items,
-            "observer_error": observer_error or None,
-            "has_primary_action": bool(evidence.get("primaryAction")),
-            "failures": failing,
+            "items": [{"id": role} for role in unique],
+            "observer_error": "failed" if observer_error else None,
+            "has_primary_action": primary,
+            "failures": [{"id": "failed", "verdict": "fail", "reason": ""}] if "failed" in unique else [],
         })
-        if native is not None:
-            return native
+        if native is not None and len(native) == len(unique) and all(
+            row.keys() == {"id", "verdict", "reason"} and row["id"] == role and type(row["reason"]) is str
+            and row["verdict"] == ("unobserved" if observer_error else "fail" if role == "failed"
+                                   else "unobserved" if role == "action-responds" and not primary else "pass")
+            for role, row in zip(unique, native)
+        ):
+            decisions = dict(zip(unique, native))
+            return [by_id[item["id"]] if role == "failed" else
+                    {**item, "verdict": decisions[role]["verdict"],
+                     "reason": f"observer failed: {observer_error}" if observer_error else decisions[role]["reason"]}
+                    for item, role in zip(items, roles)]
     if observer_error:
         return [
             {**item, "verdict": "unobserved", "reason": f"observer failed: {evidence['observerError']}"}
             for item in items
         ]
-    by_id = {r["id"]: r for r in failing}
     results = []
     for item in items:
         if item["id"] in by_id:

@@ -902,7 +902,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 })
 
     def assert_probe(self, operation, payload, call, fallback):
-        rows = [{"id": "stub", "verdict": "pass"}]
+        rows = [dict(fallback[0], reason="observer failed: failed")]
         reply = {"rows": rows}
 
         def respond(_protocol, selected, _payload):
@@ -910,9 +910,11 @@ class OfflineProbeCallerTests(unittest.TestCase):
 
         with patch.object(verify_evidence.NativeProbe, "available", return_value=True), \
                 patch.object(verify_evidence.NativeProbe, "request", side_effect=respond) as request:
-            self.assertEqual(call(), rows)
+            self.assertEqual(call(), fallback)
             request.assert_any_call("--completion-probe", operation, payload)
-            for declined in (None, {"rows": ["bad row"]}, {"rows": [], "unknown": True}):
+            for declined in (None, {"rows": ["bad row"]}, {"rows": [], "unknown": True}, {"rows": []},
+                             {"rows": [{"id": "stub", "verdict": "pass"}]},
+                             {"rows": [dict(rows[0], verdict="pass")]}):
                 with self.subTest(declined=declined):
                     reply = declined
                     self.assertEqual(call(), fallback)
@@ -921,10 +923,27 @@ class OfflineProbeCallerTests(unittest.TestCase):
         items = [{"id": "action-responds"}]
         self.assert_probe(
             "page-verify-basic-results",
-            {"items": items, "observer_error": "no page", "has_primary_action": False, "failures": []},
+            {"items": items, "observer_error": "failed", "has_primary_action": False, "failures": []},
             lambda: verify.basic_results(items, {"observerError": "no page"}, []),
             [{"id": "action-responds", "verdict": "unobserved", "reason": "observer failed: no page"}],
         )
+
+    def test_basic_retry_preserves_private_metadata_and_last_failure(self):
+        items = [dict(id="other"), dict(id="failed", claim="private"), dict(id="action-responds")] * 1024
+        failures = [dict(id="other", verdict="fail", reason="private-" + str(i)) for i in range(2)]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.basic_results(items, {}, failures)
+        rows = [dict(id="failed", verdict="fail", reason=""),
+                dict(id="other", verdict="pass", reason="no basic problem observed"),
+                dict(id="action-responds", verdict="unobserved", reason="no main action was found to use")]
+        for reply in (rows, rows[::-1], rows[1:], [dict(rows[0], verdict="pass"), *rows[1:]]):
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value={"rows": reply}) as send):
+                actual = verify.basic_results(items, {}, failures)
+                self.assertEqual(actual, expected)
+                self.assertIs(actual[0], failures[1])
+                self.assertNotIn("private", str(send.call_args))
+                self.assertEqual(len(send.call_args.args[-1]["items"]), 3)
 
     def test_long_action_history_keeps_late_canvas_changes_and_declines_raw_frames(self):
         items = [{"id": "action-responds"}]
