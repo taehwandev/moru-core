@@ -206,6 +206,17 @@ class FigmaFlowTreeProjectionTests(unittest.TestCase):
             {"fromNodeId": "1:3", "fromName": "", "toNodeId": "4:2"},
         ]
 
+    def test_python_reference_unicode_transition_ids_and_labels(self):
+        from figma_summary import _flow_links
+
+        root = {"id": "３-４", "name": "원본", "transitionNodeID": "I١-٢;５-6",
+                "reactions": [{"destinationId": value} for value in ("I١:٢;５:6", "３:４", "²-3", "١-٢;")]}
+        edges = flow_fetch._collect_flow_edges_python(root)
+        self.assertEqual(edges, [{"fromNodeId": "３:４", "fromName": "원본", "toNodeId": "I١:٢;５:6"}])
+        links, visible = _flow_links([root], edges, {"I١:٢;５:6": "화면"}, {"３:４"})
+        self.assertEqual(links[0]["toName"], "화면")
+        self.assertEqual(visible[0]["toName"], "화면")
+
     def test_python_reference_discovers_nested_transitions_and_preserves_order(self) -> None:
         with patch("figma_native_probe.request", return_value=None):
             edges = flow_fetch._collect_flow_edges(self.document)

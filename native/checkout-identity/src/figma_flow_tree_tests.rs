@@ -63,12 +63,16 @@ fn flow_tree_discovers_nested_transitions_in_preorder_with_normalization() {
 }
 
 #[test]
-fn flow_tree_defers_non_ascii_ids_and_malformed_containers() {
+fn flow_tree_handles_unicode_ids_and_defers_malformed_containers() {
     let non_ascii_id = json!({
         "id": "1:1",
         "reactions": [{"action": {"destinationId": "١-٢"}}]
     });
-    assert!(collect(&non_ascii_id.to_string()).is_none());
+    let receipt = collect(&non_ascii_id.to_string()).unwrap();
+    let edges: Value = serde_json::from_str(receipt["edges_json"].as_str().unwrap()).unwrap();
+    assert_eq!(edges[0]["toNodeId"], "١:٢");
+    assert!(!super::looks_like_node_id("²-3"));
+    assert!(!super::looks_like_node_id("١-٢;"));
 
     let bad_children = json!({
         "id": "1:1",

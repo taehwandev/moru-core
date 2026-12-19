@@ -80,20 +80,20 @@ impl Target {
         Some(Self::segments(&decode(node, false)?))
     }
 
+    pub(super) fn decimal_digits(s: &str) -> bool {
+        !s.is_empty()
+            && s.chars().all(|c| {
+                c.is_ascii_digit() || (!c.is_ascii() && PythonText::decimal_value(c).is_some())
+            })
+    }
+
     fn segments(decoded: &str) -> String {
         let mut nodes = Vec::new();
         for part in decoded.trim_matches(PythonText::whitespace).split(';') {
             let body = part.strip_prefix('I').unwrap_or(part);
-            let digits = |s: &str| {
-                !s.is_empty()
-                    && s.chars().all(|c| {
-                        c.is_ascii_digit()
-                            || (!c.is_ascii() && PythonText::decimal_value(c).is_some())
-                    })
-            };
             if body
                 .split_once('-')
-                .is_some_and(|(a, b)| digits(a) && digits(b))
+                .is_some_and(|(a, b)| Self::decimal_digits(a) && Self::decimal_digits(b))
             {
                 nodes.push(part.replace('-', ":"));
             } else {
