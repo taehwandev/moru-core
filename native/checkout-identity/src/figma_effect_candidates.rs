@@ -3,7 +3,7 @@
 //! filesystem and providers; callers/tests: guarded paint and named-style
 //! candidate request and test_native_figma_validate; verification: Python
 //! `_summarize_effects` parity fixtures with Python fallback on decline.
-use super::effect_projection::project;
+use super::{effect_projection::project, paint::Paint};
 use crate::python_json::{Number, Object, PythonJson, Value};
 use std::{cmp::Reverse, collections::HashMap};
 
@@ -19,12 +19,12 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
     let mut source_bytes = 0;
     for node in nodes {
         node.as_object()?;
-        let effects = &node["effects"];
-        if !PythonJson::truthy(effects) {
+        let effects = Paint::items(&node["effects"])?;
+        if effects.is_empty() {
             continue;
         }
         let source = node.get("name").map(PythonJson::string).unwrap_or_default();
-        for effect in effects.as_array()? {
+        for effect in effects {
             if !effect.is_object() || matches!(&effect["visible"], Value::Bool(false)) {
                 continue;
             }

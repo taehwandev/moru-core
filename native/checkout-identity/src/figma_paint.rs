@@ -54,18 +54,6 @@ fn hex(color: &Value, opacity: f64) -> Option<Option<String>> {
     Some(Some(text))
 }
 
-fn items(value: &Value) -> Option<&[Value]> {
-    if !PythonJson::truthy(value) {
-        return Some(&[]);
-    }
-    match value {
-        Value::Array(items) => Some(items),
-        // Python iterates mapping keys and string characters, then skips them.
-        Value::Object(_) | Value::String(_) => Some(&[]),
-        _ => None,
-    }
-}
-
 fn coordinate(handle: &Value, axis: &str) -> Option<f64> {
     let Value::Number(number) = &handle[axis] else {
         return None;
@@ -76,7 +64,7 @@ fn coordinate(handle: &Value, axis: &str) -> Option<f64> {
 fn gradient(paint: &Value, kind: &str) -> Option<Value> {
     let alpha = channel(&paint["opacity"], 1.0)?;
     let mut stops = Vec::new();
-    for stop in items(&paint["gradientStops"])?
+    for stop in Paint::items(&paint["gradientStops"])?
         .iter()
         .filter(|v| v.is_object())
     {
@@ -91,7 +79,7 @@ fn gradient(paint: &Value, kind: &str) -> Option<Value> {
         stops.push(Value::Object(row));
     }
     let mut handles = Vec::new();
-    for handle in items(&paint["gradientHandlePositions"])?
+    for handle in Paint::items(&paint["gradientHandlePositions"])?
         .iter()
         .filter(|v| v.is_object())
     {
@@ -137,6 +125,18 @@ fn gradient(paint: &Value, kind: &str) -> Option<Value> {
 pub(super) struct Paint;
 
 impl Paint {
+    pub(super) fn items(value: &Value) -> Option<&[Value]> {
+        if !PythonJson::truthy(value) {
+            return Some(&[]);
+        }
+        match value {
+            Value::Array(items) => Some(items),
+            // Python iterates mapping keys and string characters, then skips them.
+            Value::Object(_) | Value::String(_) => Some(&[]),
+            _ => None,
+        }
+    }
+
     /// Python `round_number` over a JSON value: numbers round, anything else is `None`.
     pub(super) fn rounded(value: &Value) -> Option<Value> {
         rounded(value)
@@ -163,4 +163,17 @@ impl Paint {
             _ => Some(None),
         }
     }
+}
+
+#[test]
+fn paint_iteration_skips_strings_and_mapping_keys_but_not_truthy_scalars() {
+    use serde_json::json;
+    for raw in [json!("x"), json!({"nested":{}}), json!(false), json!(0)] {
+        assert!(Paint::items(&Value::from(raw)).unwrap().is_empty());
+    }
+    for raw in [json!(true), json!(1)] {
+        assert!(Paint::items(&Value::from(raw)).is_none());
+    }
+    let mixed = Value::from(json!([false,{"type":"SOLID"}]));
+    assert_eq!(Paint::items(&mixed).unwrap().len(), 2);
 }

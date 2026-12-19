@@ -429,6 +429,24 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
 
 
 class EffectCandidateTests(unittest.TestCase):
+    def test_candidate_iterables_skip_nonobjects_but_keep_binding_indices(self):
+        import figma_color_analysis as color
+
+        red = {"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}
+        for raw in ("ignored", {"ignored": red}, False, 0):
+            nodes = [{"fills": raw, "strokes": raw, "background": raw, "effects": raw},
+                     {"fills": [None, red], "boundVariables": {"fills": ["wrong", "right"]}}]
+            self.assertEqual(color._summarize_colors(nodes, {})[0]["boundVariableIds"], ["right"])
+            self.assertEqual(color._summarize_gradients(nodes), [])
+            self.assertEqual(color._summarize_effects(nodes), [])
+        for bad in (True, 1):
+            with self.assertRaises(TypeError):
+                color._summarize_colors([{"fills": bad}], {})
+            with self.assertRaises(TypeError):
+                color._summarize_gradients([{"background": bad}])
+            with self.assertRaises(TypeError):
+                color._summarize_effects([{"effects": bad}])
+
     SHADOW = {"type": "DROP_SHADOW", "color": {"r": 0, "g": 0, "b": 0, "a": 0.25},
               "offset": {"x": 0.0004, "y": 2.675}, "radius": 4.0, "spread": True}
     NODES = [{"name": "카드", "effects": [SHADOW, {**SHADOW, "visible": False}, "skip",

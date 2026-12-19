@@ -165,16 +165,13 @@ pub(super) fn summarize(nodes: &[Value], parsed_variables: &Value) -> Option<Vec
             Some(())
         };
         for key in ["fills", "strokes"] {
-            if let Some(paints) = node.get(key).filter(|v| PythonJson::truthy(v)) {
-                for (i, p) in paints.as_array()?.iter().enumerate() {
-                    if matches!(p["visible"], Value::Bool(false))
-                        || p["type"].as_str() != Some("SOLID")
-                    {
-                        continue;
-                    }
-                    if let Some(hex) = Paint::solid(&p["color"], &p["opacity"])? {
-                        record(hex, key, binding(node, Some((p, i)), key))?;
-                    }
+            for (i, p) in Paint::items(&node[key])?.iter().enumerate() {
+                if matches!(p["visible"], Value::Bool(false)) || p["type"].as_str() != Some("SOLID")
+                {
+                    continue;
+                }
+                if let Some(hex) = Paint::solid(&p["color"], &p["opacity"])? {
+                    record(hex, key, binding(node, Some((p, i)), key))?;
                 }
             }
         }

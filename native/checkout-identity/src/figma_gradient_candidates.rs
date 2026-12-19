@@ -18,12 +18,8 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
         node.as_object()?;
         let name = node.get("name").map(PythonJson::string).unwrap_or_default();
         for field in ["background", "fills", "strokes"] {
-            let paints = &node[field];
-            if !PythonJson::truthy(paints) {
-                continue;
-            }
             let mut source = None;
-            for paint in paints.as_array()? {
+            for paint in Paint::items(&node[field])? {
                 let Some(gradient) = Paint::gradient(paint)? else {
                     continue;
                 };
