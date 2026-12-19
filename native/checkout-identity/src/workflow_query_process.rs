@@ -14,6 +14,8 @@ use std::{
     io::{self, Read, Write},
 };
 
+#[path = "workflow_query_candidates.rs"]
+mod candidates;
 #[path = "workflow_query_offline.rs"]
 mod offline;
 
@@ -188,6 +190,9 @@ impl WorkflowQueryProcess {
             operation @ ("catalog-supported-values"
             | "catalog-inferred-concern-note"
             | "guided-sections-markdown") => catalog_projection::project(operation, &payload()?),
+            "offline-candidates" => {
+                candidates::candidates(payload()?).map(|order| json!({"order": order}))
+            }
             "select-offline" => {
                 offline::select(payload()?).map(|selected| json!({"selected": selected}))
             }

@@ -193,6 +193,16 @@ def _searchable_markdown_paths(root: Path) -> List[tuple[str, Path]]:
     ]
     kept = [(rel, path) for rel, path in candidates if not _is_excluded_search_doc(rel)]
     ignored = git_ignored(root, [rel for rel, _ in kept])
+    if kept and NativeProbe.available():
+        reply = NativeProbe.request("--workflow-query-probe", "offline-candidates", {
+            "paths": [rel for rel, _ in kept], "ignored": list(ignored),
+        })
+        order = reply.get("order") if reply is not None else None
+        if type(order) is list and all(type(i) is int for i in order):
+            eligible = {i for i, (rel, _) in enumerate(kept) if rel not in ignored}
+            if (len(order) == len(eligible) and set(order) == eligible
+                    and all(kept[a][0] <= kept[b][0] for a, b in zip(order, order[1:]))):
+                return [kept[i] for i in order]
     return sorted((rel, path) for rel, path in kept if rel not in ignored)
 
 

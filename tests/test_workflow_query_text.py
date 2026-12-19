@@ -33,6 +33,20 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_candidate_order_and_invalid_replies(self):
+        import workflow_search as search
+
+        root = Path("/fixture")
+        paths = [root / name for name in ("한.md", "skip.md", "a.md")]
+        for order in ([2, 0], [0, 2], [2, False], [2, 2, 0], [1], [9], None):
+            with patch.object(search, "iter_project_files", return_value=paths), \
+                    patch.object(search, "git_ignored", return_value={"skip.md"}), \
+                    patch.object(search.NativeProbe, "available", return_value=True), \
+                    patch.object(search.NativeProbe, "request", return_value={"order": order}) as probe:
+                self.assertEqual(search._searchable_markdown_paths(root),
+                                 [("a.md", paths[2]), ("한.md", paths[0])])
+                self.assertEqual(probe.call_args.args[1], "offline-candidates")
+
     def test_ascii_score_transport_and_declined_batch(self):
         import workflow_search as search
 
