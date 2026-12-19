@@ -13,6 +13,18 @@ import figma_component_analysis as comp
 
 
 class ComponentBlueprintTests(unittest.TestCase):
+    def test_unicode_document_component_ids(self):
+        instance = {"id": "　I١-٢;３%2D4　", "componentId": "９-1", "type": "INSTANCE",
+                    "children": [{"id": "3:4", "type": "INSTANCE", "componentId": "²-3"}]}
+        documents = {"s": instance}
+        catalog = comp._summarize_components(documents, {"components": {"９:1": {"name": "Label"}}})
+        entry = next(row for row in catalog if row["componentId"] == "９:1")
+        self.assertEqual(entry["instanceNodeIds"], ["I١:٢;３:4"])
+        blueprint = comp._summarize_component_blueprints(documents, catalog)[0]
+        self.assertEqual(blueprint["representativeInstanceId"], "I١:٢;３:4")
+        self.assertEqual(blueprint["structure"][0]["componentId"], "²-3")
+        self.assertEqual(blueprint["name"], "Label")
+
     def setUp(self) -> None:
         self.small = {
             "id": "2-1",

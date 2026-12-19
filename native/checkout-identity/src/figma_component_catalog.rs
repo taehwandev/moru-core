@@ -25,7 +25,7 @@ fn metadata(value: &Value) -> Option<HashMap<String, &Value>> {
         .as_object()?
         .iter()
         .filter(|(_, entry)| entry.is_object())
-        .map(|(id, entry)| Some((Target::normalize(id)?, entry)))
+        .map(|(id, entry)| Some((Target::offline_id(id)?, entry)))
         .collect()
 }
 
@@ -41,7 +41,7 @@ fn add_instance<'a>(
     let Some(component) = node["componentId"].as_str().filter(|id| !id.is_empty()) else {
         return Some(());
     };
-    let entry = usage.entry(Target::normalize(component)?).or_default();
+    let entry = usage.entry(Target::offline_id(component)?).or_default();
     entry.count += 1;
     if !id.is_empty() {
         entry.instances.push(id);
@@ -101,7 +101,7 @@ fn catalog_row(
         Value::Array(entry.instances.into_iter().map(Value::String).collect()),
     );
     if let Some(raw_set) = meta["componentSetId"].as_str().filter(|id| !id.is_empty()) {
-        let set_id = Target::normalize(raw_set)?;
+        let set_id = Target::offline_id(raw_set)?;
         row.insert("componentSetId".into(), Value::String(set_id.clone()));
         if let Some(set) = sets.get(&set_id) {
             if PythonJson::truthy(&set["name"]) {
@@ -155,7 +155,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
                 _ => return None,
             }
             let raw_id = node.get("id").map(PythonJson::string).unwrap_or_default();
-            let id = Target::normalize(&raw_id)?;
+            let id = Target::offline_id(&raw_id)?;
             if !id.is_empty() && !seen.insert(id.clone()) {
                 continue;
             }
@@ -259,10 +259,13 @@ mod tests {
     }
 
     #[test]
-    fn component_catalog_defers_non_ascii_ids_and_handles_empty_filter() {
+    fn component_catalog_preserves_unicode_digits_and_handles_empty_filter() {
         let mut input = json!({"documents":{"screen":{"id":"١-٢","type":"INSTANCE","componentId":"3:4"}},
                                "index":null,"included":null});
-        assert!(summarize(&input.to_string()).is_none());
+        let result = summarize(&input.to_string()).unwrap();
+        let rows: serde_json::Value =
+            serde_json::from_str(result["rows_json"].as_str().unwrap()).unwrap();
+        assert_eq!(rows[0]["instanceNodeIds"][0], "١:٢");
         input["documents"]["screen"]["id"] = json!("1:2");
         input["included"] = json!([]);
         assert_eq!(

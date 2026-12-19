@@ -57,7 +57,7 @@ fn component_blueprints_pick_richest_representative_stop_at_nested_and_order() {
 }
 
 #[test]
-fn component_blueprints_respect_included_filter_max_nodes_and_non_ascii_defer() {
+fn component_blueprints_respect_included_filter_max_nodes_and_unicode_ids() {
     let doc = json!({
         "id": "1:1",
         "children": [{
@@ -81,13 +81,15 @@ fn component_blueprints_respect_included_filter_max_nodes_and_non_ascii_defer() 
     assert_eq!(rows[0]["structure"][0]["name"], "Visible");
 
     let non_ascii = json!({
-        "documents": {"s1": {"id": "١-٢", "type": "INSTANCE", "componentId": "9:1"}},
+        "documents": {"s1": {"id": "١-٢", "type": "INSTANCE", "componentId": "9:1", "children":[{"id":"3:4","type":"TEXT"}]}},
         "components": [],
         "asset_dedup_by_id": null,
         "max_nodes": 80,
         "included": null
     });
-    assert!(summarize(&non_ascii.to_string()).is_none());
+    let result = summarize(&non_ascii.to_string()).unwrap();
+    let rows: Value = serde_json::from_str(result["rows_json"].as_str().unwrap()).unwrap();
+    assert_eq!(rows[0]["representativeInstanceId"], "١:٢");
 }
 
 #[test]

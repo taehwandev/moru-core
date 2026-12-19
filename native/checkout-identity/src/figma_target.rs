@@ -1,7 +1,7 @@
 //! owner: ordinary Figma URL target resolution; allowed imports: JSON and text;
 //! forbidden imports: filesystem, environment and network; callers/tests: Figma
 //! process probe and extractor target fixtures; verification: target/error parity.
-use crate::text::Text;
+use crate::python_text::PythonText;
 use serde_json::{json, Value};
 
 fn decode(text: &str, query: bool) -> Option<String> {
@@ -72,10 +72,25 @@ impl Target {
         if !decoded.is_ascii() {
             return None;
         }
+        Some(Self::segments(&decoded))
+    }
+
+    // Offline documents may carry Unicode IDs. Keep URL and provider admission unchanged.
+    pub(super) fn offline_id(node: &str) -> Option<String> {
+        Some(Self::segments(&decode(node, false)?))
+    }
+
+    fn segments(decoded: &str) -> String {
         let mut nodes = Vec::new();
-        for part in Text::py_strip(&decoded).split(';') {
+        for part in decoded.trim_matches(PythonText::whitespace).split(';') {
             let body = part.strip_prefix('I').unwrap_or(part);
-            let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+            let digits = |s: &str| {
+                !s.is_empty()
+                    && s.chars().all(|c| {
+                        c.is_ascii_digit()
+                            || (!c.is_ascii() && PythonText::decimal_value(c).is_some())
+                    })
+            };
             if body
                 .split_once('-')
                 .is_some_and(|(a, b)| digits(a) && digits(b))
@@ -85,7 +100,7 @@ impl Target {
                 nodes.push(part.to_owned());
             }
         }
-        Some(nodes.join(";"))
+        nodes.join(";")
     }
 
     pub(super) fn resolve(text: &str) -> Option<Value> {

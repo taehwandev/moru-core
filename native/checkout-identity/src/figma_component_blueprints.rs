@@ -33,7 +33,7 @@ fn collect_instances<'a>(
     if !node.is_object() {
         return Some(());
     }
-    let id = Target::normalize(&node.get("id").map(PythonJson::string).unwrap_or_default())?;
+    let id = Target::offline_id(&node.get("id").map(PythonJson::string).unwrap_or_default())?;
     let duplicate = !id.is_empty() && !seen.insert(id.clone());
     if included.is_some_and(|ids| !ids.contains(id.as_str())) {
         return Some(());
@@ -41,7 +41,7 @@ fn collect_instances<'a>(
     if !duplicate && node["type"].as_str() == Some("INSTANCE") {
         if let Some(component) = node["componentId"].as_str().filter(|s| !s.is_empty()) {
             instances
-                .entry(Target::normalize(component)?)
+                .entry(Target::offline_id(component)?)
                 .or_default()
                 .push(node);
         }
@@ -68,7 +68,7 @@ fn descendant_count(root: &Value, included: Option<&HashSet<&str>>) -> Option<us
                     continue;
                 }
                 if let Some(ids) = included {
-                    let id = Target::normalize(
+                    let id = Target::offline_id(
                         &child.get("id").map(PythonJson::string).unwrap_or_default(),
                     )?;
                     if !ids.contains(id.as_str()) {
@@ -96,7 +96,7 @@ fn emit_structure(
     if out.len() >= max_nodes {
         return Some(());
     }
-    let id = Target::normalize(&node.get("id").map(PythonJson::string).unwrap_or_default())?;
+    let id = Target::offline_id(&node.get("id").map(PythonJson::string).unwrap_or_default())?;
     if included.is_some_and(|ids| !ids.contains(id.as_str())) {
         return Some(());
     }
@@ -132,7 +132,7 @@ fn emit_structure(
     if nested {
         item.insert(
             "componentId".into(),
-            Value::String(Target::normalize(node["componentId"].as_str()?)?),
+            Value::String(Target::offline_id(node["componentId"].as_str()?)?),
         );
     }
     if let Some(key) = dedup.get(id.as_str()).filter(|v| PythonJson::truthy(v)) {
@@ -262,7 +262,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
             "usageCount".into(),
             Value::Number(Number::Integer(nodes.len().to_string())),
         );
-        let rep_id = Target::normalize(
+        let rep_id = Target::offline_id(
             &representative
                 .get("id")
                 .map(PythonJson::string)
