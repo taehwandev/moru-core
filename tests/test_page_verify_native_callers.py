@@ -242,6 +242,20 @@ class OfflineProbeCallerTests(unittest.TestCase):
                     ],
                 })
 
+    def test_long_disclosure_reuses_direct_reasons_without_losing_items(self):
+        reason = "unknown " * 9
+        rows = [dict(id=str(i), verdict="fail", basis="unverified", reason=reason) for i in range(1025)]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.reported_unverified_text(rows)
+        for reply in ({"text": expected}, {"text": "missing"}, {"text": expected.replace("- 1:", "1:")}, None):
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as send):
+                self.assertEqual(verify.reported_unverified_text(rows), expected)
+                projected = send.call_args.args[-1]["report_rows"]
+                self.assertEqual(projected[0]["reason"], reason)
+                self.assertEqual(projected[-1], {"id": "1024", "claim": "", "reason_ref": 0})
+                self.assertNotIn("reason_ref", rows[-1])
+
     def test_cli_all_unverified_exits_unsuccessfully_without_observer_error(self):
         missed = {"id": "missed", "verdict": "fail", "basis": "unverified", "reason": "missing"}
         passed = {"id": "passed", "verdict": "pass", "reason": "seen"}

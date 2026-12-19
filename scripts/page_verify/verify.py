@@ -156,18 +156,32 @@ def reported_unverified_text(results: list[dict]) -> str:
     """Human-readable non-blocking summary of items that could not be confirmed."""
 
     items = [row for row in results if row.get("verdict") == "fail" and row.get("basis") == "unverified"]
-    if 0 < len(items) <= 1024 and NativeProbe.available():
+    if 0 < len(items) <= 4096 and NativeProbe.available():
         rows = [
             {"id": row["id"], "claim": row.get("claim", ""), "reason": row.get("reason", "unverified")}
             for row in items
         ]
         if all(type(value) is str for row in rows for value in row.values()):
+            literals = {}
+            extended = len(items) > 1024
+            for index, row in enumerate(rows):
+                reason = row["reason"]
+                if len(reason) >= 64 and literals.setdefault(reason, index) != index:
+                    row["reason_ref"] = literals[reason]
+                    extended = True
+                    del row["reason"]
             native = NativeProbe.request("--completion-probe", "page-verify-unverified-plan", {
                 "report_rows": rows,
             })
             if (isinstance(native, dict) and set(native) == {"text"}
                     and type(native["text"]) is str and native["text"]):
-                return native["text"]
+                text = native["text"]
+                if not extended:
+                    return text
+                if (text.startswith("Reported unverified items (not blocking):\n")
+                        and text.endswith("\nDo not claim these items passed; state them plainly as unverified in your final report.")
+                        and text.count("\n- ") >= len(items)):
+                    return text
     return _format_unverified_items(items)
 
 
