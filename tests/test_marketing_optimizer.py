@@ -96,6 +96,24 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                           patch.object(self.mod.NativeProbe, "request", return_value=bad)):
                         self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
 
+    def test_seo_intro_skips_markup_without_sending_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "README.md"
+            for body in ("", "\n  소개 문장\nSecond"):
+                path.write_text("# Private\n- https://example.org\n|table\n`code\n>quote\n[link\n!img" + body,
+                                encoding="utf-8")
+                with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                    expected = self.mod.resolve_profile(project=tmp)
+                self.assertEqual(expected["signals"]["entity_definition"], bool(body))
+                for pos in (7, 0, True, -1, 8, 999):
+                    reply = {"primary": 0, "signals": [False, False, True, False], "intro": pos}
+                    with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                          patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe):
+                        self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                    payload = probe.call_args.args[-1]
+                    self.assertEqual(payload["prefixes"], "#-|`>[!" + (".." if body else ""))
+                    self.assertNotIn("Private", str(payload))
+
     def test_seo_mixed_signals_keep_cli_exception_and_private_text_local(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "src/seo/sitePages.ts"

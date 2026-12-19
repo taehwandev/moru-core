@@ -11,6 +11,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let expected_keys = match (operation, payload.get("version")) {
         ("marketing-copy-claims", Some(version)) if version == 3 || version == 4 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
+        ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
         _ => 2,
     };
     if payload.as_object()?.len() != expected_keys {
@@ -96,9 +97,11 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 .unwrap_or(3);
             Some(json!({"kind": kind}))
         }
-        "marketing-profile-ledger" if matches!(payload["version"].as_u64(), Some(3 | 4)) => {
+        "marketing-profile-ledger" if matches!(payload["version"].as_u64(), Some(3..=5)) => {
             let masks = payload.get("url_masks")?.as_array()?;
-            if !(2..=512).contains(&masks.len()) {
+            let layout = payload["version"] == 5;
+            let minimum = if layout { 1 } else { 2 };
+            if !(minimum..=512).contains(&masks.len()) {
                 return None;
             }
             let mut primary = masks.len();
@@ -120,7 +123,17 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 fence || primary < masks.len(),
                 sitemap || github,
             ];
-            Some(json!({"primary": primary, "signals":signals}))
+            let mut result = json!({"primary": primary, "signals":signals});
+            if layout {
+                let prefixes = payload.get("prefixes")?.as_str()?;
+                if !(1..=4096).contains(&prefixes.len())
+                    || !prefixes.bytes().all(|b| b"#-|`>[!.".contains(&b))
+                {
+                    return None;
+                }
+                result["intro"] = json!(prefixes.find('.').unwrap_or(prefixes.len()));
+            }
+            Some(result)
         }
         "marketing-profile-ledger" => profile_ledger(payload),
         "marketing-keyword-templates" => keyword_templates(payload),
@@ -588,6 +601,21 @@ mod tests {
         for bad in [",123", "1,23", "1,000.", "1.0.0", "1,000,"] {
             assert_eq!(copy_claims(&json!({"claims":[[bad]],"verified":[]})), None);
         }
+    }
+
+    #[test]
+    fn introduction_skips_markdown_and_declines_unmasked_text() {
+        let mut data =
+            json!({"version":5,"url_masks":[0],"markers":vec![false; 11],"prefixes":"#-|`>[!.."});
+        for (prefix, expected) in [("#-|`>[!..", 7), ("!!!", 3), (".#", 0)] {
+            data["prefixes"] = json!(prefix);
+            assert_eq!(
+                probe("marketing-profile-ledger", &data).unwrap()["intro"],
+                expected
+            );
+        }
+        data["prefixes"] = json!(".private");
+        assert_eq!(probe("marketing-profile-ledger", &data), None);
     }
 
     #[test]
