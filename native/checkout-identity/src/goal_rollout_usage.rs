@@ -7,10 +7,11 @@ use crate::overhead_aggregate::OverheadAggregate;
 use crate::python_json::{Number, ParseOutcome, PythonJson, Value as PythonValue};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     fs::File,
     io::{self, BufRead, BufReader},
     path::Path,
+    rc::Rc,
 };
 
 #[derive(Default)]
@@ -31,8 +32,13 @@ enum Cohort {
 
 #[derive(Default)]
 struct Rollout {
-    turns: BTreeMap<String, (Cohort, Counts)>,
-    active: Option<String>,
+    turns: HashSet<Rc<str>>,
+    active: Option<(Rc<str>, Cohort)>,
+    goals: Vec<Counts>,
+    manual_turns: u64,
+    manual_records: u64,
+    unknown_turns: u64,
+    unknown_records: u64,
     ordinals: HashSet<i128>,
     wide_ordinals: HashSet<String>,
     cumulative: u64,
@@ -157,7 +163,8 @@ impl Rollout {
                 }
             }
             "task_complete" | "turn_aborted"
-                if turn_id.is_some() && turn_id == self.active.as_deref() =>
+                if turn_id.is_some()
+                    && turn_id == self.active.as_ref().map(|(id, _)| id.as_ref()) =>
             {
                 self.active = None;
             }
@@ -168,7 +175,7 @@ impl Rollout {
     }
 
     fn start_turn(&mut self, id: &str, attribution: &PythonValue) {
-        if self.turns.contains_key(id) {
+        if self.turns.contains(id) {
             return;
         }
         let cohort = match (
@@ -180,9 +187,14 @@ impl Rollout {
             _ => Cohort::Unknown,
         };
         self.superseded += u64::from(self.active.is_some());
-        self.active = Some(id.to_owned());
-        self.turns
-            .insert(id.to_owned(), (cohort, Counts::default()));
+        match cohort {
+            Cohort::Goal => self.goals.push(Counts::default()),
+            Cohort::Manual => self.manual_turns += 1,
+            Cohort::Unknown => self.unknown_turns += 1,
+        }
+        let id = Rc::<str>::from(id);
+        self.turns.insert(Rc::clone(&id));
+        self.active = Some((id, cohort));
     }
 
     fn usage(&mut self, info: &PythonValue, keyed: bool) -> Option<()> {
@@ -206,10 +218,24 @@ impl Rollout {
         } else {
             self.cumulative = total;
         }
-        let Some((_, counts)) = self.active.as_ref().and_then(|id| self.turns.get_mut(id)) else {
-            self.orphan += 1;
-            return Some(());
-        };
+        // A repeated start never reopens a turn. The only active goal
+        // therefore owns the final row, even across duplicate starts.
+        match &self.active {
+            Some((_, Cohort::Goal)) => {}
+            Some((_, Cohort::Manual)) => {
+                self.manual_records += 1;
+                return Some(());
+            }
+            Some((_, Cohort::Unknown)) => {
+                self.unknown_records += 1;
+                return Some(());
+            }
+            None => {
+                self.orphan += 1;
+                return Some(());
+            }
+        }
+        let counts = self.goals.last_mut()?;
         let cached = input.min(tokens(&last["cached_input_tokens"])?);
         counts.records += 1;
         counts.fresh += u128::from(input - cached);
@@ -220,18 +246,13 @@ impl Rollout {
     }
 
     fn report(&self, work_type: &str) -> Option<Value> {
-        let cohort = |name| {
-            self.turns
-                .values()
-                .filter_map(move |(kind, counts)| (*kind == name).then_some(counts))
-        };
-        let goal: Vec<_> = cohort(Cohort::Goal).collect();
+        let goal = &self.goals;
         // Each usage record consumes at least one input byte, so record
         // counts fit the file length. Only goal tokens reach the output.
         let mut cost = 0u128;
         let mut cached = 0u128;
         let mut writes = 0u128;
-        for counts in &goal {
+        for counts in goal {
             cost += counts.fresh + counts.output;
             cached += counts.cached;
             writes += counts.cache_write;
@@ -242,7 +263,7 @@ impl Rollout {
         Some(json!({
             "schemaVersion": 1,
             "workType": work_type,
-            "goal": summarize(&goal),
+            "goal": summarize(goal),
             "coverage": {
                 "invalidLines": self.invalid,
                 "duplicateRecords": self.duplicate,
@@ -251,16 +272,16 @@ impl Rollout {
                 "usageWithoutTotals": self.without_totals,
                 "supersededTurns": self.superseded,
                 "openTurns": u8::from(self.active.is_some()),
-                "manualTurns": cohort(Cohort::Manual).count(),
-                "manualUsageRecords": cohort(Cohort::Manual).map(|c| c.records).sum::<u128>(),
-                "unknownTurns": cohort(Cohort::Unknown).count(),
-                "unknownUsageRecords": cohort(Cohort::Unknown).map(|c| c.records).sum::<u128>(),
+                "manualTurns": self.manual_turns,
+                "manualUsageRecords": self.manual_records,
+                "unknownTurns": self.unknown_turns,
+                "unknownUsageRecords": self.unknown_records,
             },
         }))
     }
 }
 
-fn summarize(turns: &[&Counts]) -> Value {
+fn summarize(turns: &[Counts]) -> Value {
     let mut cost: Vec<_> = turns.iter().map(|c| c.fresh + c.output).collect();
     let mut calls: Vec<_> = turns.iter().map(|c| c.records).collect();
     cost.sort_unstable();
@@ -305,37 +326,39 @@ mod ordinal_tests {
     use super::*;
 
     #[test]
+    fn repeated_start_does_not_redirect_usage() {
+        let mut rollout = Rollout::default();
+        for line in [
+            r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"b","turn_attribution":{"turn_id":"b","turn_trigger":"goal"}}}"#,
+            r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}"#,
+            r#"{"type":"event_msg","ordinal":4,"payload":{"type":"token_count","info":{"last_token_usage":{"output_tokens":1}}}}"#,
+        ] {
+            assert!(rollout.record(line));
+        }
+        let report = rollout.report("test").unwrap();
+        assert_eq!(report["goal"]["usageRecords"], 1);
+        assert_eq!(report["coverage"]["unknownUsageRecords"], 0);
+        assert_eq!(rollout.superseded, 1);
+    }
+
+    #[test]
     fn only_emitted_token_totals_limit_the_report() {
         let mut rollout = Rollout::default();
         let limit = u128::from(u64::MAX);
-        rollout.turns.insert(
-            "m".into(),
-            (
-                Cohort::Manual,
-                Counts {
-                    fresh: limit + 1,
-                    records: 2,
-                    ..Counts::default()
-                },
-            ),
-        );
-        rollout.turns.insert(
-            "g".into(),
-            (
-                Cohort::Goal,
-                Counts {
-                    fresh: limit,
-                    cached: limit,
-                    cache_write: limit,
-                    records: 2,
-                    output: 0,
-                },
-            ),
-        );
+        rollout.manual_turns = 1;
+        rollout.manual_records = 2;
+        rollout.goals.push(Counts {
+            fresh: limit,
+            cached: limit,
+            cache_write: limit,
+            records: 2,
+            output: 0,
+        });
         let report = rollout.report("test").unwrap();
         assert_eq!(report["goal"]["freshInput"].as_u64(), Some(u64::MAX));
         assert_eq!(report["coverage"]["manualUsageRecords"], 2);
-        rollout.turns.get_mut("g").unwrap().1.output = 1;
+        rollout.goals[0].output = 1;
         assert!(rollout.report("test").is_none());
     }
 
@@ -349,12 +372,12 @@ mod ordinal_tests {
             output: 1,
             ..Counts::default()
         };
-        let report = summarize(&[&high, &low]);
+        let report = summarize(&[high, low]);
         assert_eq!(
             report["topDecileTokenShare"].as_f64(),
             Some(0.9999999999999999)
         );
-        assert!(summarize(&[&Counts::default()])["topDecileTokenShare"].is_null());
+        assert!(summarize(&[Counts::default()])["topDecileTokenShare"].is_null());
     }
 
     #[test]
@@ -363,7 +386,10 @@ mod ordinal_tests {
         assert!(rollout
             .record(r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}"#));
         assert!(rollout.record(r#"{"extra":NaN,"more":Infinity}"#));
-        assert_eq!(rollout.active.as_deref(), Some("t"));
+        assert_eq!(
+            rollout.active.as_ref().map(|(id, _)| id.as_ref()),
+            Some("t")
+        );
         assert_eq!(rollout.invalid, 0);
         for raw in ["false", "-1", "1e400", "NaN", "Infinity", "2.0"] {
             assert_eq!(tokens(&PythonJson::parse(raw).unwrap()), Some(0));

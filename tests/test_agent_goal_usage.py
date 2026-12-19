@@ -81,6 +81,16 @@ class GoalUsageTests(unittest.TestCase):
         self.assertNotEqual(float(high) / float(high + 1), share)
         self.assertIsNone(goal_usage([start(1, "empty", "goal")])["goal"]["topDecileTokenShare"])
 
+    def test_repeated_start_does_not_redirect_usage(self):
+        rows = [start(1, "a", "user"), start(2, "b", "goal"), start(3, "a", "user"),
+                usage(4, 12), event(5, "task_complete", turn_id="a"), usage(6, 24),
+                event(7, "turn_aborted", turn_id="b"), start(8, "b", "goal"), usage(9, 36)]
+        result = goal_usage(rows, work_type="validation")
+        self.assertEqual(2, result["goal"]["usageRecords"])
+        self.assertEqual(0, result["coverage"]["manualUsageRecords"])
+        self.assertEqual(1, result["coverage"]["supersededTurns"])
+        self.assertEqual(1, result["coverage"]["orphanUsageRecords"])
+
     def test_exact_ordinal_keys_and_float_exclusion(self):
         zero = usage(0, 12).replace('"ordinal": 0', '"ordinal": -0')
         rows = [start(1, "a", "goal"), zero, usage(0, 24), usage(-0.0, 36),
