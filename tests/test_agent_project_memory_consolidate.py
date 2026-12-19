@@ -21,6 +21,27 @@ TODAY = date(2026, 10, 7)
 
 
 class ConsolidateTests(unittest.TestCase):
+    def test_assembled_string_conditions_are_bound_to_original_row(self):
+        from agent_project_memory_consolidate import findings
+        row = dict(id="a", scope="task", status="active", body="first", source="one",
+                   review_on=TODAY.isoformat(), applies_when="연결", not_when="offline")
+        with mock.patch("support.native_memory_consolidation.NativeProbe.available", return_value=False):
+            expected = findings([row], 0, today=TODAY)
+        report = json.loads(json.dumps(expected))
+        del report["unreadable"]
+        packet = {"review": {"live": [0], "expired": [0], "expiring": []},
+                  "relations": {"duplicates": [], "shared_sources": [], "findings": []},
+                  "report": report}
+        with mock.patch("support.native_memory_consolidation.NativeProbe.available", return_value=True), \
+                mock.patch("support.native_memory_consolidation.NativeProbe.request", return_value=packet) as probe:
+            with mock.patch("agent_project_memory_consolidate._materialize_report_entries",
+                            side_effect=AssertionError("extra projection")):
+                self.assertEqual(findings([row], 0, today=TODAY), expected)
+            self.assertEqual(probe.call_args.args[2]["records"][0]["applies_when"], "연결")
+            self.assertIs(probe.call_args.args[2]["assemble"], True)
+            report["expired"][0]["not_when"] = "wrong"
+            self.assertEqual(findings([row], 0, today=TODAY), expected)
+
     def test_assembled_plan_requires_consistent_projection_and_ordinary_metadata(self):
         from agent_project_memory_consolidate import findings
         row = dict(id="a", scope="task", status="active", body="first", source="one",
