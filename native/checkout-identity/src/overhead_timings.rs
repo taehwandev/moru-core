@@ -37,6 +37,9 @@ impl OverheadTimings {
         let mut per_hook = TimingGroups::<Vec<Value>>::default();
         let mut status = TimingGroups::<u64>::default();
         let mut records = 0u64;
+        let zero = Value::Number(Number::Integer("0".into()));
+        let one = Value::Number(Number::Integer("1".into()));
+        let empty = Value::Object(Object::new());
         for line in text.split('\n') {
             let record = match PythonJson::parse_outcome(line) {
                 ParseOutcome::Value(value) => value,
@@ -47,7 +50,6 @@ impl OverheadTimings {
                 continue;
             }
             let timings = &record["timings"];
-            let empty = Value::Object(crate::python_json::Object::new());
             let timings = if PythonJson::truthy(timings) {
                 timings
             } else {
@@ -56,27 +58,26 @@ impl OverheadTimings {
             let Some(mapping) = timings.as_object() else {
                 continue;
             };
-            let mut value = timings["hook_total"].clone();
-            if matches!(value, Value::Null) && mapping.iter().next().is_some() {
-                let numeric: Vec<_> = mapping
-                    .iter()
-                    .filter_map(|(_, value)| match value {
-                        Value::Number(_) => Some(value.clone()),
-                        Value::Bool(value) => Some(Value::Number(Number::Integer(
-                            i32::from(*value).to_string(),
-                        ))),
-                        _ => None,
-                    })
-                    .collect();
-                value = PythonSum::sum(numeric.iter())?;
-            }
+            let explicit = &timings["hook_total"];
+            let computed;
+            let value = if matches!(explicit, Value::Null) && mapping.iter().next().is_some() {
+                computed = PythonSum::sum(mapping.iter().filter_map(|(_, value)| match value {
+                    Value::Number(_) => Some(value),
+                    Value::Bool(true) => Some(&one),
+                    Value::Bool(false) => Some(&zero),
+                    _ => None,
+                }))?;
+                &computed
+            } else {
+                explicit
+            };
             let hook = PythonJson::string(&record["hook"]);
             // Subscription precedes float conversion in the Python reader.
             let samples = per_hook.slot(&hook);
             let float = match value {
-                Value::Number(ref value) => Some(value.as_float()?),
-                Value::Bool(value) => Some(if value { 1.0 } else { 0.0 }),
-                Value::String(ref value) => PythonFloat::parse(value),
+                Value::Number(value) => Some(value.as_float()?),
+                Value::Bool(value) => Some(if *value { 1.0 } else { 0.0 }),
+                Value::String(value) => PythonFloat::parse(value),
                 _ => None,
             };
             let Some(float) = float else {
@@ -109,6 +110,19 @@ impl OverheadTimings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn components_include_bools_but_never_replace_invalid_explicit_totals() {
+        let report = OverheadTimings::read(
+            r#"{"hook":"a","timings":{"a":true,"b":false,"c":2.5,"d":"8"}}
+{"hook":"a","timings":{"hook_total":false,"c":10}}
+{"hook":"a","timings":{"hook_total":[],"c":10}}"#,
+        )
+        .unwrap();
+        let stats = &report["per_hook_ms"]["a"];
+        assert_eq!(OverheadStats::float(&stats["sum"]), Some(3.5));
+        assert_eq!(OverheadStats::integer(&stats["n"]), Some(2));
+    }
 
     #[test]
     fn first_seen_hook_order_precedes_successful_status_order() {

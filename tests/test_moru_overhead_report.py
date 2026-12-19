@@ -266,6 +266,19 @@ class OverheadReportTests(unittest.TestCase):
                 summary["sum"] = value
                 self.assertIsNone(NativeOverheadReport.timings("local.jsonl"))
 
+    def test_component_sums_and_explicit_total_precedence(self):
+        from moru_overhead_report import read_timings
+
+        path = self.base / "components.jsonl"
+        rows = [{"a": True, "b": False, "c": 2.5, "d": "8"},
+                {"hook_total": False, "c": 10}, {"hook_total": [], "c": 10}]
+        path.write_text("".join(json.dumps({"hook": "a", "timings": row}) + "\n"
+                                for row in rows), encoding="utf-8")
+        with patch.object(NativeProbe, "request", return_value=None):
+            stats = read_timings(str(path))["per_hook_ms"]["a"]
+        self.assertEqual(3.5, stats["sum"])
+        self.assertEqual(2, stats["n"])
+
     def test_hook_order_includes_invalid_first_samples_but_status_counts_do_not(self):
         from moru_overhead_report import read_timings
 
