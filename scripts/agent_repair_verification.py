@@ -43,37 +43,12 @@ from support.native_probe_transport import NativeProbe
 SCHEMA_VERSION = 1
 
 
-def _native_receipt_core(
-    *, checkpoint_text: str, failure_sig: str, preflight_sha: str, route_fp: str,
-    target_scope: str, target_relative: str, target_sha: str, verification_kind: str,
-    test_selector: str, returncode: int, stderr: str, state_dir: Path,
-) -> dict[str, Any] | None:
+def _native_receipt_core(core, before, missing_module):
     if not NativeProbe.available():
         return None
-    reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
-        "kind": "receipt_core",
-        "checkpoint": checkpoint_text,
-        "failure_signature": failure_sig,
-        "preflight_evidence_sha256": preflight_sha,
-        "route_fingerprint": route_fp,
-        "target_scope": target_scope,
-        "target_relative": target_relative,
-        "target_sha256": target_sha,
-        "verification_kind": verification_kind,
-        "test_selector": test_selector,
-        "returncode": returncode,
-        "stderr": stderr,
-        "state_dir": str(state_dir),
+    return NativeProbe.request("--completion-probe", "repair-verification-plan", {
+        **core, "kind": "receipt_core", "target_before": before, "missing_module": missing_module,
     })
-    if (isinstance(reply, dict)
-            and set(reply) == {"core", "receipt_id", "status", "destination_default", "diagnostic"}
-            and isinstance(reply["core"], dict)
-            and type(reply["receipt_id"]) is str and len(reply["receipt_id"]) == 24
-            and reply["status"] in ("SUCCESS", "FAIL")
-            and type(reply["destination_default"]) is str and reply["destination_default"]
-            and (reply["diagnostic"] is None or type(reply["diagnostic"]) is str)):
-        return reply
-    return None
 
 
 def create_repair_receipt(
@@ -128,6 +103,10 @@ def create_repair_receipt(
     if not command:
         return {"created": False, "reason": "invalid_verification_contract"}
 
+    try:
+        target_before = sha256_file(target_path)
+    except OSError:
+        return {"created": False, "reason": "target_not_found"}
     execute = runner or run_verification_command
     result = execute(
         command,
@@ -146,49 +125,41 @@ def create_repair_receipt(
     )
     preflight_sha = preflight_evidence_sha256(evidence_path)
     route_fp = route_fingerprint(route)
-    target_sha = sha256_file(target_path)
-    stderr_text = str(result.get("stderr") or "")
-    native_core = _native_receipt_core(
-        checkpoint_text=checkpoint_text,
-        failure_sig=failure_sig,
-        preflight_sha=preflight_sha,
-        route_fp=route_fp,
-        target_scope=target_scope,
-        target_relative=target_relative,
-        target_sha=target_sha,
-        verification_kind=verification_kind,
-        test_selector=test_selector,
-        returncode=returncode,
-        stderr=stderr_text,
-        state_dir=state_dir,
-    )
-    if native_core is not None:
-        core = native_core["core"]
-        receipt_id = native_core["receipt_id"]
-        status = native_core["status"]
-        destination = output_path or Path(native_core["destination_default"])
-        failure_diagnostic = native_core["diagnostic"]
-    else:
-        status = "SUCCESS" if returncode == 0 else "FAIL"
-        core = {
-            "schema_version": SCHEMA_VERSION,
-            "checkpoint": checkpoint_text,
-            "failure_signature": failure_sig,
-            "preflight_evidence_sha256": preflight_sha,
-            "route_fingerprint": route_fp,
-            "target_scope": target_scope,
-            "target_relative": target_relative,
-            "target_sha256": target_sha,
-            "verification_kind": verification_kind,
-            "test_selector": test_selector if verification_kind == "unittest" else "",
-            "returncode": returncode,
-            "status": status,
-        }
-        receipt_id = hashlib.sha256(
-            json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()[:24]
-        destination = output_path or state_dir / "repair-verification" / f"{receipt_id}.json"
-        failure_diagnostic = None
+    try:
+        if not target_path.is_file() or target_path.resolve() != target_path:
+            return {"created": False, "reason": "target_changed_during_verification"}
+        target_sha = sha256_file(target_path)
+    except (OSError, RuntimeError):
+        return {"created": False, "reason": "target_changed_during_verification"}
+    missing_module = (returncode != 0 and verification_kind == "unittest"
+                      and f"ModuleNotFoundError: No module named '{test_selector}'" in str(result.get("stderr") or ""))
+    status = "SUCCESS" if returncode == 0 else "FAIL"
+    core = {
+        "schema_version": SCHEMA_VERSION,
+        "checkpoint": checkpoint_text,
+        "failure_signature": failure_sig,
+        "preflight_evidence_sha256": preflight_sha,
+        "route_fingerprint": route_fp,
+        "target_scope": target_scope,
+        "target_relative": target_relative,
+        "target_sha256": target_sha,
+        "verification_kind": verification_kind,
+        "test_selector": test_selector if verification_kind == "unittest" else "",
+        "returncode": returncode,
+        "status": status,
+    }
+    receipt_id = hashlib.sha256(
+        json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:24]
+    projection = _native_receipt_core(core, target_before, missing_module)
+    if target_before != target_sha:
+        return {"created": False, "reason": "target_changed_during_verification"}
+    destination = output_path or state_dir / "repair-verification" / f"{receipt_id}.json"
+    failure_diagnostic = None
+    if (type(projection) is dict and set(projection) == {"receipt_id", "status", "diagnostic"}
+            and projection["receipt_id"] == receipt_id and projection["status"] == status
+            and type(projection["diagnostic"]) is str):
+        failure_diagnostic = projection["diagnostic"]
     payload = {
         **core,
         "receipt_id": receipt_id,
@@ -229,11 +200,7 @@ def create_repair_receipt(
         response["diagnostic"] = failure_diagnostic
     else:
         response["diagnostic"] = f"verification command failed with exit {returncode}"
-        if (
-            verification_kind == "unittest"
-            and f"ModuleNotFoundError: No module named '{test_selector}'"
-            in stderr_text
-        ):
+        if missing_module:
             response["diagnostic"] += (
                 "; unittest could not import the selected module. Use an importable "
                 "dotted selector from the target root (for example tests.test_example); "

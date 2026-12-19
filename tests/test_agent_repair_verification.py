@@ -835,6 +835,41 @@ class RepairVerifyRequiredDocReceiptTests(unittest.TestCase):
                 ),
             )
 
+    def test_receipt_never_certifies_bytes_changed_by_runner_or_redirects_native_output(self):
+        from unittest.mock import patch
+        from support.native_probe_transport import NativeProbe
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project, rules, path, preflight, _ = self._setup_run(temp_dir)
+            target = rules / "guide.md"
+            target.write_text("changed")
+            options = dict(project=project, rules=rules, evidence_path=path, preflight=preflight,
+                           target=str(target), checkpoint="tests", verification_kind="unittest",
+                           test_selector="test_repair.RepairTest.test_ok")
+
+            def mutate(*args):
+                target.write_text("other bytes")
+                return {"returncode": 0}
+
+            redirected = path.parent / "unrelated.json"
+
+            def probe(protocol, operation, payload):
+                if operation == "repair-verification-plan" and payload["kind"] == "receipt_core":
+                    self.assertNotIn("stderr", payload)
+                    self.assertNotIn("state_dir", payload)
+                    return {"core": {"returncode": 0}, "receipt_id": "a" * 24, "status": "SUCCESS",
+                            "destination_default": str(redirected), "diagnostic": None}
+                return None
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=probe)):
+                self.assertEqual(create_repair_receipt(**options, runner=mutate),
+                                 {"created": False, "reason": "target_changed_during_verification"})
+                failed = create_repair_receipt(**options, runner=lambda *_: {"returncode": 7, "stderr": "private"})
+            self.assertEqual(failed["status"], "FAIL")
+            self.assertEqual(json.loads(Path(failed["receipt_path"]).read_text())["returncode"], 7)
+            self.assertFalse(redirected.exists())
+
     def test_repair_verification_plan_dispatches_native_and_rejects_malformed(self) -> None:
         from unittest.mock import patch
         from support.native_probe_transport import NativeProbe

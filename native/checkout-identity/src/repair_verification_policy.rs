@@ -34,8 +34,12 @@ impl RepairVerificationPolicy {
         let kind = obj.get("verification_kind")?.as_str()?;
         let raw_sel = obj.get("test_selector")?.as_str()?;
         let returncode = obj.get("returncode")?.as_i64()?;
-        let stderr = obj.get("stderr")?.as_str()?;
-        let state_dir = obj.get("state_dir")?.as_str()?;
+        let compact = obj.get("target_before");
+        if let Some(before) = compact {
+            if before.as_str()? != target_sha {
+                return Some(json!({"reason":"target_changed_during_verification"}));
+            }
+        }
         let test_selector = if kind == "unittest" { raw_sel } else { "" };
         if ![
             checkpoint,
@@ -76,15 +80,16 @@ impl RepairVerificationPolicy {
             let _ = write!(&mut hex, "{byte:02x}");
         }
         let receipt_id = hex[..24].to_owned();
-        let dest = Path::new(state_dir)
-            .join("repair-verification")
-            .join(format!("{receipt_id}.json"));
-        let dest_str = dest.to_str()?.to_owned();
+        let missing_module = if compact.is_some() {
+            obj.get("missing_module")?.as_bool()?
+        } else {
+            obj.get("stderr")?
+                .as_str()?
+                .contains(&format!("ModuleNotFoundError: No module named '{raw_sel}'"))
+        };
         let diagnostic = if returncode != 0 {
             let mut diag = format!("verification command failed with exit {returncode}");
-            if kind == "unittest"
-                && stderr.contains(&format!("ModuleNotFoundError: No module named '{raw_sel}'"))
-            {
+            if kind == "unittest" && missing_module {
                 diag.push_str(
                     "; unittest could not import the selected module. Use an importable \
                      dotted selector from the target root (for example tests.test_example); \
@@ -95,6 +100,14 @@ impl RepairVerificationPolicy {
         } else {
             None
         };
+        if compact.is_some() {
+            return Some(json!({"receipt_id":receipt_id,"status":status,"diagnostic":diagnostic}));
+        }
+        let state_dir = obj.get("state_dir")?.as_str()?;
+        let dest = Path::new(state_dir)
+            .join("repair-verification")
+            .join(format!("{receipt_id}.json"));
+        let dest_str = dest.to_str()?.to_owned();
         Some(json!({
             "core": core_val,
             "receipt_id": receipt_id,
