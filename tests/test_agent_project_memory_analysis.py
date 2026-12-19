@@ -17,6 +17,21 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_binding_reply_must_preserve_case_negation_and_input_validity(self):
+        from support.native_memory_analysis import NativeMemoryAnalysis
+        expected = {"question": "Do NOT skip", "context": "Case"}
+        with patch.object(NativeMemoryAnalysis, "_request") as request:
+            request.return_value = {"binding": expected}
+            self.assertEqual(NativeMemoryAnalysis.binding(" Do NOT skip ", "Case "), request.return_value)
+            for question, context in (("Do skip", "Case"), ("Do NOT skip", "case"),
+                                      ("Do NOT skip", "Case\n"), ("Do NOT skip", " " * 300 + "Case")):
+                self.assertIsNone(NativeMemoryAnalysis.binding(question, context))
+            request.return_value = {"invalid": True}
+            self.assertIsNone(NativeMemoryAnalysis.binding("Do NOT skip", "Case"))
+            self.assertEqual(memory._analysis_binding("Do NOT skip", "Case"), expected)
+            with self.assertRaises(ValueError):
+                memory._analysis_binding("Do NOT skip", " ")
+
     def test_crossed_identity_declines_even_when_indices_and_fields_are_valid(self):
         from support import native_memory_analysis as owner
         binding = {"question": "Q", "context": "C"}

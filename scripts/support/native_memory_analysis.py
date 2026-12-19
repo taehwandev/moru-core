@@ -76,15 +76,16 @@ class NativeMemoryAnalysis:
         result = NativeMemoryAnalysis._request("analysis-binding", {"question":question,"context":context})
         if type(result) is not dict:
             return None
+        valid = all(0 < len(value) <= 300 and value.isprintable() and value.strip()
+                    for value in (question, context))
         if set(result) == {"invalid"} and result["invalid"] is True:
-            return result
+            return None if valid else result
         if set(result) != {"binding"}:
             return None
         binding = result["binding"]
-        if binding is None:
-            return None
-        if (type(binding) is not dict or set(binding) != {"question","context"}
-                or any(type(v) is not str or not v for v in binding.values())):
+        if (not valid or type(binding) is not dict or set(binding) != {"question","context"}
+                or any(type(v) is not str for v in binding.values())
+                or binding["question"] != question.strip() or binding["context"] != context.strip()):
             return None
         return {"binding": {key:binding[key] for key in ("question","context")}}
 
