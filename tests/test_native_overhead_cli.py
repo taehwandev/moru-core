@@ -94,6 +94,14 @@ class NativeOverheadCliTests(unittest.TestCase):
                            ("2000-02-28","-1"),("0001-01-01","0")):
             self.parity([*args,"--until",until,"--days",days])
 
+    def test_mixed_nan_timing_order_without_python(self):
+        self.timings.write_text("".join(
+            json.dumps({"hook": hook, "timings": {"hook_total": value}}) + "\n"
+            for hook, values in (("run", [5, "NaN", 1, 2, 4]), ("insert", [1, 5, 2, "NaN", 3, 4, 0]))
+            for value in values
+        ))
+        self.parity(self.args())
+
     def test_single_nan_timing_retains_report_without_python(self):
         self.timings.write_text('{"hook":"start","timings":{"hook_total":"NaN"}}\n')
         actual, _ = self.parity(self.args())

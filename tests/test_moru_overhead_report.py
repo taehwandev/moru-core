@@ -123,6 +123,19 @@ class OverheadReportTests(unittest.TestCase):
         self.assertIn("| lifecycle (launcher) Bash calls | 1.0 |", text)
         self.assertIn("Sessions: all=1, moru-core=0, other=1", text)
 
+    def test_nan_order_uses_adjacent_comparisons_and_short_insertions(self):
+        timings = self.base / "mixed.jsonl"
+        groups = {"run": [5, "NaN", 1, 2, 4], "insert": [1, 5, 2, "NaN", 3, 4, 0]}
+        timings.write_text("".join(
+            json.dumps({"hook": hook, "timings": {"hook_total": value}}) + "\n"
+            for hook, values in groups.items() for value in values
+        ), encoding="utf-8")
+        stats = self._report("--timings", str(timings))["timings_jsonl"]["per_hook_ms"]
+        self.assertEqual((1, 3.2), (stats["run"]["median"], stats["run"]["p90"]))
+        self.assertEqual(3, stats["insert"]["median"])
+        self.assertTrue(math.isnan(stats["insert"]["p90"]))
+        self.assertTrue(all(math.isnan(row[key]) for row in stats.values() for key in ("mean", "sum")))
+
     def test_single_nan_timing_keeps_all_report_statistics(self) -> None:
         timings = self.base / "nan.jsonl"
         timings.write_text('{"hook":"start","timings":{"hook_total":"NaN"}}\n', encoding="utf-8")

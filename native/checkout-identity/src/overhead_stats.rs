@@ -26,14 +26,10 @@ impl OverheadStats {
             .map(|v| Self::float(v))
             .collect::<Option<Vec<_>>>()?;
         if floats.iter().any(|value| value.is_nan()) {
-            // Python's sort leaves this ascending run intact, treating each
-            // comparison with NaN as false. A descending finite subsequence
-            // may depend on the interpreter's sorting implementation.
-            if !floats.iter().filter(|v| !v.is_nan()).is_sorted() {
-                return None;
-            }
-            summary.insert("median".into(), Self::percentile(&numbers, 0.5)?);
-            summary.insert("p90".into(), Self::percentile(&numbers, 0.9)?);
+            let mut sorted = numbers;
+            Self::order_with_nan(&mut sorted, &floats)?;
+            summary.insert("median".into(), Self::percentile(&sorted, 0.5)?);
+            summary.insert("p90".into(), Self::percentile(&sorted, 0.9)?);
             for key in ["mean", "sum"] {
                 summary.insert(key.into(), Value::Number(Number::Float(f64::NAN)));
             }
@@ -83,6 +79,36 @@ impl OverheadStats {
         summary.insert("sum".into(), sum);
         Some(Value::Object(summary))
     }
+    fn order_with_nan(values: &mut [&Value], floats: &[f64]) -> Option<()> {
+        // CPython tests adjacent items with <. A NaN can therefore separate
+        // decreasing finite values without ending the initial run.
+        let Some(drop) = floats.windows(2).position(|pair| pair[1] < pair[0]) else {
+            return Some(());
+        };
+        // Stay below the merge threshold and require a strictly rising pair
+        // at the start. Descending or ambiguous run detection stays in Python.
+        if floats.len() >= 64
+            || floats[0].partial_cmp(&floats[1]) != Some(std::cmp::Ordering::Less)
+            || floats[..=drop].iter().any(|value| value.is_nan())
+        {
+            return None;
+        }
+        for index in drop + 1..values.len() {
+            let pivot = Self::float(values[index])?;
+            let (mut left, mut right) = (0, index);
+            while left < right {
+                let middle = (left + right) / 2;
+                if pivot < Self::float(values[middle])? {
+                    right = middle;
+                } else {
+                    left = middle + 1;
+                }
+            }
+            values[left..=index].rotate_right(1);
+        }
+        Some(())
+    }
+
     pub(super) fn integer(value: &Value) -> Option<i64> {
         let Value::Number(Number::Integer(text)) = value else {
             return None;
@@ -121,5 +147,30 @@ impl OverheadStats {
             (a, b) => Self::float(a)? - Self::float(b)?,
         };
         Self::rounded(Self::float(sorted[low])? + delta * (position - low as f64))
+    }
+}
+
+#[cfg(test)]
+mod nan_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_nan_runs_keep_python_order_or_decline() {
+        let summary = |values: &[f64]| {
+            let input: Vec<_> = values
+                .iter()
+                .map(|&x| Value::Number(Number::Float(x)))
+                .collect();
+            OverheadStats::summarize(&input)
+        };
+        let nan = f64::NAN;
+        let run = summary(&[5., nan, 1., 2., 4.]).unwrap();
+        assert_eq!(OverheadStats::float(&run["p90"]), Some(3.2));
+        let inserted = summary(&[1., 5., 2., nan, 3., 4., 0.]).unwrap();
+        assert_eq!(OverheadStats::float(&inserted["median"]), Some(3.));
+        assert!(summary(&[3., 2., nan, 1.]).is_none());
+        let mut large = [nan; 64];
+        large[..3].copy_from_slice(&[1., 3., 2.]);
+        assert!(summary(&large).is_none());
     }
 }
