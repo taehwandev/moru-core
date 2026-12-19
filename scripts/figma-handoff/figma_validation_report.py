@@ -4,8 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+from figma_native_probe import bundle_projection
+
 
 def format_report(problems: list[str], coverage: dict[str, Any]) -> str:
+    if type(problems) is list and type(coverage) is dict:
+        rows = bundle_projection("validation-report", [problems, coverage], __file__)
+        if rows and len(rows) == 1 and type(rows[0]) is str:
+            report = rows[0]
+            if (report.startswith("# Figma Handoff Validation Report\n\n## ")
+                    and "\n\n## Fidelity Coverage\n" in report and report.endswith("\n")):
+                return report
     lines = ["# Figma Handoff Validation Report", ""]
     if problems:
         lines.extend([f"## ❌ Schema Violations ({len(problems)})", *(f"- {problem}" for problem in problems)])

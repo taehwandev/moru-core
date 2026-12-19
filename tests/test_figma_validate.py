@@ -169,5 +169,22 @@ class FigmaValidatorShapeTests(unittest.TestCase):
         self.assertIn("flowInteractions includes excluded source node id: 1:2", problems)
 
 
+class OfflineReportTests(unittest.TestCase):
+    def test_report_projection_and_invalid_receipts(self):
+        from unittest.mock import patch
+        import figma_validation_report as report
+
+        coverage = coverage_report(_valid_summary())
+        for issues in ([], ["잘못된 값"]):
+            with patch.object(report, "bundle_projection", return_value=None):
+                expected = report.format_report(issues, coverage)
+            with patch.object(report, "bundle_projection", return_value=[expected]) as probe:
+                self.assertIs(report.format_report(issues, coverage), expected)
+                probe.assert_called_once_with("validation-report", [issues, coverage], report.__file__)
+            for invalid in ([], [None], ["truncated"], [expected.rstrip()], [expected, expected]):
+                with patch.object(report, "bundle_projection", return_value=invalid):
+                    self.assertEqual(report.format_report(issues, coverage), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

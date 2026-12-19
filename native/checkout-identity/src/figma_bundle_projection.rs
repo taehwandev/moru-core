@@ -12,6 +12,7 @@ pub(super) fn compute(text: &str) -> Option<String> {
         return None;
     };
     let rows = match kind.as_str()? {
+        "validation-report" => validation_report(data)?,
         "summary-index" => summary_index(data)?,
         "unique-nodes" => node_indices(data, false)?,
         "visible-nodes" => node_indices(data, true)?,
@@ -270,4 +271,74 @@ mod tests {
             );
         }
     }
+}
+
+fn counts(row: &Object, fields: &[&str]) -> Option<()> {
+    fields
+        .iter()
+        .all(|key| matches!(row.get(*key), Some(Value::Number(_))))
+        .then_some(())
+}
+
+fn validation_report(data: &Value) -> Option<Vec<Value>> {
+    let [issues, coverage] = data.as_array()?.as_slice() else {
+        return None;
+    };
+    let root = coverage.as_object()?;
+    let problems = issues
+        .as_array()?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()?;
+    counts(
+        root,
+        &[
+            "colors",
+            "effects",
+            "gradients",
+            "screens",
+            "textRuns",
+            "textStyles",
+        ],
+    )?;
+    let assets = root.get("assets")?.as_object()?;
+    counts(
+        assets,
+        &[
+            "imageFillTotal",
+            "imageFillWithPath",
+            "total",
+            "withFallbackChain",
+            "withNearestComponent",
+            "withPath",
+        ],
+    )?;
+    let layout = root.get("layoutNodes")?.as_object()?;
+    counts(
+        layout,
+        &[
+            "total",
+            "withOpacity",
+            "withRenderBounds",
+            "withRotation",
+            "withStrokeWeight",
+        ],
+    )?;
+    let warnings = root.get("warnings")?.as_object()?;
+    counts(
+        warnings,
+        &["assetNotRenderable", "other", "total", "variables"],
+    )?;
+    let components = root.get("components")?.as_object()?;
+    counts(
+        components,
+        &["blueprints", "instances", "total", "withVariant"],
+    )?;
+    let icons = root.get("iconInventory")?.as_object()?;
+    counts(icons, &["nameUnclear", "namedByComponent", "unique"])?;
+    let variables = root.get("variables")?.as_object()?;
+    counts(variables, &["count"])?;
+    variables.get("metadataAvailable")?;
+    let report = crate::figma_validation_report::FigmaReport::render(coverage, &problems)?;
+    Some(vec![Value::String(report)])
 }
