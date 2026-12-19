@@ -206,6 +206,21 @@ class AnswerBatchTests(unittest.TestCase):
                 self.assertEqual(verify.judge_code(self.items, "source", ask=ask), expected)
             ask.assert_called_once()
 
+    def test_scalar_ids_and_verdicts_do_not_alias_strings(self):
+        items = [{**self.items[0], "id": "1"}, self.items[1]]
+        answer = json.dumps([{"id": "1", "verdict": "pass", "reason": "ok", "contradicting_step": [1]},
+                             {"id": 1, "verdict": "fail"}, {"id": True, "verdict": "fail"},
+                             {"id": "b", "verdict": 1, "reason": "unknown"}])
+        rows = [{"id": "1", "verdict": "pass", "reason": "ok"},
+                {"id": "b", "verdict": "unobserved", "reason": "unknown"}]
+        for reply in (None, {"rows": rows}):
+            with patch.object(verify.NativeProbe, "request", return_value=reply):
+                self.assertEqual(verify.judge_loaded(items, {}, {}, ask=Mock(return_value=answer)),
+                                 [{**item, **row} for item, row in zip(items, rows)])
+        for bad in ([{"id": []}], [{"id": "b", "verdict": {}}]):
+            with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
+                verify.judge_loaded(items, {}, {}, ask=Mock(return_value=json.dumps(bad)))
+
     def test_malformed_answer_keeps_python_exception(self):
         ask = Mock(return_value="prefix [] []")
         with patch.object(verify.NativeProbe, "request", return_value=None):

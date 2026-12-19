@@ -148,16 +148,23 @@ fn answer_text<'a>(answer: &'a Value, key: &str) -> Option<Cow<'a, str>> {
 fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Value> {
     let mut by_id = HashMap::new();
     for row in raw {
-        if let Some(id) = row.get("id").filter(|id| !id.is_null()) {
-            by_id.insert(id.as_str()?, row);
+        // Requested IDs are strings. Other hashable scalars cannot match;
+        // Python must still raise for unhashable list and dictionary keys.
+        match row.get("id") {
+            Some(Value::String(id)) => {
+                by_id.insert(id.as_str(), row);
+            }
+            Some(Value::Array(_) | Value::Object(_)) => return None,
+            _ => {}
         }
     }
     let mut rows = Vec::with_capacity(ids.len());
     let mut citations = Vec::with_capacity(ids.len());
     for id in ids {
         let answer = by_id.get(id.as_str()?).copied().unwrap_or(&Value::Null);
-        let verdict = match text(answer, "verdict")? {
-            v @ ("pass" | "fail") => v,
+        let verdict = match answer.get("verdict") {
+            Some(Value::String(v)) if matches!(v.as_str(), "pass" | "fail") => v.as_str(),
+            Some(Value::Array(_) | Value::Object(_)) => return None,
             _ => "unobserved",
         };
         let mut reason = answer_text(answer, "reason")?;
@@ -166,7 +173,9 @@ fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Va
         }
         let limit = if screen.is_some() { 400 } else { 300 };
         let mut row = json!({"id":id, "verdict":verdict, "reason":clipped(&reason, limit)});
-        let citation = if screen.is_some() {
+        let citation = if screen.is_some() && verdict != "fail" {
+            Cow::Borrowed("")
+        } else if screen.is_some() {
             answer_text(answer, "contradicting_step")?
         } else {
             let cited = answer_text(answer, "evidence")?;
@@ -296,6 +305,23 @@ mod tests {
         assert_eq!(probe(&code).unwrap()["rows"][0]["evidence"], "-3");
         for reason in [json!(1.25), json!([1]), json!({"detail":true})] {
             input["answer"] = json!(json!([{"id":"a","reason":reason}]).to_string());
+            assert!(probe(&input).is_none());
+        }
+    }
+
+    #[test]
+    fn scalar_labels_do_not_alias_strings_or_suppress_python_errors() {
+        let answer = json!([{"id":"1","verdict":"pass","contradicting_step":[42]},
+                            {"id":1,"verdict":"fail"},{"id":true,"verdict":"fail"},
+                            {"id":"a","verdict":true},{"id":"b","verdict":1}]);
+        let mut input = json!({"kind":"screen","ids":["1","a","b"],"answer":answer.to_string(),
+                               "labels":[],"has_timeline":false,"observer_error":null});
+        let rows = probe(&input).unwrap();
+        assert_eq!(rows["rows"][0]["verdict"], "pass");
+        assert_eq!(rows["rows"][1]["verdict"], "unobserved");
+        assert_eq!(rows["rows"][2]["verdict"], "unobserved");
+        for bad in [json!([{"id":[]}]), json!([{"id":"a","verdict":{}}])] {
+            input["answer"] = json!(bad.to_string());
             assert!(probe(&input).is_none());
         }
     }
