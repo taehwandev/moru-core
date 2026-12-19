@@ -35,28 +35,14 @@ impl OverheadStamp {
             .find(['+', '-'])
             .map_or((time, None), |i| (&time[..i], Some(&time[i..])));
         let clock = if time.contains('\0') {
-            // Python 3.9 and 3.14 accept a single clock terminator after
-            // HH, HH:MM or HH:MM:SS. Fraction and offset handling differs.
+            // One terminator after an extended whole clock leaves the
+            // offset grammar unchanged in both interpreter profiles.
             let base = clock.strip_suffix('\0')?;
-            let extended = |value: &str| {
-                value
+            if !matches!(base.len(), 2 | 5 | 8)
+                || !base
                     .split(':')
                     .all(|part| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit()))
-            };
-            if !matches!(base.len(), 2 | 5 | 8)
-                || !extended(base)
-                || zone.is_some_and(|z| {
-                    let offset = &z[1..];
-                    match offset.split_once('.') {
-                        None => !matches!(offset.len(), 5 | 8) || !extended(offset),
-                        Some((whole, fraction)) => {
-                            whole.len() != 8
-                                || !extended(whole)
-                                || fraction.len() != 6
-                                || !fraction.bytes().all(|b| b.is_ascii_digit())
-                        }
-                    }
-                })
+                || zone.is_some_and(|suffix| suffix.contains('\0'))
             {
                 return None;
             }

@@ -73,7 +73,19 @@ fn timestamp_invalid_and_unknown_grammar_are_distinct() {
         let parsed = OverheadStamp::parse(&raw).unwrap().unwrap();
         assert_eq!(parsed.iso, raw.replace('\0', ""));
     }
-    assert!(OverheadStamp::parse("2026-11-06T01:02:03\0+01:02:03.123").is_none());
+    for suffix in ["+01", "-0102", "+01:02:03.123", "-010203,123456"] {
+        let raw = format!("2026-11-06T01:02:03\0{suffix}");
+        let parsed = OverheadStamp::parse(&raw).unwrap();
+        assert_eq!(parsed.is_some(), expanded);
+        if let Some(stamp) = parsed {
+            let plain = OverheadStamp::parse(&raw.replace('\0', ""))
+                .unwrap()
+                .unwrap();
+            assert_eq!(stamp.iso, plain.iso);
+            assert_eq!(stamp.ticks(), plain.ticks());
+        }
+    }
+    assert!(OverheadStamp::parse("2026-11-06T01:02:03\0+01:02\0").is_none());
     assert!(matches!(
         OverheadStamp::parse("2026-11-06T01:0203"),
         Some(None)
