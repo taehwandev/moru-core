@@ -16,6 +16,28 @@ use std::{
 pub(super) fn resolve(payload: &Value) -> Option<Value> {
     let obj = payload.as_object()?;
     match obj.get("mode")?.as_str()? {
+        "existing_file" => {
+            let project = Path::new(obj.get("project")?.as_str()?);
+            let rules = Path::new(obj.get("rules")?.as_str()?);
+            let candidates = obj.get("candidates")?.as_array()?;
+            if !(1..=2).contains(&candidates.len()) {
+                return None;
+            }
+            let roots = deepest_roots(project, rules);
+            for (index, path) in candidates.iter().enumerate() {
+                let Ok(file) = fs::canonicalize(path.as_str()?) else {
+                    continue;
+                };
+                if file.is_file() {
+                    for (scope, root) in &roots {
+                        if file.starts_with(root) {
+                            return Some(json!({"index":index,"owner":scope}));
+                        }
+                    }
+                }
+            }
+            None
+        }
         "skill_bundle_new" => resolve_skill_bundle_new(obj),
         "linked_worktree" => {
             let target = Path::new(obj.get("target")?.as_str()?);

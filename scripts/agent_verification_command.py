@@ -40,13 +40,25 @@ def resolve_verification_target(
     raw = Path(target.strip()).expanduser()
     candidates = [raw] if raw.is_absolute() else [project / raw, rules / raw]
     rules_root, project_root = rules.resolve(), project.resolve()
-    for candidate in candidates:
+    selection = None
+    if NativeProbe.available() and all(path.is_absolute() for path in candidates):
+        selection = NativeProbe.request("--completion-probe", "verification-target-resolve", {
+            "mode": "existing_file", "project": str(project_root), "rules": str(rules_root),
+            "candidates": [str(path) for path in candidates],
+        })
+    for index, candidate in enumerate(candidates):
         try:
             resolved = candidate.resolve()
         except OSError:
             continue
         if not resolved.is_file():
             continue
+        if (isinstance(selection, dict) and set(selection) == {"index", "owner"}
+                and type(selection["index"]) is int and selection["index"] == index
+                and selection["owner"] in ("rules", "project")):
+            bound = _bound_target_owner(resolved, project_root, rules_root, selection["owner"])
+            if bound is not None:
+                return bound
         owner = _verification_target_owner(resolved, project_root, rules_root)
         if owner is not None:
             return owner
@@ -57,16 +69,25 @@ def resolve_verification_target(
     return None
 
 
+def _bound_target_owner(resolved: Path, project: Path, rules: Path, scope: str):
+    root, other = (rules, project) if scope == "rules" else (project, rules)
+    if not resolved.is_relative_to(root):
+        return None
+    if resolved.is_relative_to(other) and (root != other and other.is_relative_to(root)
+                                           or root == other and scope != "rules"):
+        return None
+    return resolved, scope, resolved.relative_to(root).as_posix(), root
+
+
 def _verification_target_owner(resolved: Path, project: Path, rules: Path) -> tuple[Path, str, str, Path] | None:
     roots = {"rules": rules, "project": project}
     result = NativeProbe.request("--completion-probe", "repair-target-owner", {
         "resolved": str(resolved), "project": str(project), "rules": str(rules),
     })
-    if result is not None and set(result) == {"owner"} and result["owner"] in ("project", "rules"):
-        scope = result["owner"]
-        root = roots[scope]
-        if resolved.is_relative_to(root):
-            return resolved, scope, resolved.relative_to(root).as_posix(), root
+    if isinstance(result, dict) and set(result) == {"owner"} and result["owner"] in ("project", "rules"):
+        bound = _bound_target_owner(resolved, project, rules, result["owner"])
+        if bound is not None:
+            return bound
     # The deepest owner wins for nested worktrees. Ties retain rules ownership.
     for scope, root in sorted(roots.items(), key=lambda item: len(item[1].parts), reverse=True):
         if resolved.is_relative_to(root):

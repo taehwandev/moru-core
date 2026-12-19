@@ -18,14 +18,34 @@ class NativeVerificationOwnersAndBatchesTest(unittest.TestCase):
             target = project / "target.py"
             target.touch()
             expected = (target, "project", "target.py", project)
-            with patch.object(NativeProbe, "request", return_value={"owner": "project"}) as probe:
+            with patch.object(NativeProbe, "available", return_value=False), patch.object(
+                NativeProbe, "request", return_value={"owner": "project"}
+            ) as probe:
                 self.assertEqual(resolve_verification_target(project, rules, "target.py"), expected)
                 probe.assert_called_once_with("--completion-probe", "repair-target-owner", {
                     "resolved": str(target), "project": str(project), "rules": str(rules),
                 })
-                for decline in (None, {"owner": "unknown"}):
+                for decline in (None, {"owner": "unknown"}, {"owner": "rules"}):
                     probe.return_value = decline
                     self.assertEqual(resolve_verification_target(project, rules, "target.py"), expected)
+
+    def test_existing_file_batch_binds_owner_and_candidate_order(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(
+            NativeProbe, "available", return_value=True
+        ), patch.object(NativeProbe, "request") as probe:
+            rules = Path(temporary).resolve()
+            project = rules / "nested"
+            project.mkdir()
+            (rules / "target.py").touch()
+            probe.return_value = {"index": 1, "owner": "rules"}
+            resolve = lambda: resolve_verification_target(project, rules, "target.py")
+            self.assertEqual((rules / "target.py", "rules", "target.py", rules), resolve())
+            self.assertEqual(1, probe.call_count)
+            self.assertEqual("existing_file", probe.call_args.args[2]["mode"])
+            (project / "target.py").touch()
+            for index in (1, 0, False):
+                probe.return_value = {"index": index, "owner": "rules"}
+                self.assertEqual((project / "target.py", "project", "target.py", project), resolve())
 
     def test_active_batch_uses_only_prevalidated_coverage_and_falls_back(self):
         project = Path("/fixture")
