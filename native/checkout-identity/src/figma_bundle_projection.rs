@@ -12,6 +12,7 @@ pub(super) fn compute(text: &str) -> Option<String> {
         return None;
     };
     let rows = match kind.as_str()? {
+        "named-style-groups" => super::named_style_groups(data)?,
         "coverage-batch" => {
             let sections = data.as_object()?;
             if sections.is_empty() || sections.iter().count() > 5 {

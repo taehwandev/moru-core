@@ -13,6 +13,42 @@ from figma_analyze import summarize_component_blueprints, summarize_components, 
 from figma_report import build_summary
 
 
+class NamedStyleSummaryTests(unittest.TestCase):
+    def test_grouped_named_styles_preserve_order_defaults_and_decline_bad_rows(self):
+        from figma_summary import _named_style_groups
+
+        styles = {"meta": {"styles": [
+            {"style_type": "EFFECT", "node_id": "3-1"},
+            {"style_type": "FILL", "node_id": "1-2", "name": "색"},
+            {"style_type": "GRID"},
+            {"style_type": "TEXT", "node_id": "5:6"},
+            {"style_type": "FILL", "node_id": "1:2"},
+        ]}}
+        docs = {"1:2": {"fills": [], "children": [{"ignored": True}]},
+                "5:6": {"style": {"fontFamily": "Inter"}}}
+        with patch("figma_summary.bundle_projection", return_value=None) as probe, \
+             patch("figma_style_parse.extraction_rows", return_value=None) as legacy:
+            self.assertEqual(_named_style_groups({}, {}), {"colorStyles": [], "textStyles": [], "effectStyles": []})
+            probe.assert_not_called()
+            expected = _named_style_groups(styles, docs)
+            self.assertEqual([row["name"] for row in expected["colorStyles"]], ["색", ""])
+            self.assertEqual(expected["textStyles"][0]["fontFamily"], "Inter")
+            self.assertEqual(expected["effectStyles"][0]["nodeId"], "3:1")
+            groups = list(expected.values())
+            legacy.reset_mock()
+            probe.reset_mock()
+            probe.return_value = groups
+            self.assertEqual(_named_style_groups(styles, docs), expected)
+            legacy.assert_not_called()
+            probe.assert_called_once()
+            kind, payload, _ = probe.call_args.args
+            self.assertEqual(kind, "named-style-groups")
+            self.assertNotIn("children", payload[1]["1:2"])
+            for invalid in ([groups[0], groups[2], groups[1]], groups[:2], [[], *groups[1:]], [groups[0], [{}], groups[2]], [None] * 3):
+                probe.return_value = invalid
+                self.assertEqual(_named_style_groups(styles, docs), expected)
+
+
 class OverlappingDocumentAnalysisTests(unittest.TestCase):
     def test_summary_index_fallback_and_order(self):
         from figma_summary import _summary_index

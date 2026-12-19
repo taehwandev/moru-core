@@ -2,7 +2,7 @@
 //! paint, text and effect projections; forbidden: provider and file I/O;
 //! callers/tests: guarded Figma probe and Python extraction reference tests.
 use super::{effect_projection, paint::Paint, text_style};
-use crate::python_json::{PythonJson, Value};
+use crate::python_json::{Object, PythonJson, Value};
 use serde_json::{json, Value as Json};
 use std::collections::{HashMap, HashSet};
 
@@ -51,62 +51,127 @@ fn styles(text: &str, kind: &str) -> Option<String> {
     let mut rows = Vec::new();
     for pair in input.as_array()? {
         let pair = pair.as_array()?;
-        let mut row = pair.first()?.as_object()?.clone();
-        let source = pair.get(1)?;
-        match kind {
-            "figma-named-fill" => {
-                let mut colors = Vec::new();
-                let mut gradients = Vec::new();
-                for paint in source.as_array()? {
-                    if let Some(gradient) = Paint::gradient(paint)? {
-                        gradients.push(gradient);
-                    }
-                    if paint["type"].as_str() == Some("SOLID")
-                        && !matches!(&paint["visible"], Value::Bool(false))
-                    {
-                        let color = &paint["color"];
-                        if ["r", "g", "b"].iter().any(|key| {
-                            color.get(key).is_some_and(|channel| {
-                                !matches!(channel, Value::Number(_) | Value::Bool(_))
-                            })
-                        }) {
-                            return None;
-                        }
-                        if let Some(color) = Paint::solid(&paint["color"], &paint["opacity"])? {
-                            colors.push(Value::String(color));
-                        }
-                    }
-                }
-                row.insert("hexValues".into(), Value::Array(colors));
-                row.insert("gradientValues".into(), Value::Array(gradients));
-            }
-            "figma-named-text" => {
-                let projected = text_style::project(source.as_object()?, None)?;
-                for (key, value) in projected.iter() {
-                    row.insert(key.clone(), value.clone());
-                }
-            }
-            "figma-named-effect" => {
-                let mut effects = Vec::new();
-                for effect in source.as_array()? {
-                    if effect.is_object() && !matches!(&effect["visible"], Value::Bool(false)) {
-                        if ["r", "g", "b"].iter().any(|key| {
-                            effect["color"].get(key).is_some_and(|channel| {
-                                !matches!(channel, Value::Number(_) | Value::Bool(_))
-                            })
-                        }) {
-                            return None;
-                        }
-                        effects.push(Value::Object(effect_projection::project(effect)?));
-                    }
-                }
-                row.insert("effects".into(), Value::Array(effects));
-            }
-            _ => return None,
-        }
-        rows.push(Value::Object(row));
+        rows.push(style_row(
+            pair.first()?.as_object()?.clone(),
+            pair.get(1)?,
+            kind,
+        )?);
     }
     PythonJson::render(&Value::Array(rows), false, false)
+}
+
+fn style_row(mut row: Object, source: &Value, kind: &str) -> Option<Value> {
+    match kind {
+        "figma-named-fill" => {
+            let mut colors = Vec::new();
+            let mut gradients = Vec::new();
+            for paint in source.as_array()? {
+                if let Some(gradient) = Paint::gradient(paint)? {
+                    gradients.push(gradient);
+                }
+                if paint["type"].as_str() == Some("SOLID")
+                    && !matches!(&paint["visible"], Value::Bool(false))
+                {
+                    let color = &paint["color"];
+                    if ["r", "g", "b"].iter().any(|key| {
+                        color.get(key).is_some_and(|channel| {
+                            !matches!(channel, Value::Number(_) | Value::Bool(_))
+                        })
+                    }) {
+                        return None;
+                    }
+                    if let Some(color) = Paint::solid(&paint["color"], &paint["opacity"])? {
+                        colors.push(Value::String(color));
+                    }
+                }
+            }
+            row.insert("hexValues".into(), Value::Array(colors));
+            row.insert("gradientValues".into(), Value::Array(gradients));
+        }
+        "figma-named-text" => {
+            let projected = text_style::project(source.as_object()?, None)?;
+            for (key, value) in projected.iter() {
+                row.insert(key.clone(), value.clone());
+            }
+        }
+        "figma-named-effect" => {
+            let mut effects = Vec::new();
+            for effect in source.as_array()? {
+                if effect.is_object() && !matches!(&effect["visible"], Value::Bool(false)) {
+                    if ["r", "g", "b"].iter().any(|key| {
+                        effect["color"].get(key).is_some_and(|channel| {
+                            !matches!(channel, Value::Number(_) | Value::Bool(_))
+                        })
+                    }) {
+                        return None;
+                    }
+                    effects.push(Value::Object(effect_projection::project(effect)?));
+                }
+            }
+            row.insert("effects".into(), Value::Array(effects));
+        }
+        _ => return None,
+    }
+    Some(Value::Object(row))
+}
+
+fn named_style_groups(data: &Value) -> Option<Vec<Value>> {
+    let [styles, documents] = data.as_array()?.as_slice() else {
+        return None;
+    };
+    let documents = documents.as_object()?;
+    let mut groups: [Vec<Value>; 3] = Default::default();
+    let empty_list = Value::Array(Vec::new());
+    let empty_map = Value::Object(Object::new());
+    let mut remaining = 1024 * 1024usize;
+    for style in styles.as_array()? {
+        let style = style.as_object()?;
+        let (slot, field, kind) = match style.get("style_type").and_then(Value::as_str) {
+            Some("FILL") => (0, "fills", "figma-named-fill"),
+            Some("TEXT") => (1, "style", "figma-named-text"),
+            Some("EFFECT") => (2, "effects", "figma-named-effect"),
+            _ => continue,
+        };
+        let raw = match style.get("node_id") {
+            Some(value) => value.as_str()?,
+            None => "",
+        };
+        let id = super::target::Target::normalize(raw)?;
+        let mut base = Object::new();
+        for key in ["key", "name", "description"] {
+            let value = style
+                .get(key)
+                .cloned()
+                .unwrap_or_else(|| Value::String(String::new()));
+            base.insert(key.into(), value);
+        }
+        let source = documents
+            .get(&id)
+            .and_then(|doc| doc.get(field))
+            .filter(|v| PythonJson::truthy(v))
+            .unwrap_or(if slot == 1 { &empty_map } else { &empty_list });
+        base.insert("nodeId".into(), Value::String(id));
+        let row = style_row(base, source, kind)?;
+        // Repeated IDs can expand one input document into many output rows.
+        remaining = remaining.checked_sub(PythonJson::render(&row, false, false)?.len())?;
+        groups[slot].push(row);
+    }
+    Some(groups.into_iter().map(Value::Array).collect())
+}
+
+#[test]
+fn named_groups_preserve_style_order_and_normalize_document_keys() {
+    let data = PythonJson::parse(r#"[[{"style_type":"EFFECT","node_id":"3-1"},{"style_type":"FILL","node_id":"1-2","name":"색"},{"style_type":"GRID"},{"style_type":"FILL","node_id":"1:2"}],{"1:2":{"fills":[]}}]"#).unwrap();
+    let groups = named_style_groups(&data).unwrap();
+    let fills = groups[0].as_array().unwrap();
+    assert_eq!(fills.len(), 2);
+    assert_eq!(fills[0]["nodeId"].as_str(), Some("1:2"));
+    assert_eq!(fills[0]["name"].as_str(), Some("색"));
+    assert_eq!(fills[1]["name"].as_str(), Some(""));
+    assert!(groups[1].as_array().unwrap().is_empty());
+    assert_eq!(groups[2].as_array().unwrap().len(), 1);
+    let bad = PythonJson::parse(r#"[[{"style_type":"TEXT","node_id":false}],{}]"#).unwrap();
+    assert!(named_style_groups(&bad).is_none());
 }
 
 fn group(input: &Json) -> Option<Json> {

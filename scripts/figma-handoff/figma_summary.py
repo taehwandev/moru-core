@@ -63,9 +63,7 @@ def build_summary(
         "flowEdges": _visible_flow_edges(flow_edges, node_names, rendered_node_ids),
         "flowInteractions": interactions,
         "designTokens": {
-            "colorStyles": StyleParser.parse_named_color_styles(named_styles, style_node_details),
-            "textStyles": StyleParser.parse_named_text_styles(named_styles, style_node_details),
-            "effectStyles": StyleParser.parse_named_effect_styles(named_styles, style_node_details),
+            **_named_style_groups(named_styles, style_node_details),
             "variables": parsed_variables,
         },
         "referencedStyles": StyleParser.build_referenced_styles(file_styles, node_documents),
@@ -92,6 +90,41 @@ def build_summary(
         "warnings": warnings,
     })
     return summary
+
+
+def _named_style_groups(named_styles, documents):
+    meta = named_styles.get("meta", {})
+    styles = meta.get("styles", [])
+    keys = ("colorStyles", "textStyles", "effectStyles")
+    if type(styles) is list and not styles:
+        return {key: [] for key in keys}
+    if (type(styles) is list and type(documents) is dict
+            and all(type(row) is dict for row in styles)
+            and all(type(doc) is dict for doc in documents.values())):
+        fields = ("style_type", "node_id", "key", "name", "description")
+        selected = []
+        counts = dict.fromkeys(("FILL", "TEXT", "EFFECT"), 0)
+        for row in styles:
+            kind = row.get("style_type")
+            if type(kind) is str and kind in counts:
+                counts[kind] += 1
+                selected.append({k: row[k] for k in fields if k in row})
+        details = {key: {k: doc[k] for k in ("fills", "style", "effects") if k in doc}
+                   for key, doc in documents.items()}
+        groups = bundle_projection("named-style-groups", [selected, details], __file__)
+        if type(groups) is list and len(groups) == len(keys):
+            required = ({"hexValues", "gradientValues"}, {"fontFamily", "fontSize"}, {"effects"})
+            if all(type(rows) is list and len(rows) == count
+                   and all(type(row) is dict and type(row.get("nodeId")) is str
+                           and {"key", "name", "description"} <= row.keys()
+                           and fields <= row.keys() for row in rows)
+                   for rows, count, fields in zip(groups, counts.values(), required)):
+                return dict(zip(keys, groups))
+    return {
+        "colorStyles": StyleParser.parse_named_color_styles(named_styles, documents),
+        "textStyles": StyleParser.parse_named_text_styles(named_styles, documents),
+        "effectStyles": StyleParser.parse_named_effect_styles(named_styles, documents),
+    }
 
 
 def _summary_index(documents, rendered):
