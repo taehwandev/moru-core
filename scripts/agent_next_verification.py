@@ -304,8 +304,8 @@ def _pending_batches(selectors, covered, commands):
     remaining = pending[RUNNER_SELECTOR_LIMIT:]
     if (result["next"] != pending[:RUNNER_SELECTOR_LIMIT] or result["remaining"] != remaining
             or result["complete"] is not (not pending)
-            or type(result["commands"]) is not list
-            or not all(type(cmd) is str and cmd in commands for cmd in result["commands"])):
+            or result["commands"] != [cmd for cmd in commands
+                                      if not cmd.startswith("PYTHONPATH=tests:scripts python3 -B -m unittest ")]):
         return None
     limit = result["limit"]
     if remaining:

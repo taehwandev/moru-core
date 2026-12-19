@@ -39,7 +39,9 @@ class NativeVerificationOwnersAndBatchesTest(unittest.TestCase):
             limit = {"kind": "batch_limit", "path": "", "reason": "exceeds_runner_64_selector_limit", "count": 2}
             full = dict(result, complete=False, commands=["keep"], limit=limit)
             commands = ["keep", "PYTHONPATH=tests:scripts python3 -B -m unittest old"]
-            for reply in (full, result, None, dict(full, next=selectors[:64]), dict(full, complete=True)):
+            for reply in (full, result, None, dict(full, next=selectors[:64]), dict(full, complete=True),
+                          dict(full, commands=[]), dict(full, commands=["keep", "keep"]),
+                          dict(full, commands=commands)):
                 probe.reset_mock()
                 probe.return_value = reply
                 verification = {"test_selectors": selectors, "omissions": [], "suggested_commands": commands}
