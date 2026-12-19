@@ -143,6 +143,7 @@ class ExecutionReceiptTests(unittest.TestCase):
                 result = reader.inspect(f.path, selectors=target)
                 self.assertTrue(result['ok'])
                 self.assertNotIn('matches', result)
+                self.assertTrue({'required', 'data', 'snapshot_json'}.isdisjoint(result))
                 self.assertEqual(target, probe.call_args.args[2]['required'])
                 self.assertEqual('missing_required_selector', reader.inspect(
                     f.path, selectors=['test_sample.Case.test_skip'])['reason'])

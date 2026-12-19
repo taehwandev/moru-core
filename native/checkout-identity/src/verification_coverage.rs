@@ -11,10 +11,16 @@ pub(super) struct VerificationCoverage;
 
 impl VerificationCoverage {
     pub(super) fn project_fact(payload: &Value) -> Option<Value> {
-        let mut fact = payload.as_object()?.clone();
-        let data = fact.remove("data")?;
-        let snapshot = fact.remove("snapshot_json")?;
+        let fields = payload.as_object()?;
+        let data = fields.get("data")?;
+        let snapshot = fields.get("snapshot_json")?;
         let digest = Sha256::digest(snapshot.as_str()?.as_bytes());
+        let mut fact = serde_json::Map::new();
+        for (key, value) in fields {
+            if !matches!(key.as_str(), "data" | "snapshot_json" | "required") {
+                fact.insert(key.clone(), value.clone());
+            }
+        }
         fact.insert("id".into(), json!(data["id"].as_str()?));
         fact.insert("exit_code".into(), data["exit_code"].clone());
         fact.insert(
@@ -22,16 +28,21 @@ impl VerificationCoverage {
             data.get("tests_run").cloned().unwrap_or_else(|| json!(0)),
         );
         fact.insert("inputs_sha256".into(), json!(format!("{digest:x}")));
-        if let Some(required) = fact.remove("required") {
-            let prefix = if fact.get("successful")?.as_bool()? {
-                "passed"
+        if let Some(required) = fields.get("required") {
+            let (ids_key, labels_key) = if fact.get("successful")?.as_bool()? {
+                ("passed_ids", "passed_selectors")
             } else {
-                "failed"
+                ("failed_ids", "failed_selectors")
             };
-            let mut ids = strings(fact.get(&format!("{prefix}_ids"))?)?;
-            ids.extend(strings(fact.get(&format!("{prefix}_selectors"))?)?);
+            let ids = fact.get(ids_key)?.as_array()?;
+            let labels = fact.get(labels_key)?.as_array()?;
+            let ids = ids
+                .iter()
+                .chain(labels)
+                .map(Value::as_str)
+                .collect::<Option<Vec<_>>>()?;
             let chosen: HashSet<_> = strings(fact.get("selectors")?)?.into_iter().collect();
-            let required = strings(&required)?;
+            let required = strings(required)?;
             let indexed = (required.len() > 3)
                 .then(|| first_positions(&required.iter().copied().collect(), ids.iter().copied()));
             let matches: Vec<_> = required
@@ -320,6 +331,20 @@ fn identifier(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projection_excludes_private_inputs_and_preserves_witness_positions() {
+        let mut payload = json!({"snapshot_json":"private", "data":{"id":"id","exit_code":0},
+            "selectors":[], "successful":true, "passed_ids":["a.case"], "passed_selectors":["b"],
+            "required":["b","a","b","missing"]});
+        let fact = VerificationCoverage::project_fact(&payload).unwrap();
+        assert_eq!(fact["matches"], json!([1, 0, 1, null]));
+        for key in ["data", "snapshot_json", "required"] {
+            assert!(fact.get(key).is_none());
+        }
+        payload["passed_selectors"] = json!(["b", false]);
+        assert!(VerificationCoverage::project_fact(&payload).is_none());
+    }
 
     #[test]
     fn indexed_failures_match_direct_ancestor_and_loader_scope() {
