@@ -259,6 +259,20 @@ class GrokStatuslineTests(unittest.TestCase):
         nested = {"percent": "?", "child": {"name": "week", "percent": 55}}
         self.assertEqual([("7d", 55.0)], grok_plan_usage.plan_windows(nested))
 
+    def test_local_plan_generated_labels_keep_units_and_distinct_windows(self):
+        data = [{"window_minutes": 10000001, "percent": 10}, {"window_minutes": 10000002, "percent": 90},
+                {"name": "abcdefghij", "percent": 30}]
+        cache = grok_plan_usage.cache_path()
+        cache.parent.mkdir(parents=True)
+        cache.write_text(json.dumps({"fetched_at": 100, "data": data}))
+        with patch.object(grok_plan_usage, "fetch_plan_usage", side_effect=AssertionError("offline")), \
+                patch("time.time", return_value=100):
+            line = grok_statusline.render(self.payload())
+            self.assertIn("10000001m ", line)
+            self.assertIn(" · !10000002m ", line)
+            self.assertIn(" · abcdefgh ", line)
+            self.assertNotIn("abcdefghij", line)
+
     def test_local_plan_expiry_and_low_remaining_display(self):
         cache = grok_plan_usage.cache_path()
         cache.parent.mkdir(parents=True)
