@@ -167,6 +167,11 @@ def split_dual_lane_traffic(
 def validate_copy_variant(
     variant: Dict[str, str], allowed_numbers: Optional[Sequence[str]] = None
 ) -> Dict[str, Any]:
+    verified = allowed_numbers if allowed_numbers is not None else ARCHETYPES["devtool"]["defaults"]["verified_numbers"]
+    return _validate_copy_batch([variant], verified)[0]
+
+
+def _local_copy_variant(variant, allowed_numbers):
     allowed = set(allowed_numbers) if allowed_numbers is not None else set(ARCHETYPES["devtool"]["defaults"]["verified_numbers"])
     issues, numbers = _copy_variant_evidence(variant)
     issues.extend(f"unverified_number:{num}" for num in numbers if num.replace(",", "") not in allowed)
@@ -203,7 +208,7 @@ def _validate_copy_batch(variants, allowed_numbers):
             for key in ("headline", "subhead", "cta")
         ) for variant in variants)
     ):
-        return [validate_copy_variant(variant, allowed_numbers) for variant in variants]
+        return [_local_copy_variant(variant, allowed_numbers) for variant in variants]
 
     evidence = [_copy_variant_evidence(variant) for variant in variants]
     claims = [numbers for _, numbers in evidence]

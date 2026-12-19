@@ -296,6 +296,19 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(result["results"][0]["issues"], ["unverified_number:42"] * 65)
         probe.assert_called_once()
 
+    def test_single_copy_reuses_claim_probe_and_keeps_iterators_local(self):
+        variant = {"headline": "Private ١,٢٣٤ 7 7", "cta": "Try"}
+        check = self.mod.validate_copy_variant
+        with patch.object(self.mod.NativeProbe, "request", return_value={"rejected": [[1, 2]]}) as probe:
+            expected = check(variant, iter(["١٢٣٤"]))
+            probe.assert_not_called()
+            self.assertEqual(check(variant, ["١٢٣٤"]), expected)
+            probe.assert_called_once_with("--completion-probe", "marketing-copy-claims", {
+                "claims": [["١,٢٣٤", "7", "7"]], "verified": ["١٢٣٤"],
+            })
+            probe.return_value = {"rejected": [[True]]}
+            self.assertEqual(check(variant, ["١٢٣٤"]), expected)
+
     def test_copy_shared_budget_preserves_positions_and_fallback(self):
         row = {"headline": "42 " * 1024, "subhead": "42 " * 1024, "cta": "Try"}
         tail = {"headline": "7 " * 2047 + "٤٢", "cta": "Try"}
@@ -310,7 +323,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             probe.reset_mock()
             extra = {"headline": "9", "cta": "Try"}
             self.assertEqual(self.mod._validate_copy_batch(variants + [extra], allowed),
-                             expected + [self.mod.validate_copy_variant(extra, allowed)])
+                             expected + [self.mod.validate_copy_variant(extra, iter(allowed))])
             probe.assert_not_called()
 
     def test_keywords_cli_batches_template_filters_and_keeps_utm_rendering(self):
