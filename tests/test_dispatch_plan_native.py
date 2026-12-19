@@ -50,6 +50,26 @@ class DispatchPlanBatch(unittest.TestCase):
         with patch.dict("os.environ", {"UNRELATED_PRIVATE_ENV": "private"}, clear=True):
             self.assertNotIn("UNRELATED_PRIVATE_ENV", _process_environment(protocol, op))
 
+    def test_selected_worker_is_bound_to_normalized_unique_identity(self):
+        from argparse import Namespace
+
+        args = Namespace(worker_id=" b ", require_isolation=False)
+        data = plan(worker("a", "docs"), worker(" b ", "src", isolation="worktree"))
+        with patch("workflow_dispatch_cli.read_delegation_plan", return_value=data), patch.object(
+                NativeProbe, "request") as request:
+            for index, selected in enumerate(([1, True], [1, False], [0, False], [True, True], [1, 1], None)):
+                request.return_value = {"failures": [], "worker_count": 2, "selected": selected}
+                with patch("workflow_dispatch_cli.worker_declares_worktree_isolation",
+                           wraps=plans.worker_declares_worktree_isolation) as local:
+                    self.assertTrue(dispatch_isolation_required(args, ROOT))
+                    self.assertEqual(request.call_args.args[2]["worker_id"], "b")
+                    self.assertEqual(local.called, index != 0)
+            data["workers"][0]["id"] = "b"
+            request.return_value = {"failures": [], "worker_count": 2}
+            with self.assertRaisesRegex(ValueError, "duplicate id"):
+                dispatch_isolation_required(args, ROOT)
+            self.assertNotIn("worker_id", request.call_args.args[2])
+
     def test_native_diagnostics_are_used_without_rewalking_scope_pairs(self):
         data = plan(worker("a", "src/*"), worker("b", "src/f"))
         with patch.object(NativeProbe, "request", return_value=None):

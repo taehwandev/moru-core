@@ -14,6 +14,7 @@ struct Plan {
     schema_version: Option<i64>,
     parallel: bool,
     workers: Vec<Worker>,
+    worker_id: Option<String>,
     review: Review,
 }
 
@@ -57,6 +58,7 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
         );
     }
 
+    let mut selected = None;
     let mut ids = HashSet::new();
     let mut scopes = Vec::new();
     for (index, worker) in plan.workers.iter().enumerate() {
@@ -66,6 +68,9 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
         let number = index + 1;
         let label = format!("agent delegation plan worker {number}");
         let id = worker.id.trim_matches(PythonText::whitespace);
+        if plan.worker_id.as_deref() == Some(id) {
+            selected = Some((index, worker.isolation == Some(true)));
+        }
         if id.is_empty() {
             failures.push(format!("{label} missing non-empty id"));
         }
@@ -131,7 +136,11 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
         &review.final_verification,
         &mut failures,
     )?;
-    Some(json!({"worker_count":plan.workers.len(), "failures":failures}))
+    let mut reply = json!({"worker_count":plan.workers.len(), "failures":failures});
+    if plan.worker_id.is_some() && failures.is_empty() {
+        reply["selected"] = json!(selected);
+    }
+    Some(reply)
 }
 
 fn check_list(label: &str, key: &str, fields: &[bool], failures: &mut Vec<String>) -> Option<()> {
@@ -223,7 +232,12 @@ mod tests {
             "review":{"owner":false, "integration_owner":true, "contract_drift_check":true,
                       "final_verification":[true]}});
         assert_eq!(validate(&plan).unwrap()["failures"], json!([]));
+        plan["worker_id"] = json!("a");
+        assert_eq!(validate(&plan).unwrap()["selected"], json!([0, false]));
+        plan["workers"][0]["isolation"] = json!(true);
+        assert_eq!(validate(&plan).unwrap()["selected"], json!([0, true]));
         plan["workers"][0]["owned_scope"] = json!(["src/../docs/**"]);
+        assert!(validate(&plan).unwrap().get("selected").is_none());
         assert!(validate(&plan).unwrap()["failures"][0]
             .as_str()
             .unwrap()

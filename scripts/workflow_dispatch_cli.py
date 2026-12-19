@@ -77,7 +77,10 @@ def dispatch_isolation_required(args: argparse.Namespace, project: Path) -> bool
     # first -- broken JSON, empty/missing workers, overlapping scopes, and every
     # other schema failure are rejected before isolation is resolved from
     # unchecked file contents.
-    failures = validate_delegation_plan_structure(plan)
+    isolation: list[bool] = []
+    failures = validate_delegation_plan_structure(
+        plan, worker_id=worker_id if not args.require_isolation else "", isolation_result=isolation,
+    )
     if failures:
         raise ValueError(
             "an active delegation plan is structurally invalid and must not drive "
@@ -88,9 +91,9 @@ def dispatch_isolation_required(args: argparse.Namespace, project: Path) -> bool
             "an active delegation plan requires --worker-id <id> so dispatch "
             "matches the planned worker; pass --worker-id or remove the stale plan"
         )
-    return bool(args.require_isolation) or worker_declares_worktree_isolation(
-        plan, worker_id
-    )
+    if isolation:
+        return isolation[0]
+    return bool(args.require_isolation) or worker_declares_worktree_isolation(plan, worker_id)
 
 
 def _resolve_delegation_plan(args: argparse.Namespace, project: Path) -> dict[str, object]:

@@ -125,7 +125,9 @@ def validate_delegation_plan_evidence(
     return failures
 
 
-def _dispatch_plan_batch(plan: dict[str, Any]) -> list[str] | None:
+def _dispatch_plan_batch(
+    plan: dict[str, Any], worker_id: str, isolation_result: list[bool] | None,
+) -> list[str] | None:
     """Send only path/identity data and shape facts, never worker briefs or commands."""
     workers = plan.get("workers")
     review = plan.get("integration_review")
@@ -138,6 +140,7 @@ def _dispatch_plan_batch(plan: dict[str, Any]) -> list[str] | None:
 
     rows = []
     scope_count = 0
+    matches = []
     for worker in workers:
         if type(worker) is not dict or type(worker.get("id")) is not str or len(worker["id"]) > 512:
             return None
@@ -148,6 +151,8 @@ def _dispatch_plan_batch(plan: dict[str, Any]) -> list[str] | None:
         scope_count += len(scopes)
         if scope_count > 256 or any(type(scope) is not str or len(scope) > 1024 for scope in scopes):
             return None
+        if worker_id and worker["id"].strip() == worker_id:
+            matches.append(len(rows))
         isolation = worker.get("isolation")
         contract = worker.get("contract")
         rows.append({
@@ -159,7 +164,9 @@ def _dispatch_plan_batch(plan: dict[str, Any]) -> list[str] | None:
     if len(review["final_verification"]) > 256:
         return None
     version = plan.get("schema_version")
+    select = len(matches) == 1 and isolation_result is not None
     reply = NativeProbe.request("--completion-probe", "dispatch-plan-validate", {
+        **({"worker_id": worker_id} if select else {}),
         "schema_version": version if type(version) is int else None, "parallel": plan.get("mode") == "parallel",
         "workers": rows,
         "review": {
@@ -168,15 +175,30 @@ def _dispatch_plan_batch(plan: dict[str, Any]) -> list[str] | None:
             "final_verification": [text(item) for item in review["final_verification"]],
         },
     })
+    if select and type(reply) is dict and "selected" in reply:
+        reply = reply.copy()
+        selected = reply.pop("selected")
+        expected = rows[matches[0]]["isolation"]
+        if (type(selected) is not list or len(selected) != 2
+                or type(selected[0]) is not int or selected[0] != matches[0]
+                or type(selected[1]) is not bool or expected is False
+                or selected[1] is not (expected is True)):
+            return None
+    else:
+        selected = None
     if (type(reply) is dict and set(reply) == {"worker_count", "failures"}
             and type(reply["worker_count"]) is int and reply["worker_count"] == len(rows)
             and type(reply["failures"]) is list
             and all(type(item) is str and item.startswith("agent delegation plan ") for item in reply["failures"])):
+        if not reply["failures"] and selected is not None and isolation_result is not None:
+            isolation_result.append(selected[1])
         return reply["failures"]
     return None
 
 
-def validate_delegation_plan_structure(plan: dict[str, Any]) -> list[str]:
+def validate_delegation_plan_structure(
+    plan: dict[str, Any], *, worker_id: str = "", isolation_result: list[bool] | None = None,
+) -> list[str]:
     """Return every recoverable delegation-plan schema failure in one pass."""
 
     if not plan:
@@ -187,7 +209,7 @@ def validate_delegation_plan_structure(plan: dict[str, Any]) -> list[str]:
     if plan.get("invalid_json"):
         return ["agent delegation plan is not valid JSON"]
 
-    native = _dispatch_plan_batch(plan)
+    native = _dispatch_plan_batch(plan, worker_id, isolation_result)
     if native is not None:
         return native
 
