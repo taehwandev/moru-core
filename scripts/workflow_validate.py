@@ -284,6 +284,26 @@ def _route_reading(routes):
     return list(ids), {"sizes": [doc_size(ROOT, doc) for doc in ids], "uses": uses}
 
 
+def _bound_initial_contract(row, payload):
+    gates = payload["gates"]
+    if row["gates_match"] is not (gates == payload["expected_gates"]):
+        return False
+    hooks = payload["hooks"]
+    if any(type(name) is not str for name, _ in hooks):
+        return False
+    flags = dict(hooks)
+    if row["hooks"] != [[name for name, _ in hooks] == payload["expected_hooks"],
+                        flags.get("start") is True, flags.get("finish") is True,
+                        flags.get("review") is payload["review_required"]]:
+        return False
+    masks = [(item[0] != gate) | ((item[1] != "not_started") << 1)
+             | (item[2] << 2) | (item[3] << 3) for gate, item in zip(gates, payload["ledger"])]
+    ledger = row["ledger"]
+    if type(ledger) is list:
+        return ledger == masks
+    return ledger["length_mismatch"] or ledger["issues"] == [[i, m] for i, m in enumerate(masks) if m]
+
+
 def _probe_route_contracts(routes, expected, reading):
     if not routes or len(routes) > 64:
         return {}, None
@@ -300,7 +320,8 @@ def _probe_route_contracts(routes, expected, reading):
             "gates": gates, "expected_gates": expected_gates, "sparse_ledger": True,
             "hooks": [[hook.get("hook"), hook.get("required")] for hook in hooks if isinstance(hook, dict)],
             "expected_hooks": expected_hooks, "review_required": review_required,
-            "ledger": [[item.get(key) for key in ("gate", "status", "signal", "evidence")] for item in ledger],
+            "ledger": [[item.get("gate"), item.get("status"), item.get("signal") != "",
+                        item.get("evidence") != ""] for item in ledger],
         })
         if command in RETROSPECTIVE_CHECK_COMMANDS:
             rows[-1]["retrospective"] = _retrospective_input(route)
@@ -330,6 +351,7 @@ def _probe_route_contracts(routes, expected, reading):
             or not isinstance(row["hooks"], list) or len(row["hooks"]) != 4
             or any(type(item) is not bool for item in row["hooks"])
             or not _valid_ledger_report(row["ledger"], len(payload["gates"]), len(payload["ledger"]))
+            or not _bound_initial_contract(row, payload)
         ):
             continue
         groups = payload.get("retrospective", {}).get("prose")

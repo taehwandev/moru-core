@@ -248,12 +248,13 @@ class DocValidationTransportTests(unittest.TestCase):
             self.assertFalse(valid({"length_mismatch": False, "issues": issues}, 2, 2))
 
     def test_partial_contract_rows_preserve_other_checks_and_budget(self):
-        valid = {"gates": ["tests"], "hooks": [], "gate_ledger": [{}]}
+        valid = {"gates": ["tests"], "hooks": [], "gate_ledger": [
+            dict(gate="tests", status="not_started", signal="", evidence="")]}
         routes = {"one": valid, "two": dict(valid, hooks=None), "three": valid}
         expected = {name: (["tests"], [], False) for name in routes}
         reading = {"sizes": [10], "uses": [0]}
         budget = {"total": 10, "order": [0]}
-        row = {"gates_match": True, "hooks": [True] * 4, "ledger": [0]}
+        row = {"gates_match": True, "hooks": [True, False, False, False], "ledger": [0]}
         for bad in (None, dict(row, ledger=[True])):
             with patch.object(workflow_validate.NativeProbe, "available", return_value=True), patch.object(
                 workflow_validate.NativeProbe, "request", return_value={"routes": [row, row, bad], "budget": budget}
@@ -263,6 +264,21 @@ class DocValidationTransportTests(unittest.TestCase):
                 self.assertEqual(budget, report)
                 self.assertTrue(send.call_args.args[2]["partial"])
                 self.assertEqual({}, send.call_args.args[2]["routes"][1])
+
+    def test_contract_cannot_omit_initial_ledger_issue_or_reveal_evidence(self):
+        route = {"gates": ["tests"], "hooks": [], "gate_ledger": [
+            dict(gate="tests", status="not_started", signal="", evidence="private observation")]}
+        expected = {"one": (["tests"], [], False)}
+        row = dict(gates_match=True, hooks=[True, False, False, False],
+                   ledger={"length_mismatch": False, "issues": [[0, 8]]})
+        with patch.object(workflow_validate.NativeProbe, "request") as send:
+            for report in (row, dict(row, hooks=[True] * 4), dict(row, gates_match=False),
+                           dict(row, ledger=[0]), dict(row, ledger=dict(length_mismatch=False, issues=[]))):
+                send.return_value = {"routes": [report]}
+                result, _ = workflow_validate._probe_route_contracts(
+                    {"one": route}, expected, {"sizes": [], "uses": []})
+                self.assertEqual({"one": row} if report is row else {}, result)
+                self.assertNotIn("private observation", json.dumps(send.call_args.args[2]))
 
     def test_route_contract_batch_preserves_gate_hook_and_ledger_diagnostics(self):
         original = workflow_validate.resolve_docs
