@@ -50,6 +50,18 @@ class AgentDoctorTests(unittest.TestCase):
             (child / "visible.py").touch()
             self.assertEqual(before + 5, doctor._permission_count(self.project))
 
+    def test_node_permission_count_matches_expanded_wildcard_collisions(self):
+        from support.project_type_detection import _entries_for_scripts
+
+        candidates = ("", "*", " *", "install", "install *", "install * *", "x", "x *", "x ", "한글")
+        for mask in range(1 << len(candidates)):
+            names = {name for i, name in enumerate(candidates) if mask & (1 << i)}
+            overlaps = sum(name.endswith(" *") and name[:-2] in names for name in names)
+            yarn = ("*" in names) + ("install" in names) + bool({"install", "install *"} & names)
+            expected = 4 * (2 * len(names) - overlaps) + 18 - yarn
+            expanded = _entries_for_scripts([*names, *names])
+            self.assertEqual(expected, len(set(expanded)), names)
+
     def test_node_command_text_is_opaque_to_permission_counts(self):
         manifest = self.project / "package.json"
         with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
