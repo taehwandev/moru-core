@@ -79,6 +79,30 @@ class NativeVerificationCommandTests(unittest.TestCase):
                 probe.return_value = {"command": "wrong"}
                 self.assertEqual((command, update), _verify_advice(*args, pending=pending))
 
+    def test_non_git_change_requires_eligible_root_and_current_timestamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "doc.md"
+            target.write_text("body", encoding="utf-8")
+            timestamp = "2099-01-01T00:00:00Z"
+            preflight = {"project": str(root), "timestamp": timestamp}
+            def changed():
+                return cmd_mod.verification_target_is_changed(
+                    root, target, preflight=preflight, target_relative="doc.md")
+            with patch.object(cmd_mod, "run_verification_command", return_value={"returncode": 1}), \
+                    patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request") as probe:
+                self.assertFalse(changed())
+                probe.assert_not_called()
+                preflight["git_status"] = {"review_only": True}
+                for reply in ({"changed": True}, {"changed": True, "timestamp": timestamp, "modified_ns": 0},
+                              {"changed": True, "timestamp": "old", "modified_ns": target.stat().st_mtime_ns}):
+                    probe.return_value = reply
+                    self.assertFalse(changed())
+                preflight["timestamp"] = "2025-02-29T00:00:00Z"
+                probe.return_value = None
+                self.assertFalse(changed())
+
     def test_skill_bundle_new_target_and_target_changed_probe_and_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

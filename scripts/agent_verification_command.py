@@ -204,6 +204,8 @@ def verification_target_is_changed(
     rc = int(result.get("returncode", 1))
     if not baseline_sha256 and rc == 0:
         return False
+    if not baseline_sha256 and not _eligible_non_git_root(root, preflight):
+        return False
     if NativeProbe.available():
         snapshot = [{"path": target_relative, "sha256": baseline_sha256}] if baseline_sha256 else []
         native = NativeProbe.request("--completion-probe", "verification-target-changed", {
@@ -221,8 +223,13 @@ def verification_target_is_changed(
                     and all(char in "0123456789abcdef" for char in digest)
                     and native["changed"] == (digest != baseline_sha256)):
                 return native["changed"]
-            if not baseline_sha256 and set(native) == {"changed"}:
-                return native["changed"]
+            if (not baseline_sha256 and type(native.get("modified_ns")) is int
+                    and native.get("timestamp") == str(preflight.get("timestamp") or "").strip()):
+                try:
+                    if target.stat().st_mtime_ns == native["modified_ns"]:
+                        return native["changed"]
+                except OSError:
+                    return False
     if baseline_sha256:
         current_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
         return current_sha256 != baseline_sha256
@@ -234,15 +241,7 @@ def verification_target_is_changed(
     )
 
 
-def non_git_target_changed_after_preflight(
-    root: Path,
-    target: Path,
-    preflight: dict[str, Any],
-    *,
-    git_status_returncode: int,
-) -> bool:
-    if git_status_returncode == 0:
-        return False
+def _eligible_non_git_root(root, preflight):
     project = str(preflight.get("project") or "").strip()
     if not project:
         return False
@@ -251,6 +250,18 @@ def non_git_target_changed_after_preflight(
         git_status = preflight.get("git_status") or {}
         if git_status.get("review_only") is not True:
             return False
+    return bool(str(preflight.get("timestamp") or "").strip())
+
+
+def non_git_target_changed_after_preflight(
+    root: Path,
+    target: Path,
+    preflight: dict[str, Any],
+    *,
+    git_status_returncode: int,
+) -> bool:
+    if git_status_returncode == 0 or not _eligible_non_git_root(root, preflight):
+        return False
     timestamp = str(preflight.get("timestamp") or "").strip()
     if not timestamp:
         return False

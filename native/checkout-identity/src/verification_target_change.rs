@@ -72,10 +72,19 @@ pub(super) fn target_changed(payload: &Value) -> Option<Value> {
     let Ok(mtime) = fs::metadata(target).and_then(|m| m.modified()) else {
         return Some(json!({"changed": false}));
     };
-    let Ok(dur) = mtime.duration_since(UNIX_EPOCH) else {
-        return Some(json!({"changed": false}));
-    };
+    let dur = mtime.duration_since(UNIX_EPOCH).ok()?;
     let modified_ns = (dur.as_secs() as i128) * 1_000_000_000 + (dur.subsec_nanos() as i128);
+    // Python rounds a float timestamp to microseconds. Defer near ties and
+    // distant epochs where float precision is coarser to the reference reader.
+    if dur.as_secs() >= (1u64 << 33) || (modified_ns - started_ns).abs() <= 2_000 {
+        return None;
+    }
+    if obj.get("include_digest") == Some(&Value::Bool(true)) {
+        return Some(
+            json!({"changed": modified_ns > started_ns, "timestamp":timestamp,
+            "modified_ns":u64::try_from(modified_ns).ok()?}),
+        );
+    }
     Some(json!({"changed": modified_ns > started_ns}))
 }
 
@@ -117,8 +126,17 @@ fn parse_iso8601_utc_nanos(input: &str) -> Option<i128> {
                 if let Some(pos) = tail.rfind(|c| c == '+' || c == '-') {
                     let sign = if tail.as_bytes()[pos] == b'-' { -1 } else { 1 };
                     let (hh, mm) = tail[pos + 1..].split_once(':')?;
-                    let offset =
-                        sign * (hh.parse::<i64>().ok()? * 3600 + mm.parse::<i64>().ok()? * 60);
+                    if hh.len() != 2
+                        || mm.len() != 2
+                        || !hh.bytes().chain(mm.bytes()).all(|b| b.is_ascii_digit())
+                    {
+                        return None;
+                    }
+                    let (hours, minutes) = (hh.parse::<i64>().ok()?, mm.parse::<i64>().ok()?);
+                    if hours > 23 || minutes > 59 {
+                        return None;
+                    }
+                    let offset = sign * (hours * 3600 + minutes * 60);
                     return Some((&input[..19 + pos], offset));
                 }
             }
@@ -126,7 +144,7 @@ fn parse_iso8601_utc_nanos(input: &str) -> Option<i128> {
         })?;
     let (dt, frac_ns) = match core.split_once('.') {
         Some((base, frac)) if !frac.is_empty() && frac.bytes().all(|b| b.is_ascii_digit()) => {
-            let mut scaled = frac.chars().take(9).collect::<String>();
+            let mut scaled = frac.chars().take(6).collect::<String>();
             while scaled.len() < 9 {
                 scaled.push('0');
             }
@@ -138,13 +156,29 @@ fn parse_iso8601_utc_nanos(input: &str) -> Option<i128> {
     if dt.len() != 19 || !matches!(dt.as_bytes()[10], b'T' | b' ') {
         return None;
     }
+    if !dt.bytes().enumerate().all(|(i, b)| match i {
+        4 | 7 => b == b'-',
+        10 => true,
+        13 | 16 => b == b':',
+        _ => b.is_ascii_digit(),
+    }) {
+        return None;
+    }
     let y: i64 = dt[0..4].parse().ok()?;
     let m: u32 = dt[5..7].parse().ok()?;
     let d: u32 = dt[8..10].parse().ok()?;
     let hh: i64 = dt[11..13].parse().ok()?;
     let mm: i64 = dt[14..16].parse().ok()?;
     let ss: i64 = dt[17..19].parse().ok()?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || hh > 23 || mm > 59 || ss > 59 {
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let last = match m {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if y == 0 || !(1..=last).contains(&d) || hh > 23 || mm > 59 || ss > 59 {
         return None;
     }
     let secs = days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss - offset_secs;
@@ -164,6 +198,25 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_dates_and_offsets_defer_to_reference() {
+        for stamp in [
+            "2025-02-29T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "0000-01-01T00:00:00Z",
+            "2026/01/01T00:00:00Z",
+            "2026-01-01T00:00:00+24:00",
+            "2026-01-01T00:00:00+999999999999999999:30",
+        ] {
+            assert_eq!(parse_iso8601_utc_nanos(stamp), None);
+        }
+        assert!(parse_iso8601_utc_nanos("2024-02-29T00:00:00Z").is_some());
+        assert_eq!(
+            parse_iso8601_utc_nanos("1970-01-01T00:00:00.123456789Z"),
+            Some(123456000)
+        );
+    }
 
     #[test]
     fn first_matching_entry_controls_baseline_even_when_empty() {
