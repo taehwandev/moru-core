@@ -154,19 +154,32 @@ impl StatusTrends {
 
     fn measure(values: impl Iterator<Item = f64>, digits: usize) -> Option<[f64; 3]> {
         let mut values: Vec<_> = values.collect();
-        values.sort_by(|left, right| left.partial_cmp(right).unwrap());
+        let mean = PythonMean::calculate(&values)?;
         let length = values.len();
         let middle = length / 2;
+        let rank = (((length - 1) as f64) * 0.9).round_ties_even() as usize;
+        // Python's stable sort preserves the sign of equal zero samples.
+        if values.iter().any(|v| v.to_bits() == (-0.0f64).to_bits()) {
+            values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        } else {
+            let (lower, _, upper) = values.select_nth_unstable_by(middle, f64::total_cmp);
+            if length % 2 == 0 {
+                let largest = lower.iter().copied().max_by(f64::total_cmp)?;
+                lower[middle - 1] = largest;
+            }
+            if rank > middle {
+                upper.select_nth_unstable_by(rank - middle - 1, f64::total_cmp);
+            }
+        }
         let median = if length % 2 == 0 {
             (values[middle - 1] + values[middle]) / 2.0
         } else {
             values[middle]
         };
-        let rank = (((length - 1) as f64) * 0.9).round_ties_even() as usize;
         Some([
             Self::rounded(median, digits)?,
             Self::rounded(values[rank], digits)?,
-            Self::rounded(PythonMean::calculate(&values)?, digits)?,
+            Self::rounded(mean, digits)?,
         ])
     }
 
@@ -198,6 +211,25 @@ impl StatusTrends {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ranks_match_stable_sort_for_ties_and_even_medians() {
+        for length in 1usize..=256 {
+            let mut values: Vec<_> = (0..length).map(|i| ((i * 17) % 23) as f64 - 9.0).collect();
+            let result = StatusTrends::measure(values.iter().copied(), 1).unwrap();
+            values.sort_by(f64::total_cmp);
+            let rank = (((length - 1) as f64) * 0.9).round_ties_even() as usize;
+            assert_eq!(
+                result[0],
+                (values[length / 2] + values[(length - 1) / 2]) / 2.0
+            );
+            assert_eq!(result[1], values[rank]);
+        }
+        let zero = StatusTrends::measure([0.0, -0.0, 0.0].into_iter(), 3).unwrap();
+        assert!(zero[0].is_sign_negative());
+        assert!(!zero[1].is_sign_negative());
+        assert!(StatusTrends::measure([f64::NAN].into_iter(), 1).is_none());
+    }
 
     #[test]
     fn tied_periods_keep_encounter_order_and_require_complete_keys() {
