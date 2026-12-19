@@ -98,7 +98,7 @@ def project_fingerprint(project: Path) -> str:
     for root in roots:
         if not root.is_dir():
             continue
-        # The full fingerprint probe only covers projects with a separate build folder.
+        # Keep inventory fallback for root pages and older source-only probes.
         paths = (ordered_paths(root, "*", recursive=True) if dist is None or dist == project
                  else sorted(root.rglob("*")))
         for path in paths:

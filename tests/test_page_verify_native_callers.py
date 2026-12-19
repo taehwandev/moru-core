@@ -58,6 +58,28 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         "project": str(root), "build_root": "auto",
                     })
 
+    def test_source_only_fingerprint_excludes_root_files_until_root_page_exists(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/a").mkdir(parents=True)
+            (root / "src/a/z").write_bytes(b"first")
+            (root / "src/a.ts").write_bytes(b"second")
+            (root / "notes").write_bytes(b"outside")
+            expected = hashlib.sha256(b"src/a/zfirstsrc/a.tssecond").hexdigest()
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                self.assertEqual(verify.project_fingerprint(root), expected)
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value={"fingerprint": expected}) as send):
+                self.assertEqual(verify.project_fingerprint(root), expected)
+                send.assert_called_once_with("--completion-probe", "page-verify-project-fingerprint", {
+                    "project": str(root), "build_root": "auto",
+                })
+                send.return_value = None
+                self.assertEqual(verify.project_fingerprint(root), expected)
+                (root / "index.html").write_bytes(b"page")
+                self.assertNotEqual(verify.project_fingerprint(root), expected)
+
     def test_fingerprint_selects_build_in_probe_and_defers_to_python_on_decline(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

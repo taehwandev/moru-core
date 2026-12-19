@@ -15,14 +15,20 @@ const ENTRY_LIMIT: usize = 4096;
 
 const BUILD_DIRS: [&str; 3] = ["dist", "build", "out"];
 
-fn choose_build(
-    request: &str,
-    mut present: impl FnMut(&str) -> Option<bool>,
-) -> Option<&'static str> {
+#[derive(Debug, PartialEq)]
+enum Build {
+    Directory(&'static str),
+    SourceOnly,
+}
+
+fn choose_build(request: &str, mut present: impl FnMut(&str) -> Option<bool>) -> Option<Build> {
     for name in BUILD_DIRS {
         if (request == "auto" || request == name) && present(name)? {
-            return Some(name);
+            return Some(Build::Directory(name));
         }
+    }
+    if request == "auto" && !present("")? {
+        return Some(Build::SourceOnly);
     }
     None
 }
@@ -57,14 +63,16 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         return None;
     }
     let project = project.canonicalize().ok()?;
-    let root = choose_build(build_root, |name| has_page(&project.join(name)))?;
-    let dist = project.join(root);
+    let dist = match choose_build(build_root, |name| has_page(&project.join(name)))? {
+        Build::Directory(name) => Some(project.join(name)),
+        Build::SourceOnly => None,
+    };
 
     let mut digest = Sha256::new();
     let mut entries_left = ENTRY_LIMIT;
     let mut bytes_left = TOTAL_LIMIT;
     let mut bytes = Vec::new();
-    for root in [dist, project.join("src")] {
+    for root in dist.into_iter().chain(std::iter::once(project.join("src"))) {
         for path in sorted_files(root, &mut entries_left)? {
             let metadata = fs::symlink_metadata(&path).ok()?;
             if !metadata.is_file() {
@@ -121,17 +129,32 @@ fn sorted_files(root: PathBuf, entries_left: &mut usize) -> Option<Vec<PathBuf>>
 
 #[test]
 fn build_precedence_keeps_explicit_roots_and_declines_uncertain_candidates() {
-    assert_eq!(choose_build("auto", |_| Some(true)), Some("dist"));
+    assert_eq!(
+        choose_build("auto", |_| Some(true)),
+        Some(Build::Directory("dist"))
+    );
     assert_eq!(
         choose_build("auto", |name| Some(name != "dist")),
-        Some("build")
+        Some(Build::Directory("build"))
     );
     assert_eq!(
         choose_build("auto", |name| Some(name == "out")),
-        Some("out")
+        Some(Build::Directory("out"))
     );
-    assert_eq!(choose_build("out", |_| Some(true)), Some("out"));
-    assert_eq!(choose_build("auto", |_| Some(false)), None);
+    assert_eq!(
+        choose_build("out", |_| Some(true)),
+        Some(Build::Directory("out"))
+    );
+    assert_eq!(choose_build("out", |_| Some(false)), None);
+    assert_eq!(
+        choose_build("auto", |_| Some(false)),
+        Some(Build::SourceOnly)
+    );
+    assert_eq!(choose_build("auto", |name| Some(name.is_empty())), None);
+    assert_eq!(
+        choose_build("auto", |name| (!name.is_empty()).then_some(false)),
+        None
+    );
     assert_eq!(
         choose_build("auto", |name| (name != "dist").then_some(true)),
         None
