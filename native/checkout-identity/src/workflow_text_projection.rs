@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 pub(in super::super) fn project(input: &Value, require_nodes: bool) -> Option<Value> {
     let mut result = json!({});
     result["rows"] = super::text_rows(input)?;
-    if let Some(nodes) = nodes(input) {
+    if let Some(nodes) = nodes(input, &result["rows"]) {
         result["nodes"] = nodes;
     } else if require_nodes {
         return None;
@@ -14,7 +14,7 @@ pub(in super::super) fn project(input: &Value, require_nodes: bool) -> Option<Va
     Some(result)
 }
 
-fn nodes(input: &Value) -> Option<Value> {
+fn nodes(input: &Value, rows: &Value) -> Option<Value> {
     let indices = input.get("nodes")?.as_array()?;
     let field = if input.get("long_texts").is_some() {
         "long_texts"
@@ -34,10 +34,23 @@ fn nodes(input: &Value) -> Option<Value> {
         }
         next = index.checked_add(1)?;
         let node = NodeBody::parse(texts.get(index)?.as_str()?, true)?;
-        let literals: Vec<_> = super::inline_refs(node.body)
-            .into_iter()
-            .filter(|raw| !raw.contains('<') && !raw.contains('*'))
-            .collect();
+        // A backtick in the header can pair with one in the body. Only
+        // reuse whole-document tokens when the two source ranges coincide.
+        let literal = |raw: &&str| !raw.contains('<') && !raw.contains('*');
+        let literals: Vec<_> = if node.start == 0 {
+            rows.get(index)?
+                .get("inline")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(literal)
+                .collect()
+        } else {
+            super::inline_refs(node.body)
+                .into_iter()
+                .filter(literal)
+                .collect()
+        };
         nodes.push(Value::Array(vec![
             json!(node.start),
             node.facts,

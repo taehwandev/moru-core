@@ -549,6 +549,23 @@ class DocValidationTransportTests(unittest.TestCase):
         self.assertEqual(len(documents), 3)
         self.assertEqual({}, without_nodes)
 
+    def test_headerless_projection_keeps_repeated_literals_and_filters_patterns(self):
+        from workflow_doc_node_rules import _probe_raw_document_refs
+
+        doc = "area/nodes/check.md"
+        text = "`x.md` `*.md` `<x>.md` `x.md`"
+        refs = {"inline": ["x.md", "*.md", "<x>.md", "x.md"], "links": [], "relations": []}
+        anatomy = {"use_when": False, "skip_when": False, "verification": False, "body_lines": 1}
+        row = [0, anatomy, ["x.md", "x.md"]]
+        with patch.object(workflow_validate.NativeProbe, "request", return_value=None) as probe:
+            def project(facts):
+                return _probe_raw_document_refs({doc: text}, {doc}, {(doc, text): (refs, facts)})
+
+            self.assertEqual(project(row), ({doc: refs}, {doc: row}))
+            probe.assert_not_called()
+            self.assertEqual(project([0, anatomy, ["x.md"]]), ({}, {}))
+            self.assertEqual(project([0, anatomy, refs["inline"]]), ({}, {}))
+
     def test_node_graph_reuses_only_exact_verified_body_projection(self):
         from workflow_doc_node_rules import _probe_raw_document_refs
 

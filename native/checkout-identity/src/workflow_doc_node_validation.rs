@@ -28,6 +28,22 @@ mod tests {
     }
 
     #[test]
+    fn only_headerless_rows_share_whole_document_literal_order() {
+        let input = json!([
+            "other",
+            "`x.md` `*.md` `<x>.md` `x.md`",
+            "---\nnote: `x.md`\n---\n`b.md`"
+        ]);
+        let reply = batch(input, json!([1, 2])).unwrap();
+        assert_eq!(reply["nodes"][0][2], json!(["x.md", "x.md"]));
+        assert_eq!(
+            reply["rows"][1]["inline"],
+            json!(["x.md", "*.md", "<x>.md", "x.md"])
+        );
+        assert_eq!(reply["nodes"][1][2], json!(["b.md"]));
+    }
+
+    #[test]
     fn mixed_lengths_only_project_short_selected_nodes() {
         let probe = |slot| {
             WorkflowQueryProcess::dispatch("markdown-validation-batch", || {
