@@ -161,7 +161,9 @@ def build_report(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any]:
     shared = new_shared_counters()
     sessions = collect_sessions(args, roots, since, until, shared)
     counters = (shared["notes"], shared["denials"])
-    analysis = NativeOverheadReport.analyze(sessions, shared["hook_latency"], counters=counters)
+    analysis = NativeOverheadReport.analyze(
+        sessions, shared["hook_latency"], counters=counters, timings_path=args.timings,
+    )
     leaders = analysis.pop("leaders", None) if analysis is not None else None
     if analysis is None:
         analysis = {
@@ -171,7 +173,9 @@ def build_report(args: argparse.Namespace, now: dt.datetime) -> dict[str, Any]:
             "moru_hook_latency_ms_from_transcripts": {
                 key: summarize(values) for key, values in sorted(shared["hook_latency"].items())},
         }
-    timings = read_timings(args.timings)
+    timings = analysis.pop("timings_jsonl", None)
+    if timings is None:
+        timings = read_timings(args.timings)
     if leaders is None:
         leaders = native_report_leaders(*counters)
     if leaders is None:

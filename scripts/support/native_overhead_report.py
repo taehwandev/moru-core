@@ -129,14 +129,18 @@ class NativeOverheadReport:
         return result if NativeOverheadReport._aggregate(result, len(rows)) else None
 
     @staticmethod
-    def analyze(sessions, hooks, *, counters=None):
+    def analyze(sessions, hooks, *, counters=None, timings_path=None):
         rows = NativeOverheadReport._rows(sessions, core=True)
         if (rows is None or type(hooks) not in (dict, collections.defaultdict)
                 or any(type(k) is not str or type(v) is not list
                        or any(type(x) not in (int, float, type(None)) for x in v)
                        for k, v in hooks.items())):
             return None
-        result, leaders = _request_analysis(rows, hooks, counters)
+        result, leaders = _request_analysis(rows, hooks, counters, timings_path)
+        timing = None
+        if type(timings_path) is str and type(result) is dict and "timings_jsonl" in result:
+            result = result.copy()
+            timing = _validated_timings(result.pop("timings_jsonl"))
         if type(result) is not dict or set(result) != {
                 "all", "moru_core", "other_projects", "moru_hook_latency_ms_from_transcripts"}:
             return None
@@ -148,6 +152,8 @@ class NativeOverheadReport:
         if (type(latency) is not dict or set(latency) != set(hooks)
                 or any(not NativeOverheadReport._summary(v) for v in latency.values())):
             return None
+        if timing is not None:
+            result["timings_jsonl"] = timing
         if leaders is not None:
             return {**result, "leaders": leaders}
         return result
@@ -157,20 +163,26 @@ class NativeOverheadReport:
         if type(path) is not str:
             return None
         result = NativeProbe.request("--overhead-probe", "timings", {"path": path})
-        if (type(result) is not dict or set(result) != {"records", "per_hook_ms", "status"}
-                or type(result["records"]) is not int or result["records"] < 0
-                or type(result["per_hook_ms"]) is not dict
-                or any(type(k) is not str or not NativeOverheadReport._summary(v)
-                       for k, v in result["per_hook_ms"].items())
-                or not NativeOverheadReport._counter(result["status"])
-                or sum(result["status"].values()) != result["records"]
-                or sum(v["n"] for v in result["per_hook_ms"].values()) != result["records"]):
-            return None
-        return result
+        return _validated_timings(result)
 
 
-def _request_analysis(rows, hooks, counters):
+def _validated_timings(result):
+    if (type(result) is not dict or set(result) != {"records", "per_hook_ms", "status"}
+            or type(result["records"]) is not int or result["records"] < 0
+            or type(result["per_hook_ms"]) is not dict
+            or any(type(k) is not str or not NativeOverheadReport._summary(v)
+                   for k, v in result["per_hook_ms"].items())
+            or not NativeOverheadReport._counter(result["status"])
+            or sum(result["status"].values()) != result["records"]
+            or sum(v["n"] for v in result["per_hook_ms"].values()) != result["records"]):
+        return None
+    return result
+
+
+def _request_analysis(rows, hooks, counters, timings_path):
     payload = {"sessions": rows, "hook_latency": hooks}
+    if type(timings_path) is str:
+        payload["timings"] = {"path": timings_path}
     if counters is not None and any(counters) and all(map(NativeOverheadReport._counter, counters)):
         notes, denials = counters
         payload["leaders"] = {"notes": dict(notes), "denials": dict(denials)}

@@ -109,6 +109,30 @@ class OverheadReportTests(unittest.TestCase):
                 self.assertEqual(expected["json"] + "\n", out.read_text(encoding="utf-8"))
                 self.assertEqual(expected["markdown"], md.read_text(encoding="utf-8"))
 
+    def test_analysis_batches_timings_and_retries_only_missing_or_invalid_summary(self):
+        with patch.object(NativeProbe, "request", return_value=None):
+            empty = aggregate([])
+        base = dict.fromkeys(("all", "moru_core", "other_projects"), empty)
+        base["moru_hook_latency_ms_from_transcripts"] = {}
+        timing = {"records": 0, "per_hook_ms": {}, "status": {}}
+        for extra, expected in (
+            ({"timings_jsonl": timing}, ["analyze"]),
+            ({}, ["analyze", "timings"]),
+            ({"timings_jsonl": {**timing, "records": 2}}, ["analyze", "timings"]),
+        ):
+            def request(protocol, operation, data):
+                if operation == "analyze":
+                    self.assertEqual({"path": str(self.base / "none.jsonl")}, data["timings"])
+                    return {**base, **extra}
+                return timing
+
+            with patch("moru_overhead_report.collect_sessions", return_value=[]), patch.object(
+                NativeProbe, "request", side_effect=request,
+            ) as probe:
+                report = self._report()
+            self.assertEqual(timing, report["timings_jsonl"])
+            self.assertEqual(expected, [call.args[1] for call in probe.call_args_list])
+
     def test_batched_leaders_preserve_ties_and_decline_invalid_counts(self):
         with patch.object(NativeProbe, "request", return_value=None):
             empty = aggregate([])

@@ -55,6 +55,13 @@ impl OverheadProcess {
                                 &Self::strict(counters)?,
                             )?;
                         }
+                        if let Some(request) = v.get("timings") {
+                            if let Some(summary) =
+                                Self::strict(request).and_then(|r| Self::timings(&r))
+                            {
+                                result["timings_jsonl"] = summary;
+                            }
+                        }
                         Some(result)
                     } else {
                         crate::overhead_format::OverheadFormat::format(&v)
