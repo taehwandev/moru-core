@@ -69,6 +69,21 @@ class ReviewInputsBatch3NativeTests(unittest.TestCase):
             self.assertEqual(expected_msg, hook.structure_evidence_failures(structure, ""))
         self.assertEqual("review-hook-input-policy", probe.call_args.args[1])
 
+    def test_prerequisites_keep_failure_order_and_never_send_evidence_values(self):
+        gates = ["tests", "docs", "tests"]
+        diagnostics = {"failed_gates": {"docs": "first", "later": "ignore", "tests": "last"}}
+        valid = {"missing": ["tests", "tests"], "selected": [[], [0, 2], []]}
+        for reply in (valid, None, dict(valid, missing=[]), dict(valid, selected=[[], [0], []]),
+                      dict(valid, selected=[[], [2, 0], []]), dict(valid, selected=[[], [False, 2], []])):
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value=reply
+            ) as probe:
+                missing, scoped = hook._gate_diagnostics_for(diagnostics, gates, {"docs": "content"})
+                self.assertEqual(["tests", "tests"], missing)
+                self.assertEqual([("docs", "first"), ("tests", "last")], list(scoped["failed_gates"].items()))
+                self.assertEqual({"mode": "prerequisites", "gates": gates, "present": [False, True, False],
+                                  "groups": [[], ["docs", "later", "tests"], []]}, probe.call_args.args[2])
+
     def test_scope_policy_status_paths_clean_scope_and_base_drift(self) -> None:
         with patch.object(NativeProbe, "available", return_value=True), patch.object(
             NativeProbe, "request", return_value={"paths": ["b.py", "c.py"]}

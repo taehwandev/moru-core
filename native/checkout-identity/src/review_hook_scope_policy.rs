@@ -19,6 +19,7 @@ impl HookScopePolicy {
             "status-paths" => status_paths(map),
             "clean-scope" => clean_scope(map),
             "base-drift" => eval_base_drift(map),
+            "prerequisites" => prerequisites(map),
             "gate-diagnostics" => eval_gate_diagnostics(map),
             _ => None,
         }
@@ -137,4 +138,38 @@ fn eval_gate_diagnostics(map: &Map<String, Value>) -> Option<Value> {
         }
     }
     Some(json!({"diagnostics": Value::Object(scoped)}))
+}
+
+fn prerequisites(map: &Map<String, Value>) -> Option<Value> {
+    if map.len() != 4 {
+        return None;
+    }
+    let gates = map.get("gates")?.as_array()?;
+    let present = map.get("present")?.as_array()?;
+    if gates.len() != present.len() || gates.len() > MAX_LINES {
+        return None;
+    }
+    let mut allowed = BTreeSet::new();
+    let mut missing = Vec::new();
+    for (gate, flag) in gates.iter().zip(present) {
+        allowed.insert(gate.as_str()?);
+        if !flag.as_bool()? {
+            missing.push(gate);
+        }
+    }
+    let groups = map.get("groups")?.as_array()?;
+    if groups.len() != 3 {
+        return None;
+    }
+    let mut selected = Vec::new();
+    for group in groups {
+        let mut indices = Vec::new();
+        for (index, name) in group.as_array()?.iter().enumerate() {
+            if allowed.contains(name.as_str()?) {
+                indices.push(index);
+            }
+        }
+        selected.push(indices);
+    }
+    Some(json!({"missing": missing, "selected": selected}))
 }

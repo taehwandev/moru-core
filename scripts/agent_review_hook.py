@@ -1023,7 +1023,7 @@ def record_review_prerequisite_readiness(
         route={"gates": prerequisite_gates}, project=args.project, evidence_path=evidence_path,
         gate_evidence=gate_evidence, gate_evidence_ledger=diagnostics, failures=failures,
     )
-    missing_gates = [gate for gate in prerequisite_gates if not gate_evidence.get(gate)]
+    missing_gates, scoped = _gate_diagnostics_for(diagnostics, prerequisite_gates, gate_evidence)
     checks["review_prerequisite_gates"] = prerequisite_gates
     checks["review_prerequisite_missing"] = missing_gates
     checks["review_prerequisite_ledger"] = diagnostics
@@ -1034,9 +1034,7 @@ def record_review_prerequisite_readiness(
         )
     failures.extend(
         f"review prerequisites: {failure}"
-        for failure in incomplete_gate_evidence_failures(
-            _gate_diagnostics_for(diagnostics, prerequisite_gates)
-        )
+        for failure in incomplete_gate_evidence_failures(scoped)
     )
     if not missing_gates:
         failures.extend(
@@ -1049,31 +1047,34 @@ def record_review_prerequisite_readiness(
         )
 
 
-def _gate_diagnostics_for(
-    diagnostics: dict[str, Any],
-    gates: list[str],
-) -> dict[str, Any]:
-    """Restrict ledger diagnostics to the gates that precede review."""
-
-    if NativeProbe.available():
+def _gate_diagnostics_for(diagnostics, gates, evidence):
+    """Keep ledger contents local and preserve both route and diagnostic order."""
+    fields = ("invalid_statuses", "failed_gates", "missing_fields")
+    groups = [list(diagnostics[key]) if isinstance(diagnostics.get(key), dict) else [] for key in fields]
+    present = [bool(evidence.get(gate)) for gate in gates]
+    reply = None
+    if gates and NativeProbe.available():
         reply = NativeProbe.request("--completion-probe", "review-hook-scope-policy", {
-            "mode": "gate-diagnostics",
-            "diagnostics": diagnostics,
-            "gates": gates,
+            "mode": "prerequisites", "gates": gates, "present": present, "groups": groups,
         })
-        if type(reply) is dict and set(reply) == {"diagnostics"} and type(reply["diagnostics"]) is dict:
-            return reply["diagnostics"]
     allowed = set(gates)
-    scoped = dict(diagnostics)
-    for field in ("invalid_statuses", "failed_gates", "missing_fields"):
-        values = diagnostics.get(field)
-        if isinstance(values, dict):
-            scoped[field] = {
-                gate: value
-                for gate, value in values.items()
-                if gate in allowed
-            }
-    return scoped
+    missing = [gate for gate, found in zip(gates, present) if not found]
+    selected = reply.get("selected") if type(reply) is dict and reply.get("missing") == missing else None
+    if (type(selected) is not list or len(selected) != len(groups)
+            or not all(_complete_indices(names, indices, allowed) for names, indices in zip(groups, selected))):
+        selected = [[i for i, name in enumerate(names) if name in allowed] for names in groups]
+    else:
+        missing = reply["missing"]
+    scoped = {key: {names[i]: diagnostics[key][names[i]] for i in indices}
+              for key, names, indices in zip(fields, groups, selected)}
+    return missing, scoped
+
+
+def _complete_indices(names, indices, allowed):
+    if type(indices) is not list or any(type(i) is not int for i in indices):
+        return False
+    return (indices == sorted(set(indices)) and len(indices) == len(allowed.intersection(names))
+            and all(0 <= i < len(names) and names[i] in allowed for i in indices))
 
 
 def record_review_workflow_validation(
