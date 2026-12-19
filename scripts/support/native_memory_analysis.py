@@ -102,7 +102,8 @@ class NativeMemoryAnalysis:
         rows = []
         for record in records:
             if (type(record) is not dict or any(type(key) is not str for key in record)
-                    or type(record.get("scope")) is not str):
+                    or "scope" not in record
+                    or (record["scope"] is not None and type(record["scope"]) is not str)):
                 return None
             row = {"scope": record["scope"]}
             if "analysis" in record:

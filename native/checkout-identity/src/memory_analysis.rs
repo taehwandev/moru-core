@@ -186,16 +186,21 @@ impl MemoryAnalysis {
         let mut indices = Vec::new();
         for (index, item) in records.iter().enumerate() {
             let row = item.as_object()?;
-            if sparse && row.len() == 1 && row.get("scope")?.is_string() {
+            let raw_scope = row.get("scope")?;
+            let row_scope = if sparse && raw_scope.is_null() {
+                None
+            } else {
+                Some(raw_scope.as_str()?)
+            };
+            if sparse && row.len() == 1 {
                 continue;
             }
             if row.len() != 2 {
                 return None;
             }
-            let row_scope = row.get("scope")?.as_str()?;
             let analysis = row.get("analysis")?;
             if presence && analysis.as_bool() == Some(true) {
-                if row_scope == scope {
+                if row_scope == Some(scope) {
                     indices.push(index);
                 }
                 continue;
@@ -212,7 +217,7 @@ impl MemoryAnalysis {
             {
                 return None;
             }
-            let matched = row_scope == scope
+            let matched = row_scope == Some(scope)
                 && criteria
                     .iter()
                     .all(|(key, value)| fields.get(key) == Some(value));
