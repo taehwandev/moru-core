@@ -116,25 +116,26 @@ class NativeMemoryStatus:
         if status is not None:
             rows = [status] if len(groups) == 1 else status
             if (len(added) != len(pending) or type(rows) is not list or len(rows) != len(groups)
-                    or any(not NativeMemoryStatus._valid(row, [f["path"] for f in group])
+                    or any(not NativeMemoryStatus._valid(row, group, cached, added)
                            for row, group in zip(rows, groups))):
                 return None
         blobs.update(added)
         return status
 
     @staticmethod
-    def _valid(status, paths):
+    def _valid(status, group, cached, added):
         if type(status) is not dict:
             return False
-        state = status.get("source_status")
-        if state == "unchanged":
-            return set(status) == {"source_status"}
-        if not (state in ("changed", "unavailable")
-                and set(status) == {"source_status", "unverified_sources", "warning"}
-                and status["warning"] == f"Source evidence {state} — verify before use"
-                and type(status["unverified_sources"]) is list
-                and 1 <= len(status["unverified_sources"]) <= len(paths)):
-            return False
-        ordered = iter(paths)
-        return all(type(path) is str and any(path == candidate for candidate in ordered)
-                   for path in status["unverified_sources"])
+        unverified = []
+        changed = False
+        for file in group:
+            path = file["path"]
+            actual = cached.get(path, added.get(path))
+            if not actual or actual != file["blob"]:
+                unverified.append(path)
+                changed = changed or bool(actual)
+        if not unverified:
+            return status == {"source_status": "unchanged"}
+        state = "changed" if changed else "unavailable"
+        return status == {"source_status": state, "unverified_sources": unverified,
+                          "warning": f"Source evidence {state} — verify before use"}

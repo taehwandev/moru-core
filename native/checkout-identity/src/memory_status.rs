@@ -18,7 +18,7 @@ impl MemoryStatus {
         }
         let root = payload.get("root")?.as_str()?;
         let files = payload.get("files")?.as_array()?;
-        let mut cache = payload.get("blobs")?.as_object()?.clone();
+        let cache = payload.get("blobs")?.as_object()?;
         if !(1..=16).contains(&files.len())
             || !files.iter().all(|item| {
                 item.as_object().is_some_and(|m| m.len() == 2)
@@ -50,7 +50,7 @@ impl MemoryStatus {
         let mut added = Map::new();
         for file in files {
             let path = file["path"].as_str()?;
-            if cache.contains_key(path) {
+            if cache.contains_key(path) || added.contains_key(path) {
                 continue;
             }
             let request = json!({"unicode":payload["unicode"],"root":root,"path":path,
@@ -65,15 +65,14 @@ impl MemoryStatus {
             }
             let blob = result.get("blob")?.as_str()?;
             added.insert(path.to_owned(), json!(blob));
-            cache.insert(path.to_owned(), json!(blob));
         }
         let result = match groups {
             Some(rows) => Value::Array(
                 rows.into_iter()
-                    .map(|row| Self::aggregate(row, &cache))
+                    .map(|row| Self::aggregate(row, cache, &added))
                     .collect::<Option<_>>()?,
             ),
-            None => Self::aggregate(files, &cache)?,
+            None => Self::aggregate(files, cache, &added)?,
         };
         Some(json!({"blobs":added,"result":result}))
     }
@@ -96,13 +95,17 @@ impl MemoryStatus {
         files.is_empty().then_some(groups)
     }
 
-    fn aggregate(files: &[Value], cache: &Map<String, Value>) -> Option<Value> {
+    fn aggregate(
+        files: &[Value],
+        cache: &Map<String, Value>,
+        added: &Map<String, Value>,
+    ) -> Option<Value> {
         let mut unavailable = false;
         let mut changed = false;
         let mut unverified = Vec::new();
         for file in files {
             let path = file["path"].as_str()?;
-            let blob = cache.get(path)?.as_str()?;
+            let blob = cache.get(path).or_else(|| added.get(path))?.as_str()?;
             if blob.is_empty() {
                 unavailable = true;
                 unverified.push(path);
@@ -134,6 +137,21 @@ mod tests {
     fn payload(files: Value, blobs: Value) -> Value {
         json!({"unicode":MemoryTerms::version(),"root":"/unused-cached-root",
             "files":files,"blobs":blobs,"stdin_eof":true,"encoding":"utf-8"})
+    }
+
+    #[test]
+    fn borrowed_cache_and_fresh_hashes_keep_warning_order_and_require_all_paths() {
+        let files = json!([{"path":"a","blob":"old"},{"path":"b","blob":"old"},
+            {"path":"a","blob":"old"}]);
+        let rows = files.as_array().unwrap();
+        let cache = json!({"a":""});
+        let cache = cache.as_object().unwrap();
+        assert!(MemoryStatus::aggregate(rows, cache, &Map::new()).is_none());
+        let added = json!({"b":"new"});
+        let result = MemoryStatus::aggregate(rows, cache, added.as_object().unwrap()).unwrap();
+        assert_eq!(result["source_status"], "changed");
+        assert_eq!(result["unverified_sources"], json!(["a", "b", "a"]));
+        assert!(!cache.contains_key("b"));
     }
 
     #[test]
