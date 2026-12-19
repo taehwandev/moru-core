@@ -533,10 +533,47 @@ def combine(results: list[dict], code: dict[str, dict]) -> list[dict]:
     """Merge screenshot-based and code-based verdicts: a cited fail from either wins."""
 
     if results and type(code) is dict and code and all(type(key) is str for key in code):
-        native = native_rows("page-verify-combine-verdicts", {"results": results, "code": code})
+        native = _merge_decisions(results, code)
         if native is not None:
             return native
     return _combine_reference(results, code)
+
+
+def _merge_decisions(results, code):
+    # Keep private metadata and unmatched rows local. No component beyond
+    # the output limit can affect the joined display text.
+    screens, selected, indexes = [], {}, []
+    for index, row in enumerate(results):
+        if type(row) is not dict or type(row.get("id")) is not str:
+            return None
+        key = row["id"]
+        source = code.get(key)
+        if source is None:
+            continue
+        if type(source) is not dict or type(source.get("evidence")) is not str:
+            return None
+        for item in (row, source):
+            if item.get("verdict") not in ("unobserved", "pass", "fail") or type(item.get("reason")) is not str:
+                return None
+        screens.append({"id": key, "verdict": row["verdict"], "reason": row["reason"][:600]})
+        selected[key] = {field: source[field][:600] for field in ("verdict", "reason", "evidence")}
+        indexes.append(index)
+    if not screens:
+        return list(results)
+    rows = native_rows("page-verify-combine-verdicts", {"results": screens, "code": selected})
+    if rows is None or len(rows) != len(indexes):
+        return None
+    merged = list(results)
+    priority = ("unobserved", "pass", "fail")
+    for index, screen, row in zip(indexes, screens, rows):
+        expected = max(screen["verdict"], selected[screen["id"]]["verdict"], key=priority.index)
+        if (row.keys() != screen.keys() or row["id"] != screen["id"]
+                or row["verdict"] != expected
+                or type(row["reason"]) is not str
+                or not _valid_merge((screen["verdict"], screen["reason"]), row)):
+            return None
+        merged[index] = {**results[index], **row}
+    return merged
 
 
 def _combine_reference(results, code):

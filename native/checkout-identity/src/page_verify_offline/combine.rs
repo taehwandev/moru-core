@@ -19,15 +19,31 @@ pub(super) fn merge(results: &[Row], code: &Row) -> Option<Vec<Row>> {
             let visual_reason = row.get("reason")?.as_str()?;
             let code_reason = code_row.get("reason")?.as_str()?;
             let citation = code_row.get("evidence")?.as_str()?;
-            let (status, reason) = match rank(visual)?.cmp(&rank(by_code)?) {
-                Ordering::Greater => (visual, format!("screens: {visual_reason}")),
-                Ordering::Less => (by_code, format!("code: {code_reason} [{citation}]")),
-                Ordering::Equal => (
-                    visual,
-                    format!("screens: {visual_reason} | code: {code_reason} [{citation}]"),
-                ),
+            let order = rank(visual)?.cmp(&rank(by_code)?);
+            let status = if order == Ordering::Less {
+                by_code
+            } else {
+                visual
             };
-            Some(verdict(row, status, reason.chars().take(600).collect()))
+            let parts = match order {
+                Ordering::Greater => ["screens: ", visual_reason, "", "", "", "", ""],
+                Ordering::Less => ["", "", "code: ", code_reason, " [", citation, "]"],
+                Ordering::Equal => [
+                    "screens: ",
+                    visual_reason,
+                    " | code: ",
+                    code_reason,
+                    " [",
+                    citation,
+                    "]",
+                ],
+            };
+            let reason = parts
+                .iter()
+                .flat_map(|part| part.chars())
+                .take(600)
+                .collect();
+            Some(verdict(row, status, reason))
         })
         .collect()
 }

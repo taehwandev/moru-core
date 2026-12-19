@@ -617,11 +617,21 @@ class OfflineProbeCallerTests(unittest.TestCase):
             "tied": {"verdict": "fail", "reason": "🧪" * 600, "evidence": "src/app.js:4"},
         }
         results = [losing, tied, unmatched]
-        self.assert_probe(
-            "page-verify-combine-verdicts",
-            {"results": results, "code": code},
-            lambda: verify.combine(results, code),
-            [{**losing, "verdict": "fail", "reason": "code: wrong [src/app.js:3]"},
-             {**tied, "reason": ("screens: incomplete | code: " + "🧪" * 600)[:600]},
-             unmatched],
-        )
+        code["private"] = {"metadata": object()}
+        expected = [{**losing, "verdict": "fail", "reason": "code: wrong [src/app.js:3]"},
+                    {**tied, "reason": ("screens: incomplete | code: " + "🧪" * 600)[:600]},
+                    unmatched]
+        rows = [{k: row[k] for k in losing} for row in expected[:2]]
+        payload = {"results": [losing, {k: tied[k] for k in losing}],
+                   "code": {k: code[k] for k in ("losing", "tied")}}
+        with patch.object(verify_evidence.NativeProbe, "available", return_value=True), \
+                patch.object(verify_evidence.NativeProbe, "request", return_value={"rows": rows}) as request:
+            with patch.object(verify_judging, "_combine_reference", side_effect=AssertionError):
+                actual = verify.combine(results, code)
+            request.assert_any_call("--completion-probe", "page-verify-combine-verdicts", payload)
+            self.assertEqual(actual, expected)
+            self.assertIs(actual[-1], unmatched)
+            for bad in ([], rows[::-1], [{**losing, "reason": "screens: saw success"}, rows[1]], [{**rows[0], "reason": None}, rows[1]],
+                        [rows[0], {**rows[1], "basis": "changed"}], [{**rows[0], "verdict": "bad"}, rows[1]]):
+                request.return_value = {"rows": bad}
+                self.assertEqual(verify.combine(results, code), expected)
