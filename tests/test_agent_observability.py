@@ -21,6 +21,21 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_interleaved_period_ties_use_first_seen_model(self):
+        from agent_observability import _trend_groups_reference
+
+        rows = [{"period_bucket": "2026-10", "runtime": "codex", "model": model,
+                 "reasoning_effort": "high", "same_work_mode": "fresh", "route": "fix",
+                 "turns": 1, "weighted_tokens": 1, "reasoning_tokens": 0, "state": "completed",
+                 "required_docs_count": 1, "reused_gate_count": 0} for model in ("z", "a", "a", "z")]
+        report = _trend_groups_reference(rows)
+        self.assertEqual(["a", "z"], [r["model"] for r in report["cohorts"]])
+        self.assertEqual(["z", "a"], [r["model"] for r in report["period_trends"]])
+        self.assertEqual(4, report["route_cohorts"][0]["run_count"])
+        del rows[-1]["route"]
+        with self.assertRaises(KeyError):
+            _trend_groups_reference(rows)
+
     def test_large_trend_totals_round_once_and_keep_integer_means(self):
         from agent_observability import _summarize_runs
 

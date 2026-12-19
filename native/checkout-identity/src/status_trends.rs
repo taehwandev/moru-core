@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 #[path = "status_trend_report.rs"]
 mod report;
 
-const COHORT: &[&str] = &["runtime", "model", "reasoning_effort", "same_work_mode"];
-const ROUTE: &[&str] = &["route", "same_work_mode"];
-const PERIOD: &[&str] = &[
+const COHORT: &[&str; 4] = &["runtime", "model", "reasoning_effort", "same_work_mode"];
+const ROUTE: &[&str; 2] = &["route", "same_work_mode"];
+const PERIOD: &[&str; 5] = &[
     "period_bucket",
     "runtime",
     "model",
@@ -72,30 +72,35 @@ impl StatusTrends {
         }))
     }
 
-    fn group(metrics: &[Metric<'_>], labels: &[&str], chronological: bool) -> Option<Vec<Value>> {
-        let mut groups = BTreeMap::<Vec<&str>, Vec<usize>>::new();
+    fn group<const N: usize>(
+        metrics: &[Metric<'_>],
+        labels: &[&str; N],
+        chronological: bool,
+    ) -> Option<Vec<Value>> {
+        let mut groups = BTreeMap::<[&str; N], (usize, Vec<&Metric<'_>>)>::new();
         for (index, metric) in metrics.iter().enumerate() {
-            let key = labels
-                .iter()
-                .map(|name| metric.row.get(*name)?.as_str())
-                .collect::<Option<Vec<_>>>()?;
-            groups.entry(key).or_default().push(index);
+            let mut key = [""; N];
+            for (field, name) in key.iter_mut().zip(labels) {
+                *field = metric.row.get(*name)?.as_str()?;
+            }
+            // Keep the original position for ties within the same period.
+            let (_, rows) = groups.entry(key).or_insert_with(|| (index, Vec::new()));
+            rows.push(metric);
         }
         let mut groups: Vec<_> = groups.into_iter().collect();
-        groups.sort_by(|(left, a), (right, b)| {
+        groups.sort_by(|(left, (first_a, a)), (right, (first_b, b))| {
             if chronological {
                 left[0]
                     .cmp(right[0])
                     .then_with(|| b.len().cmp(&a.len()))
-                    .then_with(|| a[0].cmp(&b[0]))
+                    .then_with(|| first_a.cmp(first_b))
             } else {
                 b.len().cmp(&a.len()).then_with(|| left.cmp(right))
             }
         });
         groups
             .into_iter()
-            .map(|(key, indexes)| {
-                let rows: Vec<_> = indexes.into_iter().map(|index| &metrics[index]).collect();
+            .map(|(key, (_, rows))| {
                 let mut summary = Self::summary(&rows)?;
                 for (label, value) in labels.iter().zip(key) {
                     let name = if *label == "period_bucket" {
@@ -182,6 +187,25 @@ impl StatusTrends {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tied_periods_keep_encounter_order_and_require_complete_keys() {
+        let row = |model| {
+            json!({
+                "period_bucket": "2026-10", "runtime":"codex", "model": model,
+                "reasoning_effort":"high", "same_work_mode":"fresh", "route":"fix",
+                "turns":1, "weighted_tokens":1, "reasoning_tokens":0, "state":"completed",
+                "required_docs_count":1, "reused_gate_count":0
+            })
+        };
+        let mut request = json!({"matched":[row("z"), row("a"), row("a"), row("z")]});
+        let result = StatusTrends::summarize(&request).unwrap();
+        assert_eq!(result["cohorts"][0]["model"], "a");
+        assert_eq!(result["period_trends"][0]["model"], "z");
+        assert_eq!(result["route_cohorts"][0]["run_count"], 4);
+        request["matched"][3]["route"] = json!(false);
+        assert!(StatusTrends::summarize(&request).is_none());
+    }
 
     #[test]
     fn large_counters_round_once_and_integral_means_stay_integers() {
