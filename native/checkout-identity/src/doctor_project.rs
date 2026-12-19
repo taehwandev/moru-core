@@ -23,6 +23,7 @@ pub(super) struct DoctorProject {
 }
 
 struct RootMarkers {
+    entries: Vec<fs::DirEntry>,
     swift: bool,
     gradle: bool,
     rust: bool,
@@ -42,11 +43,11 @@ impl DoctorProject {
     }
 
     pub(super) fn inspect_path(project: &Path) -> Option<Value> {
-        Self::files(project, &Self::root_markers(project)?)
+        Self::files(project, &Self::root_markers(project, false)?)
     }
 
     pub(super) fn observations(project: &Path) -> (Option<Value>, Option<Self>) {
-        let Some(root) = Self::root_markers(project) else {
+        let Some(root) = Self::root_markers(project, true) else {
             return (None, None);
         };
         (
@@ -78,7 +79,7 @@ impl DoctorProject {
     }
 
     pub(super) fn read_permission_markers(project: &Path) -> Option<Self> {
-        Self::permissions(project, &Self::root_markers(project)?)
+        Self::permissions(project, &Self::root_markers(project, true)?)
     }
 
     fn permissions(project: &Path, markers: &RootMarkers) -> Option<Self> {
@@ -123,29 +124,36 @@ impl DoctorProject {
         )
     }
 
-    fn root_markers(project: &Path) -> Option<RootMarkers> {
+    fn root_markers(project: &Path, for_permissions: bool) -> Option<RootMarkers> {
         let mut swift_name = false;
         let mut python_name = false;
+        let exists = |name| project.join(name).try_exists().ok();
+        let gradle = exists("build.gradle.kts")?
+            || exists("build.gradle")?
+            || exists("settings.gradle.kts")?;
+        let python_packaged =
+            exists("pyproject.toml")? || exists("setup.py")? || exists("requirements.txt")?;
+        let mut entries = Vec::new();
         for (index, entry) in fs::read_dir(project).ok()?.enumerate() {
             if index == MAX_ENTRIES {
                 return None;
             }
-            let name = entry.ok()?.file_name();
+            let entry = entry.ok()?;
+            let name = entry.file_name();
             let raw = name.as_bytes();
             swift_name |= raw.ends_with(b".xcodeproj") || raw.ends_with(b".xcworkspace");
             python_name |= raw.ends_with(b".py");
+            if for_permissions && !(gradle && (python_packaged || python_name)) {
+                entries.push(entry);
+            }
         }
-        let exists = |name| project.join(name).try_exists().ok();
         Some(RootMarkers {
+            entries,
             swift: exists("Package.swift")? || swift_name,
-            gradle: exists("build.gradle.kts")?
-                || exists("build.gradle")?
-                || exists("settings.gradle.kts")?,
+            gradle,
             rust: exists("Cargo.toml")?,
             go: exists("go.mod")?,
-            python_packaged: exists("pyproject.toml")?
-                || exists("setup.py")?
-                || exists("requirements.txt")?,
+            python_packaged,
             python_source: python_name,
         })
     }
@@ -153,15 +161,40 @@ impl DoctorProject {
     fn nested_markers(project: &Path, markers: &RootMarkers) -> Option<(bool, bool)> {
         let mut gradle = markers.gradle;
         let mut python = markers.python_packaged || markers.python_source;
-        let mut pending = vec![(project.to_owned(), 0)];
-        let mut seen = 0;
+        if gradle && python {
+            return Some((true, true));
+        }
+        if !fs::symlink_metadata(project).ok()?.is_dir() {
+            return None;
+        }
+        // Reuse the bounded listing. Resolve entry types here so unsupported
+        // children can decline the permission count without losing stack facts.
+        let mut pending = Vec::new();
+        let mut seen = markers.entries.len();
+        for entry in &markers.entries {
+            let name = entry.file_name();
+            gradle |= name == "build.gradle.kts";
+            if gradle && python {
+                return Some((true, true));
+            }
+            let check_python = !python && !name.as_bytes().starts_with(b".");
+            if !gradle || check_python {
+                let kind = entry.file_type().ok()?;
+                if check_python && kind.is_symlink() && entry.path().is_dir() {
+                    return None;
+                }
+                if kind.is_dir() {
+                    pending.push((entry.path(), 1));
+                }
+            }
+        }
         while let Some((directory, depth)) = pending.pop() {
             if gradle && python {
                 break;
             }
             // Gradle is recursive. Python looks only one visible directory down.
             let check_python = depth == 1 && !directory.file_name()?.as_bytes().starts_with(b".");
-            if gradle && depth > 0 && !check_python {
+            if gradle && !check_python {
                 continue;
             }
             if depth > 64 || !fs::symlink_metadata(&directory).ok()?.is_dir() {
@@ -179,15 +212,8 @@ impl DoctorProject {
                 if gradle && python {
                     return Some((true, true));
                 }
-                let child_candidate = depth == 0 && !python && !name.as_bytes().starts_with(b".");
-                if !gradle || child_candidate {
-                    let kind = entry.file_type().ok()?;
-                    if child_candidate && kind.is_symlink() && entry.path().is_dir() {
-                        return None;
-                    }
-                    if kind.is_dir() {
-                        pending.push((entry.path(), depth + 1));
-                    }
+                if !gradle && entry.file_type().ok()?.is_dir() {
+                    pending.push((entry.path(), depth + 1));
                 }
             }
         }
@@ -234,6 +260,26 @@ impl DoctorProject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_source_directory_declines_only_unresolved_permission_scans() {
+        let root = std::env::temp_dir().join(format!("moru-doctor-links-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("build.gradle"), "").unwrap();
+        std::os::unix::fs::symlink(&root, root.join("link")).unwrap();
+        let (files, permissions) = DoctorProject::observations(&root);
+        assert_eq!(files.unwrap()["stacks"], json!(["gradle"]));
+        assert!(permissions.is_none());
+        fs::write(root.join("setup.py"), "").unwrap();
+        let markers = DoctorProject::root_markers(&root, true).unwrap();
+        assert!(markers.entries.is_empty());
+        assert!(
+            DoctorProject::permissions(&root, &markers)
+                .unwrap()
+                .python_packaged
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn shared_root_keeps_nested_permission_markers_out_of_root_stacks() {

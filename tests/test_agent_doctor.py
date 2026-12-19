@@ -50,6 +50,19 @@ class AgentDoctorTests(unittest.TestCase):
             (child / "visible.py").touch()
             self.assertEqual(before + 5, doctor._permission_count(self.project))
 
+    def test_linked_python_sources_affect_only_permissions(self):
+        (self.project / "build.gradle").touch()
+        target = self.root / "linked"
+        target.mkdir()
+        (target / "child.py").touch()
+        with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
+            before = doctor._permission_count(self.project)
+            (self.project / "link").symlink_to(target, target_is_directory=True)
+            self.assertEqual(["gradle"], doctor.detect_project_stacks(self.project))
+            self.assertEqual(before + 1, doctor._permission_count(self.project))
+            (self.project / "setup.py").touch()
+            self.assertEqual(before + 15, doctor._permission_count(self.project))
+
     def test_node_permission_count_matches_expanded_wildcard_collisions(self):
         from support.project_type_detection import _entries_for_scripts
 
