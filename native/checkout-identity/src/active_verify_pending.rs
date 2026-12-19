@@ -20,6 +20,7 @@ pub(crate) fn plan(
         .collect();
     let (next, remaining) = pending.split_at(pending.len().min(64));
     let mut result = json!({"next": next, "remaining": remaining});
+    let mut suggested = None;
     if let Some(commands) = payload.get("commands") {
         let mut kept = Vec::new();
         for command in commands.as_array()? {
@@ -29,6 +30,7 @@ pub(crate) fn plan(
             }
         }
         result["commands"] = json!(kept);
+        suggested = Some(kept);
         result["complete"] = json!(pending.is_empty());
         result["limit"] = if remaining.is_empty() {
             Value::Null
@@ -39,19 +41,36 @@ pub(crate) fn plan(
     }
     if let Some(context) = payload.get("advice") {
         if !next.is_empty() {
-            let advice = NextVerifyAdvicePolicy::evaluate(&json!({
-                "kind":"apply_active_verify_advice",
-                "launcher":context.get("launcher")?,
-                "project":context.get("project")?,
-                "rules":context.get("rules")?,
-                "evidence_path":context.get("evidence_path")?,
-                "next_verify_batch":next,
-                "remaining_test_selectors":remaining,
-                "test_selectors_count":selectors.len(),
-                "suggested_commands":result.get("commands")?,
-            }))?;
+            let advice = NextVerifyAdvicePolicy::batch_advice(
+                context.as_object()?,
+                next,
+                remaining.len(),
+                selectors.len(),
+                suggested?,
+            )?;
             result["advice"] = advice;
         }
     }
     Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn advice_keeps_original_total_and_rejects_missing_commands() {
+        let context = json!({"project":"p","rules":"r","evidence_path":"e","launcher":"tool"});
+        let mut payload = json!({"advice":context,"commands":["keep"]});
+        let mut labels = vec!["a"; 65];
+        labels.push("done");
+        let batch = plan(&payload, &labels, |s| s == "done").unwrap();
+        assert!(batch["advice"]["batch_status"]
+            .as_str()
+            .unwrap()
+            .contains("64 of 66 selectors"));
+        assert_eq!(batch["advice"]["suggested_commands"][0], "keep");
+        payload.as_object_mut().unwrap().remove("commands");
+        assert!(plan(&payload, &labels, |_| false).is_none());
+    }
 }

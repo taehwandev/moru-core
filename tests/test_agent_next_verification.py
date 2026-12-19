@@ -246,6 +246,7 @@ class AgentNextVerificationTests(unittest.TestCase):
             self.assertEqual(fallback, out)
             self.assertEqual(fallback, verification["verify_command"])
             self.assertEqual([fallback], verification["suggested_commands"])
+            self.assertEqual(native_advice["batch_status"], verification["batch_status"])
             self.assertEqual("apply_active_verify_advice", probe.call_args.args[2]["kind"])
 
 

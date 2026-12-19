@@ -118,31 +118,40 @@ impl NextVerifyAdvicePolicy {
     }
 
     fn apply_advice(obj: &serde_json::Map<String, Value>) -> Option<Value> {
-        let launcher = obj.get("launcher")?.as_str()?;
-        let project = obj.get("project")?.as_str()?;
-        let rules = obj.get("rules")?.as_str()?;
-        let evidence = obj.get("evidence_path")?.as_str()?;
         let next_batch = Self::str_list(obj.get("next_verify_batch")?)?;
         let remaining = Self::str_list(obj.get("remaining_test_selectors")?)?;
         let suggested = Self::str_list(obj.get("suggested_commands")?)?;
         let total = obj.get("test_selectors_count")?.as_u64()? as usize;
+        Self::batch_advice(obj, &next_batch, remaining.len(), total, suggested)
+    }
+
+    pub(super) fn batch_advice(
+        obj: &serde_json::Map<String, Value>,
+        next_batch: &[&str],
+        remaining: usize,
+        total: usize,
+        suggested: Vec<&str>,
+    ) -> Option<Value> {
+        let launcher = obj.get("launcher")?.as_str()?;
+        let project = obj.get("project")?.as_str()?;
+        let rules = obj.get("rules")?.as_str()?;
+        let evidence = obj.get("evidence_path")?.as_str()?;
         if next_batch.is_empty() {
             return Some(
                 json!({ "verify_command": null, "suggested_commands": suggested, "batch_status": null }),
             );
         }
-        let verify_cmd = Self::build_command(launcher, project, rules, evidence, &next_batch, None);
-        let mut commands: Vec<String> = suggested
+        let verify_cmd = Self::build_command(launcher, project, rules, evidence, next_batch, None);
+        let mut commands: Vec<&str> = suggested
             .into_iter()
             .filter(|cmd| !cmd.starts_with(UNITTEST_PREFIX))
-            .map(str::to_owned)
             .collect();
-        commands.push(verify_cmd.clone());
-        let batch_status = if !remaining.is_empty() {
+        commands.push(&verify_cmd);
+        let batch_status = if remaining != 0 {
             Some(format!(
                 "bounded batch 1 ({} of {total} selectors); {} remaining selectors must also be verified before the tests gate is complete",
                 next_batch.len(),
-                remaining.len(),
+                remaining,
             ))
         } else {
             None
