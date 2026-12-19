@@ -38,15 +38,16 @@ impl MemoryContext {
             let mut kept = 0;
             indices.retain(|&index| {
                 let row = &records[index];
-                if first_source.is_none()
-                    && row
-                        .get("source_files")
-                        .and_then(Value::as_array)
-                        .is_some_and(|files| !files.is_empty())
+                let sourced = row
+                    .get("source_files")
+                    .and_then(Value::as_array)
+                    .is_some_and(|files| !files.is_empty());
+                // After the first source the caller renders every remaining
+                // candidate. Skip impossible rows but retain their originals
+                // for predecessor lookup. Ranking already validated links.
+                if (sourced || first_source.is_some())
+                    && REQUIRED.iter().all(|key| row.get(*key).is_some())
                 {
-                    // Python skips rows that cannot fit even before adding
-                    // predecessor and workspace status fields. Keep the full
-                    // store intact for predecessor lookup by later rows.
                     let fields = REQUIRED
                         .into_iter()
                         .chain(OPTIONAL)
@@ -54,6 +55,8 @@ impl MemoryContext {
                     if Self::measure(fields).is_some_and(|(_, size)| size > budget) {
                         return false;
                     }
+                }
+                if sourced && first_source.is_none() {
                     first_source = Some(kept);
                 }
                 kept += 1;

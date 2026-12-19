@@ -369,3 +369,28 @@ fn rendered_parts_rank_like_joined_context() {
         assert!(MemoryContext::evaluate(&input).is_none());
     }
 }
+
+#[test]
+fn oversized_suffix_is_skipped_without_losing_previous_body() {
+    let mut first = row("a", "source");
+    first["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
+    let old = row("d", &"x".repeat(1500));
+    let mut next = row("c", "next");
+    next["replaces"] = json!("d");
+    let mut packet = payload(json!([first, row("b", &"y".repeat(1500)), next, old]));
+    packet["render"] = json!(true);
+    packet["evidence"] = json!(true);
+    let result = MemoryContext::evaluate(&packet).unwrap();
+    assert_eq!(result["selected"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        result["previous"]["d"],
+        json!(format!("{}…", "x".repeat(159)))
+    );
+    packet["indexed"] = json!(true);
+    assert_eq!(
+        MemoryContext::evaluate(&packet),
+        Some(json!({"indices":[0,2]}))
+    );
+    packet["records"][1]["replaces"] = json!(["invalid"]);
+    assert!(MemoryContext::evaluate(&packet).is_none());
+}

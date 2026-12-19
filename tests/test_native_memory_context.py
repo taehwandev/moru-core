@@ -39,6 +39,19 @@ class ContextReplyTests(unittest.TestCase):
             self.assertEqual((None, True), result)
             self.assertEqual(parts, probe.call_args.args[2]["context"])
 
+    def test_filtered_suffix_keeps_the_original_predecessor(self):
+        records = [row("a", source_files=[{"path":"a","blob":"a"*40}]),
+                   row("b", body="x"*1500), row("c", replaces="b")]
+        with patch.object(source, "MAX_RECALL_CHARS", 1200), patch.object(
+                source, "_source_status", return_value={}) as status:
+            full = source._recall_lines_reference(Path("."), "task", records=records,
+                                                  _selected=records)
+            self.assertEqual(2, status.call_count)
+            filtered = source._recall_lines_reference(Path("."), "task", records=records,
+                                                      _selected=[records[0], records[2]])
+            self.assertEqual(full, filtered)
+            self.assertTrue(json.loads(filtered[-1][2:])["previously"].endswith("…"))
+
     def test_store_predecessors_are_bounded_and_belong_to_selected_rows(self):
         limits = {"items": 1, "chars": 200, "previous": 3}
         packet = {"selected": [row(replaces="old")], "previous": {"old": "한글…"}}
