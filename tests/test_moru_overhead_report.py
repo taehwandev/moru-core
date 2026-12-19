@@ -246,6 +246,16 @@ class OverheadReportTests(unittest.TestCase):
                 expected["tok_total"]["sum"] = bad
                 self.assertIsNone(NativeOverheadReport.aggregate([row, row]))
 
+    def test_exact_sample_limits_keep_interpolation_order(self):
+        from moru_overhead_report import summarize
+
+        limit = 1 << 53
+        for values in ([limit, 1 - limit], [1 - limit, None, limit]):
+            result = summarize(values)
+            self.assertEqual(1.0, result["median"])
+            self.assertEqual(0.5, result["mean"])
+        self.assertEqual({"n": 0}, summarize([None]))
+
     def test_private_timings_reject_nonfinite_or_inexact_statistics(self):
         summary = {"n": 1, "median": -0.0, "mean": -0.0, "p90": -0.0, "sum": 0}
         result = {"records": 1, "per_hook_ms": {"한": summary}, "status": {"한:ok": 1}}

@@ -21,15 +21,14 @@ impl OverheadStats {
         if numbers.is_empty() {
             return Some(Value::Object(summary));
         }
-        let floats = numbers
+        let mut floats = numbers
             .iter()
             .map(|v| Self::float(v))
             .collect::<Option<Vec<_>>>()?;
         if floats.iter().any(|value| value.is_nan()) {
-            let mut sorted = numbers;
-            Self::order_with_nan(&mut sorted, &floats)?;
-            summary.insert("median".into(), Self::percentile(&sorted, 0.5)?);
-            summary.insert("p90".into(), Self::percentile(&sorted, 0.9)?);
+            Self::order_with_nan(&mut floats)?;
+            summary.insert("median".into(), Self::percentile(&floats, 0.5)?);
+            summary.insert("p90".into(), Self::percentile(&floats, 0.9)?);
             for key in ["mean", "sum"] {
                 summary.insert(key.into(), Value::Number(Number::Float(f64::NAN)));
             }
@@ -65,21 +64,15 @@ impl OverheadStats {
                 Self::rounded(sum.as_float()?)?,
             )
         };
-        let mut sorted = numbers;
         // Stable equality includes +0/-0, preserving Python's sorted input order.
-        sorted.sort_by(|a, b| {
-            Self::float(a)
-                .unwrap()
-                .partial_cmp(&Self::float(b).unwrap())
-                .unwrap()
-        });
-        summary.insert("median".into(), Self::percentile(&sorted, 0.5)?);
-        summary.insert("p90".into(), Self::percentile(&sorted, 0.9)?);
+        floats.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        summary.insert("median".into(), Self::percentile(&floats, 0.5)?);
+        summary.insert("p90".into(), Self::percentile(&floats, 0.9)?);
         summary.insert("mean".into(), mean);
         summary.insert("sum".into(), sum);
         Some(Value::Object(summary))
     }
-    fn order_with_nan(values: &mut [&Value], floats: &[f64]) -> Option<()> {
+    fn order_with_nan(floats: &mut [f64]) -> Option<()> {
         // CPython tests adjacent items with <. A NaN can therefore separate
         // decreasing finite values without ending the initial run.
         let Some(drop) = floats.windows(2).position(|pair| pair[1] < pair[0]) else {
@@ -93,18 +86,18 @@ impl OverheadStats {
         {
             return None;
         }
-        for index in drop + 1..values.len() {
-            let pivot = Self::float(values[index])?;
+        for index in drop + 1..floats.len() {
+            let pivot = floats[index];
             let (mut left, mut right) = (0, index);
             while left < right {
                 let middle = (left + right) / 2;
-                if pivot < Self::float(values[middle])? {
+                if pivot < floats[middle] {
                     right = middle;
                 } else {
                     left = middle + 1;
                 }
             }
-            values[left..=index].rotate_right(1);
+            floats[left..=index].rotate_right(1);
         }
         Some(())
     }
@@ -136,23 +129,29 @@ impl OverheadStats {
             .is_finite()
             .then_some(Value::Number(Number::Float(rounded)))
     }
-    fn percentile(sorted: &[&Value], quantile: f64) -> Option<Value> {
+    fn percentile(sorted: &[f64], quantile: f64) -> Option<Value> {
         let position = (sorted.len() - 1) as f64 * quantile;
         let low = position as usize;
         let high = (low + 1).min(sorted.len() - 1);
-        let delta = match (sorted[high], sorted[low]) {
-            (Value::Number(Number::Integer(_)), Value::Number(Number::Integer(_))) => {
-                (Self::integer(sorted[high])? - Self::integer(sorted[low])?) as f64
-            }
-            (a, b) => Self::float(a)? - Self::float(b)?,
-        };
-        Self::rounded(Self::float(sorted[low])? + delta * (position - low as f64))
+        // Every accepted integer is exactly representable. Subtraction rounds
+        // the exact difference once, including when it exceeds 2^53.
+        let delta = sorted[high] - sorted[low];
+        Self::rounded(sorted[low] + delta * (position - low as f64))
     }
 }
 
 #[cfg(test)]
 mod nan_tests {
     use super::*;
+
+    #[test]
+    fn exact_integer_extremes_and_unsupported_inputs() {
+        let int = |n: i64| Value::Number(Number::Integer(n.to_string()));
+        let bound = 1i64 << 53;
+        let result = OverheadStats::summarize(&[int(bound), int(1 - bound)]).unwrap();
+        assert_eq!(OverheadStats::float(&result["median"]), Some(1.0));
+        assert!(OverheadStats::summarize(&[int(bound + 1)]).is_none());
+    }
 
     #[test]
     fn mixed_nan_runs_keep_python_order_or_decline() {
