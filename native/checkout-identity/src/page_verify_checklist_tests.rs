@@ -116,6 +116,26 @@ fn mixed_script_requests_preserve_python_boundaries_and_literal_gaps() {
 }
 
 #[test]
+fn multilingual_ids_replace_generic_rows_after_lowercasing() {
+    let mut data = input("hover");
+    data["answer"] = json!([
+        {"id":"한글 Loads🌎Clean!","claim":"로딩"},
+        {"id":"İK--한글 2","claim":"번호"},
+        {"id":"화면","claim":"표시"},
+        {"id":format!("{}界x","A".repeat(47)),"claim":"cut"}
+    ])
+    .to_string()
+    .into();
+    let plan = probe(&data).unwrap();
+    assert_eq!(plan["generic"], json!([1]));
+    let rows = &plan["derived"];
+    assert_eq!(rows[0]["id"], "loads-clean");
+    assert_eq!(rows[1]["id"], "i-k---2");
+    assert_eq!(rows[2]["id"], "");
+    assert_eq!(rows[3]["id"], json!(format!("{}-", "a".repeat(47))));
+}
+
+#[test]
 fn stale_signature_or_missing_generic_claim_declines() {
     let mut data = input("drag");
     data["rules"][1][0] = json!(r"\bdrag\b");

@@ -66,6 +66,8 @@ def _valid_derived(rows) -> bool:
     return type(rows) is list and len(rows) <= 10 and all(
         type(row) is dict and set(row) == {"id", "claim", "phase", "evidence", "source"}
         and all(type(row[key]) is str for key in ("id", "claim", "phase"))
+        and re.fullmatch(r"[a-z0-9-]{0,48}", row["id"]) is not None
+        and 0 < len(row["claim"]) <= 300 and bool(row["phase"])
         and row["source"] == "derived"
         and type(row["evidence"]) is list and row["evidence"]
         and all(type(kind) is str and kind in _EVIDENCE_KINDS for kind in row["evidence"])

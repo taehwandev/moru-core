@@ -1,7 +1,7 @@
 //! owner: parsed checklist item validation; allowed imports: typed JSON and pure normalization;
 //! forbidden imports: request routing, prompts, browser, provider and filesystem I/O;
 //! callers/tests: derive_checklist through clean_items and offline caller fixtures;
-//! verification: evidence vocabulary, default fields, ASCII id normalization and row/claim caps.
+//! verification: evidence vocabulary, default fields, Unicode lowercase before ASCII filtering and row/claim caps.
 
 use super::Row;
 use serde_json::{json, Value};
@@ -16,9 +16,6 @@ pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
         let claim = text(row, "claim")?;
         if id.is_empty() || claim.is_empty() {
             continue;
-        }
-        if !id.is_ascii() {
-            return None;
         }
         let phase = text(row, "phase")?;
         let mut evidence = Vec::new();
@@ -62,9 +59,10 @@ fn text<'a>(row: &'a Row, key: &str) -> Option<&'a str> {
 fn slug(id: &str) -> String {
     let mut normalized = String::new();
     let mut gap = false;
-    for byte in id.bytes().map(|byte| byte.to_ascii_lowercase()) {
-        if byte.is_ascii_alphanumeric() || byte == b'-' {
-            normalized.push(char::from(byte));
+    // Lowercase before replacing non-slug runs. İ expands to i and a combining dot.
+    for ch in id.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            normalized.push(ch);
             gap = false;
         } else if !gap {
             normalized.push('-');
