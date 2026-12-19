@@ -41,6 +41,11 @@ fn normalization_observes_final_sigma_before_punctuation_and_combining_mark_remo
     for (text, expected) in [
         ("ΟΣ", "ος"),
         ("ΟΣΑ", "οσα"),
+        ("🚀İΣ", "iς"),
+        ("한Σ", "한σ"),
+        ("ΟΣΣ", "οσς"),
+        ("İΣ\u{301}İ", "iσi"),
+        ("🧩 \u{301}!", ""),
         ("Σ", "σ"),
         ("AΣ\u{301}", "aς"),
         ("AΣ\u{301}B", "aσb"),

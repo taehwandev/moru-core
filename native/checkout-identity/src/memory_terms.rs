@@ -39,22 +39,9 @@ impl MemoryTerms {
         MEMORY_UNICODE
     }
     pub(crate) fn normalize(text: &str) -> String {
-        let chars: Vec<_> = text.chars().collect();
-        let mut lower = String::with_capacity(text.len());
-        for (index, &c) in chars.iter().enumerate() {
-            if c.is_ascii() {
-                lower.push(c.to_ascii_lowercase());
-            } else if c == 'Σ' && Self::final_sigma(&chars, index) {
-                lower.push('ς');
-            } else if let Ok(slot) = LOWER_MAP.binary_search_by_key(&(c as u32), |(cp, _)| *cp) {
-                lower.push_str(LOWER_MAP[slot].1);
-            } else {
-                lower.push(c);
-            }
-        }
-        let mut result = String::with_capacity(lower.len());
+        let mut result = String::with_capacity(text.len());
         let mut space = false;
-        for c in lower.chars() {
+        let mut emit = |c: char| {
             if PYTHON_SPACE.binary_search(&(c as u32)).is_ok() {
                 space = !result.is_empty();
             } else if Self::word(c) {
@@ -64,15 +51,30 @@ impl MemoryTerms {
                 }
                 result.push(c);
             }
+        };
+        for (offset, c) in text.char_indices() {
+            if c.is_ascii() {
+                emit(c.to_ascii_lowercase());
+            } else if c == 'Σ' && Self::final_sigma(&text[..offset], &text[offset + c.len_utf8()..])
+            {
+                emit('ς');
+            } else if let Ok(slot) = LOWER_MAP.binary_search_by_key(&(c as u32), |(cp, _)| *cp) {
+                for mapped in LOWER_MAP[slot].1.chars() {
+                    emit(mapped);
+                }
+            } else {
+                emit(c);
+            }
         }
         result
     }
 
-    fn final_sigma(chars: &[char], index: usize) -> bool {
-        let visible = |c: &&char| LOWER_IGNORED.binary_search(&(**c as u32)).is_err();
-        let cased = |c: &char| LOWER_CASED.binary_search(&(*c as u32)).is_ok();
-        chars[..index].iter().rev().find(visible).is_some_and(cased)
-            && !chars[index + 1..].iter().find(visible).is_some_and(cased)
+    fn final_sigma(before: &str, after: &str) -> bool {
+        // Context is evaluated before punctuation or combining marks are removed.
+        let visible = |c: &char| LOWER_IGNORED.binary_search(&(*c as u32)).is_err();
+        let cased = |c: char| LOWER_CASED.binary_search(&(c as u32)).is_ok();
+        before.chars().rev().find(visible).is_some_and(cased)
+            && !after.chars().find(visible).is_some_and(cased)
     }
     pub(crate) fn terms(text: &str) -> Terms {
         let (paths, rest) = Self::extract_paths(text);
