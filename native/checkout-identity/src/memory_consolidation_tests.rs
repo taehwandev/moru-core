@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn exact_copies_keep_cross_scope_bridges_and_exclude_small_subsets() {
+    let base = ["a", "b", "c", "d", "e"];
+    let mut input = payload(json!([
+        dup_row("a", "task", &base),
+        dup_row("b", "task", &base),
+        dup_row("c", "all", &base),
+        dup_row("d", "all", &base),
+        dup_row("e", "elsewhere", &base[..4]),
+        dup_row("f", "task", &base[..3])
+    ]));
+    assert_eq!(
+        MemoryConsolidation::evaluate("duplicate-groups", &input),
+        Some(json!({"groups":[[0,1,2,3,4]]}))
+    );
+    for index in [2, 3] {
+        input["records"][index]["scope"] = json!("task");
+    }
+    assert_eq!(
+        MemoryConsolidation::evaluate("duplicate-groups", &input),
+        Some(json!({"groups":[[0,1,2,3]]}))
+    );
+}
+
+#[test]
 fn repeated_sources_keep_first_seen_order_when_member_ids_tie() {
     let mut rows = json!([
         {"id":"b","source":"z"}, {"id":"b","source":"a"},

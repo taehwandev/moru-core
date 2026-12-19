@@ -374,7 +374,7 @@ impl MemoryConsolidation {
         // occurs within the first floor(n/5)+1 tokens in both sorted sets.
         let mut postings: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         let mut visited = vec![usize::MAX; ids.len()];
-        for (right, tokens) in token_sets.iter().enumerate() {
+        'rows: for (right, tokens) in token_sets.iter().enumerate() {
             for &token in tokens.iter().take(tokens.len() / MISMATCH_DENOMINATOR + 1) {
                 let prior = postings.entry(token).or_default();
                 for &left in prior.iter() {
@@ -382,12 +382,24 @@ impl MemoryConsolidation {
                         continue;
                     }
                     visited[left] = right;
-                    if Self::scopes_overlap(scopes[left], scopes[right])
-                        && Self::jaccard(&token_sets[left], tokens) >= DUPLICATE_JACCARD
-                    {
+                    if !Self::scopes_overlap(scopes[left], scopes[right]) {
+                        continue;
+                    }
+                    let other = &token_sets[left];
+                    let larger = other.len().max(tokens.len());
+                    if other.len().min(tokens.len()) < larger - larger / MISMATCH_DENOMINATOR {
+                        continue;
+                    }
+                    let similarity = Self::jaccard(other, tokens);
+                    if similarity >= DUPLICATE_JACCARD {
                         let left_root = Self::root(&mut parent, left);
                         let right_root = Self::root(&mut parent, right);
                         parent[right_root] = left_root;
+                        // Identical nonempty sets in the same scope have the
+                        // same neighbors. Only the first needs a posting.
+                        if similarity == 1.0 && scopes[left] == scopes[right] {
+                            continue 'rows;
+                        }
                     }
                 }
                 prior.push(right);
