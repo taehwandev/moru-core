@@ -97,35 +97,49 @@ impl TrendWindows {
     }
 
     fn measure(runs: &[Run<'_>], events: &[Value], month: &str) -> Option<Vec<Value>> {
-        let events = events.iter().map(Event::read).collect::<Option<Vec<_>>>()?;
-        if !runs.windows(2).all(|pair| pair[0].start <= pair[1].start)
-            || !events.windows(2).all(|pair| pair[0].stamp <= pair[1].stamp)
-        {
+        if !runs.windows(2).all(|pair| pair[0].start <= pair[1].start) {
             return None;
         }
-        // Each window ends at or before the next start. Skip gaps but leave
-        // events on the exclusive end available to the following window.
-        let mut cursor = 0;
-        runs.iter()
-            .enumerate()
-            .map(|(index, run)| {
-                if !run.start.starts_with(month) {
-                    return Some(Value::Null);
+        let mut previous = "";
+        let mut events = events
+            .iter()
+            .map(|value| {
+                let event = Event::read(value)?;
+                if event.stamp < previous {
+                    return None;
                 }
-                let end = run.end(runs.get(index + 1).map(|next| next.start));
-                if run.start >= end {
-                    return Self::metrics(&[]);
-                }
-                while cursor < events.len() && events[cursor].stamp < run.start {
-                    cursor += 1;
-                }
-                let first = cursor;
-                while cursor < events.len() && events[cursor].stamp < end {
-                    cursor += 1;
-                }
-                Self::metrics(&events[first..cursor])
+                previous = event.stamp;
+                Some(event)
             })
-            .collect()
+            .peekable();
+        let mut results = Vec::with_capacity(runs.len());
+        let mut window = Vec::new();
+        for (index, run) in runs.iter().enumerate() {
+            if !run.start.starts_with(month) {
+                results.push(Value::Null);
+                continue;
+            }
+            let end = run.end(runs.get(index + 1).map(|next| next.start));
+            window.clear();
+            if run.start < end {
+                // Keep the exclusive boundary event for the next window.
+                while let Some(next) = events.peek() {
+                    if next.as_ref()?.stamp >= end {
+                        break;
+                    }
+                    let event = events.next()??;
+                    if event.stamp >= run.start {
+                        window.push(event);
+                    }
+                }
+            }
+            results.push(Self::metrics(&window)?);
+        }
+        // Excluded months and post-settlement events still have to validate.
+        for event in events {
+            event?;
+        }
+        Some(results)
     }
 
     fn metrics(window: &[Event<'_>]) -> Option<Value> {
@@ -178,6 +192,23 @@ mod tests {
         );
         events.swap(0, 7);
         assert!(TrendWindows::bind_session(runs.into_iter(), &events, "").is_none());
+    }
+
+    #[test]
+    fn skipped_months_and_unconsumed_tail_still_validate_every_event() {
+        let runs = [("10", "11"), ("20", "21")];
+        let mut events = vec![
+            json!(["10", "m", 1.0, 2, 0]),
+            json!(["15", "gap", 1.0, 1, 0]),
+            json!(["20", "other", 1.0, 1, 0]),
+        ];
+        let result = TrendWindows::bind_session(runs.into_iter(), &events, "1").unwrap();
+        assert_eq!(result[0]["turns"], 1);
+        assert!(result[1].is_null());
+        events.push(json!(["19", "late", 1.0, 1, 0]));
+        assert!(TrendWindows::bind_session(runs.into_iter(), &events, "1").is_none());
+        events[3] = Value::Null;
+        assert!(TrendWindows::bind_session(runs.into_iter(), &events, "3").is_none());
     }
 
     #[test]
