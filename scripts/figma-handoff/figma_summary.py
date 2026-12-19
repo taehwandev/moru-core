@@ -36,8 +36,7 @@ def build_summary(
 
     parsed_variables = parse_variables(variables)
     documents = list(node_documents.values())
-    source_paths = []
-    layout_nodes, implementation_inventory = LayoutAnalysis.layout_inventory(documents, source_paths=source_paths)
+    layout_nodes, implementation_inventory, source_paths, metrics = LayoutAnalysis.layout_snapshot(documents)
     rendered_node_ids = set(implementation_inventory["renderedNodeIds"])
     indexed = _layout_sources(documents, source_paths, layout_nodes, rendered_node_ids)
     implementation_nodes, node_names = indexed if indexed is not None else _summary_index(node_documents, rendered_node_ids)
@@ -86,7 +85,8 @@ def build_summary(
         "textStyles": text_styles,
         "textRuns": text_runs,
         "effects": ColorAnalysis.summarize_effects(implementation_nodes) if effects is None else effects,
-        "layoutMetrics": LayoutAnalysis.summarize_layout_metrics(implementation_nodes),
+        "layoutMetrics": metrics if indexed is not None and metrics is not None
+        else LayoutAnalysis.summarize_layout_metrics(implementation_nodes),
         "layoutNodes": layout_nodes,
         "implementationInventory": implementation_inventory,
         "assetCandidates": asset_candidates,

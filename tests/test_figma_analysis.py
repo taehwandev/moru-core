@@ -159,6 +159,38 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
                 fallback.assert_called_once()
                 self.assertEqual(recovered["components"], result["components"])
 
+    def test_snapshot_metrics_use_visible_nodes_once_and_reject_bad_counts(self):
+        import figma_layout_analysis as layout
+        from figma_visibility_analysis import _build_inventory_reference
+
+        self.section["itemSpacing"] = 0.002
+        self.frame["rectangleCornerRadii"] = [4, 4, 6, 6]
+        self.instance.update(visible=False, itemSpacing=12)
+        rows = layout._summarize_layout_nodes_reference(list(self.documents.values()))
+        inventory = _build_inventory_reference(rows)
+        expected = layout._summarize_layout_metrics_reference([self.section, self.frame])
+        self.assertEqual(expected["itemSpacing"], [{"value": "0.0", "count": 1}])
+        reply = {"layout_nodes_json": json.dumps(rows), "inventory_json": json.dumps(inventory),
+                 "source_paths_json": "[[0],[0,0],[0,0,0],[0,0,0,0]]",
+                 "metrics_json": json.dumps(expected)}
+        inputs = dict(file_key="FILE", start_node_id="1:1", source_url=None, node_documents=self.documents,
+                      flow_edges=[], image_paths={}, named_styles={}, style_node_details={}, variables={},
+                      file_styles={}, warnings=[])
+        with patch.object(layout, "_probe", return_value=reply) as probe, patch.object(
+                layout.LayoutAnalysis, "summarize_layout_metrics", wraps=layout._summarize_layout_metrics_reference
+        ) as fallback:
+            self.assertEqual(build_summary(**inputs)["layoutMetrics"], expected)
+            self.assertTrue(probe.call_args_list[0].args[1]["includeMetrics"])
+            fallback.assert_not_called()
+            for invalid in ("{", "[]", json.dumps({"unknown": []}),
+                            json.dumps({"itemSpacing": [{"value": "0", "count": True}]}),
+                            json.dumps({"itemSpacing": [{"value": "0", "count": 3}]}),
+                            json.dumps({"cornerRadius": [{"value": "4", "count": 1}] * 2})):
+                fallback.reset_mock()
+                reply["metrics_json"] = invalid
+                self.assertEqual(build_summary(**inputs)["layoutMetrics"], expected)
+                fallback.assert_called_once_with([self.section, self.frame])
+
     def test_combined_layout_inventory_and_invalid_receipts(self) -> None:
         import figma_layout_analysis as layout
         from figma_visibility_analysis import _build_inventory_reference

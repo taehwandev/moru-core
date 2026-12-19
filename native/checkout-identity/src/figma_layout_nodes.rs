@@ -247,6 +247,24 @@ impl Layout {
         Some(())
     }
 }
+fn visible_metrics(documents: &Value, paths: &[Vec<usize>], rows: &[Object]) -> Option<String> {
+    let mut visible = Vec::new();
+    for (path, row) in paths.iter().zip(rows) {
+        if !matches!(row.get("effectiveVisible"), Some(Value::Bool(true))) {
+            continue;
+        }
+        // Read original values: rounding the flattened rows again changes 0.0 to 0.
+        let (first, rest) = path.split_first()?;
+        let mut node = documents.as_array()?.get(*first)?;
+        for &index in rest {
+            node = node["children"].as_array()?.get(index)?;
+        }
+        visible.push(node);
+    }
+    let metrics = super::layout_metrics::distribution::metrics(&visible)?;
+    serde_json::to_string(&metrics).ok()
+}
+
 pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     if text.len() > 1024 * 1024 {
         return None;
@@ -273,6 +291,14 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         }
         layout.walk(document, None, 0, &mut Vec::new())?;
     }
+    let metrics = if matches!(input.get("includeMetrics"), Some(Value::Bool(true))) {
+        layout
+            .source_paths
+            .as_ref()
+            .and_then(|paths| visible_metrics(documents, paths, &layout.rows))
+    } else {
+        None
+    };
     let rows = Value::Array(layout.rows.into_iter().map(Value::Object).collect());
     let encoded = PythonJson::render(&rows, false, false)?;
     let mut response = if combined {
@@ -282,6 +308,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     };
     if let Some(paths) = layout.source_paths {
         response["source_paths_json"] = serde_json::to_string(&paths).ok()?.into();
+    }
+    if let Some(metrics) = metrics {
+        response["metrics_json"] = metrics.into();
     }
     response["layout_nodes_json"] = encoded.into();
     Some(response)
@@ -322,4 +351,22 @@ fn source_paths_keep_first_occurrence_and_original_child_indices() {
         result["source_paths_json"],
         "[[0],[0,1],[0,1,0],[0,2],[1,0]]"
     );
+}
+
+#[test]
+fn layout_metrics_use_original_sources_after_visibility_merges() {
+    let request = serde_json::json!({"sourcePaths":true,"includeMetrics":true,"documents":[
+        {"id":"1:1","itemSpacing":0.002,"rectangleCornerRadii":[4,4,6,6]},
+        {"id":"2:1","itemSpacing":12},
+        {"id":"3:1","visible":false,"children":[{"id":"2:1"}]}
+    ]});
+    let result = summarize(&request.to_string()).unwrap();
+    let metrics: serde_json::Value =
+        serde_json::from_str(result["metrics_json"].as_str().unwrap()).unwrap();
+    let standalone =
+        super::layout_metrics::summarize(&serde_json::json!([request["documents"][0]]).to_string())
+            .unwrap();
+    assert_eq!(metrics, standalone["metrics"]);
+    assert_eq!(metrics["itemSpacing"][0]["value"], "0.0");
+    assert_eq!(metrics["cornerRadius"][0]["count"], 2);
 }

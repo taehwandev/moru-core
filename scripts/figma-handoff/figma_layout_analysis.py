@@ -72,13 +72,51 @@ def _summarize_layout_nodes(documents: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def _layout_inventory(documents: list[dict[str, Any]], *, source_paths=None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    rows, inventory, paths, _ = _layout_snapshot(documents, source_paths is not None, False)
+    if source_paths is not None:
+        source_paths.extend(paths)
+    return rows, inventory
+
+
+def _metric_rows(encoded, rendered_count):
+    if type(encoded) is not str:
+        return None
+    try:
+        metrics = json.loads(encoded)
+    except (ValueError, RecursionError):
+        return None
+    if type(metrics) is not dict or not metrics.keys() <= set(_NUMERIC_KEYS + _ENUM_KEYS):
+        return None
+    for key, rows in metrics.items():
+        if type(rows) is not list or not rows:
+            return None
+        budget = rendered_count * (4 if key == "cornerRadius" else 1)
+        seen = set()
+        previous = budget
+        for row in rows:
+            if (type(row) is not dict or set(row) != {"value", "count"}
+                    or type(row["value"]) is not str or row["value"] in seen
+                    or type(row["count"]) is not int or not 0 < row["count"] <= min(previous, budget)):
+                return None
+            previous = row["count"]
+            budget -= previous
+            seen.add(row["value"])
+    return metrics
+
+
+def _layout_snapshot(documents, with_paths=True, with_metrics=True):
     request = {"documents": documents}
     keys = {"layout_nodes_json", "inventory_json"}
-    if source_paths is not None:
+    if with_paths:
         request["sourcePaths"] = True
+    if with_metrics:
+        request["includeMetrics"] = True
     receipt = _probe("figma-layout-nodes", request, __file__) if documents else None
-    if source_paths is not None and type(receipt) is dict and "source_paths_json" in receipt:
-        keys.add("source_paths_json")
+    if type(receipt) is dict:
+        if with_paths and "source_paths_json" in receipt:
+            keys.add("source_paths_json")
+        if with_metrics and "metrics_json" in receipt:
+            keys.add("metrics_json")
     if (type(receipt) is dict and set(receipt) == keys
             and all(type(value) is str for value in receipt.values())):
         try:
@@ -93,16 +131,18 @@ def _layout_inventory(documents: list[dict[str, Any]], *, source_paths=None) -> 
                     and all(type(key) is str for key in inventory["renderedNodeIds"])
                     and all(type(row) is dict for row in inventory["excludedNodes"])
                     and len(rows) == len(inventory["renderedNodeIds"]) + len(inventory["excludedNodes"])):
+                paths = []
                 if "source_paths_json" in keys:
                     try:
                         paths = json.loads(receipt["source_paths_json"])
                     except (ValueError, RecursionError):
                         paths = None
-                    if type(paths) is list and len(paths) == len(rows):
-                        source_paths.extend(paths)
-                return rows, inventory
+                    if type(paths) is not list or len(paths) != len(rows):
+                        paths = []
+                metrics = _metric_rows(receipt.get("metrics_json"), len(inventory["renderedNodeIds"]))
+                return rows, inventory, paths, metrics
     rows = _summarize_layout_nodes(documents)
-    return rows, VisibilityAnalysis.build_inventory(rows)
+    return rows, VisibilityAnalysis.build_inventory(rows), [], None
 
 
 def _summarize_layout_nodes_reference(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -293,5 +333,6 @@ class LayoutAnalysis:
     build_implementation_inventory = staticmethod(VisibilityAnalysis.build_inventory)
     summarize_layout_metrics = staticmethod(_summarize_layout_metrics)
     layout_inventory = staticmethod(_layout_inventory)
+    layout_snapshot = staticmethod(_layout_snapshot)
     summarize_layout_nodes = staticmethod(_summarize_layout_nodes)
     summarize_text_runs = staticmethod(_summarize_text_runs)

@@ -3,7 +3,7 @@
 //! and network; callers/tests: guarded layout metrics probe and offline fixtures.
 use super::number::round_number;
 use crate::python_json::{PythonJson, Value};
-use serde_json::{json, Map};
+use serde_json::json;
 use std::{cmp::Reverse, collections::HashMap};
 
 const NUMERIC: &[&str] = &[
@@ -62,35 +62,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         return None;
     }
     let input = PythonJson::parse(text)?;
-    let mut result = Map::new();
-    let nodes = input.as_array()?;
-    for node in nodes {
-        node.as_object()?;
-    }
-    for &key in NUMERIC.iter().chain(ENUMS) {
-        let numeric = NUMERIC.contains(&key);
-        let mut counter = Counter::default();
-        for node in nodes {
-            if key == "cornerRadius" {
-                if let Some(radii) = node["rectangleCornerRadii"]
-                    .as_array()
-                    .filter(|r| r.len() == 4)
-                {
-                    for radius in radii {
-                        counter.number(radius)?;
-                    }
-                    continue;
-                }
-            }
-            if numeric {
-                counter.number(&node[key])?;
-            } else if let Some(value) = node[key].as_str().filter(|v| !v.is_empty()) {
-                counter.add(value.to_owned());
-            }
-        }
-        if !counter.counts.is_empty() {
-            result.insert(key.into(), counter.rows());
-        }
-    }
-    Some(json!({"metrics":result}))
+    let nodes = input.as_array()?.iter().collect::<Vec<_>>();
+    Some(json!({"metrics":distribution::metrics(&nodes)?}))
 }
+
+#[path = "figma_layout_distribution.rs"]
+pub(super) mod distribution;
