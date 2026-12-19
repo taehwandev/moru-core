@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let expected_keys = match (operation, payload.get("version")) {
         ("marketing-copy-claims", Some(version)) if version == 3 => 4,
+        ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         _ => 2,
     };
     if payload.as_object()?.len() != expected_keys {
@@ -95,7 +96,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 .unwrap_or(3);
             Some(json!({"kind": kind}))
         }
-        "marketing-profile-ledger" if payload.get("version") == Some(&json!(3)) => {
+        "marketing-profile-ledger" if matches!(payload["version"].as_u64(), Some(3 | 4)) => {
             let masks = payload.get("url_masks")?.as_array()?;
             if !(2..=512).contains(&masks.len()) {
                 return None;
@@ -108,7 +109,18 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                     _ => return None,
                 }
             }
-            Some(json!({"primary": primary}))
+            if payload["version"] == 3 {
+                return Some(json!({"primary": primary}));
+            }
+            let [pipe, rule, table, list, numeric, llms, schema, json_ld, fence, sitemap, github]:
+                [bool; 11] = serde_json::from_value(payload.get("markers")?.clone()).ok()?;
+            let signals = [
+                numeric && ((pipe && rule) || table || list),
+                llms || schema || json_ld,
+                fence || primary < masks.len(),
+                sitemap || github,
+            ];
+            Some(json!({"primary": primary, "signals":signals}))
         }
         "marketing-profile-ledger" => profile_ledger(payload),
         "marketing-keyword-templates" => keyword_templates(payload),
@@ -473,6 +485,27 @@ mod tests {
             funnel_stage_projection(&json!({"counts": [[100, 25, 7, 2]], "thresholds": []})),
             None,
         );
+    }
+
+    #[test]
+    fn profile_markers_resolve_with_url_exclusions() {
+        let mut input = json!({"version":4,"url_masks":[1,4],
+            "markers":[true,false,false,false,true,false,true,false,false,false,true]});
+        let project = |p: &Value| probe("marketing-profile-ledger", p);
+        assert_eq!(
+            project(&input).unwrap()["signals"],
+            json!([false, true, false, true])
+        );
+        input["markers"][1] = json!(true);
+        input["url_masks"][1] = json!(0);
+        assert_eq!(
+            project(&input).unwrap()["signals"],
+            json!([true, true, true, true])
+        );
+        input["markers"][4] = json!(false);
+        assert_eq!(project(&input).unwrap()["signals"][0], false);
+        input["markers"][4] = json!(1);
+        assert!(project(&input).is_none());
     }
 
     #[test]

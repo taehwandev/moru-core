@@ -74,7 +74,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
     def test_seo_url_priority_exclusion_and_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "README.md"
-            blocked = "http://127.0.0.1 https://localhost https://schema.org https://nodejs.org"
+            blocked = "http://127.0.0.1 https://localhost https://schema.org https://nodejs.org\n|---| 1 2 3 JSON-LD"
             for extra in ("", " https://first.example/private., https://second.example"):
                 path.write_text(blocked + extra, encoding="utf-8")
                 with patch.object(self.mod.NativeProbe, "available", return_value=False):
@@ -83,12 +83,18 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 if extra:
                     self.assertEqual(expected["url"], "https://first.example/private")
                 for index in (4, 0, True, 5, -1, 999, None):
+                    reply = {"primary": index, "signals": [True, True, bool(extra), False]}
                     with (patch.object(self.mod.NativeProbe, "available", return_value=True),
-                          patch.object(self.mod.NativeProbe, "request", return_value={"primary": index}) as probe):
+                          patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe):
                         self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
                     probe.assert_called_once_with("--completion-probe", "marketing-profile-ledger", {
-                        "version": 3, "url_masks": [1, 2, 4, 8] + ([0, 0] if extra else []),
+                        "version": 4, "url_masks": [1, 2, 4, 8] + ([0, 0] if extra else []),
+                        "markers": [True, True, False, False, True, False, False, True, False, False, False],
                     })
+                for bad in ({"primary": 4}, {"primary": 4, "signals": [False, False, 1, False]}):
+                    with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                          patch.object(self.mod.NativeProbe, "request", return_value=bad)):
+                        self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
 
     def test_seo_mixed_signals_keep_cli_exception_and_private_text_local(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -205,54 +205,59 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     name = heading_match.group(1).strip() if heading_match else str(pkg_json.get("name") or root.name)
     candidates = re.findall(r"https?://[^\s)>\"'`]+", readme_text)
     exclusions = ("127.0.0.1", "localhost", "schema.org", "nodejs.org")
-    selected = None
-    if 2 <= len(candidates) <= 512 and NativeProbe.available():
-        # Keep URLs and query strings local. Each bit identifies one excluded substring.
-        masks = [sum(1 << i for i, term in enumerate(exclusions) if term in url)
-                 for url in candidates]
-        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
-            "version": 3, "url_masks": masks,
-        })
-        index = reply.get("primary") if type(reply) is dict and set(reply) == {"primary"} else None
-        if (type(index) is int and 0 <= index <= len(masks)
-                and all(masks[:index]) and (index == len(masks) or not masks[index])):
-            selected = index
-    if selected is None:
-        selected = next((i for i, url in enumerate(candidates)
-                         if not any(term in url for term in exclusions)), len(candidates))
-    has_url = selected < len(candidates)
-    primary_url = candidates[selected].rstrip(".,;)") if has_url else defaults["url"]
     nums = _profile_ledger(readme_text, defaults["verified_numbers"])
     paragraphs = [
         ln.strip() for ln in readme_text.splitlines()
         if ln.strip() and not ln.strip().startswith(("#", "-", "|", "`", ">", "[", "!"))
     ]
-    has_table = ("|" in readme_text and "---" in readme_text) or "<table" in lower or "<dl" in lower
     has_not_for = any(
         k in lower for k in (
             "what it is not", "not for", "do not use", "do not recommend when",
             "when another option fits better", "notfit", "비목표", "아닌 것", "비추천",
         )
     )
-    has_llms_or_jsonld = (
+    llms = (
         (root / "public" / "llms.txt").is_file()
         or (root / "dist" / "llms.txt").is_file()
         or (root / "src" / "app" / "llms.txt" / "route.ts").is_file()
-        or "application/ld+json" in lower
-        or "json-ld" in lower
     )
-    has_quickstart = "```" in readme_text or has_url
     has_test_suite = (
         (root / "tests").is_dir()
         or (root / "test").is_dir()
         or "test" in pkg_json.get("scripts", {})
     )
-    has_canonical_graph = (
+    sitemap = (
         (root / "public" / "sitemap.xml").is_file()
         or (root / "src" / "app" / "sitemap.ts").is_file()
         or (root / "src" / "seo" / "siteFiles.ts").is_file()
-        or "github.com/" in lower
     )
+    selected = None
+    if 2 <= len(candidates) <= 512 and NativeProbe.available():
+        # Send only exclusion bits and structural markers. Keep project text local.
+        masks = [sum(1 << i for i, term in enumerate(exclusions) if term in url)
+                 for url in candidates]
+        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
+            "version": 4, "url_masks": masks,
+            "markers": ["|" in lower, "---" in lower, "<table" in lower, "<dl" in lower,
+                        len(nums) >= 3, llms, "application/ld+json" in lower, "json-ld" in lower,
+                        "```" in lower, sitemap, "github.com/" in lower],
+        })
+        if type(reply) is dict and set(reply) == {"primary", "signals"}:
+            index, signals = reply["primary"], reply["signals"]
+            if (type(index) is int and 0 <= index <= len(masks)
+                    and all(masks[:index]) and (index == len(masks) or not masks[index])
+                    and type(signals) is list and len(signals) == 4 and all(type(v) is bool for v in signals)):
+                selected = index
+                numeric_table, has_llms_or_jsonld, has_quickstart, has_canonical_graph = signals
+    if selected is None:
+        selected = next((i for i, url in enumerate(candidates)
+                         if not any(term in url for term in exclusions)), len(candidates))
+        has_table = ("|" in lower and "---" in lower) or "<table" in lower or "<dl" in lower
+        numeric_table = has_table and len(nums) >= 3
+        has_llms_or_jsonld = llms or "application/ld+json" in lower or "json-ld" in lower
+        has_quickstart = "```" in lower or selected < len(candidates)
+        has_canonical_graph = sitemap or "github.com/" in lower
+    primary_url = candidates[selected].rstrip(".,;)") if selected < len(candidates) else defaults["url"]
     return {
         "project_path": str(root), "name": name, "archetype": archetype,
         "archetype_label": ARCHETYPES[archetype]["label"],
@@ -265,7 +270,7 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         "signals": {
             "entity_definition": bool(paragraphs),
             "decision_boundaries": has_not_for,
-            "verifiable_numeric_table": has_table and len(nums) >= 3,
+            "verifiable_numeric_table": numeric_table,
             "structured_json_ld": has_llms_or_jsonld,
             "agent_executable_action": has_quickstart,
             "reproducible_benchmark_or_test_suite": has_test_suite,
