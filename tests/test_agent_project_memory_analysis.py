@@ -17,6 +17,18 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_projection_rejects_wrong_budget_or_order_with_matching_values(self):
+        from support import native_memory_analysis as owner
+        record = {"id": "a", "body": "한😀\n" + "".join(map(chr, range(32))), "not_when": 'a"b'}
+        item, size = memory._analysis_output_reference(record)
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+                patch.object(owner.NativeProbe, "request") as probe:
+            for value, count in ((item, size - 1), (item, size + 1),
+                                 (dict(reversed(list(item.items()))), size), (item, size)):
+                rows = [{"item": value, "size": count}]
+                probe.return_value = {"rows": rows}
+                self.assertEqual(owner.project_output([record]), rows if value is item and count == size else None)
+
     def test_binding_reply_must_preserve_case_negation_and_input_validity(self):
         from support.native_memory_analysis import NativeMemoryAnalysis
         expected = {"question": "Do NOT skip", "context": "Case"}

@@ -4,6 +4,7 @@ Owner: NativeMemoryAnalysis. Allowed: stdlib/NativeMemory profile/NativeProbe. F
 normalization, freshness checks, store writes/providers. Tests: native analysis.
 """
 import unicodedata
+from json.encoder import encode_basestring
 from datetime import date
 from types import FunctionType
 
@@ -167,9 +168,18 @@ def _matching_rows(packet, records):
     rows = _output_rows(packet, records)
     if rows is not None:
         for row, record in zip(rows, records):
-            if type(record) is not dict or row["size"] == 0 or any(
-                    (key in row["item"]) != (key in record) or row["item"].get(key) != record.get(key)
-                    for key in ("id", "digest", "body", "source", "applies_when", "not_when")):
+            if type(record) is not dict:
+                return None
+            fields = ("id", "digest", "body", "source", "applies_when", "not_when")
+            keys = tuple(key for key in fields if key in record)
+            item = row["item"]
+            if (tuple(item) != (*keys, "analysis_status")
+                    or any(item[key] != record[key] for key in keys)):
+                return None
+            # Quoted values include their own delimiters. Count key quotes,
+            # colon-space and separator (braces replace the last separator).
+            if row["size"] != sum(len(key) + 6 + len(encode_basestring(value))
+                                  for key, value in item.items()):
                 return None
     return rows
 
