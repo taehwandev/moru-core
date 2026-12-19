@@ -274,9 +274,30 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
     # Claims and checklist metadata stay local. Reattach them only to a complete, ordered result.
     last = {item["id"]: item for item in items}
     keys = [{"id": key} for key in last]
-    payload = _floor_payload(keys, evidence, steps, errors, invisible_blockers(evidence))
-    payload.update(observer_error=error, probed=bool(evidence.get("inputProbes")))
-    rows = native_rows("page-verify-basic-round", payload)
+    blockers = invisible_blockers(evidence)
+    probed = bool(evidence.get("inputProbes"))
+    if error:
+        if (not all(type(step) is dict for step in steps)
+                or (steps and type(steps[-1].get("label")) is not str)
+                or (errors and type(errors[0]) is not str)):
+            return None
+        prefix = "unverified: observer failed: "
+        visible = error[:400 - len(prefix)]
+        rows = native_rows("page-verify-output", {
+            "mode": "observer", "items": keys, "observer_error": visible,
+            "probed": probed, "invisible_blockers": _visible_blockers(blockers),
+        })
+        for row in rows or []:
+            if row.get("id") == "input-reaches-controls":
+                basis = "contradicted" if blockers else None if probed else "unverified"
+                if row.get("basis") != basis or (row.get("verdict") == "pass") != (basis is None):
+                    return None
+            elif row.get("basis") != "unverified" or row.get("reason") != prefix + visible:
+                return None
+    else:
+        payload = _floor_payload(keys, evidence, steps, errors, blockers)
+        payload.update(observer_error=error, probed=probed)
+        rows = native_rows("page-verify-basic-round", payload)
     if rows and len(rows) == len(keys) and all(
         row.get("id") == item["id"] and type(row.get("reason")) is str
         and ((row.get("verdict") == "pass" and len(row) == 3)

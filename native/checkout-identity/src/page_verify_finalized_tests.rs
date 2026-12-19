@@ -15,6 +15,25 @@ fn pointer() -> Value {
 }
 
 #[test]
+fn observer_mode_keeps_pointer_priority_and_full_visible_suffix() {
+    let mut input = json!({"mode":"observer","items":[{"id":"other"},{"id":"input-reaches-controls"}],
+        "observer_error":"界".repeat(371),"probed":true,"invisible_blockers":[]});
+    let result = probe(&input).unwrap();
+    assert_eq!(
+        result["rows"][0]["reason"],
+        format!("unverified: observer failed: {}", "界".repeat(371))
+    );
+    assert_eq!(result["rows"][0]["basis"], "unverified");
+    assert_eq!(result["rows"][1]["verdict"], "pass");
+    input["invisible_blockers"] = json!(["blocked"]);
+    assert_eq!(probe(&input).unwrap()["rows"][1]["basis"], "contradicted");
+    for error in [json!(""), json!("x".repeat(372)), json!(false)] {
+        input["observer_error"] = error;
+        assert!(probe(&input).is_none());
+    }
+}
+
+#[test]
 fn missing_pointer_evidence_overrides_judge_pass_before_normalizing() {
     assert_eq!(
         probe(&pointer()).unwrap(),

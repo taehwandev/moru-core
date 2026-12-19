@@ -51,7 +51,7 @@ class PageOutputBatchTests(unittest.TestCase):
     def test_basic_round_reuses_decisions_with_last_failure_metadata_only(self):
         items = [{"id": key, "claim": claim} for claim in ("first", "last")
                  for key in ("loads-clean", "other", "action-responds")]
-        for error in (None, "界" * 500):
+        for error in (None, "界" * 500, "a" * 401000):
             evidence = {"steps": [{"label": "start"}], "consoleErrors": ["bad"], "observerError": error}
             with patch.object(verify.NativeProbe, "available", return_value=False):
                 failures = verify.floor_results(items, evidence)
@@ -61,9 +61,22 @@ class PageOutputBatchTests(unittest.TestCase):
             with patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as probe:
                 self.assertEqual(verify.native_basic_round(items, evidence), expected)
                 self.assertEqual(probe.call_args.args[-1]["items"], [{"id": item["id"]} for item in items[:3]])
+                if error:
+                    data = probe.call_args.args[-1]
+                    self.assertEqual(data["mode"], "observer")
+                    self.assertEqual(data["observer_error"], error[:371])
+                    self.assertNotIn("steps", data)
+                    probe.return_value = {"rows": [dict(row, reason="wrong") for row in rows]}
+                    self.assertIsNone(verify.native_basic_round(items, evidence))
                 for bad in (rows[:2], rows[::-1], rows * 2, [{**rows[0], "claim": "wrong"}, *rows[1:]]):
                     probe.return_value = {"rows": bad}
                     self.assertIsNone(verify.native_basic_round(items, evidence))
+
+    def test_observer_failure_rejects_pointer_success_without_probes(self):
+        item = {"id": "input-reaches-controls"}
+        success = {**item, "verdict": "pass", "reason": "clear"}
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": [success]}):
+            self.assertIsNone(verify.native_basic_round([item], {"observerError": "lost"}))
 
     def test_floor_settles_once_and_declines_incomplete_rows(self):
         items = [{"id": "loads-clean"}, {"id": "other"}]

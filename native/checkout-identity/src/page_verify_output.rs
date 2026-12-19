@@ -11,6 +11,30 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     let mode = payload.get("mode")?.as_str()?;
     match (mode, payload.as_object()?.len()) {
         ("floor", 3) => floor_round(payload),
+        ("observer", 5) => {
+            let items = payload.get("items")?.as_array()?;
+            let error = payload.get("observer_error")?.as_str()?;
+            let visible = 400 - "unverified: observer failed: ".len();
+            if !(1..=128).contains(&items.len())
+                || error.is_empty()
+                || error.chars().count() > visible
+            {
+                return None;
+            }
+            // An observation error overrides basic failures, but independent
+            // input evidence still settles the pointer item before normalization.
+            let reason = format!("observer failed: {error}");
+            let mut rows = Vec::with_capacity(items.len());
+            for item in items {
+                if item.as_object()?.len() != 1 {
+                    return None;
+                }
+                rows.push(
+                    json!({"id":item.get("id")?.as_str()?, "verdict":"unobserved","reason":reason}),
+                );
+            }
+            settle_and_normalize(&rows, payload)
+        }
         ("skipped", 5) => skipped(payload),
         ("finalized", 4) => finalized(payload),
         ("cli_plan", 2) => {
