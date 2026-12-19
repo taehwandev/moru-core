@@ -181,6 +181,22 @@ class OverheadReportTests(unittest.TestCase):
         self.assertIn("| lifecycle (launcher) Bash calls | 1.0 |", text)
         self.assertIn("Sessions: all=1, moru-core=0, other=1", text)
 
+    def test_hook_order_includes_invalid_first_samples_but_status_counts_do_not(self):
+        from moru_overhead_report import read_timings
+
+        path = self.base / "ordered.jsonl"
+        path.write_text("".join(json.dumps({"hook": hook, "status": status,
+                                            "timings": {"hook_total": value}}) + "\n"
+                                for hook, status, value in [
+                                    ("z", "bad", "bad"), ("한", "ok", 1), ("z", "err", 2),
+                                    ("한", "ok", 3), ("empty", "skip", [])]), encoding="utf-8")
+        with patch.object(NativeProbe, "request", return_value=None):
+            report = read_timings(str(path))
+        self.assertEqual(["z", "한", "empty"], list(report["per_hook_ms"]))
+        self.assertEqual({"n": 0}, report["per_hook_ms"]["empty"])
+        self.assertEqual([("한:ok", 2), ("z:err", 1)], list(report["status"].items()))
+        self.assertEqual(3, report["records"])
+
     def test_nan_order_uses_adjacent_comparisons_and_short_insertions(self):
         timings = self.base / "mixed.jsonl"
         groups = {"run": [5, "NaN", 1, 2, 4], "insert": [1, 5, 2, "NaN", 3, 4, 0]}

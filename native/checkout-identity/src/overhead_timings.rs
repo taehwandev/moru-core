@@ -7,14 +7,35 @@ use crate::{
     python_json::{Number, Object, ParseOutcome, PythonJson, Value},
     python_sum::PythonSum,
 };
-use serde_json::{json, Map, Value as Json};
+use std::collections::HashMap;
+
+// Keep insertion order even when a hook's first duration cannot be converted.
+#[derive(Default)]
+struct TimingGroups<T> {
+    indices: HashMap<String, usize>,
+    entries: Vec<(String, T)>,
+}
+
+impl<T: Default> TimingGroups<T> {
+    fn slot(&mut self, name: &str) -> &mut T {
+        let index = match self.indices.get(name) {
+            Some(&index) => index,
+            None => {
+                let index = self.entries.len();
+                self.entries.push((name.to_owned(), T::default()));
+                self.indices.insert(name.to_owned(), index);
+                index
+            }
+        };
+        &mut self.entries[index].1
+    }
+}
 
 pub(super) struct OverheadTimings;
 impl OverheadTimings {
     pub(super) fn read(text: &str) -> Option<Value> {
-        let mut per_hook: Map<String, Json> = Map::new();
-        let mut values: Vec<Vec<Value>> = Vec::new();
-        let mut status = json!({});
+        let mut per_hook = TimingGroups::<Vec<Value>>::default();
+        let mut status = TimingGroups::<u64>::default();
         let mut records = 0u64;
         for line in text.split('\n') {
             let record = match PythonJson::parse_outcome(line) {
@@ -50,15 +71,8 @@ impl OverheadTimings {
                 value = PythonSum::sum(numeric.iter())?;
             }
             let hook = PythonJson::string(&record["hook"]);
-            let index = if let Some(index) = per_hook.get(&hook).and_then(Json::as_u64) {
-                index as usize
-            } else {
-                let index = per_hook.len();
-                per_hook.insert(hook.clone(), json!(index));
-                values.push(Vec::new());
-                index
-            };
-            // Subscription creates defaultdict's empty key before float(value) can fail.
+            // Subscription precedes float conversion in the Python reader.
+            let samples = per_hook.slot(&hook);
             let float = match value {
                 Value::Number(ref value) => Some(value.as_float()?),
                 Value::Bool(value) => Some(if value { 1.0 } else { 0.0 }),
@@ -68,14 +82,13 @@ impl OverheadTimings {
             let Some(float) = float else {
                 continue;
             };
-            values[index].push(Value::Number(Number::Float(float)));
+            samples.push(Value::Number(Number::Float(float)));
             let key = format!("{hook}:{}", PythonJson::string(&record["status"]));
-            let count = status[&key].as_u64().unwrap_or(0);
-            status[&key] = json!(count + 1);
+            *status.slot(&key) += 1;
             records += 1;
         }
         let mut summarized = Object::new();
-        for ((hook, _), values) in per_hook.into_iter().zip(values) {
+        for (hook, values) in per_hook.entries {
             summarized.insert(hook, OverheadStats::summarize(&values)?);
         }
         let mut result = Object::new();
@@ -84,7 +97,41 @@ impl OverheadTimings {
             Value::Number(Number::Integer(records.to_string())),
         );
         result.insert("per_hook_ms".into(), Value::Object(summarized));
-        result.insert("status".into(), PythonJson::parse(&status.to_string())?);
+        let mut counts = Object::new();
+        for (key, count) in status.entries {
+            counts.insert(key, Value::Number(Number::Integer(count.to_string())));
+        }
+        result.insert("status".into(), Value::Object(counts));
         Some(Value::Object(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_seen_hook_order_precedes_successful_status_order() {
+        let report = OverheadTimings::read(concat!(
+            "{\"hook\":\"z\",\"timings\":{\"hook_total\":\"bad\"}}\n",
+            "{\"hook\":\"한\",\"status\":\"ok\",\"timings\":{\"hook_total\":1}}\n",
+            "{\"hook\":\"z\",\"status\":\"err\",\"timings\":{\"hook_total\":2}}\n",
+            "{\"hook\":\"한\",\"status\":\"ok\",\"timings\":{\"hook_total\":3}}\n",
+            "{\"hook\":\"empty\"}\n",
+        ))
+        .unwrap();
+        let hooks = report["per_hook_ms"].as_object().unwrap();
+        assert_eq!(
+            hooks.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["z", "한", "empty"]
+        );
+        assert_eq!(
+            PythonJson::string(&report["per_hook_ms"]["empty"]["n"]),
+            "0"
+        );
+        assert_eq!(
+            PythonJson::render(&report["status"], false, false).unwrap(),
+            r#"{"한:ok": 2, "z:err": 1}"#
+        );
     }
 }
