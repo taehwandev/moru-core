@@ -63,26 +63,31 @@ impl MemoryHistory {
         Some(result)
     }
 
-    pub(crate) fn store_items(payload: &Value) -> Option<Value> {
+    pub(crate) fn store_items(mut payload: Value) -> Option<Value> {
         if payload.as_object()?.len() != 4
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
         {
             return None;
         }
-        let records = payload.get("records")?.as_array()?;
+        let mut source = payload.get_mut("records")?.take();
+        let records = source.as_array_mut()?;
         let fields = Self::field_names(payload.get("fields")?)?;
         let indices = Self::chain(records, payload.get("record_id")?.as_str()?)?;
+        // Resolve both directions before moving any links. Each position
+        // occurs once even in a cycle, and field_names rejects repeated keys.
         let mut items = Vec::with_capacity(indices.len());
         for index in indices {
             let mut item = serde_json::Map::new();
             for key in &fields {
-                if let Some(value) = records[index].get(*key) {
-                    item.insert((*key).to_owned(), value.clone());
+                if let Some(value) = records[index].get_mut(*key) {
+                    item.insert((*key).to_owned(), value.take());
                 }
             }
             items.push(Value::Object(item));
         }
-        Some(json!({"items":items}))
+        let mut packet = json!({});
+        packet["items"] = Value::Array(items);
+        Some(packet)
     }
 
     fn chain(records: &[Value], record_id: &str) -> Option<Vec<usize>> {

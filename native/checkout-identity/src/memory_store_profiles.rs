@@ -103,7 +103,7 @@ fn listing(operation: &str, mut payload: Value) -> Option<Value> {
     }
     let result = match operation {
         "store-recall" => recall(payload)?,
-        "store-history" => MemoryHistory::store_items(&payload)?,
+        "store-history" => MemoryHistory::store_items(payload)?,
         _ => return None,
     };
     if render {

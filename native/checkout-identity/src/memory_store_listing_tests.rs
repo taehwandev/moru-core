@@ -47,6 +47,31 @@ fn history_projects_only_selected_rows_and_checks_all_links() {
 }
 
 #[test]
+fn owned_history_moves_selected_text_after_resolving_cycles() {
+    let mut input = chain(
+        json!([
+            {"id":"a","body":"old","replaces":"b","private":"never"},
+            {"id":"b","body":"한글","replaces":"a","retired_at":null,"private":"never"}
+        ]),
+        "a",
+    );
+    input.as_object_mut().unwrap().remove("render");
+    let ptr = input["records"][1]["body"].as_str().unwrap().as_ptr();
+    let output = listing("store-history", input).unwrap();
+    assert_eq!(output["items"][0]["body"].as_str().unwrap().as_ptr(), ptr);
+    assert_eq!(
+        output["items"],
+        json!([
+            {"id":"b","body":"한글","retired_at":null,"replaces":"a"},
+            {"id":"a","body":"old","replaces":"b"}
+        ])
+    );
+    let mut invalid = chain(json!([{"id":"a","body":"x"}]), "a");
+    invalid["fields"] = json!(["body", "body"]);
+    assert!(listing("store-history", invalid).is_none());
+}
+
+#[test]
 fn owned_selection_moves_each_ranked_position_once_even_for_duplicate_ids() {
     let records = json!([row("a", "first"), row("a", "second")]);
     let payload = query(records.clone(), "");
