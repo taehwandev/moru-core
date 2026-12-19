@@ -78,9 +78,17 @@ def observe_with_mobile(url: str, out: Path, viewport: str, seconds: int) -> dic
 def project_fingerprint(project: Path) -> str:
     """A hash of the built page and the source it came from, to tell whether anything changed."""
 
-    if project.is_absolute() and NativeProbe.available():
+    # Anchor relative workspaces before crossing the process boundary. Keep
+    # parent traversal in Python and leave build selection to the same probe.
+    target = project
+    if not project.is_absolute() and ".." not in project.parts:
+        try:
+            target = Path.cwd() / project
+        except OSError:
+            pass
+    if target.is_absolute() and NativeProbe.available():
         result = NativeProbe.request("--completion-probe", "page-verify-project-fingerprint", {
-            "project": str(project), "build_root": "auto",
+            "project": str(target), "build_root": "auto",
         })
         if isinstance(result, dict) and set(result) == {"fingerprint"}:
             fingerprint = result["fingerprint"]
