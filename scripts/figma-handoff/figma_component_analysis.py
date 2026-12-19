@@ -268,14 +268,21 @@ class ComponentAnalysis:
         component_index: dict[str, Any] | None,
         included_node_ids: set[str] | None = None,
     ) -> list[dict[str, Any]]:
+        return ComponentAnalysis.catalog(node_documents, component_index, included_node_ids, labels=False)[0]
+
+    @staticmethod
+    def catalog(node_documents, component_index, included_node_ids, *, labels=True):
         if (_probe is not None and (included_node_ids is None
                 or (type(included_node_ids) is set and len(included_node_ids) <= 32000
                     and all(type(node_id) is str for node_id in included_node_ids)))):
-            receipt = _probe("figma-component-catalog", {
+            payload = {
                 "documents": node_documents,
                 "index": component_index,
                 "included": None if included_node_ids is None else list(included_node_ids),
-            }, __file__)
+            }
+            if labels:
+                payload["includeLabels"] = True
+            receipt = _probe("figma-component-catalog", payload, __file__)
             if type(receipt) is dict and type(receipt.get("rows_json")) is str:
                 try:
                     rows = json.loads(receipt["rows_json"])
@@ -283,5 +290,16 @@ class ComponentAnalysis:
                     pass
                 else:
                     if type(rows) is list and all(type(row) is dict for row in rows):
-                        return rows
-        return _summarize_components(node_documents, component_index, included_node_ids)
+                        names = receipt.get("labels_json")
+                        if labels and type(names) is str:
+                            try:
+                                names = json.loads(names)
+                            except (ValueError, RecursionError):
+                                names = None
+                            if (type(names) is list and len(names) == len(rows)
+                                    and all(type(name) is str and type(row.get("componentId")) is str
+                                            and name == (row.get("componentSetName") or row.get("name") or "")
+                                            for row, name in zip(rows, names))):
+                                return rows, {row["componentId"]: name for row, name in zip(rows, names)}
+                        return rows, None
+        return _summarize_components(node_documents, component_index, included_node_ids), None

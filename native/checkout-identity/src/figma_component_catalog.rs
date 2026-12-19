@@ -70,7 +70,7 @@ fn catalog_row(
     meta: &Value,
     sets: &HashMap<String, &Value>,
     remaining: usize,
-) -> Option<String> {
+) -> Option<Value> {
     let string = |value: &str| Value::String(value.to_owned());
     let mut row = Object::default();
     row.insert("componentId".into(), Value::String(id));
@@ -118,7 +118,7 @@ fn catalog_row(
     if let Value::Bool(remote) = meta["remote"] {
         row.insert("remote".into(), Value::Bool(remote));
     }
-    PythonJson::render(&Value::Object(row), false, false)
+    Some(Value::Object(row))
 }
 
 pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
@@ -171,13 +171,33 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     entries.sort_by_key(|(_, entry)| Reverse(entry.count));
     let mut remaining: usize = 1024 * 1024;
     let mut rows = Vec::new();
+    let mut labels = matches!(input.get("includeLabels"), Some(Value::Bool(true))).then(Vec::new);
     for (id, entry) in entries {
         let meta = components.get(&id).copied().unwrap_or(&Value::Null);
         let row = catalog_row(id, entry, meta, &sets, remaining)?;
-        remaining = remaining.checked_sub(row.len() + 1)?;
-        rows.push(row);
+        let encoded = PythonJson::render(&row, false, false)?;
+        remaining = remaining.checked_sub(encoded.len() + 1)?;
+        rows.push(encoded);
+        if let Some(names) = &mut labels {
+            let label = ["componentSetName", "name"]
+                .into_iter()
+                .filter_map(|key| row.get(key))
+                .find(|v| PythonJson::truthy(v));
+            if let Some(text) = label.map_or(Some(""), Value::as_str) {
+                names.push(text.to_owned());
+            } else {
+                labels = None;
+            }
+        }
     }
-    Some(serde_json::json!({"rows_json": format!("[{}]", rows.join(","))}))
+    let mut receipt = serde_json::json!({"rows_json": format!("[{}]", rows.join(","))});
+    if let Some(names) = labels {
+        let encoded = serde_json::to_string(&names).ok()?;
+        if encoded.len() <= remaining {
+            receipt["labels_json"] = encoded.into();
+        }
+    }
+    Some(receipt)
 }
 
 #[cfg(test)]
@@ -201,6 +221,12 @@ mod tests {
             "included":["3:1","3:2","3:3"]
         });
         let result = summarize(&input.to_string()).unwrap();
+        assert!(result.get("labels_json").is_none());
+        let mut labeled = input.clone();
+        labeled["includeLabels"] = json!(true);
+        let combined = summarize(&labeled.to_string()).unwrap();
+        assert_eq!(combined["rows_json"], result["rows_json"]);
+        assert_eq!(combined["labels_json"], r#"["Buttons","Icon"]"#);
         let rows: Value = serde_json::from_str(result["rows_json"].as_str().unwrap()).unwrap();
         assert_eq!(
             rows,

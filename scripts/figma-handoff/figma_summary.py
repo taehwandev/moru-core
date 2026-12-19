@@ -42,12 +42,13 @@ def build_summary(
     interactions, visible_edges = _flow_links(
         implementation_nodes, flow_edges, node_names, rendered_node_ids,
     )
-    components = ComponentAnalysis.summarize_components(
+    components, component_labels = ComponentAnalysis.catalog(
         node_documents,
         component_index,
         rendered_node_ids,
     )
-    component_labels = _component_labels(components)
+    if component_labels is None:
+        component_labels = _component_labels(components)
     asset_candidates, inventory = _asset_candidates_with_fallback(
         implementation_nodes,
         node_documents,

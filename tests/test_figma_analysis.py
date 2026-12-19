@@ -380,6 +380,23 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
             self.assertIs(linked, expected[0])
             self.assertEqual(visible, expected[1])
 
+    def test_catalog_labels_keep_set_priority_and_isolate_invalid_receipts(self):
+        import figma_component_analysis as catalog
+
+        rows = [{"componentId": "10:1", "name": "Card", "componentSetName": "Cards"},
+                {"componentId": "10:2", "name": "화면"}, {"componentId": "10:3"}]
+        names = ["Cards", "화면", ""]
+        reply = {"rows_json": json.dumps(rows), "labels_json": json.dumps(names)}
+        with patch.object(catalog, "_probe", return_value=reply) as probe:
+            self.assertEqual(catalog.ComponentAnalysis.catalog({}, None, None),
+                             (rows, {"10:1": "Cards", "10:2": "화면", "10:3": ""}))
+            self.assertIs(probe.call_args.args[1]["includeLabels"], True)
+            self.assertEqual(catalog.ComponentAnalysis.summarize_components({}, None), rows)
+            self.assertNotIn("includeLabels", probe.call_args.args[1])
+            for invalid in ("{", None, "[]", json.dumps(names[::-1]), json.dumps(["Cards", False, ""])):
+                reply["labels_json"] = invalid
+                self.assertEqual(catalog.ComponentAnalysis.catalog({}, None, None), (rows, None))
+
     def test_offline_summary_routes_blueprints_and_referenced_styles_through_transport(self) -> None:
         seen = set()
         receipts = {
