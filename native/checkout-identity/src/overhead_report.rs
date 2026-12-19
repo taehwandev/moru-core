@@ -9,7 +9,6 @@ use crate::{
     overhead_process::OverheadProcess,
     overhead_timings::OverheadTimings,
     python_json::{Number, Object, PythonJson, Value as ReportValue},
-    text::Text,
 };
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -44,7 +43,7 @@ impl OverheadReport {
         let timings = match fs::metadata(timings) {
             Ok(metadata) => {
                 let bytes = OverheadProcess::read_explicit(timings, &metadata)?;
-                OverheadTimings::read(&Text::universal_newlines(&String::from_utf8_lossy(&bytes)))?
+                OverheadTimings::read(&OverheadProcess::decoded_text(&bytes))?
             }
             Err(_) => OverheadTimings::read("")?,
         };

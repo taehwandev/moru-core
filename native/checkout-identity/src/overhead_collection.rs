@@ -4,7 +4,7 @@
 use crate::{
     overhead_aggregate::OverheadAggregate, overhead_cli::OverheadCli,
     overhead_clock::OverheadClock, overhead_process::OverheadProcess,
-    overhead_session::OverheadSession, text::Text,
+    overhead_session::OverheadSession,
 };
 use serde_json::{json, Value};
 #[path = "overhead_glob.rs"]
@@ -66,7 +66,7 @@ impl OverheadCollection {
                 continue;
             }
             let bytes = OverheadProcess::read_explicit(&path, &metadata)?;
-            let text = Text::universal_newlines(&String::from_utf8_lossy(&bytes));
+            let text = OverheadProcess::decoded_text(&bytes);
             let measured = OverheadSession::measure(path.to_str()?, &text, roots, &window)?;
             result.merge(&measured["shared"])?;
             if measured["row"]["assistant_turns"].as_i64()? >= args.min_turns {

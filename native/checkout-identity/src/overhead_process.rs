@@ -8,6 +8,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     ffi::OsString,
     fs,
     io::{Read, Write},
@@ -17,6 +18,15 @@ use std::{
 
 pub(crate) struct OverheadProcess;
 impl OverheadProcess {
+    pub(crate) fn decoded_text(bytes: &[u8]) -> Cow<'_, str> {
+        let text = String::from_utf8_lossy(bytes);
+        if text.contains('\r') {
+            Cow::Owned(Text::universal_newlines(&text))
+        } else {
+            text
+        }
+    }
+
     pub(crate) fn run(launcher: &OsString, args: &[OsString]) -> i32 {
         if args.get(1).is_some_and(|operation| operation == "stdout") {
             return crate::overhead_command::OverheadCommand::stdout_probe(launcher, &args[2..]);
@@ -126,7 +136,7 @@ impl OverheadProcess {
     }
     fn measure_file(path: &str, roots: &[String], window: &[Value]) -> Option<Value> {
         let bytes = Self::read(path)?;
-        let text = Text::universal_newlines(&String::from_utf8_lossy(&bytes));
+        let text = Self::decoded_text(&bytes);
         let measured = OverheadSession::measure(path, &text, roots, window)?;
         // Keep the private adapter's strict numeric response contract. The
         // full report alone decodes the internal infinite-latency markers.
@@ -146,9 +156,7 @@ impl OverheadProcess {
             return Self::strict(&OverheadTimings::read("")?);
         }
         let bytes = Self::read(path)?;
-        Self::strict(&OverheadTimings::read(&Text::universal_newlines(
-            &String::from_utf8_lossy(&bytes),
-        ))?)
+        Self::strict(&OverheadTimings::read(&Self::decoded_text(&bytes))?)
     }
     fn strict(value: &crate::python_json::Value) -> Option<Value> {
         // The public report can render Python's nonfinite tokens. The private
@@ -275,6 +283,18 @@ impl OverheadProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrows_lf_utf8_and_normalizes_mixed_or_invalid_inputs() {
+        let plain = "첫 줄\n🙂\n";
+        assert!(
+            matches!(OverheadProcess::decoded_text(plain.as_bytes()), Cow::Borrowed(s) if s == plain)
+        );
+        for bytes in [b"a\r\nb\rc\n".as_slice(), b"\xff\n", b"\r\r\n\xf0\x9f"] {
+            let expected = Text::universal_newlines(&String::from_utf8_lossy(bytes));
+            assert_eq!(OverheadProcess::decoded_text(bytes), expected);
+        }
+    }
 
     #[test]
     fn strict_projection_keeps_types_order_and_rejects_lossy_values() {
