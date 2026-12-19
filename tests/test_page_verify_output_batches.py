@@ -15,6 +15,19 @@ class PageOutputBatchTests(unittest.TestCase):
         self.rows = [{"id": "item", "claim": "Visible", "verdict": "fail", "reason": "missing",
                       "basis": "unverified"}]
 
+    def test_single_capture_and_long_blockers_send_only_visible_floor_data(self):
+        steps = [{"label": "first", "text": "private", "screenshot": "private.jpg", "shotHash": "private"}]
+        errors = ["界" * 160 + "private"]
+        for size in (0, 397, 398, 399, 400, 401):
+            lines = ["🧪" * size, "x" * 450, "private"]
+            data = verify._floor_payload([], {}, steps, errors, lines)
+            self.assertEqual(data["steps"], [{"label": "first"}])
+            self.assertEqual(data["first_console_error"], errors[0][:160])
+            self.assertEqual("; ".join(data["invisible_blockers"])[:400], "; ".join(lines)[:400])
+            self.assertNotIn("private", str(data))
+        self.assertEqual(verify._floor_payload([], {}, [{}], [], [])["steps"], [{}])
+        self.assertEqual(steps[0]["text"], "private")
+
     def test_basic_round_reuses_decisions_with_last_failure_metadata_only(self):
         items = [{"id": key, "claim": claim} for claim in ("first", "last")
                  for key in ("loads-clean", "other", "action-responds")]

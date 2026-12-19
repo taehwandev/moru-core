@@ -203,6 +203,8 @@ def native_flags(operation: str, payload: dict, count: int) -> list[bool] | None
 
 def _floor_frames(steps: list) -> list:
     """Keep equality within each column and the final label, without exporting frame contents."""
+    if type(steps) is list and len(steps) == 1 and type(steps[0]) is dict:
+        return [{"label": steps[0]["label"]} if "label" in steps[0] else {}]
     if type(steps) is not list or not 2 <= len(steps) <= 1024:
         return steps
     columns = {"text": {}, "shotHash": {}}
@@ -223,10 +225,20 @@ def _floor_frames(steps: list) -> list:
 
 
 def _floor_payload(items: list[dict], evidence: dict, steps: list, errors: list, blockers: list[str]) -> dict:
+    error = errors[0] if errors and steps else None
+    # Rust joins with "; " before taking 400 characters. Retain an empty
+    # final entry when only the separator can still fit.
+    remaining = 400
+    visible = []
+    for line in blockers:
+        visible.append(line[:remaining])
+        if len(line) >= remaining:
+            break
+        remaining = max(0, remaining - len(line) - 2)
     return {
         "items": items, "steps": _floor_frames(steps),
-        "first_console_error": errors[0] if errors and steps else None,
-        "invisible_blockers": blockers,
+        "first_console_error": error[:160] if type(error) is str else error,
+        "invisible_blockers": visible,
         "has_primary_action": bool(evidence.get("primaryAction")),
         "has_secondary_controls": evidence.get("secondaryControls") is not None,
     }

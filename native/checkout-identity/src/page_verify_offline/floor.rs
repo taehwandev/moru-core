@@ -77,9 +77,16 @@ fn append_failures(
     ids: &[&str],
     reason: impl Fn() -> Option<String>,
 ) -> Option<()> {
+    // The two console checks share one bounded message. Unrequested
+    // checks must not require a label or construct a reason.
+    let start = failures.len();
     for item in items {
         if ids.contains(&item.get("id")?.as_str()?) {
-            failures.push(verdict(item, "fail", reason()?));
+            let message = match failures.get(start) {
+                Some(first) => first.get("reason")?.as_str()?.to_owned(),
+                None => reason()?,
+            };
+            failures.push(verdict(item, "fail", message));
         }
     }
     Some(())
