@@ -29,6 +29,17 @@ def usage(ordinal, total, input_tokens=10, cached=8, output=2):
 
 
 class GoalUsageTests(unittest.TestCase):
+    def test_cumulative_total_is_an_exact_key_even_beyond_output_limits(self):
+        wide = 10**100
+        rows = [start(1, "t", "goal")]
+        rows.extend(usage(i, total, 5, wide, 0)
+                    for i, total in enumerate((wide, 0, -1, wide, wide + 1), start=2))
+        report = goal_usage(rows)
+        self.assertEqual(1, report["coverage"]["duplicateRecords"])
+        self.assertEqual(2, report["coverage"]["usageWithoutTotals"])
+        self.assertEqual(20, report["goal"]["cachedInput"])
+        self.assertEqual(0, report["goal"]["freshInput"])
+
     def test_independent_token_totals_do_not_include_manual_costs(self):
         limit = 2**64 - 1
         rows = [

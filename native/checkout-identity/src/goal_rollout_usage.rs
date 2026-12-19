@@ -41,7 +41,7 @@ struct Rollout {
     unknown_records: u64,
     ordinals: HashSet<i128>,
     wide_ordinals: HashSet<String>,
-    cumulative: u64,
+    cumulative: String,
     invalid: u64,
     duplicate: u64,
     orphan: u64,
@@ -225,15 +225,17 @@ impl Rollout {
             self.unkeyed += 1;
             return Some(());
         }
-        let total = tokens(&info["total_token_usage"]["total_tokens"])?;
-        if total != 0 && total == self.cumulative {
-            self.duplicate += 1;
-            return Some(());
-        }
-        if total == 0 {
-            self.without_totals += 1;
-        } else {
-            self.cumulative = total;
+        // Cumulative totals are equality keys only. Positive JSON integers
+        // have one decimal spelling, including those wider than output fields.
+        match &info["total_token_usage"]["total_tokens"] {
+            PythonValue::Number(Number::Integer(raw)) if !raw.starts_with('-') && raw != "0" => {
+                if raw == &self.cumulative {
+                    self.duplicate += 1;
+                    return Some(());
+                }
+                self.cumulative.clone_from(raw);
+            }
+            _ => self.without_totals += 1,
         }
         // A repeated start never reopens a turn. The only active goal
         // therefore owns the final row, even across duplicate starts.
@@ -253,7 +255,8 @@ impl Rollout {
             }
         }
         let counts = self.goals.last_mut()?;
-        let cached = input.min(tokens(&last["cached_input_tokens"])?);
+        // An overflowing positive integer is necessarily above the input cap.
+        let cached = input.min(tokens(&last["cached_input_tokens"]).unwrap_or(input));
         counts.records += 1;
         counts.fresh += u128::from(input - cached);
         counts.cached += u128::from(cached);
@@ -375,6 +378,31 @@ mod ordinal_tests {
         assert_eq!(report["goal"]["usageRecords"], 1);
         assert_eq!(report["coverage"]["unknownUsageRecords"], 0);
         assert_eq!(rollout.superseded, 1);
+    }
+
+    #[test]
+    fn cumulative_keys_are_exact_and_cache_never_exceeds_input() {
+        let mut rollout = Rollout::default();
+        rollout.start_turn(
+            "t",
+            &PythonJson::parse(r#"{"turn_id":"t","turn_trigger":"goal"}"#).unwrap(),
+        );
+        for total in [
+            "18446744073709551616",
+            "0",
+            "-0",
+            "18446744073709551616",
+            "18446744073709551617",
+        ] {
+            let text = format!(
+                r#"{{"last_token_usage":{{"input_tokens":5,"cached_input_tokens":18446744073709551616}},"total_token_usage":{{"total_tokens":{total}}}}}"#
+            );
+            rollout
+                .usage(&PythonJson::parse(&text).unwrap(), true)
+                .unwrap();
+        }
+        assert_eq!((rollout.duplicate, rollout.without_totals), (1, 2));
+        assert_eq!((rollout.goals[0].cached, rollout.goals[0].fresh), (20, 0));
     }
 
     #[test]
