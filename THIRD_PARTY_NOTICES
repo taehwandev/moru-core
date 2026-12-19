@@ -1,0 +1,6 @@
+# Third-party notices
+
+The following bundled third-party materials retain their original license terms.
+
+- Wikimap v1.5.0 (MIT), Copyright (c) 2026 Donghyun Ha. Full notice: [LICENSE](scripts/third_party/wikimap/LICENSE).
+- SQLite and bundled read-path dependencies: [original notices](native/checkout-identity/SQLITE-NOTICES.txt).

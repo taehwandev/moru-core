@@ -3,6 +3,7 @@ name = "moru-checkout-identity"
 version = "0.0.0"
 edition = "2021"
 publish = false
+license = "FSL-1.1-Apache-2.0"
 
 [lib]
 name = "moru_checkout_identity"
