@@ -836,6 +836,10 @@ def _cli_recall(project, args):
             return selected
     if (type(selected) is dict and set(selected) == {"items"} and type(selected["items"]) is list
             and all(type(item) is list and len(item) == 2 and all(type(part) is dict for part in item)
+                    and type(item[0].get("id")) is str
+                    and (not item[1] or (set(item[1]) == {"previously"}
+                         and type(item[1]["previously"]) is str
+                         and len(item[1]["previously"]) <= MAX_PREVIOUS_CHARS))
                     for item in selected["items"])):
         from support.native_memory_status import NativeMemoryStatus
         return NativeMemoryStatus.attach_sources(project, selected["items"], _source_status,

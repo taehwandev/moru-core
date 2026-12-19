@@ -48,6 +48,19 @@ class RecallSourceBatchTests(unittest.TestCase):
             self.assertEqual(0, memory._main(["--project", ".", "recall"]))
             return json.loads(output.getvalue())
 
+    def test_invalid_history_cannot_override_recalled_record_or_evidence(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(scope="task", request="", target_summary="", target_path=[])
+        original = {"id": "original", "body": "current"}
+        for extra in ({"id": "other"}, {"body": "old"}, {"source_files": []},
+                      {"previously": "prior", "source_status": "unchanged"},
+                      {"previously": None}, {"previously": "한" * 161}):
+            with self.subTest(extra=extra), patch.object(memory, "scan_records", return_value=([original],)), \
+                 patch.object(memory, "_recall", return_value=[original]) as fallback, \
+                 patch("support.native_memory.store_profile", return_value={"items": [[original, extra]]}):
+                self.assertEqual([original], memory._cli_recall(Path("."), args))
+                fallback.assert_called_once()
+
     def test_one_transport_for_overlapping_records_and_shared_hash(self):
         expected = self.run_cli(None, admitted=False)
         self.assertEqual(["a", "b"], self.reads)
