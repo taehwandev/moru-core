@@ -9,7 +9,8 @@ use crate::{
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-const DUPLICATE_JACCARD: f64 = 0.8;
+const MISMATCH_DENOMINATOR: usize = 5;
+const DUPLICATE_JACCARD: f64 = 1.0 - 1.0 / MISMATCH_DENOMINATOR as f64;
 
 pub(crate) struct MemoryConsolidation;
 
@@ -369,15 +370,27 @@ impl MemoryConsolidation {
             token_sets.push(set);
         }
         let mut parent: Vec<usize> = (0..records.len()).collect();
-        for left in 0..records.len() {
-            for right in (left + 1)..records.len() {
-                if Self::scopes_overlap(scopes[left], scopes[right])
-                    && Self::jaccard(&token_sets[left], &token_sets[right]) >= DUPLICATE_JACCARD
-                {
-                    let left_root = Self::root(&mut parent, left);
-                    let right_root = Self::root(&mut parent, right);
-                    parent[right_root] = left_root;
+        // A match shares at least 4/5 of each set. Its first common token
+        // occurs within the first floor(n/5)+1 tokens in both sorted sets.
+        let mut postings: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut visited = vec![usize::MAX; records.len()];
+        for (right, tokens) in token_sets.iter().enumerate() {
+            for &token in tokens.iter().take(tokens.len() / MISMATCH_DENOMINATOR + 1) {
+                let prior = postings.entry(token).or_default();
+                for &left in prior.iter() {
+                    if visited[left] == right {
+                        continue;
+                    }
+                    visited[left] = right;
+                    if Self::scopes_overlap(scopes[left], scopes[right])
+                        && Self::jaccard(&token_sets[left], tokens) >= DUPLICATE_JACCARD
+                    {
+                        let left_root = Self::root(&mut parent, left);
+                        let right_root = Self::root(&mut parent, right);
+                        parent[right_root] = left_root;
+                    }
                 }
+                prior.push(right);
             }
         }
         let mut slots: Vec<Option<usize>> = vec![None; records.len()];
