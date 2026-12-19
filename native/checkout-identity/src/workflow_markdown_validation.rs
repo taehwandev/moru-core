@@ -13,14 +13,14 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
     let long = input.get("long_texts").is_some();
     let partial = long || input.get("partial") == Some(&Value::Bool(true));
     let nodes = input.get("nodes");
+    let field = if long { "long_texts" } else { "texts" };
     let normalized;
-    let input = if !long && (partial || nodes.is_some()) && input.as_object()?.len() == 2 {
-        normalized = json!({"texts":input.get("texts")?});
+    let input = if ((!long && partial) || nodes.is_some()) && input.as_object()?.len() == 2 {
+        normalized = json!({(field):input.get(field)?});
         &normalized
     } else {
         input
     };
-    let field = if long { "long_texts" } else { "texts" };
     let texts = input.get(field)?.as_array()?;
     if long
         && (texts.len() > 16
@@ -68,7 +68,7 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
     // The graph recognizes references even where local Markdown checks skip
     // a link. Reuse its text-only parser after the envelope rejected path DTOs.
     let combined = nodes.and_then(|indices| {
-        raw_document_refs::node_validation::validate(&json!({"texts": texts, "nodes": indices}))
+        raw_document_refs::node_validation::validate(&json!({(field): texts, "nodes": indices}))
     });
     if let Some(mut refs) = combined.or_else(|| raw_document_refs::extract(input)) {
         if let Some(facts) = refs.get_mut("nodes") {

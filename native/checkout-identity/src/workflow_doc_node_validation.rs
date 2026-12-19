@@ -7,7 +7,12 @@ use super::super::node_anatomy_batch;
 use serde_json::{json, Value};
 
 pub(crate) fn validate(input: &Value) -> Option<Value> {
-    let texts = input.get("texts")?.as_array()?;
+    let field = if input.get("long_texts").is_some() {
+        "long_texts"
+    } else {
+        "texts"
+    };
+    let texts = input.get(field)?.as_array()?;
     let indices = input.get("nodes")?.as_array()?;
     if input.as_object()?.len() != 2
         || texts.len() > 16
@@ -27,7 +32,7 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
         next = index + 1;
     }
     let anatomy = node_anatomy_batch::validate(&json!({"nodes":selected}))?;
-    let refs = super::extract(&json!({"texts":texts}))?;
+    let refs = super::extract(&json!({(field):texts}))?;
     let mut nodes = Vec::new();
     for (text, facts) in selected.iter().zip(anatomy["rows"].as_array()?) {
         // Anatomy admits only ASCII nodes, so the Python body offset is a byte offset too.
@@ -54,6 +59,20 @@ mod tests {
 
     fn node(text: &str) -> Value {
         batch(json!([text]), json!([0])).unwrap()["nodes"][0].take()
+    }
+
+    #[test]
+    fn mixed_lengths_only_project_short_selected_nodes() {
+        let probe = |slot| {
+            WorkflowQueryProcess::dispatch("markdown-validation-batch", || {
+                Some(json!({"long_texts":["x".repeat(8193), "`guide.md`"], "nodes":[slot]}))
+            })
+            .unwrap()
+        };
+        assert_eq!(probe(1)["nodes"][0][2], json!(["guide.md"]));
+        let declined = probe(0);
+        assert!(declined.get("nodes").is_none());
+        assert_eq!(declined["references"].as_array().unwrap().len(), 2);
     }
 
     #[test]
