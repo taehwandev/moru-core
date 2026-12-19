@@ -8,6 +8,34 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_sparse_screen_and_code_answers_keep_all_ids_without_repeating_the_judge(self):
+        items = [dict(id=str(i), claim="private", phase="any", evidence=["code"]) for i in range(4096)]
+        answer = json.dumps([dict(id="4095", verdict="fail", reason="bug", evidence="a.rs:1",
+                                  contradicting_step="missing")])
+        for kind in ("screen", "code"):
+            def run(ask):
+                if kind == "code":
+                    return verify_judging.judge_code(items, "source", ask=ask)
+                return verify_judging.judge_loaded(items, {}, {}, ask=ask)
+            with (patch.object(verify.NativeProbe, "available", return_value=False),
+                  patch.object(verify.NativeProbe, "request", return_value=None)):
+                expected = run(Mock(return_value=answer))
+            rows = ([dict(row, id=key) for key, row in expected.items()] if kind == "code" else
+                    [{key: row[key] for key in ("id", "verdict", "reason")} for row in expected])
+            for reply in ({"rows": rows}, {"rows": rows[:-1]}, None):
+                ask = Mock(return_value=answer)
+                def respond(_, op, data):
+                    return reply if op == "page-verify-answers" else None
+                with (patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", side_effect=respond) as send):
+                    self.assertEqual(run(ask), expected)
+                    ask.assert_called_once()
+                    packets = [c.args[-1] for c in send.call_args_list if c.args[1] == "page-verify-answers"]
+                    self.assertEqual(len(packets), 1)
+                    self.assertEqual(packets[0]["max_output_bytes"], 400_000)
+                    self.assertEqual(len(packets[0]["ids"]), 4096)
+                    self.assertNotIn("private", str(packets))
+
     def test_standalone_derived_rows_preserve_nested_spelling(self):
         from verify_checklist import clean_items
         raw = [{"id": 0, "claim": "skip"}, {"id": -7, "claim": ["화면", False, None], "phase": True},

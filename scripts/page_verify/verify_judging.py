@@ -344,19 +344,22 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
         # The last answer for each ID applies to all copies of that item.
         order = ids
         ids = list(dict.fromkeys(order))
+    budget = {}
     if len(ids) > 1024:
-        return None
+        if kind not in ("screen", "code"):
+            return None
+        budget["max_output_bytes"] = 400_000
     if kind == "screen" and context.get("observer_error"):
         error = context["observer_error"]
         if type(error) is not str or not all(type(label) is str for label in context["labels"]):
             return None
-        rows = native_rows("page-verify-answers", {"kind": "screen-error", "answer": answer, "ids": ids})
+        rows = native_rows("page-verify-answers", {"kind": "screen-error", "answer": answer, "ids": ids, **budget})
         if (rows is None or len(rows) != len(ids)
                 or any(row != {"id": key, "verdict": "unobserved"} for row, key in zip(rows, ids))):
             return None
         reason = f"observer failed: {error}"
         return [{"id": key, "verdict": "unobserved", "reason": reason} for key in order or ids]
-    rows = native_rows("page-verify-answers", {"kind": kind, "answer": answer, "ids": ids, **context})
+    rows = native_rows("page-verify-answers", {"kind": kind, "answer": answer, "ids": ids, **budget, **context})
     if rows is None or len(rows) != len(ids):
         return None
     keys = {"id", "verdict", "reason", "evidence"} if kind == "code" else {"id", "verdict", "reason"}

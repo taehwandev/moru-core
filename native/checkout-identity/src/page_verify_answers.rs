@@ -14,7 +14,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     // Python limits Unicode code points. Transport has its own byte budget.
     if (answer.len() > 65_536 && answer.chars().nth(65_536).is_some())
         || ids.is_empty()
-        || ids.len() > 1024
+        || ids.len() > 4096
     {
         return None;
     }
@@ -24,6 +24,10 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         payload.get("kind")?.as_str()?,
         "code-combined" | "code-repeated"
     );
+    let expanded = ids.len() > 1024;
+    if expanded && (combined || payload.get("max_output_bytes")?.as_u64()? != 400_000) {
+        return None;
+    }
     if ids.len() > 128 && !combined {
         let mut seen = HashSet::new();
         if !matches!(
@@ -45,7 +49,8 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     if raw.len() > 1024 || !ids.iter().all(Value::is_string) {
         return None;
     }
-    match (payload.get("kind")?.as_str()?, payload.as_object()?.len()) {
+    let fields = payload.as_object()?.len() - usize::from(expanded);
+    let result = match (payload.get("kind")?.as_str()?, fields) {
         ("checklist", 3) => checklist(ids, raw),
         ("checklist-menu", 6) => checklist_menu(payload, ids, raw),
         ("code", 3) => adjudicate(ids, &raw, None),
@@ -67,7 +72,12 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         ("screen", 6) => adjudicate(ids, &raw, Some(payload)),
         ("screen-error", 3) => adjudicate(ids, &raw, Some(payload)),
         _ => None,
+    }?;
+    // A sparse answer still emits a default verdict for every requested ID.
+    if expanded && serde_json::to_vec(&result).ok()?.len() > 400_000 {
+        return None;
     }
+    Some(result)
 }
 
 fn combine_code<'a>(
@@ -303,6 +313,23 @@ mod code_merge_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_answers_cover_distinct_ids_without_expanding_combined_screens() {
+        let ids = (0..4096).map(|i| i.to_string()).collect::<Vec<_>>();
+        let mut payload = json!({"kind":"code","ids":ids,"max_output_bytes":400000,
+            "answer":r#"[{"id":"4095","verdict":"fail","evidence":"a.rs:1"}]"#});
+        let result = probe(&payload).unwrap();
+        assert_eq!(result["rows"][0]["verdict"], "unobserved");
+        assert_eq!(result["rows"][4095]["verdict"], "fail");
+        payload["ids"][0] = json!("1");
+        assert!(probe(&payload).is_none());
+        payload["ids"][0] = json!("x".repeat(400_000));
+        assert!(probe(&payload).is_none());
+        payload["ids"][0] = json!("0");
+        payload["ids"].as_array_mut().unwrap().push(json!("4096"));
+        assert!(probe(&payload).is_none());
+    }
 
     #[test]
     fn answer_budget_counts_unicode_prose_around_the_array() {
