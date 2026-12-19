@@ -77,10 +77,31 @@ pub(super) fn classify_paths(payload: &Value) -> Option<Value> {
     if let Some(rule) = obj.get("import_rule") {
         out.insert("import_results".into(), import_results(rule)?);
     }
+    if let Some(rules) = obj.get("import_rules") {
+        let rules = rules.as_array()?;
+        let rows = obj.get("import_rows")?.as_array()?;
+        if rules.len() > 128 || rows.len().checked_mul(rules.len())? > 16384 {
+            return None;
+        }
+        let groups: Vec<_> = rules
+            .iter()
+            .map(|rule| match_imports(rule, rows, true))
+            .collect();
+        out.insert("import_groups".into(), json!(groups));
+    }
     Some(Value::Object(out))
 }
 
 fn import_results(rule: &Value) -> Option<Value> {
+    match_imports(rule, rule.get("rows")?.as_array()?, false)
+}
+
+fn match_imports(rule: &Value, rows: &[Value], grouped: bool) -> Option<Value> {
+    let patterns = if grouped {
+        string_list(rule.get("paths")?)?
+    } else {
+        Vec::new()
+    };
     let forbidden = string_list(rule.get("forbidden")?)?;
     let allowed = string_list(rule.get("allowed")?)?;
     let prefixes = string_list(rule.get("prefixes")?)?;
@@ -89,12 +110,19 @@ fn import_results(rule: &Value) -> Option<Value> {
         .iter()
         .chain(&allowed)
         .chain(&prefixes)
+        .chain(&patterns)
         .any(|p| p.contains('['))
     {
         return None;
     }
     let mut results = Vec::new();
-    for row in rule.get("rows")?.as_array()? {
+    for (index, row) in rows.iter().enumerate() {
+        if grouped {
+            let path = row.get("path")?.as_str()?;
+            if !patterns.iter().any(|p| matches_one(path, p)) {
+                continue;
+            }
+        }
         let spec = row.get("spec")?.as_str()?;
         let candidates = string_list(row.get("candidates")?)?;
         let hits = |pattern: &String| candidates.iter().any(|c| matches_one(c, pattern));
@@ -105,9 +133,11 @@ fn import_results(rule: &Value) -> Option<Value> {
             .collect();
         let check = !external || spec.starts_with('.') || prefixes.iter().any(hits);
         let denied = !allowed.is_empty() && check && !allowed.iter().any(hits);
-        results.push(
-            json!({"spec": spec, "candidates": candidates, "blocked": blocked, "denied": denied}),
-        );
+        results.push(if grouped {
+            json!({"index":index, "blocked":blocked, "denied":denied})
+        } else {
+            json!({"spec": spec, "candidates": candidates, "blocked": blocked, "denied": denied})
+        });
     }
     Some(Value::Array(results))
 }

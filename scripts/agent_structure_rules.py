@@ -70,6 +70,9 @@ def apply_config(
     if not isinstance(rules, list):
         result["failures"].append(f"structure rules: {config['path']} field `rules` must be a list")
         return
+    if len(rules) > 1:
+        _check_import_groups(project, candidates, rules, config, result)
+        return
     for index, raw_rule in enumerate(rules):
         if not isinstance(raw_rule, dict):
             result["failures"].append(
@@ -114,6 +117,15 @@ def check_import_rule(
     config: dict[str, Any],
     result: dict[str, Any],
 ) -> None:
+    name, policy = _import_policy(rule, config, result)
+    if not policy["forbidden"] and not policy["allowed"]:
+        return
+    rows = _import_rows(project, paths, [policy])
+    decisions = _import_decisions(rows, policy["forbidden"], policy["allowed"], policy["prefixes"], policy["external"])
+    _record_imports(rows, decisions, name, policy["forbidden"], config, result)
+
+
+def _import_policy(rule, config, result):
     name = str(rule.get("name") or "unnamed")
     path_patterns = string_list(rule.get("paths", ["**"]), config["path"], f"rules.{name}.paths", result)
     forbidden_imports = string_list(
@@ -135,15 +147,23 @@ def check_import_rule(
         result,
     )
     allow_external = bool(rule.get("allow_external_imports", True))
-    if not forbidden_imports and not allowed_imports:
-        return
+    return name, {"paths": path_patterns, "forbidden": forbidden_imports, "allowed": allowed_imports,
+                  "prefixes": project_prefixes, "external": allow_external}
 
-    rows = [
-        (path.as_posix(), spec, import_candidates(spec, path))
-        for path in paths if matches_any(path.as_posix(), path_patterns)
-        for spec in imports_for_path(project / path)
-    ]
-    decisions = _import_decisions(rows, forbidden_imports, allowed_imports, project_prefixes, allow_external)
+
+def _import_rows(project, paths, policies):
+    cache = {}
+    rows = []
+    for path in paths:
+        text = path.as_posix()
+        if any(matches_any(text, policy["paths"]) for policy in policies):
+            if path not in cache:
+                cache[path] = [(text, spec, import_candidates(spec, path)) for spec in imports_for_path(project / path)]
+            rows.extend(cache[path])
+    return rows
+
+
+def _record_imports(rows, decisions, name, forbidden_imports, config, result):
     for (path_text, spec, candidates), (blocked, denied) in zip(rows, decisions):
         for index in blocked:
             result["failures"].append(
@@ -155,6 +175,59 @@ def check_import_rule(
                 f"structure rules: {path_text} imports `{spec}`, which is not allowed by "
                 f"{config['path']} rule `{name}` allowed_imports"
             )
+
+
+def _check_import_groups(project, paths, rules, config, result):
+    groups = []
+    for index, rule in enumerate(rules, 1):
+        errors = {"failures": []}
+        if isinstance(rule, dict):
+            name, policy = _import_policy(rule, config, errors)
+        else:
+            errors["failures"].append(f"structure rules: {config['path']} rule #{index} must be a JSON object")
+            name, policy = "", None
+        groups.append((errors["failures"], name, policy))
+    policies = [p for _, _, p in groups if p and (p["forbidden"] or p["allowed"])]
+    rows = _import_rows(project, paths, policies)
+    results = iter(_group_results(rows, policies))
+    for errors, name, policy in groups:
+        result["failures"].extend(errors)
+        if not policy or not (policy["forbidden"] or policy["allowed"]):
+            continue
+        indices = [i for i, row in enumerate(rows) if matches_any(row[0], policy["paths"])]
+        selected = [rows[i] for i in indices]
+        decisions = _bound_group(next(results), rows, indices, policy)
+        if decisions is None:
+            decisions = _local_decisions(selected, policy["forbidden"], policy["allowed"],
+                                         policy["prefixes"], policy["external"])
+        _record_imports(selected, decisions, name, policy["forbidden"], config, result)
+
+
+def _group_results(rows, policies):
+    if rows and len(policies) <= 128 and len(rows) * len(policies) <= 16384 and NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "review-structure-path-batch", {
+            "import_rules": policies,
+            "import_rows": [{"path": path, "spec": spec, "candidates": sorted(values)} for path, spec, values in rows],
+        })
+        groups = reply.get("import_groups") if type(reply) is dict else None
+        if type(groups) is list and len(groups) == len(policies):
+            return groups
+    return [None] * len(policies)
+
+
+def _bound_group(group, rows, indices, rule):
+    if type(group) is not list or len(group) != len(indices):
+        return None
+    decisions = []
+    for item, index in zip(group, indices):
+        _, spec, values = rows[index]
+        if (type(item) is not dict or type(item.get("index")) is not int or item["index"] != index
+                or type(item.get("denied")) is not bool or type(item.get("blocked")) is not list
+                or any(type(i) is not int for i in item["blocked"])
+                or not _bound_rule_matches({"spec": spec, "candidates": values}, item, rule)):
+            return None
+        decisions.append((item["blocked"], item["denied"]))
+    return decisions
 
 
 def _bound_rule_matches(row, item, rule):
@@ -194,6 +267,10 @@ def _import_decisions(rows, forbidden, allowed, prefixes, external):
             for row, item in zip(rule["rows"], results)
         ):
             return [(item["blocked"], item["denied"]) for item in results]
+    return _local_decisions(rows, forbidden, allowed, prefixes, external)
+
+
+def _local_decisions(rows, forbidden, allowed, prefixes, external):
     return [
         ([i for i, pattern in enumerate(forbidden) if any(matches_one(c, pattern) for c in values)],
          bool(allowed) and should_check_allowed_import(spec, values, prefixes, external)

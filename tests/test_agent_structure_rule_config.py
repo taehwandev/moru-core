@@ -14,6 +14,39 @@ from agent_structure_rule_config import load_structure_rule_configs
 
 
 class StructureRuleConfigTests(unittest.TestCase):
+    def test_multiple_rules_share_reads_and_preserve_interleaved_diagnostics(self):
+        import agent_structure_rules as rules
+
+        paths = [Path("src/a.ts"), Path("src/b.ts"), Path("unrelated/c.ts")]
+        policy = {"name": "first", "paths": ["src"], "forbidden_imports": ["./bad"]}
+        config = {"path": "cfg", "payload": {"rules": [
+            policy, 42, dict(policy, name="second", paths=["src/a.ts"]),
+            dict(policy, name="third", paths=["src/[b].ts"])]}}
+        with patch.object(rules, "imports_for_path", return_value=["./bad"]) as read, patch.object(
+            rules, "NativeProbe"
+        ) as probe:
+            def failures(groups):
+                probe.request.reset_mock()
+                read.reset_mock()
+                probe.request.return_value = {"import_groups": groups}
+                result = {"failures": [], "checked_paths": []}
+                rules.apply_config(ROOT, paths, {}, lambda *_: True, lambda _: False, config, result)
+                self.assertEqual([ROOT / p for p in paths[:2]], [call.args[0] for call in read.call_args_list])
+                probe.request.assert_called_once()
+                self.assertEqual(2, len(probe.request.call_args.args[2]["import_rows"]))
+                return result["failures"]
+
+            expected = failures(None)
+            self.assertEqual(5, len(expected))
+            self.assertIn("rule #2", expected[2])
+            first = {"index": 0, "blocked": [0], "denied": False}
+            second = dict(first, index=1)
+            with patch.object(rules, "_local_decisions", wraps=rules._local_decisions) as local:
+                self.assertEqual(expected, failures([[first, second], [first], None]))
+                local.assert_called_once()
+            for bad in ([second, first], [], [dict(first, index=False), second], [dict(first, blocked=[]), second]):
+                self.assertEqual(expected, failures([bad, [first], None]))
+
     def test_new_source_path_batch_preserves_duplicates_and_metadata_filter(self):
         from agent_structure_rules import check_new_path_rules
 
