@@ -29,7 +29,13 @@ pub(super) fn utc(raw: &str) -> Option<String> {
             }
         }
     }
-    let ticks = OverheadStamp::parse(text)??.ticks();
+    let ticks = match OverheadStamp::parse(text)? {
+        Some(stamp) => stamp.ticks(),
+        // datetime.fromisoformat raises ValueError for invalid fields in
+        // these forms. The reference returns the stripped source unchanged.
+        None if plain_calendar_form(text) => return Some(text.to_owned()),
+        None => return None,
+    };
     let date = OverheadStampDate::from_ordinal(ticks.div_euclid(MICROS_PER_DAY))?;
     let within_day = ticks.rem_euclid(MICROS_PER_DAY);
     let seconds = within_day / MICROS_PER_SECOND;
@@ -48,6 +54,23 @@ pub(super) fn utc(raw: &str) -> Option<String> {
         (seconds / 60) % 60,
         seconds % 60,
     ))
+}
+
+fn plain_calendar_form(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if !matches!(bytes.len(), 10 | 13 | 16 | 19) {
+        return false;
+    }
+    // Midnight rollover at the upper calendar bound is interpreter-specific.
+    if bytes.get(11..13) == Some(b"24") {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(index, &b)| match index {
+        4 | 7 => b == b'-',
+        10 => matches!(b, b'T' | b' '),
+        13 | 16 => b == b':',
+        _ => b.is_ascii_digit(),
+    })
 }
 
 #[cfg(test)]
@@ -80,13 +103,17 @@ mod tests {
             ("2024-01-01T09Z", "2024-01-01T09:00:00+00:00"),
             ("2024-03-01T00:15+01:00", "2024-02-29T23:15:00+00:00"),
             (" 2024-12-31 23:59Z ", "2024-12-31T23:59:00+00:00"),
+            (" 2025-02-29 ", "2025-02-29"),
+            ("2024-01-01T25", "2024-01-01T25"),
+            ("2024-01-01 12:60", "2024-01-01 12:60"),
+            ("2024-01-01T12:00:60", "2024-01-01T12:00:60"),
         ] {
             assert_eq!(utc(raw).as_deref(), Some(expected));
         }
         for invalid in [
-            "2025-02-29",
+            "2024-13-41T12:00:00.123",
             "2024-01-01T12:00+08:60",
-            "2024-01-01T25",
+            "9999-12-31T24:00",
             "2024-01-01T12+00:00:60",
         ] {
             assert_eq!(utc(invalid), None);
