@@ -47,7 +47,20 @@ impl ExperienceMetrics {
             return None;
         }
         let observations = object.get("observations")?.as_array()?;
-        Self::score(observations)
+        let mut report = RetrievalReport::default();
+        for observation in observations {
+            let [case, ranked, rendered, payloads] = observation.as_array()?.as_slice() else {
+                return None;
+            };
+            let ids = strings(rendered)?;
+            let raw = strings(payloads)?;
+            if ids.len() != raw.len() {
+                return None;
+            }
+            let characters = raw.iter().map(|value| value.chars().count()).sum();
+            report.add(case, &strings(ranked)?, &ids, characters)?;
+        }
+        Some(report.finish())
     }
 
     pub(super) fn recall(payload: &Value) -> Option<Value> {
@@ -62,7 +75,7 @@ impl ExperienceMetrics {
         if cases.len().checked_mul(records.len().max(1))? > MAX_BATCH_RECORD_VISITS {
             return None;
         }
-        let mut observations = Vec::with_capacity(cases.len());
+        let mut report = RetrievalReport::default();
         let mut observation_bytes = 0;
         for case in cases {
             let scope = string_or(case, "scope", "task")?;
@@ -83,74 +96,87 @@ impl ExperienceMetrics {
                 .iter()
                 .map(|(item, _)| item.get("id")?.as_str())
                 .collect::<Option<_>>()?;
-            let payloads: Vec<_> = projected.iter().map(|(_, text)| text).collect();
             observation_bytes += ranked.iter().map(|id| id.len()).sum::<usize>()
-                + payloads.iter().map(|text| text.len()).sum::<usize>();
+                + projected.iter().map(|(_, text)| text.len()).sum::<usize>();
             if observation_bytes > MAX_BATCH_OBSERVATION_BYTES {
                 return None;
             }
-            observations.push(json!([case, ranked, rendered, payloads]));
+            let characters = projected.iter().map(|(_, text)| text.chars().count()).sum();
+            report.add(case, &ranked, &rendered, characters)?;
         }
-        Self::score(&observations)
+        Some(report.finish())
+    }
+}
+
+#[derive(Default)]
+struct RetrievalReport {
+    cases: Vec<Value>,
+    totals: Counts,
+    total_characters: usize,
+    retrieval_cases: usize,
+}
+
+impl RetrievalReport {
+    fn add(
+        &mut self,
+        case: &Value,
+        ranked: &[&str],
+        rendered_ids: &[&str],
+        characters: usize,
+    ) -> Option<()> {
+        let category = case.get("category")?.as_str()?;
+        let expected = case.get("expected_relevant")?;
+        let expected_ids = strings(expected)?;
+        let rendered_set: BTreeSet<_> = rendered_ids.iter().copied().collect();
+        let expected_set: BTreeSet<_> = expected_ids.iter().copied().collect();
+        if rendered_set.len() != rendered_ids.len() || expected_set.len() != expected_ids.len() {
+            return None;
+        }
+        let counts = Counts {
+            relevant: rendered_set.intersection(&expected_set).count(),
+            rendered: rendered_set.len(),
+            expected: expected_set.len(),
+            characters,
+        };
+        self.total_characters += counts.characters;
+        if category != "listing" {
+            self.retrieval_cases += 1;
+            self.totals.add(&counts);
+        }
+        let mut row = json!({
+            "id": case.get("id")?.as_str()?,
+            "category": category,
+            "ranked_ids": ranked,
+            "rendered_ids": rendered_ids,
+            "expected_relevant": expected,
+            "false_inclusions": rendered_set.difference(&expected_set).collect::<Vec<_>>(),
+            "missed_ids": expected_set.difference(&rendered_set).collect::<Vec<_>>(),
+        });
+        row.as_object_mut()?
+            .extend(counts.report().as_object()?.clone());
+        if let Some(expectation) = case.get("applicability_expectation") {
+            row["applicability_expectation"] = Value::String(expectation.as_str()?.into());
+        }
+        self.cases.push(row);
+        Some(())
     }
 
-    fn score(observations: &[Value]) -> Option<Value> {
-        let mut cases = Vec::with_capacity(observations.len());
-        let mut totals = Counts::default();
-        let mut total_characters = 0;
-        let mut retrieval_cases = 0;
-        for observation in observations {
-            let [case, ranked, rendered, payloads] = observation.as_array()?.as_slice() else {
-                return None;
-            };
-            let category = case.get("category")?.as_str()?;
-            let expected = case.get("expected_relevant")?;
-            let expected_ids = strings(expected)?;
-            let rendered_ids = strings(rendered)?;
-            let rendered_set: BTreeSet<_> = rendered_ids.iter().copied().collect();
-            let expected_set: BTreeSet<_> = expected_ids.iter().copied().collect();
-            let raw = strings(payloads)?;
-            if rendered_set.len() != rendered_ids.len()
-                || rendered_ids.len() != raw.len()
-                || expected_set.len() != expected_ids.len()
-            {
-                return None;
-            }
-            strings(ranked)?;
-            let counts = Counts {
-                relevant: rendered_set.intersection(&expected_set).count(),
-                rendered: rendered_set.len(),
-                expected: expected_set.len(),
-                characters: raw.iter().map(|value| value.chars().count()).sum(),
-            };
-            total_characters += counts.characters;
-            if category != "listing" {
-                retrieval_cases += 1;
-                totals.add(&counts);
-            }
-            let mut row = json!({
-                "id": case.get("id")?.as_str()?,
-                "category": category,
-                "ranked_ids": ranked,
-                "rendered_ids": rendered,
-                "expected_relevant": expected,
-                "false_inclusions": rendered_set.difference(&expected_set).collect::<Vec<_>>(),
-                "missed_ids": expected_set.difference(&rendered_set).collect::<Vec<_>>(),
-            });
-            row.as_object_mut()?
-                .extend(counts.report().as_object()?.clone());
-            if let Some(expectation) = case.get("applicability_expectation") {
-                row["applicability_expectation"] = Value::String(expectation.as_str()?.into());
-            }
-            cases.push(row);
-        }
+    fn finish(self) -> Value {
+        let Self {
+            cases,
+            totals,
+            total_characters,
+            retrieval_cases,
+        } = self;
         let mut metrics = totals.report();
         metrics["precision"] = json!(ratio(totals.relevant, totals.rendered));
         metrics["recall"] = json!(ratio(totals.relevant, totals.expected));
-        Some(json!({
+        let mut result = json!({
             "case_count": cases.len(), "retrieval_case_count": retrieval_cases,
-            "total_payload_characters": total_characters, "metrics": metrics, "cases": cases,
-        }))
+            "total_payload_characters": total_characters, "metrics": metrics,
+        });
+        result["cases"] = Value::Array(cases);
+        result
     }
 }
 

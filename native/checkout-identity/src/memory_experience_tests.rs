@@ -209,3 +209,21 @@ fn combined_report_keeps_checked_in_limitations_and_rooted_provenance() {
     request["engine"] = json!("alternate");
     assert!(ExperienceCli::complete(&root, request).is_none());
 }
+
+#[test]
+fn streamed_observations_keep_unicode_counts_and_decline_late_invalid_rows() {
+    let valid = json!([batch()["cases"][0], [A, B], [A], ["한😀e\u{301}"]]);
+    let listing = json!([{"id":"list","category":"listing","expected_relevant":[]},
+        [C],[C],["abc"]]);
+    let mut request = json!({"observations":[valid,listing]});
+    let result = ExperienceMetrics::evaluate(&request).unwrap();
+    assert_eq!(result["metrics"]["payload_characters"], 4);
+    assert_eq!(result["total_payload_characters"], 7);
+    assert_eq!(result["cases"][1]["false_inclusions"], json!([C]));
+    assert!(result["cases"][0].get("payloads").is_none());
+    request["observations"][1][3] = json!([]);
+    assert!(ExperienceMetrics::evaluate(&request).is_none());
+    request["observations"][1][3] = json!(["a", "b"]);
+    request["observations"][1][2] = json!([C, C]);
+    assert!(ExperienceMetrics::evaluate(&request).is_none());
+}
