@@ -112,8 +112,10 @@ impl StatuslineProcess {
     }
 
     fn grok_limit(raw: &str, now: f64, color: bool) -> Option<String> {
-        let marker: serde_json::Value = serde_json::from_str(raw).ok()?;
-        let at = marker.get("at")?.as_f64()?;
+        let marker = GrokStatusline::overlay(raw)?;
+        let Some(at) = marker.get("at").and_then(serde_json::Value::as_f64) else {
+            return Some(String::new());
+        };
         if now - at > 86400.0 {
             return Some(String::new());
         }
@@ -330,6 +332,16 @@ mod encoding_tests {
         let utf8 = Some(OsStr::new("UTF8"));
         assert!(!StatuslineProcess::encoding_supported("printf x", utf8));
         assert!(StatuslineProcess::encoding_supported("", utf8));
+    }
+
+    #[test]
+    fn invalid_limit_markers_have_no_segment() {
+        for raw in ["{", "null", "{}", r#"{"at":true}"#, r#"{"at":"100"}"#] {
+            assert_eq!(
+                StatuslineProcess::grok_limit(raw, 100.0, false).as_deref(),
+                Some("")
+            );
+        }
     }
 
     #[test]

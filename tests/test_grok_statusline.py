@@ -166,6 +166,17 @@ class GrokStatuslineTests(unittest.TestCase):
         self.assertEqual(127, observed.returncode)
         self.assertEqual(b"", observed.stdout)
 
+    def test_malformed_overlays_leave_the_local_line_intact(self):
+        cache = grok_plan_usage.cache_path()
+        marker = self.home / ".moru" / "grok-hook" / "rate-limit.json"
+        cache.parent.mkdir(parents=True)
+        marker.parent.mkdir(parents=True)
+        expected = grok_statusline.render(self.payload())
+        for raw in ("{", "null", "[]", "{}", '{"at":true}', '{"at":"100"}', '{"data":null}'):
+            marker.write_text(raw, encoding="utf-8")
+            cache.write_text(raw, encoding="utf-8")
+            self.assertEqual(expected, grok_statusline.render(self.payload()))
+
     def test_marker_expiry_and_local_plan_order(self):
         import grok_hook_state as state
 

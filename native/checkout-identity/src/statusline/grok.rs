@@ -8,8 +8,21 @@ use crate::python_json::{Object as Map, ParseOutcome, PythonJson, Value};
 pub(crate) struct GrokStatusline;
 
 impl GrokStatusline {
+    pub(crate) fn overlay(raw: &str) -> Option<serde_json::Value> {
+        match serde_json::from_str(raw) {
+            Ok(value) => Some(value),
+            Err(_) if matches!(PythonJson::parse_outcome(raw), ParseOutcome::Invalid) => {
+                Some(serde_json::Value::Null)
+            }
+            Err(_) => None,
+        }
+    }
+
     pub(crate) fn plan(raw: &str, now: f64, color: bool) -> Option<String> {
-        let record: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let record = Self::overlay(raw)?;
+        if record.get("data").is_none_or(serde_json::Value::is_null) {
+            return Some(String::new());
+        }
         let fetched = record.get("fetched_at")?.as_f64()?;
         let request = serde_json::json!({
             "now": now, "fetched": fetched, "max_age": 3600,
@@ -140,6 +153,14 @@ impl GrokStatusline {
 #[cfg(test)]
 mod tests {
     use super::GrokStatusline;
+
+    #[test]
+    fn invalid_plan_drops_only_the_plan_and_unsupported_numbers_decline() {
+        for raw in ["{", "null", "[]", "{}", r#"{"data":null}"#] {
+            assert_eq!(GrokStatusline::plan(raw, 100.0, false).as_deref(), Some(""));
+        }
+        assert!(GrokStatusline::overlay(r#"{"data":NaN}"#).is_none());
+    }
 
     #[test]
     fn malformed_usage_keeps_known_cost_but_declined_read_falls_back() {
