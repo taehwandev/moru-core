@@ -176,6 +176,22 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                                 for key in ("engaged", "activated", "connected")] for variant in variants],
             })
 
+    def test_traffic_projection_rounding_and_invalid_replies(self):
+        split = self.mod.split_dual_lane_traffic
+        for raw, bots, stages in [(375, 375, [255, 90, 4]), (130, 125, [85, 30, 2])]:
+            with patch.object(self.mod.NativeProbe, "request", return_value=None):
+                expected = split(raw, bots / raw, [])
+            valid = {"humans": max(1, raw - bots), "stages": stages}
+            for reply in (valid, {}, dict(valid, stages=[True, 0, 0]),
+                          dict(valid, stages=[1, 2, 3]), dict(valid, humans=0)):
+                with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
+                    self.assertEqual(split(raw, bots / raw, []), expected)
+                    probe.assert_called_once_with("--completion-probe", "marketing-bot-score",
+                                                  {"traffic": raw, "bots": bots})
+        with patch.object(self.mod.NativeProbe, "request") as probe:
+            split(2**53 + 1, 0.5, [])
+            probe.assert_not_called()
+
     def test_dual_lane_traffic_separates_99_99_percent_bots_from_human_cvr(self):
         demo = self.mod.build_demo_funnel_variants("saas")
         split = self.mod.split_dual_lane_traffic(5000, 0.9999, demo, archetype="saas")

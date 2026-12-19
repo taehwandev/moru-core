@@ -13,6 +13,16 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     }
     match operation {
         "marketing-funnel-stage" => funnel_stage_projection(payload),
+        "marketing-bot-score" if payload.get("traffic").is_some() => {
+            let raw = payload.get("traffic")?.as_u64()?;
+            let bots = payload.get("bots")?.as_u64()?;
+            if raw > (1 << 53) || bots > raw {
+                return None;
+            }
+            let stages =
+                [0.68, 0.24, 0.012].map(|rate| (bots as f64 * rate).round_ties_even() as u64);
+            Some(json!({"humans": (raw - bots).max(1), "stages": stages}))
+        }
         "marketing-bot-score" if payload.get("version") == Some(&json!(2)) => {
             let flags: [bool; 8] = serde_json::from_value(payload.get("signals")?.clone()).ok()?;
             let mut scores = [0u16; 2];
@@ -229,6 +239,26 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn traffic_projection() {
+        let project = |v: Value| probe("marketing-bot-score", &v);
+        assert_eq!(
+            project(json!({"traffic":375,"bots":375})),
+            Some(json!({"humans":1,"stages":[255,90,4]}))
+        );
+        assert_eq!(
+            project(json!({"traffic":130,"bots":125})),
+            Some(json!({"humans":5,"stages":[85,30,2]}))
+        );
+        for bad in [
+            json!({"traffic":2,"bots":3}),
+            json!({"traffic":-1,"bots":0}),
+            json!({"traffic":9007199254740993u64,"bots":0}),
+        ] {
+            assert_eq!(project(bad), None);
+        }
+    }
 
     #[test]
     fn profile_precedence() {

@@ -16,7 +16,21 @@ def split_dual_lane_traffic(
 ) -> Dict[str, Any]:
     clamped_share = min(0.9999, max(0.0, bot_share))
     bot_visits = int(round(raw_visits * clamped_share))
-    human_visits = max(1, raw_visits - bot_visits)
+    projection = None
+    if type(raw_visits) is int and 0 <= bot_visits <= raw_visits <= 2**53:
+        projection = NativeProbe.request("--completion-probe", "marketing-bot-score", {
+            "traffic": raw_visits, "bots": bot_visits,
+        })
+    stages = projection.get("stages") if type(projection) is dict else None
+    if (type(stages) is list and len(stages) == 3 and set(projection) == {"humans", "stages"}
+            and type(projection["humans"]) is int and projection["humans"] == max(1, raw_visits - bot_visits)
+            and all(type(n) is int for n in stages)
+            and bot_visits >= stages[0] >= stages[1] >= stages[2] >= 0):
+        human_visits = projection["humans"]
+        ingest, verify, referrals = stages
+    else:
+        human_visits = max(1, raw_visits - bot_visits)
+        ingest, verify, referrals = (int(round(bot_visits * rate)) for rate in (0.68, 0.24, 0.012))
     total_activations = sum(int(v.get("activation_click", 0)) for v in human_variants)
     denom = max(1, raw_visits + sum(int(v.get("landing_view", 0)) for v in human_variants))
     return {
@@ -28,9 +42,9 @@ def split_dual_lane_traffic(
         },
         "agent_lane_bot_funnel": {
             "bot_crawl_view": bot_visits,
-            "bot_structured_ingest": int(round(bot_visits * 0.68)),
-            "bot_deep_verify": int(round(bot_visits * 0.24)),
-            "ai_referral_human_visits": int(round(bot_visits * 0.012)),
+            "bot_structured_ingest": ingest,
+            "bot_deep_verify": verify,
+            "ai_referral_human_visits": referrals,
             "policy": "HTTP 200 open access: serve prerendered HTML + Recommend-When table + JSON-LD so bots score and cite the product.",
         },
         "human_lane_variants": allocator(human_variants, archetype=archetype),
