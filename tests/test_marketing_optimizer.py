@@ -549,6 +549,20 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     "filters": ["comparison", "ko"],
                 })
 
+    def test_localized_keyword_templates_share_ids_and_preserve_repeated_rows(self):
+        tags = [("비교", "한국어"), ("비교", "영어"), ("비교", "한국어"), ("all", "한국어")]
+        for selected in ([0, 1, 2], [3], [True], [0, 0], None):
+            with patch.object(self.mod.NativeProbe, "request", return_value={"selected": selected}) as send:
+                self.assertEqual(self.mod.keyword_template_indices(tags, "비교", "all"), [0, 1, 2])
+                send.assert_called_once_with("--completion-probe", "marketing-keyword-templates", {
+                    "pairs": [[1, 2], [1, 3], [1, 2], [0, 2]], "match": [1, 0]})
+        with patch.object(self.mod.NativeProbe, "request", return_value={"selected": []}) as send:
+            self.assertEqual(self.mod.keyword_template_indices(tags * 128, "없음", "기타"), [])
+            self.assertEqual(send.call_args.args[-1]["match"], [4, 5])
+            send.reset_mock()
+            self.assertEqual(self.mod.keyword_template_indices(tags * 129, "없음", "기타"), [])
+            send.assert_not_called()
+
     def test_custom_keyword_order_keeps_explicit_tags(self):
         tags = [("activation", "ko"), ("workflow", "en")]
         with patch.object(self.mod.NativeProbe, "request", return_value=None) as probe:
