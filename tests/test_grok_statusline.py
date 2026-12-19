@@ -88,6 +88,17 @@ class GrokStatuslineTests(unittest.TestCase):
         self.assertEqual("", grok_statusline.render("not json"))
         self.assertEqual("/w", grok_statusline.render(json.dumps({"workspace": {"current_dir": "/w"}})))
 
+    def test_wide_local_rounding_keeps_integer_digits(self):
+        window = {"used_percentage": 2**64, "session_input_tokens": -(2**64)}
+        payload = {"context_window": window}
+        self.assertEqual("ctx 18446744073709551616%", grok_statusline.context_segment(payload))
+        self.assertEqual("-18446744073709551616 tok", grok_statusline.session_segment(payload))
+        window["used_percentage"] = -0.5
+        self.assertEqual("ctx 0%", grok_statusline.context_segment(payload))
+        window["used_percentage"] = float("inf")
+        with self.assertRaises(OverflowError):
+            grok_statusline.context_segment(payload)
+
     def test_launcher_renders_ordinary_status_without_python(self):
         from native_launcher_support import NATIVE
         from native_pretool_support import invoke, prepare, result
@@ -113,6 +124,7 @@ class GrokStatuslineTests(unittest.TestCase):
                                          "session_input_tokens": 1_000_000, "session_output_tokens": 250_000},
                          cost={"total_cost_usd": 0.005}),
             self.payload(cost={}, context_window={"session_input_tokens": 2_500}),
+            self.payload(context_window={"used_percentage": 2**64, "session_input_tokens": -(2**64)}),
             "not json",
         ]
         for payload in payloads:
@@ -125,15 +137,20 @@ class GrokStatuslineTests(unittest.TestCase):
                     self.assertEqual(0, expected.returncode, expected.stderr)
                     self.assertEqual(result(expected), result(observed))
 
-        # Missing, malformed or oversized snapshots and refreshes still defer.
+        # Missing and malformed optional snapshots preserve payload segments.
         (session / "usage.json").write_text("{")
+        for path in (transcript, str(base / "updates.jsonl")):
+            payload = self.payload(cost={}, transcript_path=path).encode()
+            expected = invoke(launcher, base, project, "grok-statusline", payload, backend="python")
+            observed = invoke(launcher, base, project, "grok-statusline", payload, PATH=str(empty))
+            self.assertEqual(0, observed.returncode)
+            self.assertEqual(result(expected), result(observed))
         large = base / "large"
         large.mkdir()
         (large / "usage.json").write_text(" " * (128 * 1024) + "{}")
         for payload in (self.payload(trigger="refresh_interval"),
-                        self.payload(cost={}, transcript_path=transcript),
-                        self.payload(cost={}, transcript_path=str(large / "updates.jsonl")),
-                        self.payload(cost={}, transcript_path=str(base / "updates.jsonl"))):
+                        self.payload(context_window={"used_percentage": float("inf")}),
+                        self.payload(cost={}, transcript_path=str(large / "updates.jsonl"))):
             observed = invoke(launcher, base, project, "grok-statusline", payload.encode(), PATH=str(empty))
             self.assertEqual(127, observed.returncode)
             self.assertEqual(b"", observed.stdout)
@@ -163,9 +180,10 @@ class GrokStatuslineTests(unittest.TestCase):
                 self.assertEqual(result(expected), result(observed))
                 self.assertNotIn(b"private", observed.stdout)
         overlay.write_text("{}")
+        expected = invoke(launcher, base, project, "grok-statusline", self.payload().encode(), backend="python")
         observed = invoke(launcher, base, project, "grok-statusline", self.payload().encode(), PATH=str(empty))
-        self.assertEqual(127, observed.returncode)
-        self.assertEqual(b"", observed.stdout)
+        self.assertEqual(0, observed.returncode)
+        self.assertEqual(result(expected), result(observed))
 
     def test_malformed_overlays_leave_the_local_line_intact(self):
         cache = grok_plan_usage.cache_path()

@@ -128,7 +128,7 @@ impl GrokStatusline {
             } else if tokens >= 1_000.0 {
                 format!("{}k", Self::rounded(tokens / 1_000.0)?)
             } else {
-                Self::rounded(tokens)?.to_string()
+                Self::rounded(tokens)?
             };
             parts.push(format!("{amount} tok"));
         }
@@ -145,14 +145,35 @@ impl GrokStatusline {
         }
     }
 
-    fn rounded(value: f64) -> Option<i64> {
-        (value.abs() <= (1_u64 << 52) as f64).then(|| value.round_ties_even() as i64)
+    fn rounded(value: f64) -> Option<String> {
+        if !value.is_finite() {
+            return None;
+        }
+        // Python round(float) produces an integer, including zero for -0.5.
+        // Beyond 2^52 all finite binary64 values are already integral.
+        Some(if value.abs() <= (1_u64 << 52) as f64 {
+            (value.round_ties_even() as i64).to_string()
+        } else {
+            format!("{value:.0}")
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::GrokStatusline;
+
+    #[test]
+    fn rounds_finite_values_beyond_machine_integers_without_saturation() {
+        let input = r#"{"context_window":{"used_percentage":18446744073709551616,"session_input_tokens":-18446744073709551616}}"#;
+        let line = GrokStatusline::render(input, "/home", false, |_| None).unwrap();
+        assert_eq!(
+            line,
+            "ctx 18446744073709551616% · -18446744073709551616 tok"
+        );
+        assert_eq!(GrokStatusline::rounded(-0.5).as_deref(), Some("0"));
+        assert!(GrokStatusline::rounded(f64::INFINITY).is_none());
+    }
 
     #[test]
     fn invalid_plan_drops_only_the_plan_and_unsupported_numbers_decline() {
