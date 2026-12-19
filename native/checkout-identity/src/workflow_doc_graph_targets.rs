@@ -16,7 +16,64 @@ use std::{
 // root name exists, and must not be mistaken for a missing root name.
 type Sources<'a> = HashMap<&'a str, Option<usize>>;
 
+// Local links start at the source parent. They never use root shadowing.
+fn local_presence(input: &Value) -> Option<Value> {
+    let root = Path::new(input.get("root")?.as_str()?);
+    let paths = input.get("local_targets")?.as_array()?;
+    if input.as_object()?.len() != 2 || paths.len() > 4096 || !root.is_absolute() {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let mut directories = HashSet::new();
+    let mut results = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let name = raw.as_str()?;
+        let mut path = root.clone();
+        let parts: Vec<_> = Path::new(name).components().take(65).collect();
+        if parts.len() > 64 || name.len() > 4096 {
+            results.push(None);
+            continue;
+        }
+        let mut found = Some(true);
+        for (index, part) in parts.iter().enumerate() {
+            match part {
+                std::path::Component::Normal(name) => path.push(name),
+                std::path::Component::CurDir => continue,
+                std::path::Component::ParentDir if path != root => {
+                    path.pop();
+                    continue;
+                }
+                _ => {
+                    found = None;
+                    break;
+                }
+            }
+            if directories.contains(&path) {
+                continue;
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(info) if info.is_dir() => {
+                    directories.insert(path.clone());
+                }
+                Ok(info) if info.is_file() && index + 1 == parts.len() => {}
+                Err(err) if err.kind() == ErrorKind::NotFound && index + 1 == parts.len() => {
+                    found = Some(false);
+                }
+                _ => {
+                    found = None;
+                    break;
+                }
+            }
+        }
+        results.push(found);
+    }
+    Some(json!({"presence": results}))
+}
+
 pub(super) fn graph_rows(input: &Value) -> Option<Value> {
+    if input.get("local_targets").is_some() {
+        return local_presence(input);
+    }
     let paths = input.get("paths")?.as_array()?;
     let root = Path::new(input.get("root")?.as_str()?);
     if input.as_object()?.len() != 2 || paths.len() > 4096 || !root.is_absolute() {
@@ -156,6 +213,13 @@ mod tests {
         if shadow {
             fs::write(root.join("solo.md"), "excluded").unwrap();
         }
+        let local = super::super::extract(&json!({
+            "root": root, "local_targets": ["docs/solo.md", "docs/../root.md", "missing.md", "../x", "/x"]
+        }));
+        assert_eq!(
+            local,
+            Some(json!({"presence": [true, true, false, null, null]}))
+        );
         let result = super::super::extract(&json!({"root": root, "paths": names}));
         fs::remove_dir_all(root).unwrap();
         result.unwrap()["rows"].take()

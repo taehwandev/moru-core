@@ -639,6 +639,22 @@ def _at_position(rows, cursor, group, index, item):
     return type(row) is list and row == [group, index, item] and all(type(i) is int for i in row)
 
 
+def _local_link_failures(root, links):
+    targets = list(dict.fromkeys(target for _, _, target in links))
+    present = {}
+    for start in range(0, len(targets), 4096):
+        batch = targets[start:start + 4096]
+        reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
+            "root": str(root), "local_targets": [target.as_posix() for target in batch],
+        }) if NativeProbe.available() else None
+        flags = reply.get("presence") if type(reply) is dict and set(reply) == {"presence"} else None
+        if type(flags) is not list or len(flags) != len(batch):
+            flags = [None] * len(batch)
+        for target, flag in zip(batch, flags):
+            present[target] = flag if type(flag) is bool else (root / target).resolve().exists()
+    return [f"{source}: {raw}" for source, raw, target in links if not present[target]]
+
+
 def validate() -> int:
     refs: set[str] = set(CORE_DOCS)
     for profile in COMMANDS.values():
@@ -659,7 +675,7 @@ def validate() -> int:
         bad_route_contracts = validate_route_contracts()
     markdown_files = markdown_files_to_validate(ROOT)
     bad_frontmatter: list[str] = []
-    bad_links: list[str] = []
+    local_links = []
     bad_card_quality: list[str] = []
     bad_removed_cli_options: list[str] = []
 
@@ -695,10 +711,10 @@ def validate() -> int:
                     f"{relative}: strict card missing {', '.join(missing_headings)}"
                 )
 
-        for raw_link, target in links:
-            if target is not None and not (path.parent / target).resolve().exists():
-                bad_links.append(f"{relative}: {raw_link}")
+        local_links.extend((relative, raw, relative.parent / target)
+                           for raw, target in links if target is not None)
 
+    bad_links = _local_link_failures(ROOT, local_links)
     bad_node_graph = node_graph_failures(
         ROOT,
         (path.relative_to(ROOT).as_posix() for path in markdown_files),

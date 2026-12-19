@@ -13,7 +13,7 @@ mod targets;
 pub(super) mod walk;
 
 pub(crate) fn extract(input: &Value) -> Option<Value> {
-    if input.get("paths").is_some() {
+    if input.get("paths").is_some() || input.get("local_targets").is_some() {
         return targets::graph_rows(input);
     }
     let texts = input.get("texts")?.as_array()?;

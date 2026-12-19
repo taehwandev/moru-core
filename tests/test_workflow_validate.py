@@ -202,6 +202,27 @@ class DocValidationTransportTests(unittest.TestCase):
                 {"missing_route": ["unknown"], "extra_route": [], "missing_action": []},
             )
 
+    def test_local_presence_deduplicates_only_reads_and_preserves_diagnostic_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs").mkdir()
+            (root / "same.md").touch()
+            (root / "docs/link.md").symlink_to(root / "same.md")
+            links = [("docs/a.md", "same.md#1", Path("docs/same.md")),
+                     ("docs/b.md", "link.md", Path("docs/link.md")),
+                     ("docs/c.md", "same.md#2", Path("docs/same.md"))]
+            expected = ["docs/a.md: same.md#1", "docs/c.md: same.md#2"]
+            with patch.object(workflow_validate.NativeProbe, "available", return_value=True), patch.object(
+                workflow_validate.NativeProbe, "request"
+            ) as probe:
+                for flags in ([False, None], [True], [1, None], None):
+                    probe.return_value = {"presence": flags}
+                    self.assertEqual(expected, workflow_validate._local_link_failures(root, links))
+                    self.assertEqual(["docs/same.md", "docs/link.md"], probe.call_args.args[2]["local_targets"])
+                probe.return_value = {"presence": [False, True]}
+                with patch.object(Path, "resolve", side_effect=AssertionError("redundant lookup")):
+                    self.assertEqual(expected, workflow_validate._local_link_failures(root, links))
+
     def test_sparse_ledger_rejects_mismatched_lengths_and_bad_positions(self):
         valid = workflow_validate._valid_ledger_report
         self.assertTrue(valid({"length_mismatch": True, "issues": []}, 1, 2))
