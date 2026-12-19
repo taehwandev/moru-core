@@ -14,6 +14,8 @@ fn present(value: &Value) -> Option<&Value> {
     match value {
         Value::Null | Value::Bool(false) => None,
         Value::String(s) if s.is_empty() => None,
+        Value::Array(items) if items.is_empty() => None,
+        Value::Object(items) if items.is_empty() => None,
         Value::Number(n) if n.as_f64() == Some(0.0) => None,
         other => Some(other),
     }
@@ -122,6 +124,21 @@ mod tests {
         assert!(bounded::append_runs(&source, &mut rows, 2).is_none());
         assert_eq!(rows.len(), 2);
         assert!(bounded::append_runs(&json!({"runs":[[]]}), &mut rows, 3).is_none());
+    }
+
+    #[test]
+    fn empty_registry_fields_select_timestamp_and_session_defaults() {
+        let mut source = json!({"runs":[["run",{"started_at":[], "resume_generation":{}, "state":-0.0},
+            {"timestamp":"2024-01-01","runtime_session":{"resume_generation":3, "model":{}},
+             "work":{"id":[], "previous_action":{}}},0,0]]});
+        let result = super::project(&source).unwrap();
+        let row = &result["runs"][0];
+        assert_eq!(row["same_work_mode"], "continuation");
+        assert_eq!(row["work_id"], "run");
+        assert_eq!(row["state"], "unknown");
+        assert_eq!(row["stamped_model"], "");
+        source["runs"][0][1]["started_at"] = json!(["unknown"]);
+        assert!(super::project(&source).is_none());
     }
 
     #[test]

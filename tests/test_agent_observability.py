@@ -166,11 +166,13 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
 
         session = {"resume_generation": 3}
         preflight = {"timestamp": "2024-01-01", "runtime_session": session}
-        for value, generation in ((0.5, 0), (-0.0, 3), (1.75, 1), (-2.75, -2)):
-            rows = [["a", {"resume_generation": value}, preflight, 0, 0]]
+        for value, generation in ((0.5, 0), (-0.0, 3), (1.75, 1), (-2.75, -2), ([], 3), ({}, 3)):
+            rows = [["a", {"resume_generation": value, "started_at": [], "state": -0.0}, preflight, 0, 0]]
             with patch("agent_observability._trend_run_sources", return_value=rows):
                 result, = _collect_runs_reference([ROOT])
             self.assertEqual(generation, result["resume_generation"])
+            self.assertEqual("2024-01-01T00:00:00+00:00", result["started_at"])
+            self.assertEqual("unknown", result["state"])
             self.assertEqual("continuation" if generation > 0 else "fresh", result["same_work_mode"])
 
     def test_resume_generation_reference_handles_separators_and_invalid_values(self):

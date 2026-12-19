@@ -159,7 +159,9 @@ fn project(source: &Object, keys: &[&str]) -> Option<Object> {
             && value
                 .as_f64()
                 .is_some_and(|n| n >= i64::MIN as f64 && n < -(i64::MIN as f64));
-        if !value.is_null()
+        // Empty collections and signed zero carry no nested content and
+        // take the same fallback branch as null during metadata selection.
+        if truthy(value)
             && !value.is_boolean()
             && !value.is_string()
             && value.as_i64().is_none()
@@ -264,6 +266,21 @@ mod tests {
         assert!(exact.reserve_row(&row).is_some());
         assert!(exact.reserve_row(&json!(null)).is_none());
         assert!(ProjectionBudget::new(size - 1).reserve_row(&row).is_none());
+    }
+
+    #[test]
+    fn empty_metadata_preserves_source_shape_without_admitting_nested_content() {
+        let value = json!({"state":{}, "started_at":[], "updated_at":-0.0});
+        let fields = project(
+            value.as_object().unwrap(),
+            &["state", "started_at", "updated_at"],
+        )
+        .unwrap();
+        assert_eq!(json!(fields), value);
+        for rejected in [json!(["private"]), json!({"nested":1}), json!(0.1)] {
+            let raw = json!({"state":rejected});
+            assert!(project(raw.as_object().unwrap(), &["state"]).is_none());
+        }
     }
 
     #[test]
