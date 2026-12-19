@@ -54,9 +54,15 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
                     ("a", " model ", "HIGH"), ("b", "unused", "low"), ("a", "last", "low"),
                 ])
             connection.close()
-            self.assertEqual({"a": ("last", "low")}, _load_codex_threads(db, {"a"}))
-            self.assertEqual({}, _load_codex_threads(db, set()))
-            self.assertEqual({}, _load_spill_events(db, {"a"}))
+            readers = [sqlite3.connect(f"file:{db}?mode=ro", uri=True) for _ in range(2)]
+            with patch.object(sqlite3, "connect", side_effect=readers) as connect:
+                self.assertEqual({"a": ("last", "low")}, _load_codex_threads(db, {"a"}))
+                self.assertEqual({}, _load_codex_threads(db, set()))
+                self.assertEqual({}, _load_spill_events(db, {"a"}))
+            self.assertEqual(connect.call_count, 2)
+            for reader in readers:
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    reader.execute("SELECT 1")
 
     def test_database_projection_rejects_partial_batches(self):
         from agent_observability import _native_trend_db_rows

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 import re
@@ -363,7 +364,7 @@ def _load_codex_threads(codex_db: Path, session_ids: set[str]) -> dict[str, tupl
         import sqlite3
 
         try:
-            with sqlite3.connect(f"file:{codex_db}?mode=ro", uri=True) as conn:
+            with closing(sqlite3.connect(f"file:{codex_db}?mode=ro", uri=True)) as conn:
                 rows = conn.execute("SELECT id, COALESCE(model, ''), COALESCE(reasoning_effort, '') FROM threads").fetchall()
         except sqlite3.Error:
             return {}
@@ -381,7 +382,7 @@ def _load_spill_events(spill_db: Path, spill_run_ids: set[str]) -> dict[str, lis
         import sqlite3
 
         try:
-            with sqlite3.connect(f"file:{spill_db}?mode=ro", uri=True) as conn:
+            with closing(sqlite3.connect(f"file:{spill_db}?mode=ro", uri=True)) as conn:
                 rows = conn.execute(
                     "SELECT run_id, created_at, COALESCE(model, ''), "
                     "(COALESCE(accounting_uncached_input_tokens, 0)*1.0 + COALESCE(accounting_cache_creation_input_tokens, 0)*1.25 + "
