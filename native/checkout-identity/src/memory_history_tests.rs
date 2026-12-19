@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn duplicate_slots_keep_first_position_and_explicit_missing_links_stop_search() {
+    let mut rows = vec![
+        row("a", None, None),
+        row("b", Some("missing"), None),
+        row("c", Some("a"), None),
+        row("b", Some("a"), None),
+    ];
+    assert_eq!(MemoryHistory::chain(&rows, "a"), Some(vec![2, 0]));
+    rows[0]["replaced_by"] = json!("missing");
+    assert_eq!(MemoryHistory::chain(&rows, "a"), Some(vec![0]));
+    rows[0]["replaced_by"] = json!("b");
+    rows[3]["replaced_by"] = json!("a");
+    assert_eq!(MemoryHistory::chain(&rows, "a"), Some(vec![3, 0]));
+    assert!(MemoryHistory::chain(&rows, "missing").is_none());
+}
+
+#[test]
 fn projected_history_keeps_field_order_and_last_duplicate_row_presence() {
     let packet = json!({"unicode":MemoryTerms::version(),"record_id":"a",
     "fields":["id","status","body","created_at","not_when"],

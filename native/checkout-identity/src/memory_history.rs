@@ -10,7 +10,8 @@ const MAX_HISTORY_ITEMS: usize = 20;
 
 struct Row<'a> {
     index: usize,
-    id: &'a str,
+    following: Option<usize>,
+    visited: bool,
     replaces: &'a str,
     replaced_by: &'a str,
 }
@@ -88,55 +89,58 @@ impl MemoryHistory {
         let mut ordered: Vec<Row<'_>> = Vec::with_capacity(records.len());
         let mut by_id: HashMap<&str, usize> = HashMap::new();
         for (index, item) in records.iter().enumerate() {
+            let id = item.get("id")?.as_str()?;
             let entry = Row {
                 index,
-                id: item.get("id")?.as_str()?,
+                following: None,
+                visited: false,
                 replaces: Self::link(&item["replaces"])?,
                 replaced_by: Self::link(&item["replaced_by"])?,
             };
-            if let Some(&slot) = by_id.get(entry.id) {
+            if let Some(&slot) = by_id.get(id) {
                 ordered[slot] = entry;
             } else {
-                by_id.insert(entry.id, ordered.len());
+                by_id.insert(id, ordered.len());
                 ordered.push(entry);
             }
         }
-        if !by_id.contains_key(record_id) {
-            return None;
-        }
-        let mut following: HashMap<&str, &str> = HashMap::new();
-        for row in &ordered {
-            if !row.replaces.is_empty() {
-                following.insert(row.replaces, row.id);
+        let mut newest = *by_id.get(record_id)?;
+        // Preserve first insertion order with the last value for each id.
+        // Later claimants win, and only existing targets can be visited.
+        for slot in 0..ordered.len() {
+            let target = ordered[slot].replaces;
+            if !target.is_empty() {
+                if let Some(&prior) = by_id.get(target) {
+                    ordered[prior].following = Some(slot);
+                }
             }
         }
-        let mut newest = record_id;
-        let mut seen = HashSet::from([record_id]);
         loop {
-            let row = &ordered[*by_id.get(newest)?];
-            let later = if !row.replaced_by.is_empty() {
-                Some(row.replaced_by)
+            let row = &mut ordered[newest];
+            row.visited = true;
+            let later = if row.replaced_by.is_empty() {
+                row.following
             } else {
-                following.get(newest).copied()
+                by_id.get(row.replaced_by).copied()
             };
             let Some(next) = later else {
                 break;
             };
-            if !by_id.contains_key(next) || !seen.insert(next) {
+            if ordered[next].visited {
                 break;
             }
             newest = next;
         }
-        let mut indices = Vec::new();
-        let mut current = newest;
-        let mut seen = HashSet::new();
-        while let Some(&slot) = by_id.get(current) {
-            if indices.len() >= MAX_HISTORY_ITEMS || !seen.insert(current) {
+        // The reverse pass has an independent, twenty-item cycle bound.
+        let mut indices = Vec::with_capacity(MAX_HISTORY_ITEMS.min(ordered.len()));
+        let mut current = Some(newest);
+        while let Some(slot) = current {
+            let row = &ordered[slot];
+            if indices.len() >= MAX_HISTORY_ITEMS || indices.contains(&row.index) {
                 break;
             }
-            let row = &ordered[slot];
             indices.push(row.index);
-            current = row.replaces;
+            current = by_id.get(row.replaces).copied();
         }
         Some(indices)
     }
