@@ -207,7 +207,8 @@ class DocValidationTransportTests(unittest.TestCase):
             root = Path(tmp)
             (root / "actual.md").touch()
             targets = ["actual.md", "missing.md"]
-            check = workflow_validate._missing_required_docs
+            def check(root, refs):
+                return workflow_validate._document_presence_failures(root, refs, [])[0]
             with patch.object(workflow_validate.NativeProbe, "available", return_value=True), patch.object(
                 workflow_validate.NativeProbe, "request"
             ) as probe, patch.object(Path, "resolve", side_effect=AssertionError("must use direct existence")):
@@ -218,6 +219,19 @@ class DocValidationTransportTests(unittest.TestCase):
                 with patch.object(Path, "exists", side_effect=AssertionError("redundant lookup")):
                     self.assertEqual(["missing.md"], check(root, targets[::-1]))
                 self.assertEqual(targets, probe.call_args.args[2]["local_targets"])
+
+    def test_shared_presence_uses_one_probe_and_distinct_deferred_path_semantics(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(workflow_validate, "NativeProbe") as probe:
+            root = Path(tmp)
+            (root / "actual.md").touch()
+            refs = ["shared.md", "missing/../actual.md"]
+            links = [("a", "first", Path(refs[0])), ("b", "second", Path(refs[1])),
+                     ("a", "third", Path(refs[0]))]
+            probe.request.return_value = {"presence": [None, False]}
+            self.assertEqual(workflow_validate._document_presence_failures(root, refs, links),
+                             (sorted(refs), ["a: first", "a: third"]))
+            probe.request.assert_called_once_with("--workflow-query-probe", "raw-document-refs",
+                                                  {"root": str(root), "local_targets": sorted(refs)})
 
     def test_local_presence_deduplicates_only_reads_and_preserves_diagnostic_order(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -234,11 +248,11 @@ class DocValidationTransportTests(unittest.TestCase):
             ) as probe:
                 for flags in ([False, None], [True], [1, None], None):
                     probe.return_value = {"presence": flags}
-                    self.assertEqual(expected, workflow_validate._local_link_failures(root, links))
+                    self.assertEqual(expected, workflow_validate._document_presence_failures(root, [], links)[1])
                     self.assertEqual(["docs/same.md", "docs/link.md"], probe.call_args.args[2]["local_targets"])
                 probe.return_value = {"presence": [False, True]}
                 with patch.object(Path, "resolve", side_effect=AssertionError("redundant lookup")):
-                    self.assertEqual(expected, workflow_validate._local_link_failures(root, links))
+                    self.assertEqual(expected, workflow_validate._document_presence_failures(root, [], links)[1])
 
     def test_sparse_ledger_rejects_mismatched_lengths_and_bad_positions(self):
         valid = workflow_validate._valid_ledger_report

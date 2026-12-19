@@ -664,33 +664,33 @@ def _at_position(rows, cursor, group, index, item):
     return type(row) is list and row == [group, index, item] and all(type(i) is int for i in row)
 
 
-def _local_link_failures(root, links):
-    targets = list(dict.fromkeys(target for _, _, target in links))
-    present = _target_presence(root, targets, resolve=True)
-    return [f"{source}: {raw}" for source, raw, target in links if not present[target]]
-
-
-def _target_presence(root, targets, *, resolve):
+def _document_presence_failures(root, refs, links):
+    """Share native observations only. Deferred links and required docs resolve differently."""
+    required = sorted(refs)
+    link_paths = dict.fromkeys(Path(target) for _, _, target in links)
+    targets = list(dict.fromkeys([*(Path(doc) for doc in required), *link_paths]))
     present = {}
     for start in range(0, len(targets), 4096):
         batch = targets[start:start + 4096]
         reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
-            "root": str(root), "local_targets": [Path(target).as_posix() for target in batch],
+            "root": str(root), "local_targets": [target.as_posix() for target in batch],
         }) if NativeProbe.available() else None
         flags = reply.get("presence") if type(reply) is dict and set(reply) == {"presence"} else None
         if type(flags) is not list or len(flags) != len(batch):
             flags = [None] * len(batch)
-        for target, flag in zip(batch, flags):
-            if type(flag) is not bool:
-                path = root / target
-                flag = (path.resolve() if resolve else path).exists()
-            present[target] = flag
-    return present
+        present.update(zip(batch, flags))
 
-
-def _missing_required_docs(root, refs):
-    present = _target_presence(root, sorted(refs), resolve=False)
-    return [doc for doc, found in present.items() if not found]
+    missing = []
+    for doc in required:
+        observed = present[Path(doc)]
+        if not (observed if type(observed) is bool else (root / doc).exists()):
+            missing.append(doc)
+    broken = set()
+    for path in link_paths:
+        observed = present[path]
+        if not (observed if type(observed) is bool else (root / path).resolve().exists()):
+            broken.add(path)
+    return missing, [f"{source}: {raw}" for source, raw, target in links if Path(target) in broken]
 
 
 def validate() -> int:
@@ -709,7 +709,6 @@ def validate() -> int:
         projected = _surface_inventory(surface_rules, inventory)
         surface_docs, bad_surface_refs = projected or surface_rule_doc_refs(surface_rules)
         refs.update(surface_docs)
-        missing = _missing_required_docs(ROOT, refs)
         bad_route_contracts = validate_route_contracts()
     markdown_files = markdown_files_to_validate(ROOT)
     bad_frontmatter: list[str] = []
@@ -752,7 +751,7 @@ def validate() -> int:
         local_links.extend((relative, raw, relative.parent / target)
                            for raw, target in links if target is not None)
 
-    bad_links = _local_link_failures(ROOT, local_links)
+    missing, bad_links = _document_presence_failures(ROOT, refs, local_links)
     bad_node_graph = node_graph_failures(
         ROOT,
         (path.relative_to(ROOT).as_posix() for path in markdown_files),
