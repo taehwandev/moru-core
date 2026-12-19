@@ -24,6 +24,24 @@ def row(name="a", **values):
             "source":"checked", "review_on":"9999-12-31", **values}
 
 
+class ContextReplyTests(unittest.TestCase):
+    def test_plain_lines_must_match_the_canonical_record_profile(self):
+        record = row()
+        fields = {key: record[key] for key in ("id", "body", "source", "review_on")}
+        line = "- " + json.dumps(fields, ensure_ascii=False)
+        limits = {"items": 1, "chars": 200, "previous": 3}
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request") as probe:
+            for candidate in (line, "- {bad}", "- {}", line.replace('"a"', '"other"'),
+                              line[:-1] + ', "previously": "long"}',
+                              line[:-1] + ', "id": "a"}', line.replace(": ", ":")):
+                with self.subTest(candidate=candidate):
+                    probe.return_value = {"lines": [candidate]}
+                    actual = NativeMemoryContext.render(
+                        "task", date(2026, 1, 1), [record], "", "", [], limits)
+                    self.assertEqual(([line] if candidate == line else None, True), actual)
+
+
 class NativeMemoryContextTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

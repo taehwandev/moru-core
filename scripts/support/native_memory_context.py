@@ -80,13 +80,7 @@ class NativeMemoryContext:
         if sourced:
             return _indexed_context(result, records, limits), True
         if type(result) is dict and set(result) == {"lines"}:
-            lines = result["lines"]
-            if (type(lines) is list and len(lines) <= limits["items"]
-                    and all(type(line) is str and line.startswith("- {") and line.endswith("}")
-                            and "\n" not in line and "\r" not in line for line in lines)
-                    and sum(len(line) - 2 for line in lines) <= limits["chars"]):
-                return lines, True
-            return None, True
+            return _checked_lines(result["lines"], limits, {row["id"] for row in records}), True
         if type(result) is not dict or set(result) != {"items"} or type(result["items"]) is not list:
             return None, True
         items = result["items"]
