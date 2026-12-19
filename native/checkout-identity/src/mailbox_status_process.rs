@@ -23,7 +23,7 @@ impl MailboxStatusProcess {
     }
 }
 
-fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
+fn status_options(args: &[OsString]) -> Option<(Option<PathBuf>, &str, bool)> {
     let mut words = args.iter().map(|v| v.to_str());
     if words.next()?? != "status" {
         return None;
@@ -34,14 +34,29 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
             "--project" if project.is_none() => project = Some(PathBuf::from(words.next()??)),
             "--runtime" if runtime.is_none() => runtime = Some(words.next()??),
             "--json" if !json => json = true,
+            arg if project.is_none() && arg.starts_with("--project=") => {
+                let path = arg.strip_prefix("--project=")?;
+                if path.is_empty() {
+                    return None;
+                }
+                project = Some(PathBuf::from(path));
+            }
+            arg if runtime.is_none() && arg.starts_with("--runtime=") => {
+                runtime = Some(arg.strip_prefix("--runtime=")?);
+            }
             _ => return None,
         }
     }
     let runtime = match runtime? {
         "agy" | "antigravity" => "antigravity",
-        value @ ("claude" | "codex") => value,
+        value @ ("claude" | "codex" | "grok") => value,
         _ => return None,
     };
+    Some((project, runtime, json))
+}
+
+fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
+    let (project, runtime, json) = status_options(args)?;
     CallbackGuard::root(launcher, "git")?;
     let cwd = env::current_dir().ok()?;
     let project = match project {
@@ -78,4 +93,26 @@ fn snapshot(launcher: &OsString, args: &[OsString]) -> Option<String> {
     } else {
         format!("{runtime}: pending={pending} expired={expired} acked={acked} rejected=0\n")
     })
+}
+
+#[test]
+fn explicit_status_options_preserve_runtime_and_project_boundaries() {
+    let args = ["status", "--runtime=grok", "--project=a=b 한글", "--json"].map(OsString::from);
+    assert_eq!(
+        status_options(&args),
+        Some((Some(PathBuf::from("a=b 한글")), "grok", true))
+    );
+    for arg in ["--runtime=GROK", "--runtime=unknown", "--runtime="] {
+        assert!(status_options(&["status", arg].map(OsString::from)).is_none());
+    }
+    for arg in [
+        "--runtime=codex",
+        "--project=elsewhere",
+        "--to-moru-session=x",
+    ] {
+        let mut invalid = args.to_vec();
+        invalid.push(OsString::from(arg));
+        assert!(status_options(&invalid).is_none());
+    }
+    assert!(status_options(&["receive", "--runtime=grok"].map(OsString::from)).is_none());
 }

@@ -15,6 +15,29 @@ from native_mailbox_support import snapshot
 from native_pretool_support import PROJECT, environment, prepare, result
 
 
+class MailboxStatusOracleTests(unittest.TestCase):
+    def test_explicit_grok_and_inline_options_are_read_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            project = base / "a=b 한글"
+            env = environment(base)
+            subprocess.run(["git", "init", "-q", str(project)], check=True, env=env)
+            root = project / ".moru/agent-mailbox/runs" / ("a" * 32) / "acked"
+            for runtime in ("grok", "claude"):
+                (root / runtime).mkdir(parents=True)
+                (root / runtime / ("b" * 32 + ".json")).write_text("{}")
+            before = snapshot(base, project)
+            command = [sys.executable, str(PROJECT / "scripts/agent-mailbox.py"), "status",
+                       f"--project={project}", "--json"]
+            for options in (["--runtime=grok"], ["--runtime", "grok"]):
+                output = subprocess.check_output(command + options, env=env)
+                self.assertEqual(json.loads(output), dict(runtime="grok", pending=0,
+                    expired=0, acked=1, rejected=0))
+            invalid = subprocess.run(command + ["--runtime=GROK"], capture_output=True, env=env)
+            self.assertNotEqual(0, invalid.returncode)
+            self.assertEqual(before, snapshot(base, project))
+
+
 class NativeMailboxStatusTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="native-mailbox-status-")
@@ -84,6 +107,14 @@ class NativeMailboxStatusTests(unittest.TestCase):
         self.assertEqual(7, self.parity(self.args("codex"))["acked"])
         self.assertEqual(1, self.parity(self.args("agy"))["acked"])
         self.assertEqual(b"claude: pending=0 expired=0 acked=9 rejected=0\n", self.parity(self.args(json_output=False)))
+
+    def test_grok_and_inline_status_options(self):
+        self.receipts(self.store.root, 2, "grok")
+        self.receipts(self.local / "runs" / ("a" * 32), 1, "grok")
+        self.receipts(self.store.root, 4, "codex")
+        self.assertEqual(3, self.parity(self.args("grok"))["acked"])
+        self.assertEqual(3, self.parity(["status", "--runtime=grok", "--json",
+                                        f"--project={self.project}"])["acked"])
 
     def test_ack_suffixes_directories_and_ignored_state_match_python(self):
         acked = self.receipts(self.store.root, 1)
