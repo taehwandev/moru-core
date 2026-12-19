@@ -287,6 +287,31 @@ class NodeValidationTest(unittest.TestCase):
                     self.assertEqual(expected, self._failures(files, (a,)))
                 self.assertEqual(["guidance-node-anatomy-batch", "guidance-node-cycles"], calls)
 
+    def test_grouped_reference_rows_keep_duplicate_diagnostics_and_edges(self):
+        import workflow_doc_node_rules as rules
+
+        paths = [f"nodes/{i}.md" for i in range(16)]
+        texts = dict.fromkeys(paths, "source")
+        prepared = {doc: {"relations": [["frontmatter:requires", "./0.md"],
+                                       ["frontmatter:verified_by", "./absent.md"],
+                                       ["frontmatter:refines", "./0.md"],
+                                       ["frontmatter:requires", "./absent.md"]],
+                          "inline": ["./absent.md"], "links": ["./0.md"]} for doc in paths}
+        row = [[0], [1, 3], [0, 0]]
+        reply = {"resolved": [0, -1] * 15 + [None, -1],
+                 "groups": [row] * 12 + [[[0], [1], [0, 0]], [[False], [1, 3], [0, 0]], None, row]}
+        with patch.object(rules.NativeProbe, "available", return_value=True), patch.object(
+            rules.NativeProbe, "request", return_value=reply
+        ) as probe:
+            grouped = {}
+            resolve = rules._snapshot_resolver(ROOT, set(paths), texts, prepared, grouped=grouped)
+            self.assertEqual([[0, 2], [1, 1], [0, 2], [1, 2], [1, 0], [0, 0]],
+                             probe.call_args.args[2]["groups"][0])
+            self.assertEqual(paths[:12], list(grouped))
+            self.assertEqual(([paths[0]], [1, 3], [paths[0], paths[0]]), grouped[paths[0]])
+            self.assertEqual(paths[0], resolve(paths[12], "./0.md"))
+            self.assertEqual(paths[0], resolve(paths[-1], "./0.md"))
+
     def test_snapshot_resolver_defers_ambiguous_rows_and_caches_repeated_refs(self):
         import workflow_doc_node_rules as rules
 

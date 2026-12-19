@@ -60,8 +60,18 @@ def node_graph_failures(
 
     nodes = [doc for doc in texts if is_node_doc(doc)]
     native_refs, anatomy = _probe_raw_document_refs(texts, set(nodes), markdown_refs)
-    resolve = _snapshot_resolver(root, doc_set, texts, native_refs)
+    grouped = {}
+    resolve = _snapshot_resolver(root, doc_set, texts, native_refs, grouped=grouped)
     for doc, text in texts.items():
+        if doc in grouped:
+            targets, missing, edges = grouped[doc]
+            referenced.update(targets)
+            if edges:
+                promoting[doc] = edges
+            for slot in missing:
+                relation, raw = native_refs[doc]["relations"][slot]
+                failures.append(f"{doc}: {relation.split(':', 1)[1]} target does not exist: {raw}")
+            continue
         prepared = native_refs.get(doc)
         relations = prepared["relations"] if prepared is not None else frontmatter_relation_raw_refs(text)
         inline = prepared["inline"] if prepared is not None else INLINE_DOC_RE.findall(text)
@@ -116,7 +126,40 @@ def _target_matches_snapshot(doc, raw, target, docs):
     return target == sibling or (not explicit and not target)
 
 
-def _snapshot_resolver(root, docs, texts, prepared):
+def _relation_groups(prepared, pairs):
+    positions = {pair: i for i, pair in enumerate(pairs)}
+    groups = {}
+    total = 0
+    for doc, row in prepared.items():
+        if "links" not in row:
+            continue
+        slots = [[positions.get((doc, raw)), 2 if relation in PROMOTING_RELATIONS
+                  else int(relation in _CHECKED_RELATIONS)] for relation, raw in row["relations"]]
+        slots.extend([positions.get((doc, raw)), 0] for raw in row["inline"] + row["links"])
+        if slots and all(i is not None for i, _ in slots):
+            total += len(slots)
+            if total > 16384:
+                return {}
+            groups[doc] = slots
+    return groups
+
+
+def _bound_groups(output, groups, rows, pairs, indices, paths, cache):
+    if type(rows) is not list or len(rows) != len(groups):
+        return
+    for (doc, slots), row in zip(groups.items(), rows):
+        if (type(row) is not list or len(row) != 3
+                or any(type(group) is not list or any(type(i) is not int for i in group) for group in row)
+                or any(pairs[i] not in cache for i, _ in slots)):
+            continue
+        targets = list(dict.fromkeys(indices[i] for i, _ in slots if indices[i] >= 0))
+        missing = [j for j, (i, flag) in enumerate(slots) if flag and indices[i] < 0]
+        edges = [indices[i] for i, flag in slots if flag == 2 and indices[i] >= 0]
+        if row == [targets, missing, edges]:
+            output[doc] = ([paths[i] for i in row[0]], row[1], [paths[i] for i in row[2]])
+
+
+def _snapshot_resolver(root, docs, texts, prepared, *, grouped=None):
     cache = {}
     if 16 <= len(prepared) and len(docs) <= 4096 and root.is_absolute() and NativeProbe.available():
         paths = list(texts)
@@ -127,7 +170,9 @@ def _snapshot_resolver(root, docs, texts, prepared):
             if raw not in texts or texts[raw]  # Empty reads cannot establish a root shadow.
         ))
         if 16 <= len(pairs) <= 8192:
+            groups = _relation_groups(prepared, pairs) if grouped is not None else {}
             reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
+                **({"groups": list(groups.values())} if groups else {}),
                 "root": str(root), "paths": paths,
                 "references": [[positions[doc], raw] for doc, raw in pairs],
             })
@@ -138,6 +183,8 @@ def _snapshot_resolver(root, docs, texts, prepared):
                         target = "" if index == -1 else paths[index]
                         if _target_matches_snapshot(*key, target, docs):
                             cache[key] = target
+                if groups:
+                    _bound_groups(grouped, groups, reply.get("groups"), pairs, indices, paths, cache)
 
     def resolve(doc, raw):
         key = doc, raw

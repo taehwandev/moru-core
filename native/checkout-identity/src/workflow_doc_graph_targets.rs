@@ -77,7 +77,7 @@ pub(super) fn graph_rows(input: &Value) -> Option<Value> {
     let paths = input.get("paths")?.as_array()?;
     let root = Path::new(input.get("root")?.as_str()?);
     if let Some(pairs) = input.get("references") {
-        return reference_batch(root, paths, pairs.as_array()?);
+        return reference_batch(root, paths, pairs.as_array()?, input.get("groups"));
     }
     if input.as_object()?.len() != 2 || paths.len() > 4096 || !root.is_absolute() {
         return None;
@@ -119,7 +119,12 @@ pub(super) fn graph_rows(input: &Value) -> Option<Value> {
 
 // Resolve references from an existing text snapshot without reading it again.
 // Null defers an ambiguous token; -1 means an absent target.
-fn reference_batch(root: &Path, paths: &[Value], pairs: &[Value]) -> Option<Value> {
+fn reference_batch(
+    root: &Path,
+    paths: &[Value],
+    pairs: &[Value],
+    groups: Option<&Value>,
+) -> Option<Value> {
     if !root.is_absolute() || paths.len() > 4096 || pairs.len() > 8192 {
         return None;
     }
@@ -150,7 +155,54 @@ fn reference_batch(root: &Path, paths: &[Value], pairs: &[Value]) -> Option<Valu
         };
         resolved.push(answer);
     }
-    Some(json!({"resolved": resolved}))
+    let mut output = json!({"resolved": resolved});
+    if let Some(groups) = groups {
+        let groups = groups.as_array()?;
+        if groups.len() > paths.len()
+            || groups
+                .iter()
+                .map(|g| g.as_array().map_or(0, Vec::len))
+                .sum::<usize>()
+                > 16384
+        {
+            return None;
+        }
+        let rows: Vec<_> = groups.iter().map(|g| project_slots(g, &resolved)).collect();
+        output["groups"] = json!(rows);
+    }
+    Some(output)
+}
+
+// Flags are supplied by the caller. Preserve occurrences for diagnostics and
+// ordered edges, even when several relations share a single resolved token.
+fn project_slots(group: &Value, resolved: &[Value]) -> Option<Value> {
+    let (mut targets, mut missing, mut edges) = (Vec::new(), Vec::new(), Vec::new());
+    let mut seen = HashSet::new();
+    for (slot, row) in group.as_array()?.iter().enumerate() {
+        let [index, flags] = row.as_array()?.as_slice() else {
+            return None;
+        };
+        let flags = flags.as_u64()?;
+        let target = resolved
+            .get(usize::try_from(index.as_u64()?).ok()?)?
+            .as_i64()?;
+        if flags > 2 {
+            return None;
+        }
+        if target < 0 {
+            if flags != 0 {
+                missing.push(slot);
+            }
+        } else {
+            if seen.insert(target) {
+                targets.push(target);
+            }
+            if flags == 2 {
+                edges.push(target);
+            }
+        }
+    }
+    Some(json!([targets, missing, edges]))
 }
 
 fn project(root: &Path, source: &str, row: &Value, sources: &Sources<'_>) -> Option<Value> {
@@ -230,6 +282,17 @@ fn target(root: &Path, source: &str, raw: &str, sources: &Sources<'_>) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_slots_preserve_diagnostics_and_edges() {
+        let rows = [json!(1), json!(-1), Value::Null];
+        let group = json!([[0, 2], [1, 1], [1, 2], [0, 2], [1, 0]]);
+        assert_eq!(
+            project_slots(&group, &rows),
+            Some(json!([[1], [1, 2], [1, 1]]))
+        );
+        assert!(project_slots(&json!([[2, 1]]), &rows).is_none());
+    }
 
     fn batch(body: &str, shadow: bool) -> Value {
         let root = std::env::temp_dir().join(format!(
