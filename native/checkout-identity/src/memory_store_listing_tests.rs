@@ -120,6 +120,24 @@ fn mixed_sources_preserve_all_pairs_for_ordered_python_verification() {
 }
 
 #[test]
+fn listing_budget_includes_separators_escapes_and_previous_text() {
+    let mut rows = json!([{"id":"a","body":"한\n\""},{"id":"b","previously":"old","body":""}]);
+    let original = super::MemoryJson::command_output(&rows).unwrap();
+    let bytes = serde_json::to_vec(&original).unwrap().len() - 2;
+    for extra in [0, 1] {
+        rows[1]["body"] = json!("x".repeat(1024 * 1024 - 64 - bytes + extra));
+        let pairs = json!([[rows[0],{}],[{"id":"b","body":rows[1]["body"]},{"previously":"old"}]]);
+        let expected = if extra == 0 {
+            super::MemoryJson::command_output(&rows)
+        } else {
+            None
+        };
+        assert_eq!(super::command_text("store-history", &rows), expected);
+        assert_eq!(super::command_text("store-recall", &pairs), expected);
+    }
+}
+
+#[test]
 fn unsupported_float_and_large_escaped_outputs_reuse_original_pairs() {
     for metadata in [json!(1.25), json!("\\".repeat(270_000))] {
         let mut record = row("a", "text");

@@ -115,29 +115,40 @@ fn listing(operation: &str, mut payload: Value) -> Option<Value> {
 }
 
 fn command_text(operation: &str, items: &Value) -> Option<String> {
-    let text = if operation == "store-recall" {
-        let pairs = items.as_array()?;
-        // Preserve the entire ordered source-status batch and its shared cache.
-        if pairs
+    let rows = items.as_array()?;
+    let recall = operation == "store-recall";
+    if recall
+        && rows
             .iter()
             .any(|pair| pair[0].get("source_files").is_some())
-        {
-            return None;
-        }
-        let mut merged = Vec::with_capacity(pairs.len());
-        for pair in pairs {
-            let mut record = pair[0].clone();
-            record.as_object_mut()?.extend(pair[1].as_object()?.clone());
-            merged.push(record);
-        }
-        MemoryJson::command_output(&Value::Array(merged))?
-    } else {
-        MemoryJson::command_output(items)?
-    };
-    // Escaping the inner JSON can exceed the one-MiB response limit even
-    // when the original rows fit. Keep the rows instead of rescanning.
-    let escapes = text.bytes().filter(|&b| matches!(b, b'"' | b'\\')).count();
-    (text.len() + escapes + 64 <= 1024 * 1024).then_some(text)
+    {
+        return None;
+    }
+    // Reserve both brackets and the transport envelope. Keep the unmodified
+    // pairs available if even the last escaped row pushes us over the limit.
+    let mut remaining = 1024usize * 1024 - 64 - 2;
+    let mut text = String::from("[");
+    for (index, row) in rows.iter().enumerate() {
+        let rendered = if !recall {
+            MemoryJson::command_output(row)?
+        } else if row[1].as_object()?.is_empty() {
+            MemoryJson::command_output(&row[0])?
+        } else {
+            let mut merged = row[0].clone();
+            merged.as_object_mut()?.extend(row[1].as_object()?.clone());
+            MemoryJson::command_output(&merged)?
+        };
+        let escapes = rendered
+            .bytes()
+            .filter(|&b| matches!(b, b'"' | b'\\'))
+            .count();
+        let separator = if index == 0 { "" } else { ", " };
+        remaining = remaining.checked_sub(separator.len() + rendered.len() + escapes)?;
+        text.push_str(separator);
+        text.push_str(&rendered);
+    }
+    text.push(']');
+    Some(text)
 }
 
 fn shortlist(mut payload: Value, selection: &Value) -> Option<Value> {
