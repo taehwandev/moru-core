@@ -46,6 +46,20 @@ class ProjectMemoryTests(unittest.TestCase):
     def _path(self, record: dict) -> Path:
         return next((self.project / "state-home/project-memory").glob(f'*/{record["id"]}.json'))
 
+    def test_store_recall_selects_raw_rows_and_declines_cli_pairs(self):
+        record = self.candidate()
+        with mock.patch("support.native_memory.store_profile") as probe:
+            probe.return_value = {"items": []}
+            self.assertEqual(recall(self.project, "task", request="a", target_summary="b",
+                                    target_paths=("c", "d")), [])
+            self.assertEqual(probe.call_args.kwargs["context"], "a b c d")
+            self.assertIs(probe.call_args.kwargs["raw"], True)
+            probe.return_value = {"items": [[record, {}]]}
+            self.assertEqual(recall(self.project, "task"), [record])
+            probe.reset_mock()
+            self.assertIs(recall(self.project, "task", records=[record])[0], record)
+            probe.assert_not_called()
+
     def test_capture_is_recalled_without_approval(self) -> None:
         record = self.candidate()
         self.assertEqual("active", record["status"])
