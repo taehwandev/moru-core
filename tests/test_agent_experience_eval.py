@@ -190,6 +190,29 @@ class ExperienceEvaluationTests(unittest.TestCase):
             os.environ["PYTHONPATH"] = "unsupported"
             self.assertIsNone(_process_environment("--memory-probe", "experience-evaluate"))
 
+    @patch.object(sys, "path", [str(evaluator.SCRIPTS), *sys.path])
+    def test_default_report_avoids_fixture_roundtrip_and_declines_stale_replies(self):
+        from support.native_probe_transport import NativeProbe
+
+        expected = io.StringIO()
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}), redirect_stdout(expected):
+            self.assertEqual(evaluator.main([]), 0)
+        report = json.loads(expected.getvalue())
+        packet = {"text": expected.getvalue().rstrip("\n"), "case_count": report["case_count"],
+                  "evaluation_date": report["evaluation_date"]}
+        actual = io.StringIO()
+        with patch.object(NativeProbe, "request", return_value=packet) as probe, redirect_stdout(actual), \
+                patch.object(evaluator, "load_engine", side_effect=AssertionError("engine import")), \
+                patch.object(evaluator, "load_fixture", side_effect=AssertionError("fixture reload")):
+            self.assertEqual(evaluator.main([]), 0)
+        self.assertEqual(actual.getvalue(), expected.getvalue())
+        probe.assert_called_once()
+        self.assertNotIn("evaluation", probe.call_args.args[2])
+        for bad in (dict(packet, text="{"), dict(packet, case_count=0),
+                    dict(packet, evaluation_date="2000-01-01"), None):
+            with patch.object(NativeProbe, "request", return_value=bad):
+                self.assertIsNone(evaluator._default_report())
+
     def test_default_cli_native_metrics_match_python_report_bytes(self):
         from native_launcher_support import NATIVE
         from native_pretool_support import environment, prepare

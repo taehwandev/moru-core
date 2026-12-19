@@ -82,16 +82,20 @@ impl ExperienceCli {
         Self::render(&root, &fixture_path, &fixture).map(Ok)
     }
 
+    fn limits() -> Option<Value> {
+        Some(json!({
+            "items": env!("MORU_EXPERIENCE_MAX_RECALL_ITEMS").parse::<u64>().ok()?,
+            "chars": env!("MORU_EXPERIENCE_MAX_RECALL_CHARS").parse::<u64>().ok()?,
+            "previous": env!("MORU_EXPERIENCE_MAX_PREVIOUS_CHARS").parse::<u64>().ok()?,
+        }))
+    }
+
     fn render(root: &Path, fixture_path: &Path, fixture: &Value) -> Option<String> {
         let today = local_date()?;
         let report = Self::evaluate(json!({
             "today": today, "unicode": MemoryTerms::version(),
             "records": fixture.get("records")?, "cases": fixture.get("cases")?,
-            "limits": {
-                "items": env!("MORU_EXPERIENCE_MAX_RECALL_ITEMS").parse::<u64>().ok()?,
-                "chars": env!("MORU_EXPERIENCE_MAX_RECALL_CHARS").parse::<u64>().ok()?,
-                "previous": env!("MORU_EXPERIENCE_MAX_PREVIOUS_CHARS").parse::<u64>().ok()?,
-            },
+            "limits": Self::limits()?,
         }))?;
         if local_date()? != today {
             return None;
@@ -102,6 +106,24 @@ impl ExperienceCli {
     }
 
     pub(super) fn complete(root: &Path, mut payload: Value) -> Option<Value> {
+        if payload.as_object()?.len() == 5 {
+            let fixture = root.join(DEFAULT_FIXTURE);
+            if payload.get("unicode")?.as_str()? != MemoryTerms::version()
+                || Path::new(payload.get("engine")?.as_str()?) != root.join(ENGINE)
+                || Path::new(payload.get("fixture")?.as_str()?) != fixture
+            {
+                return None;
+            }
+            let digits = usize::try_from(payload.get("digit_limit")?.as_u64()?).ok()?;
+            let mut data = ExperienceFixture::load(fixture.as_os_str(), digits)?.ok()?;
+            let mut evaluation = json!({
+                "today":payload.get("today")?, "unicode":MemoryTerms::version(),
+                "limits": Self::limits()?
+            });
+            evaluation["records"] = data.get_mut("records")?.take();
+            evaluation["cases"] = data.get_mut("cases")?.take();
+            payload = json!({"fixture":fixture, "evaluation":evaluation});
+        }
         if payload.as_object()?.len() != 2 {
             return None;
         }

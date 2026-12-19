@@ -317,12 +317,44 @@ def _native_report(engine, fixture, path: Path) -> str | None:
     return None
 
 
+def _default_report():
+    from support.native_probe_transport import NativeProbe
+
+    today = date.today()
+    result = NativeProbe.request("--memory-probe", "experience-report", {
+        "fixture": str(DEFAULT_FIXTURE), "engine": str(SCRIPTS / "agent_project_memory.py"),
+        "today": today.isoformat(), "unicode": unicodedata.unidata_version,
+        "digit_limit": getattr(sys, "get_int_max_str_digits", lambda: 0)(),
+    })
+    if (type(result) is not dict or set(result) != {"text", "case_count", "evaluation_date"}
+            or result["evaluation_date"] != today.isoformat() or date.today() != today
+            or type(result["case_count"]) is not int or result["case_count"] <= 0
+            or type(result["text"]) is not str or result["text"].endswith("\n")):
+        return None
+    try:
+        report = json.loads(result["text"])
+    except (ValueError, RecursionError):
+        return None
+    if (type(report) is dict and report.get("synthetic") is True
+            and report.get("evaluation_date") == today.isoformat()
+            and report.get("case_count") == result["case_count"]
+            and type(report.get("cases")) is list and len(report["cases"]) == result["case_count"]
+            and type(report.get("inputs")) is dict and set(report["inputs"]) == {"engine", "fixture"}):
+        return result["text"]
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-root", type=Path, default=SCRIPTS)
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
     args = parser.parse_args(argv)
     try:
+        if args.engine_root == SCRIPTS and args.fixture == DEFAULT_FIXTURE:
+            text = _default_report()
+            if text is not None:
+                print(text)
+                return 0
         fixture = load_fixture(args.fixture, native=args.engine_root == SCRIPTS)
         engine = load_engine(args.engine_root)
         if args.engine_root == SCRIPTS:

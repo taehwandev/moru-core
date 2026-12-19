@@ -171,6 +171,16 @@ fn combined_report_keeps_checked_in_limitations_and_rooted_provenance() {
     evaluation["cases"] = fixture["cases"].clone();
     let mut request = json!({"fixture": path, "evaluation": evaluation});
     let response = ExperienceCli::complete(&root, request.clone()).unwrap();
+    let mut direct = json!({
+        "fixture":path, "engine":root.join("scripts/agent_project_memory.py"),
+        "today":"2024-02-29", "unicode":MemoryTerms::version(), "digit_limit":640
+    });
+    assert_eq!(
+        ExperienceCli::complete(&root, direct.clone()),
+        Some(response.clone())
+    );
+    direct["engine"] = json!("other/agent_project_memory.py");
+    assert!(ExperienceCli::complete(&root, direct).is_none());
     let text = response["text"].as_str().unwrap();
     assert!(!text.ends_with('\n'));
     let report: Value = serde_json::from_str(text).unwrap();
