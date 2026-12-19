@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -36,6 +37,18 @@ class GrokStatuslineTests(unittest.TestCase):
                 "cost": {"total_cost_usd": 0.364566}, "trigger": "state"}
         base.update(extra)
         return json.dumps(base)
+
+    def test_local_utf8_state_output_preserves_newline(self):
+        payload = {"trigger": "state", "model": {"display_name": "한글"}}
+        for encoding in ("UTF8", "utf_8:strict", "utf-8"):
+            env = {**os.environ, "NO_COLOR": "1", "MORU_LAUNCHER_BACKEND": "python",
+                   "PYTHONIOENCODING": encoding}
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/grok_statusline.py")],
+                input=json.dumps(payload, ensure_ascii=False).encode(), env=env,
+                capture_output=True, check=True,
+            )
+            self.assertEqual("한글\n".encode(), result.stdout)
 
     def test_renders_model_location_context_cost_and_tokens(self):
         with patch.object(grok_plan_usage, "fetch_plan_usage", side_effect=AssertionError("state run must not fetch")):

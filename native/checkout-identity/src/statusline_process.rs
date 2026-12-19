@@ -32,7 +32,7 @@ impl StatuslineProcess {
         // A different root can supply a different Python implementation.
         // Select compatibility before consuming stdin; never override it.
         if !Self::same_root(launcher, &home)
-            || !Self::encoding_supported(!grok, &chain, env::var_os("PYTHONIOENCODING").as_deref())
+            || !Self::encoding_supported(&chain, env::var_os("PYTHONIOENCODING").as_deref())
             || env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
         {
             crate::exec_python(launcher, args)
@@ -242,17 +242,12 @@ impl StatuslineProcess {
         }
     }
 
-    fn encoding_supported(
-        local_renderer: bool,
-        chain: &str,
-        encoding: Option<&std::ffi::OsStr>,
-    ) -> bool {
+    fn encoding_supported(chain: &str, encoding: Option<&std::ffi::OsStr>) -> bool {
         match encoding {
             None => true,
             // PYTHONIOENCODING controls parent streams, not subprocess encoding.
             Some(value) => {
-                local_renderer
-                    && Renderer::strip(chain).is_empty()
+                Renderer::strip(chain).is_empty()
                     && value.to_str().is_some_and(|value| {
                         let codec = value.strip_suffix(":strict").unwrap_or(value);
                         ["utf-8", "utf8", "utf_8"]
@@ -322,16 +317,26 @@ mod encoding_tests {
     fn explicit_encoding_keeps_unsupported_streams_on_python() {
         for encoding in ["ascii", "utf-8-sig", "utf8:ignore", "utf-8:strict:strict"] {
             assert!(!StatuslineProcess::encoding_supported(
-                true,
                 "",
                 Some(OsStr::new(encoding))
             ));
         }
         let utf8 = Some(OsStr::new("UTF8"));
-        assert!(!StatuslineProcess::encoding_supported(
-            true, "printf x", utf8
-        ));
-        assert!(!StatuslineProcess::encoding_supported(false, "", utf8));
-        assert!(StatuslineProcess::encoding_supported(true, "", utf8));
+        assert!(!StatuslineProcess::encoding_supported("printf x", utf8));
+        assert!(StatuslineProcess::encoding_supported("", utf8));
+    }
+
+    #[test]
+    fn grok_state_is_local_and_refresh_declines_before_usage_reads() {
+        let render = |text: &str| {
+            super::GrokStatusline::render(text, "/home/test", false, |_| {
+                panic!("unexpected usage read")
+            })
+        };
+        assert_eq!(
+            render(r#"{"trigger":"state","model":{"display_name":"한글"}}"#).as_deref(),
+            Some("한글")
+        );
+        assert!(render(r#"{"trigger":"refresh_interval","transcript_path":"/ignored"}"#).is_none());
     }
 }
