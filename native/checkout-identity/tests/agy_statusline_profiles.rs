@@ -94,7 +94,7 @@ fn single_dash_is_a_separate_chain_value() {
 
 #[test]
 fn explicit_utf8_stream_encoding_without_chain() {
-    for encoding in ["utf-8", "utf-8:strict"] {
+    for encoding in ["utf-8", "utf-8:strict", "UTF8", "UTF_8:strict", "UTF-8"] {
         render(&[], Some(encoding), "한글");
     }
 }

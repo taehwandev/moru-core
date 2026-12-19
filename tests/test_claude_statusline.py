@@ -13,6 +13,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
+class ExplicitEncodingTests(unittest.TestCase):
+    def test_local_stream_profiles(self):
+        for script in ("agy_statusline.py", "claude_statusline.py"):
+            for encoding in ("UTF8", "UTF_8:strict", "UTF-8", "utf-8:strict", "ascii:ignore"):
+                with self.subTest(script=script, encoding=encoding):
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "scripts" / script)],
+                        input=json.dumps({"model": "한글"}).encode(),
+                        env={"NO_COLOR": "1", "PYTHONIOENCODING": encoding},
+                        capture_output=True, timeout=10, check=True,
+                    )
+                    self.assertEqual(b"" if encoding == "ascii:ignore" else "한글".encode(), result.stdout)
+
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 

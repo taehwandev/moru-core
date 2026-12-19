@@ -30,7 +30,7 @@ impl StatuslineProcess {
         // A different root can supply a different Python implementation.
         // Select compatibility before consuming stdin; never override it.
         if !Self::same_root(launcher, &home)
-            || !Self::encoding_supported(agy, &chain, env::var_os("PYTHONIOENCODING").as_deref())
+            || !Self::encoding_supported(!grok, &chain, env::var_os("PYTHONIOENCODING").as_deref())
             || env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
             || (grok && !Self::grok_overlays_absent(&home))
         {
@@ -166,13 +166,23 @@ impl StatuslineProcess {
         }
     }
 
-    fn encoding_supported(agy: bool, chain: &str, encoding: Option<&std::ffi::OsStr>) -> bool {
+    fn encoding_supported(
+        local_renderer: bool,
+        chain: &str,
+        encoding: Option<&std::ffi::OsStr>,
+    ) -> bool {
         match encoding {
             None => true,
             // PYTHONIOENCODING controls parent streams, not subprocess encoding.
             Some(value) => {
-                agy && Renderer::strip(chain).is_empty()
-                    && matches!(value.to_str(), Some("utf-8" | "utf-8:strict"))
+                local_renderer
+                    && Renderer::strip(chain).is_empty()
+                    && value.to_str().is_some_and(|value| {
+                        let codec = value.strip_suffix(":strict").unwrap_or(value);
+                        ["utf-8", "utf8", "utf_8"]
+                            .iter()
+                            .any(|name| codec.eq_ignore_ascii_case(name))
+                    })
             }
         }
     }
@@ -224,5 +234,28 @@ impl StatuslineProcess {
 
     pub(crate) fn newlines(text: &str) -> String {
         text.replace("\r\n", "\n").replace('\r', "\n")
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::StatuslineProcess;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn explicit_encoding_keeps_unsupported_streams_on_python() {
+        for encoding in ["ascii", "utf-8-sig", "utf8:ignore", "utf-8:strict:strict"] {
+            assert!(!StatuslineProcess::encoding_supported(
+                true,
+                "",
+                Some(OsStr::new(encoding))
+            ));
+        }
+        let utf8 = Some(OsStr::new("UTF8"));
+        assert!(!StatuslineProcess::encoding_supported(
+            true, "printf x", utf8
+        ));
+        assert!(!StatuslineProcess::encoding_supported(false, "", utf8));
+        assert!(StatuslineProcess::encoding_supported(true, "", utf8));
     }
 }

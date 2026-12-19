@@ -7,12 +7,16 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 fn output(command: &mut Command, home: &Path, args: &[&str]) -> Output {
+    if args.is_empty() {
+        command.env("PYTHONIOENCODING", "UTF_8:strict");
+    } else {
+        command.env_remove("PYTHONIOENCODING");
+    }
     let mut child = command
         .args(args)
         .env("HOME", home)
         .env("NO_COLOR", "1")
         .env("PYTHONUTF8", "1")
-        .env_remove("PYTHONIOENCODING")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -36,6 +40,7 @@ fn claude_cli_profiles_match_python_without_python_on_native_path() {
     fs::write(home.join(".moru/moru-root"), root.to_str().unwrap()).unwrap();
 
     let profiles: &[(&[&str], &[u8])] = &[
+        (&[], b"Claude"),
         (&["--ch", "printf prefix"], b"Claude  prefix"),
         (&["--chai=printf prefix"], b"Claude  prefix"),
         (
