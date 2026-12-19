@@ -51,6 +51,17 @@ class GrokStatuslineTests(unittest.TestCase):
                                                    transcript_path=str(session / "updates.jsonl")))
         self.assertIn("$0.36 461k tok", line)
 
+    def test_session_file_only_supplies_missing_totals(self):
+        transcript = str(self.home / "updates.jsonl")
+        usage = self.home / "usage.json"
+        usage.write_text(json.dumps({"session": {"totalTokens": 2400, "costUsdTicks": 15000000000}}))
+        self.assertEqual("$1.50 461k tok", grok_statusline.session_segment(
+            json.loads(self.payload(cost={}, transcript_path=transcript))))
+        self.assertEqual("$0.36 2k tok", grok_statusline.session_segment(
+            json.loads(self.payload(context_window={}, transcript_path=transcript))))
+        usage.write_text("{")
+        self.assertEqual("", grok_statusline.session_segment({"transcript_path": transcript}))
+
     def test_missing_fields_shorten_the_line(self):
         self.assertEqual("", grok_statusline.render("not json"))
         self.assertEqual("/w", grok_statusline.render(json.dumps({"workspace": {"current_dir": "/w"}})))
@@ -65,7 +76,15 @@ class GrokStatuslineTests(unittest.TestCase):
         launcher, project = prepare(base)
         empty = base / "empty-path"
         empty.mkdir()
+        session = base / "session"
+        session.mkdir()
+        (session / "usage.json").write_text(json.dumps({
+            "session": {"totalTokens": 2400, "costUsdTicks": 15000000000}}))
+        transcript = str(session / "updates.jsonl")
         payloads = [
+            self.payload(cost={}, context_window={}, transcript_path=transcript),
+            self.payload(cost={}, transcript_path=transcript),
+            self.payload(context_window={}, transcript_path=transcript),
             self.payload(transcript_path=str(base / "updates.jsonl")),
             self.payload(workspace={"project_dir": str(base / "home" / "checkout")},
                          context_window={"used_percentage": 92.5, "auto_compact_threshold_percent": 91,
@@ -84,8 +103,14 @@ class GrokStatuslineTests(unittest.TestCase):
                     self.assertEqual(0, expected.returncode, expected.stderr)
                     self.assertEqual(result(expected), result(observed))
 
-        # Cases needing state or side effects must retain the Python entrypoint.
+        # Missing, malformed or oversized snapshots and refreshes still defer.
+        (session / "usage.json").write_text("{")
+        large = base / "large"
+        large.mkdir()
+        (large / "usage.json").write_text(" " * (128 * 1024) + "{}")
         for payload in (self.payload(trigger="refresh_interval"),
+                        self.payload(cost={}, transcript_path=transcript),
+                        self.payload(cost={}, transcript_path=str(large / "updates.jsonl")),
                         self.payload(cost={}, transcript_path=str(base / "updates.jsonl"))):
             observed = invoke(launcher, base, project, "grok-statusline", payload.encode(), PATH=str(empty))
             self.assertEqual(127, observed.returncode)

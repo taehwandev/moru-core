@@ -1,4 +1,4 @@
-//! Owner: ordinary Grok statusline rendering for payload-only session data.
+//! Owner: ordinary Grok statusline rendering for payload and local session snapshots.
 //! Allowed imports: Python JSON and existing pure model/location formatters.
 //! Forbidden imports: filesystem, subprocesses, cache refresh and state writes.
 //! Callers/tests: statusline process and offline Grok launcher parity.
@@ -8,7 +8,12 @@ use crate::python_json::{Object as Map, ParseOutcome, PythonJson, Value};
 pub(crate) struct GrokStatusline;
 
 impl GrokStatusline {
-    pub(crate) fn render(text: &str, home: &str, color: bool) -> Option<String> {
+    pub(crate) fn render(
+        text: &str,
+        home: &str,
+        color: bool,
+        usage: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<String> {
         if text.len() > 128 * 1024 {
             return None;
         }
@@ -25,7 +30,7 @@ impl GrokStatusline {
             ModelName::resolve(&root)?,
             Location::resolve(&root, home, color)?,
             Self::context(&root, color)?,
-            Self::session(&root)?,
+            Self::session(&root, usage)?,
         ];
         Some(
             parts
@@ -52,16 +57,23 @@ impl GrokStatusline {
         })
     }
 
-    fn session(root: &Map) -> Option<String> {
+    fn session(root: &Map, usage: impl FnOnce(&str) -> Option<String>) -> Option<String> {
         let window = root.get("context_window");
-        let tokens = Self::number(window, "session_input_tokens")?.unwrap_or(0.0)
+        let mut tokens = Self::number(window, "session_input_tokens")?.unwrap_or(0.0)
             + Self::number(window, "session_output_tokens")?.unwrap_or(0.0);
-        let cost = Self::number(root.get("cost"), "total_cost_usd")?;
+        let mut cost = Self::number(root.get("cost"), "total_cost_usd")?;
         if (cost.is_none() || tokens == 0.0)
             && root.get("transcript_path").is_some_and(PythonJson::truthy)
         {
-            // The Python path may have to read usage.json beside the transcript.
-            return None;
+            let raw = usage(root.get("transcript_path")?.as_str()?)?;
+            let data = PythonJson::parse(&raw)?;
+            let session = data.get("session");
+            if cost.is_none() {
+                cost = Self::number(session, "costUsdTicks")?.map(|ticks| ticks / 1e10);
+            }
+            if tokens == 0.0 {
+                tokens = Self::number(session, "totalTokens")?.unwrap_or_default();
+            }
         }
         if !tokens.is_finite() {
             return None;

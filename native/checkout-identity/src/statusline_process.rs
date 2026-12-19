@@ -1,5 +1,7 @@
 //! One-shot statusline adapter. Owner: input/selection/output; no policy reads.
-//! Imports: std, pure Renderer, Chain. Callers/tests: launcher, native statusline.
+//! Imports: std, bounded local usage reader via AtomicSibling, pure Renderer, Chain.
+//! Callers/tests: launcher, native statusline.
+use crate::atomic_sibling::AtomicSibling;
 use crate::statusline::{GrokStatusline, Renderer};
 use crate::statusline_chain::Chain;
 use std::env;
@@ -50,7 +52,7 @@ impl StatuslineProcess {
         };
         let text = Self::newlines(text);
         let mine = if grok {
-            GrokStatusline::render(&text, &home, color)
+            GrokStatusline::render(&text, &home, color, Self::grok_usage)
         } else {
             Renderer::render(&text, &home, color)
         };
@@ -77,6 +79,26 @@ impl StatuslineProcess {
             Ok(()) => 0,
             Err(_) => 1,
         }
+    }
+
+    fn grok_usage(transcript: &str) -> Option<String> {
+        const LIMIT: u64 = 128 * 1024;
+        let parent = Path::new(transcript).parent()?;
+        if !parent.is_absolute() || parent.starts_with("/dev") || parent.starts_with("/proc") {
+            return None;
+        }
+        let directory = AtomicSibling::open_directory(parent)?;
+        let named = std::fs::symlink_metadata(parent.join("usage.json")).ok()?;
+        if !named.is_file() || named.len() > LIMIT {
+            return None;
+        }
+        let file = AtomicSibling::open_relative(&directory, c"usage.json", libc::O_RDONLY)?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        file.take(LIMIT + 1).read_to_string(&mut text).ok()?;
+        (text.len() as u64 <= LIMIT).then_some(text)
     }
 
     fn grok_overlays_absent(home: &str) -> bool {
