@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn only_two_parents_and_the_stem_contribute_separate_words() {
+    let (words, paths, modules) = MemoryTerms::terms("lead distant/alpha/./beta/Retry_queue.rs 끝");
+    assert!(paths.contains("distant/alpha/./beta/retry_queue.rs"));
+    assert!(modules.contains("retry_queue"));
+    assert_eq!(
+        words.into_iter().collect::<Vec<_>>(),
+        ["alpha", "beta", "lead", "queue", "retry"]
+    );
+    assert_eq!(
+        MemoryTerms::score(
+            "distant leadalpha 끝",
+            &MemoryTerms::terms("lead distant/alpha/beta/Retry_queue.rs 끝")
+        ),
+        0
+    );
+}
+
+#[test]
 fn module_bonus_is_symmetric_and_counted_once_per_identifier() {
     for (body, query, expected) in [
         ("RetryQueue", "RetryQueue", 9),

@@ -81,11 +81,8 @@ impl MemoryTerms {
         let mut stems = BTreeSet::new();
         let mut near = BTreeSet::new();
         for path in &paths {
-            let parts: Vec<_> = path
-                .split('/')
-                .filter(|s| !s.is_empty() && *s != ".")
-                .collect();
-            let name = parts.last().copied().unwrap_or("");
+            let mut parts = path.rsplit('/').filter(|s| !s.is_empty() && *s != ".");
+            let name = parts.next().unwrap_or("");
             let stem = match name.rfind('.') {
                 Some(n)
                     if n > 0
@@ -97,15 +94,14 @@ impl MemoryTerms {
                 _ => name,
             };
             stems.insert(stem.to_owned());
-            for part in parts.iter().rev().skip(1).take(2) {
-                near.insert((*part).to_owned());
-            }
+            near.extend(parts.take(2));
+            near.insert(stem);
         }
-        near.extend(stems.iter().cloned());
-        let joined = format!("{rest} {}", near.into_iter().collect::<Vec<_>>().join(" "));
-        let mut words: BTreeSet<_> = joined
-            .split(|c| !Self::word(c) || c == '_')
-            .filter(|word| word.chars().count() > 1)
+        // A component boundary separates words just like the old joining space.
+        let mut words: BTreeSet<_> = std::iter::once(rest.as_str())
+            .chain(near)
+            .flat_map(|part| part.split(|c| !Self::word(c) || c == '_'))
+            .filter(|word| word.chars().nth(1).is_some())
             .map(Self::fold)
             .collect();
         let mut variants = Vec::new();
