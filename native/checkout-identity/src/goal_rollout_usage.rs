@@ -259,20 +259,25 @@ impl Rollout {
     }
 
     fn report(&self, work_type: &str) -> Option<Value> {
-        let total = self
-            .turns
-            .values()
-            .map(|(_, c)| c.records + c.fresh + c.cached + c.cache_write + c.output)
-            .sum::<u128>();
-        if total > u128::from(u64::MAX) {
-            return None;
-        }
         let cohort = |name| {
             self.turns
                 .values()
                 .filter_map(move |(kind, counts)| (*kind == name).then_some(counts))
         };
         let goal: Vec<_> = cohort(Cohort::Goal).collect();
+        // Each usage record consumes at least one input byte, so record
+        // counts fit the file length. Only goal tokens reach the output.
+        let mut cost = 0u128;
+        let mut cached = 0u128;
+        let mut writes = 0u128;
+        for counts in &goal {
+            cost += counts.fresh + counts.output;
+            cached += counts.cached;
+            writes += counts.cache_write;
+            if cost.max(cached).max(writes) > u128::from(u64::MAX) {
+                return None;
+            }
+        }
         Some(json!({
             "schemaVersion": 1,
             "workType": work_type,
@@ -314,7 +319,7 @@ fn summarize(turns: &[&Counts]) -> Value {
         "usageRecordsMedian": median(&calls),
         "usageRecordsP90": p90(&calls),
         "topDecileTokenShare": (total != 0).then(|| {
-            // Rollout::report bounds the sum of all counters by u64::MAX.
+            // Rollout::report bounds the combined fresh and output cost.
             let largest = cost.iter().rev().take(top).sum::<u128>();
             OverheadAggregate::integer_ratio(largest as i128, total as i128)
         }),
@@ -337,6 +342,41 @@ fn p90(sorted: &[u128]) -> Option<u128> {
 #[cfg(test)]
 mod ordinal_tests {
     use super::*;
+
+    #[test]
+    fn only_emitted_token_totals_limit_the_report() {
+        let mut rollout = Rollout::default();
+        let limit = u128::from(u64::MAX);
+        rollout.turns.insert(
+            "m".into(),
+            (
+                Cohort::Manual,
+                Counts {
+                    fresh: limit + 1,
+                    records: 2,
+                    ..Counts::default()
+                },
+            ),
+        );
+        rollout.turns.insert(
+            "g".into(),
+            (
+                Cohort::Goal,
+                Counts {
+                    fresh: limit,
+                    cached: limit,
+                    cache_write: limit,
+                    records: 2,
+                    output: 0,
+                },
+            ),
+        );
+        let report = rollout.report("test").unwrap();
+        assert_eq!(report["goal"]["freshInput"].as_u64(), Some(u64::MAX));
+        assert_eq!(report["coverage"]["manualUsageRecords"], 2);
+        rollout.turns.get_mut("g").unwrap().1.output = 1;
+        assert!(rollout.report("test").is_none());
+    }
 
     #[test]
     fn token_share_rounds_once_and_omits_empty_costs() {

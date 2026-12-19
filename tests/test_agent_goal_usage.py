@@ -29,6 +29,20 @@ def usage(ordinal, total, input_tokens=10, cached=8, output=2):
 
 
 class GoalUsageTests(unittest.TestCase):
+    def test_independent_token_totals_do_not_include_manual_costs(self):
+        limit = 2**64 - 1
+        rows = [
+            start(1, "manual", "user"), usage(2, 1, limit, 0, 0), usage(3, 2, 1, 0, 0),
+            start(4, "goal", "goal"), usage(5, 3, limit, 0, 0), usage(6, 4, limit, limit, 0),
+        ]
+        report = goal_usage(rows)
+        self.assertEqual(2, report["coverage"]["manualUsageRecords"])
+        self.assertEqual(limit, report["goal"]["freshInput"])
+        self.assertEqual(limit, report["goal"]["cachedInput"])
+        self.assertEqual(1.0, report["goal"]["topDecileTokenShare"])
+        rows.append(usage(7, 5, 0, 0, 1))
+        self.assertEqual(limit + 1, goal_usage(rows)["goal"]["freshInputPlusOutputP90"])
+
     def test_counts_goal_usage_only_and_reports_uncertain_coverage(self):
         rows = [
             usage(1, 12),
