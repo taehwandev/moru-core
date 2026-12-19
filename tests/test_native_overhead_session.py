@@ -165,7 +165,7 @@ class NativeOverheadSessionTests(unittest.TestCase):
             self.skipTest("builder Python has no integer string digit limit")
         for value in ("0" * limit + "1", "٠_" * limit + "١"):
             self.write([assistant(usage={"input_tokens": value, "output_tokens": 7}), assistant()])
-            row, _ = self.parity(required=False)
+            row, _ = self.parity()
             self.assertEqual(0, row["tok_total"])
 
     def test_special_files_and_environment_decline_silently(self):

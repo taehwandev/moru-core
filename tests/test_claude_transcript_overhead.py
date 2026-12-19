@@ -50,6 +50,14 @@ class TranscriptOverheadTests(unittest.TestCase):
             self.assertEqual(row["tools"]["Edit"], 1)
             self.assertEqual(row["tools"][kind], 1)
 
+    def test_invalid_token_stops_after_prior_columns_and_deduplicates(self):
+        for invalid in ("12_", "++1", "　", [1], {"wrong": 1}, float("nan")):
+            first = _assistant("same", [("early", "Read", {})])
+            first["message"]["usage"]["cache_read_input_tokens"] = invalid
+            row, _ = self._measure([first, _assistant("same", [("late", "Write", {})])])
+            self.assertEqual((row["assistant_turns"], row["tok_total"]), (1, 5))
+            self.assertEqual(dict(row["tools"]), {"Write": 1})
+
     def test_noniterable_stop_skips_only_that_entry(self):
         entries = [{"type": "user", "message": {"content": "first"}},
                    {"type": "user", "message": [1]}, {"type": "attachment", "attachment": True}]
