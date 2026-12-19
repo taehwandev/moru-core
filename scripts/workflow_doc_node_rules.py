@@ -254,13 +254,15 @@ def _probe_raw_document_refs(texts, nodes, markdown_refs):
                 found[doc], anatomy[doc] = refs, row
     admitted = iter((doc, text) for doc, text in texts.items() if 0 < len(text) <= 8192 and doc not in found)
     try_batch = True
+    combined_supported = False
     while batch := list(islice(admitted, 16)):
-        # Full batches amortize the combined probe. Keep small inputs on the legacy protocol.
-        if try_batch and len(batch) == 16:
+        # Only try a partial final group after a full group proved support.
+        if try_batch and (len(batch) == 16 or combined_supported):
             indices = [i for i, (doc, _) in enumerate(batch) if doc in nodes]
             if indices:
                 combined = _graph_batch(batch, indices)
                 if combined is not None:
+                    combined_supported = True
                     rows, facts = combined
                     found.update((doc, row) for (doc, _), row in zip(batch, rows))
                     anatomy.update((batch[i][0], row) for i, row in zip(indices, facts))

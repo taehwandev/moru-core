@@ -129,6 +129,29 @@ class DocValidationTransportTests(unittest.TestCase):
                     self.assertEqual(saved, {("guide.md", text): row} if supplied == relations else {})
             probe.assert_not_called()
 
+    def test_combined_node_tail_requires_prior_support_and_validates_its_own_offsets(self):
+        from workflow_doc_node_rules import _probe_raw_document_refs
+
+        docs = {f"{i}.md": "한글" for i in range(18)}
+        selected = {"0.md", "17.md"}
+        refs = {"relations": [], "inline": [], "links": []}
+        anatomy = {"use_when": False, "skip_when": False, "verification": False, "body_lines": 1}
+        node = [0, anatomy, []]
+        full = {"rows": [refs] * 16, "nodes": [node]}
+        tail = {"rows": [refs] * 2}
+        for offset in (0, 1):
+            replies = [full, dict(tail, nodes=[[offset, anatomy, []]]), tail]
+            with patch.object(workflow_validate.NativeProbe, "request", side_effect=replies) as probe:
+                found, facts = _probe_raw_document_refs(docs, selected, {})
+            self.assertEqual(found, dict.fromkeys(docs, refs))
+            self.assertEqual(facts, dict.fromkeys(selected if not offset else {"0.md"}, node))
+            self.assertEqual(probe.call_args_list[1].args[2], {"texts": ["한글"] * 2, "nodes": [1]})
+            self.assertEqual(probe.call_count, 2 + offset)
+        with patch.object(workflow_validate.NativeProbe, "request",
+                          side_effect=[None, {"rows": full["rows"]}, tail]) as probe:
+            self.assertEqual(_probe_raw_document_refs(docs, selected, {}), (dict.fromkeys(docs, refs), {}))
+            self.assertEqual(probe.call_args.args[1], "raw-document-refs")
+
     def test_reference_cache_binds_every_duplicate_before_repacking_graph_batches(self):
         from workflow_doc_node_rules import _probe_raw_document_refs
 

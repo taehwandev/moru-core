@@ -28,6 +28,14 @@ mod tests {
     }
 
     #[test]
+    fn tail_indices_are_relative_to_the_current_batch() {
+        let texts = json!(["plain", "한글"]);
+        let tail = batch(texts.clone(), json!([1])).unwrap();
+        assert_eq!(tail["nodes"][0][0], 0);
+        assert!(batch(texts, json!([17])).is_none());
+    }
+
+    #[test]
     fn only_headerless_rows_share_whole_document_literal_order() {
         let input = json!([
             "other",
