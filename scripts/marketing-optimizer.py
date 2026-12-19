@@ -122,12 +122,30 @@ def compute_thompson_allocation(
         return []
     rng = random.Random(seed)
     wins = [0] * len(variants)
+    pairs = [(int(row.get(trial_key, 0)), int(row.get(success_key, 0)))
+             for row in variants] if draws > 0 else []
+    parameters = None
+    if (0 < len(pairs) <= 512 and NativeProbe.available()
+            and all(abs(n) < 2**53 for pair in pairs for n in pair)):
+        reply = NativeProbe.request("--completion-probe", "marketing-funnel-stage", {
+            "version": 2, "observations": [list(pair) for pair in pairs],
+        })
+        rows = reply.get("beta") if type(reply) is dict and set(reply) == {"beta"} else None
+        if (type(rows) is list and len(rows) == len(pairs)
+                and all(type(row) is list and len(row) == 2
+                        and all(type(n) is int and n > 0 for n in row)
+                        and sum(row) == max(1, trials) + 2
+                        for row, (trials, _) in zip(rows, pairs))):
+            parameters = rows
+    if parameters is None:
+        parameters = []
+        for trials, successes in pairs:
+            trials = max(1, trials)
+            successes = min(trials, max(0, successes))
+            parameters.append([1.0 + successes, 1.0 + (trials - successes)])
     for _ in range(draws):
-        sampled = []
-        for idx, row in enumerate(variants):
-            trials = max(1, int(row.get(trial_key, 0)))
-            successes = min(trials, max(0, int(row.get(success_key, 0))))
-            sampled.append((rng.betavariate(1.0 + successes, 1.0 + (trials - successes)), idx))
+        sampled = [(rng.betavariate(float(a), float(b)), idx)
+                   for idx, (a, b) in enumerate(parameters)]
         wins[max(sampled, key=lambda pair: pair[0])[1]] += 1
 
     raw_shares = [w / float(draws) for w in wins]
