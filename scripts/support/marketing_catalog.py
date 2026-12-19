@@ -133,11 +133,13 @@ def build_demo_funnel_variants(archetype: str = "saas") -> List[Dict[str, Any]]:
 
 def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
     tokens = re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text)
-    # Only batch inventories large enough to exceed the public 60-number cap.
-    if (type(defaults) is list and 0 < len(defaults) <= 60 and len(defaults) + len(tokens) > 60
-            and len(tokens) <= 4096 and NativeProbe.available()
+    # Short inventories can still need grouping normalization or Unicode ordering.
+    if (type(defaults) is list and 0 < len(defaults) <= 60 and len(tokens) <= 4096
+            and (len(defaults) + len(tokens) > 60 or any("," in n or not n.isascii() for n in tokens))
+            and NativeProbe.available()
             and all(type(v) is str and re.fullmatch(r"[0-9.]{1,32}", v) for v in defaults)
-            and all(len(v) <= 32 for v in tokens)):
+            and len(tokens) + sum(len(n) > 32 for n in tokens) <= 4096
+            and all(len(n) <= 32 or len(n) - n.count(",") <= 32 for n in tokens)):
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
             "defaults": defaults, "tokens": tokens,
         })
@@ -147,8 +149,12 @@ def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
                 and all(type(i) is int and 0 <= i < boundary + len(tokens) for i in selected)):
             # Keep the verified values tied to actual input, even on a malformed reply.
             values = [defaults[i] if i < boundary else tokens[i - boundary].replace(",", "") for i in selected]
+            admitted = set(values)
+            ceiling = values[-1] if len(values) == 60 else None
             if (all(a < b for a, b in zip(values, values[1:]))
-                    and all(v in values or (len(values) == 60 and v > values[-1]) for v in defaults)):
+                    and all(v in admitted or (ceiling and v > ceiling) for v in defaults)
+                    and all(v in admitted or (ceiling and v > ceiling)
+                            for v in (n.replace(",", "") for n in tokens))):
                 return values
     numbers = set(defaults)
     numbers.update(raw.replace(",", "") for raw in tokens)

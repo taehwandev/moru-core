@@ -209,18 +209,13 @@ fn profile_ledger(payload: &Value) -> Option<Value> {
     }
     // The first occurrence identifies each distinct spelling after grouping commas
     // are removed. Keep the lexicographically smallest 60 without parsing floats.
+    let mut spare = 4096 - tokens.len();
     for (index, value) in tokens.iter().enumerate() {
-        let raw = value.as_str()?;
-        if raw.is_empty()
-            || raw.chars().count() > 32
-            || !raw
-                .chars()
-                .all(|b| PythonText::decimal(b) || matches!(b, ',' | '.'))
-        {
-            return None;
+        if value.as_str()?.chars().nth(32).is_some() {
+            spare = spare.checked_sub(1)?;
         }
         ledger
-            .entry(raw.replace(',', ""))
+            .entry(grouped_claim(value)?)
             .or_insert(defaults.len() + index);
         if ledger.len() > 60 {
             ledger.pop_last();
@@ -546,6 +541,17 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn seo_ledger_reserves_space_for_wide_grouped_duplicates() {
+        let wide = format!("١٢{}", ",٣٤٥".repeat(10));
+        let mut data = json!({"defaults":["9"],"tokens":vec![wide;2048]});
+        assert_eq!(profile_ledger(&data).unwrap()["selected"], json!([0, 1]));
+        data["tokens"].as_array_mut().unwrap().push(json!("9"));
+        assert!(profile_ledger(&data).is_none());
+        data["tokens"] = json!(["1,23"]);
+        assert!(profile_ledger(&data).is_none());
     }
 
     #[test]

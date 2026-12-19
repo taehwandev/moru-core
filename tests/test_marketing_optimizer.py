@@ -109,6 +109,23 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                         "version": 2, "signals": [False, False, True, False, True, True],
                     })
 
+    def test_short_grouped_ledger_keeps_spelling_and_recovers_from_missing_numbers(self):
+        from support.marketing_catalog import _profile_ledger
+        wide = "١٢" + ",٣٤٥" * 10
+        tokens = ["1,234", "1234", "٣", wide]
+        expected = ["1234", "9", wide.replace(",", ""), "٣"]
+        with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+              patch.object(self.mod.NativeProbe, "request", return_value={"selected": [1, 0, 4, 3]}) as probe):
+            with patch("support.marketing_catalog.sorted", side_effect=AssertionError("fallback"), create=True):
+                self.assertEqual(_profile_ledger("private " + " ".join(tokens), ["9"]), expected)
+            probe.assert_called_once_with("--completion-probe", "marketing-profile-ledger",
+                                          {"defaults": ["9"], "tokens": tokens})
+            probe.return_value = {"selected": [0]}
+            self.assertEqual(_profile_ledger(" ".join(tokens), ["9"]), expected)
+            probe.reset_mock()
+            self.assertEqual(_profile_ledger(" ".join([wide] * 2049), ["9"]), ["9", expected[2]])
+            probe.assert_not_called()
+
     def test_discovery_projects_large_numeric_ledgers_without_sending_project_text(self):
         defaults = self.mod.ARCHETYPES["saas"]["defaults"]["verified_numbers"]
         tokens = ["1,234.50", "1234.50", "10", "007", "0.50"] + [str(i) for i in range(90)]
