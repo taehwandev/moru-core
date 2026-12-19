@@ -87,6 +87,28 @@ class NamedStyleSummaryTests(unittest.TestCase):
 
 
 class OverlappingDocumentAnalysisTests(unittest.TestCase):
+    def test_screen_projection_rounds_dimensions_without_second_request(self):
+        import figma_summary as summary
+
+        docs = {"2:1": {"name": "홈", "children": [{}], "absoluteBoundingBox": {"width": 2.675, "height": 7.9998}},
+                "1:2": {"absoluteBoundingBox": {"width": True}}}
+        images = {"2:1": "s.png"}
+        with patch.object(summary, "bundle_projection", return_value=None) as probe, \
+             patch.object(summary, "_probe", return_value=None) as dimensions:
+            expected = summary._screen_rows(docs, images)
+            self.assertEqual([(r["width"], r["height"]) for r in expected], [(2.67, 8), (None, None)])
+            dimensions.reset_mock()
+            probe.reset_mock()
+            probe.return_value = expected
+            self.assertIs(summary._screen_rows(docs, images), expected)
+            probe.assert_called_once()
+            dimensions.assert_not_called()
+            self.assertNotIn("children", probe.call_args.args[1][0]["2:1"])
+            for bad in (expected[::-1], expected[:1], [dict(expected[0], width=True), expected[1]]):
+                probe.return_value = bad
+                self.assertEqual(summary._screen_rows(docs, images), expected)
+            self.assertEqual(dimensions.call_count, 3)
+
     def test_summary_index_fallback_and_order(self):
         from figma_summary import _summary_index
         docs = {"a": {"id": "1-2", "name": "first"}, "b": {"id": "1:2"}, "c": {"id": "3:4"}}

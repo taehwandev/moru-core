@@ -31,8 +31,7 @@ def build_summary(
     warnings: list[str],
     component_index: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    dimensions = _screen_dimensions(node_documents)
-    screens = _screen_rows(node_documents, dimensions, image_paths)
+    screens = _screen_rows(node_documents, image_paths)
 
     parsed_variables = parse_variables(variables)
     documents = list(node_documents.values())
@@ -212,19 +211,21 @@ def _summary_index(documents, rendered):
     return visible, names
 
 
-def _screen_rows(documents, dimensions, image_paths):
+def _screen_rows(documents, image_paths):
+    if not documents:
+        return []
     fields = ("id", "name", "type", "width", "height", "imagePath")
     metadata = {
-        node_id: {key: document[key] for key in ("name", "type") if key in document}
+        node_id: {key: document[key] for key in ("name", "type", "absoluteBoundingBox") if key in document}
         for node_id, document in documents.items()
     }
-    native = bundle_projection(
-        "screen-rows", [metadata, {key: list(value) for key, value in dimensions.items()}, image_paths], __file__,
-    )
+    native = bundle_projection("screen-rows", [metadata, image_paths], __file__)
     if (native is not None and len(native) == len(documents)
             and all(type(row) is dict and tuple(row) == fields and row["id"] == node_id
+                    and all(row[k] is None or type(row[k]) in (int, float) for k in ("width", "height"))
                     for row, node_id in zip(native, documents))):
         return native
+    dimensions = _screen_dimensions(documents)
     return [
         dict(zip(fields, (node_id, document.get("name", ""), document.get("type", ""),
                           *dimensions[node_id], image_paths.get(node_id))))

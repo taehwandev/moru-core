@@ -189,17 +189,31 @@ fn node_indices(data: &Value, filter_visible: bool) -> Option<Vec<Value>> {
 }
 
 fn screens(data: &Value) -> Option<Vec<Value>> {
-    let [documents, dimensions, images] = data.as_array()?.as_slice() else {
-        return None;
+    let (documents, dimensions, images) = match data.as_array()?.as_slice() {
+        [docs, images] => (docs, None, images),
+        [docs, sizes, images] => (docs, Some(sizes.as_object()?), images),
+        _ => return None,
     };
-    let dimensions = dimensions.as_object()?;
     let images = images.as_object()?;
     documents
         .as_object()?
         .iter()
         .map(|(id, document)| {
-            let [width, height] = dimensions.get(id)?.as_array()?.as_slice() else {
-                return None;
+            let (width, height) = if let Some(sizes) = dimensions {
+                let [width, height] = sizes.get(id)?.as_array()?.as_slice() else {
+                    return None;
+                };
+                (width.clone(), height.clone())
+            } else {
+                let bounds = &document["absoluteBoundingBox"];
+                if Py::truthy(bounds) && !bounds.is_object() {
+                    return None;
+                }
+                let dimension = |value: &Value| match value {
+                    Value::Number(n) => super::super::number::round_number(n).map(Value::Number),
+                    _ => Some(Value::Null),
+                };
+                (dimension(&bounds["width"])?, dimension(&bounds["height"])?)
             };
             let field = |key| document.get(key).cloned().unwrap_or_else(|| string(""));
             let mut result = Object::new();
@@ -207,8 +221,8 @@ fn screens(data: &Value) -> Option<Vec<Value>> {
                 ("id", string(id)),
                 ("name", field("name")),
                 ("type", field("type")),
-                ("width", width.clone()),
-                ("height", height.clone()),
+                ("width", width),
+                ("height", height),
                 ("imagePath", images.get(id).cloned().unwrap_or(Value::Null)),
             ] {
                 result.insert(key.into(), value);
@@ -506,4 +520,15 @@ fn coverage_batch_keeps_valid_siblings_when_a_section_declines() {
     );
     assert!(compute(r#"["coverage-batch",{}]"#).is_none());
     assert!(compute(r#"["coverage-batch",[]]"#).is_none());
+}
+
+#[test]
+fn screen_rows_round_raw_geometry_once_and_keep_legacy_sizes() {
+    let raw = r#"["screen-rows",[{"2:1":{"absoluteBoundingBox":{"width":2.675,"height":7.9998}},"1:2":{"absoluteBoundingBox":{"width":true}}},{"2:1":"s.png"}]]"#;
+    let old = r#"["screen-rows",[{"2:1":{},"1:2":{}},{"2:1":[2.67,8],"1:2":[null,null]},{"2:1":"s.png"}]]"#;
+    assert_eq!(compute(raw).unwrap(), compute(old).unwrap());
+    assert!(compute(r#"["screen-rows",[{"x":{"absoluteBoundingBox":true}},{}]]"#).is_none());
+    assert!(
+        compute(r#"["screen-rows",[{"x":{"absoluteBoundingBox":{"width":1e30}}},{}]]"#).is_none()
+    );
 }
