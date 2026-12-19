@@ -57,6 +57,7 @@ class ProcessTree:
         try:
             with (
                 patch.object(agent_run_owner.os, "getsid", return_value=self.sessions[pid]),
+                patch.object(agent_run_owner.os, "getppid", return_value=self.parents.get(pid, 0)),
                 patch.object(agent_run_owner, "_parent_pid", side_effect=lambda child: self.parents.get(child, 0)),
                 patch.object(agent_run_owner, "_process_name", side_effect=lambda child: self.names.get(child, ""),
                              create=True),
@@ -252,6 +253,7 @@ class OwnerLivenessTests(unittest.TestCase):
                 patch.object(agent_run_owner.os, "name", "posix"),
                 patch.object(agent_run_owner.sys, "platform", "darwin"),
                 patch.object(agent_run_owner.os, "getsid", return_value=leader),
+                patch.object(agent_run_owner.os, "getppid", return_value=leader),
                 patch.object(agent_run_owner.Path, "read_text", side_effect=PermissionError),
                 patch.object(
                     agent_run_owner,
@@ -284,6 +286,7 @@ class OwnerLivenessTests(unittest.TestCase):
                 patch.object(agent_run_owner.os, "name", "posix"),
                 patch.object(agent_run_owner.sys, "platform", "darwin"),
                 patch.object(agent_run_owner.os, "getsid", return_value=leader),
+                patch.object(agent_run_owner.os, "getppid", return_value=leader),
                 patch.object(agent_run_owner.Path, "read_text", side_effect=PermissionError),
                 patch.object(
                     agent_run_owner,
