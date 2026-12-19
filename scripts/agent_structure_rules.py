@@ -164,11 +164,12 @@ def _import_decisions(rows, forbidden, allowed, prefixes, external):
         reply = NativeProbe.request("--completion-probe", "review-structure-path-batch", {"import_rule": rule})
         results = reply.get("import_results") if isinstance(reply, dict) else None
         if isinstance(results, list) and len(results) == len(rows) and all(
-            isinstance(item, dict) and item.get("spec") == spec and type(item.get("denied")) is bool
+            isinstance(item, dict) and item.get("spec") == row["spec"]
+            and item.get("candidates") == row["candidates"] and type(item.get("denied")) is bool
             and isinstance(ids := item.get("blocked"), list)
             and all(type(i) is int and 0 <= i < len(forbidden) for i in ids)
             and ids == sorted(set(ids))
-            for (_, spec, _), item in zip(rows, results)
+            for row, item in zip(rule["rows"], results)
         ):
             return [(item["blocked"], item["denied"]) for item in results]
     return [

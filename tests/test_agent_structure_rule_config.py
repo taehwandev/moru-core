@@ -34,6 +34,8 @@ class StructureRuleConfigTests(unittest.TestCase):
             self.assertEqual(3, len(expected))
             rows = [{"spec": "Bad.Item", "blocked": [0, 1], "denied": True},
                     {"spec": "Foundation", "blocked": [], "denied": False}]
+            for row, source in zip(rows, probe.request.call_args.args[2]["import_rule"]["rows"]):
+                row["candidates"] = source["candidates"]
             with patch("agent_structure_rules.matches_one", side_effect=AssertionError):
                 self.assertEqual(expected, failures({"import_results": rows}))
             self.assertIn("Bad", probe.request.call_args.args[2]["import_rule"]["rows"][0]["candidates"])
@@ -41,6 +43,17 @@ class StructureRuleConfigTests(unittest.TestCase):
                 rows[0]["blocked"] = ids
                 self.assertEqual(expected, failures({"import_results": rows}))
             self.assertEqual(expected, failures({"import_results": []}))
+
+    def test_reordered_relative_imports_fall_back_to_resolved_candidates(self):
+        from agent_structure_rules import _import_decisions
+
+        rows = [("src/a.ts", "./private", {"src/private"}), ("tools/b.ts", "./private", {"tools/private"})]
+        with patch("agent_structure_rules.NativeProbe") as probe:
+            probe.request.return_value = {"import_results": [
+                {"spec": "./private", "candidates": ["tools/private"], "blocked": [], "denied": False},
+                {"spec": "./private", "candidates": ["src/private"], "blocked": [0], "denied": False},
+            ]}
+            self.assertEqual([([0], False), ([], False)], _import_decisions(rows, ["src/private"], [], [], True))
 
     def test_project_state_rules_are_read_from_moru(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch.dict(

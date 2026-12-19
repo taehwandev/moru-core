@@ -101,7 +101,9 @@ fn import_results(rule: &Value) -> Option<Value> {
             .collect();
         let check = !external || spec.starts_with('.') || prefixes.iter().any(hits);
         let denied = !allowed.is_empty() && check && !allowed.iter().any(hits);
-        results.push(json!({"spec": spec, "blocked": blocked, "denied": denied}));
+        results.push(
+            json!({"spec": spec, "candidates": candidates, "blocked": blocked, "denied": denied}),
+        );
     }
     Some(Value::Array(results))
 }
@@ -338,9 +340,9 @@ mod tests {
         assert_eq!(
             import_results(&rule),
             Some(json!([
-                {"spec":"lib.*","blocked":[0,1],"denied":true},
-                {"spec":"other","blocked":[],"denied":false},
-                {"spec":"../bad","blocked":[],"denied":true}
+                {"spec":"lib.*","candidates":["lib/*"],"blocked":[0,1],"denied":true},
+                {"spec":"other","candidates":["other"],"blocked":[],"denied":false},
+                {"spec":"../bad","candidates":["bad"],"blocked":[],"denied":true}
             ]))
         );
         rule["allowed"] = json!(["[ab]"]);
