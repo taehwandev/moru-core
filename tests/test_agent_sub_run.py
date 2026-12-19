@@ -1126,6 +1126,14 @@ class SubRunTests(unittest.TestCase):
         self._finished_sub_run()
         self.assertEqual("pending", sub.request_followup(self.project, "hqrun-a", "x", wait_seconds=0)["state"])
 
+    def test_followup_on_an_over_budget_run_only_warns(self):
+        self.inbox_item()
+        folder = self._finished_sub_run(budgetState="exceeded")
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            result = sub.request_followup(self.project, "hqrun-a", "x", wait_seconds=0)
+        self.assertIn("over its usage budget", err.getvalue())
+        self.assertNotIn("usageBudget", json.loads((folder / f"{result['reqId']}.json").read_text()))
+
     def test_followup_reports_moru_controls_refusal(self):
         self.inbox_item()
         folder = self._finished_sub_run()

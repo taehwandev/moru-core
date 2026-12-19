@@ -120,6 +120,11 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   and `inbox-done` keep treating it as one run. Start fresh only for a
   different part, a different runtime, or when `followup` is refused because
   the session is closed; then say why in the new brief.
+  A `warning` or `exceeded` usage budget is not a signal to switch sessions:
+  for the same goal use `followup` (add `--budget TOKENS[:CALLS]` when Moru
+  Control asks for one on an `exceeded` run). Switch only for an independent
+  next step or degraded quality, and hand over the commit hashes, the reason,
+  the approaches that failed, the verification commands and the remaining work.
   When a follow-up arrives with a new inbox ID, use `start --for <NEW_ID>`
   or a recorded handoff for that ticket. `followup --run` retains the original
   inbox ID. An earlier closed ticket keeps its original completion receipt.

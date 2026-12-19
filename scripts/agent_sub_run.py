@@ -286,7 +286,8 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     last = chain[-1]
     state = status.get("state")
     if status.get("budgetState") == "exceeded" and usage_budget is None:
-        raise ValueError("the leader must explicitly set --budget before resuming an over-budget run")
+        print(f"warning: run {last} is over its usage budget; for the same goal keep this follow-up "
+              "(add --budget if Moru Control refuses it)", file=sys.stderr)
     if state not in ("done", "failed", "stopped"):
         raise ValueError(f"run {last} is {state}; wait for it before sending a follow-up")
     if status.get("origin") != "lead_sub":
