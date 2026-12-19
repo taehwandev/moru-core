@@ -73,9 +73,7 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
         let removed = if !text.contains("--gate") {
             json!([])
         } else {
-            doc_removed_option::removed_cli_option(&json!({"text":text}))
-                .map(|mut reply| reply["lines"].take())
-                .unwrap_or(Value::Null)
+            doc_removed_option::option_lines::scan(text).unwrap_or(Value::Null)
         };
         rows.push(Value::Array(vec![
             envelope.take(),

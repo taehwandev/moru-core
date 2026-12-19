@@ -5,40 +5,16 @@
 //! verification: ASCII token boundaries and Python-compatible line numbers.
 use serde_json::{json, Value};
 
+#[path = "workflow_doc_option_lines.rs"]
+pub(super) mod option_lines;
+
 pub(crate) fn removed_cli_option(input: &Value) -> Option<Value> {
-    let text = input.get("text")?.as_str()?;
-    if input.as_object()?.len() != 1 || text.len() > 65536 {
+    if input.as_object()?.len() != 1 {
         return None;
     }
-    // Only the character immediately following the option can require Python's Unicode word table.
-    if text.match_indices("--gate").any(|(start, token)| {
-        text[start + token.len()..]
-            .chars()
-            .next()
-            .is_some_and(|c| !c.is_ascii() && !matches!(c, '\u{85}' | '\u{2028}' | '\u{2029}'))
-    }) {
-        return None;
-    }
-    let normalized = text.replace("\r\n", "\n");
-    let lines: Vec<_> = normalized
-        .split([
-            '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
-        ])
-        .enumerate()
-        .filter_map(|(index, line)| {
-            line.match_indices("--gate")
-                .any(|(start, token)| {
-                    !line
-                        .as_bytes()
-                        .get(start + token.len())
-                        .is_some_and(|next| {
-                            next.is_ascii_alphanumeric() || matches!(*next, b'-' | b'_')
-                        })
-                })
-                .then_some(index + 1)
-        })
-        .collect();
-    Some(json!({"lines": lines}))
+    let mut result = json!({});
+    result["lines"] = option_lines::scan(input.get("text")?.as_str()?)?;
+    Some(result)
 }
 
 #[cfg(test)]
