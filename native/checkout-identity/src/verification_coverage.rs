@@ -117,6 +117,7 @@ impl VerificationCoverage {
     fn coverage<'a>(payload: &'a Value, facts: impl Iterator<Item = &'a Value>) -> Option<Value> {
         let selectors = strings(&payload["selectors"])?;
         let directory = payload["test_directory"].as_str()?;
+        let wanted: HashSet<_> = selectors.iter().copied().collect();
         let mut covered: Vec<(&str, &str)> = Vec::new();
         let mut positions: HashMap<&str, usize> = HashMap::new();
         for fact in facts {
@@ -129,13 +130,11 @@ impl VerificationCoverage {
                     let passed = strings(&fact["passed_ids"])?;
                     let labels = strings(&fact["passed_selectors"])?;
                     let id = fact["id"].as_str()?;
+                    let hits = successful_labels(&wanted, passed.into_iter().chain(labels));
                     for selector in selectors.iter().copied().filter(|selector| {
-                        (requested.is_empty()
-                            || requested.iter().any(|item| descendant(selector, item)))
-                            && passed
-                                .iter()
-                                .chain(&labels)
-                                .any(|item| covers(item, selector))
+                        hits.contains(*selector)
+                            && (requested.is_empty()
+                                || requested.iter().any(|item| descendant(selector, item)))
                     }) {
                         if let Some(&index) = positions.get(selector) {
                             covered[index].1 = id;
@@ -184,6 +183,27 @@ impl VerificationCoverage {
         }
         Some(result)
     }
+}
+
+fn successful_labels<'a>(
+    wanted: &HashSet<&str>,
+    ids: impl Iterator<Item = &'a str>,
+) -> HashSet<&'a str> {
+    let mut hits = HashSet::new();
+    for id in ids {
+        if wanted.contains(id) {
+            hits.insert(id);
+        }
+        for (index, _) in id.match_indices('.') {
+            if wanted.contains(&id[..index]) {
+                hits.insert(&id[..index]);
+            }
+            if id[..index].ends_with("_FailedTest") && wanted.contains(&id[index + 1..]) {
+                hits.insert(&id[index + 1..]);
+            }
+        }
+    }
+    hits
 }
 
 fn affected_selectors<'a>(fact: &'a Value, requested: Vec<&'a str>) -> Option<Vec<&'a str>> {
@@ -235,6 +255,16 @@ fn identifier(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_success_matches_literal_prefix_and_failed_loader_suffix() {
+        let ids = ["한.글.case", "loader._FailedTest.a.b"];
+        let wanted = HashSet::from(["한", "한.글", "글", "a", "a.b", "b", "loader"]);
+        let hits = successful_labels(&wanted, ids.into_iter());
+        for label in wanted {
+            assert_eq!(hits.contains(label), ids.iter().any(|id| covers(id, label)));
+        }
+    }
 
     fn observation(id: &str, selector: &str, pending: bool) -> Value {
         json!({

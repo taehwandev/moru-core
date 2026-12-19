@@ -223,6 +223,16 @@ class ExecutionReceiptTests(unittest.TestCase):
                 self.assertEqual({'b': fact['id']}, covered_executions([fact, failed], ['a', 'b'], 'tests'))
                 self.assertEqual({}, covered_executions([fact, None], ['a', 'b'], 'tests'))
 
+    def test_indexed_success_matches_direct_coverage_for_unicode_and_loader_ids(self):
+        from agent_verification_receipts import _matched_success_labels, _selection_covers
+
+        candidates = {'한', '한.글', '글', 'a', 'a.b', 'b', 'loader', 'case.a'}
+        ids = ['한.글.case', 'loader._FailedTest.a.b']
+        for chosen in ([], ['한'], ['a', 'case'], ['case.a.test']):
+            fact = dict(passed_ids=ids, passed_selectors=['case.a'], selectors=chosen)
+            expected = {label for label in candidates if _selection_covers(fact, label, ids + ['case.a'])}
+            self.assertEqual(expected, _matched_success_labels(candidates, fact))
+
     def test_coverage_order_tracks_first_success_after_last_failure(self):
         from agent_verification_receipts import _selection_verdict, covered_executions
 

@@ -392,18 +392,40 @@ def _selection_verdict(facts, selectors, directory):
     return _coverage_verdict(_local_coverage(paired, selectors, directory), selectors)
 
 
+def _matched_success_labels(candidates, fact):
+    ids = fact['passed_ids'] + fact['passed_selectors']
+    if len(candidates) <= 3:
+        return {label for label in candidates if _selection_covers(fact, label, ids)}
+    matched = set()
+    for test_id in ids:
+        if test_id in candidates:
+            matched.add(test_id)
+        end = test_id.find('.')
+        while end >= 0:
+            prefix = test_id[:end]
+            if prefix in candidates:
+                matched.add(prefix)
+            if prefix.endswith('_FailedTest') and test_id[end + 1:] in candidates:
+                matched.add(test_id[end + 1:])
+            end = test_id.find('.', end + 1)
+    chosen = fact['selectors']
+    if not chosen:
+        return matched
+    return {label for label in matched if any(label == name or label.startswith(name + '.') for name in chosen)}
+
+
 def _bound_coverage(pairs, facts, selectors, directory):
     """Confirm both claimed and omitted proofs at each selector’s latest decision."""
     if not isinstance(pairs, list):
         return None
+    pending = set(selectors)
     covered = {}
     for pair in pairs:
         if (not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str)
-                or pair[0] not in selectors or pair[0] in covered or not isinstance(pair[1], str)
+                or pair[0] not in pending or pair[0] in covered or not isinstance(pair[1], str)
                 or not _ID.fullmatch(pair[1])):
             return None
         covered[pair[0]] = pair[1]
-    pending = set(selectors)
     # Updating a proof replaces its ID without moving its insertion slot.
     # Walk back to each selector's last failure to bind the original slot.
     tracking = set(covered) if len(covered) > 1 else set()
@@ -421,8 +443,7 @@ def _bound_coverage(pairs, facts, selectors, directory):
             pending.difference_update(failed)
             tracking.difference_update(failed)
             continue
-        ids = fact['passed_ids'] + fact['passed_selectors']
-        matched = {label for label in candidates if _selection_covers(fact, label, ids)}
+        matched = _matched_success_labels(candidates, fact)
         if any(covered.get(label) != fact['id'] for label in matched.intersection(pending)):
             return None
         pending.difference_update(matched)
