@@ -296,3 +296,23 @@ fn streamed_observations_keep_unicode_counts_and_decline_late_invalid_rows() {
     request["observations"][1][2] = json!([C, C]);
     assert!(ExperienceMetrics::evaluate(&request).is_none());
 }
+
+#[test]
+fn owned_preparation_preserves_body_storage_and_rejects_invalid_offsets() {
+    let mut request = batch();
+    request["records"][0]["review_in_days"] = json!(1);
+    let input = json!({"today": request["today"], "records": request["records"]});
+    let expected = ExperienceRecords::evaluate(&input).unwrap();
+    let body = request["records"][0]["body"].as_str().unwrap().as_ptr();
+    ExperienceRecords::prepare_rows(request["records"].as_array_mut().unwrap(), "2024-02-29")
+        .unwrap();
+    assert_eq!(request["records"], expected["records"]);
+    assert_eq!(
+        request["records"][0]["body"].as_str().unwrap().as_ptr(),
+        body
+    );
+    assert_eq!(input["records"][0]["review_in_days"], 1);
+    let mut invalid = batch();
+    invalid["records"][1]["review_in_days"] = json!(false);
+    assert!(ExperienceCli::evaluate(invalid).is_none());
+}
