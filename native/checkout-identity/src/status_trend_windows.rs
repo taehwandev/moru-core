@@ -68,9 +68,11 @@ impl TrendWindows {
             .get("sessions")?
             .as_array()?
             .iter()
-            .map(|session| Self::session(session, month))
+            .map(|session| Self::session(session, month).map(Value::Array))
             .collect::<Option<Vec<_>>>()?;
-        Some(json!({"windows": windows}))
+        let mut result = json!({});
+        result["windows"] = Value::Array(windows);
+        Some(result)
     }
 
     fn session(session: &Value, month: &str) -> Option<Vec<Value>> {
@@ -101,6 +103,9 @@ impl TrendWindows {
         {
             return None;
         }
+        // Each window ends at or before the next start. Skip gaps but leave
+        // events on the exclusive end available to the following window.
+        let mut cursor = 0;
         runs.iter()
             .enumerate()
             .map(|(index, run)| {
@@ -111,9 +116,14 @@ impl TrendWindows {
                 if run.start >= end {
                     return Self::metrics(&[]);
                 }
-                let first = events.partition_point(|event| event.stamp < run.start);
-                let last = events.partition_point(|event| event.stamp < end);
-                Self::metrics(&events[first..last])
+                while cursor < events.len() && events[cursor].stamp < run.start {
+                    cursor += 1;
+                }
+                let first = cursor;
+                while cursor < events.len() && events[cursor].stamp < end {
+                    cursor += 1;
+                }
+                Self::metrics(&events[first..cursor])
             })
             .collect()
     }
@@ -153,6 +163,22 @@ impl TrendWindows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaps_and_duplicate_boundary_events_are_counted_once() {
+        let runs = [("10", "12"), ("15", ""), ("20", ""), ("20", "22")];
+        let mut events = ["09", "10", "12", "14", "15", "20", "20", "22"]
+            .map(|stamp| json!([stamp, "m", 1.0, 1, 0]));
+        let rows = TrendWindows::bind_session(runs.into_iter(), &events, "").unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row["turns"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            vec![1, 1, 0, 2]
+        );
+        events.swap(0, 7);
+        assert!(TrendWindows::bind_session(runs.into_iter(), &events, "").is_none());
+    }
 
     #[test]
     fn borrowed_windows_match_probe_and_reject_reversed_inputs() {

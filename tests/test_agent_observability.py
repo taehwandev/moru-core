@@ -125,6 +125,15 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
         self.assertEqual(0, result[0]["turns"])
         self.assertEqual(0, result[0]["weighted_tokens"])
 
+    def test_adjacent_windows_skip_gaps_and_keep_duplicate_boundary_events(self):
+        from agent_observability import _trend_window_reference
+
+        events = [(stamp, "m", 1.0, 1, 0) for stamp in ("09", "10", "12", "14", "15", "20", "20", "22")]
+        windows = [("10", "12"), ("15", "20"), ("20", "20"), ("20", "22")]
+        self.assertEqual([1, 1, 0, 2], [
+            _trend_window_reference(events, start, end)["turns"] for start, end in windows
+        ])
+
     def test_session_windows_exclude_equal_starts_and_settlement(self):
         from agent_observability import _trend_window_reference
 
