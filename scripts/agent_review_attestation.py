@@ -272,8 +272,6 @@ def _attestation_failures(
     if failures:
         return failures
 
-    failures.extend(_ledger_binding_failures(record, ledger_fields, ledger_source))
-
     try:
         project = project.resolve()
         rules = rules.resolve()
@@ -304,17 +302,15 @@ def _attestation_failures(
         )
         preflight = read_json_object(evidence_path)
     except (OSError, RuntimeError, TypeError, ValueError):
+        failures.extend(_ledger_binding_failures(record, ledger_fields, ledger_source))
         return failures + ["review hook attestation current binding cannot be verified"]
 
-    if record["preflight_evidence"] != {
-        "path": expected_path,
-        "sha256": current_evidence["sha256"],
-    }:
-        failures.append("review hook attestation preflight binding is stale or foreign")
-    if record["route_fingerprint"] != route_fingerprint(route):
-        failures.append("review hook attestation route binding is stale or foreign")
-    if record["agent_run_id"] != str(preflight.get("agent_run_id") or ""):
-        failures.append("review hook attestation run binding is stale or foreign")
+    current = {
+        "preflight_evidence": {"path": expected_path, "sha256": current_evidence["sha256"]},
+        "route_fingerprint": route_fingerprint(route),
+        "agent_run_id": str(preflight.get("agent_run_id") or ""),
+    }
+    failures.extend(_ledger_binding_failures(record, ledger_fields, ledger_source, current=current))
     failures.extend(_current_subject_failures(project, record))
     try:
         same_project_inputs = bool(record.get("project_inputs")) and scoped_review_digest(
@@ -539,7 +535,8 @@ def _is_git_sha(value: str) -> bool:
 
 
 def _ledger_binding_failures(
-    record: dict[str, Any], ledger_fields: dict[str, str], ledger_source: str,
+    record: dict[str, Any], ledger_fields: dict[str, str], ledger_source: str, *,
+    current: dict[str, Any] | None = None,
 ) -> list[str]:
     fields = ReviewAttestation.ledger_fields(record)
     messages = [
@@ -547,23 +544,31 @@ def _ledger_binding_failures(
         "review hook ledger source is not the review hook",
         *(f"review hook attestation {field} does not match the ledger" for field in fields),
     ]
+    stale = sum(1 << index for index, (field, value) in enumerate((current or {}).items())
+                if record[field] != value)
+    live_failures = [f"review hook attestation {label} binding is stale or foreign"
+                     for index, label in enumerate(("preflight", "route", "run")) if stale & (1 << index)]
     if NativeProbe.available():
         result = NativeProbe.request("--completion-probe", "review-attestation-binding", {
             "canonical": _attestation_bytes(record).decode("ascii"),
             "attestation_id": record["attestation_id"],
             "ledger_source": ledger_source,
             "ledger": [ledger_fields.get(field) for field in fields],
+            **({"current": current} if current is not None else {}),
         })
-        if result is not None and set(result) == {"mismatches"}:
+        if (current is not None and type(result) is dict and set(result) == {"mismatches", "stale"}
+                and type(result["stale"]) is int and result["stale"] == stale):
+            result = {"mismatches": result["mismatches"]}
+        if type(result) is dict and set(result) == {"mismatches"}:
             mask = result["mismatches"]
             if type(mask) is int and 0 <= mask < 1 << len(messages):
-                return [message for index, message in enumerate(messages) if mask & (1 << index)]
+                return [message for index, message in enumerate(messages) if mask & (1 << index)] + live_failures
     mismatches = [
         record["attestation_id"] != _attestation_id(record),
         ledger_source != "review",
         *(ledger_fields.get(field) != expected for field, expected in fields.items()),
     ]
-    return [message for message, mismatch in zip(messages, mismatches) if mismatch]
+    return [message for message, mismatch in zip(messages, mismatches) if mismatch] + live_failures
 
 
 def _attestation_id(payload: dict[str, Any]) -> str:

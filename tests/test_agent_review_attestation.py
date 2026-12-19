@@ -73,9 +73,23 @@ class ReviewAttestationTests(unittest.TestCase):
                                   failures({}))
             native.request.return_value = {"mismatches": 1}
             self.assertEqual(["review hook attestation integrity does not match"], failures(fields))
-            native.request.return_value = {"mismatches": 0}
+            native.request.return_value = {"mismatches": 0, "stale": 0}
+            self.assertEqual([], failures(fields))
+            current = native.request.call_args.args[2]["current"]
+            self.assertEqual(record["preflight_evidence"], current["preflight_evidence"])
+            self.assertEqual(record["agent_run_id"], current["agent_run_id"])
+            self.assertEqual(record["route_fingerprint"], current["route_fingerprint"])
             self.evidence_path.write_text(self.evidence_path.read_text() + " ")
             self.assertIn("review hook attestation preflight binding is stale or foreign", failures(fields))
+
+            for stale in (1, True, 8, None):
+                native.request.return_value = {"mismatches": 0, "stale": stale}
+                self.assertIn("review hook attestation preflight binding is stale or foreign", failures(fields))
+            native.request.return_value = {"mismatches": 2}
+            with patch("agent_review_attestation.git_states_for_paths", side_effect=OSError):
+                self.assertEqual(["review hook ledger source is not the review hook",
+                                  "review hook attestation current binding cannot be verified"],
+                                 failures(fields, "foreign"))
 
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()

@@ -46,7 +46,20 @@ pub(crate) fn probe(payload: &Value) -> Option<Value> {
             mismatches |= 1 << (index + 2);
         }
     }
-    Some(json!({"mismatches": mismatches}))
+    let mut result = json!({"mismatches": mismatches});
+    if let Some(current) = payload.get("current") {
+        let mut stale = 0u8;
+        for (index, field) in ["preflight_evidence", "route_fingerprint", "agent_run_id"]
+            .iter()
+            .enumerate()
+        {
+            if record.get(*field)? != current.get(*field)? {
+                stale |= 1 << index;
+            }
+        }
+        result["stale"] = json!(stale);
+    }
+    Some(result)
 }
 
 #[cfg(test)]
