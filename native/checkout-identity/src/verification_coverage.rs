@@ -111,26 +111,20 @@ impl VerificationCoverage {
     pub(super) fn collect(payload: &Value) -> Option<Value> {
         let facts = payload["facts"].as_array()?;
         let start = facts.iter().rposition(Value::is_null).map_or(0, |i| i + 1);
-        let mut result = Self::coverage(payload, facts[start..].iter())?;
-        if let Some(batch) = payload.get("batch") {
-            let covered = result["coverage"]
-                .as_array()?
-                .iter()
-                .map(|pair| pair[0].as_str())
-                .collect::<Option<Vec<_>>>()?;
-            let mut request = json!({
-                "selectors": payload.get("selectors")?,
-                "covered": covered,
-                "commands": batch.get("commands")?,
-            });
-            if let Some(advice) = batch.get("advice") {
-                request["advice"] = advice.clone();
-            }
-            if let Some(plan) = super::active_verify_batch::plan(&request) {
-                result["batch"] = plan;
-            }
+        Self::coverage(payload, facts[start..].iter())
+    }
+
+    fn pending_plan(payload: &Value, covered: &[(&str, &str)]) -> Option<Value> {
+        let batch = payload.get("batch")?;
+        let mut request = json!({
+            "selectors": payload.get("selectors")?,
+            "covered": covered.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
+            "commands": batch.get("commands")?,
+        });
+        if let Some(advice) = batch.get("advice") {
+            request["advice"] = advice.clone();
         }
-        Some(result)
+        super::active_verify_batch::plan(&request)
     }
 
     fn coverage<'a>(payload: &'a Value, facts: impl Iterator<Item = &'a Value>) -> Option<Value> {
@@ -178,6 +172,9 @@ impl VerificationCoverage {
             }
         }
         let mut result = json!({"coverage": covered});
+        if let Some(plan) = Self::pending_plan(payload, &covered) {
+            result["batch"] = plan;
+        }
         if payload.get("include_verdict") == Some(&Value::Bool(true)) {
             let missing: Vec<_> = selectors
                 .into_iter()

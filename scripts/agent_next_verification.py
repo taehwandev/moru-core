@@ -331,15 +331,18 @@ def reconcile_verify_batches(verification, *, project, rules, evidence_path, lau
     from agent_verification_receipts import ExecutionReceipts, covered_execution_plan
     reader = ExecutionReceipts(project, rules)
     tests_dir = str(Path(project).resolve() / 'tests')
+    # Pairing drops starts only when a terminal row in the same directory exists.
     if not any(fact is not None and fact['test_directory'] == tests_dir
-               for fact in reader.history(evidence_path, live=False)):
+               for fact in reader.history(evidence_path, live=False, admitted_newest=True)):
         return False  # Existing manually recorded checks retain their own scope.
     commands = verification['suggested_commands']
     context = None if launcher is None else {
         "launcher": launcher, "project": str(project), "rules": str(rules), "evidence_path": str(evidence_path),
     }
     batch = {"commands": commands, **({"advice": context} if context is not None else {})}
-    covered, prepared = covered_execution_plan(reader.history(evidence_path), selectors, tests_dir, batch)
+    covered, prepared = covered_execution_plan(
+        reader.history(evidence_path, admitted_newest=True), selectors, tests_dir, batch, admitted_newest=True,
+    )
     plan = _pending_batches(selectors, covered, commands, context, prepared)
     if plan is None:
         pending = [selector for selector in selectors if selector not in covered]

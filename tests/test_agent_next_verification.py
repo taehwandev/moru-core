@@ -186,9 +186,11 @@ class AgentNextVerificationTests(unittest.TestCase):
         with patch("agent_verification_receipts.ExecutionReceipts") as reader, patch.object(
                 next_ver.NativeProbe, "available", return_value=True), patch.object(
                 next_ver.NativeProbe, "request") as probe:
-            reader.return_value.history.return_value = [dict(
-                test_directory=str(self.project / "tests"), id="a" * 32, successful=True,
-                selectors=["t0"], passed_ids=["t0.case"], passed_selectors=[])]
+            terminal = dict(test_directory=str(self.project / "tests"), id="a" * 32, successful=True,
+                            selectors=["t0"], passed_ids=["t0.case"], passed_selectors=[],
+                            pending=False, inputs_sha256="x", pattern="t0")
+            start = dict(terminal, successful=False, pending=True, failed_ids=[], ids_complete=False)
+            reader.return_value.history.return_value = [terminal, start]
             for response in (advice, dict(advice, verify_command="wrong"), dict(advice, suggested_commands=[])):
                 probe.reset_mock()
                 probe.return_value = dict(coverage=[["t0", "a" * 32]], batch=dict(plan, advice=response))
@@ -197,8 +199,16 @@ class AgentNextVerificationTests(unittest.TestCase):
                 self.assertEqual(command, state["verify_command"])
                 self.assertEqual(["keep", command], state["suggested_commands"])
                 self.assertEqual(1, probe.call_count)
-                self.assertEqual("verification-coverage", probe.call_args.args[1])
+                self.assertEqual("verification-receipt-selection", probe.call_args.args[1])
+                self.assertEqual([terminal, start], probe.call_args.args[2]["facts"])
                 self.assertEqual("local tool", probe.call_args.args[2]["batch"]["advice"]["launcher"])
+
+            from agent_verification_receipts import covered_execution_plan
+            for facts, expected in (([terminal, start], {"t0": terminal["id"]}),
+                                    ([start, terminal], {}), ([None, terminal], {})):
+                probe.return_value = {"coverage": [["t0", "b" * 32]], "batch": plan}
+                self.assertEqual(covered_execution_plan(
+                    facts, selectors, terminal["test_directory"], {}, admitted_newest=True), (expected, None))
 
     def test_verify_advice_and_command_dispatch_native_and_reject_malformed(self) -> None:
         evidence = self.project / ".moru" / "preflight.json"

@@ -256,19 +256,24 @@ def covered_executions(facts, selectors, test_directory):
     return covered_execution_plan(facts, selectors, test_directory, None)[0]
 
 
-def covered_execution_plan(facts, selectors, test_directory, batch):
-    """Accept an optional pending plan only alongside validated live coverage."""
+def covered_execution_plan(facts, selectors, test_directory, batch, *, admitted_newest=False):
+    """Pair newest-first admissions, or consume an already paired oldest-first history."""
     if NativeProbe.available():
-        facts = list(facts)
+        if not isinstance(facts, list):
+            facts = list(facts)
         request = {'facts': facts, 'selectors': selectors, 'test_directory': test_directory}
         if batch is not None:
             request['batch'] = batch
-        result = NativeProbe.request('--completion-probe', 'verification-coverage', request)
+        operation = 'verification-receipt-selection' if admitted_newest else 'verification-coverage'
+        result = NativeProbe.request('--completion-probe', operation, request)
         if isinstance(result, dict) and (set(result) == {'coverage'}
                 or batch is not None and set(result) == {'coverage', 'batch'}):
-            covered = _bound_coverage(result['coverage'], reversed(facts), selectors, test_directory)
+            newest = (fact for _, fact in _newest_first(enumerate(facts))) if admitted_newest else reversed(facts)
+            covered = _bound_coverage(result['coverage'], newest, selectors, test_directory)
             if covered is not None:
                 return covered, result.get('batch')
+    if admitted_newest:
+        facts = (fact for _, fact in _pair_timeline(enumerate(facts)))
     return _local_coverage(facts, selectors, test_directory), None
 
 
@@ -586,12 +591,14 @@ class ExecutionReceipts:
         except (OSError, ValueError, TypeError, KeyError, RuntimeError, RecursionError):
             return {'ok': False, 'reason': 'invalid_execution_evidence'}
 
-    def history(self, evidence, *, live=True):
+    def history(self, evidence, *, live=True, admitted_newest=False):
         try:
             preflight, rows, reuse = self._load(evidence)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             return []
         tests = [row for row in rows if row.get('gate') == 'tests']
+        if admitted_newest:
+            return [fact for _, fact in _admitted_facts(tests, preflight, reuse, live=live)]
         return [fact for _, fact in _timeline(tests, preflight, reuse, live=live)]
 
     def inspect_selection(self, evidence, *, selectors, test_directory):
