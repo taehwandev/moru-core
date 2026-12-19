@@ -137,7 +137,7 @@ def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
     if (type(defaults) is list and 0 < len(defaults) <= 60 and len(defaults) + len(tokens) > 60
             and len(tokens) <= 4096 and NativeProbe.available()
             and all(type(v) is str and re.fullmatch(r"[0-9.]{1,32}", v) for v in defaults)
-            and all(v.isascii() and len(v) <= 32 for v in tokens)):
+            and all(len(v) <= 32 for v in tokens)):
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
             "defaults": defaults, "tokens": tokens,
         })

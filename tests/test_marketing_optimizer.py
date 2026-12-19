@@ -127,7 +127,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     probe.assert_called_once()
             with (patch.object(self.mod.NativeProbe, "available", return_value=True),
                   patch.object(self.mod.NativeProbe, "request") as probe):
-                for text in ("saas 42", body + " ٤٢", body + " " + "9" * 33, "saas " + "1 " * 4097):
+                for text in ("saas 42", body + " " + "9" * 33, "saas " + "1 " * 4097):
                     readme.write_text(text, encoding="utf-8")
                     self.mod.resolve_profile(project=tmp)
                 probe.assert_not_called()
@@ -259,11 +259,22 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
                 probe.assert_called_once()
 
-    def test_optimize_claims_use_python_for_unicode_and_over_limit_batches(self):
+    def test_unicode_copy_exact_membership_and_bad_reply(self):
+        variants = [{"headline": "٤٢ ١,٢٣٤ 42", "cta": "Go"}]
+        allowed = ["١٢٣٤", "42"]
+        expected = [self.mod.validate_copy_variant(variants[0], allowed)]
+        for reply in ({"rejected": [[0]]}, {"rejected": [[False]]}, ["rejected"]):
+            with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
+                self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
+                probe.assert_called_once()
+
+    def test_optimize_claims_defer_legacy_unicode_and_over_limit_batches(self):
         prof = self.mod.resolve_profile(archetype="saas", benefit="Grow ٤٢")
-        with patch.object(self.mod.NativeProbe, "request") as probe:
+        with patch.object(self.mod.NativeProbe, "request", return_value=None) as probe:
             result = self.mod.generate_candidate_variants(prof, "headline", "example-model")
             self.assertIn("unverified_number:٤٢", result["results"][0]["issues"])
+            probe.assert_called_once()
+            probe.reset_mock()
             prof["benefit"] = " ".join(["42"] * 65)
             result = self.mod.generate_candidate_variants(prof, "headline", "example-model")
             self.assertEqual(result["results"][0]["issues"], ["unverified_number:42"] * 65)

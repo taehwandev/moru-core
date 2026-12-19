@@ -188,7 +188,7 @@ def _copy_variant_evidence(variant: Dict[str, str]) -> Tuple[List[str], List[str
 
 
 def _is_bounded_number(value: Any) -> bool:
-    return type(value) is str and 0 < len(value) <= 32 and all(char in "0123456789." for char in value)
+    return type(value) is str and 0 < len(value) <= 32 and all(char.isdecimal() or char == "." for char in value)
 
 
 def _validate_copy_batch(variants, allowed_numbers):
@@ -208,14 +208,14 @@ def _validate_copy_batch(variants, allowed_numbers):
     evidence = [_copy_variant_evidence(variant) for variant in variants]
     claims = [numbers for _, numbers in evidence]
     rejected = None
-    # Only ASCII numeric tokens from the extraction regex cross the boundary.
+    # Only numeric tokens from the extraction regex cross the boundary.
     if any(claims) and all(
-        len(row) <= 64 and all(n.isascii() and len(n) <= 32 for n in row) for row in claims
+        len(row) <= 64 and all(len(n) <= 32 for n in row) for row in claims
     ):
         reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", {
             "claims": claims, "verified": list(allowed_numbers),
         })
-        if reply is not None and set(reply) == {"rejected"}:
+        if type(reply) is dict and set(reply) == {"rejected"}:
             rows = reply["rejected"]
             if type(rows) is list and len(rows) == len(claims) and all(
                 type(row) is list
