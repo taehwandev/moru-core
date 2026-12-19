@@ -222,6 +222,16 @@ class GrokStatuslineTests(unittest.TestCase):
             with patch("time.time", return_value=time + 0.1):
                 self.assertNotIn("!7d ", grok_statusline.render(self.payload()))
 
+    def test_sparse_local_segments_have_no_empty_separators(self):
+        for data, expected in (
+            ({}, ""),
+            ({"cwd": "here", "cost": {"total_cost_usd": 0.005}}, "here · $0.01"),
+            ({"context_window": {"session_output_tokens": 1500000}}, "1.5M tok"),
+            ({"model": "m", "cost": {"total_cost_usd": 0.004},
+              "context_window": {"session_input_tokens": 1500}}, "m · 2k tok"),
+        ):
+            self.assertEqual(expected, grok_statusline.render(json.dumps(data)))
+
     def test_local_plan_unicode_labels(self):
         rows = [{"name": "가나다라마바사아자", "percent": 10}, {"name": "가나다라마바사아!", "percent": 20},
                 {"name": "남은_WEEK", "percent": 90}]

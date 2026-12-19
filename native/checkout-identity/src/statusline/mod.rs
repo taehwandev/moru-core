@@ -36,20 +36,22 @@ impl Renderer {
         let Value::Object(root) = root else {
             return Some(String::new());
         };
-        let mut line = ModelName::resolve(&root)?;
-        for segment in [
+        Some(Self::compose([
+            ModelName::resolve(&root)?,
             Location::resolve(&root, home, color)?,
             Quota::render(&root, color)?,
-        ] {
-            if line.is_empty() {
-                line = segment;
-            } else if !segment.is_empty() {
-                line.reserve(" · ".len() + segment.len());
-                line.push_str(" · ");
-                line.push_str(&segment);
-            }
+        ]))
+    }
+
+    fn compose<const N: usize>(parts: [String; N]) -> String {
+        let mut visible = parts.into_iter().filter(|part| !part.is_empty());
+        let mut line = visible.next().unwrap_or_default();
+        for part in visible {
+            line.reserve(" · ".len() + part.len());
+            line.push_str(" · ");
+            line.push_str(&part);
         }
-        Some(line)
+        line
     }
 
     pub(crate) fn strip(text: &str) -> &str {

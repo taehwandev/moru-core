@@ -69,19 +69,12 @@ impl GrokStatusline {
         {
             return None;
         }
-        let parts = [
+        Some(super::Renderer::compose([
             ModelName::resolve(&root)?,
             Location::resolve(&root, home, color)?,
             Self::context(&root, color)?,
             Self::session(&root, usage)?,
-        ];
-        Some(
-            parts
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · "),
-        )
+        ]))
     }
 
     fn context(root: &Map, color: bool) -> Option<String> {
@@ -125,21 +118,26 @@ impl GrokStatusline {
         if !tokens.is_finite() {
             return None;
         }
-        let mut parts = Vec::new();
+        use std::fmt::Write;
+        let mut text = String::new();
         if let Some(cost) = cost.filter(|value| *value >= 0.005) {
-            parts.push(format!("${cost:.2}"));
+            write!(text, "${cost:.2}").ok()?;
         }
         if tokens != 0.0 {
-            let amount = if tokens >= 1_000_000.0 {
-                format!("{:.1}M", tokens / 1_000_000.0)
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            if tokens >= 1_000_000.0 {
+                write!(text, "{:.1}M", tokens / 1_000_000.0).ok()?;
             } else if tokens >= 1_000.0 {
-                format!("{}k", Self::rounded(tokens / 1_000.0)?)
+                text.push_str(&Self::rounded(tokens / 1_000.0)?);
+                text.push('k');
             } else {
-                Self::rounded(tokens)?
-            };
-            parts.push(format!("{amount} tok"));
+                text.push_str(&Self::rounded(tokens)?);
+            }
+            text.push_str(" tok");
         }
-        Some(parts.join(" "))
+        Some(text)
     }
 
     fn number(container: Option<&Value>, key: &str) -> Option<Option<f64>> {
@@ -193,6 +191,26 @@ mod tests {
         assert_eq!(
             GrokStatusline::plan(invalid, 0.0, false).as_deref(),
             Some("")
+        );
+    }
+
+    #[test]
+    fn sparse_segments_have_no_empty_separator_or_session_padding() {
+        let line = |text| GrokStatusline::render(text, "", false, |_| None).unwrap();
+        assert_eq!(line("{}"), "");
+        assert_eq!(
+            line(r#"{"cwd":"here","cost":{"total_cost_usd":0.005}}"#),
+            "here · $0.01"
+        );
+        assert_eq!(
+            line(r#"{"context_window":{"session_output_tokens":1500000}}"#),
+            "1.5M tok"
+        );
+        assert_eq!(
+            line(
+                r#"{"model":"m","cost":{"total_cost_usd":0.004},"context_window":{"session_input_tokens":1500}}"#
+            ),
+            "m · 2k tok"
         );
     }
 
