@@ -44,6 +44,9 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
     if let Some(edges) = edges {
         if let Some(mut cycles) = super::doc_node_cycles::validate(&json!({"edges":edges})) {
             result["cycles"] = cycles["cycles"].take();
+            if let Some(order) = cycles.get_mut("postorder") {
+                result["postorder"] = order.take();
+            }
         }
     }
     Some(result)

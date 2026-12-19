@@ -230,7 +230,8 @@ def _node_diagnostics(nodes, referenced, contracts, edges):
         reply = NativeProbe.request("--workflow-query-probe", "guidance-node-orphans", payload)
         if (type(reply) is dict and reply.get("orphans") == orphans and reply.get("masks") == masks
                 and all(type(i) is int for i in reply["orphans"] + reply["masks"])):
-            return set(reply["orphans"]), reply["masks"], reply.get("cycles")
+            graph = {key: reply[key] for key in ("cycles", "postorder") if key in reply}
+            return set(reply["orphans"]), reply["masks"], graph or None
     return set(orphans), masks, None
 
 
@@ -300,15 +301,27 @@ def _node_contract_failures(doc, contract, mask, resolve) -> list[str]:
     return failures
 
 
+def _valid_postorder(edges, order):
+    if (type(order) is not list or len(order) != len(edges)
+            or not all(type(node) is str for node in order) or set(order) != set(edges)):
+        return False
+    positions = {node: i for i, node in enumerate(order)}
+    return all(positions[target] < positions[source]
+               for source, targets in edges.items() for target in targets if target in positions)
+
+
 def _cycle_failures(edges: dict[str, list[str]], prepared) -> list[str]:
     """Report each `requires`/`refines` cycle once, by its smallest member."""
 
     if 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
-        reply = ({"cycles": prepared} if prepared is not None else
+        reply = (prepared if prepared is not None else
                  NativeProbe.request("--workflow-query-probe", "guidance-node-cycles", {"edges": edges}))
-        if reply is not None and set(reply) == {"cycles"}:
+        if (type(reply) is dict and reply.get("cycles") == []
+                and _valid_postorder(edges, reply.get("postorder"))):
+            return []
+        if type(reply) is dict and set(reply) == {"cycles"}:
             cycles = reply["cycles"]
-            if isinstance(cycles, list) and len(cycles) <= 4096 and all(
+            if isinstance(cycles, list) and 0 < len(cycles) <= 4096 and all(
                 isinstance(cycle, list) and 1 <= len(cycle) <= len(edges)
                 and all(type(node) is str and node in edges for node in cycle)
                 and len(set(cycle)) == len(cycle) and cycle[0] == min(cycle)

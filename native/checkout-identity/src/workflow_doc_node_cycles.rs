@@ -33,6 +33,9 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
             walk.visit(node, &edges);
         }
     }
+    if walk.cycles.is_empty() {
+        return Some(json!({"cycles": [], "postorder": walk.postorder}));
+    }
     Some(json!({"cycles": walk.cycles}))
 }
 
@@ -42,6 +45,7 @@ struct Walk<'a> {
     stack: Vec<&'a str>,
     reported: HashSet<Vec<&'a str>>,
     cycles: Vec<Vec<&'a str>>,
+    postorder: Vec<&'a str>,
 }
 
 impl<'a> Walk<'a> {
@@ -56,6 +60,9 @@ impl<'a> Walk<'a> {
                     None => self.visit(target, edges),
                 }
             }
+        }
+        if edges.contains_key(node) {
+            self.postorder.push(node);
         }
         self.stack.pop();
         self.state.insert(node, false);
@@ -75,5 +82,23 @@ impl<'a> Walk<'a> {
             }
             self.cycles.push(cycle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sources_follow_dependencies_once_and_exclude_leaf_only_targets() {
+        let graph = json!({"edges":{"a":["b","b","leaf"],"b":["c"],"c":[]}});
+        assert_eq!(
+            validate(&graph),
+            Some(json!({"cycles":[],"postorder":["c","b","a"]}))
+        );
+        assert_eq!(
+            validate(&json!({"edges":{"a":["a"]}})),
+            Some(json!({"cycles":[["a"]]}))
+        );
     }
 }

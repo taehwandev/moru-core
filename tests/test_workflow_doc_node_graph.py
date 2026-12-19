@@ -208,6 +208,17 @@ class NodeValidationTest(unittest.TestCase):
                 path.write_text(text, encoding="utf-8")
             return node_graph_failures(root, files, entries)
 
+    def test_empty_cycle_result_requires_a_complete_dependency_order(self):
+        from workflow_doc_node_rules import _cycle_failures, _valid_postorder
+        edges = {"a": ["b", "leaf"], "b": ["c", "c"], "c": []}
+        self.assertTrue(_valid_postorder(edges, ["c", "b", "a"]))
+        for order in (None, ["a", "b", "c"], ["c", "b"], ["c", "b", "b"], [[], "b", "a"]):
+            self.assertFalse(_valid_postorder(edges, order))
+        edges["c"].append("a")
+        for reply in ({"cycles": []}, {"cycles": [], "postorder": ["c", "b", "a"]}):
+            self.assertEqual(["frontmatter dependency cycle: a -> b -> c -> a"],
+                             _cycle_failures(edges, reply))
+
     def test_combined_node_contract_orphans_and_cycles(self):
         a, b, c = [f"kmp/nodes/{name}.md" for name in "abc"]
         files = {a: _node(requires=b), b: _node(refines=a), c: _node(use_when="", body="line\n" * 121)}
