@@ -228,6 +228,23 @@ class FigmaHandoffRegressionTests(unittest.TestCase):
         self.assertIn("## Gradient Candidates", markdown)
         self.assertIn("Colors/Primary", markdown)
 
+    def test_variable_shared_paths_respect_requested_modes_cycles_and_missing_targets(self):
+        def alias(key):
+            return {"type": "VARIABLE_ALIAS", "id": key}
+
+        rows = {str(i): {"id": str(i), "valuesByMode": {"a": alias(str(i + 1)), "b": alias("paint")}}
+                for i in range(370)}
+        rows["370"] = {"id": "370", "valuesByMode": {"a": alias("paint")}}
+        rows["paint"] = {"id": "paint", "resolvedType": "COLOR",
+                         "valuesByMode": {"a": {"r": 1, "g": 0, "b": 0}, "b": {"r": 0, "g": 0, "b": 1}}}
+        rows["loop"] = {"id": "loop", "valuesByMode": {"a": alias("loop"), "b": alias("missing")}}
+        result = parse_variables({"meta": {"variables": rows}})["variables"]
+        for item in result[:370]:
+            self.assertEqual(item["valuesByMode"]["a"]["resolvedHex"], "#FF0000")
+            self.assertEqual(item["valuesByMode"]["b"]["resolvedHex"], "#0000FF")
+        for mode in result[-1]["valuesByMode"].values():
+            self.assertNotIn("resolvedHex", mode)
+
     def test_variable_aliases_and_bound_variable_variants_are_resolved(self) -> None:
         variables = {
             "meta": {

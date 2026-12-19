@@ -99,7 +99,8 @@ fn variable(row: &Value) -> Option<Value> {
     ]))
 }
 struct Lookup<'a> {
-    variables: HashMap<String, &'a Value>,
+    variables: HashMap<String, (usize, &'a Value)>,
+    resolved: HashMap<(usize, &'a str), (usize, &'a Value)>,
     collections: HashMap<String, String>,
     defaults: HashMap<String, String>,
     hops: usize,
@@ -108,6 +109,7 @@ impl<'a> Lookup<'a> {
     fn new(vars: &'a [Value], collections: &[Value]) -> Self {
         let mut lookup = Self {
             variables: HashMap::new(),
+            resolved: HashMap::new(),
             collections: HashMap::new(),
             defaults: HashMap::new(),
             hops: 65536,
@@ -123,15 +125,17 @@ impl<'a> Lookup<'a> {
                     .insert(id, PythonJson::string(&c["defaultModeId"]));
             }
         }
-        for v in vars {
+        for (index, v) in vars.iter().enumerate() {
             if PythonJson::truthy(&v["id"]) {
-                lookup.variables.insert(PythonJson::string(&v["id"]), v);
+                lookup
+                    .variables
+                    .insert(PythonJson::string(&v["id"]), (index, v));
             }
         }
         lookup
     }
     fn name(&self, id: &str) -> String {
-        let Some(v) = self.variables.get(id) else {
+        let Some((_, v)) = self.variables.get(id) else {
             return id.into();
         };
         let collection = self
@@ -151,21 +155,28 @@ impl<'a> Lookup<'a> {
             display
         }
     }
-    fn terminal(&mut self, mut id: String, mode: &str) -> Option<Option<&'a Value>> {
+    fn terminal(&mut self, mut id: String, mode: &'a str) -> Option<Option<&'a Value>> {
         let mut seen = HashSet::new();
-        loop {
+        let mut path = Vec::new();
+        let (mut distance, target) = loop {
             self.hops = self.hops.checked_sub(1)?;
-            if !seen.insert(id.clone()) {
+            let Some((index, v)) = self.variables.get(&id).copied() else {
+                return if path.len() < 512 { Some(None) } else { None };
+            };
+            if !seen.insert(index) {
                 return Some(None);
             }
-            // Keep pathological chains on the compatibility path. The shared
-            // hop budget also bounds work across repeated alias resolutions.
-            if seen.len() > 512 {
+            if path.len() == 512 {
                 return None;
             }
-            let Some(v) = self.variables.get(&id).copied() else {
-                return Some(None);
-            };
+            if let Some(&(distance, target)) = self.resolved.get(&(index, mode)) {
+                // A cached suffix still counts against the per-chain depth limit.
+                if path.len() + distance > 512 {
+                    return None;
+                }
+                break (distance, target);
+            }
+            path.push(index);
             let modes = v["valuesByMode"].as_object()?;
             let default = self.defaults.get(&PythonJson::string(&v["collectionId"]));
             let chosen = modes
@@ -181,10 +192,17 @@ impl<'a> Lookup<'a> {
                 return Some(None);
             };
             if !PythonJson::truthy(&value["aliasId"]) {
-                return Some(Some(value));
+                break (0, value);
             }
             id = PythonJson::string(&value["aliasId"]);
+        };
+        // Only complete acyclic paths are reusable. Each inserted entry consumed
+        // a hop and borrows its mode and value from this document.
+        for index in path.into_iter().rev() {
+            distance += 1;
+            self.resolved.insert((index, mode), (distance, target));
         }
+        Some(Some(target))
     }
 }
 pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
@@ -244,4 +262,36 @@ pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
     ]);
     let encoded = PythonJson::render(&output, false, false)?;
     Some(serde_json::json!({"variables_json":encoded}))
+}
+
+#[test]
+fn variable_suffixes_keep_requested_modes_and_depth_limits() {
+    let vars: Vec<_> = (0..513).map(|i| {
+        let mode = if i == 512 { serde_json::json!({"hex":"red"}) }
+                   else { serde_json::json!({"aliasId":(i + 1).to_string()}) };
+        Value::from(serde_json::json!({"id":i.to_string(),"valuesByMode":{"a":mode,"b":{"hex":"blue"}}}))
+    }).collect();
+    let mut lookup = Lookup::new(&vars, &[]);
+    assert_eq!(
+        lookup.terminal("1".into(), "a").unwrap().unwrap()["hex"].as_str(),
+        Some("red")
+    );
+    let remaining = lookup.hops;
+    assert!(lookup.terminal("2".into(), "a").unwrap().is_some());
+    assert_eq!(lookup.hops, remaining - 1);
+    assert!(lookup.terminal("0".into(), "a").is_none());
+    assert_eq!(
+        lookup.terminal("1".into(), "b").unwrap().unwrap()["hex"].as_str(),
+        Some("blue")
+    );
+}
+
+#[test]
+fn variable_cycles_do_not_create_partial_cache_entries() {
+    let vars = [Value::from(
+        serde_json::json!({"id":"x","valuesByMode":{"m":{"aliasId":"x"}}}),
+    )];
+    let mut lookup = Lookup::new(&vars, &[]);
+    assert!(lookup.terminal("x".into(), "m").unwrap().is_none());
+    assert!(lookup.resolved.is_empty());
 }
