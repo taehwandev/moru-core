@@ -89,14 +89,15 @@ def node_graph_failures(
             if target:
                 referenced.add(target)
 
-    orphans = _orphan_nodes(nodes, referenced)
     anatomy.update(_probe_node_anatomy((doc for doc in nodes if doc not in anatomy), texts))
+    contracts = [_node_contract(texts[doc], anatomy.get(doc)) for doc in nodes]
+    orphans, masks, cycles = _node_diagnostics(nodes, referenced, contracts, promoting)
     for i, doc in enumerate(nodes):
-        failures.extend(_node_contract_failures(doc, texts[doc], anatomy.get(doc), resolve))
+        failures.extend(_node_contract_failures(doc, contracts[i], masks[i], resolve))
         if i in orphans:
             failures.append(f"{doc}: orphan node; no route rule or document reaches it")
 
-    failures.extend(_cycle_failures(promoting))
+    failures.extend(_cycle_failures(promoting, cycles))
     return failures
 
 
@@ -213,20 +214,24 @@ def _probe_raw_document_refs(texts, nodes, markdown_refs):
     return found, anatomy
 
 
-def _orphan_nodes(nodes, referenced):
+def _node_diagnostics(nodes, referenced, contracts, edges):
+    orphans = [i for i, doc in enumerate(nodes) if doc not in referenced]
+    facts = [anatomy for _, anatomy, _ in contracts]
+    masks = [
+        int(not row["use_when"]) | (int(not row["skip_when"]) << 1)
+        | (int(row["body_lines"] > NODE_MAX_BODY_LINES) << 2) | (int(not row["verification"]) << 3)
+        for row in facts
+    ]
     if nodes and len(nodes) <= 1024 and len(referenced) <= 2048:
-        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-orphans", {
-            "nodes": nodes, "referenced": sorted(referenced),
-        })
-        if reply is not None and set(reply) == {"orphans"}:
-            indices = reply["orphans"]
-            if (
-                isinstance(indices, list)
-                and all(type(i) is int and 0 <= i < len(nodes) for i in indices)
-                and indices == sorted(set(indices))
-            ):
-                return set(indices)
-    return {i for i, doc in enumerate(nodes) if doc not in referenced}
+        payload = {"nodes": nodes, "referenced": sorted(referenced), "contracts": facts,
+                   "line_limit": NODE_MAX_BODY_LINES}
+        if 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
+            payload["edges"] = edges
+        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-orphans", payload)
+        if (type(reply) is dict and reply.get("orphans") == orphans and reply.get("masks") == masks
+                and all(type(i) is int for i in reply["orphans"] + reply["masks"])):
+            return set(reply["orphans"]), reply["masks"], reply.get("cycles")
+    return set(orphans), masks, None
 
 
 def _valid_anatomy(text, row):
@@ -261,8 +266,7 @@ def _probe_node_anatomy(nodes, texts):
     return found
 
 
-def _node_contract_failures(doc: str, text: str, prepared, resolve) -> list[str]:
-    failures: list[str] = []
+def _node_contract(text, prepared):
     literals = None
     if prepared is None:
         header, body = _split_frontmatter(text)
@@ -272,15 +276,21 @@ def _node_contract_failures(doc: str, text: str, prepared, resolve) -> list[str]
     else:
         body_start, anatomy, literals = prepared
         body = text[body_start:]
-    for key in NODE_TRIGGER_KEYS:
-        if not anatomy[key]:
+    return body, anatomy, literals
+
+
+def _node_contract_failures(doc, contract, mask, resolve) -> list[str]:
+    body, anatomy, literals = contract
+    failures = []
+    for i, key in enumerate(NODE_TRIGGER_KEYS):
+        if mask & (1 << i):
             failures.append(f"{doc}: node frontmatter needs a non-empty `{key}`")
     body_lines = anatomy["body_lines"]
-    if body_lines > NODE_MAX_BODY_LINES:
+    if mask & 4:
         failures.append(
             f"{doc}: node body has {body_lines} lines; split it below {NODE_MAX_BODY_LINES}"
         )
-    if not anatomy["verification"]:
+    if mask & 8:
         failures.append(f"{doc}: node needs a `{NODE_VERIFICATION_HEADING}` section")
     if literals is None:
         literals = [raw for raw in INLINE_DOC_RE.findall(body) if "<" not in raw and "*" not in raw]
@@ -290,11 +300,12 @@ def _node_contract_failures(doc: str, text: str, prepared, resolve) -> list[str]
     return failures
 
 
-def _cycle_failures(edges: dict[str, list[str]]) -> list[str]:
+def _cycle_failures(edges: dict[str, list[str]], prepared) -> list[str]:
     """Report each `requires`/`refines` cycle once, by its smallest member."""
 
     if 0 < len(edges) <= 256 and sum(map(len, edges.values())) <= 4096:
-        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-cycles", {"edges": edges})
+        reply = ({"cycles": prepared} if prepared is not None else
+                 NativeProbe.request("--workflow-query-probe", "guidance-node-cycles", {"edges": edges}))
         if reply is not None and set(reply) == {"cycles"}:
             cycles = reply["cycles"]
             if isinstance(cycles, list) and len(cycles) <= 4096 and all(

@@ -208,6 +208,29 @@ class NodeValidationTest(unittest.TestCase):
                 path.write_text(text, encoding="utf-8")
             return node_graph_failures(root, files, entries)
 
+    def test_combined_node_contract_orphans_and_cycles(self):
+        a, b, c = [f"kmp/nodes/{name}.md" for name in "abc"]
+        files = {a: _node(requires=b), b: _node(refines=a), c: _node(use_when="", body="line\n" * 121)}
+        with patch("workflow_doc_node_rules.NativeProbe.request", return_value=None):
+            expected = self._failures(files)
+        self.assertIn("orphan node", expected[-2])
+        self.assertIn("dependency cycle", expected[-1])
+        for malformed in (False, True):
+            calls = []
+
+            def request(protocol, operation, payload):
+                calls.append(operation)
+                if operation == "guidance-node-orphans":
+                    self.assertEqual(120, payload["line_limit"])
+                    self.assertEqual({a: [b], b: [a]}, payload["edges"])
+                    return {"orphans": [] if malformed else [2], "masks": [0, 0, 13],
+                            "cycles": [[a, b]]}
+                return None
+
+            with patch("workflow_doc_node_rules.NativeProbe.request", side_effect=request):
+                self.assertEqual(expected, self._failures(files))
+            self.assertEqual(malformed, "guidance-node-cycles" in calls)
+
     def test_node_validator_uses_guarded_probe_contracts_with_fallback(self):
         a, b = "kmp/nodes/a.md", "kmp/nodes/b.md"
         files = {

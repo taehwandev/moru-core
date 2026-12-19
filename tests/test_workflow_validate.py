@@ -372,7 +372,7 @@ class DocValidationTransportTests(unittest.TestCase):
                     calls.append((protocol, payload))
                     if mode == "deferred":
                         return None
-                    result = {"orphans": [0] if mode == "accepted" else [True]}
+                    result = {"orphans": [0] if mode == "accepted" else [True], "masks": [8, 8]}
                     output = json.dumps({"schema_version": 1, "result": result}).encode()
                     return subprocess.CompletedProcess([], 0, output, b"")
 
@@ -380,7 +380,10 @@ class DocValidationTransportTests(unittest.TestCase):
                     with self.subTest(mode=mode), patch.object(workflow_validate.NativeProbe, "_invoke", side_effect=invoke):
                         calls = []
                         self.assertEqual(failures, workflow_validate.node_graph_failures(root, [b, a], [b]))
-                        self.assertEqual([("--workflow-query-probe", {"nodes": [a, b], "referenced": [b]})], calls)
+                        facts = {"use_when": True, "skip_when": True, "verification": False, "body_lines": 0}
+                        self.assertEqual([("--workflow-query-probe", {
+                            "nodes": [a, b], "referenced": [b], "contracts": [facts, facts], "line_limit": 120,
+                        })], calls)
 
     def test_threshold_prose_transport_preserves_policy_order_and_scope(self):
         texts = [
