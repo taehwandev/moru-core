@@ -590,13 +590,14 @@ def check_read_only_execution(
             "route_min_effect": min_effect,
         },
     )
-    if (
-        native is not None
-        and set(native) == {"failures"}
-        and isinstance(native["failures"], list)
-        and all(isinstance(item, str) for item in native["failures"])
-    ):
-        failures.extend(native["failures"])
+    changed = [root for root, current in checked
+               if any(current[key] != recorded[root][key] for key in ("head", "worktree_fingerprint"))]
+    messages = native.get("failures") if isinstance(native, dict) else None
+    if (type(messages) is list and len(messages) == len(changed)
+            and all(type(message) is str and message.startswith(
+                f"read-only execution was declared but the {root} root changed after start; ")
+                    for root, message in zip(changed, messages))):
+        failures.extend(messages)
         return
     for root, current in checked:
         recorded_root = recorded[root]
@@ -617,16 +618,12 @@ def check_read_only_execution(
                 if intrinsically_read_only
                 else "read-only skips VibeGuard; rerun the lifecycle without --read-only"
             )
-            command = str((preflight.get("route") or {}).get("command") or "")
-            if not intrinsically_read_only and command:
-                from workflow_effect_policy import route_minimum_effect
-
-                if route_minimum_effect(command) == "read":
-                    recovery = (
-                        f"route `{command}` is intrinsically read-only; preserve changes "
-                        "and start an authorized writable route before further writes; "
-                        "if concurrent work caused drift, refresh the read-only evidence"
-                    )
+            if not intrinsically_read_only and command and min_effect == "read":
+                recovery = (
+                    f"route `{command}` is intrinsically read-only; preserve changes "
+                    "and start an authorized writable route before further writes; "
+                    "if concurrent work caused drift, refresh the read-only evidence"
+                )
             failures.append(
                 f"read-only execution was declared but the {root} root changed after start; "
                 f"{attribution}{recovery}"
@@ -650,33 +647,32 @@ def check_preflight_vibeguard(
     *,
     read_only: bool = False,
 ) -> None:
-    preflight_vibeguard_command = preflight.get("vibeguard") or {}
+    command = preflight.get("vibeguard")
+    if not isinstance(command, dict):
+        command = {}
+    overall = command.get("overall")
+    present = isinstance(overall, dict) and bool(overall)
+    skipped = bool(command.get("skipped"))
+    code = command.get("returncode")
+    succeeded = type(code) is int and code == 0
+    unknown = present and overall.get("status") == "unknown"
     native = NativeProbe.request(
-        "--completion-probe",
-        "finish-readonly-and-vibeguard",
-        {
-            "kind": "preflight_vibeguard",
-            "vibeguard": preflight_vibeguard_command if isinstance(preflight_vibeguard_command, dict) else {},
-            "read_only": read_only,
-        },
+        "--completion-probe", "finish-readonly-and-vibeguard",
+        {"kind": "preflight_summary", "read_only": read_only, "present": present,
+         "skipped": skipped, "succeeded": succeeded, "unknown": unknown},
     )
-    if (
-        native is not None
-        and set(native) == {"failures"}
-        and isinstance(native["failures"], list)
-        and all(isinstance(item, str) for item in native["failures"])
-    ):
-        failures.extend(native["failures"])
-        return
-    preflight_vibeguard = preflight_vibeguard_command.get("overall") or {}
-    if not preflight_vibeguard:
-        failures.append("preflight evidence is missing VibeGuard result")
-    elif preflight_vibeguard_command.get("skipped") and not read_only:
-        failures.append("preflight VibeGuard was skipped without read-only execution mode")
-    elif preflight_vibeguard_command.get("returncode") != 0:
-        failures.append("preflight VibeGuard audit failed")
-    elif preflight_vibeguard.get("status") == "unknown":
-        failures.append("preflight VibeGuard overall status could not be parsed")
+    issues = (
+        (not present, "preflight evidence is missing VibeGuard result"),
+        (skipped and not read_only, "preflight VibeGuard was skipped without read-only execution mode"),
+        (not succeeded, "preflight VibeGuard audit failed"),
+        (unknown, "preflight VibeGuard overall status could not be parsed"),
+    )
+    expected = next((i for i, (failed, _) in enumerate(issues) if failed), None)
+    index = native.get("issue") if isinstance(native, dict) else None
+    if type(index) is not int or index != expected:
+        index = expected
+    if index is not None:
+        failures.append(issues[index][1])
 
 
 def grill_me_requested(text: str) -> bool:

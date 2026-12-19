@@ -99,7 +99,7 @@ class FinishCheckStepsNativeCallersTest(unittest.TestCase):
         with patch.object(NativeProbe, "request", return_value={"failures": ["native vg"]}) as probe:
             check_preflight_vibeguard({"vibeguard": {"overall": {"status": "Ready"}, "returncode": 0}}, failures)
             self.assertEqual("finish-readonly-and-vibeguard", probe.call_args.args[1])
-        self.assertEqual(["native vg"], failures)
+        self.assertEqual([], failures)
 
         digest = "a" * 64
         state = {"head": "abc", "worktree_fingerprint": digest, "worktree_signature": digest}
@@ -108,12 +108,35 @@ class FinishCheckStepsNativeCallersTest(unittest.TestCase):
         with patch.object(NativeProbe, "request", return_value={"failures": ["native drift"]}) as probe:
             check_read_only_execution(preflight, ROOT, failures, read_only=True, state_reader=lambda p, r: (state, state))
             self.assertEqual("finish-readonly-and-vibeguard", probe.call_args.args[1])
-        self.assertEqual(["native drift"], failures)
+        self.assertEqual([], failures)
 
         failures = []
         with patch.object(NativeProbe, "request", return_value=None):
             check_preflight_vibeguard({}, failures)
         self.assertEqual(["preflight evidence is missing VibeGuard result"], failures)
+
+    def test_empty_native_result_cannot_suppress_audit_or_workspace_failures(self):
+        ready = {"overall": {"status": "Ready"}, "returncode": 0, "log": "private"}
+        for audit, reason in (({}, "missing"), (dict(ready, skipped=True), "skipped"),
+                              (dict(ready, returncode=1), "audit failed"),
+                              (dict(ready, returncode=False), "audit failed"),
+                              (dict(ready, overall={"status": "unknown"}), "could not be parsed")):
+            for reply in ({"failures": []}, {"issue": None}, {"issue": False}, {"issue": 9}, None):
+                failures = []
+                with patch.object(NativeProbe, "request", return_value=reply) as probe:
+                    check_preflight_vibeguard({"vibeguard": audit}, failures)
+                    self.assertNotIn("private", repr(probe.call_args))
+                self.assertIn(reason, failures[0])
+        state = {"head": "abc", "worktree_fingerprint": "a" * 64, "worktree_signature": "b" * 64}
+        preflight = {"rules": str(ROOT / "docs"), "read_only_execution_state": {"project": state, "rules": state}}
+        for messages in ([], ["wrong root"], ["read-only execution was declared but the project root changed after start; stale"]):
+            failures = []
+            with patch.object(NativeProbe, "request", return_value={"failures": messages}):
+                check_read_only_execution(preflight, ROOT, failures, read_only=True,
+                    state_reader=lambda p, r: (dict(state, head="new"), dict(state, worktree_fingerprint="c" * 64)))
+            self.assertEqual(2, len(failures))
+            self.assertIn("project root", failures[0])
+            self.assertIn("rules root", failures[1])
 
     def test_grill_me_helpers_use_native_and_fall_back(self) -> None:
         with patch.object(NativeProbe, "request", return_value={"requested": True}) as probe:

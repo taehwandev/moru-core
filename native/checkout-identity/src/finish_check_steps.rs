@@ -53,6 +53,16 @@ impl FinishCheckSteps {
     fn readonly_and_vibeguard(payload: &Value) -> Option<Value> {
         let obj = payload.as_object()?;
         match obj.get("kind")?.as_str()? {
+            "preflight_summary" if obj.len() == 6 => {
+                let read_only = obj.get("read_only")?.as_bool()?;
+                let failures = [
+                    !obj.get("present")?.as_bool()?,
+                    obj.get("skipped")?.as_bool()? && !read_only,
+                    !obj.get("succeeded")?.as_bool()?,
+                    obj.get("unknown")?.as_bool()?,
+                ];
+                Some(json!({"issue": failures.iter().position(|failed| *failed)}))
+            }
             "preflight_vibeguard" => {
                 if obj.len() != 3 {
                     return None;
