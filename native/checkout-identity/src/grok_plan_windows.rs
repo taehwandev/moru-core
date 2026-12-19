@@ -1,5 +1,5 @@
-//! owner: Grok cached window selection; allowed imports: serde_json, PythonFloat and PythonText; forbidden imports: providers, files and refresh; callers/tests: GrokStatusline and offline decision probe; verification: expiry, first label and display limits
-use crate::{python_float::PythonFloat, python_text::PythonText};
+//! owner: Grok cached window selection; allowed imports: serde_json, PythonJson, PythonFloat and PythonText; forbidden imports: providers, files and refresh; callers/tests: GrokStatusline and offline decision probe; verification: expiry, first label and display limits
+use crate::{python_float::PythonFloat, python_json::PythonJson, python_text::PythonText};
 use serde_json::Value;
 
 pub(crate) fn plan_windows(data: &Value) -> Option<Vec<(String, f64)>> {
@@ -179,7 +179,14 @@ fn label(key: &str, entry: &Value) -> Option<String> {
             Value::Number(n) if n.is_i64() || n.is_u64() => names.push(Cow::Owned(n.to_string())),
             Value::Object(items) if items.is_empty() => (),
             Value::Array(items) if items.is_empty() => (),
-            _ => return None,
+            value => {
+                // A compound name can contain a recognized alias. Its punctuation
+                // also prevents falling through to a later arbitrary display name.
+                let encoded = serde_json::to_string(value).ok()?;
+                names.push(Cow::Owned(PythonJson::string(&PythonJson::parse(
+                    &encoded,
+                )?)));
+            }
         }
     }
     names.push(Cow::Borrowed(key));
@@ -236,7 +243,21 @@ fn cached_labels_keep_original_case_after_unicode_matching() {
             ("日".to_owned(), 3.0)
         ]
     );
-    assert!(plan_windows(&serde_json::json!({"name":["week"],"percent":40})).is_none());
+    let nested = serde_json::json!([
+        {"name":["daily", "week"],"percent":40},
+        {"name":{"five_hour":"사용"},"percent":25},
+        {"name":[1,2],"kind":"custom","percent":50},
+        {"name":2.5,"label":"late","percent":95},
+        {"name":{"other":"text"},"period":"monthly","percent":60}
+    ]);
+    assert_eq!(
+        plan_windows(&nested).unwrap(),
+        vec![
+            ("7d".to_owned(), 40.0),
+            ("5h".to_owned(), 25.0),
+            ("30d".to_owned(), 60.0)
+        ]
+    );
 }
 
 #[test]

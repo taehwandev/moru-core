@@ -238,6 +238,16 @@ class GrokStatuslineTests(unittest.TestCase):
         self.assertEqual([("가나다라마바사아", 10.0), ("7d", 90.0)], grok_plan_usage.plan_windows(rows))
         self.assertEqual([], grok_plan_usage.plan_windows({"가나다라마바사아!": {"percent": 50}, "___": {"percent": 1}}))
 
+    def test_local_plan_structured_alias_priority(self):
+        data = [{"name": ["daily", "week"], "percent": 40},
+                {"name": {"five_hour": "사용"}, "percent": 25},
+                {"name": [1, 2], "kind": "custom", "percent": 50},
+                {"name": 2.5, "label": "late", "percent": 95},
+                {"name": {"other": "text"}, "period": "monthly", "percent": 60}]
+        self.assertEqual(grok_plan_usage.plan_windows(data), [("7d", 40.0), ("5h", 25.0), ("30d", 60.0)])
+        for name in (2.5, ["custom"], {"label": "custom"}):
+            self.assertEqual(grok_plan_usage.plan_windows({"name": name, "type": "other", "percent": 90}), [])
+
     def test_local_plan_numeric_strings(self):
         data = [{"window_minutes": "３_００", "used_percent": "\x1c４_０ %%", "percent": 80},
                 {"name": "week", "remainingPercent": "١٠%"},
