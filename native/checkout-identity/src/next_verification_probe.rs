@@ -10,7 +10,18 @@ use std::path::Path;
 
 pub(crate) fn targets(payload: &Value) -> Option<Value> {
     let project = Path::new(payload.get("project")?.as_str()?);
-    let paths = payload.get("paths")?.as_array()?;
+    let parsed;
+    let paths = match (payload.get("paths"), payload.get("porcelain")) {
+        (Some(values), None) => values.as_array()?,
+        (None, Some(Value::String(status))) if status.len() <= 65_536 => {
+            parsed = super::changed_paths(status)
+                .into_iter()
+                .map(Value::String)
+                .collect::<Vec<_>>();
+            &parsed
+        }
+        _ => return None,
+    };
     if !project.is_absolute()
         || project.canonicalize().ok()?.as_path() != project
         || paths.is_empty()

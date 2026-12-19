@@ -63,10 +63,10 @@ def _check_selector_eligibility(
     return selector, None
 
 
-def discover_verification_targets(project: Path, paths: list[str]) -> dict[str, Any]:
+def discover_verification_targets(project: Path, paths: list[str], *, porcelain: str | None = None) -> dict[str, Any]:
     """Map changed paths to directory-relative selectors, commands, and explicit omissions."""
     resolved = project.expanduser().resolve()
-    native = _discover_native_targets(resolved, paths)
+    native = _discover_native_targets(resolved, paths, porcelain)
     if native is not None:
         return native
     tests_dir = resolved / "tests"
@@ -173,7 +173,7 @@ def discover_verification_targets(project: Path, paths: list[str]) -> dict[str, 
     }
 
 
-def _discover_native_targets(project: Path, paths: list[str]) -> dict[str, Any] | None:
+def _discover_native_targets(project: Path, paths: list[str], porcelain: str | None) -> dict[str, Any] | None:
     if len(paths) > 512 or not NativeProbe.available():
         return None
     if any(type(path) is not str for path in paths):
@@ -188,8 +188,12 @@ def _discover_native_targets(project: Path, paths: list[str]) -> dict[str, Any] 
         for path in paths
     ):
         return None
+    # Bind the returned inventory to this same status read, including rename
+    # destinations. Never run Git again when an older launcher declines.
+    source = ({"porcelain": porcelain} if porcelain and len(porcelain.encode("utf-8", "replace")) <= 65536
+              else {"paths": paths})
     native = NativeProbe.request("--completion-probe", "next-verification-targets", {
-        "project": str(project), "paths": paths,
+        "project": str(project), **source,
     })
     return _validate_discovery_reply(native, paths)
 

@@ -99,6 +99,23 @@ class AgentNextActionTests(unittest.TestCase):
         self.assertIn("--rules", info["copyable_command"])
         self.assertIn("--command <route>", info["copyable_command"])
 
+    def test_status_target_probe_binds_rename_and_uses_one_git_read(self):
+        from agent_next_verification import NativeProbe
+        status = "?? tests/test_a.py\nR  old.py -> a.py\n?? .moru/state\n M a.py\n"
+        paths = ["a.py", "tests/test_a.py"]
+        (self.project / "tests").mkdir()
+        (self.project / paths[1]).write_text("", encoding="utf-8")
+        with mock.patch.object(NativeProbe, "available", return_value=False):
+            expected = next_action.suggest_verification_targets(self.project, paths)
+        for reply in (expected, None, {**expected, "changed_paths": ["old.py"]}):
+            with mock.patch.object(next_action, "run_git", return_value=subprocess.CompletedProcess(
+                    [], 0, status)) as git, mock.patch.object(NativeProbe, "available", return_value=True), \
+                    mock.patch.object(NativeProbe, "request", return_value=reply) as probe:
+                self.assertEqual(expected, next_action.suggest_verification_targets(self.project))
+                git.assert_called_once()
+                probe.assert_called_once_with("--completion-probe", "next-verification-targets",
+                                              {"project": str(self.project.resolve()), "porcelain": status})
+
     def test_suggest_verification_targets_maps_python_files_to_matching_tests(self) -> None:
         (self.project / "scripts").mkdir()
         (self.project / "tests").mkdir()

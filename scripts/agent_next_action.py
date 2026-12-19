@@ -32,6 +32,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def discover_changed_paths(project: Path) -> list[str]:
     """Return repository-relative changed or untracked paths from git status."""
+    return _status_paths(_read_status(project))
+
+
+def _read_status(project: Path) -> str:
     result = run_git(
         ["git", "status", "--porcelain", "--untracked-files=all"],
         cwd=project,
@@ -39,10 +43,12 @@ def discover_changed_paths(project: Path) -> list[str]:
         text=True,
         check=False,
     )
-    if result.returncode != 0:
-        return []
+    return result.stdout if result.returncode == 0 else ""
+
+
+def _status_paths(output: str) -> list[str]:
     paths: list[str] = []
-    for raw_line in result.stdout.splitlines():
+    for raw_line in output.splitlines():
         if len(raw_line) < 4:
             continue
         candidate = raw_line[3:].strip()
@@ -57,8 +63,10 @@ def discover_changed_paths(project: Path) -> list[str]:
 def suggest_verification_targets(project: Path, changed_paths: list[str] | None = None) -> dict[str, Any]:
     """Map changed files to the nearest unit test selectors and fast verification commands."""
     resolved = project.expanduser().resolve()
-    paths = changed_paths if changed_paths is not None else discover_changed_paths(resolved)
-    return discover_verification_targets(resolved, paths)
+    if changed_paths is not None:
+        return discover_verification_targets(resolved, changed_paths)
+    status = _read_status(resolved)
+    return discover_verification_targets(resolved, _status_paths(status), porcelain=status)
 
 
 def pending_observed_batch(project: Path, rules: Path, evidence_path: Path) -> tuple[int, list[str]]:
