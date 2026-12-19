@@ -84,7 +84,7 @@ fn listing(operation: &str, mut payload: Value) -> Option<Value> {
     }
     let result = match operation {
         "store-recall" => recall(&payload)?,
-        "store-history" => history(&payload)?,
+        "store-history" => MemoryHistory::store_items(&payload)?,
         _ => return None,
     };
     if render {
@@ -152,40 +152,6 @@ fn recall(payload: &Value) -> Option<Value> {
                 json!({})
             };
             Some(json!([row, previous]))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(json!({"items":items}))
-}
-
-fn history(payload: &Value) -> Option<Value> {
-    if payload.as_object()?.len() != 4 {
-        return None;
-    }
-    let records = payload.get("records")?.as_array()?;
-    let fields = payload.get("fields")?.as_array()?;
-    let links: Vec<_> = records.iter().map(|row| json!({
-        "id":row["id"], "replaces":row["replaces"], "replaced_by":row["replaced_by"],
-        "keys":row.as_object().into_iter().flat_map(|object| object.keys()).collect::<Vec<_>>()
-    })).collect();
-    let selection = MemoryHistory::evaluate(&json!({
-        "unicode":payload.get("unicode")?, "record_id":payload.get("record_id")?,
-        "records":links, "fields":fields
-    }))?;
-    let indices = selection.get("indices")?.as_array()?;
-    let projections = selection.get("fields")?.as_array()?;
-    let items = indices
-        .iter()
-        .zip(projections)
-        .map(|(index, projection)| {
-            let record = records.get(usize::try_from(index.as_u64()?).ok()?)?;
-            let mut item = serde_json::Map::new();
-            for position in projection.as_array()? {
-                let key = fields
-                    .get(usize::try_from(position.as_u64()?).ok()?)?
-                    .as_str()?;
-                item.insert(key.into(), record.get(key)?.clone());
-            }
-            Some(Value::Object(item))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(json!({"items":items}))

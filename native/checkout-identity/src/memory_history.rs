@@ -13,7 +13,6 @@ struct Row<'a> {
     id: &'a str,
     replaces: &'a str,
     replaced_by: &'a str,
-    fields: Vec<usize>,
 }
 
 pub(crate) struct MemoryHistory;
@@ -32,29 +31,68 @@ impl MemoryHistory {
         }
         let record_id = object.get("record_id")?.as_str()?;
         let records = object.get("records")?.as_array()?;
-        let mut ordered: Vec<Row<'_>> = Vec::with_capacity(records.len());
-        let mut by_id: HashMap<&str, usize> = HashMap::new();
-        for (index, item) in records.iter().enumerate() {
+        for item in records {
             let row = item.as_object()?;
             if row.len() != 3 + usize::from(fields.is_some()) {
                 return None;
             }
+            row.get("replaces")?;
+            row.get("replaced_by")?;
+            if fields.is_some() {
+                Self::field_names(row.get("keys")?)?;
+            }
+        }
+        let indices = Self::chain(records, record_id)?;
+        let mut result = json!({"indices":indices});
+        if let Some(fields) = fields {
+            let mut projection = Vec::new();
+            for index in indices {
+                let keys = records[index].get("keys")?.as_array()?;
+                let positions: Vec<_> = fields
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, key)| {
+                        keys.iter().any(|v| v.as_str() == Some(*key)).then_some(i)
+                    })
+                    .collect();
+                projection.push(positions);
+            }
+            result["fields"] = json!(projection);
+        }
+        Some(result)
+    }
+
+    pub(crate) fn store_items(payload: &Value) -> Option<Value> {
+        if payload.as_object()?.len() != 4
+            || payload.get("unicode")?.as_str()? != MemoryTerms::version()
+        {
+            return None;
+        }
+        let records = payload.get("records")?.as_array()?;
+        let fields = Self::field_names(payload.get("fields")?)?;
+        let indices = Self::chain(records, payload.get("record_id")?.as_str()?)?;
+        let mut items = Vec::with_capacity(indices.len());
+        for index in indices {
+            let mut item = serde_json::Map::new();
+            for key in &fields {
+                if let Some(value) = records[index].get(*key) {
+                    item.insert((*key).to_owned(), value.clone());
+                }
+            }
+            items.push(Value::Object(item));
+        }
+        Some(json!({"items":items}))
+    }
+
+    fn chain(records: &[Value], record_id: &str) -> Option<Vec<usize>> {
+        let mut ordered: Vec<Row<'_>> = Vec::with_capacity(records.len());
+        let mut by_id: HashMap<&str, usize> = HashMap::new();
+        for (index, item) in records.iter().enumerate() {
             let entry = Row {
                 index,
-                id: row.get("id")?.as_str()?,
-                replaces: Self::link(row.get("replaces")?)?,
-                replaced_by: Self::link(row.get("replaced_by")?)?,
-                fields: match &fields {
-                    Some(fields) => {
-                        let keys = Self::field_names(row.get("keys")?)?;
-                        fields
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, key)| keys.contains(key).then_some(i))
-                            .collect()
-                    }
-                    None => Vec::new(),
-                },
+                id: item.get("id")?.as_str()?,
+                replaces: Self::link(&item["replaces"])?,
+                replaced_by: Self::link(&item["replaced_by"])?,
             };
             if let Some(&slot) = by_id.get(entry.id) {
                 ordered[slot] = entry;
@@ -90,7 +128,6 @@ impl MemoryHistory {
             newest = next;
         }
         let mut indices = Vec::new();
-        let mut projection = Vec::new();
         let mut current = newest;
         let mut seen = HashSet::new();
         while let Some(&slot) = by_id.get(current) {
@@ -99,14 +136,9 @@ impl MemoryHistory {
             }
             let row = &ordered[slot];
             indices.push(row.index);
-            projection.push(&row.fields);
             current = row.replaces;
         }
-        Some(if fields.is_some() {
-            json!({"indices":indices,"fields":projection})
-        } else {
-            json!({"indices":indices})
-        })
+        Some(indices)
     }
 
     fn field_names(value: &Value) -> Option<Vec<&str>> {

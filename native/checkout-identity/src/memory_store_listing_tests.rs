@@ -27,6 +27,26 @@ fn rendered(operation: &str, input: Value) -> Value {
 }
 
 #[test]
+fn history_projects_only_selected_rows_and_checks_all_links() {
+    let records = json!([
+        {"id":"a","body":"obsolete"},
+        {"id":"b","replaces":"a","private":true},
+        {"id":"a","body":"latest","hidden":null},
+        {"id":"other"}
+    ]);
+    let mut input = chain(records, "a");
+    assert_eq!(
+        rendered("store-history", input.clone()),
+        json!([{"id":"b","replaces":"a"},{"id":"a","body":"latest"}])
+    );
+    input["records"][3]["replaced_by"] = json!(false);
+    assert!(listing("store-history", input.clone()).is_none());
+    input["records"][3]["replaced_by"] = Value::Null;
+    input["fields"] = json!(["id", "id"]);
+    assert!(listing("store-history", input).is_none());
+}
+
+#[test]
 fn recall_emits_sorted_python_json_with_unicode_and_nested_metadata() {
     let mut record = row("a", "한글 \"quote\" \\ 🚀");
     record["extra"] = json!({"z": false, "a":[null, 1]});
