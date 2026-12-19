@@ -59,12 +59,13 @@ def node_graph_failures(
 
     nodes = [doc for doc in texts if is_node_doc(doc)]
     native_refs, anatomy = _probe_raw_document_refs(texts, set(nodes), markdown_refs)
+    resolve = _snapshot_resolver(root, doc_set, texts, native_refs)
     for doc, text in texts.items():
         prepared = native_refs.get(doc)
         relations = prepared["relations"] if prepared is not None else frontmatter_relation_raw_refs(text)
         inline = prepared["inline"] if prepared is not None else INLINE_DOC_RE.findall(text)
         for relation, raw in relations:
-            target = resolve_doc_ref(root, doc, raw, doc_set)
+            target = resolve(doc, raw)
             if relation not in _CHECKED_RELATIONS:
                 if target:
                     referenced.add(target)
@@ -76,26 +77,56 @@ def node_graph_failures(
             if relation in PROMOTING_RELATIONS:
                 promoting.setdefault(doc, []).append(target)
         for raw in inline:
-            target = resolve_doc_ref(root, doc, raw, doc_set)
+            target = resolve(doc, raw)
             if target:
                 referenced.add(target)
         links = prepared.get("links") if prepared is not None else None
         if links is None:
             links = re.findall(r"\]\(([^)\s]+?\.md)(?:#[^)]*)?\)", text)
         for raw in links:
-            target = resolve_doc_ref(root, doc, raw, doc_set)
+            target = resolve(doc, raw)
             if target:
                 referenced.add(target)
 
     orphans = _orphan_nodes(nodes, referenced)
     anatomy.update(_probe_node_anatomy((doc for doc in nodes if doc not in anatomy), texts))
     for i, doc in enumerate(nodes):
-        failures.extend(_node_contract_failures(root, doc, texts[doc], doc_set, anatomy.get(doc)))
+        failures.extend(_node_contract_failures(doc, texts[doc], anatomy.get(doc), resolve))
         if i in orphans:
             failures.append(f"{doc}: orphan node; no route rule or document reaches it")
 
     failures.extend(_cycle_failures(promoting))
     return failures
+
+
+def _snapshot_resolver(root, docs, texts, prepared):
+    cache = {}
+    if 16 <= len(prepared) and len(docs) <= 4096 and root.is_absolute() and NativeProbe.available():
+        paths = list(texts)
+        positions = {path: index for index, path in enumerate(paths)}
+        pairs = list(dict.fromkeys(
+            (doc, raw) for doc, row in prepared.items()
+            for raw in [*(value for _, value in row["relations"]), *row["inline"], *row.get("links", [])]
+            if raw not in texts or texts[raw]  # Empty reads cannot establish a root shadow.
+        ))
+        if 16 <= len(pairs) <= 8192:
+            reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
+                "root": str(root), "paths": paths,
+                "references": [[positions[doc], raw] for doc, raw in pairs],
+            })
+            indices = reply.get("resolved") if type(reply) is dict else None
+            if type(indices) is list and len(indices) == len(pairs):
+                for key, index in zip(pairs, indices):
+                    if type(index) is int and -1 <= index < len(paths):
+                        cache[key] = "" if index == -1 else paths[index]
+
+    def resolve(doc, raw):
+        key = doc, raw
+        if key not in cache:
+            cache[key] = resolve_doc_ref(root, doc, raw, docs)
+        return cache[key]
+
+    return resolve
 
 
 def _graph_batch(batch, indices):
@@ -212,7 +243,7 @@ def _probe_node_anatomy(nodes, texts):
     return found
 
 
-def _node_contract_failures(root: Path, doc: str, text: str, docs: set[str], prepared) -> list[str]:
+def _node_contract_failures(doc: str, text: str, prepared, resolve) -> list[str]:
     failures: list[str] = []
     literals = None
     if prepared is None:
@@ -236,7 +267,7 @@ def _node_contract_failures(root: Path, doc: str, text: str, docs: set[str], pre
     if literals is None:
         literals = [raw for raw in INLINE_DOC_RE.findall(body) if "<" not in raw and "*" not in raw]
     for raw in literals:
-        if not resolve_doc_ref(root, doc, raw, docs):
+        if not resolve(doc, raw):
             failures.append(f"{doc}: node references a missing document: {raw}")
     return failures
 

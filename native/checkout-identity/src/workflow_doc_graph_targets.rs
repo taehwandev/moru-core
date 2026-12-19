@@ -76,6 +76,9 @@ pub(super) fn graph_rows(input: &Value) -> Option<Value> {
     }
     let paths = input.get("paths")?.as_array()?;
     let root = Path::new(input.get("root")?.as_str()?);
+    if let Some(pairs) = input.get("references") {
+        return reference_batch(root, paths, pairs.as_array()?);
+    }
     if input.as_object()?.len() != 2 || paths.len() > 4096 || !root.is_absolute() {
         return None;
     }
@@ -112,6 +115,42 @@ pub(super) fn graph_rows(input: &Value) -> Option<Value> {
         }
     }
     Some(json!({"rows": rows}))
+}
+
+// Resolve references from an existing text snapshot without reading it again.
+// Null defers an ambiguous token; -1 means an absent target.
+fn reference_batch(root: &Path, paths: &[Value], pairs: &[Value]) -> Option<Value> {
+    if !root.is_absolute() || paths.len() > 4096 || pairs.len() > 8192 {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let mut sources = Sources::new();
+    for (index, path) in paths.iter().enumerate() {
+        let name = path.as_str()?;
+        if name.len() > 4096
+            || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || sources.insert(name, Some(index)).is_some()
+        {
+            return None;
+        }
+    }
+    let mut resolved = Vec::with_capacity(pairs.len());
+    for pair in pairs {
+        let [source, raw] = pair.as_array()?.as_slice() else {
+            return None;
+        };
+        let source = paths
+            .get(usize::try_from(source.as_u64()?).ok()?)?
+            .as_str()?;
+        let raw = raw.as_str()?;
+        let answer = match target(&root, source, raw, &sources) {
+            Some(Some(index)) => json!(index),
+            Some(None) => json!(-1),
+            None => Value::Null,
+        };
+        resolved.push(answer);
+    }
+    Some(json!({"resolved": resolved}))
 }
 
 fn project(root: &Path, source: &str, row: &Value, sources: &Sources<'_>) -> Option<Value> {
@@ -220,6 +259,10 @@ mod tests {
             local,
             Some(json!({"presence": [true, true, false, null, null]}))
         );
+        let refs = super::super::extract(&json!({"root": root, "paths": names,
+            "references":[[2,"root.md"],[2,"./root.md"],[2,"solo.md"],[2,"gone.md"],[2,"/x.md"]]}));
+        let solo = if shadow { -1 } else { 3 };
+        assert_eq!(refs, Some(json!({"resolved":[0,1,solo,-1,null]})));
         let result = super::super::extract(&json!({"root": root, "paths": names}));
         fs::remove_dir_all(root).unwrap();
         result.unwrap()["rows"].take()
