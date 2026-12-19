@@ -210,6 +210,26 @@ def _validate_copy_batch(variants, allowed_numbers):
     ):
         return [_local_copy_variant(variant, allowed_numbers) for variant in variants]
 
+    # For number-free copy, send only trimmed lengths and catalog match offsets.
+    fields = [[v.get(k, "") for k in ("headline", "subhead", "cta")] for v in variants]
+    if not any(re.search(r"\d", field) for row in fields for field in row):
+        signals = []
+        for headline, subhead, cta in fields:
+            lowered = " ".join((headline, subhead, cta)).lower()
+            signals.append([len(headline.strip()), len(cta.strip()),
+                            *(lowered.find(term) for term in DEFAULT_FORBIDDEN_JARGON)])
+        reply = NativeProbe.request("--completion-probe", "marketing-copy-claims",
+                                    {"version": 2, "fields": signals})
+        labels = ["missing_headline", "missing_cta",
+                  *(f"forbidden_internal_jargon:{term}" for term in DEFAULT_FORBIDDEN_JARGON)]
+        masks = reply.get("issues") if type(reply) is dict and set(reply) == {"issues"} else None
+        if type(masks) is list and len(masks) == len(variants) and all(
+            type(mask) is int and 0 <= mask < 1 << len(labels) for mask in masks
+        ):
+            return [{"valid": mask == 0, "variant": variant,
+                     "issues": [label for i, label in enumerate(labels) if mask & (1 << i)]}
+                    for variant, mask in zip(variants, masks)]
+
     evidence = [_copy_variant_evidence(variant) for variant in variants]
     claims = [numbers for _, numbers in evidence]
     rejected = None

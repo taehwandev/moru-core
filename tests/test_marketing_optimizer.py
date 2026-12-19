@@ -275,6 +275,17 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
                 probe.assert_called_once()
 
+    def test_number_free_fields_and_malformed_masks(self):
+        rows = [{"headline": "\u3000", "subhead": "GATE-BATCH", "cta": ""},
+                {"headline": "private", "cta": "시작"}]
+        expected = [self.mod._local_copy_variant(row, []) for row in rows]
+        with patch.object(self.mod.NativeProbe, "request") as probe:
+            for masks in ([7, 0], [True, 0], [256, 0], [-1, 0], [0], None):
+                probe.return_value = {"issues": masks}
+                self.assertEqual(self.mod._validate_copy_batch(rows, []), expected)
+                self.assertEqual(probe.call_args.args[-1], {"version": 2, "fields": [
+                    [0, 0, 2, -1, -1, -1, -1, -1], [7, 2, -1, -1, -1, -1, -1, -1]]})
+
     def test_large_ledger_shares_copy_frame(self):
         variant = {"headline": "١,٢٣٤ 1234", "cta": "Go"}
         ledger = ["5"] * 4349 + ["١٢٣٤"]

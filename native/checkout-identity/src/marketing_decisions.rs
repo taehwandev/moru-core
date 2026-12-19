@@ -47,6 +47,29 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores": [on_score, off_score]}))
         }
+        "marketing-copy-claims" if payload.get("version") == Some(&json!(2)) => {
+            let rows = payload.get("fields")?.as_array()?;
+            if !(1..=64).contains(&rows.len()) {
+                return None;
+            }
+            let mut issues = Vec::with_capacity(rows.len());
+            for row in rows {
+                let values: [i32; 8] = serde_json::from_value(row.clone()).ok()?;
+                let mut mask = 0u8;
+                for (index, value) in values.into_iter().enumerate() {
+                    let flagged = match index {
+                        0 | 1 if (0..=4096).contains(&value) => value == 0,
+                        2.. if (-1..=36870).contains(&value) => value >= 0,
+                        _ => return None,
+                    };
+                    if flagged {
+                        mask |= 1 << index;
+                    }
+                }
+                issues.push(mask);
+            }
+            Some(json!({"issues": issues}))
+        }
         "marketing-copy-claims" => copy_claims(payload),
         "marketing-profile-ledger" if payload.get("version") == Some(&json!(2)) => {
             let [game, store, mobile, saas, dev, cli]: [bool; 6] =
@@ -239,6 +262,18 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_fields_keep_catalog_order_and_reject_invalid_lengths() {
+        let mut input =
+            json!({"version":2,"fields":[[0,0,0,-1,-1,-1,-1,7],[1,2,-1,-1,-1,-1,-1,-1]]});
+        assert_eq!(
+            probe("marketing-copy-claims", &input),
+            Some(json!({"issues":[135,0]}))
+        );
+        input["fields"][0][0] = json!(-1);
+        assert_eq!(probe("marketing-copy-claims", &input), None);
+    }
 
     #[test]
     fn traffic_projection() {
