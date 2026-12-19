@@ -73,6 +73,15 @@ class RecallSourceBatchTests(unittest.TestCase):
                 self.assertEqual(["a", "b"], self.reads)
                 self.assertEqual([1, 2], self.calls[0]["sizes"])
 
+    def test_inconsistent_evidence_does_not_enter_cache(self):
+        expected = self.run_cli(None, admitted=False)
+        for status in (self.unchanged, dict(self.warning, unverified_sources=["a"]),
+                       {"source_status": "changed", "unverified_sources": ["b"],
+                        "warning": "Source evidence changed — verify before use"}):
+            reply = {"blobs": self.hashes, "result": [self.unchanged, status]}
+            self.assertEqual(expected, self.run_cli(reply))
+            self.assertEqual(["a", "b"], self.reads)
+
     def test_partial_decline_reuses_prefix_and_decode_error_is_not_replayed(self):
         expected = self.run_cli(None, admitted=False)
         self.assertEqual(expected, self.run_cli({"blobs": {"a": self.a["blob"]}, "result": None}))
