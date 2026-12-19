@@ -124,3 +124,23 @@ fn integer_string_limit_counts_leading_unicode_zeroes_not_signs_or_underscores()
         Some(1)
     );
 }
+
+#[test]
+fn incomparable_timestamps_skip_only_the_entry_and_keep_first_directory() {
+    let rows = [
+        json!({"type":"assistant","cwd":"/first","timestamp":"2026-12-01T01:00:00","uuid":"a"}),
+        json!({"type":"assistant","timestamp":"2026-12-01T01:00:00Z","uuid":"b"}),
+        json!({"type":"assistant","timestamp":"2026-12-01T02:00:00","uuid":"b"}),
+        json!({"type":"assistant","timestamp":"bad","uuid":"c"}),
+    ];
+    let text = rows
+        .iter()
+        .map(Json::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (since, turns) in [(Json::Null, 3), (json!("2026-12-01T00:00:00Z"), 2)] {
+        let report = OverheadSession::measure("session", &text, &[], &[since, Json::Null]).unwrap();
+        assert_eq!(report["row"]["assistant_turns"], turns);
+        assert_eq!(report["row"]["cwd"], "/first");
+    }
+}

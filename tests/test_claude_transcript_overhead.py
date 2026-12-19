@@ -52,6 +52,22 @@ class TranscriptOverheadTests(unittest.TestCase):
         self.assertEqual(row["moru_hook_denials"], 1)
         self.assertEqual(dict(shared["denials"]), {"한Moru글 <toolu>": 1, "🙂Moru！ <toolu>": 1})
 
+    def test_incomparable_timestamp_skips_the_row_after_cwd(self):
+        entries = [
+            {"type": "assistant", "cwd": "/first", "timestamp": "2026-12-01T01:00:00", "uuid": "a"},
+            {"type": "assistant", "timestamp": "2026-12-01T01:00:00Z", "uuid": "b"},
+            {"type": "assistant", "timestamp": "2026-12-01T02:00:00", "uuid": "b"},
+            {"type": "assistant", "timestamp": "bad", "uuid": "c"},
+        ]
+        row, _ = self._measure(entries)
+        self.assertEqual(row["assistant_turns"], 3)
+        self.assertEqual(row["last_ts"].hour, 2)
+        edge = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+        row = measure_session(str(self.path), [ROOT], new_shared_counters(), (edge, None))
+        self.assertEqual(row["assistant_turns"], 2)
+        self.assertEqual(row["cwd"], "/first")
+        self.assertEqual(row["first_ts"], row["last_ts"])
+
     def test_iso_clock_terminators_preserve_offsets(self):
         for clock in ("12", "12:15", "12:15:23"):
             for zone in ("", "+09:00", "-04:30", "Z", "+01:02:03", "-04:30:01.000123"):

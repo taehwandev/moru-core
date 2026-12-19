@@ -139,6 +139,19 @@ impl Tally<'_> {
         }
         if PythonJson::truthy(&entry["timestamp"]) {
             if let Some(stamp) = OverheadStamp::parse(&PythonJson::string(&entry["timestamp"]))? {
+                // Comparing naive and aware datetimes raises TypeError. The
+                // reader skips only this entry, after recording its cwd.
+                if [
+                    self.since.as_ref(),
+                    self.until.as_ref(),
+                    self.first.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|other| stamp.aware() != other.aware())
+                {
+                    return Some(());
+                }
                 if let Some(since) = &self.since {
                     if stamp.compare(since)? == Ordering::Less {
                         return Some(());
