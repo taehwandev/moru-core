@@ -103,6 +103,7 @@ def _unverified_plan(results: list[dict]) -> tuple[list[int], bool]:
             indices = native["indices"]
             all_unverified = native["all_unverified"]
             if (type(indices) is list
+                    and indices == [i for i, pair in enumerate(rows) if all(pair)]
                     and all(type(index) is int and 0 <= index < len(results) for index in indices)
                     and all(left < right for left, right in zip(indices, indices[1:]))
                     and type(all_unverified) is bool
@@ -545,15 +546,23 @@ def render(results: list[dict]) -> str:
             ])
             if native is not None:
                 return native
+    return _local_table(results)
+
+
+def _local_table(results: list[dict]) -> str:
     lines = [_TABLE_HEADER]
     lines += [f"| {r['id']} | {r['verdict']} | {r['reason']} |" for r in results]
     return "\n".join(lines)
 
 
 def _cli_output(results: list[dict]) -> tuple[str, str, int]:
-    if (1024 < len(results) <= 4096 and NativeProbe.available()
-            and all(type(row.get("reason")) is str for row in results)):
-        # Large reports keep the table and disclosure text local.
+    available = 0 < len(results) <= 4096 and NativeProbe.available()
+    compact = available and all(type(row.get("reason")) is str for row in results) and (
+        len(results) > 1024 or sum(len(value) for row in results
+                                   for key in ("id", "claim", "reason")
+                                   if type(value := row.get(key)) is str) > 65536)
+    if compact:
+        # Keep long reports local even when only a few rows carry all the text.
         signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified",
                     row.get("basis") == "unchecked", "observer failed:" in row["reason"]]
                    for row in results]
@@ -567,12 +576,12 @@ def _cli_output(results: list[dict]) -> tuple[str, str, int]:
                     and all(type(i) is int and 0 <= i < len(results)
                             and signals[i][0] and signals[i][1] for i in indices)
                     and all(a < b for a, b in zip(indices, indices[1:]))
-                    and (plan["failed"] or (len(indices) < len(results) and not any(
+                    and plan["failed"] == (len(indices) == len(results) or any(
                         fail and not skipped and (not unknown or observer)
-                        for fail, unknown, skipped, observer in signals)))):
+                        for fail, unknown, skipped, observer in signals))):
                 summary = _format_unverified_items([results[i] for i in indices])
-                return render(results), summary, int(plan["failed"])
-    if 0 < len(results) <= 1024 and NativeProbe.available():
+                return _local_table(results), summary, int(plan["failed"])
+    elif available and len(results) <= 1024:
         rows = [{k: row[k] for k in ("id", "claim", "verdict", "basis", "reason") if k in row}
                 for row in results]
         reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": "cli", "rows": rows})
@@ -580,7 +589,7 @@ def _cli_output(results: list[dict]) -> tuple[str, str, int]:
                 and type(reply["table"]) is str and reply["table"]
                 and type(reply["summary"]) is str and type(reply["failed"]) is bool):
             return reply["table"], reply["summary"], int(reply["failed"])
-    table = render(results)
+    table = _local_table(results) if compact else render(results)
     indices, all_unverified = _unverified_plan(results)
     summary = _format_unverified_items([results[index] for index in indices])
     failed = bool(blocking_failures(results) or observer_error_reason(results) or all_unverified)

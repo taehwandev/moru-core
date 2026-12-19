@@ -223,6 +223,23 @@ class PageOutputBatchTests(unittest.TestCase):
                                   side_effect=lambda _, op, data: bad if data.get("mode") == "cli_plan" else None):
                     self.assertEqual(verify._cli_output(rows), expected)
 
+    def test_cli_long_text_uses_only_signals_and_rejects_spurious_failure(self):
+        rows = [{"id": "ok", "verdict": "pass", "reason": "비" * 65537},
+                dict(self.rows[0], reason="missing")]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify._cli_output(rows)
+        self.assertEqual(expected[2], 0)
+        for failed in (False, True):
+            with patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                              {"indices": [1], "failed": failed} if data.get("mode") == "cli_plan" else None) as send:
+                self.assertEqual(verify._cli_output(rows), expected)
+                if not failed:
+                    send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                        "mode": "cli_plan", "rows": [[False] * 4, [True, True, False, False]],
+                    })
+        with patch.object(verify.NativeProbe, "request", return_value={"indices": [], "all_unverified": False}):
+            self.assertEqual(verify.unverified_items(rows), rows[1:])
+
     def test_cli_table_disclosure_and_exit_share_one_probe(self):
         with patch.object(verify.NativeProbe, "available", return_value=False):
             expected = (verify.render(self.rows), verify.reported_unverified_text(self.rows), 1)
