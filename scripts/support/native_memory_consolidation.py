@@ -92,8 +92,11 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
                          "statuses":sorted(statuses)}
         if render_dates:
             review_fields["render_days"] = within_days
+        assemble = render_dates and all("applies_when" not in row and "not_when" not in row
+                                        for row in records)
         result = NativeProbe.request("--memory-probe","report-text-groups",{
             "unicode":unicodedata.unidata_version,"records":rows,
+            **({"assemble":True} if assemble else {}),
             "review":review_fields})
     except (OSError, ValueError, RuntimeError):
         return None, True
@@ -116,20 +119,7 @@ class NativeMemoryConsolidation:
     @staticmethod
     def report_plan(records, today, within_days, statuses, threshold=0.8, *, render_dates=False):
         result, attempted = _plan_packet(records,today,within_days,statuses,threshold,render_dates=render_dates)
-        fields = {"review", "relations"}
-        optional = {"date_entries", "replacement_entries", "group_entries"} if render_dates else set()
-        if type(result) is not dict or not fields <= set(result) <= fields | optional:
-            return None, attempted
-        selected = review.NativeMemoryReview._decode(result["review"],records,statuses)
-        if selected is None:
-            return None, attempted
-        relations = _relation_result(selected[0],result["relations"])
-        if relations is None:
-            return None, attempted
-        plan = (selected, relations)
-        if render_dates:
-            plan += (_rendered_entries(selected, relations, result),)
-        return plan, attempted
+        return _decode_plan(result, records, today, within_days, statuses, render_dates), attempted
 
     @staticmethod
     def _report_result(records, result):
@@ -226,6 +216,39 @@ _PLAN_BINDINGS = {"report_relations":(NativeMemoryConsolidation.report_relations
 _REPORT_PLAN_BINDING = (NativeMemoryConsolidation.report_plan, NativeMemoryConsolidation.report_plan.__code__,
     NativeMemoryConsolidation.report_plan.__defaults__, dict(NativeMemoryConsolidation.report_plan.__kwdefaults__))
 
+
+def _decode_plan(result, records, today, within_days, statuses, render_dates):
+    fields = {"review", "relations"}
+    assembled = None
+    if render_dates and type(result) is dict and set(result) == fields | {"report"}:
+        assembled = result["report"]
+        if (type(assembled) is not dict or tuple(assembled) != (
+                "today", "within_days", "expired", "expiring", "duplicate_groups",
+                "shared_source_groups", "unfinished_replacements")
+                or assembled["today"] != today.isoformat()
+                or type(assembled["within_days"]) is not int or assembled["within_days"] != within_days
+                or any("applies_when" in row or "not_when" in row for row in records)):
+            return None
+        result = {"review":result["review"], "relations":result["relations"],
+                  "date_entries":{key:assembled[key] for key in ("expired","expiring")},
+                  "group_entries":{key:assembled[key] for key in ("duplicate_groups","shared_source_groups")},
+                  "replacement_entries":assembled["unfinished_replacements"]}
+    optional = {"date_entries", "replacement_entries", "group_entries"} if render_dates else set()
+    if type(result) is not dict or not fields <= set(result) <= fields | optional:
+        return None
+    selected = review.NativeMemoryReview._decode(result["review"],records,statuses)
+    if selected is None:
+        return None
+    relations = _relation_result(selected[0],result["relations"])
+    if relations is None:
+        return None
+    plan = (selected, relations)
+    if render_dates:
+        entries = _rendered_entries(selected, relations, result)
+        if assembled is not None and set(entries) == {"expired","expiring","groups","unfinished_replacements"}:
+            entries["assembled"] = assembled
+        plan += (entries,)
+    return plan
 
 def _rendered_entries(selected, relations, result):
     entries = dict(_date_entries(selected, result.get("date_entries")) or {})

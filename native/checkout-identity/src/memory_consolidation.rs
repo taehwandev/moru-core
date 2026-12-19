@@ -20,6 +20,16 @@ impl MemoryConsolidation {
             return None;
         }
         let records = object.get("records")?.as_array()?;
+        if operation == "report-text-groups"
+            && object.len() == 4
+            && object.get("assemble")?.as_bool()?
+        {
+            let review = object.get("review")?;
+            let mut plan = Self::report_plan(records, review)?;
+            let report = Self::assemble(&mut plan, review)?;
+            plan["report"] = report;
+            return Some(plan);
+        }
         if operation == "report-text-groups" && object.len() == 3 {
             if let Some(review) = object.get("review") {
                 return Self::report_plan(records, review);
@@ -68,19 +78,7 @@ impl MemoryConsolidation {
             })
             .collect();
         let mut plan = Self::report_plan(&rows, review)?;
-        let mut report = json!({
-            "today": review.get("today")?,
-            "within_days": review.get("render_days")?
-        });
-        let dates = plan.get_mut("date_entries")?;
-        for key in ["expired", "expiring"] {
-            report[key] = dates.get_mut(key)?.take();
-        }
-        let groups = plan.get_mut("group_entries")?;
-        for key in ["duplicate_groups", "shared_source_groups"] {
-            report[key] = groups.get_mut(key)?.take();
-        }
-        report["unfinished_replacements"] = plan.get_mut("replacement_entries")?.take();
+        let mut report = Self::assemble(&mut plan, review)?;
         let by_id: BTreeMap<_, _> = records
             .iter()
             .filter_map(|row| Some((row["id"].as_str()?, row)))
@@ -103,6 +101,24 @@ impl MemoryConsolidation {
             }
         }
         Some(json!({"report":report}))
+    }
+
+    fn assemble(plan: &mut Value, review: &Value) -> Option<Value> {
+        let mut report = json!({
+            "today": review.get("today")?,
+            "within_days": review.get("render_days")?
+        });
+        let fields = plan.as_object_mut()?;
+        let mut dates = fields.remove("date_entries")?;
+        for key in ["expired", "expiring"] {
+            report[key] = dates.get_mut(key)?.take();
+        }
+        let mut groups = fields.remove("group_entries")?;
+        for key in ["duplicate_groups", "shared_source_groups"] {
+            report[key] = groups.get_mut(key)?.take();
+        }
+        report["unfinished_replacements"] = fields.remove("replacement_entries")?;
+        Some(report)
     }
 
     fn restore_conditions(entries: &mut Value, records: &BTreeMap<&str, &Value>) -> Option<()> {

@@ -797,3 +797,19 @@ fn library_report_preserves_python_insertion_order_before_cli_sorting() {
     assert_eq!(keys(&report["unfinished_replacements"][0]), expected);
     assert!(report["expired"][0].get("replaced_by").is_none());
 }
+
+#[test]
+fn assembled_plan_moves_buckets_without_duplicating_report_rows() {
+    let mut packet = store_packet(json!([{
+        "id":"a","scope":"task","status":"active","body":"first","source":"one",
+        "review":"2026-11-16","replaces":null
+    }]));
+    packet["assemble"] = json!(true);
+    let result = MemoryConsolidation::evaluate("report-text-groups", &packet).unwrap();
+    assert_eq!(result.as_object().unwrap().len(), 3);
+    assert_eq!(result["report"]["expired"][0]["id"], "a");
+    assert_eq!(result["review"]["expired"], json!([0]));
+    assert!(result.get("date_entries").is_none());
+    packet["assemble"] = json!(false);
+    assert!(MemoryConsolidation::evaluate("report-text-groups", &packet).is_none());
+}
