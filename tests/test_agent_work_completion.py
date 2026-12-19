@@ -185,6 +185,16 @@ class WorkCompletionTests(unittest.TestCase):
         self.checkpoint(kind="pre_mutation", mutation={"kind": "update", "paths": ["source.txt"]})
         self.assertTrue(any("unresolved operation" in x for x in self.finish_failures()))
 
+    def test_pending_finish_shows_push_commands_only_for_external_write(self):
+        self.assertNotIn("pending-publication settle", self.hook_cli("finish").stdout)
+        self.publication(remaining_work=[{"checkpoint": "implementation", "action": "Complete implementation"}])
+        result = self.hook_cli("finish")
+        self.assertEqual(3, result.returncode, result.stdout + result.stderr)
+        self.assertIn('--command commit --continue-from "<FEATURE_RUN_ID>"', result.stdout)
+        self.assertIn('"checkpoint":"publication.push/<REMOTE>/<BRANCH>"', result.stdout)
+        self.assertIn('--checkpoint "publication.push/<REMOTE>/<BRANCH>"', result.stdout)
+        self.assertEqual("running", self.run.state())
+
     def test_changed_binding_requires_reconciliation_instead_of_old_completion(self):
         import json
 

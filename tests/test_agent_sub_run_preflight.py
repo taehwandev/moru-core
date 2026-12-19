@@ -171,6 +171,31 @@ class SubRunRouteDefaultTests(unittest.TestCase):
 
 
 class SubRunPreflightTests(unittest.TestCase):
+    def test_worker_header_shows_publication_sequence_only_with_external_write(self):
+        handoff = dict(targetRepo="/repo", workDir="/worktree", coreRunId="abc",
+                       evidencePath="/evidence/preflight.json", sessionId="xyz")
+        prompt = preflight.format_worker_prompt("Publish the fix.", dict(handoff, approvedEffect="external_write"))
+        steps = (
+            'finish --project "<WORKTREE>" --rules "<MORU_ROOT>" --evidence "<FEATURE_EVIDENCE>"',
+            '--command commit --continue-from "<FEATURE_RUN_ID>"',
+            '"remaining_work":[{"checkpoint":"publication.commit"',
+            '{"checkpoint":"publication.push/<REMOTE>/<BRANCH>"',
+            'review --project "<WORKTREE>" --rules "<MORU_ROOT>" --evidence "<COMMIT_EVIDENCE>"',
+            'finish --project "<WORKTREE>" --rules "<MORU_ROOT>" --evidence "<COMMIT_EVIDENCE>"',
+            'git -C "<WORKTREE>" commit',
+            'vibeguard audit . --strict',
+            'git -C "<WORKTREE>" push "<REMOTE>" "HEAD:refs/heads/<BRANCH>"',
+            'pending-publication settle --project "<WORKTREE>" --evidence "<COMMIT_EVIDENCE>"',
+        )
+        for step in steps:
+            self.assertIn(step, prompt)
+        positions = [prompt.index(step) for step in steps]
+        self.assertEqual(sorted(positions), positions)
+        for effect in ("read", "local_write", "git_write", "destructive"):
+            with self.subTest(effect=effect):
+                prompt = preflight.format_worker_prompt("Brief", dict(handoff, approvedEffect=effect))
+                self.assertNotIn("publication.push", prompt)
+
     def test_worker_header_reuses_target_only_for_same_directory(self):
         handoff = dict(targetRepo="/repo", workDir="/repo", coreRunId="abc",
                        evidencePath="/evidence/preflight.json", sessionId="xyz",

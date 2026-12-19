@@ -192,27 +192,32 @@ class SubRunOwnerAdoptionTests(unittest.TestCase):
         self.assertIsNone(self._resolve(self.repo, "claude", "claude-intruder", env, self.repo))
 
     def test_detached_agy_worker_can_close_out_the_run_its_hook_adopted(self):
-        """hqrun-bff1ed87 / hqrun-253297ae: the hook adopted the dispatcher, so the agent's own shell was refused."""
+        """HQ starts a detached exit-recording shell with AGY running beneath it."""
         from agent_continuation_checkpoint import _owned_run, ContinuationPacketError
+        from agent_run_registry import ledger_writable_run_claim_is_owned
         from test_agent_run_owner import ProcessTree
 
-        dispatcher, agy, hook, shell, tool, other_agy, other_tool = 100, 200, 201, 300, 301, 400, 401
+        dispatcher, wrapper, agy, hook, shell, tool, other_agy, other_tool = 100, 150, 200, 201, 300, 301, 400, 401
         tree = ProcessTree(
-            parents={agy: dispatcher, hook: agy, shell: agy, tool: shell, other_agy: dispatcher, other_tool: other_agy},
-            sessions={hook: agy, tool: shell, other_tool: other_agy},
-            names={dispatcher: "node", agy: "agy-real", other_agy: "agy-real", shell: "zsh"},
+            parents={wrapper: dispatcher, agy: wrapper, hook: agy, shell: agy, tool: shell,
+                     other_agy: dispatcher, other_tool: other_agy},
+            sessions={hook: wrapper, tool: shell, other_tool: other_agy},
+            names={dispatcher: "node", wrapper: "sh", agy: "agy-real", other_agy: "agy-real", shell: "zsh"},
         )
         handoff = self._prepare(self.repo, runtime="antigravity", rebind=True)
         evidence, run_id = Path(handoff["evidencePath"]), handoff["coreRunId"]
         env = {"MORU_SUB_RUN_EVIDENCE": str(evidence), "MORU_SUB_RUN_SESSION_ID": PLACEHOLDER}
         self._set_owner(self.repo, {"pid": dispatcher, "start_token": f"birth-{dispatcher}"})
 
-        with tree.calling_from(hook):
+        with tree.calling_from(hook), mock.patch("agent_run_owner._pid_exists", return_value=True):
             self.assertIsNotNone(self._resolve(self.repo, "antigravity", "agy-conversation", env, self.repo))
-        with tree.calling_from(tool):
+        with tree.calling_from(tool), mock.patch("agent_run_owner._pid_exists", return_value=True):
             self.assertEqual(run_id, _owned_run(self.repo, run_id)["run_id"])
+            self.assertTrue(ledger_writable_run_claim_is_owned(self.repo, evidence, run_id))
         # Negative controls: another agy, and a second conversation, never take or write this run.
         with tree.calling_from(other_tool):
+            self._resolve(self.repo, "antigravity", "agy-conversation", env, self.repo)
+            self.assertFalse(ledger_writable_run_claim_is_owned(self.repo, evidence, run_id))
             with self.assertRaises(ContinuationPacketError) as refused:
                 _owned_run(self.repo, run_id)
             self.assertIn("owner_changed", str(refused.exception))

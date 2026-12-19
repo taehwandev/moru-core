@@ -54,6 +54,44 @@ PUSH = "publication.push"
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _REMOTE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DEFERRING_ROUTE = "commit"
+PUSH_CLOSEOUT_GUIDANCE = (
+    "For an approved push, use the existing feature run through tests, review and finish. "
+    "If this is already the commit run, begin at step 3. Fill in placeholders for the actual run and approved destination.",
+    '1. Complete all implementation work and defer only the approved push to the commit run. Record the handoff with '
+    '`<MORU_LAUNCHER> checkpoint --project "<WORKTREE>" --rules "<MORU_ROOT>" --evidence "<FEATURE_EVIDENCE>" '
+    "--checkpoint-kind decision --work-json '{"
+    '"objective":"<verified implementation scope>",'
+    '"decisions":["Carry the approved push to the commit run after finish"],"remaining_work":[]}'
+    "'`. "
+    'Use the feature manifest review command and complete all required gates. Then run '
+    '`<MORU_LAUNCHER> finish --project "<WORKTREE>" --rules "<MORU_ROOT>" --evidence "<FEATURE_EVIDENCE>"`.',
+    '2. After feature finish succeeds, start a separate commit run in the same worktree. '
+    'Continuation carries evidence and current push approval is required. Run '
+    '`<MORU_LAUNCHER> start --project "<WORKTREE>" --rules "<MORU_ROOT>" '
+    '--command commit --continue-from "<FEATURE_RUN_ID>" --request "<current authorized commit and push request>" '
+    '--intent publish_verified_change --target-summary "<verified change and approved destination>" '
+    '--requested-effect external_write --approved-effect external_write`. Use its new preflight path as <COMMIT_EVIDENCE>.',
+    '3. Before review, register both the post-finish commit and push on the commit run with '
+    '`<MORU_LAUNCHER> checkpoint --project "<WORKTREE>" --rules "<MORU_ROOT>" --evidence "<COMMIT_EVIDENCE>" '
+    "--checkpoint-kind decision --work-json '{"
+    '"objective":"Push the verified change","remaining_work":['
+    '{"checkpoint":"publication.commit","action":"Commit the reviewed staged change"},'
+    '{"checkpoint":"publication.push/<REMOTE>/<BRANCH>","action":"Push the reviewed commit"}]}'
+    "'`.",
+    '4. Stage only the verified change and satisfy the commit manifest gates. Run '
+    '`<MORU_LAUNCHER> review --project "<WORKTREE>" --rules "<MORU_ROOT>" --evidence "<COMMIT_EVIDENCE>"` '
+    'with the scope and evidence flags from that manifest. After review passes, run '
+    '`<MORU_LAUNCHER> finish --project "<WORKTREE>" --rules "<MORU_ROOT>" --evidence "<COMMIT_EVIDENCE>"` '
+    'to record commit readiness.',
+    '5. After finish succeeds, run `git -C "<WORKTREE>" commit -m "<commit message>"`. '
+    'In the worktree, require `vibeguard audit . --strict` to pass before '
+    '`git -C "<WORKTREE>" push "<REMOTE>" "HEAD:refs/heads/<BRANCH>"`. Use a fast-forward push.',
+    '6. After the push succeeds, settle publication.commit and the remote result with '
+    '`<MORU_LAUNCHER> pending-publication settle --project "<WORKTREE>" --evidence "<COMMIT_EVIDENCE>" '
+    '--checkpoint publication.commit` and '
+    '`<MORU_LAUNCHER> pending-publication settle --project "<WORKTREE>" --evidence "<COMMIT_EVIDENCE>" '
+    '--checkpoint "publication.push/<REMOTE>/<BRANCH>"`.',
+)
 _FILE = "pending-publication.json"
 _GIT_TIMEOUT = 30
 

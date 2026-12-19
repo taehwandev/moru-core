@@ -47,9 +47,9 @@ def process_owner(*, current_process: bool = False) -> dict[str, Any]:
     agent, so it looks alive after the agent is gone. Between them sits the
     launcher of the current job -- the parent of the session leader -- which
     for a real hook invocation resolves to the agent runtime itself: it spans
-    every hook of the session and disappears when that session ends. A runtime
-    spawned detached leads its own session, so there it is the anchor itself
-    and whatever launched it is an orchestrator, never the owner.
+    every hook of the session and disappears when that session ends. A detached
+    runtime may lead its session or run beneath a wrapper that records its exit.
+    In either case the runtime in the hook's ancestry is the anchor.
 
     ``current_process`` is deliberately narrow. A preflight claim exists only
     while one start hook is executing, so that claim must die with the hook
@@ -148,11 +148,17 @@ def _owner_pid() -> int:
         leader = int(getsid(0))
     except OSError:
         return 0
-    # HQ spawns AGY detached and AGY runs hooks in that same session, while its
-    # tool shells open new ones. Looking above a runtime leader gave hooks the
-    # dispatcher and tool shells AGY, so the worker was refused its own run.
+    # HQ's file-backed runner keeps an exit-recording shell as session leader.
+    # Its runtime runs hooks in that session, while tool shells can open new ones.
     if leader > 1 and _runtime_of(_process_name(leader)):
         return leader
+    pid = os.getppid()
+    for _ in range(32):
+        if pid <= 1 or pid == leader:
+            break
+        if _runtime_of(_process_name(pid)):
+            return pid
+        pid = _parent_pid(pid)
     launcher = _parent_pid(leader)
     # A launcher of ``init`` means the job was reparented or daemonised, and
     # init never exits, so the session leader is the narrower honest anchor.
