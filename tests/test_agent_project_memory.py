@@ -52,7 +52,9 @@ class ProjectMemoryTests(unittest.TestCase):
             probe.return_value = {"items": []}
             self.assertEqual(recall(self.project, "task", request="a", target_summary="b",
                                     target_paths=("c", "d")), [])
-            self.assertEqual(probe.call_args.kwargs["context"], "a b c d")
+            parts = probe.call_args.kwargs["context"]
+            self.assertEqual(parts, ["a", "b", "c", "d"])
+            self.assertEqual(" ".join(parts), "a b c d")
             self.assertIs(probe.call_args.kwargs["raw"], True)
             probe.return_value = {"items": [[record, {}]]}
             self.assertEqual(recall(self.project, "task"), [record])
