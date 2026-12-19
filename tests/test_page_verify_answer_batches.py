@@ -153,6 +153,19 @@ class AnswerBatchTests(unittest.TestCase):
         with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
             verify.derive_checklist("page", ask=Mock(return_value='[{"id":"a","claim":"x","evidence":[[]]}]'))
 
+    def test_list_citation_uses_full_evidence_before_display_clipping(self):
+        reasons = ["can't", "한\n글", "'quoted\""]
+        evidence = ["x" * 320, "화면.ts:٢"]
+        answer = json.dumps([{"id": "a", "verdict": "fail", "reason": reasons, "evidence": evidence}])
+        row = {"id": "a", "verdict": "fail", "reason": str(reasons), "evidence": str(evidence)[:300]}
+        for response in ({"rows": [row]}, None, {"rows": [dict(row, evidence=evidence)]}):
+            ask = Mock(return_value=answer)
+            with patch.object(verify.NativeProbe, "request", return_value=response):
+                actual = verify.judge_code(self.items[:1], "source", ask=ask)
+            self.assertEqual(actual, {"a": {"verdict": "fail", "reason": str(reasons),
+                                             "evidence": "['" + "x" * 298}})
+            ask.assert_called_once()
+
     def test_unicode_answer_and_menu_limits_count_characters(self):
         request = "한" * 65532 + " fly"
         answer = "🚀" * 65534 + "[]"
