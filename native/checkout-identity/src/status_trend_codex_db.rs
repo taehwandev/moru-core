@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-pub(super) fn read(connection: &Connection, wanted: &HashSet<&str>) -> Option<Value> {
+pub(super) fn read(connection: &Connection, wanted: &HashSet<&str>) -> Option<Vec<Value>> {
     let mut statement = match connection
         .prepare("SELECT id, COALESCE(model, ''), COALESCE(reasoning_effort, '') FROM threads")
     {
@@ -25,5 +25,5 @@ pub(super) fn read(connection: &Connection, wanted: &HashSet<&str>) -> Option<Va
             super::push_row(&mut selected, &mut budget, json!([id, model, effort]))?;
         }
     }
-    Some(super::response(selected))
+    Some(selected)
 }

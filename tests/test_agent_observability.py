@@ -43,6 +43,21 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
             self.assertEqual([("a", "first", 1, 2, 0), ("b", "x", 1.5, 3, 1), ("b", "y", 2, 4, 0)],
                              _load_spill_events(Path(__file__), {"s"})["s"])
 
+    def test_sqlite_optional_stores_preserve_selection_and_missing_tables(self):
+        from agent_observability import _load_codex_threads, _load_spill_events
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(NativeProbe, "available", return_value=False):
+            db = Path(directory) / "local.sqlite"
+            with sqlite3.connect(db) as connection:
+                connection.execute("CREATE TABLE threads(id, model, reasoning_effort)")
+                connection.executemany("INSERT INTO threads VALUES(?,?,?)", [
+                    ("a", " model ", "HIGH"), ("b", "unused", "low"), ("a", "last", "low"),
+                ])
+            connection.close()
+            self.assertEqual({"a": ("last", "low")}, _load_codex_threads(db, {"a"}))
+            self.assertEqual({}, _load_codex_threads(db, set()))
+            self.assertEqual({}, _load_spill_events(db, {"a"}))
+
     def test_database_projection_rejects_partial_batches(self):
         from agent_observability import _native_trend_db_rows
 
