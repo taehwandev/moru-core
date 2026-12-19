@@ -3,7 +3,7 @@
 //! Forbidden imports: filesystem, database, network and provider clients.
 //! Callers/tests: status trend completion probe and observability report tests.
 use super::{status_trend_route::route_token, status_trend_stamp::utc};
-use crate::{discovery_fs::DiscoveryFs, text::Text};
+use crate::{discovery_fs::DiscoveryFs, python_text::PythonText, text::Text};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -12,7 +12,7 @@ fn present(value: &Value) -> Option<&Value> {
     match value {
         Value::Null | Value::Bool(false) => None,
         Value::String(s) if s.is_empty() => None,
-        Value::Number(n) if n.as_i64() == Some(0) => None,
+        Value::Number(n) if n.as_f64() == Some(0.0) => None,
         other => Some(other),
     }
 }
@@ -30,15 +30,39 @@ fn scalar(value: Option<&Value>, default: &str) -> Option<String> {
 fn generation(value: Option<&Value>) -> Option<i64> {
     match value {
         None => Some(0),
+        Some(Value::Number(n)) if n.is_f64() => {
+            let value = n.as_f64()?;
+            (value >= i64::MIN as f64 && value < -(i64::MIN as f64)).then(|| value.trunc() as i64)
+        }
         Some(Value::Number(n)) => n.as_i64(),
         Some(Value::Bool(b)) => Some(i64::from(*b)),
         Some(Value::String(s)) => {
-            // Keep Unicode digits, large integers and interpreter digit limits
-            // with Python. Invalid ASCII syntax maps to _safe_int's zero.
-            if !s.is_ascii() || s.len() > 640 {
+            // Stay below every configurable Python conversion limit. int()
+            // accepts non-ASCII whitespace but rejects ASCII file separators.
+            if s.len() > 640 {
                 return None;
             }
-            let text = s.trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+            let text = s.trim_matches(|ch: char| {
+                matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
+                    || (!ch.is_ascii() && PythonText::whitespace(ch))
+            });
+            let normalized;
+            let text = if text.is_ascii() {
+                text
+            } else {
+                normalized = text
+                    .chars()
+                    .map(|ch| {
+                        if ch.is_ascii() {
+                            ch
+                        } else {
+                            PythonText::decimal_value(ch)
+                                .map_or('?', |digit| char::from(b'0' + digit))
+                        }
+                    })
+                    .collect::<String>();
+                normalized.as_str()
+            };
             let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
             if !digits
                 .split('_')
@@ -145,10 +169,17 @@ mod tests {
             ("1.5", 0),
             ("\x1c2", 0),
             ("unknown", 0),
+            ("１２", 12),
+            ("\u{2003}+١_２\u{a0}", 12),
+            ("²", 0),
+            ("１__٢", 0),
         ] {
             assert_eq!(generation(Some(&json!(raw))), Some(expected));
         }
-        for raw in ["１２", "9223372036854775808"] {
+        assert_eq!(generation(Some(&json!(-3.9))), Some(-3));
+        assert_eq!(generation(Some(&json!(1e30))), None);
+        assert!(super::present(&json!(-0.0)).is_none());
+        for raw in ["9223372036854775808", "９223372036854775808"] {
             assert_eq!(generation(Some(&json!(raw))), None);
         }
     }
