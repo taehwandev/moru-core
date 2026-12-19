@@ -286,27 +286,28 @@ def _resolve_assets(
     groups = [[representatives[key], nodes] for key, nodes in members.items()]
     ids = [node for node, _ in unique]
     reply = extraction_rows("figma-render-fallbacks", [rows, paths, result, groups, ids], __file__)
+    expected = {}
+    for node_id, image_format, ancestors in rows:
+        for ancestor in ancestors:
+            key = (ancestor, image_format)
+            if key in fallback_result:
+                expected[node_id] = fallback_result[key]
+                break
     if reply and len(reply) == 1 and type(reply[0]) is dict:
         updates, missing = reply[0].get("updates"), reply[0].get("missing")
         if (_valid_updates(updates) and type(missing) is list
                 and all(type(i) is int for i in missing)):
             resolved = {**result, **dict(updates)}
-            known_paths = set(result.values()) | set(fallback_result.values())
-            nodes = {node for _, group in groups for node in group}
-            if (all(node in nodes and path in known_paths for node, path in updates)
-                    and all(resolved[node] == path for node, path in result.items())
+            sources = {**result, **expected}
+            if (all(resolved.get(node) == sources.get(rep) for rep, group in groups for node in group)
+                    and set(resolved) <= {node for _, group in groups for node in group}
                     and missing == [i for i, node in enumerate(ids) if node not in resolved]):
                 result.update(updates)
                 return missing
-    if _valid_updates(reply):  # Legacy fallback-only response.
+    if _valid_updates(reply) and dict(reply) == expected:
         result.update(reply)
     else:
-        for node_id, image_format, ancestors in rows:
-            for ancestor in ancestors:
-                key = (ancestor, image_format)
-                if key in fallback_result:
-                    result[node_id] = fallback_result[key]
-                    break
+        result.update(expected)
     _propagate_dedup_results(representatives, members, result)
     return prepared_indices("figma-render-warnings", [node not in result for node in ids], __file__)
 

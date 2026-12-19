@@ -35,6 +35,22 @@ class RenderNodeAdmissionTests(unittest.TestCase):
                 self.assertEqual([1], missing)
                 self.assertEqual(calls, probe.call_count)
 
+    def test_resolution_rejects_missing_or_cross_group_paths(self):
+        from figma_render import _resolve_assets
+
+        unique = [("a", {"renderFallbackIds": [{"id": "4:1"}]}), ("b", {})]
+        for updates, missing in (([], [0]), ([["a", "b.svg"], ["d", "b.svg"]], []),
+                                 ([["a", "a.png"]], []),
+                                 ([["a", "a.png"], ["d", "a.png"], ["c", "a.png"]], [])):
+            reply = [{"updates": updates, "missing": missing}]
+            with patch("figma_render.extraction_rows", side_effect=[reply, None]):
+                result = {"b": "b.svg"}
+                self.assertEqual([], _resolve_assets(
+                    unique, {"a": "png", "b": "svg"}, {("4:1", "png"): "a.png"}, result,
+                    {"k": "a", "m": "b", "n": "c"}, {"k": ["a", "d"], "m": ["b"], "n": ["c"]},
+                ))
+                self.assertEqual({"a": "a.png", "d": "a.png", "b": "b.svg"}, result)
+
     def test_candidate_admission_survives_group_fallback_without_reprobe(self):
         from figma_render import _dedupe_candidates
 
