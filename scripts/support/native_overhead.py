@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
+import os
 
 from support.native_probe_transport import NativeProbe
 
@@ -15,7 +16,13 @@ from support.native_probe_transport import NativeProbe
 class NativeOverhead:
     @staticmethod
     def measure(path, roots, shared, window):
-        if (type(path) is not str or type(roots) is not list
+        rows = NativeOverhead.measure_many([path], roots, shared, window)
+        return rows[0] if rows is not None else None
+
+    @staticmethod
+    def measure_many(paths, roots, shared, window):
+        if (type(paths) is not list or not 1 <= len(paths) <= 8 or any(type(p) is not str for p in paths)
+                or type(roots) is not list
                 or any(type(root) is not str for root in roots)
                 or type(shared) is not dict or set(shared) != {"notes", "denials", "hook_latency"}
                 or any(type(shared[key]) is not collections.Counter for key in ("notes", "denials"))
@@ -32,19 +39,36 @@ class NativeOverhead:
                     or (value.tzinfo is not None and type(value.tzinfo) is not dt.timezone)):
                 return None
             stamps.append(value.isoformat() if value is not None else None)
+        single = len(paths) == 1
+        selection = {"path": paths[0]} if single else {"paths": paths}
         value = NativeProbe.request("--overhead-probe", "session",
-                                    {"path": path, "roots": roots, "window": stamps})
-        validated = NativeOverhead._validate(value)
-        if validated is None:
+                                    {**selection, "roots": roots, "window": stamps})
+        if single:
+            values = [value]
+        elif type(value) is dict and set(value) == {"sessions"}:
+            values = value["sessions"]
+        else:
             return None
-        row, delta = validated
+        if type(values) is not list or len(values) != len(paths):
+            return None
+        validated = []
+        for path, item in zip(paths, values):
+            result = NativeOverhead._validate(item)
+            if result is None:
+                return None
+            row, delta = result
+            if not single and (row["file"] != os.path.basename(path)
+                               or row["project_dir"] != os.path.basename(os.path.dirname(path))):
+                return None
+            validated.append((row, delta))
         # Validation precedes every mutation. Declined results are replayed by
         # the caller against the original counters, never a partly merged state.
-        for name in ("notes", "denials"):
-            shared[name].update(delta[name])
-        for key, values in delta["hook_latency"].items():
-            shared["hook_latency"][key].extend(values)
-        return row
+        for _, delta in validated:
+            for name in ("notes", "denials"):
+                shared[name].update(delta[name])
+            for key, values in delta["hook_latency"].items():
+                shared["hook_latency"][key].extend(values)
+        return [row for row, _ in validated]
 
     @staticmethod
     def _validate(value):

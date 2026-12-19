@@ -38,6 +38,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from claude_transcript_overhead import measure_session, new_shared_counters, parse_timestamp  # noqa: E402
+from support.native_overhead import NativeOverhead  # noqa: E402
 from support.native_overhead_report import NativeOverheadReport, native_report_leaders, render_report_pair  # noqa: E402
 
 NUMERIC = (
@@ -132,7 +133,7 @@ def collect_sessions(args: argparse.Namespace, roots: list[str], since: dt.datet
     files = glob.glob(os.path.join(args.projects_dir, "*", "*.jsonl"))
     if args.include_subagents:
         files += glob.glob(os.path.join(args.projects_dir, "*", "*", "subagents", "*.jsonl"))
-    sessions = []
+    eligible = []
     for path in files:
         try:
             modified = dt.datetime.fromtimestamp(os.path.getmtime(path), dt.timezone.utc)
@@ -140,9 +141,14 @@ def collect_sessions(args: argparse.Namespace, roots: list[str], since: dt.datet
             continue
         if modified < since or any(skip in os.path.basename(path) for skip in args.exclude_session):
             continue
-        session = measure_session(path, roots, shared, (since, until))
-        if session["assistant_turns"] >= args.min_turns:
-            sessions.append(session)
+        eligible.append(path)
+    sessions = []
+    for offset in range(0, len(eligible), 8):
+        paths = eligible[offset:offset + 8]
+        rows = NativeOverhead.measure_many(paths, roots, shared, (since, until)) if len(paths) > 1 else None
+        if rows is None:
+            rows = [measure_session(path, roots, shared, (since, until)) for path in paths]
+        sessions.extend(row for row in rows if row["assistant_turns"] >= args.min_turns)
     return sessions
 
 
