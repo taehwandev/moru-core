@@ -25,8 +25,12 @@ impl MemoryAnalysis {
         if object.len() != 2 || object.get("unicode")?.as_str()? != MemoryTerms::version() {
             return None;
         }
+        Self::project(object.get("records")?.as_array()?.iter())
+    }
+
+    fn project<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Value> {
         let mut projected = Vec::new();
-        for row in object.get("records")?.as_array()? {
+        for row in records {
             let row = row.as_object()?;
             let mut item = Map::new();
             for key in ["id", "digest", "body", "source", "applies_when", "not_when"] {
@@ -54,44 +58,27 @@ impl MemoryAnalysis {
         if object.len() != 5 + usize::from(output) {
             return None;
         }
-        let binding = object.get("binding")?;
-        let scope = object.get("scope")?;
-        let records = object.get("records")?.as_array()?;
-        let mut recall = payload.clone();
-        let fields = recall.as_object_mut()?;
-        fields.remove("binding");
-        fields.remove("output");
-        fields.insert("context".to_owned(), json!(""));
-        let selected = MemoryRecall::evaluate("recall", &recall)?;
-        let indices = selected.get("indices")?.as_array()?;
-        let mut rows = Vec::with_capacity(indices.len());
-        for index in indices {
-            let record = records.get(usize::try_from(index.as_u64()?).ok()?)?;
-            let analysis = match record.get("analysis") {
-                None => Value::Null,
-                Some(value) => {
-                    let fields = value.as_object()?;
-                    json!({"question":fields.get("question"),"context":fields.get("context")})
-                }
-            };
-            rows.push(json!({"scope":record.get("scope")?,"analysis":analysis}));
+        if object.get("unicode")?.as_str()? != MemoryTerms::version() {
+            return None;
         }
-        let candidates = Self::candidates(&json!({
-            "unicode":object.get("unicode")?,"scope":scope,"binding":binding,"records":rows
-        }))?;
+        let scope = object.get("scope")?.as_str()?;
+        let records = object.get("records")?.as_array()?;
+        let indices = MemoryRecall::rank(scope, object.get("today")?.as_str()?, "", records)?;
+        let (question, context) = Self::target(object.get("binding")?)?;
         let mut result = Vec::new();
-        for index in candidates.get("indices")?.as_array()? {
-            result.push(indices.get(usize::try_from(index.as_u64()?).ok()?)?.clone());
+        for index in indices {
+            let record = records.get(index)?;
+            let Some(analysis) = record.get("analysis") else {
+                continue;
+            };
+            analysis.as_object()?;
+            if Self::matches(analysis, question, context)? && record.get("scope")? == scope {
+                result.push(index);
+            }
         }
         let mut packet = json!({"indices":result});
         if output && !result.is_empty() {
-            let selected = result
-                .iter()
-                .map(|i| records.get(usize::try_from(i.as_u64()?).ok()?))
-                .collect::<Option<Vec<_>>>()?;
-            if let Some(mut projection) = Self::output(&json!({
-                "unicode":object.get("unicode")?, "records":selected
-            })) {
+            if let Some(mut projection) = Self::project(result.iter().map(|&i| &records[i])) {
                 packet["rows"] = projection.get_mut("rows")?.take();
                 if serde_json::to_vec(&packet).ok()?.len() + 64 > 1024 * 1024 {
                     packet.as_object_mut()?.remove("rows");
@@ -130,12 +117,7 @@ impl MemoryAnalysis {
             return None;
         }
         let scope = object.get("scope")?.as_str()?;
-        let binding = object.get("binding")?.as_object()?;
-        if binding.len() != 2 {
-            return None;
-        }
-        let question = binding.get("question")?.as_str()?;
-        let context = binding.get("context")?.as_str()?;
+        let (question, context) = Self::target(object.get("binding")?)?;
         let records = object.get("records")?.as_array()?;
         let mut indices = Vec::new();
         for (index, item) in records.iter().enumerate() {
@@ -147,11 +129,9 @@ impl MemoryAnalysis {
             let matched = match row.get("analysis")? {
                 Value::Null => false,
                 Value::Object(analysis) if analysis.len() == 2 => {
-                    let row_question = Self::nullable_str(analysis.get("question")?)?;
-                    let row_context = Self::nullable_str(analysis.get("context")?)?;
-                    row_scope == scope
-                        && row_question == Some(question)
-                        && row_context == Some(context)
+                    analysis.get("question")?;
+                    analysis.get("context")?;
+                    Self::matches(&row["analysis"], question, context)? && row_scope == scope
                 }
                 _ => return None,
             };
@@ -160,6 +140,22 @@ impl MemoryAnalysis {
             }
         }
         Some(json!({ "indices": indices }))
+    }
+
+    fn target(binding: &Value) -> Option<(&str, &str)> {
+        if binding.as_object()?.len() != 2 {
+            return None;
+        }
+        Some((
+            binding.get("question")?.as_str()?,
+            binding.get("context")?.as_str()?,
+        ))
+    }
+
+    fn matches(analysis: &Value, question: &str, context: &str) -> Option<bool> {
+        let q = Self::nullable_str(&analysis["question"])?;
+        let c = Self::nullable_str(&analysis["context"])?;
+        Some(q == Some(question) && c == Some(context))
     }
 
     fn clean_line(value: &str) -> Option<&str> {

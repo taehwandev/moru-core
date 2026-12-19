@@ -511,3 +511,28 @@ fn shortlisted_output_uses_ranked_order_and_keeps_inputs_private() {
     request["output"] = json!(false);
     assert!(MemoryAnalysis::evaluate("analysis-recall", &request).is_none());
 }
+
+#[test]
+fn ranked_analysis_distinguishes_missing_fields_from_malformed_values() {
+    let mut other = fused_row("b");
+    other["analysis"] = json!({"question":"different","private":[1,2]});
+    let mut request = fused_request(json!([other, fused_row("a")]));
+    assert_eq!(
+        MemoryAnalysis::evaluate("analysis-recall", &request),
+        Some(json!({"indices":[1]}))
+    );
+    request["records"][0]["analysis"]["context"] = json!(false);
+    assert!(MemoryAnalysis::evaluate("analysis-recall", &request).is_none());
+    request["records"][0]["analysis"] = Value::Null;
+    assert!(MemoryAnalysis::evaluate("analysis-recall", &request).is_none());
+    request["records"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("analysis");
+    assert_eq!(
+        MemoryAnalysis::evaluate("analysis-recall", &request),
+        Some(json!({"indices":[1]}))
+    );
+    request["unicode"] = json!("unsupported");
+    assert!(MemoryAnalysis::evaluate("analysis-recall", &request).is_none());
+}
