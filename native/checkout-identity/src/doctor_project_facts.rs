@@ -67,8 +67,8 @@ impl DoctorProjectFacts {
 
     fn available_facts(payload: &Value) -> Option<Value> {
         let project = DoctorProject::project(payload)?;
-        let files = DoctorProject::inspect_path(project);
-        let permissions = DoctorPermissionCount::count(project);
+        let (files, markers) = DoctorProject::observations(project);
+        let permissions = markers.and_then(|m| DoctorPermissionCount::from_markers(project, m));
         let runs = StatusProcess::active_runs(payload);
         Some(json!({
             "files": files,

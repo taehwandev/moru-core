@@ -42,7 +42,21 @@ impl DoctorProject {
     }
 
     pub(super) fn inspect_path(project: &Path) -> Option<Value> {
-        let stacks = Self::stacks(project)?;
+        Self::files(project, &Self::root_markers(project)?)
+    }
+
+    pub(super) fn observations(project: &Path) -> (Option<Value>, Option<Self>) {
+        let Some(root) = Self::root_markers(project) else {
+            return (None, None);
+        };
+        (
+            Self::files(project, &root),
+            Self::permissions(project, &root),
+        )
+    }
+
+    fn files(project: &Path, root: &RootMarkers) -> Option<Value> {
+        let stacks = Self::stacks(project, root)?;
         let (agents, managed) = Self::instructions(project)?;
         Some(json!({
             "stacks": stacks,
@@ -64,7 +78,10 @@ impl DoctorProject {
     }
 
     pub(super) fn read_permission_markers(project: &Path) -> Option<Self> {
-        let markers = Self::root_markers(project)?;
+        Self::permissions(project, &Self::root_markers(project)?)
+    }
+
+    fn permissions(project: &Path, markers: &RootMarkers) -> Option<Self> {
         Some(Self {
             swift: markers.swift,
             gradle: markers.gradle || Self::nested_gradle(project)?,
@@ -81,8 +98,7 @@ impl DoctorProject {
         (project.is_absolute() && project.canonicalize().ok()? == project).then_some(project)
     }
 
-    fn stacks(project: &Path) -> Option<Vec<&'static str>> {
-        let markers = Self::root_markers(project)?;
+    fn stacks(project: &Path, markers: &RootMarkers) -> Option<Vec<&'static str>> {
         let scripts = match fs::metadata(project.join("scripts")) {
             Ok(metadata) => metadata.is_dir(),
             Err(error) if error.kind() == ErrorKind::NotFound => false,
@@ -222,5 +238,34 @@ impl DoctorProject {
             true,
             text.contains(MANAGED_BEGIN) && text.contains(MANAGED_END),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_root_keeps_nested_permission_markers_out_of_root_stacks() {
+        let root = std::env::temp_dir().join(format!("moru-doctor-root-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let child = root.join("child");
+        fs::create_dir(&child).unwrap();
+        fs::write(root.join("Cargo.toml"), "").unwrap();
+        fs::write(child.join("build.gradle.kts"), "").unwrap();
+        let (files, permissions) = DoctorProject::observations(&root);
+        assert_eq!(files, DoctorProject::inspect_path(&root));
+        assert_eq!(files.unwrap()["stacks"], json!(["rust"]));
+        let markers = permissions.unwrap();
+        assert!(markers.rust && markers.gradle);
+        fs::write(
+            root.join("AGENTS.md"),
+            vec![b'x'; MAX_INSTRUCTIONS as usize + 1],
+        )
+        .unwrap();
+        let (files, permissions) = DoctorProject::observations(&root);
+        assert!(files.is_none());
+        assert!(permissions.unwrap().gradle);
+        fs::remove_dir_all(root).unwrap();
     }
 }

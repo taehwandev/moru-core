@@ -32,6 +32,16 @@ class AgentDoctorTests(unittest.TestCase):
         self.project.mkdir()
         subprocess.run(["git", "-C", str(self.project), "init", "-q"], check=True)
 
+    def test_nested_build_affects_permissions_without_changing_root_stack(self):
+        (self.project / "Cargo.toml").touch()
+        child = self.project / "child"
+        child.mkdir()
+        with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
+            before = doctor._permission_count(self.project)
+            (child / "build.gradle.kts").touch()
+            self.assertEqual(["rust"], doctor.detect_project_stacks(self.project))
+            self.assertEqual(before + 4, doctor._permission_count(self.project))
+
     def test_detect_project_stacks_identifies_manifests(self) -> None:
         self.assertEqual([], doctor.detect_project_stacks(self.project))
         (self.project / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")

@@ -17,7 +17,10 @@ impl DoctorPermissionCount {
     }
 
     pub(super) fn count(project: &Path) -> Option<usize> {
-        let markers = DoctorProject::read_permission_markers(project)?;
+        Self::from_markers(project, DoctorProject::read_permission_markers(project)?)
+    }
+
+    pub(super) fn from_markers(project: &Path, markers: DoctorProject) -> Option<usize> {
         let scripts = DoctorNodeManifests::script_groups(project)?;
 
         // Each build command has an exact and wildcard form. Python projects
