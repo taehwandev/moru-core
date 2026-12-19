@@ -212,10 +212,9 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     candidates = re.findall(r"https?://[^\s)>\"'`]+", readme_text)
     exclusions = ("127.0.0.1", "localhost", "schema.org", "nodejs.org")
     nums = _profile_ledger(readme_text, defaults["verified_numbers"])
-    paragraphs = [
-        ln.strip() for ln in readme_text.splitlines()
-        if ln.strip() and not ln.strip().startswith(("#", "-", "|", "`", ">", "[", "!"))
-    ]
+    lines = [line for raw in readme_text.splitlines() if (line := raw.strip())]
+    markup = "#-|`>[!"
+    intro = None
     has_not_for = any(
         k in lower for k in (
             "what it is not", "not for", "do not use", "do not recommend when",
@@ -238,23 +237,37 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         or (root / "src" / "seo" / "siteFiles.ts").is_file()
     )
     selected = None
-    if 2 <= len(candidates) <= 512 and NativeProbe.available():
+    use_layout = 0 < len(lines) <= 4096 and (len(candidates) == 1 or lines[0][0] in markup)
+    if (2 <= len(candidates) <= 512 or (len(candidates) == 1 and use_layout)) and NativeProbe.available():
         # Send only exclusion bits and structural markers. Keep project text local.
         masks = [sum(1 << i for i, term in enumerate(exclusions) if term in url)
                  for url in candidates]
+        # Only punctuation from the fixed markup set may leave the document.
+        layout = {}
+        if use_layout:
+            layout["prefixes"] = "".join(line[0] if line[0] in markup else "." for line in lines)
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
-            "version": 4, "url_masks": masks,
+            "version": 5 if layout else 4, "url_masks": masks, **layout,
             "markers": ["|" in lower, "---" in lower, "<table" in lower, "<dl" in lower,
                         len(nums) >= 3, llms, "application/ld+json" in lower, "json-ld" in lower,
                         "```" in lower, sitemap, "github.com/" in lower],
         })
-        if type(reply) is dict and set(reply) == {"primary", "signals"}:
+        keys = {"primary", "signals", "intro"} if layout else {"primary", "signals"}
+        if type(reply) is dict and set(reply) == keys:
             index, signals = reply["primary"], reply["signals"]
+            if layout:
+                pos = reply["intro"]
+                prefixes = layout["prefixes"]
+                if (type(pos) is int and 0 <= pos <= len(lines) and "." not in prefixes[:pos]
+                        and (pos == len(lines) or prefixes[pos] == ".")):
+                    intro = pos
             if (type(index) is int and 0 <= index <= len(masks)
                     and all(masks[:index]) and (index == len(masks) or not masks[index])
                     and type(signals) is list and len(signals) == 4 and all(type(v) is bool for v in signals)):
                 selected = index
                 numeric_table, has_llms_or_jsonld, has_quickstart, has_canonical_graph = signals
+    if intro is None:
+        intro = next((i for i, line in enumerate(lines) if line[0] not in markup), len(lines))
     if selected is None:
         selected = next((i for i, url in enumerate(candidates)
                          if not any(term in url for term in exclusions)), len(candidates))
@@ -269,12 +282,12 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         "archetype_label": ARCHETYPES[archetype]["label"],
         "schema_type": ARCHETYPES[archetype]["schema_type"],
         "category": str(pkg_json.get("description") or defaults["category"])[:120],
-        "pain": defaults["pain"], "benefit": paragraphs[0][:180] if paragraphs else defaults["benefit"],
+        "pain": defaults["pain"], "benefit": lines[intro][:180] if intro < len(lines) else defaults["benefit"],
         "competitor": defaults["competitor"], "not_for": defaults["not_for"],
         "url": primary_url,
         "verified_numbers": nums,
         "signals": {
-            "entity_definition": bool(paragraphs),
+            "entity_definition": intro < len(lines),
             "decision_boundaries": has_not_for,
             "verifiable_numeric_table": numeric_table,
             "structured_json_ld": has_llms_or_jsonld,
