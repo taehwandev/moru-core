@@ -408,18 +408,36 @@ def _judged_floor(items, evidence):
 def _skipped_round(items: list[dict], failing: list[dict], evidence: dict) -> list[dict]:
     """A basic failure suppresses judging. Pointer evidence still settles independently."""
     by_id = {r["id"]: r for r in failing}
-    if (0 < len(items) <= 128 and 0 < len(failing) <= 512 and NativeProbe.available()
+    if (0 < len(items) <= 4096 and 0 < len(failing) <= 4096 and NativeProbe.available()
             and all(type(item.get("id")) is str and "basis" not in item for item in items)
             and all(type(row.get("id")) is str and row.get("verdict") == "fail"
                     and type(row.get("reason")) is str and "basis" not in row for row in failing)):
         probed = bool(evidence.get("inputProbes"))
-        rows = native_rows("page-verify-output", {
-            "mode": "skipped", "items": [{"id": item["id"]} for item in items],
-            "failures": [{key: row[key] for key in ("id", "verdict", "reason")} for row in failing],
-            "invisible_blockers": invisible_blockers(evidence), "probed": probed,
-        })
-        if _valid_skipped_rows(items, rows, failing, probed):
-            return [{**by_id.get(item["id"], item), **row} for item, row in zip(items, rows)]
+        keys = [item["id"] for item in items]
+        compact = len(items) > 128 or len(failing) > 512
+        if compact:
+            # A failed ID keeps its own last reason. Only the pointer check
+            # needs its real name, and all other unchecked items are alike.
+            pointer = "input-reaches-controls"
+            names = {key: str(i) for i, key in enumerate(by_id)}
+            names[pointer] = pointer
+            keys = [names.get(key, "other") for key in keys]
+            failures = [{"id": names[key], "verdict": "fail", "reason": row["reason"]}
+                        for key, row in by_id.items()]
+        else:
+            failures = [{key: row[key] for key in ("id", "verdict", "reason")} for row in failing]
+        projected = [{"id": key} for key in (dict.fromkeys(keys) if compact else keys)]
+        if len(projected) <= 128 and len(failures) <= 512:
+            rows = native_rows("page-verify-output", {
+                "mode": "skipped", "items": projected, "failures": failures,
+                "invisible_blockers": invisible_blockers(evidence), "probed": probed,
+            })
+            if _valid_skipped_rows(projected, rows, failures, probed):
+                if not compact:
+                    return [{**by_id.get(item["id"], item), **row} for item, row in zip(items, rows)]
+                decisions = {row["id"]: row for row in rows}
+                return [{**by_id.get(item["id"], item), **decisions[key], "id": item["id"]}
+                        for item, key in zip(items, keys)]
     return finalize([by_id.get(i["id"]) or {**i, "verdict": "fail", "basis": "unchecked",
                                             "reason": "not checked yet: a basic check failed, fix that first"}
                      for i in items], evidence)

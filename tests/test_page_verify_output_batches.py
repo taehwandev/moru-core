@@ -266,6 +266,28 @@ class PageOutputBatchTests(unittest.TestCase):
                     self.assertEqual("contradicted", result[0]["basis"])
                     self.assertEqual("fail", result[0]["verdict"])
 
+    def test_skipped_retry_shares_only_unchecked_items_after_large_floor_declines(self):
+        items = [dict(id="other", claim="first"), dict(id="0", claim="private"),
+                 dict(id="input-reaches-controls"), dict(id="other", claim="last")] * 1024
+        failures = [dict(items[0], verdict="fail", reason="first")] * 1024
+        failures[-1] = dict(items[-1], verdict="fail", reason="last")
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify._skipped_round(items, failures, {})
+        self.assertEqual(expected[0]["claim"], "last")
+        self.assertEqual(expected[1]["basis"], "unchecked")
+        rows = [{k: v for k, v in row.items() if k != "claim"} for row in expected[:3]]
+        rows[0]["id"], rows[1]["id"] = "0", "other"
+        for candidate in (rows, rows[::-1], rows[1:], None):
+            with patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                              {"rows": candidate} if data.get("mode") == "skipped" else None) as send:
+                self.assertEqual(verify._skipped_round(items, failures, {}), expected)
+                if candidate == rows:
+                    send.assert_called_once()
+                    payload = send.call_args.args[-1]
+                    self.assertEqual(len(payload["items"]), 3)
+                    self.assertEqual(payload["failures"], [{"id": "0", "verdict": "fail", "reason": "last"}])
+                    self.assertNotIn("private", str(payload))
+
     def test_skipped_round_rejects_fabricated_pointer_pass_and_foreign_metadata(self):
         items = [{"id": "a", "claim": "private"}, {"id": "input-reaches-controls", "claim": "local"}]
         failures = [{**items[0], "verdict": "fail", "reason": "bad", "claim": "last"}]
