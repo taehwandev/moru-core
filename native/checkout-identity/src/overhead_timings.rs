@@ -7,7 +7,7 @@ use crate::{
     python_json::{Number, Object, ParseOutcome, PythonJson, Value},
     python_sum::PythonSum,
 };
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 // Keep insertion order even when a hook's first duration cannot be converted.
 #[derive(Default)]
@@ -33,9 +33,17 @@ impl<T: Default> TimingGroups<T> {
 
 pub(super) struct OverheadTimings;
 impl OverheadTimings {
+    fn label(value: &Value) -> Cow<'_, str> {
+        match value {
+            Value::String(text) => Cow::Borrowed(text),
+            _ => Cow::Owned(PythonJson::string(value)),
+        }
+    }
+
     pub(super) fn read(text: &str) -> Option<Value> {
         let mut per_hook = TimingGroups::<Vec<Value>>::default();
         let mut status = TimingGroups::<u64>::default();
+        let mut key = String::new();
         let mut records = 0u64;
         let zero = Value::Number(Number::Integer("0".into()));
         let one = Value::Number(Number::Integer("1".into()));
@@ -71,7 +79,7 @@ impl OverheadTimings {
             } else {
                 explicit
             };
-            let hook = PythonJson::string(&record["hook"]);
+            let hook = Self::label(&record["hook"]);
             // Subscription precedes float conversion in the Python reader.
             let samples = per_hook.slot(&hook);
             let float = match value {
@@ -84,7 +92,10 @@ impl OverheadTimings {
                 continue;
             };
             samples.push(Value::Number(Number::Float(float)));
-            let key = format!("{hook}:{}", PythonJson::string(&record["status"]));
+            key.clear();
+            key.push_str(&hook);
+            key.push(':');
+            key.push_str(&Self::label(&record["status"]));
             *status.slot(&key) += 1;
             records += 1;
         }
@@ -110,6 +121,25 @@ impl OverheadTimings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timing_keys_keep_literal_colons_and_python_coercions() {
+        let report = OverheadTimings::read(
+            r#"{"hook":"한:글","status":"ok","timings":{"hook_total":1}}
+{"hook":"한","status":"글:ok","timings":{"hook_total":2}}
+{"hook":true,"timings":{"hook_total":3}}
+{"hook":false,"status":"ignored","timings":{"hook_total":"bad"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            PythonJson::render(&report["status"], false, false).unwrap(),
+            r#"{"한:글:ok": 2, "True:None": 1}"#
+        );
+        assert_eq!(
+            PythonJson::string(&report["per_hook_ms"]["False"]["n"]),
+            "0"
+        );
+    }
 
     #[test]
     fn components_include_bools_but_never_replace_invalid_explicit_totals() {
