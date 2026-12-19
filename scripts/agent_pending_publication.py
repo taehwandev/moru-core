@@ -54,6 +54,16 @@ PUSH = "publication.push"
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 _REMOTE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 DEFERRING_ROUTE = "commit"
+PUSH_CLOSEOUT_GUIDANCE = (
+    "If an approved push is still owed, reconcile the verified scope with "
+    "moru-hook checkpoint --checkpoint-kind decision --work-json '{\"objective\":\"<verified scope>\"}'.",
+    "Resolve other unfinished work. On the authorized commit route, checkpoint remaining_work before review "
+    'with {"checkpoint":"publication.push/<remote>/<branch>","action":"Push to the approved destination"}. '
+    "Replace the placeholders with the approved remote and branch.",
+    "Run review → finish → commit → vibeguard audit . --strict → git push "
+    "using the approved remote and ref, then moru-hook pending-publication settle --checkpoint "
+    "publication.push/<remote>/<branch>.",
+)
 _FILE = "pending-publication.json"
 _GIT_TIMEOUT = 30
 

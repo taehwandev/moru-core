@@ -171,6 +171,19 @@ class SubRunRouteDefaultTests(unittest.TestCase):
 
 
 class SubRunPreflightTests(unittest.TestCase):
+    def test_worker_header_shows_publication_sequence_only_with_external_write(self):
+        handoff = dict(targetRepo="/repo", workDir="/worktree", coreRunId="abc",
+                       evidencePath="/evidence/preflight.json", sessionId="xyz")
+        prompt = preflight.format_worker_prompt("Publish the fix.", dict(handoff, approvedEffect="external_write"))
+        self.assertIn("checkpoint --checkpoint-kind decision --work-json", prompt)
+        self.assertIn("publication.push/<remote>/<branch>", prompt)
+        self.assertIn("review → finish → commit → vibeguard audit . --strict → git push", prompt)
+        self.assertIn("pending-publication settle --checkpoint", prompt)
+        for effect in ("read", "local_write", "git_write", "destructive"):
+            with self.subTest(effect=effect):
+                prompt = preflight.format_worker_prompt("Brief", dict(handoff, approvedEffect=effect))
+                self.assertNotIn("publication.push", prompt)
+
     def test_worker_header_reuses_target_only_for_same_directory(self):
         handoff = dict(targetRepo="/repo", workDir="/repo", coreRunId="abc",
                        evidencePath="/evidence/preflight.json", sessionId="xyz",

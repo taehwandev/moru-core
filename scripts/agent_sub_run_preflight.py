@@ -147,11 +147,12 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
     ]
     if handoff.get("allowRawAgents"):
         lines.append("- Raw agent CLIs: allowed for this run (owner-approved)")
-    lines.extend([
-        "Already started. Use this run for review and finish before reporting completion.",
-        "",
-        prompt,
-    ])
+    lines.append("Already started. Use this run for review and finish before reporting completion.")
+    if handoff["approvedEffect"] == "external_write":
+        from agent_pending_publication import PUSH_CLOSEOUT_GUIDANCE
+
+        lines.extend(PUSH_CLOSEOUT_GUIDANCE)
+    lines.extend(["", prompt])
     return "\n".join(lines)
 
 

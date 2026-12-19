@@ -1145,10 +1145,14 @@ def _finish_preconditions(args: argparse.Namespace) -> int | None:
     if pending:
         import shlex
         from agent_continuation_store import continuation_path
+        from agent_execution_capsule_state import read_json_object
+        from agent_pending_publication import PUSH_CLOSEOUT_GUIDANCE, admitted_effect
+
         packet = continuation_path(args.project, evidence.parent.name)
         if packet.is_file() and not any("--work-json" in line for line in pending):
             pending.append(shlex.join(["jq", "{phase, work, checkpoint}", str(packet)]))
-        print_status("finish", False, ["requested delivery is still pending", *pending,
+        guidance = PUSH_CLOSEOUT_GUIDANCE if admitted_effect(read_json_object(evidence)) == "external_write" else ()
+        print_status("finish", False, ["requested delivery is still pending", *pending, *guidance,
                                       "Keep this run active; resolve remaining work or report a blocked partial result."])
         return 3
     return None
