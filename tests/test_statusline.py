@@ -77,6 +77,16 @@ def _line(payload: object, chain: str = "") -> str:
 
 
 class QuotaTests(unittest.TestCase):
+    def test_later_valid_observations_replace_only_the_selected_window(self):
+        entries = [{"kind": "primary", "percent": "NaN"},
+                   {"kind": "secondary", "percent": 40},
+                   {"kind": False, "window": "primary", "percent": 20},
+                   {"kind": "primary", "window_minutes": 60, "percent": 90},
+                   {"kind": "primary", "percent": True}, None]
+        self.assertEqual("5h ██████▍░  80% · 7d ████▊░░░  60%", remaining_summary(entries))
+        with self.assertRaises(ValueError):
+            remaining_summary(entries[:2])
+
     def test_the_line_reports_what_is_left_not_what_is_spent(self) -> None:
         # The payload states the fraction used, which answers "how much have I
         # burned". The question the status line exists for is the other one.

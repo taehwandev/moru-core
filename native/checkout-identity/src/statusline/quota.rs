@@ -12,39 +12,38 @@ pub(crate) struct Quota;
 impl Quota {
     /// None means an unsupported shape was met and Python must decide.
     pub(crate) fn render(root: &Map, color: bool) -> Option<String> {
-        let mut entries: Vec<(String, &Map)> = Vec::new();
+        let mut slots: [Option<f64>; 2] = [None, None];
+        let mut observe = |key: &str, entry: &Map| -> Option<()> {
+            if let Some(used) = Self::used(entry)? {
+                if let Some(slot) = Self::slot(key, entry)? {
+                    slots[slot] = Some(used);
+                }
+            }
+            Some(())
+        };
         match root.get("rate_limits") {
             Some(Value::Object(limits)) => {
                 for (key, value) in limits.iter() {
                     if let Value::Object(entry) = value {
-                        entries.push((key.clone(), entry));
+                        observe(key, entry)?;
                     }
                 }
             }
             Some(Value::Array(items)) => {
                 for item in items {
                     if let Value::Object(entry) = item {
-                        let key = match Py::pick(entry, &["kind", "window"]) {
-                            None => String::new(),
-                            Some(value) => PythonJson::string(value),
-                        };
-                        entries.push((key, entry));
+                        match Py::pick(entry, &["kind", "window"]) {
+                            None => observe("", entry)?,
+                            Some(Value::String(name)) => observe(name, entry)?,
+                            Some(value) => observe(&PythonJson::string(value), entry)?,
+                        }
                     }
                 }
             }
             _ => {}
         }
 
-        let mut slots: [Option<f64>; 2] = [None, None];
-        for (key, entry) in entries {
-            let Some(used) = Self::used(entry)? else {
-                continue;
-            };
-            if let Some(slot) = Self::slot(&key, entry)? {
-                slots[slot] = Some(used);
-            }
-        }
-
+        // Only the last usable observation for each window is displayed.
         if slots.iter().flatten().any(|used| !used.is_finite()) {
             return None;
         }
@@ -133,6 +132,22 @@ impl Quota {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn later_valid_entries_replace_only_their_selected_window() {
+        let root = Value::from(serde_json::json!({"rate_limits":[
+            {"kind":"primary","percent":"NaN"},
+            {"kind":"secondary","percent":40},
+            {"kind":false,"window":"primary","percent":20},
+            {"kind":"primary","window_minutes":60,"percent":90},
+            {"kind":"primary","percent":true},
+            null
+        ]}));
+        assert_eq!(
+            Quota::render(root.as_object().unwrap(), false).as_deref(),
+            Some("5h ██████▍░  80% · 7d ████▊░░░  60%")
+        );
+    }
+
     #[test]
     fn quota_defers_only_live_nonfinite_rounding() {
         let render = |limits: serde_json::Value| {
