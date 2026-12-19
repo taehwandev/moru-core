@@ -94,7 +94,7 @@ class NativeMemoryAnalysis:
     def candidates(scope, binding, records):
         if (type(scope) is not str or type(binding) is not dict
                 or any(type(key) is not str for key in binding)
-                or not binding or not set(binding) <= {"question","context"} or type(records) is not list
+                or not set(binding) <= {"question","context"} or type(records) is not list
                 or any(type(v) is not str for v in binding.values())):
             return None
         if not records:
@@ -114,7 +114,7 @@ class NativeMemoryAnalysis:
                 row["analysis"] = {key:value[key] for key in ("question","context") if key in value}
             rows.append(row)
         result = NativeMemoryAnalysis._request("analysis-candidates", {
-            "sparse":True, "scope":scope, "binding":binding, "records":rows})
+            "sparse":True, **({} if binding else {"presence":True}), "scope":scope, "binding":binding, "records":rows})
         if type(result) is not dict or set(result) != {"indices"}:
             return None
         indices = result["indices"]

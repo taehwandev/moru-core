@@ -298,3 +298,17 @@ class SparseCandidateTests(unittest.TestCase):
                     probe.return_value = reply
                     self.assertIsNone(NativeMemoryAnalysis.candidates("task", binding, rows))
                     self.assertEqual(expected, source._analysis_candidates("task", binding, rows))
+
+    def test_presence_only_binding(self):
+        rows = [{"scope":"task"}, {"scope":"task","analysis":{}},
+                {"scope":"other","analysis":{}}, {"scope":"task","analysis":{"context":"c"}}]
+        expected = source._analysis_candidates_reference("task", {}, rows)
+        with patch.object(NativeMemoryAnalysis, "_request", return_value={"indices":[1,3]}) as probe:
+            actual = NativeMemoryAnalysis.candidates("task", {}, rows)
+            self.assertEqual(expected, actual)
+            self.assertIs(actual[0], rows[1])
+            self.assertIs(probe.call_args.args[1]["presence"], True)
+            for reply in (None, {"indices":[0]}, {"indices":[2]}, {"indices":[3,1]}):
+                probe.return_value = reply
+                self.assertIsNone(NativeMemoryAnalysis.candidates("task", {}, rows))
+                self.assertEqual(expected, source._analysis_candidates("task", {}, rows))

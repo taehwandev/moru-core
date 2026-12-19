@@ -625,6 +625,18 @@ fn sparse_candidates_match_only_requested_fields() {
             Some(json!({"indices":[index]}))
         );
     }
+    packet["presence"] = json!(true);
+    assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
+    packet["binding"] = json!({});
+    packet["records"].as_array_mut().unwrap().extend([
+        json!({"scope":"task"}),
+        json!({"scope":"task","analysis":{}}),
+    ]);
+    assert_eq!(
+        MemoryAnalysis::evaluate("analysis-candidates", &packet),
+        Some(json!({"indices":[0,1,4]}))
+    );
+    packet.as_object_mut().unwrap().remove("presence");
     for bad in [json!({}), json!({"unknown":"q"}), json!({"question":null})] {
         packet["binding"] = bad;
         assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());

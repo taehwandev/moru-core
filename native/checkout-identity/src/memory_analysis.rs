@@ -160,7 +160,9 @@ impl MemoryAnalysis {
     fn candidates(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
         let sparse = object.contains_key("sparse");
-        if object.len() != 4 + usize::from(sparse)
+        let presence = object.contains_key("presence");
+        if object.len() != 4 + usize::from(sparse) + usize::from(presence)
+            || (presence && (!sparse || !object.get("presence")?.as_bool()?))
             || (sparse && !object.get("sparse")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
         {
@@ -170,7 +172,7 @@ impl MemoryAnalysis {
         let binding = object.get("binding")?;
         let criteria = binding.as_object()?;
         if sparse {
-            if criteria.is_empty()
+            if criteria.is_empty() != presence
                 || criteria.iter().any(|(key, value)| {
                     !matches!(key.as_str(), "question" | "context") || !value.is_string()
                 })
