@@ -280,19 +280,21 @@ def verify_project(project: Path, request: str, out: Path, *, viewport: str = "d
     return items, results
 
 
-def _valid_skipped_rows(items, rows, failing):
+def _valid_skipped_rows(items, rows, failing, probed):
     if not rows or not failing or len(rows) != len(items):
         return False
     failures = {row["id"] for row in failing}
     for item, row in zip(items, rows):
         key = item["id"]
-        if row.get("id") != key or type(row.get("reason")) is not str:
+        if (row.keys() != {"id", "verdict", "basis", "reason"}
+                or row["id"] != key or type(row["reason"]) is not str):
             return False
         if key in failures:
             if row.get("verdict") != "fail" or row.get("basis") != "contradicted":
                 return False
         elif key == "input-reaches-controls":
-            if row.get("verdict") not in ("pass", "fail"):
+            expected = ("pass", "unchecked") if probed else ("fail", "unverified")
+            if (row["verdict"], row["basis"]) != expected:
                 return False
         elif row.get("verdict") != "fail" or row.get("basis") != "unchecked":
             return False
@@ -316,8 +318,7 @@ def _judged_floor(items, evidence):
         if rows == [] and not blockers and not errors and not evidence.get("primaryAction"):
             return []
         failing = _floor_reference(items, evidence, steps, errors, blockers)
-        if (_valid_skipped_rows(keys, rows, failing)
-                and all(row.keys() == {"id", "reason", "verdict", "basis"} for row in rows)):
+        if _valid_skipped_rows(keys, rows, failing, bool(evidence.get("inputProbes"))):
             # The last failure replaces all duplicates. Unchecked items keep
             # their own claims, including controls settled by pointer probes.
             decisions = {row["id"]: row for row in rows}
@@ -330,14 +331,19 @@ def _judged_floor(items, evidence):
 
 def _skipped_round(items: list[dict], failing: list[dict], evidence: dict) -> list[dict]:
     """A basic failure suppresses judging. Pointer evidence still settles independently."""
-    if 0 < len(items) <= 128 and len(failing) <= 512 and NativeProbe.available():
-        rows = native_rows("page-verify-output", {
-            "mode": "skipped", "items": items, "failures": failing,
-            "invisible_blockers": invisible_blockers(evidence), "probed": bool(evidence.get("inputProbes")),
-        })
-        if _valid_skipped_rows(items, rows, failing):
-            return rows
     by_id = {r["id"]: r for r in failing}
+    if (0 < len(items) <= 128 and 0 < len(failing) <= 512 and NativeProbe.available()
+            and all(type(item.get("id")) is str and "basis" not in item for item in items)
+            and all(type(row.get("id")) is str and row.get("verdict") == "fail"
+                    and type(row.get("reason")) is str and "basis" not in row for row in failing)):
+        probed = bool(evidence.get("inputProbes"))
+        rows = native_rows("page-verify-output", {
+            "mode": "skipped", "items": [{"id": item["id"]} for item in items],
+            "failures": [{key: row[key] for key in ("id", "verdict", "reason")} for row in failing],
+            "invisible_blockers": invisible_blockers(evidence), "probed": probed,
+        })
+        if _valid_skipped_rows(items, rows, failing, probed):
+            return [{**by_id.get(item["id"], item), **row} for item, row in zip(items, rows)]
     return finalize([by_id.get(i["id"]) or {**i, "verdict": "fail", "basis": "unchecked",
                                             "reason": "not checked yet: a basic check failed, fix that first"}
                      for i in items], evidence)

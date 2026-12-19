@@ -129,6 +129,24 @@ fn finalized(payload: &Value) -> Option<Value> {
 }
 
 fn settle_and_normalize(rows: &[Value], payload: &Value) -> Option<Value> {
+    // Most skipped checklists have no input item. Keep admission strict
+    // without rebuilding every verdict through the pointer operation.
+    if rows.iter().all(|row| {
+        row.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id != "input-reaches-controls")
+    }) {
+        payload.get("probed")?.as_bool()?;
+        if !payload
+            .get("invisible_blockers")?
+            .as_array()?
+            .iter()
+            .all(Value::is_string)
+        {
+            return None;
+        }
+        return offline("page-verify-normalize-verdicts", &json!({"settled": rows}));
+    }
     let settled = offline(
         "page-verify-settle-input-items",
         &json!({
@@ -339,6 +357,21 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("works"));
+    }
+
+    #[test]
+    fn skipped_without_controls_still_validates_pointer_inputs() {
+        let mut input = json!({"mode":"skipped","items":[{"id":"a"},{"id":"other"}],
+            "failures":[{"id":"a","verdict":"fail","reason":"broken"}],
+            "invisible_blockers":["unused"],"probed":false});
+        let rows = probe(&input).unwrap();
+        assert_eq!(rows["rows"][0]["basis"], "contradicted");
+        assert_eq!(rows["rows"][1]["basis"], "unchecked");
+        input["invisible_blockers"] = json!([1]);
+        assert!(probe(&input).is_none());
+        input["invisible_blockers"] = json!([]);
+        input["probed"] = json!(0);
+        assert!(probe(&input).is_none());
     }
 
     #[test]

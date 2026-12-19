@@ -92,6 +92,20 @@ class PageOutputBatchTests(unittest.TestCase):
                     self.assertEqual("contradicted", result[0]["basis"])
                     self.assertEqual("fail", result[0]["verdict"])
 
+    def test_skipped_round_rejects_fabricated_pointer_pass_and_foreign_metadata(self):
+        items = [{"id": "a", "claim": "private"}, {"id": "input-reaches-controls", "claim": "local"}]
+        failures = [{**items[0], "verdict": "fail", "reason": "bad", "claim": "last"}]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify._skipped_round(items, failures, {})
+        clean = [{k: v for k, v in row.items() if k != "claim"} for row in expected]
+        for pointer in (clean[1], {**clean[1], "verdict": "pass"}, {**clean[1], "claim": "injected"}):
+            with patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                              {"rows": [clean[0], pointer]} if data.get("mode") == "skipped" else None) as probe:
+                self.assertEqual(verify._skipped_round(items, failures, {}), expected)
+                self.assertNotIn("claim", str(probe.call_args_list[0]))
+                if pointer == clean[1]:
+                    probe.assert_called_once()
+
     def test_unchecked_round_skips_later_probes_when_complete(self):
         items = [{"id": "a"}, {"id": "b"}]
         failures = [{"id": "a", "verdict": "fail", "reason": why} for why in ("first", "last")]
