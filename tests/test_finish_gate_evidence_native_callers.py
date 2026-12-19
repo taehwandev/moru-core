@@ -44,6 +44,26 @@ VALIDATORS = (
 
 
 class FinishGateEvidenceNativeCallersTest(unittest.TestCase):
+    def test_batch_preserves_gate_and_checkpoint_order_and_rejects_partial_results(self):
+        from agent_finish_gate_policy import _remaining_gate_failures
+
+        evidence = {"roles": "incomplete", "cycle contract": "partial", "agent briefs": "",
+                    "workspace scope checkpoint": "unknown", "write scopes": "unclear"}
+        with patch.object(NativeProbe, "request", return_value=None) as probe:
+            expected = _remaining_gate_failures(evidence, set(evidence) - {"workspace scope checkpoint"})
+            self.assertTrue(expected)
+            probe.reset_mock()
+            probe.return_value = {"results": [["first"], ["second", "third"], [], ["last"]]}
+            self.assertEqual(["first", "second", "third", "last"],
+                             _remaining_gate_failures(evidence, set(evidence)))
+            self.assertEqual(1, probe.call_count)
+            self.assertEqual(["cycle_contract", "multi_agent_roles", "multi_agent_write_scopes",
+                              "workspace_scope_checkpoint"],
+                             [entry["validator"] for entry in probe.call_args.args[2]["entries"]])
+            for malformed in ([[]], [[], [], [], [False]], [[], [], [], None]):
+                probe.return_value = {"results": malformed}
+                self.assertEqual(expected, _remaining_gate_failures(evidence, set(evidence)))
+
     def test_transport_isolates_finish_gate_evidence_probe(self) -> None:
         with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
             env = _process_environment("--completion-probe", "finish-gate-evidence")

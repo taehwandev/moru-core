@@ -301,29 +301,32 @@ def _validate(
                 fields=(gate_fields or {}).get(TEST_GATE),
             )
         )
-    if CYCLE_CONTRACT_GATE in required:
-        failures.extend(validate_cycle_contract(gate_evidence.get(CYCLE_CONTRACT_GATE, "")))
-    if BOUNDARY_PLAN_GATE in required:
-        failures.extend(validate_boundary_plan(gate_evidence.get(BOUNDARY_PLAN_GATE, "")))
-    if MULTI_AGENT_GATE in required:
-        failures.extend(validate_multi_agent(gate_evidence.get(MULTI_AGENT_GATE, "")))
-    if SIDE_EFFECT_AUDIT_GATE in required:
-        failures.extend(validate_side_effect_audit(gate_evidence.get(SIDE_EFFECT_AUDIT_GATE, "")))
-    if AGENTIC_RUN_STATE_GATE in required:
-        failures.extend(validate_agentic_run_state(gate_evidence.get(AGENTIC_RUN_STATE_GATE, "")))
-    if MULTI_AGENT_ROLES_GATE in required:
-        failures.extend(validate_multi_agent_roles(gate_evidence.get(MULTI_AGENT_ROLES_GATE, "")))
-    if MULTI_AGENT_WRITE_SCOPES_GATE in required:
-        failures.extend(validate_multi_agent_write_scopes(gate_evidence.get(MULTI_AGENT_WRITE_SCOPES_GATE, "")))
-    if MULTI_AGENT_BRIEFS_GATE in required:
-        failures.extend(validate_multi_agent_briefs(gate_evidence.get(MULTI_AGENT_BRIEFS_GATE, "")))
-    if MULTI_AGENT_INTEGRATION_REVIEW_GATE in required:
-        failures.extend(
-            validate_multi_agent_integration_review(
-                gate_evidence.get(MULTI_AGENT_INTEGRATION_REVIEW_GATE, "")
-            )
-        )
-    for gate in WORKSPACE_SCOPE_CHECKPOINT_GATES:
-        if gate in gate_evidence:
-            failures.extend(validate_workspace_scope_checkpoint(gate_evidence[gate]))
+    failures.extend(_remaining_gate_failures(gate_evidence, required))
     return failures
+
+
+def _remaining_gate_failures(evidence, required):
+    validators = (
+        (CYCLE_CONTRACT_GATE, "cycle_contract", validate_cycle_contract),
+        (BOUNDARY_PLAN_GATE, "boundary_plan", validate_boundary_plan),
+        (MULTI_AGENT_GATE, "multi_agent", validate_multi_agent),
+        (SIDE_EFFECT_AUDIT_GATE, "side_effect_audit", validate_side_effect_audit),
+        (AGENTIC_RUN_STATE_GATE, "agentic_run_state", validate_agentic_run_state),
+        (MULTI_AGENT_ROLES_GATE, "multi_agent_roles", validate_multi_agent_roles),
+        (MULTI_AGENT_WRITE_SCOPES_GATE, "multi_agent_write_scopes", validate_multi_agent_write_scopes),
+        (MULTI_AGENT_BRIEFS_GATE, "multi_agent_briefs", validate_multi_agent_briefs),
+        (MULTI_AGENT_INTEGRATION_REVIEW_GATE, "multi_agent_integration_review",
+         validate_multi_agent_integration_review),
+    )
+    checks = [(name, validate, evidence[gate]) for gate, name, validate in validators
+              if gate in required and evidence.get(gate)]
+    checks.extend(("workspace_scope_checkpoint", validate_workspace_scope_checkpoint, evidence[gate])
+                  for gate in WORKSPACE_SCOPE_CHECKPOINT_GATES if evidence.get(gate))
+    if len(checks) > 1 and all(type(text) is str for _, _, text in checks):
+        entries = [{"validator": name, "evidence": text} for name, _, text in checks]
+        reply = NativeProbe.request("--completion-probe", "finish-gate-evidence", {"entries": entries})
+        rows = reply.get("results") if type(reply) is dict and set(reply) == {"results"} else None
+        if (type(rows) is list and len(rows) == len(checks)
+                and all(type(row) is list and all(type(item) is str and item for item in row) for row in rows)):
+            return [failure for row in rows for failure in row]
+    return [failure for _, validate, text in checks for failure in validate(text)]
