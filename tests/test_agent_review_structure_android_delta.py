@@ -25,6 +25,38 @@ class AndroidActionDeltaTests(unittest.TestCase):
         )
         return result, commands
 
+    def test_action_sources_batch_only_flagged_existing_baselines(self):
+        import agent_review_structure as structure
+        from unittest.mock import Mock, patch
+
+        lines = self.baseline.splitlines()
+        files = [(Path(name), lines, {"status": status}, None) for name, status in (
+            ("One.kt", "M"), ("New.kt", "A"), ("Clean.kt", "M"), ("Two.kt", "M"), ("Other.py", "M"),
+        )]
+        command = Mock(return_value={"returncode": 0, "stdout": self.baseline})
+        replies = [{"action_files": [{"index": i, "action_findings": findings}
+                                     for i, findings in enumerate(batch)]}
+                   for batch in ([[[3, 2]], [[3, 2]], [], [[3, 2]]], [[[3, 2]], [[3, 2]]])]
+        with patch.object(structure.NativeProbe, "request", side_effect=replies) as probe:
+            rows = structure._action_inputs(Path("."), files, command)
+        self.assertEqual([4, 2], [len(c.args[2]["action_files"]) for c in probe.call_args_list])
+        self.assertEqual(["HEAD:One.kt", "HEAD:Two.kt"], [c.args[0][-1] for c in command.call_args_list])
+        self.assertEqual([True, False, False, True, False], [row is not None for _, row in rows])
+        self.assertEqual([1, 1, 0, 1, 0], [len(current) for current, _ in rows])
+
+    def test_source_batch_retries_only_invalid_findings(self):
+        import agent_review_structure as structure
+        from unittest.mock import patch
+
+        files = [(Path(name), self.baseline) for name in ("One.kt", "Two.kt")]
+        for bad in ({"index": 1, "action_findings": [[True, 2]]}, {"index": 0, "action_findings": []}, None):
+            reply = {"action_files": [{"index": 0, "action_findings": []}, bad]}
+            with patch.object(structure.NativeProbe, "request", side_effect=[reply, None]) as probe:
+                clean, retry = structure._scan_action_files(files)
+            self.assertEqual([], clean)
+            self.assertIn("Two.kt:3:", retry[0])
+            self.assertEqual(2, probe.call_count)
+
     def test_batch_omits_new_files_and_falls_back_for_malformed_flags(self):
         import agent_review_structure as structure
         from unittest.mock import patch

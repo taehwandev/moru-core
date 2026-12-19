@@ -14,7 +14,7 @@ from agent_review_generated_attrs import (
     _declares_generated,
     linguist_generated_path,
 )
-from agent_android_action_boundary import AndroidActionBoundary
+from agent_android_action_boundary import _scan_action_files
 from agent_command_runtime import clean_output, run_command as review_runtime_command
 from agent_review_purpose import (
     GENERIC_PACKAGE_PARTS,
@@ -150,21 +150,35 @@ def android_action_delta_failures(project, path, lines, metadata, run_command, *
 
 
 def _action_input(project, path, lines, metadata, run_command, baseline_text):
-    current = AndroidActionBoundary.failures(path, "\n".join(lines))
-    if not current or metadata.get("status") == "A" or baseline_text is False:
-        return current, None
-    if baseline_text is None:
-        previous_path = str(metadata.get("previous_path") or path.as_posix())
-        previous = run_command(["git", "show", f"HEAD:{previous_path}"], project)
-        if previous.get("returncode") != 0:
-            return current, None
-        baseline_text = previous.get("stdout", "")
-    previous_lines = baseline_text.splitlines()
-    prior = AndroidActionBoundary.failures(path, "\n".join(previous_lines))
-    prior_keys = [_action_key(finding) for finding in prior]
-    current_keys = [_action_key(finding) for finding in current]
-    return current, {"previous": previous_lines, "current": lines,
-                     "prior_keys": prior_keys, "current_keys": current_keys}
+    return _action_inputs(project, [(path, lines, metadata, baseline_text)], run_command)[0]
+
+
+def _action_inputs(project, files, run_command):
+    current = _scan_action_files([
+        (path, "\n".join(lines) if path.suffix == ".kt" else "") for path, lines, _, _ in files
+    ])
+    rows = [(findings, None) for findings in current]
+    baselines = {}
+    for index, (path, _, metadata, text) in enumerate(files):
+        if not current[index] or metadata.get("status") == "A" or text is False:
+            continue
+        if text is None:
+            previous_path = str(metadata.get("previous_path") or path.as_posix())
+            previous = run_command(["git", "show", f"HEAD:{previous_path}"], project)
+            if previous.get("returncode") != 0:
+                continue
+            text = previous.get("stdout", "")
+        baselines[index] = text.splitlines()
+    prior = _scan_action_files([
+        (files[index][0], "\n".join(lines)) for index, lines in baselines.items()
+    ])
+    for index, findings in zip(baselines, prior):
+        rows[index] = current[index], {
+            "previous": baselines[index], "current": files[index][1],
+            "prior_keys": [_action_key(f) for f in findings],
+            "current_keys": [_action_key(f) for f in current[index]],
+        }
+    return rows
 
 
 def _action_batch(rows):
@@ -481,9 +495,7 @@ def _collect_file_and_owner_checks(
                     baseline_text=baseline_text,
                 ),
             ))
-            action_checks.append((file_review, _action_input(
-                project, relative, lines, metadata, subject_run_command, baseline_text,
-            )))
+            action_checks.append((file_review, (relative, lines, metadata, baseline_text)))
             if len(lines) > max_block_lines:
                 prepared = _block_span_input(relative, lines)
                 if "lines" in prepared or prepared["starts"]:
@@ -496,7 +508,8 @@ def _collect_file_and_owner_checks(
                         "warn_new": warn_new,
                     }
         file_checks.append((len(result["failures"]), len(result["warnings"]), file_review))
-    actions = _action_batch([entry for _, entry in action_checks])
+    inputs = _action_inputs(project, [entry for _, entry in action_checks], subject_run_command)
+    actions = _action_batch(inputs)
     for (review, _), outcome in zip(action_checks, actions):
         review["actions"] = outcome
     return file_checks, owner_checks, baselines

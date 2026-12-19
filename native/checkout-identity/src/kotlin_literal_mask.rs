@@ -18,6 +18,23 @@ pub(super) struct KotlinLiteralMask;
 
 impl KotlinLiteralMask {
     pub(super) fn mask(input: &Value) -> Option<Value> {
+        if let Some(files) = input.get("action_files") {
+            let files = files.as_array()?;
+            if files.len() > 128 {
+                return None;
+            }
+            let version = input.get("unicode")?.as_str()?;
+            let mut results = Vec::with_capacity(files.len());
+            for (index, source) in files.iter().enumerate() {
+                let reply = Self::mask(&json!({
+                    "source": source.as_str()?, "unicode": version,
+                    "normalize_aliases": true, "action_findings": true
+                }))?;
+                results
+                    .push(json!({"index": index, "action_findings": reply.get("action_findings")}));
+            }
+            return Some(json!({"action_files": results}));
+        }
         let source = input.get("source")?.as_str()?;
         // Python indexes Unicode code points, so blank each scalar with one space.
         let mut code = source.chars().collect::<Vec<_>>();
@@ -148,5 +165,25 @@ impl KotlinLiteralMask {
             }
         }
         index.min(code.len())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn action_files_retain_order_and_reject_non_sources() {
+    assert!(KotlinLiteralMask::mask(&json!({"unicode":"14.0.0","action_files":[1]})).is_none());
+    let sources = ["", "@Composable\nfun Screen() { router.navigate(route) }"];
+    let result =
+        KotlinLiteralMask::mask(&json!({"unicode":"14.0.0","action_files":sources})).unwrap();
+    for (index, source) in sources.iter().enumerate() {
+        let single = KotlinLiteralMask::mask(&json!({"source":source,"unicode":"14.0.0",
+            "normalize_aliases":true,"action_findings":true}))
+        .unwrap();
+        assert_eq!(
+            result["action_files"][index],
+            json!({
+                "index":index,"action_findings":single.get("action_findings")
+            })
+        );
     }
 }

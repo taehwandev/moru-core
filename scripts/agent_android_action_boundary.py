@@ -170,6 +170,28 @@ def _viewmodel_scopes(cls, parameters: str, body: str, native):
     return vm_names, receivers, collectors
 
 
+def _scan_action_files(files: list[tuple[Path, str]]) -> list[list[str]]:
+    results = [[] for _ in files]
+    indices = [i for i, (path, _) in enumerate(files) if path.suffix == ".kt"]
+    for start in range(0, len(indices), 128):
+        batch = indices[start:start + 128]
+        rows = None
+        if len(batch) > 1:
+            reply = NativeProbe.request("--completion-probe", "kotlin-literal-mask", {
+                "action_files": [files[i][1] for i in batch], "unicode": unicodedata.unidata_version,
+            })
+            rows = reply.get("action_files") if type(reply) is dict else None
+        if type(rows) is not list or len(rows) != len(batch):
+            rows = [None] * len(batch)
+        for offset, (index, row) in enumerate(zip(batch, rows)):
+            path, source = files[index]
+            findings = None
+            if type(row) is dict and type(row.get("index")) is int and row["index"] == offset:
+                findings = _native_action_findings(path, source, row)
+            results[index] = findings if findings is not None else AndroidActionBoundary.failures(path, source)
+    return results
+
+
 def _native_action_findings(path: Path, source: str, native) -> list[str] | None:
     rows = native.get("action_findings") if native is not None else None
     if not isinstance(rows, list):
