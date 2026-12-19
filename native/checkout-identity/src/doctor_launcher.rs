@@ -30,13 +30,12 @@ impl DoctorLauncher {
         let launcher = home.join(".moru/bin/moru-hook");
         let binary = launcher.with_file_name("moru-hook-native");
         let pointer = home.join(".moru/moru-root");
-        let issue = if !launcher.try_exists().ok()?
-            || Self::read_text(&launcher, 256 * 1024)? != expected_text
+        let issue = if Self::read_text(&launcher, 256 * 1024)? != expected_text
             || !Self::executable(&launcher)?
             || !Self::installed_matches(&binary, expected_digest)?
         {
             "launcher"
-        } else if Self::read_text(&pointer, 4096)? != expected_pointer {
+        } else if Self::read_text(&pointer, 8 * 1024)? != expected_pointer {
             "pointer"
         } else {
             ""
@@ -45,7 +44,11 @@ impl DoctorLauncher {
     }
 
     fn read_text(path: &Path, limit: u64) -> Option<String> {
-        let mut reader = Self::bounded_file(path, limit)?;
+        let Some(mut reader) = Self::bounded_file(path, limit) else {
+            // Missing launcher text is a mismatch. Other unsupported file
+            // types still defer, including symlinks to existing targets.
+            return (!path.try_exists().ok()?).then(String::new);
+        };
         let mut text = String::new();
         reader.read_to_string(&mut text).ok()?;
         (reader.limit() != 0).then(|| Text::universal_newlines(&text))

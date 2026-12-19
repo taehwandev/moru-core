@@ -2477,6 +2477,8 @@ class NativeCompletionTests(unittest.TestCase):
                 self.assertEqual(reference, actual["launchers"]["launcher_issue"])
 
         compare("")
+        pointer.write_bytes(pointer_text + b" " * 4096)
+        compare("Moru Core root pointer")
         pointer.write_bytes(pointer_text + b"\n")
         compare("Moru Core root pointer")
         self.entry.chmod(0o644)

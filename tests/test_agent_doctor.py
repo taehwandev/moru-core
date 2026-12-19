@@ -59,6 +59,26 @@ class AgentDoctorTests(unittest.TestCase):
             manifest.write_text('{"scripts":')
             self.assertEqual(baseline, doctor._permission_count(self.project))
 
+    def test_missing_pointer_warning_follows_launcher_warning(self):
+        from support import stable_launcher
+
+        launcher = self.root / "launcher"
+        pointer = self.root / "pointer"
+        with (
+            mock.patch.object(stable_launcher, "stable_launcher_path", return_value=launcher),
+            mock.patch.object(stable_launcher, "stable_root_pointer_path", return_value=pointer),
+            mock.patch("support.native_launcher_install.artifact_plan", return_value=None),
+            mock.patch.object(stable_launcher, "_launcher_script_text", return_value="expected"),
+        ):
+            self.assertIn("stable launcher", stable_launcher.stable_launcher_issue(self.project))
+            launcher.write_text("expected")
+            launcher.chmod(0o755)
+            self.assertIn("root pointer", stable_launcher.stable_launcher_issue(self.project))
+            pointer.write_text(f"{self.project.resolve()}\n" + " " * 4096)
+            self.assertIn("root pointer", stable_launcher.stable_launcher_issue(self.project))
+            pointer.write_text(f"{self.project.resolve()}\n")
+            self.assertEqual("", stable_launcher.stable_launcher_issue(self.project))
+
     def test_detect_project_stacks_identifies_manifests(self) -> None:
         self.assertEqual([], doctor.detect_project_stacks(self.project))
         (self.project / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
