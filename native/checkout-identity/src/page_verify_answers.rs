@@ -49,9 +49,16 @@ fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value], repeated: bool)
         let [verdict, reason] = screen.as_array()?.as_slice() else {
             return None;
         };
-        if reason.as_str()?.chars().take(4097).count() > 4096 {
+        let reason = reason.as_str()?;
+        if reason.chars().nth(4096).is_some() {
             return None;
         }
+        // Bound the intermediate JSON for legacy callers as well as compact callers.
+        let limit = 600 - "screens: ".len();
+        let reason = reason
+            .char_indices()
+            .nth(limit)
+            .map_or(reason, |(i, _)| &reason[..i]);
         results.push(json!({"id": id, "verdict": verdict, "reason": reason}));
     }
     // Ground the final reply once per ID, retaining every screen and its own reason.

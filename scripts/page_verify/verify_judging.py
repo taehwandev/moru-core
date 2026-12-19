@@ -502,7 +502,11 @@ def _judge_code_into(screens, items, source, *, ask):
         targets = [row for _, row in selected]
         if all(type(key) is str for key in ids) and {row["id"] for row in targets} == wanted:
             facts = [[row["verdict"], row["reason"]] for _, row in selected]
-            if all(v in VERDICTS and type(r) is str and len(r) <= 4096 for v, r in facts):
+            if all(v in VERDICTS and type(r) is str for v, r in facts):
+                # The visual contribution follows "screens: " in a 600-character result.
+                # Keep the original screen intact for fallback and unmatched rows.
+                for fact in facts:
+                    fact[1] = fact[1][:591]
                 kind = "code-repeated" if len(targets) > len(wanted) else "code-combined"
                 rows = _answer_rows(kind, targets, reply, screens=facts)
     if rows is None:

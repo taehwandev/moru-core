@@ -85,6 +85,23 @@ fn last_answer_per_id_wins_in_requested_order() {
 }
 
 #[test]
+fn visual_prefix_never_hides_a_stronger_code_verdict() {
+    let mut input = request(
+        "pass",
+        json!([{"id":"a","verdict":"fail","reason":"missing","evidence":"a.js:2"}]),
+    );
+    input["screens"][0][1] = json!("界".repeat(4096));
+    let result = probe(&input).unwrap();
+    assert_eq!(result["rows"][0]["reason"], "code: missing [a.js:2]");
+    input["screens"][0][0] = json!("fail");
+    let result = probe(&input).unwrap();
+    assert_eq!(
+        result["rows"][0]["reason"],
+        json!(format!("screens: {}", "界".repeat(591)))
+    );
+}
+
+#[test]
 fn citation_is_checked_before_both_character_caps() {
     let input = request(
         "fail",

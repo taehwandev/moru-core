@@ -46,6 +46,21 @@ class AnswerBatchTests(unittest.TestCase):
         self.assertIs(result[0]["extra"], screens[0]["extra"])
         self.assertEqual(screens[2]["verdict"], "unobserved")
 
+    def test_long_screen_reason_uses_visible_prefix_and_reuses_answer_on_decline(self):
+        answer = json.dumps([{"id": "a", "verdict": "fail", "reason": "missing", "evidence": "a.js:2"}])
+        original = "界" * 5000
+        for visual, text in (("fail", "screens: " + original[:591]), ("pass", "code: missing [a.js:2]")):
+            screen = {**self.items[0], "verdict": visual, "reason": original}
+            row = {"id": "a", "verdict": "fail", "reason": text}
+            for reply in ({"rows": [row]}, None, {"rows": [dict(row, reason="stale")]}):
+                ask = Mock(return_value=answer)
+                with patch.object(verify.NativeProbe, "request", return_value=reply) as probe:
+                    result = verify_judging._judge_code_into([screen], self.items[:1], "x", ask=ask)
+                self.assertEqual(result, [{**screen, **row}])
+                self.assertEqual(probe.call_args.args[-1]["screens"], [[visual, original[:591]]])
+                self.assertEqual(screen["reason"], original)
+                ask.assert_called_once()
+
     def test_local_combination_decline_or_old_rows_reuse_the_original_answer(self):
         screens = [{**self.items[0], "verdict": "fail", "reason": "seen"}]
         answer = json.dumps([{"id": "a", "verdict": "fail", "reason": "broken", "evidence": "화면.ts:٢"}])
