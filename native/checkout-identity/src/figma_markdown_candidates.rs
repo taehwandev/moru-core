@@ -20,6 +20,16 @@ fn array<'a>(row: &'a Value, key: &str) -> Option<&'a [Value]> {
     }
 }
 fn join(row: &Value, key: &str, n: usize, separator: &str) -> Option<String> {
+    if let Some(Value::String(text)) = row.get(key) {
+        // Python slices and joins Unicode code points, including combining marks.
+        return Some(
+            text.chars()
+                .take(n)
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>()
+                .join(separator),
+        );
+    }
     Some(
         array(row, key)?
             .iter()
@@ -56,13 +66,20 @@ fn component(row: &Value) -> Option<String> {
         "- `{}` {label}{variants} x{} ({} screens)",
         required(row, "componentId")?,
         required(row, "usageCount")?,
-        array(row, "usedInScreens")?.len()
+        match row.get("usedInScreens") {
+            None => 0,
+            Some(Value::Array(items)) => items.len(),
+            Some(Value::Object(items)) => items.iter().count(),
+            Some(Value::String(text)) => text.chars().count(),
+            _ => return None,
+        }
     ))
 }
 fn structure(item: &Value) -> Option<String> {
     item.as_object()?;
     let depth = match item.get("depth") {
         None => 1,
+        Some(Value::Bool(v)) => i64::from(*v),
         Some(Value::Number(Number::Integer(v))) => v.parse::<i64>().ok()?.max(0),
         _ => return None,
     };
@@ -122,7 +139,10 @@ fn color(row: &Value) -> Option<String> {
     let var = if let Some(bound) =
         yes(row, "boundVariableNames").or_else(|| yes(row, "boundVariableIds"))
     {
-        format!(" [var: {}]", bound.as_array()?.first()?.as_str()?)
+        match bound {
+            Value::String(text) => format!(" [var: {}]", text.chars().next()?),
+            _ => format!(" [var: {}]", bound.as_array()?.first()?.as_str()?),
+        }
     } else {
         String::new()
     };
@@ -264,4 +284,23 @@ pub(super) fn render(summary: &Value) -> Option<Vec<String>> {
         section(&mut lines, title, rows, "- None");
     }
     Some(lines)
+}
+
+#[test]
+fn candidate_sequences_follow_python_code_point_slices() {
+    let row = PythonJson::parse(
+        r##"{"hex":"#fff","count":1,"sources":"가🙂ab","boundVariableNames":"색상"}"##,
+    )
+    .unwrap();
+    assert_eq!(color(&row).unwrap(), "- `#fff` x1 [var: 색] (가, 🙂, a)");
+    let row =
+        PythonJson::parse(r#"{"componentId":"1:2","usageCount":1,"usedInScreens":{"a":0,"b":1}}"#)
+            .unwrap();
+    assert!(component(&row).unwrap().ends_with("(2 screens)"));
+    let invalid = PythonJson::parse(r#"{"sources":[1]}"#).unwrap();
+    assert!(join(&invalid, "sources", 3, ", ").is_none());
+    for (depth, expected) in [("true", "    -  ()"), ("false", "  -  ()")] {
+        let item = PythonJson::parse(&format!("{{\"depth\":{depth}}}")).unwrap();
+        assert_eq!(structure(&item).unwrap(), expected);
+    }
 }
