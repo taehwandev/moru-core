@@ -86,8 +86,7 @@ fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value], repeated: bool)
 }
 
 fn checklist(ids: &[Value], mut raw: Vec<Value>) -> Option<Value> {
-    // Preserve the model answer's Python scalar spelling without projecting
-    // arbitrary nonempty containers through a different repr implementation.
+    // Use the same bounded Python spelling as screen and code answers.
     for entry in &mut raw {
         if !entry.is_object() {
             continue;
@@ -154,8 +153,42 @@ fn clipped(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
-// Python spells these fields with str(value or ""). Only flat lists of
-// strings have a supported nonempty container representation here.
+// Inside a container Python retains falsey values and quotes strings.
+// Multi-key objects need the original insertion order, which may be lost.
+fn nested_repr(value: &Value, depth: usize, out: &mut String) -> Option<()> {
+    if depth > 8 {
+        return None;
+    }
+    match value {
+        Value::Null => out.push_str("None"),
+        Value::Bool(flag) => out.push_str(if *flag { "True" } else { "False" }),
+        Value::String(s) => out.push_str(&PythonText::repr(s)),
+        Value::Number(n) if !n.is_f64() => out.push_str(&n.to_string()),
+        Value::Array(items) if items.len() <= 128 => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index != 0 {
+                    out.push_str(", ");
+                }
+                nested_repr(item, depth + 1, out)?;
+            }
+            out.push(']');
+        }
+        Value::Object(fields) if fields.len() <= 1 => {
+            out.push('{');
+            if let Some((name, item)) = fields.iter().next() {
+                out.push_str(&PythonText::repr(name));
+                out.push_str(": ");
+                nested_repr(item, depth + 1, out)?;
+            }
+            out.push('}');
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+// Top-level answer fields use str(value or "").
 fn answer_text<'a>(answer: &'a Value, key: &str) -> Option<Cow<'a, str>> {
     let empty = Cow::Borrowed("");
     match answer.get(key) {
@@ -165,18 +198,12 @@ fn answer_text<'a>(answer: &'a Value, key: &str) -> Option<Cow<'a, str>> {
         Some(Value::Number(n)) if n.as_f64() == Some(0.0) => Some(empty),
         Some(Value::Number(n)) if !n.is_f64() => Some(Cow::Owned(n.to_string())),
         Some(Value::Array(values)) if values.is_empty() => Some(empty),
-        Some(Value::Array(values)) if values.len() <= 128 => {
-            let mut rendered = String::from("[");
-            for (index, value) in values.iter().enumerate() {
-                if index != 0 {
-                    rendered.push_str(", ");
-                }
-                rendered.push_str(&PythonText::repr(value.as_str()?));
-            }
-            rendered.push(']');
+        Some(Value::Object(values)) if values.is_empty() => Some(empty),
+        Some(value @ (Value::Array(_) | Value::Object(_))) => {
+            let mut rendered = String::new();
+            nested_repr(value, 0, &mut rendered)?;
             Some(Cow::Owned(rendered))
         }
-        Some(Value::Object(values)) if values.is_empty() => Some(empty),
         _ => None,
     }
 }
@@ -377,7 +404,11 @@ mod tests {
         );
         let code = json!({"kind":"code","ids":["b"],"answer":answer.to_string()});
         assert_eq!(probe(&code).unwrap()["rows"][0]["evidence"], "-3");
-        for reason in [json!(1.25), json!([1]), json!({"detail":true})] {
+        for reason in [
+            json!(1.25),
+            json!([1.25]),
+            json!({"detail":true,"more":false}),
+        ] {
             input["answer"] = json!(json!([{"id":"a","reason":reason}]).to_string());
             assert!(probe(&input).is_none());
         }
@@ -412,7 +443,13 @@ mod tests {
             rows["rows"][0]["evidence"],
             format!("['{}", "x".repeat(298))
         );
-        for invalid in [json!([["a"]]), json!(["a", 1]), json!(vec![""; 129])] {
+        let nested = json!({"evidence":[{"source":["화면.ts:٢",false,0,null]},true,{},[]]});
+        assert_eq!(
+            answer_text(&nested, "evidence").unwrap(),
+            "[{'source': ['화면.ts:٢', False, 0, None]}, True, {}, []]"
+        );
+        let deep = (0..9).fold(json!(1), |v, _| json!([v]));
+        for invalid in [deep, json!(["a", 1.5]), json!(vec![""; 129])] {
             assert!(answer_text(&json!({"evidence":invalid}), "evidence").is_none());
         }
     }

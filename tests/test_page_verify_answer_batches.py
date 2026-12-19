@@ -198,6 +198,21 @@ class AnswerBatchTests(unittest.TestCase):
                                              "evidence": "['" + "x" * 298}})
             ask.assert_called_once()
 
+    def test_nested_citation_preserves_inner_false_values_and_python_quoting(self):
+        reason = {"detail": [None, 0, False, "can't", {}, []]}
+        for location, verdict in (("화면.ts:٢", "fail"), ("unknown", "unobserved")):
+            evidence = [{"source": [location, 0, False]}]
+            answer = json.dumps([dict(id="a", verdict="fail", reason=reason, evidence=evidence)])
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify.judge_code(self.items[:1], "source", ask=Mock(return_value=answer))
+            self.assertEqual(expected["a"]["verdict"], verdict)
+            self.assertEqual(expected["a"]["reason"], str(reason))
+            self.assertEqual(expected["a"]["evidence"], str(evidence))
+            reply = {"rows": [dict(id="a", **expected["a"])]}
+            with patch.object(verify.NativeProbe, "request", return_value=reply) as send:
+                self.assertEqual(verify.judge_code(self.items[:1], "source", ask=Mock(return_value=answer)), expected)
+                send.assert_called_once()
+
     def test_unicode_answer_and_menu_limits_count_characters(self):
         request = "한" * 65532 + " fly"
         answer = "🚀" * 65534 + "[]"
