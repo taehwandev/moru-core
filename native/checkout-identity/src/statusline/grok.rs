@@ -29,7 +29,13 @@ impl GrokStatusline {
             Some(Json::Bool(flag)) => f64::from(u8::from(*flag)),
             Some(Json::Number(number)) => number.as_f64()?,
             Some(Json::String(text)) if text.is_empty() => 0.0,
-            Some(Json::String(text)) => crate::python_float::PythonFloat::parse(text)?,
+            Some(Json::String(text)) => {
+                // _cache_snapshot ignores invalid timestamps without discarding the local line.
+                let Some(value) = crate::python_float::PythonFloat::parse(text) else {
+                    return Some(String::new());
+                };
+                value
+            }
             Some(Json::Array(items)) if items.is_empty() => 0.0,
             Some(Json::Object(items)) if items.is_empty() => 0.0,
             _ => return Some(String::new()),
@@ -178,6 +184,19 @@ mod tests {
         );
         assert_eq!(GrokStatusline::rounded(-0.5).as_deref(), Some("0"));
         assert!(GrokStatusline::rounded(f64::INFINITY).is_none());
+    }
+
+    #[test]
+    fn invalid_cache_timestamp_omits_only_the_overlay() {
+        for stamp in ["bad", " ", "1__0", "1e"] {
+            let raw = serde_json::json!({"fetched_at":stamp,"data":{"week":{"percent":90}}});
+            assert_eq!(
+                GrokStatusline::plan(&raw.to_string(), 10.0, false).as_deref(),
+                Some("")
+            );
+        }
+        let ambiguous = r#"{"fetched_at":"NaN","data":{"week":{"percent":90}}}"#;
+        assert!(GrokStatusline::plan(ambiguous, 10.0, false).is_none());
     }
 
     #[test]

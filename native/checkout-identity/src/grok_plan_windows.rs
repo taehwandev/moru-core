@@ -151,25 +151,24 @@ fn label(key: &str, entry: &Value) -> Option<String> {
             format!("{minutes}m")
         });
     }
+    use std::borrow::Cow;
     let mut names = Vec::new();
     for field in ["name", "window", "period", "kind", "label", "type"] {
+        // Python uses str(value or "") and checks every alias before the first raw name.
         match &entry[field] {
-            Value::Null => (),
-            Value::String(name) => names.push(name.as_str()),
+            Value::Null | Value::Bool(false) => (),
+            Value::Bool(true) => names.push(Cow::Borrowed("True")),
+            Value::String(name) => names.push(Cow::Borrowed(name.as_str())),
+            Value::Number(n) if n.as_f64() == Some(0.0) => (),
+            Value::Number(n) if n.is_i64() || n.is_u64() => names.push(Cow::Owned(n.to_string())),
+            Value::Object(items) if items.is_empty() => (),
+            Value::Array(items) if items.is_empty() => (),
             _ => return None,
         }
     }
-    names.push(key);
-    for name in names.iter().copied() {
-        // Only ASCII aliases are searched. Defer non-ASCII case changes
-        // (including the Kelvin sign) to the interpreter's Unicode profile.
-        if name
-            .chars()
-            .any(|ch| !ch.is_ascii() && !ch.to_lowercase().eq([ch]))
-        {
-            return None;
-        }
-        let name = name.to_ascii_lowercase();
+    names.push(Cow::Borrowed(key));
+    for name in &names {
+        let name = name.to_lowercase();
         for (label, aliases) in [
             ("5h", &["five_hour", "5h", "5_hour"][..]),
             ("7d", &["seven_day", "week", "7d", "7_day"][..]),
@@ -183,11 +182,43 @@ fn label(key: &str, entry: &Value) -> Option<String> {
         }
     }
     let name = names
-        .into_iter()
+        .iter()
+        .map(|name| name.as_ref())
         .find(|name| !name.is_empty())
         .unwrap_or("");
     if name.chars().any(|ch| ch != '_') && name.chars().all(PythonText::word) {
         return Some(name.chars().take(8).collect());
     }
     Some(String::new())
+}
+
+#[test]
+fn cached_labels_keep_original_case_after_unicode_matching() {
+    let data = serde_json::json!([
+        {"name":"WEEK","percent":10},
+        {"name":"프랑스É","percent":25},
+        {"name":false,"window":0,"label":42,"percent":30}
+    ]);
+    assert_eq!(
+        plan_windows(&data).unwrap(),
+        vec![
+            ("7d".to_owned(), 10.0),
+            ("프랑스É".to_owned(), 25.0),
+            ("42".to_owned(), 30.0)
+        ]
+    );
+    let more = serde_json::json!([
+        {"name":true,"percent":1},
+        {"name":42,"window":"MÖNTH","label":"daily","percent":2},
+        {"name":[],"window":{},"type":"日","percent":3}
+    ]);
+    assert_eq!(
+        plan_windows(&more).unwrap(),
+        vec![
+            ("True".to_owned(), 1.0),
+            ("1d".to_owned(), 2.0),
+            ("日".to_owned(), 3.0)
+        ]
+    );
+    assert!(plan_windows(&serde_json::json!({"name":["week"],"percent":40})).is_none());
 }
