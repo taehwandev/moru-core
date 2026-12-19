@@ -566,7 +566,7 @@ def finalize(results: list[dict], evidence: dict) -> list[dict]:
 
 
 def render(results: list[dict]) -> str:
-    if type(results) is list and 0 < len(results) <= 1024 and NativeProbe.available():
+    if type(results) is list and 0 < len(results) <= 4096 and NativeProbe.available():
         keys = ("id", "verdict", "reason")
         if all(type(row) is dict and all(type(row.get(key)) is str for key in keys) for row in results):
             native = native_projection("page-verify-result-table", [

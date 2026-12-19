@@ -232,7 +232,7 @@ def _step_rows(steps: list[dict]) -> list[dict] | None:
 
 
 def observation_step_text(steps: list[dict]) -> str:
-    if type(steps) is list and 0 < len(steps) <= 1024 and NativeProbe.available():
+    if type(steps) is list and 0 < len(steps) <= 4096 and NativeProbe.available():
         rows = _step_rows(steps)
         if rows is not None:
             # This standalone projection only renders the displayed prefix.

@@ -13,6 +13,33 @@ from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_long_standalone_reports_keep_source_and_byte_limits(self):
+        for render, row, operation in (
+            (verify.render, dict(id="x", verdict="pass", reason="ok"), "result-table"),
+            (verify_judging.observation_step_text, dict(label="seen", seconds=1, text="ok"), "step-text"),
+        ):
+            for n in (1025, 4096, 4097):
+                rows = [dict(row, private="hidden")] * n
+                with patch.object(verify.NativeProbe, "available", return_value=False):
+                    expected = render(rows)
+                with (patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", return_value={"text": False}) as probe):
+                    self.assertEqual(render(rows), expected)
+                    if n > 4096:
+                        probe.assert_not_called()
+                        continue
+                    self.assertEqual(probe.call_args.args[1], "page-verify-" + operation)
+                    sent = probe.call_args.args[-1]["rows"]
+                    self.assertEqual(len(sent), n)
+                    self.assertNotIn("private", sent[0])
+                    probe.return_value = {"text": expected}
+                    self.assertEqual(render(rows), expected)
+        with (patch.object(verify.NativeProbe, "available", return_value=True),
+              patch.object(verify.NativeProbe, "request") as probe):
+            self.assertIsNone(verify_evidence.native_projection("page-verify-source-packet", [{}] * 1025))
+            self.assertIsNone(verify_evidence.native_projection("page-verify-result-table", [{"reason": "한" * 40}] * 4096))
+            probe.assert_not_called()
+
     def test_large_round_summary_keeps_ids_local_and_rejects_misordered_indices(self):
         results = [{"verdict": "pass"}] * 1025
         results[1] = {"verdict": "fail", "id": "private"}

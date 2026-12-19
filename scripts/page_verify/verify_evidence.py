@@ -118,7 +118,8 @@ def project_fingerprint(project: Path) -> str:
 
 def native_projection(operation: str, rows: list[dict]) -> str | None:
     """Send one bounded batch and accept only the text envelope."""
-    if not rows or len(rows) > 1024 or not NativeProbe.available():
+    limit = 4096 if operation in ("page-verify-step-text", "page-verify-result-table") else 1024
+    if not rows or len(rows) > limit or not NativeProbe.available():
         return None
     try:
         size = len(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode())
