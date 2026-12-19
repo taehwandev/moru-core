@@ -53,7 +53,7 @@ class NativeVerificationOwnersAndBatchesTest(unittest.TestCase):
         selectors = [f"test_{index:02}" for index in range(67)]
         result = {"next": selectors[1:65], "remaining": selectors[65:]}
         with (patch("agent_verification_receipts.ExecutionReceipts") as reader,
-              patch("agent_verification_receipts.covered_executions", return_value={selectors[0]: "observed"}),
+              patch("agent_verification_receipts.covered_execution_plan", return_value=({selectors[0]: "observed"}, None)),
               patch.object(NativeProbe, "request", return_value=result) as probe):
             reader.return_value.history.return_value = [{"test_directory": tests_dir}]
             limit = {"kind": "batch_limit", "path": "", "reason": "exceeds_runner_64_selector_limit", "count": 2}
@@ -80,11 +80,11 @@ class NativeVerificationOwnersAndBatchesTest(unittest.TestCase):
         project = Path("/fixture").resolve()
         selectors = [str(i) for i in range(65)]
         with (patch("agent_verification_receipts.ExecutionReceipts") as reader,
-              patch("agent_verification_receipts.covered_executions") as coverage,
+              patch("agent_verification_receipts.covered_execution_plan") as coverage,
               patch.object(NativeProbe, "request") as probe):
             reader.return_value.history.return_value = [{"test_directory": str(project / "tests")}]
             for size in (0, 64, 65):
-                coverage.return_value = dict.fromkeys(selectors[size:])
+                coverage.return_value = dict.fromkeys(selectors[size:]), None
                 limit = {"kind": "batch_limit", "path": "", "reason": "exceeds_runner_64_selector_limit",
                          "count": 1} if size == 65 else None
                 probe.return_value = dict(next=selectors[:size][:64], remaining=selectors[64:size],

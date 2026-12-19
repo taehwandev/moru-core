@@ -328,18 +328,19 @@ def reconcile_verify_batches(verification, *, project, rules, evidence_path, lau
     selectors = verification.get('test_selectors') or []
     if len(selectors) <= RUNNER_SELECTOR_LIMIT:
         return False
-    from agent_verification_receipts import ExecutionReceipts, covered_executions
+    from agent_verification_receipts import ExecutionReceipts, covered_execution_plan
     reader = ExecutionReceipts(project, rules)
     tests_dir = str(Path(project).resolve() / 'tests')
     if not any(fact is not None and fact['test_directory'] == tests_dir
                for fact in reader.history(evidence_path, live=False)):
         return False  # Existing manually recorded checks retain their own scope.
-    covered = covered_executions(reader.history(evidence_path), selectors, tests_dir)
     commands = verification['suggested_commands']
     context = None if launcher is None else {
         "launcher": launcher, "project": str(project), "rules": str(rules), "evidence_path": str(evidence_path),
     }
-    plan = _pending_batches(selectors, covered, commands, context)
+    batch = {"commands": commands, **({"advice": context} if context is not None else {})}
+    covered, prepared = covered_execution_plan(reader.history(evidence_path), selectors, tests_dir, batch)
+    plan = _pending_batches(selectors, covered, commands, context, prepared)
     if plan is None:
         pending = [selector for selector in selectors if selector not in covered]
         remaining = pending[RUNNER_SELECTOR_LIMIT:]
@@ -366,11 +367,11 @@ def reconcile_verify_batches(verification, *, project, rules, evidence_path, lau
     return True
 
 
-def _pending_batches(selectors, covered, commands, context):
+def _pending_batches(selectors, covered, commands, context, prepared):
     if (type(selectors) is not list or type(commands) is not list
             or not all(type(item) is str for item in selectors + commands)):
         return None
-    result = NativeProbe.request("--completion-probe", "active-verify-batch", {
+    result = prepared if prepared is not None else NativeProbe.request("--completion-probe", "active-verify-batch", {
         "selectors": selectors, "covered": list(covered), "commands": commands,
         **({"advice": context} if context is not None else {}),
     })

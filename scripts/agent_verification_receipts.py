@@ -253,16 +253,23 @@ def _selection_covers(fact, selector, ids):
 
 def covered_executions(facts, selectors, test_directory):
     """Map currently verified selectors to their last passing execution IDs."""
+    return covered_execution_plan(facts, selectors, test_directory, None)[0]
+
+
+def covered_execution_plan(facts, selectors, test_directory, batch):
+    """Accept an optional pending plan only alongside validated live coverage."""
     if NativeProbe.available():
         facts = list(facts)
-        result = NativeProbe.request(
-            '--completion-probe', 'verification-coverage',
-            {'facts': facts, 'selectors': selectors, 'test_directory': test_directory})
-        if isinstance(result, dict) and set(result) == {'coverage'}:
+        request = {'facts': facts, 'selectors': selectors, 'test_directory': test_directory}
+        if batch is not None:
+            request['batch'] = batch
+        result = NativeProbe.request('--completion-probe', 'verification-coverage', request)
+        if isinstance(result, dict) and (set(result) == {'coverage'}
+                or batch is not None and set(result) == {'coverage', 'batch'}):
             covered = _bound_coverage(result['coverage'], reversed(facts), selectors, test_directory)
             if covered is not None:
-                return covered
-    return _local_coverage(facts, selectors, test_directory)
+                return covered, result.get('batch')
+    return _local_coverage(facts, selectors, test_directory), None
 
 
 def _local_coverage(facts, selectors, test_directory):

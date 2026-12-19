@@ -1,5 +1,5 @@
 //! owner: projection, pairing and selector coverage of admitted verification evidence.
-//! allowed imports: JSON, SHA-256 and standard-library collections.
+//! allowed imports: JSON, SHA-256, standard collections and active verification batch planning.
 //! forbidden imports: filesystem, authority checks and process execution.
 //! callers/tests: completion probe and verification receipt selection fixtures.
 //! verification: ordered coverage, interrupted runs and later failure overlap.
@@ -111,7 +111,26 @@ impl VerificationCoverage {
     pub(super) fn collect(payload: &Value) -> Option<Value> {
         let facts = payload["facts"].as_array()?;
         let start = facts.iter().rposition(Value::is_null).map_or(0, |i| i + 1);
-        Self::coverage(payload, facts[start..].iter())
+        let mut result = Self::coverage(payload, facts[start..].iter())?;
+        if let Some(batch) = payload.get("batch") {
+            let covered = result["coverage"]
+                .as_array()?
+                .iter()
+                .map(|pair| pair[0].as_str())
+                .collect::<Option<Vec<_>>>()?;
+            let mut request = json!({
+                "selectors": payload.get("selectors")?,
+                "covered": covered,
+                "commands": batch.get("commands")?,
+            });
+            if let Some(advice) = batch.get("advice") {
+                request["advice"] = advice.clone();
+            }
+            if let Some(plan) = super::active_verify_batch::plan(&request) {
+                result["batch"] = plan;
+            }
+        }
+        Some(result)
     }
 
     fn coverage<'a>(payload: &'a Value, facts: impl Iterator<Item = &'a Value>) -> Option<Value> {

@@ -183,20 +183,22 @@ class AgentNextVerificationTests(unittest.TestCase):
             command = next_ver.build_verify_command("local tool", self.project, self.project, evidence, selectors[1:])
         advice = dict(verify_command=command, batch_status=None, suggested_commands=["keep", command])
         plan = dict(next=selectors[1:], remaining=[], commands=["keep"], complete=False, limit=None)
-        with patch("agent_verification_receipts.ExecutionReceipts") as reader, patch(
-            "agent_verification_receipts.covered_executions", return_value={"t0": "id"}
-        ), patch.object(next_ver.NativeProbe, "request") as probe:
-            reader.return_value.history.return_value = [{"test_directory": str(self.project / "tests")}]
+        with patch("agent_verification_receipts.ExecutionReceipts") as reader, patch.object(
+                next_ver.NativeProbe, "available", return_value=True), patch.object(
+                next_ver.NativeProbe, "request") as probe:
+            reader.return_value.history.return_value = [dict(
+                test_directory=str(self.project / "tests"), id="a" * 32, successful=True,
+                selectors=["t0"], passed_ids=["t0.case"], passed_selectors=[])]
             for response in (advice, dict(advice, verify_command="wrong"), dict(advice, suggested_commands=[])):
                 probe.reset_mock()
-                probe.return_value = dict(plan, advice=response)
+                probe.return_value = dict(coverage=[["t0", "a" * 32]], batch=dict(plan, advice=response))
                 state = dict(test_selectors=selectors, omissions=[], suggested_commands=["keep"])
                 self.assertTrue(next_ver.reconcile_verify_batches(state, **context))
                 self.assertEqual(command, state["verify_command"])
                 self.assertEqual(["keep", command], state["suggested_commands"])
                 self.assertEqual(1, probe.call_count)
-                self.assertEqual("active-verify-batch", probe.call_args.args[1])
-                self.assertEqual("local tool", probe.call_args.args[2]["advice"]["launcher"])
+                self.assertEqual("verification-coverage", probe.call_args.args[1])
+                self.assertEqual("local tool", probe.call_args.args[2]["batch"]["advice"]["launcher"])
 
     def test_verify_advice_and_command_dispatch_native_and_reject_malformed(self) -> None:
         evidence = self.project / ".moru" / "preflight.json"
