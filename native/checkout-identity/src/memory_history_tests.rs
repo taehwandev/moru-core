@@ -369,6 +369,14 @@ fn sparse_links_preserve_reverse_lookup_and_reject_unknown_fields() {
         MemoryHistory::evaluate(&packet),
         Some(json!({"indices":[1,0]}))
     );
+    packet["records"][0]["replaced_by"] = json!(false);
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":[1,0]}))
+    );
+    packet["records"][0]["replaced_by"] = json!(true);
+    assert!(MemoryHistory::evaluate(&packet).is_none());
+    packet["records"][0]["replaced_by"] = json!(null);
     packet["records"][0]["other"] = json!(null);
     assert!(MemoryHistory::evaluate(&packet).is_none());
 }
