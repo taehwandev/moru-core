@@ -11,15 +11,54 @@ use std::collections::HashSet;
 pub(super) fn prepare(input: &Row) -> Option<Value> {
     let steps = input.get("steps")?.as_array()?;
     let samples = input.get("samples")?.as_array()?;
-    if input.len() != 5 || steps.is_empty() || steps.len() > 1024 || samples.len() > 4096 {
+    if input.len() != 5 + usize::from(input.contains_key("text_ids"))
+        || steps.is_empty()
+        || steps.len() > 1024
+        || samples.len() > 4096
+    {
         return None;
     }
-    let indices = frames(input, steps)?;
+    let compact;
+    let sampling = if let Some(ids) = input.get("text_ids") {
+        compact = sampling_rows(steps, ids.as_array()?)?;
+        compact.as_slice()
+    } else {
+        steps.as_slice()
+    };
+    let indices = frames(input, sampling)?;
     let rendered = projection::render("page-verify-step-text", &json!({"rows": steps}))?;
     let text = rendered.get("text")?.as_str()?;
     let timeline = timeline::render(samples)?;
     let changes = timeline.get("text")?.as_str()?;
     Some(json!({"text":format!("{text}\nTIMELINE:\n{changes}"), "indices":indices}))
+}
+
+// Distinct complete texts can have identical displayed prefixes.
+fn sampling_rows(steps: &[Value], ids: &[Value]) -> Option<Vec<Value>> {
+    if ids.len() != steps.len() {
+        return None;
+    }
+    let mut prefixes = vec![""];
+    let mut rows = Vec::with_capacity(steps.len());
+    for (step, id) in steps.iter().zip(ids) {
+        let text = step.get("text")?.as_str()?;
+        let index = usize::try_from(id.as_u64()?).ok()?;
+        if text.is_empty() != (index == 0) || text.chars().count() > 400 {
+            return None;
+        }
+        if index == prefixes.len() {
+            prefixes.push(text);
+        } else if *prefixes.get(index)? != text {
+            return None;
+        }
+        let token = if index == 0 {
+            String::new()
+        } else {
+            index.to_string()
+        };
+        rows.push(json!({"label":step.get("label")?.as_str()?, "text":token}));
+    }
+    Some(rows)
 }
 
 fn frames(input: &Row, steps: &[Value]) -> Option<Vec<usize>> {

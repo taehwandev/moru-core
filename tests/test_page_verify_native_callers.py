@@ -399,6 +399,19 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertEqual("fail", verify.judge_code(
                 items[:1], "fixture source", ask=lambda *a, **k: json.dumps([unicode_answer]))["line"]["verdict"])
 
+    def test_long_step_view_keeps_full_text_equality_without_sending_suffixes(self):
+        prefix = "界" * 400
+        steps = [{"label": f"late-{i}", "seconds": i, "text": prefix + suffix}
+                 for i, suffix in enumerate(("private", "private", "changed"))]
+        steps.append({"label": "initial", "seconds": 0})
+        with (patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+              patch.object(verify_evidence.NativeProbe, "request", return_value=None) as probe):
+            self.assertIsNone(verify_judging._native_evidence_view(steps, {"timeline": [{"t": 1, "text": "ok"}]}, True))
+            payload = probe.call_args.args[-1]
+            self.assertEqual(payload["text_ids"], [1, 1, 2, 0])
+            self.assertEqual([row["text"] for row in payload["steps"]], [prefix] * 3 + [""])
+            self.assertEqual(steps[0]["text"], prefix + "private")
+
     def test_repeated_label_distinct_text_view_matches_reference(self):
         steps = [{"label": "initial", "seconds": 0}]
         steps.extend({"label": "late-view", "seconds": i, "text": str(i), "image": f"private-{i}"}

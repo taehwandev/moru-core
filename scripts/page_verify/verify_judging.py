@@ -217,7 +217,15 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
     samples = _view_samples(samples)
     if samples is None:
         return None
+    extra = {}
+    if any(len(row["text"]) > 400 for row in rows):
+        # Older probes decline the additional field rather than sampling clipped text.
+        identities = {"": 0}
+        extra["text_ids"] = [identities.setdefault(row["text"], len(identities)) for row in rows]
+        for row in rows:
+            row["text"] = row["text"][:400]
     result = NativeProbe.request("--completion-probe", "page-verify-evidence-view", {
+        **extra,
         "steps": rows, "samples": samples, "include_images": include_images,
         "limit": MAX_IMAGES, "late_limit": LATE_IMAGES,
     })

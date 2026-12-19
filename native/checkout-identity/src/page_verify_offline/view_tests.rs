@@ -187,3 +187,28 @@ fn repeated_labels_with_distinct_text_can_be_sampled() {
     input["steps"][3]["text"] = json!("1");
     assert!(probe(VIEW, &input).is_none());
 }
+
+#[test]
+fn equal_prefixes_keep_distinct_late_frames_and_skip_equal_full_text() {
+    let mut input = capture(vec![step("late-a"), step("late-b"), step("late-c")]);
+    input["limit"] = json!(2);
+    for row in input["steps"].as_array_mut().unwrap() {
+        row["text"] = json!("界".repeat(400));
+    }
+    input["text_ids"] = json!([1, 1, 2]);
+    let view = probe(VIEW, &input).unwrap();
+    assert_eq!(view["indices"], json!([0, 2]));
+    assert!(view["text"].as_str().unwrap().contains(&"界".repeat(400)));
+    for bad in [
+        json!([1]),
+        json!([1, 3, 2]),
+        json!([0, 1, 2]),
+        json!([1, true, 2]),
+    ] {
+        input["text_ids"] = bad;
+        assert!(probe(VIEW, &input).is_none());
+    }
+    input["text_ids"] = json!([1, 1, 2]);
+    input["steps"][1]["text"] = json!("different");
+    assert!(probe(VIEW, &input).is_none());
+}
