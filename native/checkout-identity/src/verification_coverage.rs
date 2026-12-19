@@ -30,14 +30,21 @@ impl VerificationCoverage {
             };
             let mut ids = strings(fact.get(&format!("{prefix}_ids"))?)?;
             ids.extend(strings(fact.get(&format!("{prefix}_selectors"))?)?);
-            let chosen = strings(fact.get("selectors")?)?;
-            let matches: Vec<_> = strings(&required)?
+            let chosen: HashSet<_> = strings(fact.get("selectors")?)?.into_iter().collect();
+            let required = strings(&required)?;
+            let indexed = (required.len() > 3).then(|| {
+                successful_labels(&required.iter().copied().collect(), ids.iter().copied())
+            });
+            let matches: Vec<_> = required
                 .into_iter()
                 .map(|selector| {
-                    if !chosen.is_empty() && !chosen.iter().any(|item| descendant(selector, item)) {
+                    if !in_scope(selector, &chosen) {
                         return None;
                     }
-                    ids.iter().position(|item| covers(item, selector))
+                    match &indexed {
+                        Some(hits) => hits.get(selector).copied(),
+                        None => ids.iter().position(|item| covers(item, selector)),
+                    }
                 })
                 .collect();
             fact.insert("matches".into(), json!(matches));
@@ -125,10 +132,9 @@ impl VerificationCoverage {
                     let labels = strings(&fact["passed_selectors"])?;
                     let id = fact["id"].as_str()?;
                     let hits = successful_labels(&wanted, passed.into_iter().chain(labels));
+                    let requested = requested.into_iter().collect();
                     for selector in selectors.iter().copied().filter(|selector| {
-                        hits.contains(*selector)
-                            && (requested.is_empty()
-                                || requested.iter().any(|item| descendant(selector, item)))
+                        hits.contains_key(*selector) && in_scope(selector, &requested)
                     }) {
                         if let Some(&index) = positions.get(selector) {
                             covered[index].1 = id;
@@ -175,21 +181,29 @@ impl VerificationCoverage {
     }
 }
 
+fn in_scope(label: &str, chosen: &HashSet<&str>) -> bool {
+    chosen.is_empty()
+        || chosen.contains(label)
+        || label
+            .match_indices('.')
+            .any(|(i, _)| chosen.contains(&label[..i]))
+}
+
 fn successful_labels<'a>(
     wanted: &HashSet<&str>,
     ids: impl Iterator<Item = &'a str>,
-) -> HashSet<&'a str> {
-    let mut hits = HashSet::new();
-    for id in ids {
+) -> HashMap<&'a str, usize> {
+    let mut hits = HashMap::new();
+    for (position, id) in ids.enumerate() {
         if wanted.contains(id) {
-            hits.insert(id);
+            hits.entry(id).or_insert(position);
         }
         for (index, _) in id.match_indices('.') {
             if wanted.contains(&id[..index]) {
-                hits.insert(&id[..index]);
+                hits.entry(&id[..index]).or_insert(position);
             }
             if id[..index].ends_with("_FailedTest") && wanted.contains(&id[index + 1..]) {
-                hits.insert(&id[index + 1..]);
+                hits.entry(&id[index + 1..]).or_insert(position);
             }
         }
     }
@@ -200,7 +214,9 @@ fn failure_labels<'a>(wanted: &HashSet<&'a str>, affected: &[&'a str]) -> HashSe
     if affected.is_empty() {
         return wanted.clone();
     }
-    let mut hits = successful_labels(wanted, affected.iter().copied());
+    let mut hits: HashSet<_> = successful_labels(wanted, affected.iter().copied())
+        .into_keys()
+        .collect();
     let failed: HashSet<_> = affected.iter().copied().collect();
     for &selector in wanted {
         if selector
@@ -281,11 +297,14 @@ mod tests {
 
     #[test]
     fn indexed_success_matches_literal_prefix_and_failed_loader_suffix() {
-        let ids = ["한.글.case", "loader._FailedTest.a.b"];
+        let ids = ["한.글.case", "loader._FailedTest.a.b", "a.b", "한"];
         let wanted = HashSet::from(["한", "한.글", "글", "a", "a.b", "b", "loader"]);
         let hits = successful_labels(&wanted, ids.into_iter());
         for label in wanted {
-            assert_eq!(hits.contains(label), ids.iter().any(|id| covers(id, label)));
+            assert_eq!(
+                hits.get(label).copied(),
+                ids.iter().position(|id| covers(id, label))
+            );
         }
     }
 

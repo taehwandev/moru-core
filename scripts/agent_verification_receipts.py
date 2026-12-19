@@ -219,6 +219,7 @@ def _project_fact(data, snapshot, fields, *, native, required):
         return fact
     prefix = 'passed' if fields['successful'] else 'failed'
     ids = fields[prefix + '_ids'] + fields[prefix + '_selectors']
+    chosen = set(fact['selectors'])
     if NativeProbe.available():
         projected = NativeProbe.request('--completion-probe', 'verification-receipt-fact',
                                         {**fields, 'data': observed, 'snapshot_json': snapshot_json,
@@ -228,10 +229,13 @@ def _project_fact(data, snapshot, fields, *, native, required):
             if (isinstance(positions, list) and len(positions) == len(required)
                     and projected == {**fact, 'matches': positions}
                     and all(type(index) is int and 0 <= index < len(ids)
-                            and _selection_covers(fact, selector, [ids[index]])
+                            and _covers([ids[index]], [selector]) and _in_scope(selector, chosen)
                             for selector, index in zip(required, positions))):
                 return fact
-    if any(not _selection_covers(fact, selector, ids) for selector in required):
+    matched = _indexed_labels(set(required), ids) if len(required) > 3 else None
+    if any(not _in_scope(selector, chosen) or
+           not (selector in matched if matched is not None else _covers(ids, [selector]))
+           for selector in required):
         raise _ReceiptError('missing_required_selector')
     return fact
 
@@ -402,10 +406,19 @@ def _matched_success_labels(candidates, fact):
     if len(candidates) <= 3:
         return {label for label in candidates if _selection_covers(fact, label, ids)}
     matched = _indexed_labels(candidates, ids)
-    chosen = fact['selectors']
-    if not chosen:
-        return matched
-    return {label for label in matched if any(label == name or label.startswith(name + '.') for name in chosen)}
+    chosen = set(fact['selectors'])
+    return {label for label in matched if _in_scope(label, chosen)}
+
+
+def _in_scope(label, chosen):
+    if not chosen or label in chosen:
+        return True
+    end = label.find('.')
+    while end >= 0:
+        if label[:end] in chosen:
+            return True
+        end = label.find('.', end + 1)
+    return False
 
 
 def _indexed_labels(candidates, ids):

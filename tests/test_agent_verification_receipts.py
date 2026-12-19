@@ -223,6 +223,16 @@ class ExecutionReceiptTests(unittest.TestCase):
                 self.assertEqual({'b': fact['id']}, covered_executions([fact, failed], ['a', 'b'], 'tests'))
                 self.assertEqual({}, covered_executions([fact, None], ['a', 'b'], 'tests'))
 
+    def test_indexed_scope_only_admits_requested_ancestors(self):
+        from agent_verification_receipts import _matched_success_labels, _selection_covers
+
+        labels = {"한.글", "a.b", "a.bc", "loader._FailedTest.a.b", "z"}
+        fact = dict(passed_ids=list(labels), passed_selectors=[])
+        for chosen in ([], ["한", "a.b"], ["a.b", "loader"], ["a.b.case", "z"]):
+            fact["selectors"] = chosen
+            expected = {x for x in labels if _selection_covers(fact, x, fact["passed_ids"])}
+            self.assertEqual(_matched_success_labels(labels, fact), expected)
+
     def test_indexed_failures_preserve_mixed_ids_and_loader_scope(self):
         from agent_verification_receipts import _failed_labels, _covers
 
