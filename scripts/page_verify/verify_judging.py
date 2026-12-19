@@ -722,6 +722,8 @@ def _merge_decisions(results, code):
     # Keep private metadata and unmatched rows local. No component beyond
     # the output limit can affect the joined display text.
     screens, selected, indexes = [], {}, []
+    classes = {}
+    compact = type(results) is list and len(results) > 128
     for index, row in enumerate(results):
         if type(row) is not dict or type(row.get("id")) is not str:
             return None
@@ -732,26 +734,44 @@ def _merge_decisions(results, code):
         if type(source) is not dict or type(source.get("evidence")) is not str:
             return None
         for item in (row, source):
-            if item.get("verdict") not in ("unobserved", "pass", "fail") or type(item.get("reason")) is not str:
+            if (type(item.get("verdict")) is not str or item["verdict"] not in ("unobserved", "pass", "fail")
+                    or type(item.get("reason")) is not str):
                 return None
-        screens.append({"id": key, "verdict": row["verdict"], "reason": row["reason"][:600]})
-        selected[key] = {field: source[field][:600] for field in ("verdict", "reason", "evidence")}
-        indexes.append(index)
+        visual = row["reason"][:600]
+        decision = {field: source[field][:600] for field in ("verdict", "reason", "evidence")}
+        if compact:
+            # Identifiers select the local code answer but do not affect precedence or wording.
+            facts = (row["verdict"], visual, decision["verdict"], decision["reason"], decision["evidence"])
+            position = classes.setdefault(facts, len(screens))
+            indexes.append((index, position))
+            if position < len(screens):
+                continue
+            key = str(position)
+        else:
+            indexes.append((index, len(screens)))
+        screens.append({"id": key, "verdict": row["verdict"], "reason": visual})
+        selected[key] = decision
     if not screens:
         return list(results)
     rows = native_rows("page-verify-combine-verdicts", {"results": screens, "code": selected})
-    if rows is None or len(rows) != len(indexes):
+    if rows is None or len(rows) != len(screens):
         return None
-    merged = list(results)
     priority = ("unobserved", "pass", "fail")
-    for index, screen, row in zip(indexes, screens, rows):
-        expected = max(screen["verdict"], selected[screen["id"]]["verdict"], key=priority.index)
+    for screen, row in zip(screens, rows):
+        source = selected[screen["id"]]
+        expected = max(screen["verdict"], source["verdict"], key=priority.index)
+        parts = []
+        if screen["verdict"] == expected:
+            parts.append(f"screens: {screen['reason']}")
+        if source["verdict"] == expected:
+            parts.append(f"code: {source['reason']} [{source['evidence']}]")
         if (row.keys() != screen.keys() or row["id"] != screen["id"]
                 or row["verdict"] != expected
-                or type(row["reason"]) is not str
-                or not _valid_merge((screen["verdict"], screen["reason"]), row)):
+                or row["reason"] != " | ".join(parts)[:600]):
             return None
-        merged[index] = {**results[index], **row}
+    merged = list(results)
+    for index, position in indexes:
+        merged[index] = {**results[index], **rows[position], "id": results[index]["id"]}
     return merged
 
 

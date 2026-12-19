@@ -1102,6 +1102,27 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertEqual(verify_evidence.settle_input_items([unrelated], {}, blockers=[]), [unrelated])
             request.assert_not_called()
 
+    def test_repeated_merge_facts_keep_local_ids_and_validate_code_evidence(self):
+        statuses = ["pass", "unobserved", "fail"]
+        results = [dict(id=f"private-{i}", verdict=statuses[i % 3], reason="seen", claim=i)
+                   for i in range(4095)]
+        code = {row["id"]: dict(verdict=statuses[(i // 3) % 3], reason="bug", evidence="a.rs:1")
+                for i, row in enumerate(results)}
+        results.append(dict(id="other", verdict="pass"))
+        expected = verify_judging._combine_reference(results, code)
+        rows = [dict(id=str(i), verdict=row["verdict"], reason=row["reason"])
+                for i, row in enumerate(expected[:9])]
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as send:
+            with patch.object(verify_judging, "_combine_reference", side_effect=AssertionError):
+                merged = verify.combine(results, code)
+            self.assertEqual(merged, expected)
+            self.assertIs(merged[-1], results[-1])
+            self.assertEqual(len(send.call_args.args[-1]["results"]), 9)
+            self.assertNotIn("private-", str(send.call_args))
+            for invalid in (rows[:-1], rows[::-1], [dict(rows[0], reason="screens: seen | code: bug [stale]"), *rows[1:]]):
+                send.return_value = {"rows": invalid}
+                self.assertEqual(verify.combine(results, code), expected)
+
     def test_verdict_reconciliation_keeps_failure_precedence_and_both_winning_reasons(self):
         losing = {"id": "losing", "verdict": "pass", "reason": "saw success"}
         tied = {"id": "tied", "verdict": "fail", "reason": "incomplete", "basis": "contradicted"}
