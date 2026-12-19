@@ -12,17 +12,9 @@ enum WalkItem<'a> {
     Value(&'a Value),
 }
 
-fn is_transition_key(key: &str) -> Option<bool> {
-    if !key.is_ascii() {
-        return None;
-    }
-    let lower = key.to_ascii_lowercase();
-    Some(
-        matches!(
-            lower.as_str(),
-            "transitionnodeid" | "destinationid" | "destinationnodeid"
-        ) || (lower.contains("destination") && lower.contains("id")),
-    )
+fn is_transition_key(key: &str) -> bool {
+    let lower = key.to_lowercase();
+    lower == "transitionnodeid" || (lower.contains("destination") && lower.contains("id"))
 }
 
 fn looks_like_node_id(value: &str) -> Option<bool> {
@@ -58,7 +50,7 @@ fn find_transition_ids(node: &Object) -> Option<Vec<String>> {
     while let Some(item) = stack.pop() {
         match item {
             WalkItem::Entry(key, child) => {
-                if is_transition_key(key)? {
+                if is_transition_key(key) {
                     if let Some(text) = child.as_str() {
                         if looks_like_node_id(text)? {
                             let target_id = Target::normalize(text)?;
