@@ -139,3 +139,21 @@ fn prefix_accounts_only_for_numbered_bodies_and_preserves_empty_files() {
     payload["prefix"] = json!(1);
     assert!(render(op, &payload).is_none());
 }
+
+#[test]
+fn continuation_charges_only_new_bodies_and_skips_oversized_rows() {
+    let op = "page-verify-source-packet";
+    let mut input = json!({"prefix":true,"prior":SOURCE_LIMIT-4,"rows":[
+        {"name":"skip.ts","text":"ab"},{"name":"ok.ts","text":"界"}
+    ]});
+    assert_eq!(
+        render(op, &input),
+        Some(json!({
+            "text":"=== ok.ts\n1: 界","included":[1],"used":4
+        }))
+    );
+    for invalid in [json!(true), json!(-1), json!(SOURCE_LIMIT + 1)] {
+        input["prior"] = invalid;
+        assert!(render(op, &input).is_none());
+    }
+}

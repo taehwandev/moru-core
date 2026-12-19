@@ -32,14 +32,19 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
     let rows = payload.get("rows")?.as_array()?;
     let prefix = operation == "page-verify-source-packet"
         && payload.get("prefix") == Some(&Value::Bool(true));
-    if payload.as_object()?.len() != 1 + usize::from(prefix)
+    let prior = match payload.get("prior") {
+        Some(value) if prefix => usize::try_from(value.as_u64()?).ok()?,
+        Some(_) => return None,
+        None => 0,
+    };
+    if payload.as_object()?.len() != 1 + usize::from(prefix) + usize::from(prior > 0)
         || rows.len() > MAX_ROWS
         || serde_json::to_vec(rows).ok()?.len() > MAX_INPUT
     {
         return None;
     }
     let text = match operation {
-        "page-verify-source-packet" => return source_packet(rows, prefix),
+        "page-verify-source-packet" => return source_packet(rows, prefix, prior),
         "page-verify-step-text" => {
             step_text(serde_json::from_value(payload["rows"].clone()).ok()?)?
         }
@@ -51,10 +56,10 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
     Some(json!({"text": text}))
 }
 
-fn source_packet(rows: &[Value], prefix: bool) -> Option<Value> {
+fn source_packet(rows: &[Value], prefix: bool, prior: usize) -> Option<Value> {
     let mut included = Vec::new();
     let mut packet = String::new();
-    let mut remaining = SOURCE_LIMIT;
+    let mut remaining = SOURCE_LIMIT.checked_sub(prior)?;
     for (index, row) in rows.iter().enumerate() {
         if row.as_object()?.len() != 2 {
             return None;
@@ -90,7 +95,9 @@ fn source_packet(rows: &[Value], prefix: bool) -> Option<Value> {
         }
     }
     if prefix {
-        Some(json!({"text": packet, "included": included, "used": SOURCE_LIMIT - remaining}))
+        Some(
+            json!({"text": packet, "included": included, "used": SOURCE_LIMIT - prior - remaining}),
+        )
     } else {
         Some(json!({"text": packet}))
     }

@@ -96,6 +96,24 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         "rows": [{"name": "a.ts", "text": "界"}], "prefix": True,
                     })
 
+    def test_source_continuation_preserves_prior_and_falls_back_only_for_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "a.ts"
+            path.write_text("界", encoding="utf-8")
+            paths = [path] * 1025
+            unit = "=== a.ts\n1: 界"
+            first = {"text": "\n".join([unit] * 1024), "included": list(range(1024)), "used": 4096}
+            last = {"text": unit, "included": [0], "used": 4}
+            for reply in (last, None, dict(last, used=150000), dict(last, included=[False])):
+                with (patch.object(verify_judging, "source_candidates", return_value=paths),
+                      patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", side_effect=[first, reply]) as probe):
+                    self.assertEqual(verify.collect_source(root), "\n".join([unit] * 1025))
+                    self.assertEqual(probe.call_args.args[-1], {
+                        "rows": [{"name": "a.ts", "text": "界"}], "prefix": True, "prior": 4096,
+                    })
+
     def test_unicode_source_budget_matches_split_lines(self):
         for delimiter in ("\r\n", "\x85", "\u2028", "\u2029", "\x1f"):
             for tail in ("", "마지막"):
