@@ -6,6 +6,11 @@
 use serde_json::Value;
 use std::collections::HashSet;
 
+fn slice_limit(bound: &Value) -> Option<i64> {
+    // Larger unsigned bounds exceed every possible result length.
+    bound.as_i64().or_else(|| bound.as_u64().map(|_| i64::MAX))
+}
+
 pub(super) fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
     let Value::Object(mut payload) = payload else {
         return None;
@@ -27,7 +32,7 @@ pub(super) fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
             (None, Some(legacy)) => serde_json::from_value(legacy).ok()?,
             _ => return None,
         };
-    let limit = payload.get("limit")?.as_i64()?;
+    let limit = slice_limit(payload.get("limit")?)?;
     let mut ranked: Vec<_> = rows
         .iter()
         .enumerate()
@@ -85,6 +90,19 @@ mod tests {
         );
         data["facets"] = json!([]);
         assert!(select(data).is_none());
+    }
+
+    #[test]
+    fn unsigned_limits_preserve_the_full_positive_prefix() {
+        let mut data = json!({"rows":[["a",1],["b",2],["c",0]],"facets":[],"limit":u64::MAX});
+        assert_eq!(
+            select(data.clone()).unwrap(),
+            vec![(1, vec![]), (0, vec![])]
+        );
+        for invalid in [json!(true), json!(1.5), json!("2"), json!(null)] {
+            data["limit"] = invalid;
+            assert!(select(data.clone()).is_none());
+        }
     }
 
     #[test]
