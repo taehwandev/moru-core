@@ -736,6 +736,29 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             )[0], "headline_intent_mismatch")
             probe.assert_not_called()
 
+    def test_full_seo_readiness_matches_all_signal_combinations(self):
+        profile = self.mod.resolve_profile(archetype="devtool")
+        audit = self.mod.evaluate_bot_appreciation
+        weights = [14, 18, 14, 14, 10, 10, 10, 10]
+        with patch.object(self.mod.NativeProbe, "request") as send:
+            for mask in range(256):
+                flags = [bool(mask & (1 << i)) for i in range(8)]
+                profile["signals"] = dict(zip(profile["signals"], flags))
+                send.return_value = None
+                expected = audit(profile)
+                on = sum(w for w, v in zip(weights[:5], flags) if v)
+                off = sum(w for w, v in zip(weights[5:], flags[5:]) if v)
+                reply = dict(scores=[on, off], missing=[i for i, v in enumerate(flags) if not v],
+                             total=on + off, tenths=(on * 100 + 3) // 7)
+                send.return_value = reply
+                with patch("support.marketing_bot_lane.round", create=True, side_effect=AssertionError):
+                    self.assertEqual(audit(profile), expected)
+                send.assert_called_with("--completion-probe", "marketing-bot-score", {"version": 3, "signals": flags})
+            for invalid in (dict(reply, total=99), dict(reply, tenths=True), dict(reply, tenths=999),
+                            dict(reply, scores=[0, 0], total=0, tenths=0)):
+                send.return_value = invalid
+                self.assertEqual(audit(profile), expected)
+
     def test_bot_score_probe_uses_weights_and_preserves_full_report(self):
         profile = self.mod.resolve_profile(archetype="devtool")
         profile["signals"] = {"entity_definition": "fixture text", "decision_boundaries": [],

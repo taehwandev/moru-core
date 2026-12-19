@@ -100,25 +100,39 @@ def evaluate_bot_appreciation(profile: Dict[str, Any]) -> Dict[str, Any]:
         "external_third_party_citations": (10, "Earn independent third-party citations (GitHub discussions, Reddit/HN, tech blogs, KeyFlow posts); on-page changes alone cap at 90/100."),
     }
     rules = {**on_page_weights, **off_page_weights}
-    signals = [bool(sig.get(key)) for key in rules]
+    values = [sig.get(key) for key in rules]
+    signals = [bool(value) for value in values]
+    complete = all(type(value) is bool for value in values)
     advice = [item[1] for item in rules.values()]
     response = NativeProbe.request("--completion-probe", "marketing-bot-score", {
-        "version": 2, "signals": signals,
+        "version": 3 if complete else 2, "signals": signals,
     })
     scores = response.get("scores") if isinstance(response, dict) else None
     missing = response.get("missing") if isinstance(response, dict) else None
+    total_score = readiness = None
     if (type(scores) is list and len(scores) == 2
             and type(missing) is list and len(missing) == signals.count(False)
             and all(type(i) is int and 0 <= i < len(signals) and not signals[i] for i in missing)
-            and missing == sorted(set(missing)) and len(response) == 2
+            and missing == sorted(set(missing)) and len(response) == (4 if complete else 2)
             and type(scores[0]) is int and 0 <= scores[0] <= 70
-            and type(scores[1]) is int and 0 <= scores[1] <= 30):
+            and type(scores[1]) is int and 0 <= scores[1] <= 30
+            and scores[0] == 70 - sum(w for i, (w, _) in enumerate(on_page_weights.values()) if i in missing)
+            and scores[1] == 30 - 10 * sum(i >= 5 for i in missing)):
         on_page_score, off_page_score = scores
-    else:
+        if complete:
+            total, tenths = response.get("total"), response.get("tenths")
+            if (type(total) is int and total == sum(scores) and type(tenths) is int
+                    and abs(7 * tenths - 100 * on_page_score) <= 3):
+                total_score, readiness = total, tenths / 10.0
+        else:
+            total_score = sum(scores)
+    if total_score is None:
         weights = [w if flag else 0 for flag, (w, _) in zip(signals, rules.values())]
         on_page_score, off_page_score = sum(weights[:5]), sum(weights[5:])
         missing = [i for i, flag in enumerate(signals) if not flag]
-    total_score = on_page_score + off_page_score
+        total_score = on_page_score + off_page_score
+    if readiness is None:
+        readiness = round((on_page_score / 70.0) * 100, 1)
     json_ld = {
         "@context": "https://schema.org",
         "@type": profile.get("schema_type", "SoftwareApplication"),
@@ -141,7 +155,7 @@ def evaluate_bot_appreciation(profile: Dict[str, Any]) -> Dict[str, Any]:
         "score_breakdown": {
             "on_page_readiness_score": on_page_score,
             "on_page_readiness_max": 70,
-            "on_page_readiness_pct": round((on_page_score / 70.0) * 100, 1),
+            "on_page_readiness_pct": readiness,
             "off_page_corroboration_score": off_page_score,
             "off_page_corroboration_max": 30,
             "local_repo_ceiling": 90,

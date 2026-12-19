@@ -75,7 +75,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(result)
         }
-        "marketing-bot-score" if payload.get("version") == Some(&json!(2)) => {
+        "marketing-bot-score" if matches!(payload["version"].as_u64(), Some(2 | 3)) => {
             let flags: [bool; 8] = serde_json::from_value(payload.get("signals")?.clone()).ok()?;
             let mut scores = [0u16; 2];
             let mut missing = Vec::new();
@@ -86,7 +86,13 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                     missing.push(i);
                 }
             }
-            Some(json!({"scores":scores,"missing":missing}))
+            let mut result = json!({"scores":scores,"missing":missing});
+            if payload["version"] == 3 {
+                // Percentage in tenths is score * 100 / 7, with no half ties.
+                result["tenths"] = json!((scores[0] * 100 + 3) / 7);
+                result["total"] = json!(scores[0] + scores[1]);
+            }
+            Some(result)
         }
         "marketing-bot-score" if payload.get("cohorts").is_none() => {
             let on_page: [u8; 5] = serde_json::from_value(payload.get("on_page")?.clone()).ok()?;
@@ -726,6 +732,22 @@ mod tests {
         );
         assert!(score(json!([true])).is_none());
         assert!(score(json!([1, false, false, false, false, false, false, true])).is_none());
+    }
+
+    #[test]
+    fn readiness_reports_integer_tenths_for_every_signal_set() {
+        for mask in 0..256 {
+            let flags: Vec<_> = (0..8).map(|bit| mask & (1 << bit) != 0).collect();
+            let score =
+                probe("marketing-bot-score", &json!({"version":3,"signals":flags})).unwrap();
+            let on = score["scores"][0].as_u64().unwrap();
+            let off = score["scores"][1].as_u64().unwrap();
+            assert_eq!(score["total"], json!(on + off));
+            assert_eq!(
+                score["tenths"],
+                json!((on as f64 / 70.0 * 1000.0).round() as u64)
+            );
+        }
     }
 
     #[test]
