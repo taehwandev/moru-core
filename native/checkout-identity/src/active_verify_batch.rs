@@ -23,5 +23,23 @@ pub(crate) fn plan(payload: &Value) -> Option<Value> {
         }
     }
     let (next, remaining) = pending.split_at(pending.len().min(64));
-    Some(json!({"next": next, "remaining": remaining}))
+    let mut result = json!({"next": next, "remaining": remaining});
+    if let Some(commands) = payload.get("commands") {
+        let mut kept = Vec::new();
+        for command in commands.as_array()? {
+            let command = command.as_str()?;
+            if !command.starts_with("PYTHONPATH=tests:scripts python3 -B -m unittest ") {
+                kept.push(command);
+            }
+        }
+        result["commands"] = json!(kept);
+        result["complete"] = json!(pending.is_empty());
+        result["limit"] = if remaining.is_empty() {
+            Value::Null
+        } else {
+            json!({"kind": "batch_limit", "path": "",
+                "reason": "exceeds_runner_64_selector_limit", "count": remaining.len()})
+        };
+    }
+    Some(result)
 }

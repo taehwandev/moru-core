@@ -268,36 +268,54 @@ def reconcile_verify_batches(verification, *, project, rules, evidence_path):
                for fact in reader.history(evidence_path, live=False)):
         return False  # Existing manually recorded checks retain their own scope.
     covered = covered_executions(reader.history(evidence_path), selectors, tests_dir)
-    next_batch, remaining = _pending_batches(selectors, covered)
+    commands = verification['suggested_commands']
+    plan = _pending_batches(selectors, covered, commands)
+    if plan is None:
+        pending = [selector for selector in selectors if selector not in covered]
+        remaining = pending[RUNNER_SELECTOR_LIMIT:]
+        plan = {
+            "next": pending[:RUNNER_SELECTOR_LIMIT], "remaining": remaining, "complete": not pending,
+            "limit": {"kind": "batch_limit", "path": "", "reason": "exceeds_runner_64_selector_limit",
+                      "count": len(remaining)} if remaining else None,
+            "commands": [cmd for cmd in commands
+                         if not cmd.startswith("PYTHONPATH=tests:scripts python3 -B -m unittest ")],
+        }
     verification['verified_test_selectors'] = sorted(covered)
-    verification['next_verify_batch'] = next_batch
-    verification['remaining_test_selectors'] = remaining
-    verification['observed_selection_complete'] = not next_batch and not remaining
+    verification['next_verify_batch'] = plan['next']
+    verification['remaining_test_selectors'] = plan['remaining']
+    verification['observed_selection_complete'] = plan['complete']
     verification['omissions'] = [item for item in verification['omissions'] if item['kind'] != 'batch_limit']
-    if remaining:
-        verification['omissions'].append({'kind': 'batch_limit', 'path': '',
-            'reason': 'exceeds_runner_64_selector_limit', 'count': len(remaining)})
-    verification['suggested_commands'] = [cmd for cmd in verification['suggested_commands']
-        if not cmd.startswith('PYTHONPATH=tests:scripts python3 -B -m unittest ')]
+    if plan['limit']:
+        verification['omissions'].append(plan['limit'])
+    verification['suggested_commands'] = plan['commands']
     return True
 
 
-def _pending_batches(selectors, covered):
-    if type(selectors) is list and all(type(selector) is str for selector in selectors):
-        result = NativeProbe.request("--completion-probe", "active-verify-batch", {
-            "selectors": selectors, "covered": list(covered),
-        })
-        if result is not None and set(result) == {"next", "remaining"}:
-            next_batch, remaining = result["next"], result["remaining"]
-            # Count is anchored to observed coverage before accepting a native reply.
-            pending_count = len(selectors) - len(covered)
-            if (isinstance(next_batch, list) and isinstance(remaining, list)
-                    and len(next_batch) == min(RUNNER_SELECTOR_LIMIT, pending_count)
-                    and len(next_batch) + len(remaining) == pending_count
-                    and all(isinstance(item, str) for batch in (next_batch, remaining) for item in batch)):
-                return next_batch, remaining
-    pending = [selector for selector in selectors if selector not in covered]
-    return pending[:RUNNER_SELECTOR_LIMIT], pending[RUNNER_SELECTOR_LIMIT:]
+def _pending_batches(selectors, covered, commands):
+    if (type(selectors) is not list or type(commands) is not list
+            or not all(type(item) is str for item in selectors + commands)):
+        return None
+    result = NativeProbe.request("--completion-probe", "active-verify-batch", {
+        "selectors": selectors, "covered": list(covered), "commands": commands,
+    })
+    if type(result) is not dict or set(result) != {"next", "remaining", "complete", "commands", "limit"}:
+        return None
+    pending = [item for item in selectors if item not in covered]
+    remaining = pending[RUNNER_SELECTOR_LIMIT:]
+    if (result["next"] != pending[:RUNNER_SELECTOR_LIMIT] or result["remaining"] != remaining
+            or result["complete"] is not (not pending)
+            or type(result["commands"]) is not list
+            or not all(type(cmd) is str and cmd in commands for cmd in result["commands"])):
+        return None
+    limit = result["limit"]
+    if remaining:
+        if (type(limit) is not dict or type(limit.get("count")) is not int
+                or limit != {"kind": "batch_limit", "path": "",
+                             "reason": "exceeds_runner_64_selector_limit", "count": len(remaining)}):
+            return None
+    elif limit is not None:
+        return None
+    return result
 
 
 def apply_active_verify_advice(
