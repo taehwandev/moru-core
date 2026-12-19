@@ -247,8 +247,11 @@ def verification_target_is_changed(
             if (not baseline_sha256 and type(native.get("modified_ns")) is int
                     and native.get("timestamp") == str(preflight.get("timestamp") or "").strip()):
                 try:
-                    if target.stat().st_mtime_ns == native["modified_ns"]:
-                        return native["changed"]
+                    metadata = target.stat()
+                    if metadata.st_mtime_ns == native["modified_ns"]:
+                        expected = _modified_after(metadata.st_mtime, native["timestamp"])
+                        if native["changed"] == expected:
+                            return native["changed"]
                 except OSError:
                     return False
     if baseline_sha256:
@@ -287,13 +290,20 @@ def non_git_target_changed_after_preflight(
     if not timestamp:
         return False
     try:
+        return _modified_after(target.stat().st_mtime, timestamp)
+    except OSError:
+        return False
+
+
+def _modified_after(mtime: float, timestamp: str) -> bool:
+    try:
         started_at = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
         if started_at.tzinfo is None:
             started_at = started_at.replace(tzinfo=timezone.utc)
-        modified_at = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc)
-    except (OSError, ValueError):
+        modified_at = datetime.fromtimestamp(mtime, tz=timezone.utc)
+        return modified_at > started_at.astimezone(timezone.utc)
+    except (OSError, ValueError, OverflowError):
         return False
-    return modified_at > started_at.astimezone(timezone.utc)
 
 
 def verification_command(

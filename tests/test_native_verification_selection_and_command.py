@@ -99,6 +99,15 @@ class NativeVerificationCommandTests(unittest.TestCase):
                               {"changed": True, "timestamp": "old", "modified_ns": target.stat().st_mtime_ns}):
                     probe.return_value = reply
                     self.assertFalse(changed())
+                for stamp, expected in ((timestamp, False), ("1970-01-01T00:00:00Z", True),
+                                        ("0001-01-01T00:00:00+01:00", False),
+                                        ("9999-12-31T23:59:59-01:00", False)):
+                    preflight["timestamp"] = stamp
+                    probe.return_value = {"changed": not expected, "timestamp": stamp,
+                                          "modified_ns": target.stat().st_mtime_ns}
+                    self.assertEqual(expected, changed())
+                    probe.return_value = None
+                    self.assertEqual(expected, changed())
                 preflight["timestamp"] = "2025-02-29T00:00:00Z"
                 probe.return_value = None
                 self.assertFalse(changed())

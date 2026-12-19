@@ -182,6 +182,10 @@ fn parse_iso8601_utc_nanos(input: &str) -> Option<i128> {
         return None;
     }
     let secs = days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss - offset_secs;
+    // Zone conversion must stay inside Python datetime's UTC year range.
+    if !(days_from_civil(1, 1, 1) * 86_400..days_from_civil(10000, 1, 1) * 86_400).contains(&secs) {
+        return None;
+    }
     Some((secs as i128) * 1_000_000_000 + frac_ns)
 }
 
@@ -207,6 +211,8 @@ mod tests {
             "0000-01-01T00:00:00Z",
             "2026/01/01T00:00:00Z",
             "2026-01-01T00:00:00+24:00",
+            "0001-01-01T00:00:00+01:00",
+            "9999-12-31T23:59:59-01:00",
             "2026-01-01T00:00:00+999999999999999999:30",
         ] {
             assert_eq!(parse_iso8601_utc_nanos(stamp), None);
