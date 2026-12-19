@@ -35,9 +35,17 @@ pub(super) fn evaluate(payload: &Value) -> Option<Value> {
     if !resolved_receipt.starts_with(&resolved_state) {
         return Some(fail_single(ERR_CONTAINMENT));
     }
-    let Ok(raw_text) = fs::read_to_string(&resolved_receipt) else {
+    if !resolved_receipt.is_file() {
+        return Some(fail_single(ERR_CONTAINMENT));
+    }
+    let Ok(raw_text) = read_receipt(&resolved_receipt) else {
         return Some(fail_single(ERR_CONTAINMENT));
     };
+    if let Some(digest) = obj.get("receipt_sha256") {
+        if digest.as_str()? != sha256_hex(raw_text.as_bytes()) {
+            return Some(fail_single("repair receipt changed during validation"));
+        }
+    }
     let Ok(receipt_val) = serde_json::from_str::<Value>(&raw_text) else {
         return Some(fail_single(ERR_CONTAINMENT));
     };
@@ -56,6 +64,11 @@ pub(super) fn evaluate(payload: &Value) -> Option<Value> {
     let target_relative = obj.get("target_relative")?.as_str()?;
     let target_sha256 = sha256_hex(&fs::read(target_path).ok()?);
 
+    if let Some(digest) = obj.get("target_sha256") {
+        if digest.as_str()? != target_sha256 {
+            return Some(fail_single("repair target changed during validation"));
+        }
+    }
     let mut failures: Vec<String> = Vec::new();
     check_i64(receipt, "schema_version", SCHEMA_VERSION, &mut failures);
     for (field, expected) in [
@@ -99,6 +112,27 @@ pub(super) fn evaluate(payload: &Value) -> Option<Value> {
         return Some(json!({"ok": false, "failures": failures}));
     }
     Some(json!({"ok": true, "verification_kind": verification_kind, "test_selector": test_selector}))
+}
+
+fn read_receipt(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut text = String::new();
+    file.take(1_048_577).read_to_string(&mut text)?;
+    if text.len() > 1_048_576 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(text)
 }
 
 fn check_i64(receipt: &Map<String, Value>, field: &str, expected: i64, failures: &mut Vec<String>) {

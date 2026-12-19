@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import stat
 import re
 from pathlib import Path
 from typing import Any
 
 from agent_execution_capsule_state import sha256_file
-from agent_repair_ledger import checkpoint_failure_signature
-from agent_route_state import preflight_evidence_sha256, route_fingerprint
+from agent_repair_ledger import recorded_failure_snapshot
+from agent_route_state import route_fingerprint
 from agent_verification_command import (
     UNITTEST_SELECTOR_RE,
     VERIFICATION_KINDS,
@@ -38,35 +40,20 @@ def validate_repair_receipt(
 ) -> list[str]:
     route = preflight.get("route") or {}
     resolved_target = resolve_verification_target(project, rules, target)
-    native = _native_validate_repair_receipt(
-        project=project,
-        evidence_path=evidence_path,
-        route=route,
-        checkpoint=checkpoint,
-        receipt_path=receipt_path,
-        resolved_target=resolved_target,
-    )
-    if native is not None:
-        ok, failures, verification_kind, test_selector = native
-        if not ok:
-            return failures
-        if resolved_target is None or not resolved_target[0].is_file():
-            return ["--repair-target must name an existing file under project or rules root"]
-        target_path, _, _, target_root = resolved_target
-        return _execute_receipt_verification(
-            project=project,
-            rules=rules,
-            target_path=target_path,
-            target_root=target_root,
-            verification_kind=verification_kind,
-            test_selector=test_selector,
-        )
-
     try:
         resolved_receipt = receipt_path.resolve()
         resolved_receipt.relative_to(project_state_dir_target(project).resolve())
-        payload = json.loads(resolved_receipt.read_text(encoding="utf-8"))
-    except (OSError, ValueError, json.JSONDecodeError):
+        if not resolved_receipt.is_file():
+            raise ValueError("not a receipt file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(resolved_receipt, flags), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("not a receipt file")
+            raw = stream.read(1048577)
+        if len(raw) > 1048576:
+            raise ValueError("oversized receipt")
+        payload = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError, RuntimeError):
         return ["--repair-evidence must name a project-local structural repair receipt"]
     if not isinstance(payload, dict):
         return ["--repair-evidence repair receipt must be a JSON object"]
@@ -78,13 +65,12 @@ def validate_repair_receipt(
     # Creation already attests that the target changed. A later commit of
     # identical bytes must not invalidate that evidence; the hash and live
     # verification below still reject changed or failing repair inputs.
+    preflight_sha, signatures = recorded_failure_snapshot(route, evidence_path)
     expected = {
         "schema_version": SCHEMA_VERSION,
         "checkpoint": checkpoint.strip(),
-        "failure_signature": checkpoint_failure_signature(
-            route=route, evidence_path=evidence_path, checkpoint=checkpoint.strip()
-        ),
-        "preflight_evidence_sha256": preflight_evidence_sha256(evidence_path),
+        "failure_signature": signatures.get(checkpoint.strip(), ""),
+        "preflight_evidence_sha256": preflight_sha,
         "route_fingerprint": route_fingerprint(route),
         "target_scope": target_scope,
         "target_relative": target_relative,
@@ -92,11 +78,22 @@ def validate_repair_receipt(
         "returncode": 0,
         "status": "SUCCESS",
     }
+    native = _native_validate_repair_receipt({
+        **expected, "state_dir": str(project_state_dir_target(project)),
+        "receipt_path": str(resolved_receipt), "target_path": str(target_path),
+        "receipt_sha256": hashlib.sha256(raw).hexdigest(),
+    })
+    if native is not None and not native[0]:
+        return native[1]
+    if checkpoint.strip() not in signatures:
+        failures.append("repair receipt checkpoint has no current recorded failure")
     for field, value in expected.items():
-        if payload.get(field) != value:
+        if type(payload.get(field)) is not type(value) or payload.get(field) != value:
             failures.append(f"repair receipt field {field!r} does not match current repair state")
     verification_kind = str(payload.get("verification_kind") or "")
     test_selector = str(payload.get("test_selector") or "")
+    if native is not None and native[2:] != (verification_kind, test_selector):
+        failures.append("repair receipt command does not match the local receipt")
     if verification_kind not in VERIFICATION_KINDS:
         failures.append("repair receipt verification_kind is not allowlisted")
     if verification_kind == "py_compile" and target_path.suffix != ".py":
@@ -109,7 +106,7 @@ def validate_repair_receipt(
         failures.append("repair receipt identity is invalid or has been modified")
     if failures:
         return failures
-    return _execute_receipt_verification(
+    replay = _execute_receipt_verification(
         project=project,
         rules=rules,
         target_path=target_path,
@@ -117,35 +114,24 @@ def validate_repair_receipt(
         verification_kind=verification_kind,
         test_selector=test_selector,
     )
+    if replay:
+        return replay
+    try:
+        after_sha, after_signatures = recorded_failure_snapshot(route, evidence_path)
+        if (after_sha == preflight_sha and after_signatures.get(checkpoint.strip()) == expected["failure_signature"]
+                and target_path.is_file() and target_path.resolve() == target_path
+                and sha256_file(target_path) == expected["target_sha256"]):
+            return []
+    except (OSError, RuntimeError):
+        pass
+    return ["repair receipt inputs changed during re-execution"]
 
 
 def _native_validate_repair_receipt(
-    *,
-    project: Path,
-    evidence_path: Path,
-    route: dict[str, Any],
-    checkpoint: str,
-    receipt_path: Path,
-    resolved_target: tuple[Path, str, str, Path] | None,
+    payload: dict[str, Any],
 ) -> tuple[bool, list[str], str, str] | None:
     if not NativeProbe.available():
         return None
-    checkpoint_text = checkpoint.strip()
-    payload: dict[str, Any] = {
-        "state_dir": str(project_state_dir_target(project)),
-        "receipt_path": str(receipt_path),
-        "checkpoint": checkpoint_text,
-        "failure_signature": checkpoint_failure_signature(
-            route=route, evidence_path=evidence_path, checkpoint=checkpoint_text
-        ),
-        "preflight_evidence_sha256": preflight_evidence_sha256(evidence_path),
-        "route_fingerprint": route_fingerprint(route),
-    }
-    if resolved_target is not None and resolved_target[0].is_file():
-        target_path, target_scope, target_relative, _ = resolved_target
-        payload["target_path"] = str(target_path)
-        payload["target_scope"] = target_scope
-        payload["target_relative"] = target_relative
     reply = NativeProbe.request("--completion-probe", "repair-receipt-validate", payload)
     if not isinstance(reply, dict) or type(reply.get("ok")) is not bool:
         return None
