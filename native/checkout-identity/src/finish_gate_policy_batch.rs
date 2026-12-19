@@ -39,6 +39,14 @@ impl FinishGatePolicyBatch {
             has_project,
         )?;
         let mut out = json!({ "failures": failures, "memory_store_check": store_ref });
+        if obj.get("include_missing") == Some(&Value::Bool(true)) {
+            let missing: Vec<_> = required
+                .iter()
+                .copied()
+                .filter(|g| ev_for(g).is_empty())
+                .collect();
+            out["missing"] = json!(missing);
+        }
         if obj.get("include_evidence") == Some(&Value::Bool(true)) {
             if let Some(rows) = evidence_rows(&required, gate_ev) {
                 out["evidence_rows"] = rows;

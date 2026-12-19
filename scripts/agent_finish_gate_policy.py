@@ -113,10 +113,11 @@ def validate_gate_evidence(
     allowed_skill_ids: set[str] | None = None,
     project: Path | None = None,
     gate_fields: dict[str, dict[str, object]] | None = None,
+    missing: list[str] | None = None,
 ) -> list[str]:
     return _validate(
         gate_evidence, required_gates, route=route, project=project, gate_fields=gate_fields,
-        allowed_skill_ids=allowed_skill_ids, loaded=None,
+        allowed_skill_ids=allowed_skill_ids, loaded=None, missing=missing,
     )
 
 
@@ -162,6 +163,7 @@ def _probe_policy_batch(
     route: dict[str, object] | None, project: Path | None,
     allowed_skill_ids: set[str] | None, loaded: set[str] | None,
     test_fields: dict[str, object] | None, hints: dict[str, list[str]] | None = None,
+    missing: list[str] | None = None,
 ) -> tuple[list[str], list[str] | None, dict, list[str] | None, dict | None] | None:
     if not NativeProbe.available() or not required_gates:
         return None
@@ -184,6 +186,7 @@ def _probe_policy_batch(
     details = ([gate for gate in req_list if gate in (TEST_GATE, DOCUMENTATION_GATE)]
                + [check[0] for check in checks_requested]) if hints is not None else []
     reply = NativeProbe.request("--completion-probe", "finish-gate-policy-batch", {
+        **({"include_missing": True} if missing is not None else {}),
         **({"include_evidence": True} if checks_requested else {}),
         **({"detail_gates": details} if details else {}),
         **({"include_by_gate": True} if hints is not None else {}),
@@ -200,6 +203,10 @@ def _probe_policy_batch(
         **({"test_fields": _native_test_fields(test_fields)} if TEST_GATE in req_list else {}),
         **({"include_documentation": True} if DOCUMENTATION_GATE in req_list else {}),
     })
+    omitted = None
+    if missing is not None and type(reply) is dict and "missing" in reply:
+        reply = reply.copy()
+        omitted = reply.pop("missing")
     evidence_rows = None
     if type(reply) is dict and "evidence_rows" in reply:
         reply = reply.copy()
@@ -246,6 +253,9 @@ def _probe_policy_batch(
         failures.extend(_verify_stored_memory_record(project, str((route or {}).get("command") or "all"), store_ref))
     if hints is not None and individual is not None and store_ref is None:
         hints.update(individual)
+    if missing is not None and not (omitted == [] and all(ev_map.values())):
+        expected = [gate for gate, text in ev_map.items() if not text]
+        missing.extend(omitted if omitted == expected else expected)
     return failures, documentation, checks, tests, evidence_rows
 
 
@@ -254,13 +264,14 @@ def _validate(
     route: dict[str, object] | None, project: Path | None,
     gate_fields: dict[str, dict[str, object]] | None,
     allowed_skill_ids: set[str] | None, loaded: set[str] | None,
+    missing: list[str] | None = None,
 ) -> list[str]:
     failures: list[str] = []
     required = set(required_gates)
     native_batch = _probe_policy_batch(
         gate_evidence, required_gates, route=route, project=project,
         allowed_skill_ids=allowed_skill_ids, loaded=loaded,
-        test_fields=(gate_fields or {}).get(TEST_GATE),
+        test_fields=(gate_fields or {}).get(TEST_GATE), missing=missing,
     )
     tests = None
     documentation = None
@@ -270,6 +281,8 @@ def _validate(
         policy_failures, documentation, checks, tests, evidence_rows = native_batch
         failures.extend(policy_failures)
     else:
+        if missing is not None:
+            missing.extend(g for g in dict.fromkeys(required_gates) if not gate_evidence.get(g))
         for gate in required:
             failures.extend(
                 validate_required_gate_not_skipped(

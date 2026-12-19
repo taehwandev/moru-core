@@ -144,6 +144,22 @@ def route_doc(path: str) -> str:
 
 
 class FinishGatePolicyTests(unittest.TestCase):
+    def test_finish_missing_batch_preserves_order_duplicates_and_whitespace(self):
+        from agent_finish_gate_policy import NativeProbe
+
+        gates = ["z", "a", "z", "b"]
+        for extra in ({"missing": ["z", "b"]}, {"missing": []}, {"missing": ["b", "z"]}, {}, None):
+            reply = None if extra is None else dict(extra, failures=[], memory_store_check=None)
+            signals, failures = [], []
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=reply) as probe):
+                _, missed, _ = check_required_gates({"gates": gates}, {"a": " ", "b": ""}, signals, failures)
+            self.assertTrue(probe.call_args_list[0].args[2]["include_missing"])
+            self.assertEqual(missed, ["z", "b"])
+            self.assertEqual(failures[0], "missing required gate evidence: z, b")
+            self.assertEqual([row["gate"] for row in signals[:4]], gates)
+            self.assertEqual([row["signal"] for row in signals[:4]], ["FAIL", "SUCCESS", "FAIL", "FAIL"])
+
     def test_repair_batch_attributes_specialized_failures_without_per_gate_probes(self):
         from agent_finish_gate_policy import NativeProbe, validate_gate_records
 

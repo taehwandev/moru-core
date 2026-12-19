@@ -171,24 +171,23 @@ def check_required_gates(
     if not required_gates:
         failures.append("preflight evidence is missing route gates")
     missed_gates: list[str] = []
-    for gate in required_gates:
-        evidence = gate_evidence.get(gate, "")
-        if evidence:
-            add_gate_signal(gate_signals, "SUCCESS", gate, "executed", evidence)
-        else:
-            append_unique(missed_gates, gate)
-            add_gate_signal(gate_signals, "FAIL", gate, "missed", "missing evidence")
-
-    if missed_gates:
-        failures.append("missing required gate evidence: " + ", ".join(missed_gates))
-
     gate_policy_failures = validate_gate_evidence(
         gate_evidence,
         required_gates,
         route=route,
         allowed_skill_ids=allowed_skill_ids,
-        project=project,
+        project=project, missing=missed_gates,
     )
+    for gate in required_gates:
+        evidence = gate_evidence.get(gate, "")
+        if evidence:
+            add_gate_signal(gate_signals, "SUCCESS", gate, "executed", evidence)
+        else:
+            add_gate_signal(gate_signals, "FAIL", gate, "missed", "missing evidence")
+
+    if missed_gates:
+        failures.append("missing required gate evidence: " + ", ".join(missed_gates))
+
     gate_policy_failures.extend(
         validate_delegation_plan_evidence(required_gates, gate_evidence, delegation_plan or {}, project=project)
     )
