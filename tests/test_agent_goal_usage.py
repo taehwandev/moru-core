@@ -130,6 +130,17 @@ class GoalUsageTests(unittest.TestCase):
                 self.assertEqual(expected, json.loads(result.stdout))
         self.assertEqual(1, expected["coverage"]["orphanUsageRecords"])
 
+    def test_work_type_is_validated_but_ignored_for_long_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cmd = [sys.executable, str(SCRIPTS / "agent-os-status.py"), "--project", folder, "--long-runs"]
+            baseline = subprocess.run(cmd, capture_output=True, check=True)
+            accepted = subprocess.run([*cmd, "--work-t=fix", "--work-type", "review"],
+                                      capture_output=True, check=True)
+            self.assertEqual(baseline.stdout, accepted.stdout)
+            for flag in ("--work-type=bad", "--w=fix"):
+                rejected = subprocess.run([*cmd, flag, "--work-type=fix"], capture_output=True)
+                self.assertEqual((2, b""), (rejected.returncode, rejected.stdout))
+
     def test_status_cli_sorted_output_and_argument_refusals(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "rollout.jsonl"

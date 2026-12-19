@@ -30,6 +30,12 @@ class NativeRuntimeStatusTests(unittest.TestCase):
         self.empty.mkdir()
         self.local = self.project / ".moru"
 
+    def test_long_runs_accepts_valid_cohort_without_goal_rollout(self):
+        args = ["--long-runs", "--work-t=fix", "--work-type", "review"]
+        expected = invoke(self.entry, self.base, self.project, args, backend="python")
+        actual = invoke(self.entry, self.base, self.project, args, PATH=str(self.empty))
+        self.assertEqual((0, expected.stdout, b""), (actual.returncode, actual.stdout, actual.stderr))
+
     def test_goal_usage_cli_without_python_and_conflicting_reports(self):
         from test_agent_goal_usage import start, usage
 

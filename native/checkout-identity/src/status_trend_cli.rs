@@ -195,9 +195,10 @@ impl<'a> StatusOptions<'a> {
                 _ => return None,
             }
         }
+        // argparse validates every --work-type occurrence independently of
+        // report selection. Only the goal report consumes its last value.
         if (options.long_runs && options.efficiency_trends)
             || (options.goal_usage.is_some() && (options.long_runs || options.efficiency_trends))
-            || (options.goal_usage.is_none() && options.work_type.is_some())
         {
             return None;
         }
@@ -210,6 +211,36 @@ fn expand(value: &str) -> Option<PathBuf> {
         return None;
     }
     DiscoveryFs::expand(Path::new(if value.is_empty() { "." } else { value }))
+}
+
+#[cfg(test)]
+mod cohort_tests {
+    use super::StatusOptions;
+
+    #[test]
+    fn validates_cohorts_independently_of_report_selection() {
+        for flag in [
+            "--long-runs",
+            "--efficiency-trends",
+            "--validate",
+            "--goal-usage=file",
+        ] {
+            let parsed =
+                StatusOptions::from_words(&[flag, "--work-t=fix", "--work-type", "review"])
+                    .unwrap();
+            assert_eq!(parsed.work_type, Some("review"));
+            assert!(
+                StatusOptions::from_words(&[flag, "--work-type=bad", "--work-type=fix"]).is_none()
+            );
+            assert!(StatusOptions::from_words(&[flag, "--w=fix"]).is_none());
+        }
+        assert!(StatusOptions::from_words(&[
+            "--long-runs",
+            "--goal-usage=file",
+            "--work-type=fix"
+        ])
+        .is_none());
+    }
 }
 
 impl StatusOptions<'_> {
