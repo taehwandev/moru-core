@@ -53,7 +53,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         }
         "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2 | 3)) => {
             let rows = payload.get("fields")?.as_array()?;
-            if !(1..=64).contains(&rows.len()) {
+            if !(1..=128).contains(&rows.len()) {
                 return None;
             }
             let mut issues = Vec::with_capacity(rows.len());
@@ -201,11 +201,14 @@ fn grouped_claim(value: &Value) -> Option<String> {
 fn copy_claims(payload: &Value) -> Option<Value> {
     let claims = payload.get("claims")?.as_array()?;
     let verified = payload.get("verified")?.as_array()?;
-    if claims.len() > 64 || verified.len() > 4351 {
+    let mixed = payload.get("version") == Some(&json!(3));
+    let limit = if mixed { 128 } else { 64 };
+    if claims.len() > limit || verified.len() > 4351 {
         return None;
     }
     // Charge every wire entry before deduplicating for membership checks.
-    let mut remaining = 4096usize.min(4352 - verified.len());
+    let capacity = 4352usize - 8 * claims.len().saturating_sub(64);
+    let mut remaining = 4096usize.min(capacity.checked_sub(verified.len())?);
     let verified = verified
         .iter()
         .map(number_token)
@@ -274,6 +277,21 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_copy_rows_share_space_with_duplicate_ledger_entries() {
+        let mut input = json!({
+            "version": 3,
+            "fields": vec![[1,1,-1,-1,-1,-1,-1,-1]; 128],
+            "claims": vec![vec!["7"]; 128],
+            "verified": vec!["7"; 3712],
+        });
+        let result = probe("marketing-copy-claims", &input).unwrap();
+        assert_eq!(result["issues"], json!(vec![0; 128]));
+        assert_eq!(result["rejected"], json!(vec![Vec::<usize>::new(); 128]));
+        input["verified"].as_array_mut().unwrap().push(json!("7"));
+        assert_eq!(probe("marketing-copy-claims", &input), None);
+    }
 
     #[test]
     fn copy_fields_keep_catalog_order_and_reject_invalid_lengths() {

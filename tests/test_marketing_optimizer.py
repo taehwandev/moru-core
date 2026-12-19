@@ -336,6 +336,22 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             probe.return_value = {"issues": [0], "rejected": [[True]]}
             self.assertEqual(check(variant, ["١٢٣٤"]), expected)
 
+    def test_extended_copy_rows_charge_signals_and_recover_from_short_reply(self):
+        variants = [{"headline": str(i), "cta": "Try"} for i in range(128)]
+        ledger = ["7"] * 3712
+        expected = [self.mod._local_copy_variant(v, ledger) for v in variants]
+        reply = {"issues": [0] * 128, "rejected": [[] if i == 7 else [0] for i in range(128)]}
+        with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
+            with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError):
+                self.assertEqual(self.mod._validate_copy_batch(variants, ledger), expected)
+            reply["issues"].pop()
+            self.assertEqual(self.mod._validate_copy_batch(variants, ledger), expected)
+            probe.reset_mock()
+            self.assertEqual(self.mod._validate_copy_batch(variants, ledger + ["7"]), expected)
+            self.assertEqual(self.mod._validate_copy_batch(variants + variants[:1], ledger),
+                             expected + expected[:1])
+            probe.assert_not_called()
+
     def test_copy_shared_budget_preserves_positions_and_fallback(self):
         row = {"headline": "42 " * 1024, "subhead": "42 " * 1024, "cta": "Try"}
         tail = {"headline": "7 " * 2047 + "٤٢", "cta": "Try"}

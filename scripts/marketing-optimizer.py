@@ -199,7 +199,7 @@ def _is_bounded_number(value: Any) -> bool:
 def _validate_copy_batch(variants, allowed_numbers):
     # Keep variant coercion and arbitrary iterable behavior on the scalar compatibility path.
     if not (
-        0 < len(variants) <= 64
+        0 < len(variants) <= 128
         and type(allowed_numbers) in (list, tuple)
         and len(allowed_numbers) <= 4351
         and all(_is_bounded_number(number) for number in allowed_numbers)
@@ -223,7 +223,9 @@ def _validate_copy_batch(variants, allowed_numbers):
     # Only numeric tokens and field signals cross the boundary.
     # Share unused claim space with larger ledgers without growing the frame.
     count = sum(map(len, claims))
-    if 0 < count <= 4096 and count + len(allowed_numbers) <= 4352 and all(
+    # Each additional row consumes eight field signals from the shared budget.
+    capacity = 4352 - 8 * max(0, len(fields) - 64)
+    if 0 < count <= 4096 and count + len(allowed_numbers) <= capacity and all(
         len(n) <= 32 for row in claims for n in row
     ):
         payload.update(version=3, claims=claims, verified=list(allowed_numbers))
