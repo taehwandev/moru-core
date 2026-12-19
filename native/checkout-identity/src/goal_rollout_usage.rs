@@ -309,8 +309,8 @@ fn summarize(turns: &[Counts]) -> Option<Value> {
         cost.push(turn.fresh + turn.output);
         calls.push(turn.records);
     }
-    cost.sort_unstable();
-    calls.sort_unstable();
+    let (cost_median, cost_p90) = ranks(&mut cost)?;
+    let (calls_median, calls_p90) = ranks(&mut calls)?;
     let top = cost.len().div_ceil(10);
     let total = sums.fresh + sums.output;
     Some(json!({
@@ -321,10 +321,10 @@ fn summarize(turns: &[Counts]) -> Option<Value> {
         "cachedInput": sums.cached,
         "cacheWriteInput": sums.cache_write,
         "output": sums.output,
-        "freshInputPlusOutputMedian": median(&cost),
-        "freshInputPlusOutputP90": p90(&cost),
-        "usageRecordsMedian": median(&calls),
-        "usageRecordsP90": p90(&calls),
+        "freshInputPlusOutputMedian": cost_median,
+        "freshInputPlusOutputP90": cost_p90,
+        "usageRecordsMedian": calls_median,
+        "usageRecordsP90": calls_p90,
         "topDecileTokenShare": (total != 0).then(|| {
             let largest = cost.iter().rev().take(top).sum::<u128>();
             OverheadAggregate::integer_ratio(largest as i128, total as i128)
@@ -332,17 +332,28 @@ fn summarize(turns: &[Counts]) -> Option<Value> {
     }))
 }
 
-fn median(sorted: &[u128]) -> Value {
-    let mid = sorted.len() / 2;
-    match sorted.get(mid) {
-        None => Value::Null,
-        Some(&value) if sorted.len() % 2 == 0 => json!((sorted[mid - 1] + value) as f64 / 2.0),
-        Some(&value) => json!(value),
+// The final partition puts the top ceil(n/10) values in the suffix.
+fn ranks(samples: &mut [u128]) -> Option<(Value, Option<u128>)> {
+    let n = samples.len();
+    if n == 0 {
+        return Some((Value::Null, None));
     }
-}
-
-fn p90(sorted: &[u128]) -> Option<u128> {
-    (!sorted.is_empty()).then(|| sorted[(sorted.len() as f64 * 0.9).ceil() as usize - 1])
+    let mid = n / 2;
+    let (lower, center, _) = samples.select_nth_unstable(mid);
+    let median = if n % 2 == 0 {
+        json!((*lower.iter().max()? + *center) as f64 / 2.0)
+    } else {
+        json!(*center)
+    };
+    let rank = ((n as f64 * 0.9).ceil() as usize).checked_sub(1)?;
+    // With exact tenths P90 is the first included or last excluded
+    // element. Decline if floating rank arithmetic ever breaks this invariant.
+    let boundary = n - n.div_ceil(10);
+    if !(boundary == rank || boundary == rank + 1) || rank >= n {
+        return None;
+    }
+    let (_, p90, _) = samples[mid..].select_nth_unstable(rank.checked_sub(mid)?);
+    Some((median, Some(*p90)))
 }
 
 #[cfg(test)]
@@ -389,6 +400,27 @@ mod ordinal_tests {
         );
         rollout.goals[1].output = 1;
         assert!(rollout.report("test").is_none());
+    }
+
+    #[test]
+    fn ranks_keep_top_suffix_for_ties_and_decile_boundaries() {
+        for n in 1usize..=128 {
+            let mut values: Vec<_> = (0..n).map(|i| ((i * 17) % 23) as u128).collect();
+            let mut ordered = values.clone();
+            ordered.sort_unstable();
+            let (median, p90) = ranks(&mut values).unwrap();
+            assert_eq!(
+                median.as_f64(),
+                Some((ordered[n / 2] + ordered[(n - 1) / 2]) as f64 / 2.0)
+            );
+            assert_eq!(p90, Some(ordered[(n * 9).div_ceil(10) - 1]));
+            let from = n - n.div_ceil(10);
+            assert_eq!(
+                values[from..].iter().sum::<u128>(),
+                ordered[from..].iter().sum::<u128>()
+            );
+        }
+        assert_eq!(ranks(&mut []), Some((Value::Null, None)));
     }
 
     #[test]

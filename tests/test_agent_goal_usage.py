@@ -76,6 +76,21 @@ class GoalUsageTests(unittest.TestCase):
         }, report["coverage"])
         self.assertNotIn("private", json.dumps(report))
 
+    def test_tied_costs_at_decile_boundaries(self):
+        import statistics
+
+        for n in (1, 2, 9, 10, 11, 19, 20, 21, 128):
+            costs = [(i * 17) % 23 for i in range(n)]
+            rows = []
+            for i, cost in enumerate(costs):
+                rows.extend([start(i * 2, str(i), "goal"), usage(i * 2 + 1, i + 1, cost, 0, 0)])
+            goal = goal_usage(rows)["goal"]
+            ordered = sorted(costs)
+            self.assertEqual(statistics.median(costs), goal["freshInputPlusOutputMedian"])
+            self.assertEqual(ordered[(n * 9 + 9) // 10 - 1], goal["freshInputPlusOutputP90"])
+            share = sum(ordered[-((n + 9) // 10):]) / sum(costs) if sum(costs) else None
+            self.assertEqual(share, goal["topDecileTokenShare"])
+
     def test_large_top_decile_share_rounds_after_integer_division(self):
         high = 2**53 + 1
         rows = [start(1, "first", "goal"), usage(2, high, high, 0, 0),
