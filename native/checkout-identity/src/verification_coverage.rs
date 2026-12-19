@@ -32,9 +32,8 @@ impl VerificationCoverage {
             ids.extend(strings(fact.get(&format!("{prefix}_selectors"))?)?);
             let chosen: HashSet<_> = strings(fact.get("selectors")?)?.into_iter().collect();
             let required = strings(&required)?;
-            let indexed = (required.len() > 3).then(|| {
-                successful_labels(&required.iter().copied().collect(), ids.iter().copied())
-            });
+            let indexed = (required.len() > 3)
+                .then(|| first_positions(&required.iter().copied().collect(), ids.iter().copied()));
             let matches: Vec<_> = required
                 .into_iter()
                 .map(|selector| {
@@ -134,7 +133,7 @@ impl VerificationCoverage {
                     let hits = successful_labels(&wanted, passed.into_iter().chain(labels));
                     let requested = requested.into_iter().collect();
                     for selector in selectors.iter().copied().filter(|selector| {
-                        hits.contains_key(*selector) && in_scope(selector, &requested)
+                        hits.contains(*selector) && in_scope(selector, &requested)
                     }) {
                         if let Some(&index) = positions.get(selector) {
                             covered[index].1 = id;
@@ -189,24 +188,51 @@ fn in_scope(label: &str, chosen: &HashSet<&str>) -> bool {
             .any(|(i, _)| chosen.contains(&label[..i]))
 }
 
-fn successful_labels<'a>(
+fn visit_matches<'a>(
+    wanted: &HashSet<&str>,
+    ids: impl Iterator<Item = &'a str>,
+    mut record: impl FnMut(&'a str, usize) -> usize,
+) {
+    if wanted.is_empty() {
+        return;
+    }
+    for (position, id) in ids.enumerate() {
+        let mut complete =
+            |label: &'a str| wanted.contains(label) && record(label, position) == wanted.len();
+        if complete(id) {
+            return;
+        }
+        for (index, _) in id.match_indices('.') {
+            if complete(&id[..index])
+                || (id[..index].ends_with("_FailedTest") && complete(&id[index + 1..]))
+            {
+                return;
+            }
+        }
+    }
+}
+
+fn first_positions<'a>(
     wanted: &HashSet<&str>,
     ids: impl Iterator<Item = &'a str>,
 ) -> HashMap<&'a str, usize> {
     let mut hits = HashMap::new();
-    for (position, id) in ids.enumerate() {
-        if wanted.contains(id) {
-            hits.entry(id).or_insert(position);
-        }
-        for (index, _) in id.match_indices('.') {
-            if wanted.contains(&id[..index]) {
-                hits.entry(&id[..index]).or_insert(position);
-            }
-            if id[..index].ends_with("_FailedTest") && wanted.contains(&id[index + 1..]) {
-                hits.entry(&id[index + 1..]).or_insert(position);
-            }
-        }
-    }
+    visit_matches(wanted, ids, |label, position| {
+        hits.entry(label).or_insert(position);
+        hits.len()
+    });
+    hits
+}
+
+fn successful_labels<'a>(
+    wanted: &HashSet<&str>,
+    ids: impl Iterator<Item = &'a str>,
+) -> HashSet<&'a str> {
+    let mut hits = HashSet::new();
+    visit_matches(wanted, ids, |label, _| {
+        hits.insert(label);
+        hits.len()
+    });
     hits
 }
 
@@ -214,9 +240,10 @@ fn failure_labels<'a>(wanted: &HashSet<&'a str>, affected: &[&'a str]) -> HashSe
     if affected.is_empty() {
         return wanted.clone();
     }
-    let mut hits: HashSet<_> = successful_labels(wanted, affected.iter().copied())
-        .into_keys()
-        .collect();
+    let mut hits = successful_labels(wanted, affected.iter().copied());
+    if hits.len() == wanted.len() {
+        return hits;
+    }
     let failed: HashSet<_> = affected.iter().copied().collect();
     for &selector in wanted {
         if selector
@@ -299,13 +326,26 @@ mod tests {
     fn indexed_success_matches_literal_prefix_and_failed_loader_suffix() {
         let ids = ["한.글.case", "loader._FailedTest.a.b", "a.b", "한"];
         let wanted = HashSet::from(["한", "한.글", "글", "a", "a.b", "b", "loader"]);
-        let hits = successful_labels(&wanted, ids.into_iter());
+        let hits = first_positions(&wanted, ids.into_iter());
+        let labels = successful_labels(&wanted, ids.into_iter());
+        assert_eq!(labels, hits.keys().copied().collect::<HashSet<_>>());
         for label in wanted {
             assert_eq!(
                 hits.get(label).copied(),
                 ids.iter().position(|id| covers(id, label))
             );
         }
+    }
+
+    #[test]
+    fn both_indexes_stop_when_all_wanted_labels_are_bound() {
+        let wanted = HashSet::from(["a", "a.b"]);
+        let ids = || std::iter::once("a.b.case").chain(std::iter::from_fn(|| panic!("extra scan")));
+        assert_eq!(successful_labels(&wanted, ids()), wanted);
+        assert_eq!(
+            first_positions(&wanted, ids()),
+            HashMap::from([("a", 0), ("a.b", 0)])
+        );
     }
 
     fn observation(id: &str, selector: &str, pending: bool) -> Value {
