@@ -21,6 +21,7 @@ import argparse
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -80,12 +81,18 @@ def _frame_probe(summary, bundle_root, scale, selection):
     return receipt
 
 
-def _discovered_frames(summary, root, scale):
-    receipt = _frame_probe(summary, root, scale, {"discover": True})
-    if (receipt is None or set(receipt) != {"frames", "failures", "svg_count", "png_count"}
+def _discovered_frames(summary, root, scale, quick):
+    receipt = _frame_probe(summary, root, scale, {"discover": True, "quick": quick})
+    keys = {"frames", "failures", "svg_count", "png_count"}
+    if (receipt is None or set(receipt) not in (keys, keys | {"sample"})
             or type(receipt["frames"]) is not list or len(receipt["frames"]) > 32000
             or any(type(receipt[k]) is not int or not 0 <= receipt[k] <= 32000 for k in ("svg_count", "png_count"))):
         return None
+    if "sample" in receipt:
+        sample = receipt["sample"]
+        if sample != "None" and (not receipt["frames"] or type(sample) is not str
+                                 or not re.fullmatch(r"\([0-9]{1,10}, [0-9]{1,10}\)", sample)):
+            return None
     previous = ""
     for name in receipt["frames"]:
         if (type(name) is not str or name <= previous or not name.startswith("frames/")
@@ -177,7 +184,7 @@ def _inspect_bundle(summary, out, quick, scale, *, use_native=True, stream=None)
     if problems:
         failures.append(f"schema violations: {problems}")
 
-    discovered = _discovered_frames(summary, out, scale) if use_native else None
+    discovered = _discovered_frames(summary, out, scale, quick) if use_native else None
     if discovered is None:
         frames = sorted((out / "frames").glob("*.png"))
         failures.extend(_frame_failures_reference(summary, out, frames, scale))
@@ -188,8 +195,12 @@ def _inspect_bundle(summary, out, quick, scale, *, use_native=True, stream=None)
         frames = [out / name for name in discovered["frames"]]
         failures.extend(discovered["failures"])
         svg_count, png_count = discovered["svg_count"], discovered["png_count"]
-    if not quick and not svg_count:
-        failures.append("no vector SVG assets exported (asset split broken?)")
+    if discovered is not None and "sample" in discovered:
+        sample = discovered["sample"]
+    else:
+        sample = _png_size(frames[0]) if frames else None
+        if not quick and not svg_count:
+            failures.append("no vector SVG assets exported (asset split broken?)")
 
     if verdict is None:
         cov = coverage_report(summary)
@@ -207,7 +218,7 @@ def _inspect_bundle(summary, out, quick, scale, *, use_native=True, stream=None)
         failures.extend(verdict["coverage_failures"])
         report = verdict["report"]
     print(report, file=stream)
-    print(f"frames={len(frames)} (for example: {_png_size(frames[0]) if frames else None}) "
+    print(f"frames={len(frames)} (for example: {sample}) "
           f"assets: svg={svg_count} png={png_count}", file=stream)
     return failures
 

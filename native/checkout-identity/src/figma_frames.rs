@@ -197,7 +197,13 @@ pub(super) fn analyze(data: &Value, include_sample: bool) -> Option<Value> {
         let png_count = assets.iter().filter(|name| name.ends_with(".png")).count();
         let mut discovered =
             json!({"failures":failures,"svg_count":svg_count,"png_count":png_count});
-        if include_sample {
+        let partial = !include_sample && data.get("quick").is_some();
+        if partial && !data["quick"].as_bool()? && svg_count == 0 {
+            discovered["failures"]
+                .as_array_mut()?
+                .push(json!("no vector SVG assets exported (asset split broken?)"));
+        }
+        if include_sample || partial {
             let sample = match frames.first() {
                 Some(first) => size(&bundle, first)?,
                 None => None,

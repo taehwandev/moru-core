@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import struct
+import io
+from unittest.mock import patch
 import sys
 import tempfile
 import unittest
@@ -10,6 +12,7 @@ TOOL_DIR = Path(__file__).resolve().parents[1] / "scripts" / "figma-handoff"
 sys.path.insert(0, str(TOOL_DIR))
 
 from live_smoke import _frame_scale_failures, _layout_coverage_failures
+import live_smoke
 
 
 def _write_png_header(path: Path, width: int, height: int) -> None:
@@ -18,6 +21,30 @@ def _write_png_header(path: Path, width: int, height: int) -> None:
 
 
 class FigmaLiveSmokePolicyTests(unittest.TestCase):
+    def test_frame_discovery_sample_and_legacy_fallback(self):
+        verdict = dict(problems=[], coverage_failures=[], report="ok")
+        old = dict(frames=["frames/a.png"], failures=[], svg_count=0, png_count=0)
+        missing = "no vector SVG assets exported (asset split broken?)"
+        with (tempfile.TemporaryDirectory() as root,
+              patch.object(live_smoke, "_native_verdict", return_value=verdict),
+              patch.object(live_smoke, "_probe") as probe,
+              patch.object(live_smoke, "_png_size", return_value=(20, 30)) as read):
+            for quick in (False, True):
+                expected = [] if quick else [missing]
+                probe.return_value = dict(old, sample="(20, 30)", failures=expected)
+                output = io.StringIO()
+                self.assertEqual(expected, live_smoke._inspect_bundle({}, Path(root), quick, 1, stream=output))
+                self.assertIs(probe.call_args.args[1]["quick"], quick)
+                self.assertIn("(20, 30)", output.getvalue())
+                read.assert_not_called()
+            probe.return_value = old
+            self.assertEqual([missing], live_smoke._inspect_bundle({}, Path(root), False, 1, stream=io.StringIO()))
+            read.assert_called_once()
+            probe.return_value = dict(old, sample="bad\noutput")
+            with patch.object(live_smoke, "_frame_failures_reference", return_value=[]) as fallback:
+                live_smoke._inspect_bundle({}, Path(root), True, 1, stream=io.StringIO())
+                fallback.assert_called_once()
+
     def test_frame_scale_accepts_one_pixel_tolerance_and_rejects_real_mismatch(self) -> None:
         summary = {
             "screens": [
