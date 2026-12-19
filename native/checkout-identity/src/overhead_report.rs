@@ -29,16 +29,13 @@ impl OverheadReport {
             "hook_latency".into(),
             Self::hook_latency(&collection.shared["hook_latency"])?,
         );
-        let analysis = OverheadAggregate::analyze(&ReportValue::Object(payload))?;
         let header = json!({"generated_at":clock.now,"window":{"since":clock.window()[0],"until":clock.window()[1]},
             "sources":{"transcript_files_in_window":count,"include_subagents":args.include_subagents},
             "notes":"tokens sum input, cache read, cache creation and output per unique assistant message; moru_injected_tokens_est is chars/4 of Moru hook context, plain-text hook stdout and Moru PreToolUse denial reasons, an approximation rather than a tokenizer count."});
-        let ReportValue::Object(mut result) = PythonJson::parse(&header.to_string())? else {
+        let ReportValue::Object(header) = PythonJson::parse(&header.to_string())? else {
             return None;
         };
-        for (key, value) in analysis.as_object()?.iter() {
-            result.insert(key.clone(), value.clone());
-        }
+        let mut result = OverheadAggregate::with_header(&ReportValue::Object(payload), header)?;
         let timings = Path::new(&args.timings);
         let timings = match fs::metadata(timings) {
             Ok(metadata) => {

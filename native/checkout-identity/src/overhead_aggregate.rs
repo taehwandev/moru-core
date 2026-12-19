@@ -48,6 +48,10 @@ impl OverheadAggregate {
     }
 
     pub(super) fn analyze(payload: &Value) -> Option<Value> {
+        Self::with_header(payload, Object::new()).map(Value::Object)
+    }
+
+    pub(super) fn with_header(payload: &Value, mut result: Object) -> Option<Object> {
         let rows = payload["sessions"].as_array()?;
         let mut core = Vec::new();
         let mut other = Vec::new();
@@ -58,17 +62,12 @@ impl OverheadAggregate {
                 _ => return None,
             }
         }
-        let hooks = payload["hook_latency"].as_object()?;
-        let mut keys: Vec<_> = hooks.iter().map(|(k, _)| k).collect();
-        keys.sort();
+        let mut hooks: Vec<_> = payload["hook_latency"].as_object()?.iter().collect();
+        hooks.sort_unstable_by(|a, b| a.0.cmp(b.0));
         let mut latency = Object::new();
-        for key in keys {
-            latency.insert(
-                key.clone(),
-                OverheadStats::summarize(hooks.get(key)?.as_array()?)?,
-            );
+        for (key, samples) in hooks {
+            latency.insert(key.clone(), OverheadStats::summarize(samples.as_array()?)?);
         }
-        let mut result = Object::new();
         result.insert("all".into(), Self::aggregate(rows)?);
         result.insert("moru_core".into(), Self::group(&core)?);
         result.insert("other_projects".into(), Self::group(&other)?);
@@ -76,7 +75,7 @@ impl OverheadAggregate {
             "moru_hook_latency_ms_from_transcripts".into(),
             Value::Object(latency),
         );
-        Some(Value::Object(result))
+        Some(result)
     }
     pub(super) fn aggregate(rows: &[Value]) -> Option<Value> {
         Self::group(&rows.iter().collect::<Vec<_>>())
@@ -287,6 +286,27 @@ impl OverheadAggregate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analysis_preserves_order_after_header_and_rejects_invalid_timings() {
+        let payload =
+            PythonJson::parse(r#"{"sessions":[],"hook_latency":{"z":[2],"a":[1]}}"#).unwrap();
+        let mut header = Object::new();
+        header.insert("window".into(), Value::Null);
+        let report = OverheadAggregate::with_header(&payload, header).unwrap();
+        assert_eq!(report.iter().next().unwrap().0, "window");
+        let latency = report
+            .get("moru_hook_latency_ms_from_transcripts")
+            .unwrap()
+            .as_object()
+            .unwrap();
+        assert_eq!(
+            latency.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+            ["a", "z"]
+        );
+        let bad = PythonJson::parse(r#"{"sessions":[],"hook_latency":{"a":false}}"#).unwrap();
+        assert!(OverheadAggregate::with_header(&bad, Object::new()).is_none());
+    }
 
     #[test]
     fn partitions_require_boolean_membership_and_accept_empty_groups() {
