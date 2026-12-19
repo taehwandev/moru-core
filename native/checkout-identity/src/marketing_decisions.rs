@@ -102,20 +102,25 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
 }
 
 fn funnel_stage_projection(payload: &Value) -> Option<Value> {
-    if payload.get("version") == Some(&json!(2)) {
+    if matches!(payload["version"].as_u64(), Some(2 | 3)) {
         let observations = payload.get("observations")?.as_array()?;
         if !(1..=512).contains(&observations.len()) {
             return None;
         }
         let mut beta = Vec::with_capacity(observations.len());
+        let mut explore = false;
         for pair in observations {
             let [trials, hits]: [i64; 2] = serde_json::from_value(pair.clone()).ok()?;
             if trials.unsigned_abs().max(hits.unsigned_abs()) >= 1 << 53 {
                 return None;
             }
+            explore |= observations.len() > 1 && trials < 100;
             let trials = trials.max(1);
             let hits = hits.clamp(0, trials);
             beta.push([hits + 1, trials - hits + 1]);
+        }
+        if payload["version"] == 3 {
+            return Some(json!({"beta": beta, "explore": explore}));
         }
         return Some(json!({"beta": beta}));
     }
@@ -294,6 +299,19 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exploration_requires_multiple_variants_and_an_under_sampled_row() {
+        for (rows, expected) in [
+            (json!([[0, 0]]), false),
+            (json!([[100, 1], [101, 1]]), false),
+            (json!([[100, 1], [99, 1]]), true),
+        ] {
+            let input = json!({"version":3,"observations":rows});
+            let result = probe("marketing-funnel-stage", &input).unwrap();
+            assert_eq!(result["explore"], json!(expected));
+        }
+    }
 
     #[test]
     fn posterior_clamps_hits_before_adding_priors() {
