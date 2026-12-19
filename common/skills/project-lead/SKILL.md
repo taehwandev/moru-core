@@ -89,6 +89,12 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   - Read-only research or verification sub Labs use `--requested-effect read`
     (or `--isolation readonly`) and create no worktree. Answer leader lookups
     directly; delegate only when the work merits a separate run.
+  - Madang mirrors the first run for an owner request when its requested effect is
+    `git_write` or higher. Read-only opinions, checks, research and retries do not
+    create tickets. Reuse `--for <REQUEST_ID>` for retries and related work so the
+    existing ticket receives progress. Madang-origin work uses the original ticket.
+    Use `--madang-ticket` for an explicit visible deliverable that needs a ticket,
+    or `--no-madang-ticket` to suppress creation for the first run.
   - Deleting worktrees, branches or files the owner asked to remove uses
     `--requested-effect destructive --approved-effect destructive`; such a sub run starts Moru's `cleanup`
     route, which needs no tests. Always pass `--target <TARGET_REPO>` naming the repo whose items it removes.

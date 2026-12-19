@@ -27,6 +27,18 @@ class SubRunTests(unittest.TestCase):
         self.project = Path(temp.name).resolve()
         self.hq = self.project / ".moru" / "hq"
 
+    def test_madang_ticket_start_overrides(self):
+        for flag, expected in (([], None), (["--madang-ticket"], True), (["--no-madang-ticket"], False)):
+            with self.subTest(flag=flag), patch.object(sys, "stdin", io.StringIO("Work")), redirect_stdout(io.StringIO()):
+                code = sub.main(["--project", str(self.project), "start", "--runtime", "codex",
+                                 "--brief-file", "-", "--wait", "0", *flag])
+                self.assertEqual(0, code)
+                records = list((self.hq / "sub-requests").glob("*.json"))
+                self.assertEqual(1, len(records))
+                record = json.loads(records[0].read_text())
+                self.assertEqual(expected, record.get("madangTicket"))
+                records[0].unlink()
+
     def test_cli_uses_native_answers_for_both_read_operations(self):
         cases = [
             (["status", "--req-id", "req-1"], "hq-sub-run-status",

@@ -194,7 +194,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     inbox_id: str | None = None, terminal: bool = False,
                     target: Path | str | None = None, requested_effect: str | None = None,
                     approved_effect: str | None = None, command: str | None = None,
-                    allow_raw_agents: bool = False, model: str | None = None) -> dict[str, Any]:
+                    allow_raw_agents: bool = False, model: str | None = None,
+                    madang_ticket: bool | None = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it.
 
     `isolation` only records the choice; Moru Control creates any worktree. `inbox_id` names the lead inbox request
@@ -241,6 +242,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                 "model": model,
                 "allowRawAgents": True if allow_raw_agents else None}
     request.update({key: value for key, value in optional.items() if value})
+    if madang_ticket is not None:
+        request["madangTicket"] = madang_ticket
     if not request["moruTaskId"]:
         del request["moruTaskId"]
     if inbox_id is not None:
@@ -1138,6 +1141,8 @@ def _build_parser() -> argparse.ArgumentParser:
     start.add_argument("--wait", type=float, metavar="SECONDS",
                        help="acceptance timeout; with --terminal, an explicit timeout also covers completion")
     start.add_argument("--for", dest="inbox_id", help="the lead inbox request this sub run works on")
+    start.add_argument("--madang-ticket", action=argparse.BooleanOptionalAction, default=None,
+                       help="override automatic Madang ticket creation for the first run")
     start.add_argument("--target", type=Path, help="execution target repo path when distinct from --project")
     start.add_argument("--requested-effect", choices=EFFECTS, help="requested Moru effect ceiling for this sub run")
     start.add_argument("--approved-effect", choices=EFFECTS, help="explicitly approved effect for this request only")
@@ -1250,7 +1255,8 @@ def main(argv: list[str] | None = None) -> int:
                                           isolation=args.isolation, inbox_id=args.inbox_id, terminal=args.terminal,
                                           target=args.target, requested_effect=args.requested_effect,
                                           approved_effect=args.approved_effect, command=args.moru_command,
-                                          allow_raw_agents=args.allow_raw_agents, model=args.model)
+                                          allow_raw_agents=args.allow_raw_agents, model=args.model,
+                                          madang_ticket=args.madang_ticket)
             if args.terminal and args.wait is not None and result.get("runId"):
                 result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),
                                        pending_status=True))
