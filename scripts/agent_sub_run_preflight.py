@@ -138,17 +138,17 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
     lines = [
         "[Moru Sub-Run Preflight]",
         f"- Target repo: {handoff['targetRepo']}",
-        f"- Work directory (cwd): {handoff['workDir']}",
-        f"- Moru run id: {handoff['coreRunId']}",
-        f"- Bound preflight evidence: {handoff['evidencePath']}",
-        f"- Session id: {handoff['sessionId']}" + (
-            " (placeholder; your first Moru hook binds this run to your own session)" if handoff.get("rebind") else ""),
-        f"- Approved effect: {handoff['approvedEffect']} (do not exceed without approval)",
+        "- cwd: target repo" if handoff['workDir'] == handoff['targetRepo'] else f"- cwd: {handoff['workDir']}",
+        f"- Run: {handoff['coreRunId']}",
+        f"- Evidence: {handoff['evidencePath']}",
+        f"- Session: {handoff['sessionId']}" + (
+            " (placeholder; first hook binds your session)" if handoff.get("rebind") else ""),
+        f"- Approved effect: {handoff['approvedEffect']} (no escalation without approval)",
     ]
     if handoff.get("allowRawAgents"):
         lines.append("- Raw agent CLIs: allowed for this run (owner-approved)")
     lines.extend([
-        "Moru start is already bound for this target and session; proceed directly and run review/finish on this run before reporting completion.",
+        "Already started. Use this run for review and finish before reporting completion.",
         "",
         prompt,
     ])

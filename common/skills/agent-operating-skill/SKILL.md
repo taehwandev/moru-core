@@ -36,35 +36,28 @@ type: ai-generated
 
 ## Live Session Continuity
 
-On follow-up, keep the objective, authority and valid evidence. Answer status
+Keep scope, authority and evidence unless changed or revoked. Answer status
 briefly and continue. A completed task stays completed unless reopened by the
 user or new evidence. Reuse passed checks while their relevant inputs and
-acceptance criteria still match and gate contracts permit.
-Recheck only the affected part on change, staleness, gaps or request. Use automatic
-checkpoints for routine progress and resume state for interruption, changed
-scope or handoff. Continue independent work while waiting.
-Wait on the existing handle only when its result is needed.
+acceptance criteria still match and gates allow. Recheck only the affected part
+on change, staleness, gaps or request. Use automatic progress checkpoints and
+resume state for interruption, scope change or handoff.
 
-For multi-minute shell jobs, launch from the project root with
+Continue any authorized, independent work that remains despite passes or pending
+decisions. Wait on the existing handle only when its result is needed.
+For multi-minute jobs run from project root
 `python3 <MORU_ROOT>/scripts/agent_shell_run.py start --name NAME -- COMMAND`
-(Moru Core: this checkout). Immediately send the user the status command
-`python3 <MORU_ROOT>/scripts/agent-os-status.py --long-runs` for completion/failure status.
+(Core: this checkout). Immediately share
+`python3 <MORU_ROOT>/scripts/agent-os-status.py --long-runs` for completion/failure.
 Only Moru desktop sends notifications. Do not poll. Suggest a new chat for unrelated work.
 
-Before reporting, reconcile the full user-requested scope against results.
-Continue any authorized, independent work that remains despite a passed hook,
-finished subset, question or pending decision. Distinguish unchecked work from
-verified blockers. Report partials. Retain authority unless changed or revoked;
-do not narrow the original scope to the last approved subset.
-
-With native support, map multiple outcomes to stable IDs, owners, observing
-gates and artifacts in optional `work.requirements`. Keep IDs across action
-continuations; advance revisions on change. See
-`docs/runtime-performance/native-completion-evidence.md`.
-Coverage checks mapped files/gates, not omitted requirements or semantic truth.
-Judge outcomes against actual observing results; coverage grants no authority.
-
-The prompt hook delivers this per session/revision without granting authority.
+Before reporting, reconcile the full user-requested scope against results and
+do not narrow the original scope to the last approved subset. Distinguish
+partials, unchecked items and verified blockers.
+Native optional `work.requirements` maps outcomes to stable IDs, owners, gates
+and artifacts. Keep IDs and revise on change. Judge observed results.
+Coverage cannot prove completeness, correctness or authority.
+See `docs/runtime-performance/native-completion-evidence.md`.
 
 ## Proportionate Execution
 
