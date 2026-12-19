@@ -11,6 +11,31 @@ from support.native_probe_transport import _process_environment
 
 
 class StructureDeclarationBatchTests(unittest.TestCase):
+    def test_source_batch_binds_names_and_does_not_grant_wrong_exemptions(self):
+        names = ["src/a.py", "src/scenes/view.py", "tests/test_a.py"]
+        reply = {"names": names, "creative": [True, True, 0],
+                 "rows": [[["a"], True], [["b"], False], ["bad", False]]}
+        with (patch.object(structure.NativeProbe, "available", return_value=True),
+              patch.object(structure.NativeProbe, "request", return_value=dict(reply, creative=[False] * 3))):
+            flags = {}
+            structure._review_source_batch(
+                Path("."), list(map(Path, names)), creative_paths=["src/scenes/**"], creative_flags=flags)
+            self.assertNotIn(names[1], flags)
+        for order in (names, names[::-1], None):
+            flags = {}
+            with (patch.object(structure.NativeProbe, "available", return_value=True),
+                  patch.object(structure.NativeProbe, "request", return_value=dict(reply, names=order)) as probe):
+                rows = structure._review_source_batch(
+                    Path("."), list(map(Path, names)), creative_paths=["src/scenes/**"], creative_flags=flags)
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[2]["creative_paths"], ["src/scenes/**"])
+            if order == names:
+                self.assertEqual(flags, {names[1]: True})
+                self.assertEqual(rows, [(["a"], None), (["b"], False), (None, None)])
+            else:
+                self.assertEqual(rows, [(None, None)] * 3)
+                self.assertEqual(flags, {})
+
     def setUp(self):
         self.source = {
             Path("widget.py"): (["class One:", "    pass", "class Two: pass"], False),

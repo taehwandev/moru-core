@@ -1,5 +1,5 @@
 //! owner: bounded source reads and path facts for structural review.
-//! allowed imports: read-only filesystem access, UTF-8, supplied path rules and JSON.
+//! allowed imports: read-only filesystem access, UTF-8, supplied path rules, review_structure_path_policy and JSON.
 //! forbidden imports: writes, Git execution and review outcomes.
 //! callers/tests: structural review through the private completion protocol.
 //! verification: compare with Python UTF-8 universal newlines and splitlines.
@@ -95,7 +95,18 @@ impl StructureSourceRead {
                 test_rules.matches(relative, stem),
             ));
         }
-        Some(json!({ "rows": rows }))
+        let mut result = json!({ "rows": rows });
+        if let Some(patterns) = payload.get("creative_paths") {
+            let names: Vec<_> = paths.iter().map(|entry| &entry[0]).collect();
+            result["names"] = json!(names);
+            if !patterns.as_array()?.is_empty() {
+                let check = json!({"creative_paths": patterns, "creative_check_paths": names});
+                if let Some(flags) = super::review_structure_path_policy::classify_paths(&check) {
+                    result["creative"] = flags["creative"].clone();
+                }
+            }
+        }
+        Some(result)
     }
 
     pub(super) fn read(source: &Path, relative: &Path, remaining: &mut u64) -> Option<Value> {

@@ -230,31 +230,43 @@ def _inherited_action_findings(
 
 
 def _review_source_batch(
-    source: Path, paths: list[Path],
+    source: Path, paths: list[Path], *,
+    creative_paths: list[str] | tuple[str, ...] = (),
+    creative_flags: dict[str, bool] | None = None,
 ) -> list[tuple[list[str] | Literal[False] | None, bool | None]]:
     if paths and NativeProbe.available():
         reply = NativeProbe.request("--completion-probe", "structure-source-read", {
+            **({"creative_paths": list(creative_paths)} if creative_flags is not None else {}),
             "source": str(source), "paths": [[str(path), path.stem] for path in paths],
             "test_policy": {
                 "parts": sorted(TEST_PATH_PARTS), "prefixes": TEST_STEM_PREFIXES,
                 "suffixes": TEST_STEM_SUFFIXES, "case_suffixes": TEST_CLASS_SUFFIXES,
             },
         })
-        rows = reply.get("rows") if reply is not None else None
+        rows = reply.get("rows") if isinstance(reply, dict) else None
         if isinstance(rows, list) and len(rows) == len(paths):
+            if creative_flags is not None:
+                if reply.get("names") != [str(path) for path in paths]:
+                    return [(None, None)] * len(paths)
+                flags = reply.get("creative")
+                if creative_paths and type(flags) is list and len(flags) == len(paths):
+                    creative_flags.update({
+                        str(path): flag for path, flag in zip(paths, flags)
+                        if type(flag) is bool and flag == is_creative_source_path(path, creative_paths)
+                    })
             checked = []
-            for row in rows:
+            for path, row in zip(paths, rows):
                 if not isinstance(row, list) or len(row) != 2:
-                    break
+                    checked.append((None, None))
+                    continue
                 lines, test_path = row
                 if not (lines is None or lines is False
                         or isinstance(lines, list) and all(isinstance(line, str) for line in lines)):
-                    break
-                if test_path is not None and type(test_path) is not bool:
-                    break
+                    lines = None
+                if type(test_path) is not bool or test_path != test_exempt_path(path):
+                    test_path = None
                 checked.append((lines, test_path))
-            else:
-                return checked
+            return checked
     return [(None, None)] * len(paths)
 
 
@@ -424,34 +436,28 @@ def _collect_file_and_owner_checks(
     file_checks: list[tuple[int, int, dict[str, Any]]] = []
     owner_checks: list[dict[str, Any]] = []
     action_checks = []
-    source_rows = _review_source_batch(source_root, active_paths)
+    creative_flags: dict[str, bool] = {}
+    rows = _review_source_batch(source_root, active_paths, creative_paths=policy["creative_paths"],
+                                creative_flags=creative_flags)
+    source_rows = [(lines, test_exempt_path(path) if flag is None else flag)
+                   for path, (lines, flag) in zip(active_paths, rows)]
     baselines: dict[Path, Any] = {}
     if run_command is review_runtime_command:
         baseline_paths = [
             path for path, (lines, is_test) in zip(active_paths, source_rows)
-            if lines is not False and not (test_exempt_path(path) if is_test is None else is_test)
+            if lines is not False and not is_test
         ]
         revision = review_commits[0] if review_commits is not None else "HEAD"
         baselines = native_review_baselines(project, revision, baseline_paths, path_metadata)
     declarations = _declaration_batch(
         (path, lines, baselines.get(path))
         for path, (lines, is_test) in zip(active_paths, source_rows)
-        if isinstance(lines, list) and not (test_exempt_path(path) if is_test is None else is_test)
+        if isinstance(lines, list) and not is_test
     )
     max_file_lines = policy["max_file_lines"]
     max_block_lines = policy["max_block_lines"]
     max_added_lines = policy["max_added_lines"]
-    creative_flags: dict[str, bool] | None = None
-    if policy["creative_paths"] and active_paths:
-        batch = classify_review_paths_batch(
-            creative_check_paths=[str(p) for p in active_paths],
-            creative_paths=policy["creative_paths"],
-        )
-        if batch is not None:
-            creative_flags = dict(zip((str(p) for p in active_paths), batch["creative"]))
     for relative, (lines, is_test_path) in zip(active_paths, source_rows):
-        if is_test_path is None:
-            is_test_path = test_exempt_path(relative)
         if is_test_path:
             result["test_exempt_paths"].append(str(relative))
         else:
@@ -469,7 +475,7 @@ def _collect_file_and_owner_checks(
             not is_test_path
             and (
                 creative_flags[str(relative)]
-                if creative_flags is not None
+                if str(relative) in creative_flags
                 else is_creative_source_path(relative, policy["creative_paths"])
             )
         )
