@@ -101,12 +101,17 @@ impl VerificationCoverage {
 
     pub(super) fn selection(payload: &Value) -> Option<Value> {
         let facts = payload["facts"].as_array()?;
-        let positions = Self::paired_positions(facts)?;
+        // Only coverage discards history at a reset. Keep full pairing for
+        // timeline consumers that must explain earlier invalidations.
+        let end = facts.iter().position(Value::is_null).unwrap_or(facts.len());
+        let positions = Self::paired_positions(&facts[..end])?;
         Self::coverage(payload, positions.into_iter().map(|pos| &facts[pos]))
     }
 
     pub(super) fn collect(payload: &Value) -> Option<Value> {
-        Self::coverage(payload, payload["facts"].as_array()?.iter())
+        let facts = payload["facts"].as_array()?;
+        let start = facts.iter().rposition(Value::is_null).map_or(0, |i| i + 1);
+        Self::coverage(payload, facts[start..].iter())
     }
 
     fn coverage<'a>(payload: &'a Value, facts: impl Iterator<Item = &'a Value>) -> Option<Value> {
@@ -250,6 +255,21 @@ mod tests {
         assert_eq!(check(&input), json!({"positions": [0]}));
         input["facts"][0] = Value::Null;
         assert_eq!(check(&input), json!({"invalidated_by": 0}));
+    }
+
+    #[test]
+    fn coverage_skips_unusable_rows_before_the_latest_reset_in_both_orders() {
+        let mut payload = json!({
+            "selectors":["b"], "test_directory":"tests",
+            "facts":[observation("2", "b", false), null, {"malformed":true}],
+        });
+        let expected = json!({"coverage":[["b", "2"]]});
+        assert_eq!(
+            VerificationCoverage::selection(&payload),
+            Some(expected.clone())
+        );
+        payload["facts"].as_array_mut().unwrap().reverse();
+        assert_eq!(VerificationCoverage::collect(&payload), Some(expected));
     }
 
     #[test]

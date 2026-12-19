@@ -404,23 +404,37 @@ def _bound_coverage(pairs, facts, selectors, directory):
             return None
         covered[pair[0]] = pair[1]
     pending = set(selectors)
-    for fact in facts:
-        if not pending or fact is None:
+    # Updating a proof replaces its ID without moving its insertion slot.
+    # Walk back to each selector's last failure to bind the original slot.
+    tracking = set(covered) if len(covered) > 1 else set()
+    first = {}
+    for index, fact in enumerate(facts):
+        if not (pending or tracking) or fact is None:
             break
         if fact['test_directory'] != directory:
             continue
+        candidates = pending | tracking
         if not fact['successful']:
-            failed = {label for label in pending if ExecutionReceipts.failure_overlaps(fact, [label])}
-            if not failed.isdisjoint(covered):
+            failed = {label for label in candidates if ExecutionReceipts.failure_overlaps(fact, [label])}
+            if not failed.isdisjoint(pending.intersection(covered)):
                 return None
             pending.difference_update(failed)
+            tracking.difference_update(failed)
             continue
         ids = fact['passed_ids'] + fact['passed_selectors']
-        matched = {label for label in pending if _selection_covers(fact, label, ids)}
-        if any(covered.get(label) != fact['id'] for label in matched):
+        matched = {label for label in candidates if _selection_covers(fact, label, ids)}
+        if any(covered.get(label) != fact['id'] for label in matched.intersection(pending)):
             return None
         pending.difference_update(matched)
-    return covered if pending.isdisjoint(covered) else None
+        for label in matched.intersection(tracking):
+            first[label] = -index
+    if not pending.isdisjoint(covered):
+        return None
+    if first:
+        ordered = sorted((label for label in dict.fromkeys(selectors) if label in first), key=first.get)
+        if ordered != list(covered):
+            return None
+    return covered
 
 
 def _review_fact(reader, evidence, file_path):

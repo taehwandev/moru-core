@@ -223,6 +223,28 @@ class ExecutionReceiptTests(unittest.TestCase):
                 self.assertEqual({'b': fact['id']}, covered_executions([fact, failed], ['a', 'b'], 'tests'))
                 self.assertEqual({}, covered_executions([fact, None], ['a', 'b'], 'tests'))
 
+    def test_coverage_order_tracks_first_success_after_last_failure(self):
+        from agent_verification_receipts import _selection_verdict, covered_executions
+
+        def fact(label, test, success=True):
+            return dict(id=label * 32, inputs_sha256='a' * 64, pattern='test*.py', pending=False,
+                        successful=success, passed_ids=[test], passed_selectors=[], failed_ids=[test],
+                        ids_complete=True, selectors=[], test_directory='tests')
+        selectors = ['b', 'a']
+        timeline = [fact('1', 'a'), fact('2', 'b'), fact('3', 'a')]
+        with patch('agent_verification_receipts.NativeProbe') as native:
+            for barrier in ([], [fact('4', 'a', False)]):
+                rows = timeline[:2] + barrier + timeline[2:]
+                expected = [['a', '3' * 32], ['b', '2' * 32]]
+                if barrier:
+                    expected.reverse()
+                for pairs in (expected, expected[::-1]):
+                    native.request.return_value = {'coverage': pairs}
+                    covered = covered_executions(rows, selectors, 'tests')
+                    self.assertEqual(list(dict(expected)), list(covered))
+                    verdict = _selection_verdict(list(enumerate(reversed(rows))), selectors, 'tests')
+                    self.assertEqual([pair[1] for pair in expected], verdict['execution_ids'])
+
     def test_selection_verdict_binds_missing_order_and_repeated_execution_ids(self):
         from agent_verification_receipts import _selection_verdict
 
