@@ -92,6 +92,17 @@ class AgentDoctorTests(unittest.TestCase):
                     else:
                         self.assertEqual(2, doctor._active_run_count(self.project))
 
+    def test_manifest_presence_and_cross_directory_script_duplicates(self):
+        with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
+            baseline = doctor._permission_count(self.project)
+            (self.project / "package.json").write_text("{}")
+            self.assertEqual(baseline + 18, doctor._permission_count(self.project))
+            for folder in ("one", "two"):
+                child = self.project / folder
+                child.mkdir()
+                (child / "package.json").write_text('{"scripts":{"test":"ignored"}}')
+                self.assertEqual(baseline + 26, doctor._permission_count(self.project))
+
     def test_node_children_still_count_after_gradle_and_python_are_known(self):
         (self.project / "build.gradle").touch()
         (self.project / "pyproject.toml").touch()

@@ -21,7 +21,13 @@ impl DoctorPermissionCount {
     }
 
     pub(super) fn from_markers(project: &Path, markers: DoctorProject) -> Option<usize> {
-        let scripts = DoctorNodeManifests::script_groups(project, markers.entries)?;
+        // An empty manifest still contributes the install commands.
+        let mut scripts = None;
+        DoctorNodeManifests::script_groups(project, markers.entries, |names| {
+            scripts
+                .get_or_insert_with(HashSet::<String>::new)
+                .extend(names);
+        })?;
 
         // Each build command has an exact and wildcard form. Python projects
         // also get one edit entry, even when they have no packaging manifest.
@@ -31,14 +37,10 @@ impl DoctorPermissionCount {
             + 7 * usize::from(markers.go)
             + 7 * usize::from(markers.python_packaged);
         let python_edit = usize::from(markers.python_packaged || markers.python_scripts);
-        Some(2 * build_commands + python_edit + Self::node_count(&scripts))
+        Some(2 * build_commands + python_edit + scripts.as_ref().map_or(0, Self::node_count))
     }
 
-    fn node_count(groups: &[Vec<String>]) -> usize {
-        if groups.is_empty() {
-            return 0;
-        }
-        let names: HashSet<&str> = groups.iter().flatten().map(String::as_str).collect();
+    fn node_count(names: &HashSet<String>) -> usize {
         // Each runner has the same exact and wildcard suffixes. A wildcard
         // collides only with an explicit name ending in the literal " *".
         let overlaps = names
@@ -65,7 +67,7 @@ mod tests {
 
     #[test]
     fn count_matches_expansion_for_every_combination_of_overlapping_names() {
-        assert_eq!(DoctorPermissionCount::node_count(&[]), 0);
+        assert_eq!(DoctorPermissionCount::node_count(&HashSet::new()), 18);
         let candidates = [
             "",
             "*",
@@ -109,7 +111,7 @@ mod tests {
                 }
             }
             assert_eq!(
-                DoctorPermissionCount::node_count(&[names.clone(), names]),
+                DoctorPermissionCount::node_count(&names.into_iter().collect()),
                 expanded.len(),
                 "mask {mask}"
             );

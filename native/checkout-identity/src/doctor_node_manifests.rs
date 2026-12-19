@@ -24,25 +24,32 @@ const EXCLUDED_NAMES: [&str; 5] = ["node_modules", ".git", "dist", ".next", "bui
 impl DoctorNodeManifests {
     pub(super) fn inspect(payload: &Value) -> Option<Value> {
         let project = super::doctor_project::DoctorProject::project(payload)?;
-        Some(json!({"scripts": Self::scan(project, false, fs::read_dir(project).ok()?)?}))
+        let mut groups = Vec::new();
+        Self::scan(project, false, fs::read_dir(project).ok()?, |names| {
+            groups.push(Value::Array(names.into_iter().map(Value::String).collect()));
+        })?;
+        let mut reply = json!({});
+        reply["scripts"] = Value::Array(groups);
+        Some(reply)
     }
 
     pub(super) fn script_groups(
         project: &Path,
         entries: Vec<fs::DirEntry>,
-    ) -> Option<Vec<Vec<String>>> {
-        Self::scan(project, true, entries.into_iter().map(Ok))
+        accept: impl FnMut(Vec<String>),
+    ) -> Option<()> {
+        Self::scan(project, true, entries.into_iter().map(Ok), accept)
     }
 
     fn scan(
         project: &Path,
         count_only: bool,
         entries: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
-    ) -> Option<Vec<Vec<String>>> {
-        let mut groups = Vec::new();
+        mut accept: impl FnMut(Vec<String>),
+    ) -> Option<()> {
         let mut remaining = MAX_TOTAL;
         if let Some(names) = Self::read(project, &mut remaining, count_only)? {
-            groups.push(names);
+            accept(names);
         }
         for (index, entry) in entries.enumerate() {
             if index == MAX_ENTRIES {
@@ -59,11 +66,11 @@ impl DoctorNodeManifests {
             }
             if kind.is_dir() {
                 if let Some(names) = Self::read(&entry.path(), &mut remaining, count_only)? {
-                    groups.push(names);
+                    accept(names);
                 }
             }
         }
-        Some(groups)
+        Some(())
     }
 
     fn read(parent: &Path, remaining: &mut u64, count_only: bool) -> Option<Option<Vec<String>>> {
