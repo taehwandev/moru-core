@@ -30,14 +30,16 @@ struct ResultRow {
 
 pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
     let rows = payload.get("rows")?.as_array()?;
-    if payload.as_object()?.len() != 1
+    let prefix = operation == "page-verify-source-packet"
+        && payload.get("prefix") == Some(&Value::Bool(true));
+    if payload.as_object()?.len() != 1 + usize::from(prefix)
         || rows.len() > MAX_ROWS
         || serde_json::to_vec(rows).ok()?.len() > MAX_INPUT
     {
         return None;
     }
     let text = match operation {
-        "page-verify-source-packet" => source_packet(rows)?,
+        "page-verify-source-packet" => return source_packet(rows, prefix),
         "page-verify-step-text" => {
             step_text(serde_json::from_value(payload["rows"].clone()).ok()?)?
         }
@@ -49,10 +51,11 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
     Some(json!({"text": text}))
 }
 
-fn source_packet(rows: &[Value]) -> Option<String> {
+fn source_packet(rows: &[Value], prefix: bool) -> Option<Value> {
+    let mut included = Vec::new();
     let mut packet = String::new();
     let mut remaining = SOURCE_LIMIT;
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         if row.as_object()?.len() != 2 {
             return None;
         }
@@ -77,13 +80,20 @@ fn source_packet(rows: &[Value]) -> Option<String> {
             numbered(lines.into_iter(), &mut remaining)
         };
         if let Some(body) = body {
+            if prefix {
+                included.push(index);
+            }
             if !packet.is_empty() {
                 packet.push('\n');
             }
             write!(packet, "=== {name}\n{body}").ok()?;
         }
     }
-    Some(packet)
+    if prefix {
+        Some(json!({"text": packet, "included": included, "used": SOURCE_LIMIT - remaining}))
+    } else {
+        Some(json!({"text": packet}))
+    }
 }
 
 fn numbered<'a>(lines: impl Iterator<Item = &'a str>, remaining: &mut usize) -> Option<String> {

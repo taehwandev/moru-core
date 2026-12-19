@@ -119,3 +119,23 @@ fn row_and_encoded_input_caps_still_apply() {
     assert!(packet(json!(vec![json!({"name":"x","text":""}); MAX_ROWS + 1])).is_none());
     assert!(packet(json!([{"name":"x","text":"\n".repeat(MAX_INPUT / 2)}])).is_none());
 }
+
+#[test]
+fn prefix_accounts_only_for_numbered_bodies_and_preserves_empty_files() {
+    let mut payload = json!({"prefix":true,"rows":[
+        {"name":"a.ts","text":"界"},
+        {"name":"skip.js","text":"x".repeat(SOURCE_LIMIT)},
+        {"name":"empty.js","text":""},
+        {"name":"end.js","text":"ok"}
+    ]});
+    let op = "page-verify-source-packet";
+    assert_eq!(
+        render(op, &payload),
+        Some(json!({
+            "text":"=== a.ts\n1: 界\n=== empty.js\n\n=== end.js\n1: ok",
+            "included":[0,2,3],"used":9
+        }))
+    );
+    payload["prefix"] = json!(1);
+    assert!(render(op, &payload).is_none());
+}

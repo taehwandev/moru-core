@@ -353,6 +353,33 @@ def _source_size(file: dict) -> int:
     return len(file["name"]) + len(text) - text.count("\r\n") + int(unterminated)
 
 
+def _source_prefix(batch):
+    """Carry forward only the numbered body cost. Headers never consume the source limit."""
+    if not batch:
+        return None
+    try:
+        encoded = json.dumps(batch, ensure_ascii=False, separators=(",", ":")).encode()
+    except UnicodeError:
+        return None
+    if len(encoded) > 400_000:
+        return None
+    reply = NativeProbe.request("--completion-probe", "page-verify-source-packet", {
+        "rows": batch, "prefix": True,
+    })
+    if type(reply) is not dict or set(reply) != {"text", "included", "used"}:
+        return None
+    text, indices, used = reply["text"], reply["included"], reply["used"]
+    if (type(text) is not str or type(used) is not int or not 0 <= used <= SOURCE_LIMIT
+            or type(indices) is not list or not indices or len(indices) > len(batch)
+            or not all(type(i) is int and 0 <= i < len(batch) for i in indices)
+            or indices != sorted(set(indices))):
+        return None
+    overhead = sum(5 + len(batch[i]["name"]) for i in indices) + len(indices) - 1
+    if len(text) != used + overhead or not text.startswith(f"=== {batch[indices[0]]['name']}\n"):
+        return None
+    return text, used
+
+
 def collect_source(project: Path) -> str:
     """The project's own source, line numbered, without dependencies, builds, tests, secrets or links out of the project."""
 
@@ -369,23 +396,32 @@ def collect_source(project: Path) -> str:
             text = path.read_text(errors="ignore")
             yield {"name": str(relative), "text": text}
 
+    chunks, total = [], 0
     files = admitted()
     if NativeProbe.available():
         batch, size = [], 0
         for file in files:
-            batch.append(file)
             size += _source_size(file)
-            if len(batch) > 1024 or size > 400_000:
+            if len(batch) == 1024 or size > 400_000:
+                prefix = _source_prefix(batch)
+                if prefix is not None:
+                    packet, total = prefix
+                    chunks.append(packet)
+                    batch = []
+                files = chain(batch, (file,), files)
                 break
+            batch.append(file)
         else:
             native = native_projection("page-verify-source-packet", batch)
             if native is not None:
                 return native
-        files = chain(batch, files)
+            files = iter(batch)
 
-    chunks, total = [], 0
     for file in files:
-        lines = file["lines"] if "lines" in file else file["text"].splitlines()
+        # read_text already normalized CRLF. Numbering cannot shrink the body.
+        if len(file["text"]) > SOURCE_LIMIT - total:
+            continue
+        lines = file["text"].splitlines()
         body = "\n".join(f"{n + 1}: {line}" for n, line in enumerate(lines))
         if total + len(body) > SOURCE_LIMIT:
             continue

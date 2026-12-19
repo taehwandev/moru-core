@@ -58,6 +58,23 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         "project": str(root), "build_root": "dist",
                     })
 
+    def test_source_prefix_retains_later_files_and_checks_body_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / name for name in ("a.ts", "big.js", "skip.js", "end.js")]
+            for path, content in zip(paths, ("界", "x" * 400_000, "y" * 149_994, "ok")):
+                path.write_text(content, encoding="utf-8")
+            prefix = {"text": "=== a.ts\n1: 界", "included": [0], "used": 4}
+            for response in (prefix, None, {**prefix, "used": 0}, {**prefix, "included": [True]},
+                             {**prefix, "included": [1]}, {**prefix, "text": "other"}):
+                with (patch.object(verify_judging, "source_candidates", return_value=paths),
+                      patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", return_value=response) as probe):
+                    self.assertEqual(verify.collect_source(root), "=== a.ts\n1: 界\n=== end.js\n1: ok")
+                    probe.assert_called_once_with("--completion-probe", "page-verify-source-packet", {
+                        "rows": [{"name": "a.ts", "text": "界"}], "prefix": True,
+                    })
+
     def test_unicode_source_budget_matches_split_lines(self):
         for delimiter in ("\r\n", "\x85", "\u2028", "\u2029", "\x1f"):
             for tail in ("", "마지막"):
