@@ -69,18 +69,25 @@ fn resolve_skill_bundle_new(obj: &serde_json::Map<String, Value>) -> Option<Valu
         vec![project_root.join(&raw), rules_root.join(&raw)]
     };
     let ordered_roots = deepest_roots(&project_root, &rules_root);
-    for candidate in candidates {
+    let compact = obj.get("candidate_owner") == Some(&Value::Bool(true));
+    for (index, candidate) in candidates.into_iter().enumerate() {
         let Some((resolved_ancestor, resolved)) = resolve_missing_ancestor(&candidate) else {
             continue;
         };
         for (scope, root) in &ordered_roots {
             if let Ok(rel) = resolved.strip_prefix(root) {
+                if compact {
+                    return Some(json!({"index":index,"owner":scope}));
+                }
                 return Some(found_json(&resolved, scope, rel, root));
             }
         }
         if raw.is_absolute() {
             if let Some(wt_root) = linked_rules_worktree_root(&resolved_ancestor, &rules_root) {
                 if let Ok(rel) = resolved.strip_prefix(&wt_root) {
+                    if compact {
+                        return Some(json!({"index":index,"owner":"linked"}));
+                    }
                     return Some(found_json(&resolved, "rules", rel, &wt_root));
                 }
             }
@@ -90,9 +97,12 @@ fn resolve_skill_bundle_new(obj: &serde_json::Map<String, Value>) -> Option<Valu
 }
 
 fn resolve_missing_ancestor(candidate: &Path) -> Option<(PathBuf, PathBuf)> {
+    if fs::symlink_metadata(candidate).is_ok() {
+        return None;
+    }
     let mut ancestor = candidate.parent()?;
     let mut tail: Vec<OsString> = vec![candidate.file_name()?.to_os_string()];
-    while !ancestor.exists() {
+    while fs::symlink_metadata(ancestor).is_err() {
         let Some(parent) = ancestor.parent() else {
             break;
         };
@@ -130,7 +140,7 @@ fn linked_rules_worktree_root(target: &Path, rules_root: &Path) -> Option<PathBu
             continue;
         };
         if !meta.is_file() || meta.file_type().is_symlink() {
-            continue;
+            return None;
         }
         let parent_common = CheckoutIdentity::common_dir(parent.to_str()?).ok()??;
         let parent_common_canon = fs::canonicalize(parent.join(&parent_common)).ok()?;
@@ -197,6 +207,13 @@ mod tests {
         assert_eq!(ok["found"], true);
         assert_eq!(ok["scope"], "rules");
         assert_eq!(ok["relative"], "new_dir/SKILL.md");
+        assert_eq!(
+            resolve(
+                &json!({"mode":"skill_bundle_new","project":dir_s,"rules":dir_s,
+                            "target":"new_dir/SKILL.md","candidate_owner":true})
+            ),
+            Some(json!({"index":0,"owner":"rules"}))
+        );
         let bad = resolve(&json!({
             "mode": "skill_bundle_new",
             "project": dir_s,

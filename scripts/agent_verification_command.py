@@ -103,32 +103,27 @@ def resolve_skill_bundle_target(
     existing = resolve_verification_target(project, rules, target)
     if existing is not None:
         return existing
-    if NativeProbe.available():
-        reply = NativeProbe.request("--completion-probe", "verification-target-resolve", {
-            "mode": "skill_bundle_new",
-            "project": str(project),
-            "rules": str(rules),
-            "target": target,
-        })
-        if isinstance(reply, dict):
-            if reply == {"found": False}:
-                return None
-            if (reply.get("found") is True
-                    and set(reply) == {"found", "resolved", "scope", "relative", "root"}
-                    and reply["scope"] in ("project", "rules")
-                    and all(isinstance(reply[k], str) and reply[k] for k in ("resolved", "relative", "root"))):
-                return Path(reply["resolved"]), reply["scope"], reply["relative"], Path(reply["root"])
     raw = Path(target.strip()).expanduser()
     if not raw.name or raw.name in {".", ".."} or ".." in raw.parts:
         return None
     candidates = [raw] if raw.is_absolute() else [project / raw, rules / raw]
-    roots = sorted((("rules", rules.resolve()), ("project", project.resolve())),
-                   key=lambda item: len(item[1].parts), reverse=True)
-    for candidate in candidates:
+    project_root, rules_root = project.resolve(), rules.resolve()
+    selection = None
+    if NativeProbe.available():
+        selection = NativeProbe.request("--completion-probe", "verification-target-resolve", {
+            "mode": "skill_bundle_new", "candidate_owner": True,
+            "project": str(project_root), "rules": str(rules_root), "target": str(raw),
+        })
+        if type(selection) is dict and set(selection) == {"found"} and selection["found"] is False:
+            return None
+    for index, candidate in enumerate(candidates):
         try:
+            # An existing file was already considered, including symlinks outside the owner.
+            if candidate.exists() or candidate.is_symlink():
+                continue
             ancestor = candidate.parent
             tail: list[str] = [candidate.name]
-            while not ancestor.exists() and ancestor != ancestor.parent:
+            while not ancestor.exists() and not ancestor.is_symlink() and ancestor != ancestor.parent:
                 tail.append(ancestor.name)
                 ancestor = ancestor.parent
             if not ancestor.is_dir() or ancestor.is_symlink():
@@ -137,12 +132,16 @@ def resolve_skill_bundle_target(
         except OSError:
             continue
         resolved = resolved_ancestor.joinpath(*reversed(tail))
-        for scope, root in roots:
-            try:
-                relative = resolved.relative_to(root)
-            except ValueError:
-                continue
-            return resolved, scope, relative.as_posix(), root
+        if (type(selection) is dict and set(selection) == {"index", "owner"}
+                and type(selection["index"]) is int and selection["index"] == index
+                and selection["owner"] in ("rules", "project")):
+            bound = _bound_target_owner(resolved, project_root, rules_root, selection["owner"])
+            if bound is not None:
+                return bound
+        for scope in ("rules", "project"):
+            bound = _bound_target_owner(resolved, project_root, rules_root, scope)
+            if bound is not None:
+                return bound
         if raw.is_absolute():
             wt_root = _linked_rules_worktree_root(resolved_ancestor, rules.resolve())
             if wt_root is not None:
@@ -163,8 +162,7 @@ def _linked_rules_worktree_root(target: Path, rules: Path) -> Path | None:
             root = reply["root"]
             if root is None:
                 return None
-            if isinstance(root, str) and root:
-                return Path(root)
+            # A suggested root alone cannot establish shared Git ownership.
 
     from support.bounded_git import run_git
 
@@ -172,8 +170,12 @@ def _linked_rules_worktree_root(target: Path, rules: Path) -> Path | None:
     for parent in (current, *current.parents):
         git_marker = parent / ".git"
         try:
-            if not git_marker.is_file() or git_marker.is_symlink():
+            if git_marker.is_symlink():
+                return None
+            if not git_marker.exists():
                 continue
+            if not git_marker.is_file():
+                return None
             identities = []
             for repo in (parent, rules):
                 res = run_git(
