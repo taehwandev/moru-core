@@ -52,21 +52,26 @@ def evaluate_bot_appreciation(profile: Dict[str, Any]) -> Dict[str, Any]:
         "canonical_entity_graph": (10, "Cross-link canonical domain, sitemap.xml, and public repo/feeds for entity reconciliation."),
         "external_third_party_citations": (10, "Earn independent third-party citations (GitHub discussions, Reddit/HN, tech blogs, KeyFlow posts); on-page changes alone cap at 90/100."),
     }
-    on_page = [w if sig.get(k) else 0 for k, (w, _) in on_page_weights.items()]
-    off_page = [w if sig.get(k) else 0 for k, (w, _) in off_page_weights.items()]
+    rules = {**on_page_weights, **off_page_weights}
+    signals = [bool(sig.get(key)) for key in rules]
+    advice = [item[1] for item in rules.values()]
     response = NativeProbe.request("--completion-probe", "marketing-bot-score", {
-        "on_page": on_page, "off_page": off_page,
+        "version": 2, "signals": signals,
     })
-    scores = response.get("scores") if response is not None and set(response) == {"scores"} else None
+    scores = response.get("scores") if isinstance(response, dict) else None
+    missing = response.get("missing") if isinstance(response, dict) else None
     if (type(scores) is list and len(scores) == 2
+            and type(missing) is list and len(missing) == signals.count(False)
+            and all(type(i) is int and 0 <= i < len(signals) and not signals[i] for i in missing)
+            and missing == sorted(set(missing)) and len(response) == 2
             and type(scores[0]) is int and 0 <= scores[0] <= 70
             and type(scores[1]) is int and 0 <= scores[1] <= 30):
         on_page_score, off_page_score = scores
     else:
-        on_page_score, off_page_score = sum(on_page), sum(off_page)
+        weights = [w if flag else 0 for flag, (w, _) in zip(signals, rules.values())]
+        on_page_score, off_page_score = sum(weights[:5]), sum(weights[5:])
+        missing = [i for i, flag in enumerate(signals) if not flag]
     total_score = on_page_score + off_page_score
-    missing_on_page = [advice for k, (_, advice) in on_page_weights.items() if not sig.get(k)]
-    missing_off_page = [advice for k, (_, advice) in off_page_weights.items() if not sig.get(k)]
     json_ld = {
         "@context": "https://schema.org",
         "@type": profile.get("schema_type", "SoftwareApplication"),
@@ -95,7 +100,7 @@ def evaluate_bot_appreciation(profile: Dict[str, Any]) -> Dict[str, Any]:
             "local_repo_ceiling": 90,
         },
         "signals_present": sig,
-        "improvements_to_reach_100": missing_on_page + missing_off_page,
+        "improvements_to_reach_100": [advice[i] for i in missing],
         "ready_to_embed_agent_block_markdown": agent_block_md,
         "ready_to_embed_json_ld": json_ld,
     }

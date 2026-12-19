@@ -12,6 +12,19 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     }
     match operation {
         "marketing-funnel-stage" => funnel_stage_projection(payload),
+        "marketing-bot-score" if payload.get("version") == Some(&json!(2)) => {
+            let flags: [bool; 8] = serde_json::from_value(payload.get("signals")?.clone()).ok()?;
+            let mut scores = [0u16; 2];
+            let mut missing = Vec::new();
+            for (i, weight) in [14u16, 18, 14, 14, 10, 10, 10, 10].into_iter().enumerate() {
+                if flags[i] {
+                    scores[usize::from(i >= 5)] += weight;
+                } else {
+                    missing.push(i);
+                }
+            }
+            Some(json!({"scores":scores,"missing":missing}))
+        }
         "marketing-bot-score" => {
             let on_page: [u8; 5] = serde_json::from_value(payload.get("on_page")?.clone()).ok()?;
             let off_page: [u8; 3] =
@@ -165,6 +178,28 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_signals() {
+        let score = |signals: Value| {
+            probe(
+                "marketing-bot-score",
+                &json!({"version":2,"signals":signals}),
+            )
+        };
+        assert_eq!(
+            score(json!([
+                true, false, false, false, false, false, false, true
+            ])),
+            Some(json!({"scores":[14,10],"missing":[1,2,3,4,5,6]}))
+        );
+        assert_eq!(
+            score(json!(vec![true; 8])),
+            Some(json!({"scores":[70,30],"missing":[]}))
+        );
+        assert!(score(json!([true])).is_none());
+        assert!(score(json!([1, false, false, false, false, false, false, true])).is_none());
+    }
 
     #[test]
     fn funnel_stage_projection_preserves_order_and_per_row_thresholds() {

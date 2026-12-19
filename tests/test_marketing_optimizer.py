@@ -295,11 +295,16 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         with patch.object(self.mod.NativeProbe, "request", return_value=None):
             fallback = self.mod.evaluate_bot_appreciation(profile)
         self.assertEqual(fallback["bot_recommendation_score"], 24)
-        with patch.object(self.mod.NativeProbe, "request", return_value={"scores": [14, 10]}) as probe:
+        valid = {"scores": [14, 10], "missing": [1, 2, 3, 4, 5, 6]}
+        with patch.object(self.mod.NativeProbe, "request", return_value=valid) as probe:
             self.assertEqual(self.mod.evaluate_bot_appreciation(profile), fallback)
         probe.assert_called_once_with("--completion-probe", "marketing-bot-score", {
-            "on_page": [14, 0, 0, 0, 0], "off_page": [0, 0, 10],
+            "version": 2, "signals": [True, False, False, False, False, False, False, True],
         })
+        for invalid in ({"scores": [0, 0]}, {"scores": [0, 0], "missing": [1] * 6},
+                        {"scores": [0, 0], "missing": [1, 2, 3, 4, 5, -1]}):
+            with patch.object(self.mod.NativeProbe, "request", return_value=invalid):
+                self.assertEqual(self.mod.evaluate_bot_appreciation(profile), fallback)
         with patch.object(self.mod.NativeProbe, "request", return_value={"scores": [True, 10]}):
             self.assertEqual(self.mod.evaluate_bot_appreciation(profile), fallback)
 
