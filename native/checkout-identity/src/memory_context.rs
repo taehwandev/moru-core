@@ -115,8 +115,8 @@ impl MemoryContext {
         limits: &Value,
         render: bool,
     ) -> Option<Vec<Value>> {
-        Self::projector(records, limits, move |row, prior, text, _| {
-            if render {
+        Self::projector(records, limits, render, |row, prior, text, _, _| {
+            if let Some(text) = text {
                 return Value::String(format!("- {text}"));
             }
             let mut fields: Map<String, Value> = REQUIRED
@@ -134,7 +134,8 @@ impl MemoryContext {
     pub(crate) fn projector<'a, T: 'a>(
         records: &'a [Value],
         limits: &Value,
-        emit: impl Fn(&'a Value, Option<Value>, String, usize) -> T + 'a,
+        render: bool,
+        emit: impl Fn(&'a Value, Option<Value>, Option<String>, usize, usize) -> T + 'a,
     ) -> Option<impl Fn(&[usize]) -> Option<Vec<T>> + 'a> {
         let limits = limits.as_object()?;
         if limits.len() != 3 {
@@ -205,11 +206,18 @@ impl MemoryContext {
                     None => None,
                 };
                 let fields = fields.chain(prior.as_ref().map(|value| ("previously", value)));
-                let payload = Self::python_payload(fields)?;
-                let size = payload.chars().count();
+                let (payload, bytes, size) = if render {
+                    let text = Self::python_payload(fields)?;
+                    let size = text.chars().count();
+                    let bytes = text.len();
+                    (Some(text), bytes, size)
+                } else {
+                    let (bytes, size) = Self::measure(fields)?;
+                    (None, bytes, size)
+                };
                 if used + size <= budget {
                     used += size;
-                    result.push(emit(row, prior, payload, size));
+                    result.push(emit(row, prior, payload, bytes, size));
                 }
             }
             Some(result)
@@ -248,6 +256,30 @@ impl MemoryContext {
     fn limit(value: &Value, max: usize) -> Option<usize> {
         let n = usize::try_from(value.as_u64()?).ok()?;
         (n <= max).then_some(n)
+    }
+
+    fn measure<'a>(
+        fields: impl Iterator<Item = (&'static str, &'a Value)>,
+    ) -> Option<(usize, usize)> {
+        let mut bytes = 0;
+        let mut chars = 0;
+        for (key, value) in fields {
+            // Key, four quotes, colon-space and comma-space. The opening and
+            // closing braces replace the final separator for nonempty rows.
+            let text = value.as_str()?;
+            bytes += key.len() + 8 + text.len();
+            chars += key.len() + 8;
+            for c in text.chars() {
+                let extra = match c {
+                    '"' | '\\' | '\u{08}' | '\t' | '\n' | '\u{0c}' | '\r' => 1,
+                    '\0'..='\u{1f}' => 5,
+                    _ => 0,
+                };
+                bytes += extra;
+                chars += 1 + extra;
+            }
+        }
+        Some((bytes, chars))
     }
 
     fn python_payload<'a>(
