@@ -429,6 +429,34 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
 
 
 class EffectCandidateTests(unittest.TestCase):
+    def test_standalone_paint_sections_use_only_required_inputs_and_decline_bad_rows(self):
+        import figma_color_analysis as color
+        from figma_analyze import summarize_colors, summarize_gradients, summarize_effects
+
+        red = {"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}
+        gradient = {"type": "GRADIENT_LINEAR", "gradientStops": []}
+        nodes = [{"name": "첫", "fills": [red, gradient], "effects": [self.SHADOW], "children": [{}]},
+                 {"name": "unrelated", "characters": "unused"}]
+        variables = {"variables": [{"id": "x", "name": "brand", "valuesByMode": {"key": "unused"}}]}
+        for kind, call, expected in (
+            ("solid-colors", lambda: summarize_colors(nodes, variables), color._summarize_colors(nodes, variables)),
+            ("gradients", lambda: summarize_gradients(nodes), color._summarize_gradients(nodes)),
+            ("effects", lambda: summarize_effects(nodes), color._summarize_effects(nodes)),
+        ):
+            with patch.object(color, "bundle_projection", return_value=expected) as probe:
+                self.assertIs(call(), expected)
+                probe.assert_called_once()
+                operation, data, _ = probe.call_args.args
+                self.assertEqual(operation, kind)
+                projected = data["nodes"] if kind == "solid-colors" else data
+                self.assertEqual(len(projected), 1)
+                self.assertNotIn("children", projected[0])
+                self.assertNotIn("valuesByMode", json.dumps(data))
+                self.assertEqual("effects" in projected[0], kind == "effects")
+                for invalid in (None, [False], [{}], [dict(expected[0], count=True)]):
+                    probe.return_value = invalid
+                    self.assertEqual(call(), expected)
+
     def test_candidate_iterables_skip_nonobjects_but_keep_binding_indices(self):
         import figma_color_analysis as color
 

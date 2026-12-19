@@ -4,7 +4,7 @@ import json
 from collections import Counter, defaultdict
 from typing import Any
 
-from figma_native_probe import request as _probe, request_text_rows
+from figma_native_probe import bundle_projection, request as _probe, request_text_rows
 
 from figma_style_parse import _parse_effect_entry
 from figma_util import _color_dict_to_hex, extract_text_style, paint_to_hex, parse_gradient_paint
@@ -12,11 +12,8 @@ from figma_util import _color_dict_to_hex, extract_text_style, paint_to_hex, par
 __all__ = ["ColorAnalysis"]
 
 
-def _native_paint_candidates(
-    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None] | None:
-    if (type(nodes) is not list or not nodes or len(nodes) > 32000
-            or any(type(node) is not dict for node in nodes) or type(parsed_variables) is not dict):
+def _variable_labels(parsed_variables):
+    if type(parsed_variables) is not dict:
         return None
     variables = {}
     for key in ("collections", "variables"):
@@ -25,6 +22,48 @@ def _native_paint_candidates(
             return None
         variables[key] = [{field: row[field] for field in ("id", "name", "collectionId") if field in row}
                           for row in rows]
+    return variables
+
+
+def _single_section(nodes, kind, fields, variables=None):
+    if (type(nodes) is not list or not nodes or len(nodes) > 32000
+            or any(type(node) is not dict for node in nodes)):
+        return None
+    selected = [{key: node[key] for key in fields if key in node} for node in nodes
+                if any(key in node for key in fields[1:])]
+    payload = selected
+    if kind == "solid-colors":
+        labels = _variable_labels(variables)
+        if labels is None:
+            return None
+        payload = {"nodes": selected, "variables": labels}
+    if not selected:
+        return []
+    rows = bundle_projection(kind, payload, __file__)
+    if type(rows) is not list:
+        return None
+    for row in rows:
+        if (type(row) is not dict or type(row.get("count")) is not int or row["count"] < 1
+                or type(row.get("sources")) is not list or not all(type(s) is str for s in row["sources"])):
+            return None
+        if kind == "solid-colors":
+            if (type(row.get("hex")) is not str or type(row.get("boundVariableIds")) is not list
+                    or type(row.get("boundVariableNames")) is not list):
+                return None
+        elif "type" not in row or (kind == "gradients" and type(row.get("stops")) is not list):
+            return None
+    return rows
+
+
+def _native_paint_candidates(
+    nodes: list[dict[str, Any]], parsed_variables: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]] | None] | None:
+    if (type(nodes) is not list or not nodes or len(nodes) > 32000
+            or any(type(node) is not dict for node in nodes) or type(parsed_variables) is not dict):
+        return None
+    variables = _variable_labels(parsed_variables)
+    if variables is None:
+        return None
     fields = ("name", "background", "fills", "strokes", "backgroundColor", "boundVariables", "boundVariableIds", "effects")
     selected = [{key: node[key] for key in fields if key in node} for node in nodes]
     receipt = _probe("figma-paint-candidates", {"nodes": selected, "variables": variables}, __file__)
@@ -253,8 +292,22 @@ class ColorAnalysis:
     """Color, gradient, text-style, and effect analysis family."""
 
     build_variable_name_map = staticmethod(_build_variable_name_map)
-    summarize_colors = staticmethod(_summarize_colors)
-    summarize_effects = staticmethod(_summarize_effects)
-    summarize_gradients = staticmethod(_summarize_gradients)
+
+    @staticmethod
+    def summarize_colors(nodes: list[dict[str, Any]], parsed_variables: dict[str, Any]) -> list[dict[str, Any]]:
+        fields = ("name", "fills", "strokes", "backgroundColor", "boundVariables", "boundVariableIds")
+        rows = _single_section(nodes, "solid-colors", fields, parsed_variables)
+        return _summarize_colors(nodes, parsed_variables) if rows is None else rows
+
+    @staticmethod
+    def summarize_gradients(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        rows = _single_section(nodes, "gradients", ("name", "background", "fills", "strokes"))
+        return _summarize_gradients(nodes) if rows is None else rows
+
+    @staticmethod
+    def summarize_effects(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        rows = _single_section(nodes, "effects", ("name", "effects"))
+        return _summarize_effects(nodes) if rows is None else rows
+
     summarize_paint_effect_candidates = staticmethod(_summarize_paint_effect_candidates)
     summarize_text_styles = staticmethod(_summarize_text_styles)

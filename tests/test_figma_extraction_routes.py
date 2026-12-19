@@ -40,6 +40,7 @@ class FigmaExtractionRoutesTests(unittest.TestCase):
                 self.assertIn('"figma-bundle-projection"', (ROOT / path).read_text())
         rust = (ROOT / "native/checkout-identity/src/figma_bundle_projection.rs").read_text()
         for kind in (
+            "solid-colors", "gradients", "effects",
             "unique-nodes", "visible-nodes", "screen-rows", "interaction-destinations",
             "visible-flow-edges", "component-labels", "blueprint-asset-keys", "referenced-style-order",
         ):

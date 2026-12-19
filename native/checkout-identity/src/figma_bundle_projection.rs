@@ -1,8 +1,8 @@
 //! owner: offline bundle summary rows and catalog selection; allowed imports:
-//! ordered Python JSON and Figma ID normalization; forbidden imports: I/O,
+//! ordered Python JSON, paint candidates and Figma ID normalization; forbidden imports: I/O,
 //! network and writes; callers/tests: bundle projection probe and offline fixtures;
 //! verification: ordering, visibility, name lookup and first-wins selection.
-use super::super::target::Target;
+use super::super::{color_candidates, effect_candidates, gradient_candidates, target::Target};
 use crate::python_json::{Number, Object, PythonJson as Py, Value};
 use std::collections::HashSet;
 
@@ -12,6 +12,11 @@ pub(super) fn compute(text: &str) -> Option<String> {
         return None;
     };
     let rows = match kind.as_str()? {
+        "solid-colors" => {
+            color_candidates::summarize(data["nodes"].as_array()?, data.get("variables")?)?
+        }
+        "gradients" => gradient_candidates::summarize(data.as_array()?)?,
+        "effects" => effect_candidates::summarize(data.as_array()?)?,
         "named-style-groups" => super::named_style_groups(data)?,
         "coverage-batch" => {
             let sections = data.as_object()?;
