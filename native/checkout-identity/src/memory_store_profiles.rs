@@ -70,6 +70,12 @@ fn listing(operation: &str, mut payload: Value) -> Option<Value> {
         None => false,
         _ => return None,
     };
+    if let Some(raw) = payload.as_object_mut()?.remove("raw") {
+        if operation != "store-recall" || render || !raw.as_bool()? {
+            return None;
+        }
+        return shortlist(&payload, MemoryRecall::evaluate("recall", &payload)?);
+    }
     let result = match operation {
         "store-recall" => recall(&payload)?,
         "store-history" => history(&payload)?,
