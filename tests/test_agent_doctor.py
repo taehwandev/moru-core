@@ -75,6 +75,23 @@ class AgentDoctorTests(unittest.TestCase):
             expanded = _entries_for_scripts([*names, *names])
             self.assertEqual(expected, len(set(expanded)), names)
 
+    def test_active_count_preserves_snapshot_errors(self):
+        registry = {"runs": [None, {"state": "paused"}, {"state": "running"}, {"state": "done"}]}
+        tasks = {"tasks": [{"state": []}]}
+        events = {"events": [None, {"event_type": {"x": 1}}]}
+        with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
+            for runs, scheduler, error in (
+                (registry, tasks, None),
+                (registry, {"tasks": [None]}, AttributeError),
+                ({"runs": [{"state": []}]}, tasks, TypeError),
+            ):
+                with mock.patch("agent_observability.read_json_object", side_effect=[runs, scheduler, events]):
+                    if error:
+                        with self.assertRaises(error):
+                            doctor._active_run_count(self.project)
+                    else:
+                        self.assertEqual(2, doctor._active_run_count(self.project))
+
     def test_node_children_still_count_after_gradle_and_python_are_known(self):
         (self.project / "build.gradle").touch()
         (self.project / "pyproject.toml").touch()

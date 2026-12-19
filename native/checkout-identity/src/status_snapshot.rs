@@ -53,22 +53,30 @@ impl StatusSnapshot {
     }
 
     pub(crate) fn active_runs(values: &[Value; 3]) -> Option<usize> {
-        // Validate the complete snapshot because the reference can fail on
-        // scheduler or event data even when its caller uses only the count.
-        Self::aggregate(values).map(|(active, _, _)| active)
+        // All three documents have already been read under the same locks.
+        // Python requires task dictionaries, skips non-object events, and
+        // stringifies their labels. Doctor never emits either label map.
+        if !rows(&values[1], "tasks").iter().all(Value::is_object) {
+            return None;
+        }
+        Self::registry_count(&values[0])
     }
 
-    fn aggregate(values: &[Value; 3]) -> Option<(usize, String, String)> {
+    fn registry_count(registry: &Value) -> Option<usize> {
         let mut active = 0;
-        for run in rows(&values[0], "runs").iter().filter(|v| v.is_object()) {
+        for run in rows(registry, "runs").iter().filter(|v| v.is_object()) {
             match run.get("state") {
                 Some(Value::String(s)) if matches!(s.as_str(), "running" | "paused") => active += 1,
                 Some(Value::Array(_) | Value::Object(_)) => return None,
                 _ => {}
             }
         }
+        Some(active)
+    }
+
+    fn aggregate(values: &[Value; 3]) -> Option<(usize, String, String)> {
         Some((
-            active,
+            Self::registry_count(&values[0])?,
             counts(rows(&values[1], "tasks"), "state", false)?,
             counts(rows(&values[2], "events"), "event_type", true)?,
         ))
@@ -143,6 +151,22 @@ fn timestamp(seconds: libc::time_t, micros: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_count_keeps_full_snapshot_rejections() {
+        let mut values = [
+            PythonJson::parse(r#"{"runs":[null,{"state":"paused"},{"state":"running"}]}"#).unwrap(),
+            PythonJson::parse(r#"{"tasks":[{"state":[]}]}"#).unwrap(),
+            PythonJson::parse(r#"{"events":[null,{"event_type":{"x":1}}]}"#).unwrap(),
+        ];
+        assert_eq!(StatusSnapshot::active_runs(&values), Some(2));
+        assert_eq!(StatusSnapshot::aggregate(&values).unwrap().0, 2);
+        values[1] = PythonJson::parse(r#"{"tasks":[null]}"#).unwrap();
+        assert!(StatusSnapshot::active_runs(&values).is_none());
+        values[1] = Value::Null;
+        values[0] = PythonJson::parse(r#"{"runs":[{"state":[]}]}"#).unwrap();
+        assert!(StatusSnapshot::active_runs(&values).is_none());
+    }
 
     #[test]
     fn metadata_keeps_python_isoformat_and_uuid4_bits() {
