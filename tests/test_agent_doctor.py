@@ -101,6 +101,15 @@ class AgentDoctorTests(unittest.TestCase):
         self.assertEqual(0, code)
         payload = json.loads(out.getvalue())
         self.assertEqual(str(self.project.resolve()), payload["project"])
+        self.assertEqual(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", out.getvalue())
+
+    def test_json_fallback_preserves_unicode_and_escaping(self):
+        project = self.project / '한글 "project"'
+        project.mkdir()
+        with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
+            report, text = doctor._project_health_report(project, doctor.ROOT, output_format="json")
+        self.assertIn(r'한글 \"project\"', text)
+        self.assertEqual(json.dumps(report, ensure_ascii=False, sort_keys=True), text)
 
 
 class DoctorChecksTests(unittest.TestCase):

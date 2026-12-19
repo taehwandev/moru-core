@@ -42,46 +42,52 @@ impl DoctorReport {
         let rendered = match output_format.as_str() {
             Some("markdown") => Some(Self::markdown(&report, &recommendations)?),
             Some("json") => {
-                let mut output = String::new();
+                let mut output = Vec::new();
                 Self::append_json(&report, &mut output)?;
-                Some(output)
+                Some(String::from_utf8(output).ok()?)
             }
             None if output_format.is_null() => None,
             _ => return None,
         };
-        Some(json!({"report": report, "rendered": rendered}))
+        Some(Value::Object(serde_json::Map::from_iter([
+            ("report".into(), report),
+            (
+                "rendered".into(),
+                rendered.map_or(Value::Null, Value::String),
+            ),
+        ])))
     }
 
-    fn append_json(value: &Value, output: &mut String) -> Option<()> {
+    fn append_json(value: &Value, output: &mut Vec<u8>) -> Option<()> {
         match value {
             Value::Object(fields) => {
                 let mut fields: Vec<_> = fields.iter().collect();
                 fields.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-                output.push('{');
+                output.push(b'{');
                 for (index, (key, value)) in fields.into_iter().enumerate() {
                     if index != 0 {
-                        output.push_str(", ");
+                        output.extend_from_slice(b", ");
                     }
-                    output.push_str(&serde_json::to_string(key).ok()?);
-                    output.push_str(": ");
+                    serde_json::to_writer(&mut *output, key).ok()?;
+                    output.extend_from_slice(b": ");
                     Self::append_json(value, output)?;
                 }
-                output.push('}');
+                output.push(b'}');
             }
             Value::Array(items) => {
-                output.push('[');
+                output.push(b'[');
                 for (index, item) in items.iter().enumerate() {
                     if index != 0 {
-                        output.push_str(", ");
+                        output.extend_from_slice(b", ");
                     }
                     Self::append_json(item, output)?;
                 }
-                output.push(']');
+                output.push(b']');
             }
             // Doctor counts are integers. Preserve the reference formatting for
             // other numeric values without coercing them to integers.
             Value::Number(number) if !number.is_i64() && !number.is_u64() => return None,
-            scalar => output.push_str(&serde_json::to_string(scalar).ok()?),
+            scalar => serde_json::to_writer(output, scalar).ok()?,
         }
         Some(())
     }
@@ -133,5 +139,22 @@ impl DoctorReport {
             }
         }
         Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_sorted_utf8_and_unsupported_fraction() {
+        let mut out = Vec::new();
+        let nested = json!({"한": [null, true], "z": {"β":"a\n\"b","a":2}});
+        DoctorReport::append_json(&nested, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            r#"{"z": {"a": 2, "β": "a\n\"b"}, "한": [null, true]}"#
+        );
+        assert!(DoctorReport::append_json(&json!([1, 2.5]), &mut Vec::new()).is_none());
     }
 }
