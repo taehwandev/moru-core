@@ -103,7 +103,8 @@ class FigmaFlowDecisionTests(unittest.TestCase):
         document = {}
         response = {"nodes": {"1-1": None, "2-1": {}, "3-1": {"document": document}}}
         api = type("FakeApi", (), {"get_json": lambda self, url: response})()
-        for actions in (["missing", "no_document", "merge"], ["missing"], ["merge"] * 3, ["?"] * 3):
+        for actions in (["missing", "no_document", "merge"], ["missing"], ["merge"] * 3, ["?"] * 3,
+                        ["missing", "no_document", "missing"], ["no_document", "missing", "merge"]):
             warnings = []
             with patch.object(flow_fetch, "extraction_rows", return_value=["merge", actions]) as probe:
                 _, documents, _, _, _ = FigmaFlowFetcher(api).fetch("FILE", "1:1", 0, warnings)

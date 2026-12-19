@@ -104,8 +104,7 @@ def _response_admission(response: dict[str, Any]) -> tuple[str, Any, list[str] |
             return native[0], nodes, None
         if (len(payload) == 4 and type(native) is list and len(native) == 2 and native[0] == "merge"
                 and type(native[1]) is list and len(native[1]) == len(nodes)
-                and all(action in ("missing", "no_document", "merge")
-                        and (action != "merge" or shape is True)
+                and all(action == {None: "missing", False: "no_document", True: "merge"}[shape]
                         for action, shape in zip(native[1], payload[3]))):
             return "merge", nodes, native[1]
     if has_error or status.startswith(("4", "5")):
