@@ -7,6 +7,7 @@ use std::{collections::HashSet, fs, io, path::Path, time::Duration};
 
 #[path = "status_trend_codex_db.rs"]
 mod codex;
+use super::status_trend_run_files::projection_budget::ProjectionBudget;
 use super::status_trend_stamp as stamp;
 
 pub(super) struct TrendSqlite;
@@ -69,7 +70,7 @@ impl TrendSqlite {
         };
         let mut query = statement.query([]).ok()?;
         let mut rows = Vec::new();
-        let mut budget = 0;
+        let mut budget = ProjectionBudget::new(MAX_ROW_BYTES);
         while let Some(row) = query.next().ok()? {
             let id = text(row.get_ref(0).ok()?)?;
             let stamp = text(row.get_ref(1).ok()?)?;
@@ -96,7 +97,7 @@ impl TrendSqlite {
                 json!([id, stamp, model, weighted, total, reasoning]),
             )?;
         }
-        Some(json!({"rows": rows}))
+        Some(response(rows))
     }
 }
 
@@ -125,11 +126,34 @@ fn text(cell: ValueRef<'_>) -> Option<&str> {
 
 const MAX_ROW_BYTES: usize = 512 * 1024;
 
-fn push_row(rows: &mut Vec<Value>, budget: &mut usize, row: Value) -> Option<()> {
-    *budget = budget.checked_add(serde_json::to_vec(&row).ok()?.len() + 1)?;
-    if *budget > MAX_ROW_BYTES {
-        return None;
-    }
+fn response(rows: Vec<Value>) -> Value {
+    let mut result = json!({});
+    result["rows"] = Value::Array(rows);
+    result
+}
+
+fn push_row(rows: &mut Vec<Value>, budget: &mut ProjectionBudget, row: Value) -> Option<()> {
+    budget.reserve_row(&row)?;
     rows.push(row);
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaped_columns_count_before_publication() {
+        for row in [
+            json!(["id", "한\n\"", "high"]),
+            json!(["id", "t", "한\n\"", 0.1, 3, 2]),
+        ] {
+            let size = serde_json::to_vec(&row).unwrap().len() + 1;
+            let mut rows = Vec::new();
+            let mut budget = ProjectionBudget::new(2 * size - 1);
+            assert!(push_row(&mut rows, &mut budget, row.clone()).is_some());
+            assert!(push_row(&mut rows, &mut budget, row.clone()).is_none());
+            assert_eq!(response(rows), json!({"rows": [row]}));
+        }
+    }
 }

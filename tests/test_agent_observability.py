@@ -43,6 +43,17 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
             self.assertEqual([("a", "first", 1, 2, 0), ("b", "x", 1.5, 3, 1), ("b", "y", 2, 4, 0)],
                              _load_spill_events(Path(__file__), {"s"})["s"])
 
+    def test_database_projection_rejects_partial_batches(self):
+        from agent_observability import _native_trend_db_rows
+
+        for dataset, row in (("codex", ["id", '한\n"', "high"]),
+                             ("spill", ["id", "t", '한\n"', 0.1, 3, 2])):
+            for rows in ([row], [row, row[:-1]], [row, ["other", *row[1:]]]):
+                with (patch.object(NativeProbe, "available", return_value=True),
+                      patch.object(NativeProbe, "request", return_value={"rows": rows})):
+                    result = _native_trend_db_rows(dataset, Path("unused"), {"id"})
+                    self.assertEqual([row] if len(rows) == 1 else None, result)
+
     def test_projected_run_rows_are_accepted_only_as_a_complete_batch(self):
         from agent_observability import _trend_run_sources
 

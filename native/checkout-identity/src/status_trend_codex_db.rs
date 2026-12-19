@@ -15,7 +15,7 @@ pub(super) fn read(connection: &Connection, wanted: &HashSet<&str>) -> Option<Va
     };
     let mut rows = statement.query([]).ok()?;
     let mut selected = Vec::new();
-    let mut budget = 0;
+    let mut budget = super::ProjectionBudget::new(super::MAX_ROW_BYTES);
     while let Some(row) = rows.next().ok()? {
         let id = super::text(row.get_ref(0).ok()?)?;
         // The reference decodes every fetched row before discarding unused IDs.
@@ -25,5 +25,5 @@ pub(super) fn read(connection: &Connection, wanted: &HashSet<&str>) -> Option<Va
             super::push_row(&mut selected, &mut budget, json!([id, model, effort]))?;
         }
     }
-    Some(json!({ "rows": selected }))
+    Some(super::response(selected))
 }

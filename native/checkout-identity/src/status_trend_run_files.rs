@@ -18,30 +18,9 @@ const MAX_SCAN_BYTES: u64 = 32 * MAX_FILE_BYTES;
 const MAX_RESULT_BYTES: usize = 512 * 1024;
 type Object = Map<String, Value>;
 
-// Count compact JSON bytes without materializing a second copy of each row.
-struct ProjectionBudget(usize);
-
-impl std::io::Write for ProjectionBudget {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_sub(bytes.len())
-            .ok_or(std::io::ErrorKind::WriteZero)?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl ProjectionBudget {
-    fn reserve_row(&mut self, row: &Value) -> Option<()> {
-        // Preserve the existing allowance of one separator byte per row.
-        self.0 = self.0.checked_sub(1)?;
-        serde_json::to_writer(self, row).ok()
-    }
-}
+#[path = "status_trend_projection_budget.rs"]
+pub(super) mod projection_budget;
+use projection_budget::ProjectionBudget;
 
 pub(super) fn read(request: &Value) -> Option<Value> {
     let state = Path::new(request.get("state_dir")?.as_str()?);
@@ -74,7 +53,7 @@ pub(super) fn read(request: &Value) -> Option<Value> {
     }
     names.sort_unstable();
     let mut rows = Vec::new();
-    let mut budget = ProjectionBudget(MAX_RESULT_BYTES);
+    let mut budget = ProjectionBudget::new(MAX_RESULT_BYTES);
     for name in names {
         let directory = runs.join(&name);
         let Some(preflight) = read_object(&directory.join("preflight.json"), &mut remaining)?
@@ -273,12 +252,11 @@ mod tests {
     fn row_limit_includes_utf8_escapes_and_each_separator() {
         let row = json!(["한글", {}, {"timestamp": "a\n\"b"}, 3, 4]);
         let size = serde_json::to_vec(&row).unwrap().len() + 1;
-        let mut exact = ProjectionBudget(size * 2);
+        let mut exact = ProjectionBudget::new(size * 2);
         assert!(exact.reserve_row(&row).is_some());
         assert!(exact.reserve_row(&row).is_some());
-        assert_eq!(exact.0, 0);
         assert!(exact.reserve_row(&json!(null)).is_none());
-        assert!(ProjectionBudget(size - 1).reserve_row(&row).is_none());
+        assert!(ProjectionBudget::new(size - 1).reserve_row(&row).is_none());
     }
 
     #[test]
