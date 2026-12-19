@@ -85,19 +85,19 @@ impl OverheadAggregate {
             Value::Number(Number::Integer(rows.len().to_string())),
         );
         for field in Self::NUMERIC {
-            let values = rows
+            let wide = field.starts_with("tok_");
+            let numbers = rows
                 .iter()
-                .map(|row| row.get(field).cloned())
+                .map(|row| {
+                    let value = row.get(field)?;
+                    if wide {
+                        Self::token(value)
+                    } else {
+                        OverheadStats::integer(value).map(i128::from)
+                    }
+                })
                 .collect::<Option<Vec<_>>>()?;
-            let summary = if field.starts_with("tok_") {
-                Self::token_summary(&values)?
-            } else {
-                for value in &values {
-                    OverheadStats::integer(value)?;
-                }
-                OverheadStats::summarize(&values)?
-            };
-            result.insert(field.into(), summary);
+            result.insert(field.into(), Self::integer_summary(numbers, wide)?);
         }
         let mut tools = Map::new();
         let mut lifecycle = Map::new();
@@ -138,23 +138,27 @@ impl OverheadAggregate {
         }
         Some(Value::Object(result))
     }
-    fn token_summary(values: &[Value]) -> Option<Value> {
-        if values
-            .iter()
-            .all(|value| OverheadStats::integer(value).is_some())
-        {
-            if let Some(summary) = OverheadStats::summarize(values) {
-                return Some(summary);
-            }
-        }
-        let mut numbers = values.iter().map(Self::token).collect::<Option<Vec<_>>>()?;
-        numbers.sort_unstable();
+    fn integer_summary(mut numbers: Vec<i128>, wide: bool) -> Option<Value> {
         let count = numbers.len() as i128;
+        let mut summary = Object::new();
+        summary.insert("n".into(), Self::exact_integer(count));
+        if numbers.is_empty() {
+            return Some(Value::Object(summary));
+        }
+        numbers.sort_unstable();
         let sum = numbers.iter().sum::<i128>();
+        let exact = sum.unsigned_abs() <= (1u128 << 53);
+        if !wide && !exact {
+            return None;
+        }
         let mean = if sum % count == 0 {
             Self::exact_integer(sum / count)
         } else {
-            OverheadStats::rounded(Self::integer_ratio(sum, count))?
+            OverheadStats::rounded(if exact {
+                sum as f64 / count as f64
+            } else {
+                Self::integer_ratio(sum, count)
+            })?
         };
         let percentile = |quantile| {
             let position = (numbers.len() - 1) as f64 * quantile;
@@ -163,8 +167,6 @@ impl OverheadAggregate {
             let delta = (numbers[high] - numbers[low]) as f64;
             OverheadStats::rounded(numbers[low] as f64 + delta * (position - low as f64))
         };
-        let mut summary = Object::new();
-        summary.insert("n".into(), Self::exact_integer(count));
         summary.insert("median".into(), percentile(0.5)?);
         summary.insert("p90".into(), percentile(0.9)?);
         summary.insert("mean".into(), mean);
@@ -281,6 +283,17 @@ impl OverheadAggregate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_columns_preserve_empty_and_decline_ordinary_overflow() {
+        let empty = OverheadAggregate::integer_summary(vec![], true).unwrap();
+        assert_eq!(empty.as_object().unwrap().len(), 1);
+        assert_eq!(PythonJson::string(&empty["n"]), "0");
+        let values = vec![1 << 53, 1];
+        assert!(OverheadAggregate::integer_summary(values.clone(), false).is_none());
+        let wide = OverheadAggregate::integer_summary(values, true).unwrap();
+        assert_eq!(PythonJson::string(&wide["sum"]), "9007199254740993");
+    }
 
     #[test]
     fn counter_ties_keep_first_seen_keys_and_reject_nonintegers() {

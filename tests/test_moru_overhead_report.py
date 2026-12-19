@@ -202,6 +202,17 @@ class OverheadReportTests(unittest.TestCase):
         row["tools"]["Read"] = False
         self.assertIsNone(NativeOverheadReport._rows([row], core=True))
 
+    def test_session_columns_keep_empty_and_fractional_statistics(self):
+        row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
+        row.update(tok_input=0, tok_total=0, tools={}, lifecycle_calls={}, moru_core=True)
+        with patch.object(NativeProbe, "request", return_value=None):
+            self.assertEqual({"n": 0}, aggregate([])["tool_calls"])
+            result = aggregate([row, dict(row, tool_calls=5), dict(row, tool_calls=2)])
+        self.assertEqual({"n": 3, "sum": 7, "median": 2, "mean": 2.33, "p90": 4.4},
+                         result["tool_calls"])
+        row["tool_calls"] = 1.5
+        self.assertIsNone(NativeOverheadReport._rows([row], core=True))
+
     def test_wide_token_aggregates_require_exact_integer_sums(self):
         wide = 2**53 + 1
         row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
