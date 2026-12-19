@@ -16,6 +16,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[path = "overhead_reply.rs"]
+mod reply;
+use reply::Reply;
+
 pub(crate) struct OverheadProcess;
 impl OverheadProcess {
     pub(crate) fn decoded_text(bytes: &[u8]) -> Cow<'_, str> {
@@ -49,7 +53,11 @@ impl OverheadProcess {
         {
             return 125;
         }
-        let result = if args[1] == "aggregate" || args[1] == "analyze" || args[1] == "format" {
+        let output = if args[1] == "session" {
+            serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|v| Self::measure(&v))
+        } else if args[1] == "aggregate" || args[1] == "analyze" || args[1] == "format" {
             // Parse numeric requests losslessly: serde's Value can turn a large
             // integer into a float before our supported-integer check sees it.
             std::str::from_utf8(&bytes)
@@ -77,36 +85,29 @@ impl OverheadProcess {
                         crate::overhead_format::OverheadFormat::format(&v)
                     }
                 })
+                .and_then(Reply::single)
         } else {
-            serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| {
-                if args[1] == "session" {
-                    Self::measure(&v)
-                } else if args[1] == "leaders" {
-                    crate::overhead_report::OverheadReport::leaders(&v)
-                } else {
-                    Self::timings(&v)
-                }
-            })
+            serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|v| {
+                    if args[1] == "leaders" {
+                        crate::overhead_report::OverheadReport::leaders(&v)
+                    } else {
+                        Self::timings(&v)
+                    }
+                })
+                .and_then(Reply::single)
         };
-        let Some(result) = result else {
+        let Some(output) = output else {
             return 125;
         };
-        let mut envelope = json!({"schema_version": 1});
-        envelope["result"] = result;
-        let Ok(mut output) = serde_json::to_vec(&envelope) else {
-            return 125;
-        };
-        output.push(b'\n');
-        if output.len() > 1024 * 1024 {
-            return 125;
-        }
         if std::io::stdout().write_all(&output).is_ok() {
             0
         } else {
             1
         }
     }
-    fn measure(payload: &Value) -> Option<Value> {
+    fn measure(payload: &Value) -> Option<Vec<u8>> {
         let roots = payload
             .get("roots")?
             .as_array()?
@@ -122,19 +123,18 @@ impl OverheadProcess {
             if payload.get("path").is_some() || !(2..=8).contains(&paths.len()) {
                 return None;
             }
-            let mut results = Vec::with_capacity(paths.len());
-            let mut remaining = 1024 * 1024usize;
-            for path in paths {
-                let row = Self::measure_file(path.as_str()?, &roots, window)
-                    .unwrap_or_else(|| json!({"fallback": results.len()}));
-                remaining = remaining.checked_sub(serde_json::to_vec(&row).ok()?.len())?;
-                results.push(row);
-            }
-            let mut result = json!({});
-            result["sessions"] = Value::Array(results);
-            return Some(result);
+            return Reply::sessions(paths.iter().enumerate().map(|(index, path)| {
+                Some(
+                    Self::measure_file(path.as_str()?, &roots, window)
+                        .unwrap_or_else(|| json!({"fallback": index})),
+                )
+            }));
         }
-        Self::measure_file(payload.get("path")?.as_str()?, &roots, window)
+        Reply::single(Self::measure_file(
+            payload.get("path")?.as_str()?,
+            &roots,
+            window,
+        )?)
     }
     fn measure_file(path: &str, roots: &[String], window: &[Value]) -> Option<Value> {
         let bytes = Self::read(path)?;
