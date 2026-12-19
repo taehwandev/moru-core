@@ -83,13 +83,31 @@ class OverheadReportTests(unittest.TestCase):
 
         mixed = [items[0], {"fallback": 1}, items[1]]
         with patch.object(NativeProbe, "request", return_value={"sessions": mixed}), patch(
-            "claude_transcript_overhead.measure_session", side_effect=fallback,
+            "claude_transcript_overhead._read_session", side_effect=fallback,
         ) as replay:
             rows = NativeOverhead.measure_many([paths[0], "/p/other.jsonl", paths[1]], [], shared, (None, NOW))
         replay.assert_called_once_with("/p/other.jsonl", [], shared, (None, NOW))
         self.assertEqual(["a.jsonl", "other.jsonl", "b.jsonl"], [row["file"] for row in rows])
         self.assertEqual([0, 10, 1], shared["hook_latency"]["hook"])
         self.assertEqual(2, shared["notes"]["note"])
+
+    def test_declined_transcripts_are_read_once_without_single_file_retries(self):
+        from claude_transcript_overhead import measure_session, new_shared_counters
+        from support.native_overhead import NativeOverhead
+
+        paths = [str(self.base / "projects" / "p" / name) for name in ("inside.jsonl", "other.jsonl")]
+        roots, window = ["/w/moru-core"], (None, NOW)
+        expected, shared = new_shared_counters(), new_shared_counters()
+        with patch.object(NativeProbe, "request", return_value=None):
+            rows = [measure_session(path, roots, expected, window) for path in paths]
+        declines = {"sessions": [{"fallback": 0}, {"fallback": 1}]}
+        with patch.object(NativeProbe, "request", side_effect=[declines]) as probe:
+            self.assertEqual(rows, NativeOverhead.measure_many(paths, roots, shared, window))
+        probe.assert_called_once()
+        self.assertEqual(expected, shared)
+        with patch.object(NativeProbe, "request", return_value={"sessions": [{"fallback": 0}, {}]}):
+            self.assertIsNone(NativeOverhead.measure_many(["/missing", paths[1]], roots, shared, window))
+        self.assertEqual(expected, shared)
 
     def test_dual_output_uses_one_request_and_rejects_partial_pairs(self):
         from moru_overhead_report import main

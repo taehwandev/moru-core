@@ -264,6 +264,12 @@ def measure_session(path: str, moru_roots: list[str], shared: dict[str, Any],
     native = NativeOverhead.measure(path, moru_roots, shared, window)
     if native is not None:
         return native
+    return _read_session(path, moru_roots, shared, window)
+
+
+def _read_session(path: str, moru_roots: list[str], shared: dict[str, Any],
+                  window: tuple[dt.datetime | None, dt.datetime | None]) -> dict[str, Any]:
+    """Read a transcript after the native reader has declined it."""
     tally = SessionTally(path, moru_roots, shared, window)
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:

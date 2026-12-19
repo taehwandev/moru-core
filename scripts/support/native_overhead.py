@@ -70,8 +70,8 @@ class NativeOverhead:
         rows = []
         for path, result in zip(paths, validated):
             if result is None:
-                from claude_transcript_overhead import measure_session
-                rows.append(measure_session(path, roots, shared, window))
+                from claude_transcript_overhead import _read_session
+                rows.append(_read_session(path, roots, shared, window))
                 continue
             row, delta = result
             rows.append(row)
