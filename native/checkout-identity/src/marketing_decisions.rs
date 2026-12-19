@@ -122,6 +122,24 @@ fn profile_ledger(payload: &Value) -> Option<Value> {
     Some(json!({"selected": ledger.into_values().collect::<Vec<_>>()}))
 }
 
+fn grouped_claim(value: &Value) -> Option<String> {
+    let token = value.as_str()?;
+    if token.len() > 32 {
+        return None;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let integer = match token.split_once('.') {
+        Some((whole, fraction)) if digits(fraction) => whole,
+        Some(_) => return None,
+        None => token,
+    };
+    let mut groups = integer.split(',');
+    if !digits(groups.next()?) || !groups.all(|g| g.len() == 3 && digits(g)) {
+        return None;
+    }
+    Some(token.replace(',', ""))
+}
+
 fn copy_claims(payload: &Value) -> Option<Value> {
     let claims = payload.get("claims")?.as_array()?;
     let verified = payload.get("verified")?.as_array()?;
@@ -140,7 +158,7 @@ fn copy_claims(payload: &Value) -> Option<Value> {
         }
         let mut indices = Vec::new();
         for (index, value) in row.iter().enumerate() {
-            if !verified.contains(number_token(value)?) {
+            if !verified.contains(grouped_claim(value)?.as_str()) {
                 indices.push(index);
             }
         }
@@ -234,6 +252,16 @@ mod tests {
                 profile_ledger(&json!({"defaults": ["5"], "tokens": tokens})),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn grouped_claims_keep_decimal_spelling_and_validate_groups() {
+        let batch =
+            json!({"claims":[["1,000.50","1000.5","1,000.50","1234,000"]],"verified":["1000.50"]});
+        assert_eq!(copy_claims(&batch), Some(json!({"rejected":[[1,3]]})));
+        for bad in [",123", "1,23", "1,000.", "1.0.0", "1,000,"] {
+            assert_eq!(copy_claims(&json!({"claims":[[bad]],"verified":[]})), None);
         }
     }
 

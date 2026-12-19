@@ -232,9 +232,19 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(command[-2:], ["--completion-probe", "marketing-copy-claims"])
                 self.assertNotIn("OPENROUTER_API_KEY", run.call_args.kwargs["env"])
                 self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
-                    "claims": [["5", "1234.50", "1234.50"]] * 2,
+                    "claims": [["5", "1,234.50", "1,234.50"]] * 2,
                     "verified": ["5"],
                 })
+
+    def test_grouped_claims_match_scalar_with_legacy_probe(self):
+        variants = [{"headline": "1,000.50 1000.5 1,000.50", "cta": "Go"}]
+        allowed = ["1000.50"]
+        expected = [self.mod.validate_copy_variant(variants[0], allowed)]
+        self.assertEqual(expected[0]["issues"], ["unverified_number:1000.5"])
+        for reply in (None, {"rejected": [[1]]}, {"rejected": [[-1]]}):
+            with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
+                self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
+                probe.assert_called_once()
 
     def test_optimize_claims_use_python_for_unicode_and_over_limit_batches(self):
         prof = self.mod.resolve_profile(archetype="saas", benefit="Grow ٤٢")
