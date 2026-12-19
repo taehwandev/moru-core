@@ -13,8 +13,8 @@ from support.native_probe_transport import NativeProbe
 
 class NativeMemoryAnalysis:
     @staticmethod
-    def shortlist(scope, today, records, binding):
-        """Fuse selection only; Python keeps the original record objects."""
+    def shortlist(scope, today, records, binding, *, output_rows=None):
+        """Keep original candidates for freshness checks and optionally collect projected rows."""
         if (type(scope) is not str or type(today) is not date or type(records) is not list
                 or type(binding) is not dict or set(binding) != {"question", "context"}
                 or any(type(k) is not str for k in binding)
@@ -46,17 +46,24 @@ class NativeMemoryAnalysis:
             return None, False
         try:
             result = NativeMemoryAnalysis._request("analysis-recall", {
-                "scope":scope, "today":today.isoformat(), "records":records, "binding":binding})
+                "scope":scope, "today":today.isoformat(), "records":records, "binding":binding,
+                **({"output":True} if output_rows is not None else {})})
         except (OSError, ValueError, RuntimeError):
             return None, True
-        if type(result) is not dict or set(result) != {"indices"}:
+        shapes = ({"indices"}, {"indices", "rows"}) if output_rows is not None else ({"indices"},)
+        if type(result) is not dict or set(result) not in shapes:
             return None, True
         indices = result["indices"]
         if (type(indices) is not list
                 or any(type(i) is not int or not 0 <= i < len(records) for i in indices)
                 or len(indices) != len(set(indices))):
             return None, True
-        return [records[i] for i in indices], True
+        selected = [records[i] for i in indices]
+        if output_rows is not None:
+            rows = _matching_rows(result, selected)
+            if rows:
+                output_rows.extend(rows)
+        return selected, True
 
     @staticmethod
     def binding(question, context):
@@ -142,14 +149,18 @@ def store_output(path, scope, today, binding):
             or type(item.get("analysis")) is not dict or type(item["analysis"].get("inputs")) is not str
             for item in records):
         return None, None
+    return records, _matching_rows(packet, records)
+
+
+def _matching_rows(packet, records):
     rows = _output_rows(packet, records)
     if rows is not None:
         for row, record in zip(rows, records):
             if row["size"] == 0 or any(
                     row["item"].get(key) != record.get(key)
                     for key in ("id", "digest", "body", "source", "applies_when", "not_when")):
-                return records, None
-    return records, rows
+                return None
+    return rows
 
 
 def _output_rows(packet, records):

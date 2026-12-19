@@ -50,6 +50,25 @@ class AnalysisReuseTests(unittest.TestCase):
         return memory._analysis_recall(self.project, overrides.get("scope", "analysis"),
                                        overrides.get("question", self.question), overrides.get("context", self.context))
 
+    def test_scanned_projection_reuses_original_and_rejects_mismatched_output(self):
+        from support.native_probe_transport import NativeProbe
+        record = self.capture()
+        item, size = memory._analysis_output_reference(record)
+        binding = {"question": self.question, "context": self.context}
+        packet = {"indices": [0], "rows": [{"item": item, "size": size}]}
+        with patch.object(memory, "scan_records", return_value=([record], 0)), \
+             patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=packet) as probe:
+            selected, rows = memory._analysis_read(self.project, "analysis", binding, output=True)
+            self.assertIs(selected[0], record)
+            self.assertEqual(rows, packet["rows"])
+            probe.assert_called_once()
+            self.assertIs(probe.call_args.args[2]["output"], True)
+            packet["rows"][0]["item"] = dict(item, body="wrong")
+            selected, rows = memory._analysis_read(self.project, "analysis", binding, output=True)
+            self.assertIs(selected[0], record)
+            self.assertIsNone(rows)
+
     def test_repeated_lookup_returns_original_conclusion_without_capture_or_model(self):
         record = self.capture()
         with patch.object(memory, "_capture", side_effect=AssertionError("unexpected write")):

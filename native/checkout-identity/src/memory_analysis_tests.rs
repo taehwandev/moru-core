@@ -499,3 +499,15 @@ fn wrong_operation_unicode_schema_and_types_decline_before_filtering() {
         .is_none());
     }
 }
+
+#[test]
+fn shortlisted_output_uses_ranked_order_and_keeps_inputs_private() {
+    let mut request = fused_request(json!([fused_row("z"), fused_row("a")]));
+    request["output"] = json!(true);
+    let packet = MemoryAnalysis::evaluate("analysis-recall", &request).unwrap();
+    assert_eq!(packet["indices"], json!([1, 0]));
+    assert_eq!(packet["rows"][0]["item"]["id"], "a");
+    assert!(packet["rows"][0]["item"].get("analysis").is_none());
+    request["output"] = json!(false);
+    assert!(MemoryAnalysis::evaluate("analysis-recall", &request).is_none());
+}

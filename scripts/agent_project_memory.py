@@ -601,9 +601,10 @@ def _analysis_read(project, scope, binding, *, output):
         from support.native_memory_analysis import NativeMemoryAnalysis
         today = date.today()
         records = scan_records(project)[0]
-        selected, attempted = NativeMemoryAnalysis.shortlist(scope, today, records, binding)
+        rows = [] if output else None
+        selected, attempted = NativeMemoryAnalysis.shortlist(scope, today, records, binding, output_rows=rows)
         if selected is not None:
-            return selected, None
+            return selected, rows or None
         if attempted:
             ranked = _recall_reference(scope, today, records)
             return _analysis_candidates_reference(scope, binding, ranked), None

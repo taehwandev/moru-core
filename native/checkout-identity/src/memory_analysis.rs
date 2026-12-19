@@ -46,7 +46,12 @@ impl MemoryAnalysis {
 
     fn shortlist(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
-        if object.len() != 5 {
+        let output = match object.get("output") {
+            None => false,
+            Some(Value::Bool(true)) => true,
+            _ => return None,
+        };
+        if object.len() != 5 + usize::from(output) {
             return None;
         }
         let binding = object.get("binding")?;
@@ -55,6 +60,7 @@ impl MemoryAnalysis {
         let mut recall = payload.clone();
         let fields = recall.as_object_mut()?;
         fields.remove("binding");
+        fields.remove("output");
         fields.insert("context".to_owned(), json!(""));
         let selected = MemoryRecall::evaluate("recall", &recall)?;
         let indices = selected.get("indices")?.as_array()?;
@@ -77,7 +83,22 @@ impl MemoryAnalysis {
         for index in candidates.get("indices")?.as_array()? {
             result.push(indices.get(usize::try_from(index.as_u64()?).ok()?)?.clone());
         }
-        Some(json!({"indices":result}))
+        let mut packet = json!({"indices":result});
+        if output && !result.is_empty() {
+            let selected = result
+                .iter()
+                .map(|i| records.get(usize::try_from(i.as_u64()?).ok()?))
+                .collect::<Option<Vec<_>>>()?;
+            if let Some(mut projection) = Self::output(&json!({
+                "unicode":object.get("unicode")?, "records":selected
+            })) {
+                packet["rows"] = projection.get_mut("rows")?.take();
+                if serde_json::to_vec(&packet).ok()?.len() + 64 > 1024 * 1024 {
+                    packet.as_object_mut()?.remove("rows");
+                }
+            }
+        }
+        Some(packet)
     }
 
     fn binding(payload: &Value) -> Option<Value> {
