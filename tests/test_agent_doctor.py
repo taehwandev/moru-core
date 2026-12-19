@@ -118,7 +118,8 @@ class AgentDoctorTests(unittest.TestCase):
         manifest = self.project / "package.json"
         with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
             baseline = doctor._permission_count(self.project)
-            for scripts, size in ((["z", "z", "한"], 34), ("한a한", 34), ([], 18)):
+            for scripts, size in ((["z", "z", "한"], 34), ("한a한", 34), ([], 18),
+                                  (["test"] * 4096, 26), ("🙂한🙂", 34)):
                 manifest.write_bytes(b"{\r\n" + json.dumps({"scripts": scripts}).encode()[1:-1] + b"\r}")
                 self.assertEqual(baseline + size, doctor._permission_count(self.project))
             manifest.write_text('{"scripts":null}')

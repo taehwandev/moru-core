@@ -22,12 +22,7 @@ impl DoctorPermissionCount {
 
     pub(super) fn from_markers(project: &Path, markers: DoctorProject) -> Option<usize> {
         // An empty manifest still contributes the install commands.
-        let mut scripts = None;
-        DoctorNodeManifests::script_groups(project, markers.entries, |names| {
-            scripts
-                .get_or_insert_with(HashSet::<String>::new)
-                .extend(names);
-        })?;
+        let scripts = DoctorNodeManifests::unique_scripts(project, markers.entries)?;
 
         // Each build command has an exact and wildcard form. Python projects
         // also get one edit entry, even when they have no packaging manifest.

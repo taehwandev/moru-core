@@ -5,10 +5,11 @@
 //! verification: root and immediate children, script order and reference fallback.
 use crate::{
     atomic_sibling::AtomicSibling,
-    python_json::{InputDiagnostic, PythonJson, Value as Source},
+    python_json::{InputDiagnostic, Object, PythonJson, Value as Source},
 };
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     fs,
     io::{ErrorKind, Read},
     path::Path,
@@ -25,31 +26,73 @@ impl DoctorNodeManifests {
     pub(super) fn inspect(payload: &Value) -> Option<Value> {
         let project = super::doctor_project::DoctorProject::project(payload)?;
         let mut groups = Vec::new();
-        Self::scan(project, false, fs::read_dir(project).ok()?, |names| {
-            groups.push(Value::Array(names.into_iter().map(Value::String).collect()));
+        Self::scan(project, fs::read_dir(project).ok()?, |scripts| {
+            let names = match scripts {
+                Some(Source::Object(map)) => map
+                    .iter()
+                    .map(|(key, _)| Value::String(key.clone()))
+                    .collect(),
+                None => Vec::new(),
+                _ => return None,
+            };
+            groups.push(Value::Array(names));
+            Some(())
         })?;
         let mut reply = json!({});
         reply["scripts"] = Value::Array(groups);
         Some(reply)
     }
 
-    pub(super) fn script_groups(
+    pub(super) fn unique_scripts(
         project: &Path,
         entries: Vec<fs::DirEntry>,
-        accept: impl FnMut(Vec<String>),
-    ) -> Option<()> {
-        Self::scan(project, true, entries.into_iter().map(Ok), accept)
+    ) -> Option<Option<HashSet<String>>> {
+        // Absence and an empty manifest have different installation permissions.
+        let mut names = None;
+        Self::scan(project, entries.into_iter().map(Ok), |scripts| {
+            Self::collect_names(scripts, names.get_or_insert_with(HashSet::new))
+        })?;
+        Some(names)
+    }
+
+    fn collect_names(scripts: Option<&Source>, names: &mut HashSet<String>) -> Option<()> {
+        let mut insert = |name: &str| {
+            if !names.contains(name) {
+                names.insert(name.to_owned());
+            }
+        };
+        match scripts {
+            Some(Source::Object(map)) => {
+                for (key, _) in map.iter() {
+                    insert(key);
+                }
+            }
+            // Legacy sequences are accepted for counts only.
+            Some(Source::Array(items)) if items.len() <= MAX_ENTRIES => {
+                for item in items {
+                    insert(item.as_str()?);
+                }
+            }
+            Some(Source::String(text)) if text.len() <= MAX_ENTRIES => {
+                let mut buffer = [0; 4];
+                for ch in text.chars() {
+                    insert(ch.encode_utf8(&mut buffer));
+                }
+            }
+            None => {}
+            _ => return None,
+        }
+        Some(())
     }
 
     fn scan(
         project: &Path,
-        count_only: bool,
         entries: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
-        mut accept: impl FnMut(Vec<String>),
+        mut accept: impl FnMut(Option<&Source>) -> Option<()>,
     ) -> Option<()> {
         let mut remaining = MAX_TOTAL;
-        if let Some(names) = Self::read(project, &mut remaining, count_only)? {
-            accept(names);
+        if let Some(names) = Self::read(project, &mut remaining)? {
+            accept(names.get("scripts"))?;
         }
         for (index, entry) in entries.enumerate() {
             if index == MAX_ENTRIES {
@@ -65,15 +108,15 @@ impl DoctorNodeManifests {
                 return None;
             }
             if kind.is_dir() {
-                if let Some(names) = Self::read(&entry.path(), &mut remaining, count_only)? {
-                    accept(names);
+                if let Some(names) = Self::read(&entry.path(), &mut remaining)? {
+                    accept(names.get("scripts"))?;
                 }
             }
         }
         Some(())
     }
 
-    fn read(parent: &Path, remaining: &mut u64, count_only: bool) -> Option<Option<Vec<String>>> {
+    fn read(parent: &Path, remaining: &mut u64) -> Option<Option<Object>> {
         match fs::symlink_metadata(parent.join("package.json")) {
             Ok(metadata) if metadata.is_dir() => return Some(None),
             Ok(metadata) if metadata.is_file() => {}
@@ -105,23 +148,23 @@ impl DoctorNodeManifests {
             Err(InputDiagnostic::Syntax(_)) => return Some(None),
             _ => return None,
         };
-        match object.get("scripts") {
-            Some(Source::Object(scripts)) => {
-                Some(Some(scripts.iter().map(|(name, _)| name.clone()).collect()))
-            }
-            // Python iterates legacy sequences when expanding permissions.
-            // Never publish their values through the script-name probe.
-            Some(Source::Array(names)) if count_only && names.len() <= MAX_ENTRIES => Some(Some(
-                names
-                    .iter()
-                    .map(|v| Some(v.as_str()?.to_owned()))
-                    .collect::<Option<Vec<_>>>()?,
-            )),
-            Some(Source::String(text)) if count_only && text.len() <= MAX_ENTRIES => {
-                Some(Some(text.chars().map(|ch| ch.to_string()).collect()))
-            }
-            None => Some(Some(Vec::new())),
-            _ => None,
-        }
+        Some(Some(object))
+    }
+}
+
+#[test]
+fn count_deduplicates_across_shapes_and_declines_invalid_sequences() {
+    let mut names = HashSet::new();
+    for text in [r#"{"test":null}"#, r#"["test","한","한"]"#, r#""한한🙂""#] {
+        let value = PythonJson::parse(text).unwrap();
+        DoctorNodeManifests::collect_names(Some(&value), &mut names).unwrap();
+    }
+    assert_eq!(
+        names,
+        HashSet::from(["test".to_owned(), "한".to_owned(), "🙂".to_owned()])
+    );
+    for text in ["null", "[false]"] {
+        let value = PythonJson::parse(text).unwrap();
+        assert!(DoctorNodeManifests::collect_names(Some(&value), &mut names).is_none());
     }
 }
