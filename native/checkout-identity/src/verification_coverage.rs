@@ -114,17 +114,16 @@ impl VerificationCoverage {
         Self::coverage(payload, facts[start..].iter())
     }
 
-    fn pending_plan(payload: &Value, covered: &[(&str, &str)]) -> Option<Value> {
+    fn pending_plan(
+        payload: &Value,
+        selectors: &[&str],
+        positions: &HashMap<&str, usize>,
+    ) -> Option<Value> {
         let batch = payload.get("batch")?;
-        let mut request = json!({
-            "selectors": payload.get("selectors")?,
-            "covered": covered.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
-            "commands": batch.get("commands")?,
-        });
-        if let Some(advice) = batch.get("advice") {
-            request["advice"] = advice.clone();
-        }
-        super::active_verify_batch::plan(&request)
+        batch.get("commands")?;
+        super::active_verify_batch::pending::plan(batch, selectors, |label| {
+            positions.contains_key(label)
+        })
     }
 
     fn coverage<'a>(payload: &'a Value, facts: impl Iterator<Item = &'a Value>) -> Option<Value> {
@@ -172,7 +171,7 @@ impl VerificationCoverage {
             }
         }
         let mut result = json!({"coverage": covered});
-        if let Some(plan) = Self::pending_plan(payload, &covered) {
+        if let Some(plan) = Self::pending_plan(payload, &selectors, &positions) {
             result["batch"] = plan;
         }
         if payload.get("include_verdict") == Some(&Value::Bool(true)) {
@@ -371,6 +370,23 @@ mod tests {
             "successful": !pending, "passed_ids": [selector], "passed_selectors": [],
             "ids_complete": false, "failed_ids": [],
         })
+    }
+
+    #[test]
+    fn indexed_plan_matches_standalone_after_removal_and_duplicate_selection() {
+        let mut payload = json!({"selectors":["a","b","a","c"], "test_directory":"tests",
+            "facts":[observation("3","a",true),observation("2","b",false),observation("1","a",false)],
+            "batch":{"commands":["keep"]}});
+        let standalone = super::super::active_verify_batch::plan(&json!({
+            "selectors":payload["selectors"], "covered":["b"], "commands":["keep"]}))
+        .unwrap();
+        let result = VerificationCoverage::selection(&payload).unwrap();
+        assert_eq!(result["batch"], standalone);
+        assert_eq!(result["batch"]["next"], json!(["a", "a", "c"]));
+        payload["batch"]["commands"] = json!([false]);
+        let declined = VerificationCoverage::selection(&payload).unwrap();
+        assert!(declined.get("batch").is_none());
+        assert_eq!(declined["coverage"], result["coverage"]);
     }
 
     #[test]

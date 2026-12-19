@@ -191,7 +191,8 @@ class AgentNextVerificationTests(unittest.TestCase):
                             pending=False, inputs_sha256="x", pattern="t0")
             start = dict(terminal, successful=False, pending=True, failed_ids=[], ids_complete=False)
             reader.return_value.history.return_value = [terminal, start]
-            for response in (advice, dict(advice, verify_command="wrong"), dict(advice, suggested_commands=[])):
+            for response in (advice, dict(advice, verify_command="wrong"), dict(advice, suggested_commands=[]),
+                             dict(advice, suggested_commands=[command, "keep"])):
                 probe.reset_mock()
                 probe.return_value = dict(coverage=[["t0", "a" * 32]], batch=dict(plan, advice=response))
                 state = dict(test_selectors=selectors, omissions=[], suggested_commands=["keep"])
