@@ -210,3 +210,33 @@ fn store_context_keeps_budgets_and_declines_source_checks() {
     input["records"][0]["source_files"] = json!([{"path":"a"}]);
     assert!(listing("store-context", input).is_none());
 }
+
+#[test]
+fn whitespace_listing_checks_fields_and_keeps_scope_date_and_duplicate_order() {
+    let mut general = row("a", "global");
+    general["scope"] = json!("all");
+    let mut earlier = row("z", "earlier");
+    earlier["review_on"] = json!("2026-12-01");
+    let mut input = query(
+        json!([general, row("b", "first"), earlier, row("b", "second")]),
+        " \u{1c}\u{3000}",
+    );
+    input.as_object_mut().unwrap().remove("render");
+    input["raw"] = json!(true);
+    let result = listing("store-recall", input.clone()).unwrap();
+    let bodies: Vec<_> = result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(bodies, ["earlier", "first", "second", "global"]);
+    input["context"] = json!("!!!");
+    assert_eq!(
+        listing("store-recall", input.clone()),
+        Some(json!({"items":[]}))
+    );
+    input["context"] = json!("");
+    input["records"][1]["source_files"] = json!([{"path":false}]);
+    assert!(listing("store-recall", input).is_none());
+}
