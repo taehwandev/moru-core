@@ -345,6 +345,20 @@ class OfflineProbeCallerTests(unittest.TestCase):
                                [], [], [], [], [{"reaches": None, "invisible": True}]],
                 })
 
+    def test_compact_pointers_hide_values_and_reject_missing_or_invented_blockers(self):
+        points = [{"reaches": 0}, {}, {"reaches": [], "invisible": "private", "x": 1, "y": 2},
+                  {"reaches": "false", "invisible": {"private": True}}]
+        evidence = {"inputProbes": {"primary": points}}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.invisible_blockers(evidence)
+        self.assertEqual(len(expected), 1)
+        for indices in ([2], [], [3], [1, 2], [True], None):
+            reply = {"indices": [indices, [], [], [], [], []]}
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as send):
+                self.assertEqual(verify.invisible_blockers(evidence), expected)
+                self.assertEqual(send.call_args.args[-1]["groups"], ["0123", "", "", "", "", ""])
+
     def test_sparse_pointer_points_preserve_missing_and_null(self):
         points = [{}, {"invisible": True}, {"reaches": None, "invisible": True, "x": 0, "y": 1},
                   {"reaches": False}]
@@ -352,7 +366,8 @@ class OfflineProbeCallerTests(unittest.TestCase):
         with patch.object(verify_evidence.NativeProbe, "available", return_value=False):
             expected = verify.invisible_blockers(evidence)
         self.assertEqual(len(expected), 1)
-        for reply in (None, {"indices": [[2], [], [], [], [], []]}, {"indices": [[False], [], [], [], [], []]}):
+        for reply in (None, {"indices": [[2], [], [], [], [], []]}, {"indices": [[False], [], [], [], [], []]},
+                      {"indices": [[], [], [], [], [], []]}, {"indices": [[1], [], [], [], [], []]}):
             with (patch.object(verify_evidence.NativeProbe, "available", return_value=True),
                   patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
                 self.assertEqual(verify.invisible_blockers(evidence), expected)

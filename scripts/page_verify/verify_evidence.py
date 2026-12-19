@@ -441,18 +441,37 @@ def _native_occluded_indices(groups) -> list[list[int]] | None:
         type(entries) is list and all(type(point) is dict for point in entries) for _, _, entries in groups
     ):
         return None
-    native = NativeProbe.request("--completion-probe", "page-verify-pointer-occlusion", {
-        "groups": [[{key: point[key] for key in ("reaches", "invisible") if key in point}
-                    for point in entries] for _, _, entries in groups],
-    })
+    count = sum(len(entries) for _, _, entries in groups)
+    if count > 16_384:
+        return None
+    compact = count > 256 or any(
+        type(point.get(key)) not in (bool, type(None))
+        for _, _, entries in groups for point in entries for key in ("reaches", "invisible"))
+    if compact:
+        if any(type(point.get(key)) not in (bool, int, float, str, list, dict, type(None))
+               for _, _, entries in groups for point in entries for key in ("reaches", "invisible")):
+            return None
+        # Keep truthy strings and containers local. A missing reach defaults to true.
+        wire = ["".join("0123"[bool(p.get("reaches", True)) + 2 * bool(p.get("invisible"))]
+                        for p in entries) for _, _, entries in groups]
+    else:
+        wire = [[{key: point[key] for key in ("reaches", "invisible") if key in point}
+                 for point in entries] for _, _, entries in groups]
+    native = NativeProbe.request("--completion-probe", "page-verify-pointer-occlusion", {"groups": wire})
     if not isinstance(native, dict) or set(native) != {"indices"}:
         return None
     indices = native["indices"]
     if type(indices) is not list or len(indices) != len(groups):
         return None
-    for found, (_, _, entries) in zip(indices, groups):
+    for found, encoded, (_, _, entries) in zip(indices, wire, groups):
         if (type(found) is not list or not all(type(index) is int and 0 <= index < len(entries) for index in found)
                 or found != sorted(set(found))):
+            return None
+        # An incomplete reply could otherwise hide a blocker and permit judging.
+        if compact:
+            if len(found) != encoded.count("2") or any(encoded[i] != "2" for i in found):
+                return None
+        elif found != [i for i, p in enumerate(encoded) if not p.get("reaches", True) and p.get("invisible")]:
             return None
     return indices
 

@@ -10,7 +10,19 @@ pub(super) fn indices(groups: &[Value]) -> Option<Value> {
         return None;
     }
     let mut matches = Vec::new();
+    let compact = groups.first()?.is_string();
+    let mut remaining = 16_384usize;
     for group in groups {
+        if compact {
+            // Low bit is reachability (true by default), high bit is invisibility.
+            let masks = group.as_str()?;
+            remaining = remaining.checked_sub(masks.len())?;
+            if !masks.bytes().all(|b| matches!(b, b'0'..=b'3')) {
+                return None;
+            }
+            matches.push(masks.match_indices('2').map(|(i, _)| i).collect::<Vec<_>>());
+            continue;
+        }
         let mut found = Vec::new();
         for (index, point) in group.as_array()?.iter().enumerate() {
             let row = point.as_object()?;
@@ -36,6 +48,19 @@ fn truth(value: &Value) -> Option<bool> {
         Value::Null => Some(false),
         Value::Bool(value) => Some(*value),
         _ => None,
+    }
+}
+
+#[test]
+fn compact_probe_groups_reject_mixed_shapes_and_unknown_bits() {
+    let mut groups = json!(["01232", "", "2", "", "", "02"]);
+    assert_eq!(
+        indices(groups.as_array().unwrap()),
+        Some(json!({"indices":[[2,4],[],[0],[],[],[1]]}))
+    );
+    for bad in [json!("4"), json!("٢"), json!([]), json!("1".repeat(16384))] {
+        groups[1] = bad;
+        assert_eq!(indices(groups.as_array().unwrap()), None);
     }
 }
 
