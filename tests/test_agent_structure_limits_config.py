@@ -269,6 +269,19 @@ class RepoStructureLimitsConfigTests(unittest.TestCase):
 
 
 class AssetAndOptInExclusionTests(unittest.TestCase):
+    def test_count_batch_keeps_empty_and_code_and_declines_invalid_flags(self):
+        lines = ["", " M src/app.js", "?? model.glb", " M tools/blender/run.py"]
+        cfg = {"limits": {"max_changed_paths": 9}, "exclude_paths": ["**"], "exclude_blender_scripts": True}
+        with patch("agent_review_hook.load_structure_limits_config", return_value=(cfg, [])), patch(
+            "agent_review_structure_policy.NativeProbe.available", return_value=True
+        ), patch("agent_review_structure_policy.NativeProbe.request") as probe:
+            for flags in ([True] * 4, [True], [True, True, 1, True], None):
+                probe.side_effect = [None, {"excluded": flags}]
+                self.assertEqual((2, 2, 9), _countable_changed_path_count(ROOT, lines))
+                payload = probe.call_args.args[2]
+                self.assertEqual(["", "src/app.js", "model.glb", "tools/blender/run.py"], payload["exclude_check_paths"])
+                self.assertTrue(payload["exclude_blender_scripts"])
+
     def test_i5_no_hardcoded_creative_or_blender_exclusions_and_code_exts_never_excluded(self) -> None:
         # Without opt-in config, creative dir names and blender scripts are NOT excluded/relaxed.
         for path in (

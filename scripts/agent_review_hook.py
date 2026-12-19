@@ -34,7 +34,8 @@ from agent_review_structure import (
     is_excluded_asset_or_build_script,
     structure_review,
 )
-from agent_structure_rule_config import load_structure_limits_config
+from agent_review_structure_policy import classify_review_paths_batch
+from agent_structure_rule_config import STRUCTURE_CODE_EXTENSIONS, load_structure_limits_config
 from agent_repair_ledger import failure_signature, record_failure_checkpoints
 from agent_required_doc_reuse import record_doc_takeaway
 from agent_review_subjects import (  # noqa: F401
@@ -143,15 +144,25 @@ def _countable_changed_path_count(
     exclude_paths = cfg["exclude_paths"]
     exclude_blender = bool(cfg.get("exclude_blender_scripts", False))
     repo_max_paths = cfg["limits"].get("max_changed_paths")
-    countable = 0
+    paths = _status_line_paths(status_lines)
+    batch = classify_review_paths_batch(
+        exclude_check_paths=paths, exclude_paths=exclude_paths,
+        exclude_blender_scripts=exclude_blender,
+    ) if paths and len(paths) <= 4096 else None
     excluded = 0
-    for path in _status_line_paths(status_lines):
-        if path and is_excluded_asset_or_build_script(
-            path, exclude_paths, exclude_blender_scripts=exclude_blender
-        ):
+    for index, path in enumerate(paths):
+        if not path:
+            continue
+        if batch is not None:
+            if not batch["excluded"][index]:
+                continue
+            # A stale probe must never hide source files without a local opt-in.
+            if Path(path).suffix.lower() not in STRUCTURE_CODE_EXTENSIONS:
+                excluded += 1
+                continue
+        if is_excluded_asset_or_build_script(path, exclude_paths, exclude_blender_scripts=exclude_blender):
             excluded += 1
-        else:
-            countable += 1
+    countable = len(paths) - excluded
     return countable, excluded, repo_max_paths if isinstance(repo_max_paths, int) else None
 
 
