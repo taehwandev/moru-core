@@ -251,6 +251,10 @@ def floor_results(items: list[dict], evidence: dict) -> list[dict]:
         native = native_rows("page-verify-floor-results", _floor_payload(items, evidence, steps, errors, blockers))
         if native is not None:
             return native
+    return _floor_reference(items, evidence, steps, errors, blockers)
+
+
+def _floor_reference(items, evidence, steps, errors, blockers):
     failing = []
     if errors and steps:
         for item in items:

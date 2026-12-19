@@ -31,6 +31,22 @@ class PageOutputBatchTests(unittest.TestCase):
                     blockers.assert_called_once()
                     self.assertEqual(1, send.call_count)
 
+    def test_floor_does_not_hide_observed_failure_or_allow_judging(self):
+        cases = [
+            ("loads-clean", {"steps": [{"label": "first"}], "consoleErrors": ["broken"]}),
+            ("action-responds", {"steps": [{"label": "a"}, {"label": "b"}],
+                                 "primaryAction": True, "secondaryControls": []}),
+        ]
+        for key, evidence in cases:
+            items = [{"id": key}]
+            hidden = [{**items[0], "verdict": "fail", "basis": "unchecked", "reason": "ignored"}]
+            for rows in ([], hidden):
+                with patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                                  {"rows": rows} if op == "page-verify-output" else None):
+                    result = verify._judged_floor(items, evidence)
+                    self.assertEqual("contradicted", result[0]["basis"])
+                    self.assertEqual("fail", result[0]["verdict"])
+
     def test_unchecked_round_skips_later_probes_when_complete(self):
         items = [{"id": "a"}, {"id": "b"}]
         failures = [{"id": "a", "verdict": "fail", "reason": why} for why in ("first", "last")]

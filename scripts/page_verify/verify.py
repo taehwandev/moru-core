@@ -37,7 +37,7 @@ from verify_backend import (  # noqa: E402,F401
     require_backend, require_paid_calls)
 from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ensure_menu_items  # noqa: E402,F401
 from verify_evidence import (  # noqa: E402,F401
-    _floor_payload, can_observe, find_dist, floor_results, invisible_blockers, native_basic_round, native_flags, native_projection,
+    _floor_payload, _floor_reference, can_observe, find_dist, floor_results, invisible_blockers, native_basic_round, native_flags, native_projection,
     native_finalized, native_rows, native_verdict_fields, observe, observe_mobile, observe_with_mobile,
     project_fingerprint, settle_input_items)
 from verify_judging import (  # noqa: E402,F401
@@ -280,12 +280,23 @@ def verify_project(project: Path, request: str, out: Path, *, viewport: str = "d
     return items, results
 
 
-def _valid_skipped_rows(items, rows):
-    return bool(rows) and len(rows) == len(items) and all(
-        row.get("id") == item["id"] and row.get("verdict") in ("pass", "fail")
-        and type(row.get("reason")) is str and (row["verdict"] == "fail" or item["id"] == "input-reaches-controls")
-        for row, item in zip(rows, items)
-    )
+def _valid_skipped_rows(items, rows, failing):
+    if not rows or not failing or len(rows) != len(items):
+        return False
+    failures = {row["id"] for row in failing}
+    for item, row in zip(items, rows):
+        key = item["id"]
+        if row.get("id") != key or type(row.get("reason")) is not str:
+            return False
+        if key in failures:
+            if row.get("verdict") != "fail" or row.get("basis") != "contradicted":
+                return False
+        elif key == "input-reaches-controls":
+            if row.get("verdict") not in ("pass", "fail"):
+                return False
+        elif row.get("verdict") != "fail" or row.get("basis") != "unchecked":
+            return False
+    return True
 
 
 def _judged_floor(items, evidence):
@@ -293,13 +304,18 @@ def _judged_floor(items, evidence):
     steps, errors = evidence.get("steps", []), evidence.get("consoleErrors", [])
     if (0 < len(items) <= 128 and type(steps) is list and len(steps) <= 1024
             and type(errors) is list and NativeProbe.available()):
+        blockers = invisible_blockers(evidence)
         rows = native_rows("page-verify-output", {
             "mode": "floor", "probed": bool(evidence.get("inputProbes")),
-            "floor": _floor_payload(items, evidence, steps, errors, invisible_blockers(evidence)),
+            "floor": _floor_payload(items, evidence, steps, errors, blockers),
         })
-        if rows == [] or _valid_skipped_rows(items, rows):
+        if rows == [] and not blockers and not errors and not evidence.get("primaryAction"):
+            return []
+        failing = _floor_reference(items, evidence, steps, errors, blockers)
+        if _valid_skipped_rows(items, rows, failing):
             return rows
-    failing = floor_results(items, evidence)
+    else:
+        failing = floor_results(items, evidence)
     return _skipped_round(items, failing, evidence) if failing else []
 
 
@@ -310,7 +326,7 @@ def _skipped_round(items: list[dict], failing: list[dict], evidence: dict) -> li
             "mode": "skipped", "items": items, "failures": failing,
             "invisible_blockers": invisible_blockers(evidence), "probed": bool(evidence.get("inputProbes")),
         })
-        if _valid_skipped_rows(items, rows):
+        if _valid_skipped_rows(items, rows, failing):
             return rows
     by_id = {r["id"]: r for r in failing}
     return finalize([by_id.get(i["id"]) or {**i, "verdict": "fail", "basis": "unchecked",
