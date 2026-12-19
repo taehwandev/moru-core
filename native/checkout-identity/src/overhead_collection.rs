@@ -1,8 +1,9 @@
-//! owner: OverheadCollection; allowed imports: guarded reader/session tally, clock, std/JSON;
+//! owner: OverheadCollection; allowed imports: guarded reader/session tally, aggregate projection, clock, std/JSON;
 //! forbidden imports: writes, providers, shell execution; callers/tests: report construction;
 //! verification: glob order, hidden/excluded files, subagents and pre-filter shared counters.
 use crate::{
-    overhead_cli::OverheadCli, overhead_clock::OverheadClock, overhead_process::OverheadProcess,
+    overhead_aggregate::OverheadAggregate, overhead_cli::OverheadCli,
+    overhead_clock::OverheadClock, overhead_process::OverheadProcess,
     overhead_session::OverheadSession, text::Text,
 };
 use serde_json::{json, Value};
@@ -16,7 +17,7 @@ use std::{
 };
 
 pub(crate) struct OverheadCollection {
-    pub(crate) sessions: Vec<Value>,
+    pub(crate) sessions: Vec<crate::python_json::Value>,
     pub(crate) shared: Value,
 }
 impl OverheadCollection {
@@ -69,7 +70,9 @@ impl OverheadCollection {
             let measured = OverheadSession::measure(path.to_str()?, &text, roots, &window)?;
             result.merge(&measured["shared"])?;
             if measured["row"]["assistant_turns"].as_i64()? >= args.min_turns {
-                result.sessions.push(measured["row"].clone());
+                result
+                    .sessions
+                    .push(OverheadAggregate::session_fields(&measured["row"])?);
             }
         }
         Some(result)

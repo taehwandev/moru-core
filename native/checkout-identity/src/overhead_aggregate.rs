@@ -25,6 +25,28 @@ impl OverheadAggregate {
         "moru_injected_tokens_est",
         "moru_injected_events",
     ];
+    pub(super) fn session_fields(row: &Json) -> Option<Value> {
+        let mut fields = Object::new();
+        for key in Self::NUMERIC.into_iter().chain(["tok_input"]) {
+            fields.insert(
+                key.into(),
+                Self::exact_integer(i128::from(row[key].as_i64()?)),
+            );
+        }
+        for key in ["tools", "lifecycle_calls"] {
+            let mut counter = Object::new();
+            for (name, count) in row[key].as_object()? {
+                counter.insert(
+                    name.clone(),
+                    Self::exact_integer(i128::from(count.as_i64()?)),
+                );
+            }
+            fields.insert(key.into(), Value::Object(counter));
+        }
+        fields.insert("moru_core".into(), Value::Bool(row["moru_core"].as_bool()?));
+        Some(Value::Object(fields))
+    }
+
     pub(super) fn analyze(payload: &Value) -> Option<Value> {
         let rows = payload["sessions"].as_array()?;
         let mut core = Vec::new();
@@ -266,6 +288,24 @@ impl OverheadAggregate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_projection_keeps_exact_counts_and_excludes_paths() {
+        let mut row = json!({"file":"secret.jsonl", "cwd":"/private", "tools":{"Read":2},
+            "lifecycle_calls":{}, "tok_input":i64::MAX, "moru_core":true});
+        for key in OverheadAggregate::NUMERIC {
+            row[key] = json!(0);
+        }
+        let projected = OverheadAggregate::session_fields(&row).unwrap();
+        assert!(projected.get("file").is_none() && projected.get("cwd").is_none());
+        assert_eq!(
+            PythonJson::string(&projected["tok_input"]),
+            i64::MAX.to_string()
+        );
+        assert_eq!(PythonJson::string(&projected["tools"]["Read"]), "2");
+        row["tools"]["Read"] = json!(true);
+        assert!(OverheadAggregate::session_fields(&row).is_none());
+    }
 
     #[test]
     fn exact_wide_token_fields_do_not_widen_ordinary_counters() {

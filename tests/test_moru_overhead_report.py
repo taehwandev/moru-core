@@ -181,6 +181,15 @@ class OverheadReportTests(unittest.TestCase):
         self.assertIn("| lifecycle (launcher) Bash calls | 1.0 |", text)
         self.assertIn("Sessions: all=1, moru-core=0, other=1", text)
 
+    def test_analysis_session_projection_excludes_paths_and_unrelated_fields(self):
+        row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
+        row.update(tok_input=2**63 - 1, tools={"Read": 2}, lifecycle_calls={}, moru_core=True,
+                   file="secret.jsonl", cwd="/private", project_dir="internal")
+        expected = {key: value for key, value in row.items() if key not in ("file", "cwd", "project_dir")}
+        self.assertEqual([expected], NativeOverheadReport._rows([row], core=True))
+        row["tools"]["Read"] = True
+        self.assertIsNone(NativeOverheadReport._rows([row], core=True))
+
     def test_wide_token_aggregates_require_exact_integer_sums(self):
         wide = 2**53 + 1
         row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)

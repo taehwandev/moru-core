@@ -24,17 +24,15 @@ impl OverheadReport {
             .collect();
         let collection = OverheadCollection::read(args, &roots, clock)?;
         let mut payload = Object::new();
-        payload.insert(
-            "sessions".into(),
-            PythonJson::parse(&json!(collection.sessions).to_string())?,
-        );
+        let count = collection.sessions.len();
+        payload.insert("sessions".into(), ReportValue::Array(collection.sessions));
         payload.insert(
             "hook_latency".into(),
             Self::hook_latency(&collection.shared["hook_latency"])?,
         );
         let analysis = OverheadAggregate::analyze(&ReportValue::Object(payload))?;
         let header = json!({"generated_at":clock.now,"window":{"since":clock.window()[0],"until":clock.window()[1]},
-            "sources":{"transcript_files_in_window":collection.sessions.len(),"include_subagents":args.include_subagents},
+            "sources":{"transcript_files_in_window":count,"include_subagents":args.include_subagents},
             "notes":"tokens sum input, cache read, cache creation and output per unique assistant message; moru_injected_tokens_est is chars/4 of Moru hook context, plain-text hook stdout and Moru PreToolUse denial reasons, an approximation rather than a tokenizer count."});
         let ReportValue::Object(mut result) = PythonJson::parse(&header.to_string())? else {
             return None;
