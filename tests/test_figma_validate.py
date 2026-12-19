@@ -109,6 +109,23 @@ class FigmaValidatorShapeTests(unittest.TestCase):
                                      figma_summary._asset_candidates_with_fallback([icon], {"1:1": icon}))
                     self.assertEqual(1 if inventory == groups else 2, probe.call_count)
 
+    def test_implementation_coverage_projection(self) -> None:
+        from unittest.mock import ANY, patch
+
+        ids = ["", "a", "a", 1]
+        excluded = [{}, None]
+        summary = {"implementationInventory": {"renderedNodeIds": ids, "excludedNodes": excluded}}
+        with patch("figma_coverage.bundle_projection", return_value=None) as probe:
+            baseline = coverage_report(summary)
+            probe.assert_called_once_with("implementation-coverage", [ids, excluded], ANY)
+            layout = baseline["layoutNodes"]
+            self.assertEqual((layout["rendered"], layout["excluded"]), (2, 1))
+            for counts in ([2, 1], [True, 0], [5, 0], [0, 3], [-1, 0], [0]):
+                probe.return_value = counts
+                self.assertEqual(coverage_report(summary), baseline)
+            probe.return_value = [1, 0]
+            self.assertEqual(coverage_report(summary)["layoutNodes"]["rendered"], 1)
+
     def test_non_object_summary_returns_violation_and_safe_coverage(self) -> None:
         self.assertEqual(validate_summary([]), ["summary is not an object"])
         coverage = coverage_report([])

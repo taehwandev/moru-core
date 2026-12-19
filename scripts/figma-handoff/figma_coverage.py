@@ -65,16 +65,18 @@ def coverage_report(summary: Any) -> dict[str, Any]:
             ),
         }
     implementation_inventory = _mapping(root.get("implementationInventory"))
-    rendered_node_ids = {
-        item
-        for item in _sequence(implementation_inventory.get("renderedNodeIds"))
-        if isinstance(item, str)
-    }
-    excluded_nodes = [
-        item
-        for item in _sequence(implementation_inventory.get("excludedNodes"))
-        if isinstance(item, dict)
-    ]
+    ids = _sequence(implementation_inventory.get("renderedNodeIds"))
+    excluded = _sequence(implementation_inventory.get("excludedNodes"))
+    totals = (
+        bundle_projection("implementation-coverage", [ids, excluded], __file__)
+        if ids or excluded else None
+    )
+    if (totals and len(totals) == 2 and all(type(n) is int for n in totals)
+            and 0 <= totals[0] <= len(ids) and 0 <= totals[1] <= len(excluded)):
+        rendered_count, excluded_count = totals
+    else:
+        rendered_count = len({item for item in ids if isinstance(item, str)})
+        excluded_count = sum(isinstance(item, dict) for item in excluded)
 
     layout_keys = ("withRenderedPaints", "withOpacity", "withStrokeWeight",
                    "withRotation", "withRenderBounds", "withConstraints")
@@ -108,8 +110,8 @@ def coverage_report(summary: Any) -> dict[str, Any]:
         },
         "layoutNodes": {
             "total": len(layout_nodes),
-            "rendered": len(rendered_node_ids) if implementation_inventory else len(layout_nodes),
-            "excluded": len(excluded_nodes),
+            "rendered": rendered_count if implementation_inventory else len(layout_nodes),
+            "excluded": excluded_count,
             **layout_counts,
         },
         "colors": len(_sequence(root.get("colors"))),

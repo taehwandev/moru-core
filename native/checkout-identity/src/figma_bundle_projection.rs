@@ -12,6 +12,18 @@ pub(super) fn compute(text: &str) -> Option<String> {
         return None;
     };
     let rows = match kind.as_str()? {
+        "implementation-coverage" => {
+            let [ids, excluded] = data.as_array()?.as_slice() else {
+                return None;
+            };
+            let rendered: HashSet<_> = ids.as_array()?.iter().filter_map(Value::as_str).collect();
+            let omitted = excluded
+                .as_array()?
+                .iter()
+                .filter(|row| row.as_object().is_some())
+                .count();
+            vec![index(rendered.len()), index(omitted)]
+        }
         "layout-coverage" => {
             let [nodes, warnings] = data.as_array()?.as_slice() else {
                 return None;
