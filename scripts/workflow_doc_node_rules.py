@@ -241,7 +241,7 @@ def _probe_raw_document_refs(texts, nodes, markdown_refs):
             if doc not in nodes:
                 continue
             pair = markdown_refs.get((doc, text))
-            if type(pair) is not tuple or len(pair) != 2 or not text.isascii() or len(text) > 8192:
+            if type(pair) is not tuple or len(pair) != 2 or len(text) > 8192:
                 continue
             refs, row = pair
             if type(row) is not list or len(row) != 3 or not _valid_anatomy(text, row[:2]):
@@ -257,7 +257,7 @@ def _probe_raw_document_refs(texts, nodes, markdown_refs):
     while batch := list(islice(admitted, 16)):
         # Full batches amortize the combined probe. Keep small inputs on the legacy protocol.
         if try_batch and len(batch) == 16:
-            indices = [i for i, (doc, text) in enumerate(batch) if doc in nodes and text.isascii()]
+            indices = [i for i, (doc, _) in enumerate(batch) if doc in nodes]
             if indices:
                 combined = _graph_batch(batch, indices)
                 if combined is not None:

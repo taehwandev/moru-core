@@ -242,6 +242,20 @@ class NodeValidationTest(unittest.TestCase):
                 self.assertEqual(expected, self._failures(files))
             self.assertEqual(malformed, "guidance-node-cycles" in calls)
 
+    def test_unicode_graph_rejects_byte_offsets_and_preserves_body_literals(self):
+        import workflow_doc_node_rules as rules
+
+        header = "---\nuse_when: 문서🙂\n---\n"
+        text = header + "`guide.md`"
+        texts = {"node": text, **{str(i): "plain" for i in range(15)}}
+        refs = dict(inline=["guide.md"], relations=[], links=[])
+        rows = [refs] + [dict(inline=[], relations=[], links=[])] * 15
+        for offset in (len(header), len(header.encode())):
+            row = [offset, rules._node_contract(text, None)[1], ["guide.md"]]
+            with patch.object(rules.NativeProbe, "request", side_effect=[dict(rows=rows, nodes=[row]), None]):
+                _, facts = rules._probe_raw_document_refs(texts, {"node"}, {})
+            self.assertEqual(facts, {"node": row} if offset == len(header) else {})
+
     def test_unicode_batch_uses_character_offsets_and_rejects_byte_offsets(self):
         import workflow_doc_node_rules as rules
 

@@ -31,13 +31,21 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
         selected.push(texts.get(index)?.as_str()?);
         next = index + 1;
     }
-    let anatomy = node_anatomy_batch::validate(&json!({"nodes":selected}))?;
+    let anatomy = node_anatomy_batch::validate(&json!({"nodes":selected,"unicode":true}))?;
     let refs = super::text_rows(input)?;
     let mut nodes = Vec::new();
     for (text, facts) in selected.iter().zip(anatomy["rows"].as_array()?) {
-        // Anatomy admits only ASCII nodes, so the Python body offset is a byte offset too.
         let start = usize::try_from(facts[0].as_u64()?).ok()?;
-        let literals: Vec<_> = super::inline_refs(text.get(start..)?)
+        // Preserve Python character offsets on the wire. Slice Rust strings at UTF-8 boundaries.
+        let byte = if start == 0 || text.is_ascii() {
+            start
+        } else {
+            text.char_indices()
+                .map(|(index, _)| index)
+                .chain(std::iter::once(text.len()))
+                .nth(start)?
+        };
+        let literals: Vec<_> = super::inline_refs(text.get(byte..)?)
             .into_iter()
             .filter(|raw| !raw.contains('<') && !raw.contains('*'))
             .collect();
@@ -153,9 +161,13 @@ mod tests {
     }
 
     #[test]
-    fn non_ascii_node_declines_without_losing_ordinary_document_support() {
+    fn unicode_headers_keep_body_literals_and_character_offsets() {
         assert!(batch(json!(["문서", "node"]), json!([1])).is_some());
-        assert!(batch(json!(["문서", "node"]), json!([0, 1])).is_none());
+        let header = "---\nuse_when: 문서🙂 `ignored.md`\n---\n";
+        let row = node(&format!("{header}`guide.md`"));
+        assert_eq!(row[0], header.chars().count());
+        assert_eq!(row[2], json!(["guide.md"]));
+        assert_eq!(node(header)[2], json!([]));
     }
 
     #[test]
