@@ -531,7 +531,8 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 {"verdict": "fail", "basis": "unverified", "reason": "missing evidence"},
                 {"verdict": "fail", "basis": "unverified", "reason": expected},
                 {"verdict": "fail", "basis": "unverified", "reason": "observer failed: later"}]
-        for reply in ({"reason": expected}, None, {"reason": False}, {"reason": expected, "extra": 1}):
+        for reply in ({"reason": expected}, None, {"reason": False}, {"reason": expected, "extra": 1},
+                      {"reason": ""}, {"reason": "observer failed: later"}):
             with (self.subTest(reply=reply),
                   patch.object(verify_evidence.NativeProbe, "available", return_value=True),
                   patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
@@ -798,6 +799,20 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         "citations": ["initial", "never captured", None],
                     }),
                 ])
+
+    def test_large_blocking_rounds_share_classes_and_keep_mixed_reasons_local(self):
+        first = dict(verdict="fail", basis="private", reason=23)
+        second = dict(verdict="fail", basis="unverified", reason="observer failed: first")
+        rows = [first, second, dict(verdict="pass"), dict(verdict="fail", basis="unchecked")] * 1024
+        with patch.object(verify.NativeProbe, "available", return_value=True):
+            for flags in ([True, False, False, False], [False] * 4, [True] * 4):
+                with patch.object(verify.NativeProbe, "request", return_value={"flags": flags}) as send:
+                    self.assertEqual(verify.blocking_failures(rows), [first] * 1024)
+                    self.assertEqual(len(send.call_args.args[-1]["results"]), 4)
+                    self.assertNotIn("private", str(send.call_args))
+            with patch.object(verify.NativeProbe, "request", return_value={"index": 1}) as send:
+                self.assertEqual(verify.observer_error_reason(rows[:2]), second["reason"])
+                self.assertEqual(send.call_args.args[-1], {"signals": [[True, False, False], [True]*3]})
 
     def test_blocking_flags_keep_original_rows_and_ignore_unverified_checks(self):
         rows = [{"id": "visible", "verdict": "fail"},

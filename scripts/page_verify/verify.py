@@ -81,11 +81,24 @@ def judge_any(items: list[dict], evidence_dir: Path, source: str = "") -> list[d
 def blocking_failures(results: list[dict]) -> list[dict]:
     """Failures contradicted by observed evidence (excludes unverified/unchecked items)."""
 
-    if results and NativeProbe.available():
-        flags = native_flags("page-verify-blocking-flags", {
-            "results": [{"verdict": row.get("verdict"), "basis": row.get("basis")} for row in results],
-        }, len(results))
-        if flags is not None:
+    if 0 < len(results) <= 4096 and NativeProbe.available():
+        positions = None
+        if len(results) > 1024:
+            # Only three basis classes affect blocking. Never send arbitrary
+            # labels or reasons when a few repeated classes cover the round.
+            classes = {}
+            positions = []
+            for row in results:
+                fail = row.get("verdict") == "fail"
+                basis = row.get("basis") if fail and row.get("basis") in {"unverified", "unchecked"} else None
+                positions.append(classes.setdefault((fail, basis), len(classes)))
+            rows = [{"verdict": "fail" if fail else "pass", "basis": basis} for fail, basis in classes]
+        else:
+            rows = [{"verdict": row.get("verdict"), "basis": row.get("basis")} for row in results]
+        flags = native_flags("page-verify-blocking-flags", {"results": rows}, len(rows))
+        if flags is not None and all(flag == _blocks_feedback(row) for row, flag in zip(rows, flags)):
+            if positions is not None:
+                return [row for row, i in zip(results, positions) if flags[i]]
             return [row for row, blocking in zip(results, flags) if blocking]
     return [row for row in results if _blocks_feedback(row)]
 
@@ -127,10 +140,11 @@ def observer_error_reason(results: list[dict]) -> str:
 
     available = 0 < len(results) <= 4096 and NativeProbe.available()
     if (available
-            and all(type(row.get("reason")) in (str, type(None)) for row in results)
-            and sum(len(row.get("reason") or "") for row in results) > 16_384):
+            and all(type(row.get("reason")) in (str, int, float, bool, type(None)) for row in results)
+            and (len(results) > 1024 or any(type(row.get("reason")) not in (str, type(None)) for row in results)
+                 or sum(len(row.get("reason") or "") for row in results) > 16_384)):
         signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified",
-                    "observer failed:" in (row.get("reason") or "")] for row in results]
+                    type(row.get("reason")) is str and "observer failed:" in row["reason"]] for row in results]
         native = NativeProbe.request("--completion-probe", "page-verify-observer-error", {"signals": signals})
         if type(native) is dict and set(native) == {"index"}:
             index = native["index"]
@@ -143,7 +157,11 @@ def observer_error_reason(results: list[dict]) -> str:
             "results": [{key: row.get(key) for key in ("verdict", "basis", "reason")} for row in results],
         })
         if isinstance(native, dict) and set(native) == {"reason"} and type(native["reason"]) is str:
-            return native["reason"]
+            candidate = native["reason"]
+            eligible = (r.get("reason") for r in results if r.get("verdict") == "fail"
+                        and r.get("basis") == "unverified")
+            if candidate == next((v for v in eligible if "observer failed:" in str(v or "")), ""):
+                return candidate
     for r in results:
         if r.get("verdict") == "fail" and r.get("basis") == "unverified":
             reason = str(r.get("reason") or "")
