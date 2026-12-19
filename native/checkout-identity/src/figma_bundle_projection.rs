@@ -32,15 +32,19 @@ pub(super) fn compute(text: &str) -> Option<String> {
         "unique-nodes" => node_indices(data, false)?,
         "visible-nodes" => node_indices(data, true)?,
         "screen-rows" => screens(data)?,
-        "flow-links" => {
+        mode @ ("flow-links" | "prototype-links") => {
             let [interactions, edges, names, rendered] = data.as_array()?.as_slice() else {
                 return None;
             };
             let names = names.as_object()?;
             vec![
-                link_rows(interactions, names, None)
-                    .map(Value::Array)
-                    .unwrap_or(Value::Null),
+                if mode == "prototype-links" {
+                    super::super::prototype_interactions::links::resolve(interactions, names)
+                } else {
+                    link_rows(interactions, names, None)
+                }
+                .map(Value::Array)
+                .unwrap_or(Value::Null),
                 link_rows(edges, names, Some(rendered))
                     .map(Value::Array)
                     .unwrap_or(Value::Null),

@@ -40,7 +40,7 @@ def build_summary(
     indexed = _layout_sources(documents, source_paths, layout_nodes, rendered_node_ids)
     implementation_nodes, node_names = indexed if indexed is not None else _summary_index(node_documents, rendered_node_ids)
     interactions, visible_edges = _flow_links(
-        summarize_flow_interactions(implementation_nodes), flow_edges, node_names, rendered_node_ids,
+        implementation_nodes, flow_edges, node_names, rendered_node_ids,
     )
     components = ComponentAnalysis.summarize_components(
         node_documents,
@@ -240,14 +240,25 @@ def _screen_rows(documents, image_paths):
     ]
 
 
-def _flow_links(interactions, edges, names, rendered):
-    native = bundle_projection("flow-links", [interactions, edges, names, list(rendered)], __file__)
+def _flow_links(nodes, edges, names, rendered):
+    fields = ("id", "name", "transitionNodeID", "transitionDuration", "transitionEasing", "interactions")
+    sources = [{key: node[key] for key in fields if key in node}
+               for node in nodes if node.get("transitionNodeID") or node.get("interactions")]
+    if not sources and not edges:
+        return [], []
+    native = bundle_projection("prototype-links", [sources, edges, names, list(rendered)], __file__)
     linked, visible = native if type(native) is list and len(native) == 2 else (None, None)
 
     def valid(rows):
         return type(rows) is list and all(type(row) is dict and type(row.get("toName")) is str for row in rows)
 
-    if not valid(linked) or len(linked) != len(interactions):
+    def valid_interaction(row):
+        return (type(row.get("fromNodeId")) is str and "toNodeId" in row
+                and type(row["toNodeId"]) in (str, type(None))
+                and row["toName"] == names.get(row["toNodeId"], ""))
+
+    if not valid(linked) or bool(sources) != bool(linked) or not all(map(valid_interaction, linked)):
+        interactions = summarize_flow_interactions(nodes)
         linked = [{**row, "toName": names.get(row.get("toNodeId", ""), "")} for row in interactions]
     if not valid(visible) or len(visible) > len(edges):
         visible = [

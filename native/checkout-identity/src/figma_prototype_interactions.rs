@@ -142,6 +142,15 @@ fn append(output: &mut String, row: Value) -> Option<()> {
 pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
     let mut output = String::from("[");
+    visit(&input, |row| append(&mut output, row))?;
+    output.push(']');
+    Some(json!({"interactions": output}))
+}
+
+#[path = "figma_prototype_links.rs"]
+pub(super) mod links;
+
+fn visit(input: &Value, mut emit: impl FnMut(Value) -> Option<()>) -> Option<()> {
     for row in input.as_array()? {
         row.as_object()?;
         let id = row.get("id").map(PythonJson::string).unwrap_or_default();
@@ -174,16 +183,15 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
                     .filter(|rows| !rows.is_empty())
                 {
                     for action in actions.iter().filter(|item| item.is_object()) {
-                        append(&mut output, node.action(trigger, action)?)?;
+                        emit(node.action(trigger, action)?)?;
                     }
                 } else {
-                    append(&mut output, node.fallback(trigger, false))?;
+                    emit(node.fallback(trigger, false))?;
                 }
             }
         } else if PythonJson::truthy(&node.target) {
-            append(&mut output, node.fallback(&Value::Null, true))?;
+            emit(node.fallback(&Value::Null, true))?;
         }
     }
-    output.push(']');
-    Some(json!({"interactions": output}))
+    Some(())
 }
