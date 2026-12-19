@@ -181,6 +181,16 @@ class OverheadReportTests(unittest.TestCase):
         self.assertIn("| lifecycle (launcher) Bash calls | 1.0 |", text)
         self.assertIn("Sessions: all=1, moru-core=0, other=1", text)
 
+    def test_private_timings_reject_nonfinite_or_inexact_statistics(self):
+        summary = {"n": 1, "median": -0.0, "mean": -0.0, "p90": -0.0, "sum": 0}
+        result = {"records": 1, "per_hook_ms": {"한": summary}, "status": {"한:ok": 1}}
+        with patch.object(NativeProbe, "request", return_value=result):
+            valid = NativeOverheadReport.timings("local.jsonl")
+            self.assertEqual(-1, math.copysign(1, valid["per_hook_ms"]["한"]["median"]))
+            for value in (math.inf, -math.inf, math.nan, 2**64, -(2**63)-1):
+                summary["sum"] = value
+                self.assertIsNone(NativeOverheadReport.timings("local.jsonl"))
+
     def test_hook_order_includes_invalid_first_samples_but_status_counts_do_not(self):
         from moru_overhead_report import read_timings
 

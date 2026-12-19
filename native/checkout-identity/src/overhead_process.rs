@@ -81,8 +81,9 @@ impl OverheadProcess {
         let Some(result) = result else {
             return 125;
         };
-        let Ok(mut output) = serde_json::to_vec(&json!({"schema_version":1,"result":result}))
-        else {
+        let mut envelope = json!({"schema_version": 1});
+        envelope["result"] = result;
+        let Ok(mut output) = serde_json::to_vec(&envelope) else {
             return 125;
         };
         output.push(b'\n');
@@ -152,7 +153,41 @@ impl OverheadProcess {
     fn strict(value: &crate::python_json::Value) -> Option<Value> {
         // The public report can render Python's nonfinite tokens. The private
         // protocol requires strict JSON, so decline before emitting an envelope.
-        serde_json::from_str(&PythonJson::render(value, false, false)?).ok()
+        Self::strict_at(value, 0)
+    }
+    fn strict_at(value: &crate::python_json::Value, depth: usize) -> Option<Value> {
+        use crate::python_json::{Number, Value as Source};
+        // Keep serde_json's nesting limit while avoiding a text round trip.
+        if depth >= 127 && matches!(value, Source::Array(_) | Source::Object(_)) {
+            return None;
+        }
+        Some(match value {
+            Source::Null => Value::Null,
+            Source::Bool(flag) => Value::Bool(*flag),
+            Source::String(text) => Value::String(text.clone()),
+            Source::Number(Number::Float(n)) => Value::Number(serde_json::Number::from_f64(*n)?),
+            Source::Number(Number::Integer(text)) => {
+                // A wider integer must never silently become a float.
+                if text.starts_with('-') {
+                    Value::from(text.parse::<i64>().ok()?)
+                } else {
+                    Value::from(text.parse::<u64>().ok()?)
+                }
+            }
+            Source::Array(values) => Value::Array(
+                values
+                    .iter()
+                    .map(|item| Self::strict_at(item, depth + 1))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            Source::Object(fields) => {
+                let mut map = serde_json::Map::with_capacity(fields.len());
+                for (key, item) in fields.iter() {
+                    map.insert(key.clone(), Self::strict_at(item, depth + 1)?);
+                }
+                Value::Object(map)
+            }
+        })
     }
     pub(crate) fn read(path: &str) -> Option<Vec<u8>> {
         if path.is_empty() || path.ends_with('/') {
@@ -234,5 +269,27 @@ impl OverheadProcess {
             && a.mtime_nsec() == b.mtime_nsec()
             && a.ctime() == b.ctime()
             && a.ctime_nsec() == b.ctime_nsec()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_projection_keeps_types_order_and_rejects_lossy_values() {
+        let input =
+            r#"{"한":[null,true,-0.0,"x\n"],"a":[-9223372036854775808,18446744073709551615]}"#;
+        let project = |text: &str| OverheadProcess::strict(&PythonJson::parse(text)?);
+        assert_eq!(project(input).unwrap().to_string(), input);
+        for bad in [
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "18446744073709551616",
+            "-9223372036854775809",
+        ] {
+            assert!(project(&format!(r#"{{"x":[1,{bad}]}}"#)).is_none());
+        }
     }
 }
