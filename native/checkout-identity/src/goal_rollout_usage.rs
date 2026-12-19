@@ -263,24 +263,11 @@ impl Rollout {
     }
 
     fn report(&self, work_type: &str) -> Option<Value> {
-        let goal = &self.goals;
-        // Each usage record consumes at least one input byte, so record
-        // counts fit the file length. Only goal tokens reach the output.
-        let mut cost = 0u128;
-        let mut cached = 0u128;
-        let mut writes = 0u128;
-        for counts in goal {
-            cost += counts.fresh + counts.output;
-            cached += counts.cached;
-            writes += counts.cache_write;
-            if cost.max(cached).max(writes) > u128::from(u64::MAX) {
-                return None;
-            }
-        }
+        let goal = summarize(&self.goals)?;
         Some(json!({
             "schemaVersion": 1,
             "workType": work_type,
-            "goal": summarize(goal),
+            "goal": goal,
             "coverage": {
                 "invalidLines": self.invalid,
                 "duplicateRecords": self.duplicate,
@@ -298,31 +285,51 @@ impl Rollout {
     }
 }
 
-fn summarize(turns: &[Counts]) -> Value {
-    let mut cost: Vec<_> = turns.iter().map(|c| c.fresh + c.output).collect();
-    let mut calls: Vec<_> = turns.iter().map(|c| c.records).collect();
+fn summarize(turns: &[Counts]) -> Option<Value> {
+    let mut sums = Counts::default();
+    let mut cost = Vec::with_capacity(turns.len());
+    let mut calls = Vec::with_capacity(turns.len());
+    let mut empty = 0usize;
+    for turn in turns {
+        sums.records += turn.records;
+        sums.fresh += turn.fresh;
+        sums.cached += turn.cached;
+        sums.cache_write += turn.cache_write;
+        sums.output += turn.output;
+        // Only goal tokens reach the output. Bound the combined cost
+        // independently of the cached and cache-write columns.
+        if (sums.fresh + sums.output)
+            .max(sums.cached)
+            .max(sums.cache_write)
+            > u128::from(u64::MAX)
+        {
+            return None;
+        }
+        empty += usize::from(turn.records == 0);
+        cost.push(turn.fresh + turn.output);
+        calls.push(turn.records);
+    }
     cost.sort_unstable();
     calls.sort_unstable();
     let top = cost.len().div_ceil(10);
-    let total: u128 = cost.iter().sum();
-    json!({
+    let total = sums.fresh + sums.output;
+    Some(json!({
         "turns": turns.len(),
-        "zeroUsageRecordTurns": calls.iter().take_while(|&&n| n == 0).count(),
-        "usageRecords": calls.iter().sum::<u128>(),
-        "freshInput": turns.iter().map(|c| c.fresh).sum::<u128>(),
-        "cachedInput": turns.iter().map(|c| c.cached).sum::<u128>(),
-        "cacheWriteInput": turns.iter().map(|c| c.cache_write).sum::<u128>(),
-        "output": turns.iter().map(|c| c.output).sum::<u128>(),
+        "zeroUsageRecordTurns": empty,
+        "usageRecords": sums.records,
+        "freshInput": sums.fresh,
+        "cachedInput": sums.cached,
+        "cacheWriteInput": sums.cache_write,
+        "output": sums.output,
         "freshInputPlusOutputMedian": median(&cost),
         "freshInputPlusOutputP90": p90(&cost),
         "usageRecordsMedian": median(&calls),
         "usageRecordsP90": p90(&calls),
         "topDecileTokenShare": (total != 0).then(|| {
-            // Rollout::report bounds the combined fresh and output cost.
             let largest = cost.iter().rev().take(top).sum::<u128>();
             OverheadAggregate::integer_ratio(largest as i128, total as i128)
         }),
-    })
+    }))
 }
 
 fn median(sorted: &[u128]) -> Value {
@@ -375,7 +382,12 @@ mod ordinal_tests {
         let report = rollout.report("test").unwrap();
         assert_eq!(report["goal"]["freshInput"].as_u64(), Some(u64::MAX));
         assert_eq!(report["coverage"]["manualUsageRecords"], 2);
-        rollout.goals[0].output = 1;
+        rollout.goals.push(Counts::default());
+        assert_eq!(
+            rollout.report("test").unwrap()["goal"]["zeroUsageRecordTurns"],
+            1
+        );
+        rollout.goals[1].output = 1;
         assert!(rollout.report("test").is_none());
     }
 
@@ -389,12 +401,12 @@ mod ordinal_tests {
             output: 1,
             ..Counts::default()
         };
-        let report = summarize(&[high, low]);
+        let report = summarize(&[high, low]).unwrap();
         assert_eq!(
             report["topDecileTokenShare"].as_f64(),
             Some(0.9999999999999999)
         );
-        assert!(summarize(&[Counts::default()])["topDecileTokenShare"].is_null());
+        assert!(summarize(&[Counts::default()]).unwrap()["topDecileTokenShare"].is_null());
     }
 
     #[test]

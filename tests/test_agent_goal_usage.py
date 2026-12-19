@@ -40,6 +40,10 @@ class GoalUsageTests(unittest.TestCase):
         self.assertEqual(limit, report["goal"]["freshInput"])
         self.assertEqual(limit, report["goal"]["cachedInput"])
         self.assertEqual(1.0, report["goal"]["topDecileTokenShare"])
+        split = rows + [start(7, "empty", "goal")]
+        self.assertEqual(1, goal_usage(split)["goal"]["zeroUsageRecordTurns"])
+        split.append(usage(8, 5, 0, 0, 1))
+        self.assertEqual(limit, goal_usage(split)["goal"]["freshInputPlusOutputP90"])
         rows.append(usage(7, 5, 0, 0, 1))
         self.assertEqual(limit + 1, goal_usage(rows)["goal"]["freshInputPlusOutputP90"])
 
