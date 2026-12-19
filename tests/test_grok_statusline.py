@@ -191,7 +191,7 @@ class GrokStatuslineTests(unittest.TestCase):
         cache.parent.mkdir(parents=True)
         marker.parent.mkdir(parents=True)
         expected = grok_statusline.render(self.payload())
-        for raw in ("{", "null", "[]", "{}", '{"at":true}', '{"at":"100"}', '{"data":null}'):
+        for raw in ("", "{", "null", "[]", "{}", '{"at":true}', '{"at":"100"}', '{"data":null}'):
             marker.write_text(raw, encoding="utf-8")
             cache.write_text(raw, encoding="utf-8")
             self.assertEqual(expected, grok_statusline.render(self.payload()))

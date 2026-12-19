@@ -107,17 +107,26 @@ impl StatuslineProcess {
         if !parent.is_absolute() || parent.starts_with("/dev") || parent.starts_with("/proc") {
             return None;
         }
-        let directory = AtomicSibling::open_directory(parent)?;
+        let session = if name == c"usage.json" {
+            Some(AtomicSibling::open_directory(parent)?)
+        } else {
+            None
+        };
         let named = match std::fs::symlink_metadata(parent.join(name.to_str().ok()?)) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && name == c"usage.json" => {
-                return Some("{}".to_owned());
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Some(if session.is_some() {
+                    "{}".to_owned()
+                } else {
+                    String::new()
+                });
             }
             Err(_) => return None,
         };
         if !named.is_file() || named.len() > LIMIT {
             return None;
         }
+        let directory = session.or_else(|| AtomicSibling::open_directory(parent))?;
         let file = AtomicSibling::open_relative(&directory, name, libc::O_RDONLY)?;
         if !file.metadata().ok()?.is_file() {
             return None;
@@ -168,31 +177,29 @@ impl StatuslineProcess {
             .ok()?
             .as_secs_f64();
         let root = Path::new(home).join(".moru");
-        let mut segments = vec![line];
+        let mut line = line;
         for (dir, name) in [
             ("grok-hook", c"rate-limit.json"),
             ("grok-statusline", c"plan-usage.json"),
         ] {
             let parent = root.join(dir);
-            if std::fs::symlink_metadata(parent.join(name.to_str().ok()?))
-                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-            {
+            let raw = Self::local_snapshot(&parent, name)?;
+            if raw.is_empty() {
                 continue;
             }
-            let raw = Self::local_snapshot(&parent, name)?;
-            segments.push(if dir == "grok-hook" {
+            let segment = if dir == "grok-hook" {
                 Self::grok_limit(&raw, now, color)?
             } else {
                 GrokStatusline::plan(&raw, now, color)?
-            });
+            };
+            if !segment.is_empty() {
+                if !line.is_empty() {
+                    line.push_str(" · ");
+                }
+                line.push_str(&segment);
+            }
         }
-        Some(
-            segments
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · "),
-        )
+        Some(line)
     }
 
     fn chain(args: &[OsString]) -> Option<String> {
@@ -456,6 +463,25 @@ mod encoding_tests {
                 Some("")
             );
         }
+    }
+
+    #[test]
+    fn absent_overlay_directory_is_optional_but_session_directory_is_required() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("moru-grok-missing-{}", std::process::id()));
+        assert_eq!(
+            StatuslineProcess::with_grok_overlays("model".into(), root.to_str().unwrap(), false)
+                .as_deref(),
+            Some("model")
+        );
+        assert!(StatuslineProcess::local_snapshot(&root, c"usage.json").is_none());
+        assert!(StatuslineProcess::local_snapshot(
+            std::path::Path::new("/dev"),
+            c"rate-limit.json"
+        )
+        .is_none());
     }
 
     #[test]
