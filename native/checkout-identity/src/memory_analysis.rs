@@ -194,6 +194,12 @@ impl MemoryAnalysis {
             }
             let row_scope = row.get("scope")?.as_str()?;
             let analysis = row.get("analysis")?;
+            if presence && analysis.as_bool() == Some(true) {
+                if row_scope == scope {
+                    indices.push(index);
+                }
+                continue;
+            }
             if !sparse && analysis.is_null() {
                 continue;
             }

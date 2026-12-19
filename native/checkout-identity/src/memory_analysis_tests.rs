@@ -636,7 +636,17 @@ fn sparse_candidates_match_only_requested_fields() {
         MemoryAnalysis::evaluate("analysis-candidates", &packet),
         Some(json!({"indices":[0,1,4]}))
     );
+    packet["records"] = json!([{"scope":"task","analysis":true},{"scope":"other","analysis":true}]);
+    assert_eq!(
+        MemoryAnalysis::evaluate("analysis-candidates", &packet),
+        Some(json!({"indices":[0]}))
+    );
+    packet["records"][0]["analysis"] = json!(false);
+    assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
     packet.as_object_mut().unwrap().remove("presence");
+    packet["binding"] = json!({"question":"q"});
+    packet["records"][0]["analysis"] = json!(true);
+    assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
     for bad in [json!({}), json!({"unknown":"q"}), json!({"question":null})] {
         packet["binding"] = bad;
         assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());

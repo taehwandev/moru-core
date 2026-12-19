@@ -106,12 +106,9 @@ class NativeMemoryAnalysis:
                 return None
             row = {"scope": record["scope"]}
             if "analysis" in record:
-                value = record["analysis"]
-                if (type(value) is not dict or any(type(key) is not str for key in value)
-                        or any(value.get(key) is not None and type(value[key]) is not str
-                               for key in ("question","context"))):
+                row["analysis"] = _candidate_fields(record["analysis"]) if binding else True
+                if row["analysis"] is None:
                     return None
-                row["analysis"] = {key:value[key] for key in ("question","context") if key in value}
             rows.append(row)
         result = NativeMemoryAnalysis._request("analysis-candidates", {
             "sparse":True, **({} if binding else {"presence":True}), "scope":scope, "binding":binding, "records":rows})
@@ -142,7 +139,17 @@ def project_output(records):
     return _matching_rows(packet, records)
 
 
+def _candidate_fields(value):
+    keys = ("question", "context")
+    if (type(value) is not dict or any(type(key) is not str for key in value)
+            or any(value.get(key) is not None and type(value[key]) is not str for key in keys)):
+        return None
+    return {key:value[key] for key in keys if key in value}
+
+
 def _bound_candidate(item, scope, binding):
+    if not binding:
+        return item.get("scope") == scope and "analysis" in item
     analysis = item.get("analysis")
     return (item.get("scope") == scope and type(analysis) is dict
             and all(analysis.get(k) == v for k, v in binding.items()))

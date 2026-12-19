@@ -299,6 +299,16 @@ class SparseCandidateTests(unittest.TestCase):
                     self.assertIsNone(NativeMemoryAnalysis.candidates("task", binding, rows))
                     self.assertEqual(expected, source._analysis_candidates("task", binding, rows))
 
+    def test_presence_ignores_opaque_values(self):
+        rows = [{"scope":"task","analysis":value} for value in (None, False, object())]
+        expected = source._analysis_candidates_reference("task", {}, rows)
+        with patch.object(NativeMemoryAnalysis, "_request", return_value={"indices":[0,1,2]}) as probe:
+            self.assertEqual(expected, NativeMemoryAnalysis.candidates("task", {}, rows))
+            self.assertEqual([{"scope":"task","analysis":True}]*3, probe.call_args.args[1]["records"])
+            probe.return_value = None
+            self.assertEqual(expected, source._analysis_candidates("task", {}, rows))
+            self.assertIsNone(NativeMemoryAnalysis.candidates("task", {"question":"q"}, rows))
+
     def test_presence_only_binding(self):
         rows = [{"scope":"task"}, {"scope":"task","analysis":{}},
                 {"scope":"other","analysis":{}}, {"scope":"task","analysis":{"context":"c"}}]
