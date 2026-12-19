@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn wide_unselected_schemas_are_checked_without_leaking_keys_into_history() {
+    let wide: Vec<_> = (0..512).map(|i| format!("field{i}")).collect();
+    let mut packet = json!({"unicode":MemoryTerms::version(), "record_id":"a",
+    "fields":["field511", "id", "body"],
+    "records":[
+        {"id":"other","replaces":null,"replaced_by":null,"keys":wide},
+        {"id":"a","replaces":null,"replaced_by":null,"keys":["body","id"]}
+    ]});
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":[1],"fields":[[1,2]]}))
+    );
+    packet["records"][0]["keys"][0] = json!("field511");
+    assert!(MemoryHistory::evaluate(&packet).is_none());
+}
+
+#[test]
 fn duplicate_slots_keep_first_position_and_explicit_missing_links_stop_search() {
     let mut rows = vec![
         row("a", None, None),
