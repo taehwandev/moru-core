@@ -11,6 +11,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let expected_keys = match (operation, payload.get("version")) {
         ("marketing-bot-score", None) if payload.get("cohorts").is_some() => 3,
         ("marketing-funnel-stage", None) if payload.get("allocation").is_some() => 3,
+        ("marketing-funnel-stage", Some(version)) if version == 4 => 3,
         ("marketing-copy-claims", Some(version)) if version == 3 || version == 4 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
@@ -187,13 +188,8 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
         let mut explore = false;
         for pair in observations {
             let [trials, hits]: [i64; 2] = serde_json::from_value(pair.clone()).ok()?;
-            if trials.unsigned_abs().max(hits.unsigned_abs()) >= 1 << 53 {
-                return None;
-            }
             explore |= observations.len() > 1 && trials < 100;
-            let trials = trials.max(1);
-            let hits = hits.clamp(0, trials);
-            beta.push([hits + 1, trials - hits + 1]);
+            beta.push(posterior(trials, hits)?);
         }
         if payload["version"] == 3 {
             return Some(json!({"beta": beta, "explore": explore}));
@@ -203,7 +199,7 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
     let counts = payload.get("counts")?.as_array()?;
     let thresholds = payload.get("thresholds")?.as_array()?;
     if !counts.first()?.is_array() {
-        if payload.get("allocation").is_some() {
+        if payload.get("allocation").is_some() || payload.get("version").is_some() {
             return None;
         }
         return Some(json!({"stage": funnel_stage(&payload["counts"], &payload["thresholds"])?}));
@@ -216,6 +212,17 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
         .zip(thresholds)
         .map(|(row, floors)| funnel_stage(row, floors))
         .collect::<Option<Vec<_>>>()?;
+    if payload["version"] == 4 {
+        let mut beta = Vec::with_capacity(counts.len());
+        for row in counts {
+            let views = row[0].as_i64()?;
+            if views < 100 {
+                return None;
+            }
+            beta.push(posterior(views, row[2].as_i64()?)?);
+        }
+        return Some(json!({"stages":stages,"beta":beta,"explore":false}));
+    }
     if let Some(allocation) = payload.get("allocation") {
         let [wins, draws, minimum] = allocation.as_array()?.as_slice() else {
             return None;
@@ -249,6 +256,15 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
         return Some(json!({"stages": stages, "weights":weights}));
     }
     Some(json!({"stages": stages}))
+}
+
+fn posterior(trials: i64, hits: i64) -> Option<[i64; 2]> {
+    if trials.unsigned_abs().max(hits.unsigned_abs()) >= 1 << 53 {
+        return None;
+    }
+    let trials = trials.max(1);
+    let hits = hits.clamp(0, trials);
+    Some([hits + 1, trials - hits + 1])
 }
 
 fn funnel_stage(counts: &Value, thresholds: &Value) -> Option<usize> {
@@ -546,6 +562,18 @@ mod tests {
         input.as_object_mut().unwrap().remove("verified");
         input["fields"][0][0] = json!(-1);
         assert_eq!(probe("marketing-copy-claims", &input), None);
+    }
+
+    #[test]
+    fn mature_funnel_shares_stage_counts_with_posterior() {
+        let mut data = json!({"version":4,"counts":[[100,20,150,0],[120,0,-1,0]],
+                              "thresholds":[[0.1,0.2,0.3],[0.1,0.2,0.3]]});
+        assert_eq!(
+            probe("marketing-funnel-stage", &data),
+            Some(json!({"stages":[2,0],"beta":[[101,1],[1,121]],"explore":false}))
+        );
+        data["counts"][0][0] = json!(99);
+        assert!(probe("marketing-funnel-stage", &data).is_none());
     }
 
     #[test]

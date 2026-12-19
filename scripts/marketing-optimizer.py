@@ -137,20 +137,35 @@ def compute_thompson_allocation(
              for row in variants] if draws > 0 else []
     explore = None
     parameters = None
+    measured = stages = None
     if (0 < len(pairs) <= 512 and NativeProbe.available()
             and all(abs(n) < 2**53 for pair in pairs for n in pair)):
-        reply = NativeProbe.request("--completion-probe", "marketing-funnel-stage", {
-            "version": 3, "observations": [list(pair) for pair in pairs],
-        })
-        rows = (reply["beta"] if type(reply) is dict and set(reply) == {"beta", "explore"}
-                and type(reply["explore"]) is bool else None)
+        payload = {"version": 3, "observations": [list(pair) for pair in pairs]}
+        if (trial_key == "landing_view" and success_key == "activation_click"
+                and all(views >= 100 for views, _ in pairs)):
+            # Mature cohorts need no draw-dependent exploration adjustment.
+            measured = [_funnel_measurement(row, str(row.get("archetype") or archetype)) for row in variants]
+            counts, thresholds = zip(*measured)
+            if all(abs(n) <= 2**53 for row in counts for n in row):
+                payload = {"version": 4, "counts": list(counts), "thresholds": list(thresholds)}
+        reply = NativeProbe.request("--completion-probe", "marketing-funnel-stage", payload)
+        keys = {"beta", "explore", "stages"} if payload["version"] == 4 else {"beta", "explore"}
+        rows = (reply["beta"] if type(reply) is dict and set(reply) == keys
+                and type(reply["explore"]) is bool
+                and (payload["version"] != 4 or not reply["explore"]) else None)
         if (type(rows) is list and len(rows) == len(pairs)
                 and all(type(row) is list and len(row) == 2
                         and all(type(n) is int and n > 0 for n in row)
                         and sum(row) == max(1, trials) + 2
-                        for row, (trials, _) in zip(rows, pairs))):
+                        and row[0] == 1 + min(max(1, trials), max(0, hits))
+                        for row, (trials, hits) in zip(rows, pairs))):
             parameters = rows
             explore = reply["explore"]
+            if payload["version"] == 4:
+                candidate = reply["stages"]
+                if (type(candidate) is list and len(candidate) == len(pairs)
+                        and all(type(i) is int and 0 <= i <= 3 for i in candidate)):
+                    stages = candidate
     if parameters is None:
         parameters = []
         for trials, successes in pairs:
@@ -164,8 +179,10 @@ def compute_thompson_allocation(
 
     if explore is None:
         explore = any(int(v.get(trial_key, 0)) < 100 for v in variants) and len(variants) > 1
-    measured = [_funnel_measurement(row, str(row.get("archetype") or archetype)) for row in variants]
-    stages, adjusted = _funnel_stages(measured, wins, draws, min_explore_floor if explore else None)
+    if measured is None:
+        measured = [_funnel_measurement(row, str(row.get("archetype") or archetype)) for row in variants]
+    if stages is None:
+        stages, adjusted = _funnel_stages(measured, wins, draws, min_explore_floor if explore else None)
     if explore:
         if adjusted is None:
             floor = min(min_explore_floor, 1.0 / len(variants))

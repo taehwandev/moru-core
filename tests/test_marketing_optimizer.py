@@ -245,20 +245,22 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             expected = self.mod.compute_thompson_allocation(variants, draws=20, seed=27)
         self.assertEqual([item["bottleneck_code"] for item in expected],
                          ["healthy_funnel", "headline_intent_mismatch"])
-        for reply in ({"stages": [3, 0]}, {"stages": [3, False]}, {"stage": 0}, None):
+        valid = {"stages": [3, 0], "beta": [[26, 176], [26, 176]], "explore": False}
+        for reply in (valid, dict(valid, beta=[[176, 26]] * 2), dict(valid, explore=True),
+                      dict(valid, stages=[3, False]), {"stages": [3, 0]}, {"stage": 0}, None):
             with (self.subTest(reply=reply),
                   patch.object(self.mod.NativeProbe, "available", return_value=True),
                   patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe):
                 self.assertEqual(self.mod.compute_thompson_allocation(variants, draws=20, seed=27), expected)
-            self.assertEqual(probe.call_count, 2)
-            self.assertEqual(probe.call_args_list[0].args[2], {
-                "version": 3, "observations": [[200, 25], [200, 25]],
-            })
-            probe.assert_called_with("--completion-probe", "marketing-funnel-stage", {
+            self.assertEqual(probe.call_count, 1 if reply is valid else 2)
+            measurements = {
                 "counts": [[200, 60, 25, 15], [200, 60, 25, 15]],
                 "thresholds": [[self.mod.ARCHETYPES[variant["archetype"]]["thresholds"][key]
                                 for key in ("engaged", "activated", "connected")] for variant in variants],
-            })
+            }
+            self.assertEqual(probe.call_args_list[0].args[2], {"version": 4, **measurements})
+            if reply is not valid:
+                probe.assert_called_with("--completion-probe", "marketing-funnel-stage", measurements)
 
     def test_posterior_projection_custom_keys_and_invalid_replies(self):
         variants = [{"n": n, "k": k} for n, k in [(0, -1), (4, 9), (5, 2)]]
