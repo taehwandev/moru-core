@@ -6,7 +6,7 @@
 
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -43,14 +43,22 @@ pub(super) fn encode(payload: &Value) -> Option<Value> {
         names.push(name);
     }
 
+    // Only share decisions within this directory and suffix snapshot. Borrow
+    // dotted prefixes so repeated long directory names are not duplicated.
+    let mut checked = HashMap::new();
     for &name in &names {
-        let parts: Vec<&str> = name.split('.').collect();
+        let mut start = 0;
         let mut found = false;
         let mut candidate = directory.to_path_buf();
-        for part in parts {
+        for part in name.split('.') {
+            let end = start + part.len();
             candidate.push(part);
-            match check_prefix(&root, &candidate, &source_suffixes, &other_suffixes) {
-                Ok(hit) => found = found || hit,
+            start = end + 1;
+            let result = checked.entry(&name[..end]).or_insert_with(|| {
+                check_prefix(&root, &candidate, &source_suffixes, &other_suffixes)
+            });
+            match *result {
+                Ok(hit) => found |= hit,
                 Err(msg) => return Some(json!({"error": msg})),
             }
         }
@@ -186,6 +194,8 @@ mod tests {
             req(json!(["ns.test_case", "ns.test_case"])),
             json!({"encoded": "@selectors:[\"ns.test_case\"]"})
         );
+        assert!(req(json!(["ns.test_case.A.one", "ns.test_case.A.two"]))["encoded"].is_string());
+        assert!(req(json!(["ns.test_case.A.one", "ns.absent"]))["error"].is_string());
         assert!(req(json!(["NS.test_case"]))["error"].is_string());
         fs::write(pkg.join("__init__.pyc"), "x").unwrap();
         assert_eq!(

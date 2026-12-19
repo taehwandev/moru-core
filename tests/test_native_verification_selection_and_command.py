@@ -47,6 +47,14 @@ class NativeUnittestSelectionTests(unittest.TestCase):
                 )
                 self.assertEqual(["pkg.test_ok"], probe.call_args.args[0]["names"])
                 self.assertEqual(str(directory), probe.call_args.args[0]["directory"])
+                names = ["pkg.test_ok.A.one", "pkg.test_ok.A.two", "pkg.test_ok.A.one"]
+                for response in (names, names[1:], names[:1], ["other"], []):
+                    probe.return_value = {"encoded": "@selectors:" + json.dumps(response, separators=(",", ":"))}
+                    self.assertEqual('@selectors:["pkg.test_ok.A.one","pkg.test_ok.A.two"]',
+                                     sel_mod.UnittestSelection.encode(directory, names))
+                probe.return_value = {"encoded": '@selectors:["../escape"]'}
+                with self.assertRaisesRegex(ValueError, "identifiers"):
+                    sel_mod.UnittestSelection.encode(directory, ["../escape"])
                 probe.return_value = {"error": "named test selectors require exact filesystem casing"}
                 with self.assertRaisesRegex(ValueError, "exact filesystem casing"):
                     sel_mod.UnittestSelection.encode(directory, ["pkg.test_ok"])

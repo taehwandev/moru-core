@@ -101,7 +101,9 @@ class UnittestSelection:
                 'other_suffixes': [*BYTECODE_SUFFIXES, *EXTENSION_SUFFIXES],
             })
             if isinstance(reply, dict):
-                if set(reply) == {'encoded'} and isinstance(reply['encoded'], str) and reply['encoded'].startswith(cls.PREFIX):
+                if (set(reply) == {'encoded'}
+                        and all(len(n) <= 240 and all(p.isidentifier() for p in n.split('.')) for n in names)
+                        and reply['encoded'] == cls.PREFIX + json.dumps(list(dict.fromkeys(names)), separators=(',', ':'))):
                     return reply['encoded']
                 if set(reply) == {'error'} and isinstance(reply['error'], str) and reply['error']:
                     raise ValueError(reply['error'])
