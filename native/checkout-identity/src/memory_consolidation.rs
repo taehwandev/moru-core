@@ -115,7 +115,6 @@ impl MemoryConsolidation {
         if review.len() != 3 + usize::from(render_days.is_some()) || render_days == Some(None) {
             return None;
         }
-        let mut dates = Vec::with_capacity(records.len());
         for item in records {
             let row = item.as_object()?;
             if date_key == "review" {
@@ -138,17 +137,8 @@ impl MemoryConsolidation {
             if !matches!(&item["replaces"], Value::Null | Value::String(_)) {
                 return None;
             }
-            dates.push(json!({"id":row.get("id")?,"status":row.get("status")?,
-                "review":row.get(date_key)?}));
         }
-        let selected = MemoryReview::evaluate(
-            "review-findings",
-            &json!({
-                "unicode":MemoryTerms::version(),"records":dates,
-                "today":review.get("today")?,"horizon":review.get("horizon")?,
-                "statuses":review.get("statuses")?
-            }),
-        )?;
+        let selected = MemoryReview::findings(records, date_key, review)?;
         let mut live = Vec::new();
         for index in selected.get("live")?.as_array()? {
             let row = records.get(usize::try_from(index.as_u64()?).ok()?)?;

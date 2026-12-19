@@ -14,9 +14,6 @@ impl MemoryReview {
         }
         let today = object.get("today")?.as_str()?;
         let horizon = object.get("horizon")?.as_str()?;
-        if !MemoryRecord::date(today) || !MemoryRecord::date(horizon) {
-            return None;
-        }
         let records = object.get("records")?.as_array()?;
         let live = match operation {
             "review-partition" if object.len() == 4 => {
@@ -28,7 +25,6 @@ impl MemoryReview {
                 (0..records.len()).collect::<Vec<_>>()
             }
             "review-findings" if object.len() == 5 => {
-                let mut rows = Vec::with_capacity(records.len());
                 for item in records {
                     let row = item.as_object()?;
                     if row.len() != 3 {
@@ -38,27 +34,43 @@ impl MemoryReview {
                     if !review.is_null() && !review.is_string() {
                         return None;
                     }
-                    rows.push(json!({"id":row.get("id")?.as_str()?,"status":row.get("status")?.as_str()?}));
                 }
-                let selected = MemoryUpkeep::evaluate(
-                    "upkeep-live",
-                    &json!({
-                        "unicode":MemoryTerms::version(),"records":rows,"statuses":object.get("statuses")?
-                    }),
-                )?;
-                selected
-                    .get("indices")?
-                    .as_array()?
-                    .iter()
-                    .map(|index| usize::try_from(index.as_u64()?).ok())
-                    .collect::<Option<Vec<_>>>()?
+                MemoryUpkeep::live_indices(records, object.get("statuses")?)?
             }
             _ => return None,
         };
+        Self::classify(records, live, "review", today, horizon)
+    }
+
+    pub(crate) fn findings(
+        records: &[Value],
+        date_key: &str,
+        review: &serde_json::Map<String, Value>,
+    ) -> Option<Value> {
+        let live = MemoryUpkeep::live_indices(records, review.get("statuses")?)?;
+        Self::classify(
+            records,
+            live,
+            date_key,
+            review.get("today")?.as_str()?,
+            review.get("horizon")?.as_str()?,
+        )
+    }
+
+    fn classify(
+        records: &[Value],
+        live: Vec<usize>,
+        date_key: &str,
+        today: &str,
+        horizon: &str,
+    ) -> Option<Value> {
+        if !MemoryRecord::date(today) || !MemoryRecord::date(horizon) {
+            return None;
+        }
         let mut dates = HashMap::new();
         for &index in &live {
             let row = &records[index];
-            let review = row.get("review")?.as_str()?;
+            let review = row.get(date_key)?.as_str()?;
             if !MemoryRecord::date(review) {
                 return None;
             }

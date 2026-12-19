@@ -69,6 +69,17 @@ impl MemoryUpkeep {
     }
 
     fn live(records: &[Value], statuses: &Value) -> Option<Value> {
+        if records
+            .iter()
+            .any(|row| row.as_object().map(|m| m.len()) != Some(2))
+        {
+            return None;
+        }
+        let indices = Self::live_indices(records, statuses)?;
+        Some(json!({"indices":indices}))
+    }
+
+    pub(crate) fn live_indices(records: &[Value], statuses: &Value) -> Option<Vec<usize>> {
         let allowed = statuses
             .as_array()?
             .iter()
@@ -78,16 +89,13 @@ impl MemoryUpkeep {
         let mut indices = Vec::new();
         for (index, item) in records.iter().enumerate() {
             let row = item.as_object()?;
-            if row.len() != 2 {
-                return None;
-            }
             ids.push(row.get("id")?.as_str()?);
             if allowed.contains(row.get("status")?.as_str()?) {
                 indices.push(index);
             }
         }
         indices.sort_by_key(|&index| ids[index]);
-        Some(json!({"indices": indices}))
+        Some(indices)
     }
 
     fn replacements(records: &[Value]) -> Option<Value> {
