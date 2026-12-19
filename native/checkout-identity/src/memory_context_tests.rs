@@ -1,6 +1,29 @@
 use super::*;
 use crate::memory_terms::MemoryTerms;
 
+#[test]
+fn all_projected_fields_respect_the_remaining_character_budget() {
+    let exact = json!({"id":"😀","body":"😀","source":"😀","review_on":"😀",
+        "scope":"task","status":"active","not_when":"😀","applies_when":"😀"});
+    let size: usize = REQUIRED
+        .into_iter()
+        .chain(OPTIONAL)
+        .map(|key| key.len() + 9)
+        .sum();
+    let limits = json!({"items":1,"chars":size,"previous":8});
+    for key in REQUIRED.into_iter().chain(OPTIONAL) {
+        let mut large = exact.clone();
+        large[key] = json!("x".repeat(8000));
+        let records = vec![large, exact.clone()];
+        let output = MemoryContext::project(&records, &[0, 1], &limits, true).unwrap();
+        assert_eq!(output.len(), 1);
+        assert_eq!(output[0].as_str().unwrap().chars().count(), size + 2);
+        assert!(MemoryContext::project(&records, &[0], &limits, true)
+            .unwrap()
+            .is_empty());
+    }
+}
+
 fn row(id: &str, body: &str) -> Value {
     json!({"id":id,"body":body,"source":"checked","review_on":"2099-01-01",
         "status":"active","scope":"task"})

@@ -185,9 +185,18 @@ impl MemoryContext {
                         return None;
                     }
                 }
-                // A Unicode scalar occupies at most four UTF-8 bytes, and JSON
-                // escaping cannot shorten it. Keep source admission above this.
-                if row.get("body")?.as_str()?.len() > (budget - used) * 4 {
+                let fields = REQUIRED
+                    .into_iter()
+                    .chain(OPTIONAL)
+                    .filter_map(|key| row.get(key).map(|value| (key, value)));
+                // Each key adds six punctuation characters plus a separator
+                // (the braces cover the first separator). JSON escaping can
+                // only increase the scalar count. Validate sources first.
+                let mut minimum = 0;
+                for (key, value) in fields.clone() {
+                    minimum += key.len() + 8 + value.as_str()?.len().div_ceil(4);
+                }
+                if minimum > budget - used {
                     continue;
                 }
                 let target = row.get("replaces").and_then(Value::as_str).unwrap_or("");
@@ -195,11 +204,7 @@ impl MemoryContext {
                     Some(old) => Some(Self::previous_body(old, previous)?),
                     None => None,
                 };
-                let fields = REQUIRED
-                    .into_iter()
-                    .chain(OPTIONAL)
-                    .filter_map(|key| row.get(key).map(|value| (key, value)))
-                    .chain(prior.as_ref().map(|value| ("previously", value)));
+                let fields = fields.chain(prior.as_ref().map(|value| ("previously", value)));
                 let payload = Self::python_payload(fields)?;
                 let size = payload.chars().count();
                 if used + size <= budget {
