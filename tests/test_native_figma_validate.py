@@ -22,6 +22,28 @@ from test_figma_validate import _valid_summary, _valid_v4_summary
 
 
 class LoadedFigmaReceipt(unittest.TestCase):
+    def test_variable_projection_preserves_duplicate_ids_and_fallback(self):
+        import figma_variable_parse as parser
+
+        source = {"meta": {"variables": {
+            "first": {"id": "x", "name": "old", "description": "x" * (1024 * 1024)},
+            "second": {"id": "x", "name": "new", "valuesByMode": {"m": {"hex": "red"}}},
+            "link": {"valuesByMode": {"m": {"type": "VARIABLE_ALIAS", "id": "x"}}},
+        }}}
+        expected = parser._parse_variables_reference(source)
+
+        def probe(operation, payload, path):
+            self.assertEqual(operation, "figma-variables")
+            self.assertLess(len(json.dumps(payload)), 512)
+            return {"variables_json": json.dumps(parser._parse_variables_reference(payload))}
+
+        with patch.object(parser, "_probe", probe):
+            self.assertEqual(expected, parser.parse_variables(source))
+        with patch.object(parser, "_probe", return_value={"variables_json": "{"}), patch.object(
+                parser, "_parse_variables_reference", wraps=parser._parse_variables_reference) as fallback:
+            self.assertEqual(expected, parser.parse_variables(source))
+            self.assertIs(fallback.call_args.args[0], source)
+
     def test_loaded_status(self):
         import figma_validate
         for code in (0, 1):

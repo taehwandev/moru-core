@@ -11,7 +11,26 @@ __all__ = ["parse_variables"]
 
 def parse_variables(variables: dict[str, Any]) -> dict[str, Any]:
     if type(variables) is dict and variables:
-        receipt = _probe("figma-variables", variables, __file__)
+        # Only the values of these two maps participate in extraction. Preserve
+        # insertion order, including rows whose embedded ids are duplicated.
+        payload = variables
+        meta = variables.get("meta")
+        if type(meta) is dict:
+            projected = {}
+            for group, fields in (
+                ("variables", ("id", "name", "resolvedType", "variableCollectionId", "valuesByMode")),
+                ("variableCollections", ("id", "name", "modes", "defaultModeId")),
+            ):
+                rows = meta.get(group, {})
+                if type(rows) is not dict or any(type(row) is not dict for row in rows.values()):
+                    break
+                projected[group] = {
+                    key: {field: row[field] for field in fields if field in row}
+                    for key, row in rows.items()
+                }
+            else:
+                payload = {"meta": projected}
+        receipt = _probe("figma-variables", payload, __file__)
         if type(receipt) is dict and set(receipt) == {"variables_json"} and type(receipt["variables_json"]) is str:
             try:
                 parsed = json.loads(receipt["variables_json"])

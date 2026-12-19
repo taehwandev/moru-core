@@ -203,7 +203,7 @@ pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
         .map(variable)
         .collect::<Option<Vec<_>>>()?;
     let mut lookup = Lookup::new(&vars, &collections);
-    let mut annotated = Vec::new();
+    let mut annotated = Vec::with_capacity(vars.len());
     let mut budget = 1024usize * 1024;
     for v in &vars {
         let mut modes = Object::new();
@@ -234,7 +234,14 @@ pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
             }
             modes.insert(key.clone(), value);
         }
-        let mut entry = v.as_object()?.clone();
+        // Copy the projected header only. Large raw modes already reside
+        // in the annotated map and must not be cloned a second time.
+        let mut entry = Object::new();
+        for (key, item) in v.as_object()?.iter() {
+            if key != "valuesByMode" {
+                entry.insert(key.clone(), item.clone());
+            }
+        }
         entry.insert("valuesByMode".into(), Value::Object(modes));
         annotated.push(Value::Object(entry));
     }
