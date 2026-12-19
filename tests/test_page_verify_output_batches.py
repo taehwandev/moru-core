@@ -15,6 +15,26 @@ class PageOutputBatchTests(unittest.TestCase):
         self.rows = [{"id": "item", "claim": "Visible", "verdict": "fail", "reason": "missing",
                       "basis": "unverified"}]
 
+    def test_long_finalization_restores_local_reasons_and_checks_pointer_text(self):
+        original = "界" * 401000
+        rows = [{"id": "a", "verdict": "pass", "reason": original},
+                {"id": "b", "verdict": "fail", "reason": original},
+                {"id": "c", "verdict": "unobserved", "reason": original},
+                {"id": "input-reaches-controls", "verdict": "pass", "reason": original}]
+        reply = [{"id": "a", "verdict": "pass", "reason": ""},
+                 {"id": "b", "verdict": "fail", "basis": "contradicted", "reason": ""},
+                 {"id": "c", "verdict": "fail", "basis": "unverified", "reason": "unverified: " + original[:388]},
+                 {"id": rows[-1]["id"], "verdict": "fail", "basis": "contradicted", "reason": original[:400]}]
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": reply}) as probe:
+            actual = verify.native_finalized(rows, [original], False)
+            self.assertEqual([r["reason"] for r in actual], [original, original, reply[2]["reason"], original[:400]])
+            payload = probe.call_args.args[-1]
+            self.assertEqual(payload["invisible_blockers"], [original[:400]])
+            self.assertEqual([r["reason"] for r in payload["rows"]], ["", "", original[:388], ""])
+            reply[-1]["reason"] = "unrelated"
+            self.assertIsNone(verify.native_finalized(rows, [original], False))
+            self.assertTrue(all(r["reason"] == original for r in rows))
+
     def test_single_capture_and_long_blockers_send_only_visible_floor_data(self):
         steps = [{"label": "first", "text": "private", "screenshot": "private.jpg", "shotHash": "private"}]
         errors = ["界" * 160 + "private"]

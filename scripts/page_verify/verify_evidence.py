@@ -156,37 +156,50 @@ def native_finalized(results: list[dict], blockers: list[str], probed: bool) -> 
     rows = native_verdict_fields(results, 128)
     if rows is None or any(row["verdict"] not in ("pass", "fail", "unobserved") for row in rows):
         return None
+    # Only unobserved reasons are read by normalization. Pointer reasons
+    # are replaced by local probe evidence regardless of the judge answer.
+    pointer = "input-reaches-controls"
+    prefix = "unverified: "
+    for row in rows:
+        used = row["id"] != pointer and row["verdict"] == "unobserved"
+        row["reason"] = row["reason"][:400 - len(prefix)] if used else ""
+    visible = _visible_blockers(blockers) if any(row["id"] == pointer for row in rows) else []
     finalized = native_rows("page-verify-output", {
-        "mode": "finalized", "rows": rows, "invisible_blockers": blockers, "probed": probed,
+        "mode": "finalized", "rows": rows, "invisible_blockers": visible, "probed": probed,
     })
     if finalized is None or len(finalized) != len(rows):
         return None
-    for before, after in zip(rows, finalized):
+    restored = []
+    for item, before, after in zip(results, rows, finalized):
         verdict = after.get("verdict")
         keys = set(before) | ({"basis"} if verdict == "fail" else set())
         if (set(after) != keys or after.get("id") != before["id"] or verdict not in ("pass", "fail")
                 or not all(type(value) is str for value in after.values())
                 or ("basis" in after and after["basis"] not in ("contradicted", "unverified", "unchecked"))):
             return None
-        if before["id"] == "input-reaches-controls":
+        if before["id"] == pointer:
             if (verdict == "pass") != (probed and not blockers) or len(after["reason"]) > 400:
                 return None
             if blockers:
                 basis = before.get("basis", "contradicted")
             else:
                 basis = before.get("basis") if probed else "unverified"
-            if after.get("basis") != basis:
+            reason = ("; ".join(visible)[:400] if visible else
+                      "no invisible element sat over the probed controls or scene" if probed else
+                      "unverified: input was not probed")
+            if after.get("basis") != basis or after["reason"] != reason:
                 return None
         elif before["verdict"] == "unobserved":
-            prefix = "unverified: "
             if (verdict != "fail" or after.get("basis") != "unverified"
-                    or after["reason"] != prefix + before["reason"][:400 - len(prefix)]):
+                    or after["reason"] != prefix + before["reason"]):
                 return None
         elif any(after.get(key) != value for key, value in before.items()):
             return None
         elif verdict == "fail" and after["basis"] != before.get("basis", "contradicted"):
             return None
-    return [{**item, **row} for item, row in zip(results, finalized)]
+        unchanged = before["id"] != pointer and before["verdict"] != "unobserved"
+        restored.append({**item, **after, "reason": item["reason"] if unchanged else after["reason"]})
+    return restored
 
 
 def native_flags(operation: str, payload: dict, count: int) -> list[bool] | None:
@@ -224,8 +237,7 @@ def _floor_frames(steps: list) -> list:
     return frames
 
 
-def _floor_payload(items: list[dict], evidence: dict, steps: list, errors: list, blockers: list[str]) -> dict:
-    error = errors[0] if errors and steps else None
+def _visible_blockers(blockers):
     # Rust joins with "; " before taking 400 characters. Retain an empty
     # final entry when only the separator can still fit.
     remaining = 400
@@ -235,10 +247,15 @@ def _floor_payload(items: list[dict], evidence: dict, steps: list, errors: list,
         if len(line) >= remaining:
             break
         remaining = max(0, remaining - len(line) - 2)
+    return visible
+
+
+def _floor_payload(items: list[dict], evidence: dict, steps: list, errors: list, blockers: list[str]) -> dict:
+    error = errors[0] if errors and steps else None
     return {
         "items": items, "steps": _floor_frames(steps),
         "first_console_error": error[:160] if type(error) is str else error,
-        "invisible_blockers": visible,
+        "invisible_blockers": _visible_blockers(blockers),
         "has_primary_action": bool(evidence.get("primaryAction")),
         "has_secondary_controls": evidence.get("secondaryControls") is not None,
     }
