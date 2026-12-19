@@ -13,20 +13,27 @@ pub(super) fn compute(text: &str) -> Option<String> {
     };
     let rows = match kind.as_str()? {
         "component-coverage" => {
-            let mut instances = 0usize;
+            let mut instances = 0i128;
             let mut variants = 0usize;
             for item in data.as_array()? {
                 let row = item.as_object()?;
                 match row.get("usageCount") {
                     Some(Value::Number(Number::Integer(n))) => {
-                        instances = instances.checked_add(n.parse::<usize>().ok()?)?;
+                        instances = instances.checked_add(n.parse::<i128>().ok()?)?;
                     }
                     Some(Value::Number(_)) => return None,
                     _ => {}
                 }
                 variants += usize::from(row.get("variantProperties").is_some_and(Py::truthy));
             }
-            vec![index(instances), index(variants)]
+            // Python accepts signed terms but only consumes nonnegative receipts.
+            if instances < 0 {
+                return None;
+            }
+            vec![
+                Value::Number(Number::Integer(instances.to_string())),
+                index(variants),
+            ]
         }
         "implementation-coverage" => {
             let [ids, excluded] = data.as_array()?.as_slice() else {
@@ -449,4 +456,17 @@ fn asset_coverage_keeps_first_valid_id() {
     let input = r#"["asset-coverage",[null,{"id":false},{"id":""},{"id":"a","imageRefs":["x"]},{"id":"a","assetPath":"ignored"},{"id":"b","assetPath":"p","renderFallbackIds":[1]}]]"#;
     assert_eq!(compute(input).unwrap().replace(' ', ""), "[2,1,1,0,1,0]");
     assert!(compute(r#"["asset-coverage",{}]"#).is_none());
+}
+
+#[test]
+fn component_coverage_sums_signed_terms_before_validating_the_total() {
+    let input = r#"["component-coverage",[{"usageCount":-3},{"usageCount":5,"variantProperties":{"x":1}},{"usageCount":true}]]"#;
+    assert_eq!(compute(input).unwrap().replace(" ", ""), "[2,1]");
+    for invalid in [
+        r#"["component-coverage",[{"usageCount":-1}]]"#,
+        r#"["component-coverage",[{"usageCount":0.5}]]"#,
+        r#"["component-coverage",[{"usageCount":170141183460469231731687303715884105727},{"usageCount":1}]]"#,
+    ] {
+        assert!(compute(invalid).is_none());
+    }
 }
