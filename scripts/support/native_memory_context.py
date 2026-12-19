@@ -27,7 +27,7 @@ class NativeMemoryContext:
                 or not 1 <= limits["previous"] <= 1_000_000):
             return None
         result = store_profile("context", path, scope=scope, today=today.isoformat(),
-                               context=" ".join((request, summary, *paths)), limits=limits, render=True, evidence=True)
+                               context=[request, summary, *paths], limits=limits, render=True, evidence=True)
         if type(result) is dict and set(result) == {"selected", "previous"}:
             rows, previous = result["selected"], result["previous"]
             if (type(rows) is not list or not rows or type(previous) is not dict
@@ -76,7 +76,7 @@ class NativeMemoryContext:
                 return None, False
             result = NativeProbe.request("--memory-probe", "recall-context", {
                 "unicode": unicodedata.unidata_version, "scope": scope, "today": today.isoformat(),
-                "records": records, "context": " ".join((request, summary, *map(str, paths))),
+                "records": records, "context": [request, summary, *map(str, paths)],
                 "limits": limits, "render": True,
                 **({"evidence": True, "indexed": True} if sourced else {})})
         except (OSError, ValueError, RuntimeError):

@@ -355,3 +355,17 @@ fn predecessor_transport_counts_scalars_and_keeps_exact_boundary() {
     assert!(MemoryContext::previous_body(&old, 0).is_none());
     assert!(MemoryContext::previous_body(&json!({"body":false}), 2).is_none());
 }
+
+#[test]
+fn rendered_parts_rank_like_joined_context() {
+    let mut input = payload(json!([row("a", "other"), row("b", "needle")]));
+    input["render"] = json!(true);
+    input["context"] = json!(" 요약 needle 파일");
+    let expected = MemoryContext::evaluate(&input).unwrap();
+    input["context"] = json!(["", "요약", "needle", "파일"]);
+    assert_eq!(MemoryContext::evaluate(&input), Some(expected));
+    for invalid in [json!([]), json!(["only"]), json!(["", "", null])] {
+        input["context"] = invalid;
+        assert!(MemoryContext::evaluate(&input).is_none());
+    }
+}

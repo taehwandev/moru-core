@@ -24,10 +24,25 @@ impl MemoryContext {
             return None;
         }
         let records = object.get("records")?.as_array()?;
+        // Preserve the original single-space separator even for empty inputs.
+        let assembled;
+        let context = match object.get("context")? {
+            Value::String(text) => text.as_str(),
+            Value::Array(parts) if render && parts.len() >= 2 => {
+                let mut text = parts[0].as_str()?.to_owned();
+                for part in &parts[1..] {
+                    text.push(' ');
+                    text.push_str(part.as_str()?);
+                }
+                assembled = text;
+                assembled.as_str()
+            }
+            _ => return None,
+        };
         let mut indices = MemoryRecall::rank(
             object.get("scope")?.as_str()?,
             object.get("today")?.as_str()?,
-            object.get("context")?.as_str()?,
+            context,
             records,
         )?;
         let limits = object.get("limits")?;

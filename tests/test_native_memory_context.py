@@ -25,6 +25,20 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_context_parts_preserve_order_empty_summary_and_path_text(self):
+        limits = {"items":1, "chars":200, "previous":3}
+        parts = ["request ", "", "경로 a", "next"]
+        with patch("support.native_memory.store_profile", return_value=None) as store:
+            self.assertIsNone(NativeMemoryContext.store_lines(
+                Path("."), "task", date.today(), *parts[:2], parts[2:], limits))
+            self.assertEqual(parts, store.call_args.kwargs["context"])
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value=None) as probe:
+            result = NativeMemoryContext.render("task", date.today(), [row()],
+                *parts[:2], [Path(parts[2]), parts[3]], limits)
+            self.assertEqual((None, True), result)
+            self.assertEqual(parts, probe.call_args.args[2]["context"])
+
     def test_store_predecessors_are_bounded_and_belong_to_selected_rows(self):
         limits = {"items": 1, "chars": 200, "previous": 3}
         packet = {"selected": [row(replaces="old")], "previous": {"old": "한글…"}}
