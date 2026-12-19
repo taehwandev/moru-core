@@ -218,6 +218,20 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
     if samples is None:
         return None
     extra = {}
+    if include_images and len(rows) > MAX_IMAGES and len({r["label"] for r in rows}) < len(rows):
+        # Match whole Python rows without exposing screenshot paths or other metadata.
+        representatives = {}
+        refs = []
+        for index, step in enumerate(steps):
+            path = step.get("screenshot")
+            if path is not None and type(path) is not str:
+                return None
+            group = representatives.setdefault((step["label"], step.get("text"), step["seconds"], path), [])
+            first = next((i for i in group if steps[i] == step), index)
+            if first == index:
+                group.append(index)
+            refs.append(first)
+        extra["row_refs"] = refs
     if any(len(row["text"]) > 400 for row in rows):
         # Older probes decline the additional field rather than sampling clipped text.
         identities = {"": 0}

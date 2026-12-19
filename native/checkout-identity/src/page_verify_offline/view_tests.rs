@@ -171,6 +171,32 @@ fn touch_view_follows_desktop_controls_without_reordering() {
 }
 
 #[test]
+fn repeated_full_rows_expand_before_the_frame_limit() {
+    let mut input = capture(vec![
+        step("initial"),
+        step("control-x"),
+        step("control-x"),
+        step("late-x"),
+        step("late-y"),
+    ]);
+    input["limit"] = json!(4);
+    input["late_limit"] = json!(2);
+    input["row_refs"] = json!([0, 1, 1, 3, 4]);
+    assert_eq!(probe(VIEW, &input).unwrap()["indices"], json!([0, 1, 2, 3]));
+    input["row_refs"] = json!([0, 1, 2, 3, 4]);
+    assert_eq!(probe(VIEW, &input).unwrap()["indices"], json!([0, 1, 3, 4]));
+    for bad in [
+        json!([0]),
+        json!([0, 2, 2, 3, 4]),
+        json!([0, 1, 0, 3, 4]),
+        json!([0, 1, true, 3, 4]),
+    ] {
+        input["row_refs"] = bad;
+        assert!(probe(VIEW, &input).is_none());
+    }
+}
+
+#[test]
 fn repeated_labels_with_distinct_text_can_be_sampled() {
     let mut input = capture(vec![
         step("initial"),

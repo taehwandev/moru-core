@@ -11,7 +11,9 @@ use std::collections::HashSet;
 pub(super) fn prepare(input: &Row) -> Option<Value> {
     let steps = input.get("steps")?.as_array()?;
     let samples = input.get("samples")?.as_array()?;
-    if input.len() != 5 + usize::from(input.contains_key("text_ids"))
+    if input.len()
+        != 5 + usize::from(input.contains_key("text_ids"))
+            + usize::from(input.contains_key("row_refs"))
         || steps.is_empty()
         || steps.len() > 1024
         || samples.len() > 4096
@@ -67,7 +69,11 @@ fn frames(input: &Row, steps: &[Value]) -> Option<Vec<usize>> {
     if !(1..=1024).contains(&limit) || !(2..=64).contains(&late_limit) {
         return None;
     }
-    if !input.get("include_images")?.as_bool()? {
+    let images = input.get("include_images")?.as_bool()?;
+    if input.contains_key("row_refs") && (!images || steps.len() <= limit as usize) {
+        return None;
+    }
+    if !images {
         return Some(Vec::new());
     }
     if steps.len() <= limit as usize {
@@ -75,16 +81,43 @@ fn frames(input: &Row, steps: &[Value]) -> Option<Vec<usize>> {
     }
     // Distinct text proves same-label rows unequal. Matching pairs still need
     // the full Python rows, since image paths and other fields are omitted.
-    let mut identities = HashSet::new();
-    for step in steps {
-        if !identities.insert((step.get("label")?.as_str()?, step.get("text")?.as_str()?)) {
+    let references = if let Some(raw) = input.get("row_refs") {
+        let refs: Vec<usize> = serde_json::from_value(raw.clone()).ok()?;
+        if refs.len() != steps.len() {
             return None;
         }
-    }
+        for (i, &first) in refs.iter().enumerate() {
+            if first > i
+                || refs[first] != first
+                || steps[first]["label"] != steps[i]["label"]
+                || steps[first]["text"] != steps[i]["text"]
+            {
+                return None;
+            }
+        }
+        Some(refs)
+    } else {
+        let mut identities = HashSet::new();
+        for step in steps {
+            if !identities.insert((step.get("label")?.as_str()?, step.get("text")?.as_str()?)) {
+                return None;
+            }
+        }
+        None
+    };
     let request = json!({"steps": steps, "limit": limit, "late_limit": late_limit});
     let mut selected = screenshot_sample::sample(request.as_object()?)?;
     let mut indices: Vec<usize> =
         serde_json::from_value(selected.get_mut("indices")?.take()).ok()?;
+    if let Some(refs) = references {
+        let chosen: HashSet<_> = indices.iter().map(|&i| refs[i]).collect();
+        return Some(
+            (0..steps.len())
+                .filter(|&i| chosen.contains(&refs[i]))
+                .take(limit as usize)
+                .collect(),
+        );
+    }
     indices.sort_unstable();
     indices.truncate(limit as usize);
     Some(indices)

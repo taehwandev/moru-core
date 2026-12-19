@@ -452,6 +452,24 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertEqual([row["text"] for row in payload["steps"]], [prefix] * 3 + [""])
             self.assertEqual(steps[0]["text"], prefix + "private")
 
+    def test_repeated_control_identity_expands_only_equal_frames(self):
+        for same in (True, False):
+            steps = [{"label": "initial", "seconds": 0}]
+            steps.extend({"label": f"control-{i}", "seconds": i} for i in range(10))
+            steps[-1]["screenshot"] = "private-a"
+            steps.append(dict(steps[-1], screenshot="private-a" if same else "private-b"))
+            steps.extend({"label": f"late-{i}", "seconds": i} for i in range(5))
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify.select_steps(steps)
+            indices = list(range(16)) if same else [*range(11), *range(12, 17)]
+            response = {"text": "- initial (0s): \nTIMELINE:\n(none)", "indices": indices}
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=response) as send):
+                view = verify_judging._native_evidence_view(steps, {}, True)
+                self.assertEqual(view[1], expected)
+                self.assertEqual(send.call_args.args[-1]["row_refs"][11], 10 if same else 11)
+                self.assertNotIn("private-", str(send.call_args))
+
     def test_repeated_label_distinct_text_view_matches_reference(self):
         steps = [{"label": "initial", "seconds": 0}]
         steps.extend({"label": "late-view", "seconds": i, "text": str(i), "image": f"private-{i}"}
