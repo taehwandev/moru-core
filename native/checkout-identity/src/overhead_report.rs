@@ -82,17 +82,43 @@ impl OverheadReport {
     }
 
     fn common(counter: &Value) -> Option<Value> {
-        let mut items: Vec<_> = counter.as_object()?.iter().collect();
-        if items.iter().any(|(_, count)| !count.is_i64()) {
-            return None;
+        const LIMIT: usize = 5;
+        let mut items: Vec<(&str, i64)> = Vec::with_capacity(LIMIT);
+        for (message, raw) in counter.as_object()? {
+            let count = raw.as_i64()?;
+            // Insert after equal counts to retain the first-seen order at the cutoff.
+            let position = items.partition_point(|(_, previous)| *previous >= count);
+            if position == LIMIT {
+                continue;
+            }
+            if items.len() == LIMIT {
+                items.pop();
+            }
+            items.insert(position, (message.as_str(), count));
         }
-        items.sort_by(|a, b| b.1.as_i64().cmp(&a.1.as_i64()));
         Some(Value::Array(
             items
                 .into_iter()
-                .take(5)
                 .map(|(message, count)| json!({"count":count,"message":message}))
                 .collect(),
         ))
     }
+}
+
+#[test]
+fn bounded_leaders_match_stable_sort_and_validate_the_tail() {
+    let mut counts = json!({});
+    for i in 0..129 {
+        counts[format!("item-{i}")] = json!((i * 7) % 11 - 5);
+    }
+    let mut expected: Vec<_> = counts.as_object().unwrap().iter().collect();
+    expected.sort_by_key(|(_, value)| std::cmp::Reverse(value.as_i64().unwrap()));
+    let rows: Vec<_> = expected
+        .into_iter()
+        .take(5)
+        .map(|(message, count)| json!({"count":count,"message":message}))
+        .collect();
+    assert_eq!(OverheadReport::common(&counts), Some(Value::Array(rows)));
+    counts["invalid"] = json!(false);
+    assert!(OverheadReport::common(&counts).is_none());
 }
