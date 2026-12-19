@@ -64,6 +64,23 @@ class NativeOverheadSessionTests(unittest.TestCase):
         self.assertEqual(before, self.path.read_bytes())
         return actual, actual_shared
 
+    def test_unhashable_ids_stop_only_the_current_entry(self):
+        def tool(key, name):
+            return {"type": "tool_use", "id": key, "name": name}
+
+        entries = [{"type": "assistant", "message": {"id": key, "content": blocks}}
+                   for key, blocks in [
+                       ([1], []),
+                       ("m", [tool("first", "Read"), tool({}, "Read"), tool("later", "Write")]),
+                       ("m", [tool("second", ["bad"])]),
+                       ("m", [tool("second", "Read"), tool("later", "Write")]),
+                   ]]
+        self.write(entries)
+        row, _ = self.parity()
+        self.assertEqual(row["assistant_turns"], 1)
+        self.assertEqual(row["tool_calls"], 3)
+        self.assertEqual(dict(row["tools"]), {"Read": 1, "Write": 1})
+
     def test_streamed_messages_tools_and_empty_path_protocol(self):
         tools = [{"type": "tool_use", "id": "t1", "name": "Bash",
                   "input": {"command": "moru-hook start --request private-marker"}},

@@ -40,6 +40,22 @@ class TranscriptOverheadTests(unittest.TestCase):
         shared = new_shared_counters()
         return measure_session(str(self.path), [ROOT], shared), shared
 
+    def test_unhashable_ids_stop_only_the_current_entry(self):
+        def tool(key, name):
+            return {"type": "tool_use", "id": key, "name": name}
+
+        entries = [{"type": "assistant", "message": {"id": key, "content": blocks}}
+                   for key, blocks in [
+                       ([1], []),
+                       ("m", [tool("first", "Read"), tool({}, "Read"), tool("later", "Write")]),
+                       ("m", [tool("second", ["bad"])]),
+                       ("m", [tool("second", "Read"), tool("later", "Write")]),
+                   ]]
+        row, _ = self._measure(entries)
+        self.assertEqual(row["assistant_turns"], 1)
+        self.assertEqual(row["tool_calls"], 3)
+        self.assertEqual(dict(row["tools"]), {"Read": 1, "Write": 1})
+
     def test_unicode_denial_boundaries_and_redaction(self):
         from claude_transcript_overhead import launcher_subcommand
 

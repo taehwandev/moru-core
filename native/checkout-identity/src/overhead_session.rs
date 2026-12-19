@@ -210,7 +210,12 @@ impl Tally<'_> {
         } else {
             fallback
         };
-        if self.messages.insert(SessionNumber::identity(id)?) {
+        // Lists and mappings raise TypeError at the Python set lookup. Only
+        // this entry ends, leaving the earlier timestamp and cwd intact.
+        let Some(identity) = SessionNumber::identity(id) else {
+            return Some(());
+        };
+        if self.messages.insert(identity) {
             self.increment("assistant_turns", 1)?;
             let usage = if PythonJson::truthy(&message["usage"]) {
                 &message["usage"]
@@ -240,10 +245,17 @@ impl Tally<'_> {
             if !block.is_object() || block["type"].as_str() != Some("tool_use") {
                 continue;
             }
-            if !self.tools.insert(SessionNumber::identity(&block["id"])?) {
+            let Some(tool_id) = SessionNumber::identity(&block["id"]) else {
+                return Some(());
+            };
+            if !self.tools.insert(tool_id) {
                 continue;
             }
             let name = if PythonJson::truthy(&block["name"]) {
+                if matches!(block["name"], Value::Object(_) | Value::Array(_)) {
+                    // The total precedes the unhashable Counter key.
+                    return self.increment("tool_calls", 1);
+                }
                 block["name"].as_str()?
             } else {
                 "?"

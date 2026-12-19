@@ -103,9 +103,15 @@ fn timestamp_invalid_and_unknown_grammar_are_distinct() {
     assert!(SessionNumber::integer(&Value::String("\x1c1".into())).is_none());
 }
 #[test]
-fn unsupported_partial_mutation_declines_the_entire_session() {
-    let text = "{\"type\":\"assistant\",\"message\":{\"id\":[1]}}\n";
-    assert!(OverheadSession::measure("x", text, &[], &[Json::Null, Json::Null]).is_none());
+fn unhashable_ids_preserve_prior_counts_but_unsupported_numbers_defer() {
+    let text = r#"{"type":"assistant","message":{"id":[1]}}
+{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"first","name":"Read"},{"type":"tool_use","id":{}},{"type":"tool_use","id":"later","name":"Write"}]}}
+{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"second","name":["bad"]}]}}
+{"type":"assistant","message":{"id":"m","content":[{"type":"tool_use","id":"second","name":"Read"},{"type":"tool_use","id":"later","name":"Write"}]}}"#;
+    let result = OverheadSession::measure("x", text, &[], &[Json::Null, Json::Null]).unwrap();
+    assert_eq!(result["row"]["assistant_turns"], 1);
+    assert_eq!(result["row"]["tool_calls"], 3);
+    assert_eq!(result["row"]["tools"], json!({"Read":1,"Write":1}));
     let text = "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":\"bad\"}}}\n";
     assert!(OverheadSession::measure("x", text, &[], &[Json::Null, Json::Null]).is_none());
 }
