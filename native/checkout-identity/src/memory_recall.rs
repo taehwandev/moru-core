@@ -35,6 +35,43 @@ impl MemoryRecall {
         context: &str,
         records: &[Value],
     ) -> Option<Vec<usize>> {
+        Self::ranker(records, today, false)(scope, context)
+    }
+
+    pub(crate) fn ranker<'a>(
+        records: &'a [Value],
+        today: &'a str,
+        reuse: bool,
+    ) -> impl FnMut(&str, &str) -> Option<Vec<usize>> + 'a {
+        // The closure binds row positions to one immutable fixture. Duplicate
+        // ids can refer to different text and must never share terms.
+        let mut cache = BTreeMap::new();
+        move |scope, context| {
+            let listing = context
+                .chars()
+                .all(crate::python_text::PythonText::whitespace);
+            let query = (!listing).then(|| MemoryTerms::terms(context));
+            Self::rank_rows(scope, today, records, listing, |index, parts| {
+                let query = query.as_ref()?;
+                Some(if reuse {
+                    let terms = cache
+                        .entry(index)
+                        .or_insert_with(|| MemoryTerms::terms(&parts.join(" ")));
+                    MemoryTerms::overlap(terms, query)
+                } else {
+                    MemoryTerms::score(&parts.join(" "), query)
+                })
+            })
+        }
+    }
+
+    fn rank_rows(
+        scope: &str,
+        today: &str,
+        records: &[Value],
+        listing: bool,
+        mut score: impl FnMut(usize, &[&str]) -> Option<usize>,
+    ) -> Option<Vec<usize>> {
         if !MemoryRecord::scope(scope) || !MemoryRecord::date(today) {
             return None;
         }
@@ -49,10 +86,6 @@ impl MemoryRecall {
                 _ => return None,
             }
         }
-        let listing = context
-            .chars()
-            .all(crate::python_text::PythonText::whitespace);
-        let query = (!listing).then(|| MemoryTerms::terms(context));
         let mut eligible = Vec::new();
         let mut scores = BTreeMap::new();
         for (index, record) in records.iter().enumerate() {
@@ -80,7 +113,7 @@ impl MemoryRecall {
                 record.get("source")?.as_str()?,
                 record.get("applies_when").map_or(Some(""), Value::as_str)?,
             ];
-            let mut parts = query.as_ref().map(|_| fields.to_vec());
+            let mut parts = (!listing).then(|| fields.to_vec());
             if let Some(files) = record.get("source_files") {
                 for file in files.as_array()? {
                     let path = file.get("path")?.as_str()?;
@@ -89,8 +122,8 @@ impl MemoryRecall {
                     }
                 }
             }
-            if let (Some(parts), Some(query)) = (parts, &query) {
-                scores.insert(id, MemoryTerms::score(&parts.join(" "), query));
+            if let Some(parts) = parts {
+                scores.insert(id, score(index, &parts)?);
             }
             eligible.push((index, id, record_scope != scope, review, 0));
         }

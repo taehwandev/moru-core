@@ -138,7 +138,10 @@ impl MemoryTerms {
         (words, paths, modules)
     }
     pub(crate) fn score(text: &str, query: &Terms) -> usize {
-        let (words, paths, modules) = Self::terms(text);
+        Self::overlap(&Self::terms(text), query)
+    }
+
+    pub(crate) fn overlap((words, paths, modules): &Terms, query: &Terms) -> usize {
         let matches = paths
             .iter()
             .filter(|path| {
@@ -157,7 +160,7 @@ impl MemoryTerms {
         // A query module already counted above must not receive two bonuses.
         let word_only = query
             .2
-            .intersection(&words)
+            .intersection(words)
             .filter(|word| !modules.contains(*word))
             .count();
         words.intersection(&query.0).count() + 12 * matches + 8 * (module_matches + word_only)

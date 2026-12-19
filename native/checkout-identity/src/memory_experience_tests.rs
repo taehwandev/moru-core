@@ -134,6 +134,41 @@ fn counts_raw_unicode_payload_characters_including_literal_escapes() {
 }
 
 #[test]
+fn batch_terms_follow_row_positions_and_query_scope_without_leaking_between_fixtures() {
+    use crate::memory_recall::MemoryRecall;
+    let row = |scope: &str, body: &str| {
+        json!({"id": A, "scope":scope,"body":body,
+        "status":"active", "source":"docs","review_on":"2027-01-01"})
+    };
+    let rows = [
+        row("all", "alpha"),
+        row("task", "beta"),
+        row("review", "gamma"),
+    ];
+    let day = "2026-11-15";
+    let mut rank = MemoryRecall::ranker(&rows, day, true);
+    for (scope, query) in [
+        ("task", "alpha"),
+        ("task", "beta"),
+        ("review", "gamma"),
+        ("task", " "),
+        ("task", "alpha"),
+        ("bad scope", "alpha"),
+    ] {
+        assert_eq!(
+            rank(scope, query),
+            MemoryRecall::rank(scope, day, query, &rows)
+        );
+    }
+    assert_eq!(rank("task", "alpha"), Some(vec![]));
+    assert_eq!(rank("task", "beta"), Some(vec![1, 0]));
+    let other = [row("all", "alpha")];
+    let mut separate = MemoryRecall::ranker(&other, day, true);
+    assert_eq!(separate("task", "beta"), Some(vec![]));
+    assert_eq!(separate("task", "alpha"), Some(vec![0]));
+}
+
+#[test]
 fn shared_projection_resets_each_case_budget_and_rejects_invalid_rows() {
     let mut input = batch();
     input["limits"]["items"] = json!(1);

@@ -80,6 +80,7 @@ impl ExperienceMetrics {
             return Some(report.finish());
         }
         let project = MemoryContext::projector(records, limits)?;
+        let mut rank = MemoryRecall::ranker(records, today, true);
         let mut observation_bytes = 0;
         for case in cases {
             let scope = string_or(case, "scope", "task")?;
@@ -90,7 +91,7 @@ impl ExperienceMetrics {
             if let Some(paths) = case.get("target_paths") {
                 context.extend(strings(paths)?);
             }
-            let indices = MemoryRecall::rank(scope, today, &context.join(" "), records)?;
+            let indices = rank(scope, &context.join(" "))?;
             let ranked: Vec<_> = indices
                 .iter()
                 .map(|&index| records.get(index)?.get("id")?.as_str())
