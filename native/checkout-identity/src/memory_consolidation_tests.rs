@@ -477,6 +477,26 @@ fn payload(records: Value) -> Value {
 }
 
 #[test]
+fn first_shared_token_can_be_last_in_the_indexed_prefix() {
+    let mut input = payload(json!([
+        dup_row(
+            "b",
+            "all",
+            &["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+        ),
+        dup_row("a", "task", &["c", "d", "e", "f", "g", "h", "i", "j"]),
+        dup_row("c", "task", &["a", "b", "x", "y", "z"]),
+        dup_row("d", "task", &[])
+    ]));
+    assert_eq!(
+        MemoryConsolidation::evaluate("duplicate-groups", &input),
+        Some(json!({"groups":[[1,0]]}))
+    );
+    input["records"][3]["tokens"] = json!(["x", false]);
+    assert!(MemoryConsolidation::evaluate("duplicate-groups", &input).is_none());
+}
+
+#[test]
 fn duplicate_groups_exact_threshold_and_empty_sets() {
     let at_threshold = payload(json!([
         dup_row("b", "task", &["w1", "w2", "w3", "w4"]),
