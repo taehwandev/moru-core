@@ -21,6 +21,16 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_period_slices_count_characters_and_convert_decimal_days(self):
+        from agent_observability import _period_bucket
+
+        for stamp, expected in (("한2026-1-０٨", "한2026-1-W2"), ("2026-10-00", "2026-10-W0"),
+                                ("2026-10-٣١", "2026-10-W4"), ("한2026", "unknown")):
+            self.assertEqual(expected, _period_bucket(stamp, single_month=True))
+        self.assertEqual("2026-10", _period_bucket("2026-10-²²", single_month=False))
+        with self.assertRaises(ValueError):
+            _period_bucket("2026-10-²²", single_month=True)
+
     def test_normalized_database_rows_keep_event_ties_and_skip_empty_stamps(self):
         from agent_observability import _load_codex_threads, _load_spill_events
 

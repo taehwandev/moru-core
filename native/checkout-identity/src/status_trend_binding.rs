@@ -1,6 +1,7 @@
-//! owner: efficiency trend run and metric binding; allowed imports: JSON and trend windows;
+//! owner: efficiency trend run and metric binding; allowed imports: JSON, PythonText and trend windows;
 //! forbidden imports: filesystem, SQLite and process execution; callers/tests: trend report parity.
 use super::status_trend_windows::TrendWindows;
+use crate::python_text::PythonText;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
@@ -41,18 +42,7 @@ impl<'a> Run<'a> {
         metrics: Value,
         single_month: bool,
     ) -> Option<Value> {
-        // Ordinary source times are canonical ASCII UTC. Defer non-ASCII slicing and digits.
-        if !self.start.is_ascii() {
-            return None;
-        }
-        let ym = self.start.get(..7).unwrap_or("unknown");
-        let period = match self.start.get(8..10) {
-            Some(day) if single_month && day.bytes().all(|b| b.is_ascii_digit()) => {
-                let day: i32 = day.parse().ok()?;
-                format!("{ym}-W{}", (1 + (day - 1).div_euclid(7)).min(4))
-            }
-            _ => ym.to_owned(),
-        };
+        let period = period_bucket(self.start, single_month)?;
         let mut fields = self.fields.clone();
         fields.insert("model".into(), json!(model));
         fields.insert("reasoning_effort".into(), json!(effort));
@@ -63,6 +53,28 @@ impl<'a> Run<'a> {
         fields.extend(metrics);
         Some(Value::Object(fields))
     }
+}
+
+fn period_bucket(stamp: &str, single_month: bool) -> Option<String> {
+    // Python indexes code points. Look only at the ten relevant characters.
+    let mut chars = stamp.char_indices();
+    let Some((index, last)) = chars.nth(6) else {
+        return Some("unknown".into());
+    };
+    let ym = &stamp[..index + last.len_utf8()];
+    if single_month {
+        if let (Some((_, a)), Some((_, b))) = (chars.nth(1), chars.next()) {
+            if (a.is_ascii() && !a.is_ascii_digit()) || (b.is_ascii() && !b.is_ascii_digit()) {
+                return Some(ym.to_owned());
+            }
+            // Some isdigit characters (e.g. superscripts) fail int(). Defer
+            // nondecimal pairs to Python rather than inventing a bucket.
+            let day = i32::from(PythonText::decimal_value(a)?) * 10
+                + i32::from(PythonText::decimal_value(b)?);
+            return Some(format!("{ym}-W{}", (1 + (day - 1).div_euclid(7)).min(4)));
+        }
+    }
+    Some(ym.to_owned())
 }
 
 impl TrendBinding {
@@ -167,6 +179,19 @@ impl TrendBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buckets_use_character_offsets_and_decimal_days() {
+        for (stamp, expected) in [
+            ("한2026-1-０٨", "한2026-1-W2"),
+            ("2026-10-00", "2026-10-W0"),
+            ("2026-10-٣١", "2026-10-W4"),
+            ("한2026", "unknown"),
+        ] {
+            assert_eq!(super::period_bucket(stamp, true).as_deref(), Some(expected));
+        }
+        assert!(super::period_bucket("2026-10-²²", true).is_none());
+    }
 
     #[test]
     fn absent_events_keep_the_thread_model_and_malformed_events_decline() {
