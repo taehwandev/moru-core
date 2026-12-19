@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
+from support.native_probe_transport import NativeProbe
 from agent_structure_imports import (
     import_candidates,
     imports_for_path,
@@ -135,22 +136,44 @@ def check_import_rule(
     if not forbidden_imports and not allowed_imports:
         return
 
-    for path in paths:
-        path_text = path.as_posix()
-        if not matches_any(path_text, path_patterns):
-            continue
-        imports = imports_for_path(project / path)
-        for spec in imports:
-            candidates = import_candidates(spec, path)
-            for pattern in forbidden_imports:
-                if any(matches_one(candidate, pattern) for candidate in candidates):
-                    result["failures"].append(
-                        f"structure rules: {path_text} imports `{spec}`, forbidden by "
-                        f"{config['path']} rule `{name}` pattern `{pattern}`"
-                    )
-            if allowed_imports and should_check_allowed_import(spec, candidates, project_prefixes, allow_external):
-                if not any(matches_any(candidate, allowed_imports) for candidate in candidates):
-                    result["failures"].append(
-                        f"structure rules: {path_text} imports `{spec}`, which is not allowed by "
-                        f"{config['path']} rule `{name}` allowed_imports"
-                    )
+    rows = [
+        (path.as_posix(), spec, import_candidates(spec, path))
+        for path in paths if matches_any(path.as_posix(), path_patterns)
+        for spec in imports_for_path(project / path)
+    ]
+    decisions = _import_decisions(rows, forbidden_imports, allowed_imports, project_prefixes, allow_external)
+    for (path_text, spec, candidates), (blocked, denied) in zip(rows, decisions):
+        for index in blocked:
+            result["failures"].append(
+                f"structure rules: {path_text} imports `{spec}`, forbidden by "
+                f"{config['path']} rule `{name}` pattern `{forbidden_imports[index]}`"
+            )
+        if denied:
+            result["failures"].append(
+                f"structure rules: {path_text} imports `{spec}`, which is not allowed by "
+                f"{config['path']} rule `{name}` allowed_imports"
+            )
+
+
+def _import_decisions(rows, forbidden, allowed, prefixes, external):
+    if rows and NativeProbe.available():
+        rule = {
+            "forbidden": forbidden, "allowed": allowed, "prefixes": prefixes, "external": external,
+            "rows": [{"spec": spec, "candidates": sorted(values)} for _, spec, values in rows],
+        }
+        reply = NativeProbe.request("--completion-probe", "review-structure-path-batch", {"import_rule": rule})
+        results = reply.get("import_results") if isinstance(reply, dict) else None
+        if isinstance(results, list) and len(results) == len(rows) and all(
+            isinstance(item, dict) and item.get("spec") == spec and type(item.get("denied")) is bool
+            and isinstance(ids := item.get("blocked"), list)
+            and all(type(i) is int and 0 <= i < len(forbidden) for i in ids)
+            and ids == sorted(set(ids))
+            for (_, spec, _), item in zip(rows, results)
+        ):
+            return [(item["blocked"], item["denied"]) for item in results]
+    return [
+        ([i for i, pattern in enumerate(forbidden) if any(matches_one(c, pattern) for c in values)],
+         bool(allowed) and should_check_allowed_import(spec, values, prefixes, external)
+         and not any(matches_any(c, allowed) for c in values))
+        for _, spec, values in rows
+    ]

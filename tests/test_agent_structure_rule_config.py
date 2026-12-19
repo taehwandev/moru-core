@@ -14,6 +14,34 @@ from agent_structure_rule_config import load_structure_rule_configs
 
 
 class StructureRuleConfigTests(unittest.TestCase):
+    def test_import_batch_matches_fallback_and_rejects_bad_indices(self) -> None:
+        from agent_structure_rules import check_import_rule
+
+        rule = {"forbidden_imports": ["Bad", "Bad/**"], "allowed_imports": ["Good"],
+                "project_import_prefixes": ["Bad"]}
+        with tempfile.TemporaryDirectory() as directory, patch("agent_structure_rules.NativeProbe") as probe:
+            root = Path(directory)
+            path = Path("Screen.swift")
+            (root / path).write_text("import struct Bad.Item\nimport Foundation\n")
+
+            def failures(reply):
+                probe.request.return_value = reply
+                result = {"failures": []}
+                check_import_rule(root, [path], rule, {"path": "rules"}, result)
+                return result["failures"]
+
+            expected = failures(None)
+            self.assertEqual(3, len(expected))
+            rows = [{"spec": "Bad.Item", "blocked": [0, 1], "denied": True},
+                    {"spec": "Foundation", "blocked": [], "denied": False}]
+            with patch("agent_structure_rules.matches_one", side_effect=AssertionError):
+                self.assertEqual(expected, failures({"import_results": rows}))
+            self.assertIn("Bad", probe.request.call_args.args[2]["import_rule"]["rows"][0]["candidates"])
+            for ids in ([True], [-1], [2], [1, 0], [1, 1]):
+                rows[0]["blocked"] = ids
+                self.assertEqual(expected, failures({"import_results": rows}))
+            self.assertEqual(expected, failures({"import_results": []}))
+
     def test_project_state_rules_are_read_from_moru(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch.dict(
             "os.environ", {"MORU_STRUCTURE_RULES": ""}

@@ -70,7 +70,40 @@ pub(super) fn classify_paths(payload: &Value) -> Option<Value> {
     if let Some(files) = obj.get("review_files") {
         out.insert("structure_review_files".into(), review_files_batch(files)?);
     }
+    if let Some(rule) = obj.get("import_rule") {
+        out.insert("import_results".into(), import_results(rule)?);
+    }
     Some(Value::Object(out))
+}
+
+fn import_results(rule: &Value) -> Option<Value> {
+    let forbidden = string_list(rule.get("forbidden")?)?;
+    let allowed = string_list(rule.get("allowed")?)?;
+    let prefixes = string_list(rule.get("prefixes")?)?;
+    let external = rule.get("external")?.as_bool()?;
+    if forbidden
+        .iter()
+        .chain(&allowed)
+        .chain(&prefixes)
+        .any(|p| p.contains('['))
+    {
+        return None;
+    }
+    let mut results = Vec::new();
+    for row in rule.get("rows")?.as_array()? {
+        let spec = row.get("spec")?.as_str()?;
+        let candidates = string_list(row.get("candidates")?)?;
+        let hits = |pattern: &String| candidates.iter().any(|c| matches_one(c, pattern));
+        let blocked: Vec<usize> = forbidden
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| hits(p).then_some(i))
+            .collect();
+        let check = !external || spec.starts_with('.') || prefixes.iter().any(hits);
+        let denied = !allowed.is_empty() && check && !allowed.iter().any(hits);
+        results.push(json!({"spec": spec, "blocked": blocked, "denied": denied}));
+    }
+    Some(Value::Array(results))
 }
 
 fn review_files_batch(value: &Value) -> Option<Value> {
@@ -237,7 +270,7 @@ fn fnmatch_star_question(text: &str, pattern: &str) -> bool {
     let (t, p): (Vec<char>, Vec<char>) = (text.chars().collect(), pattern.chars().collect());
     let (mut ti, mut pi, mut star_pi, mut star_ti) = (0usize, 0usize, None, 0usize);
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+        if pi < p.len() && (p[pi] == '?' || (p[pi] != '*' && p[pi] == t[ti])) {
             ti += 1;
             pi += 1;
         } else if pi < p.len() && p[pi] == '*' {
@@ -296,6 +329,24 @@ fn string_list(value: &Value) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_prefixes_external_and_wildcard_specs() {
+        let mut rule = json!({"forbidden":["lib/*","lib"], "allowed":["ok"], "prefixes":["lib"],
+            "external":true,"rows":[{"spec":"lib.*","candidates":["lib/*"]},
+            {"spec":"other","candidates":["other"]},{"spec":"../bad","candidates":["bad"]}]});
+        assert_eq!(
+            import_results(&rule),
+            Some(json!([
+                {"spec":"lib.*","blocked":[0,1],"denied":true},
+                {"spec":"other","blocked":[],"denied":false},
+                {"spec":"../bad","blocked":[],"denied":true}
+            ]))
+        );
+        rule["allowed"] = json!(["[ab]"]);
+        assert_eq!(import_results(&rule), None);
+        assert!(matches_one("a*b", "a*"));
+    }
 
     #[test]
     fn optional_patterns_default_when_absent_and_reject_invalid_lists() {
