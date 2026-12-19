@@ -75,9 +75,12 @@ def select_steps(steps: list[dict], limit: int = MAX_IMAGES) -> list[dict]:
 
     if len(steps) <= limit:
         return steps
-    indices = _native_sample_indices(steps, limit)
-    if indices is not None:
+    sample = _native_sample_indices(steps, limit)
+    if sample is not None:
+        indices, expanded = sample
         chosen = [steps[index] for index in indices]
+        if expanded:
+            return chosen
         # Older probes return priority order. Repeated labels need whole-row equality.
         labels = [step["label"] for step in steps]
         if (len(indices) <= limit and indices == sorted(indices)
@@ -97,14 +100,38 @@ def select_steps(steps: list[dict], limit: int = MAX_IMAGES) -> list[dict]:
     return chosen[:limit] if len(chosen) > limit else chosen
 
 
-def _native_sample_indices(steps: list[dict], limit: int) -> list[int] | None:
-    if not NativeProbe.available() or type(limit) is not int or not 1 <= limit <= 1024 or len(steps) > 1024:
+def _frame_references(steps):
+    representatives = {}
+    refs = []
+    for index, step in enumerate(steps):
+        path = step.get("screenshot")
+        seconds = step.get("seconds")
+        if ((path is not None and type(path) is not str)
+                or (seconds is not None and type(seconds) not in (int, float, bool))):
+            return None
+        group = representatives.setdefault((step["label"], step.get("text"), seconds, path), [])
+        first = next((i for i in group if steps[i] == step), index)
+        if first == index:
+            group.append(index)
+        refs.append(first)
+    return refs
+
+
+def _native_sample_indices(steps: list[dict], limit: int) -> tuple[list[int], bool] | None:
+    if not NativeProbe.available() or type(limit) is not int or not 1 <= limit <= 1024 or len(steps) > 4096:
         return None
     rows = [{"label": step["label"], "text": step.get("text")} for step in steps]
     if any(row["text"] is not None and type(row["text"]) is not str for row in rows):
         return None
     payload = {"limit": limit, "late_limit": LATE_IMAGES}
-    if sum(len(row["text"] or "") for row in rows) > 16_384:
+    if not all(type(row["label"]) is str for row in rows):
+        return None
+    if len({row["label"] for row in rows}) < len(rows):
+        refs = _frame_references(steps)
+        if refs is None:
+            return None
+        payload["row_refs"] = refs
+    if len(rows) > 1024 or "row_refs" in payload or sum(len(row["text"] or "") for row in rows) > 16_384:
         # Sampling compares complete texts, but never displays them.
         ids = {"": 0}
         payload["frames"] = [[row["label"], ids.setdefault(row["text"] or "", len(ids))]
@@ -112,12 +139,17 @@ def _native_sample_indices(steps: list[dict], limit: int) -> list[int] | None:
     else:
         payload["steps"] = rows
     result = NativeProbe.request("--completion-probe", "page-verify-screenshot-sample", payload)
-    if not isinstance(result, dict) or set(result) != {"indices"}:
+    if not isinstance(result, dict):
         return None
-    indices = result["indices"]
+    expanded = "row_refs" in payload and set(result) == {"selected"}
+    if not expanded and set(result) != {"indices"}:
+        return None
+    indices = result["selected" if expanded else "indices"]
     if (isinstance(indices, list) and all(type(i) is int and 0 <= i < len(steps) for i in indices)
             and len(set(indices)) == len(indices)):
-        return indices
+        if expanded and (len(indices) > limit or indices != sorted(indices)):
+            return None
+        return indices, expanded
     return None
 
 
@@ -238,17 +270,9 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
     extra = {}
     if include_images and len(rows) > MAX_IMAGES and len({r["label"] for r in rows}) < len(rows):
         # Match whole Python rows without exposing screenshot paths or other metadata.
-        representatives = {}
-        refs = []
-        for index, step in enumerate(steps):
-            path = step.get("screenshot")
-            if path is not None and type(path) is not str:
-                return None
-            group = representatives.setdefault((step["label"], step.get("text"), step["seconds"], path), [])
-            first = next((i for i in group if steps[i] == step), index)
-            if first == index:
-                group.append(index)
-            refs.append(first)
+        refs = _frame_references(steps)
+        if refs is None:
+            return None
         extra["row_refs"] = refs
     if any(len(row["text"]) > 400 for row in rows):
         # Older probes decline the additional field rather than sampling clipped text.

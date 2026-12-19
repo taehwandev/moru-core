@@ -627,6 +627,19 @@ class OfflineProbeCallerTests(unittest.TestCase):
                   patch.object(verify_evidence.NativeProbe, "request", return_value={"indices": indices})):
                 self.assertEqual(verify.select_steps(steps, 2), expected)
 
+    def test_long_repeated_labels_expand_exact_rows_before_truncation(self):
+        late = {"label": "late-a", "text": "abc", "screenshot": "private"}
+        steps = [late, dict(late, screenshot="other"), late.copy()] + [{"label": "initial"}] * 1023
+        for selected in ([0, 2], [2, 0], [0, 2, 3], [True]):
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value={"selected": selected}) as send):
+                chosen = verify.select_steps(steps, 2)
+                self.assertEqual(chosen, [late, late])
+                self.assertIs(chosen[1], steps[2])
+                payload = send.call_args.args[-1]
+                self.assertEqual(payload["row_refs"][:5], [0, 1, 0, 3, 3])
+                self.assertNotIn("private", str(payload))
+
     def test_long_sample_compares_hidden_suffix_and_preserves_empty_frames(self):
         prefix = "비공개" * 50000
         texts = [prefix, prefix, prefix + "!", None, "", prefix]

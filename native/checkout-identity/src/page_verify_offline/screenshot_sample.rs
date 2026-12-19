@@ -7,7 +7,8 @@ use super::Row;
 use serde_json::{json, Value};
 
 pub(super) fn sample(input: &Row) -> Option<Value> {
-    if input.len() != 3 {
+    let refs = input.get("row_refs");
+    if input.len() != 3 + usize::from(refs.is_some()) {
         return None;
     }
     let compact = input.contains_key("frames");
@@ -16,7 +17,11 @@ pub(super) fn sample(input: &Row) -> Option<Value> {
         .as_array()?;
     let limit = input.get("limit")?.as_u64()?;
     let late_limit = input.get("late_limit")?.as_u64()?;
-    if steps.len() > 1024 || !(1..=1024).contains(&limit) || !(2..=64).contains(&late_limit) {
+    if steps.len() > 4096
+        || (!compact && (steps.len() > 1024 || refs.is_some()))
+        || !(1..=1024).contains(&limit)
+        || !(2..=64).contains(&late_limit)
+    {
         return None;
     }
     let mut keep = Vec::new();
@@ -74,11 +79,43 @@ pub(super) fn sample(input: &Row) -> Option<Value> {
         );
     }
     keep.sort_unstable();
+    if let Some(raw) = refs {
+        let refs: Vec<usize> = serde_json::from_value(raw.clone()).ok()?;
+        if refs.len() != steps.len() {
+            return None;
+        }
+        for (i, &first) in refs.iter().enumerate() {
+            if first > i || refs[first] != first || steps[first] != steps[i] {
+                return None;
+            }
+        }
+        let chosen: std::collections::HashSet<_> = keep.into_iter().map(|i| refs[i]).collect();
+        let selected: Vec<_> = (0..steps.len())
+            .filter(|&i| chosen.contains(&refs[i]))
+            .take(limit as usize)
+            .collect();
+        return Some(json!({"selected":selected}));
+    }
     // Duplicate labels need whole-row equality against the original Python rows.
     if labels.len() == steps.len() {
         keep.truncate(limit as usize);
     }
     Some(json!({"indices": keep}))
+}
+
+#[test]
+fn compact_duplicates_expand_before_the_limit() {
+    let mut request = json!({"frames":vec![json!(["late-a",1]);4096],
+        "row_refs":vec![0;4096],"limit":2,"late_limit":5});
+    assert_eq!(
+        sample(request.as_object().unwrap()),
+        Some(json!({"selected":[0,1]}))
+    );
+    request["row_refs"][1] = json!(2);
+    assert!(sample(request.as_object().unwrap()).is_none());
+    request["row_refs"][1] = json!(0);
+    request["frames"][1][0] = json!("initial");
+    assert!(sample(request.as_object().unwrap()).is_none());
 }
 
 #[test]
