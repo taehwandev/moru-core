@@ -463,6 +463,21 @@ fn raw_source_normalization_groups_empty_values_and_preserves_duplicate_stabilit
 }
 
 #[test]
+fn direct_report_groups_keep_source_and_body_normalization_separate() {
+    let mut input = payload(json!([
+        {"id":"z","scope":"task","body":"한글! text text","source":"A"},
+        {"id":"a","scope":"all","body":"한글 TEXT","source":"B"},
+        {"id":"b","scope":"review","body":"!!!","source":"A!"}
+    ]));
+    assert_eq!(
+        MemoryConsolidation::evaluate("report-text-groups", &input),
+        Some(json!({"duplicates":[[1,0]],"shared_sources":[[2,0]]}))
+    );
+    input["records"][2]["source"] = Value::Null;
+    assert!(MemoryConsolidation::evaluate("report-text-groups", &input).is_none());
+}
+
+#[test]
 fn raw_duplicate_groups_reuse_transitive_all_scope_bridges() {
     let input = payload(json!([{"id":"c","scope":"review","body":"A b c d e f"},
         {"id":"a","scope":"task","body":"a b c d"},{"id":"b","scope":"all","body":"a b c d e"}]));

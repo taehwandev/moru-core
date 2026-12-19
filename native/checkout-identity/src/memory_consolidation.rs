@@ -258,68 +258,77 @@ impl MemoryConsolidation {
         Some(json!(rows))
     }
 
+    fn row_ids(records: &[Value], width: usize) -> Option<Vec<&str>> {
+        records
+            .iter()
+            .map(|row| {
+                if row.as_object()?.len() != width {
+                    return None;
+                }
+                row.get("id")?.as_str()
+            })
+            .collect()
+    }
+
     fn report_relations(records: &[Value]) -> Option<Value> {
-        let mut groups = Vec::with_capacity(records.len());
+        let ids = Self::row_ids(records, 5)?;
         let mut links = Vec::with_capacity(records.len());
-        for value in records {
-            let mut row = value.as_object()?.clone();
-            if row.len() != 5 {
-                return None;
-            }
-            let replaces = row.remove("replaces")?;
-            links.push(json!({"id":row.get("id")?.as_str()?,"replaces":replaces}));
-            groups.push(Value::Object(row));
+        for (row, id) in records.iter().zip(&ids) {
+            links.push(json!({"id":id,"replaces":row.get("replaces")?}));
         }
-        let mut result = Self::report_groups(&groups)?.as_object()?.clone();
-        let links = MemoryUpkeep::evaluate(
-            "upkeep-replacements",
-            &json!({"unicode":MemoryTerms::version(),"records":links}),
-        )?;
-        result.insert("findings".into(), links.get("findings")?.clone());
-        Some(Value::Object(result))
+        let mut result = Self::normalized_report(records, &ids)?;
+        let mut request = json!({"unicode":MemoryTerms::version()});
+        request["records"] = Value::Array(links);
+        let mut response = MemoryUpkeep::evaluate("upkeep-replacements", &request)?;
+        result["findings"] = response.get_mut("findings")?.take();
+        Some(result)
     }
 
     fn report_groups(records: &[Value]) -> Option<Value> {
-        let mut duplicates = Vec::with_capacity(records.len());
-        let mut sources = Vec::with_capacity(records.len());
-        for value in records {
-            let row = value.as_object()?;
-            if row.len() != 4 {
-                return None;
-            }
-            let id = row.get("id")?.as_str()?;
-            duplicates.push(json!({"id":id,"scope":row.get("scope")?.as_str()?,
-                "body":row.get("body")?.as_str()?}));
-            sources.push(json!({"id":id,"source":row.get("source")?.as_str()?}));
-        }
-        let duplicates = Self::text_groups(&duplicates, true)?;
-        let sources = Self::text_groups(&sources, false)?;
-        Some(json!({"duplicates":duplicates.get("groups")?,
-            "shared_sources":sources.get("groups")?}))
+        Self::normalized_report(records, &Self::row_ids(records, 4)?)
+    }
+
+    fn normalized_report(records: &[Value], ids: &[&str]) -> Option<Value> {
+        let mut result = json!({});
+        result["duplicates"] = Self::normalized(records, ids, true)?
+            .get_mut("groups")?
+            .take();
+        result["shared_sources"] = Self::normalized(records, ids, false)?
+            .get_mut("groups")?
+            .take();
+        Some(result)
     }
 
     fn text_groups(records: &[Value], duplicate: bool) -> Option<Value> {
-        let mut normalized = Vec::with_capacity(records.len());
-        for value in records {
-            let row = value.as_object()?;
-            if row.len() != if duplicate { 3 } else { 2 } {
-                return None;
-            }
-            let id = row.get("id")?.as_str()?;
-            let field = if duplicate { "body" } else { "source" };
-            let text = MemoryTerms::normalize(row.get(field)?.as_str()?);
-            normalized.push(if duplicate {
-                json!({"id":id,"scope":row.get("scope")?.as_str()?,
-                    "tokens":text.split(' ').filter(|part| !part.is_empty()).collect::<Vec<_>>()})
-            } else {
-                json!({"id":id,"source":text})
-            });
+        let ids = Self::row_ids(records, if duplicate { 3 } else { 2 })?;
+        Self::normalized(records, &ids, duplicate)
+    }
+
+    fn normalized(records: &[Value], ids: &[&str], duplicate: bool) -> Option<Value> {
+        let field = if duplicate { "body" } else { "source" };
+        let text = records
+            .iter()
+            .map(|row| Some(MemoryTerms::normalize(row.get(field)?.as_str()?)))
+            .collect::<Option<Vec<_>>>()?;
+        if !duplicate {
+            return Some(Self::source_components(
+                ids,
+                text.iter().map(String::as_str),
+            ));
         }
-        if duplicate {
-            Self::duplicate_groups(&normalized)
-        } else {
-            Self::shared_source_groups(&normalized)
-        }
+        let scopes = records
+            .iter()
+            .map(|row| row.get("scope")?.as_str())
+            .collect::<Option<Vec<_>>>()?;
+        let tokens = text
+            .iter()
+            .map(|s| {
+                s.split(' ')
+                    .filter(|part| !part.is_empty())
+                    .collect::<BTreeSet<_>>()
+            })
+            .collect::<Vec<_>>();
+        Some(Self::duplicate_components(ids, &scopes, &tokens))
     }
 
     fn duplicate_groups(records: &[Value]) -> Option<Value> {
@@ -339,11 +348,15 @@ impl MemoryConsolidation {
             }
             token_sets.push(set);
         }
-        let mut parent: Vec<usize> = (0..records.len()).collect();
+        Some(Self::duplicate_components(&ids, &scopes, &token_sets))
+    }
+
+    fn duplicate_components(ids: &[&str], scopes: &[&str], token_sets: &[BTreeSet<&str>]) -> Value {
+        let mut parent: Vec<usize> = (0..ids.len()).collect();
         // A match shares at least 4/5 of each set. Its first common token
         // occurs within the first floor(n/5)+1 tokens in both sorted sets.
         let mut postings: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        let mut visited = vec![usize::MAX; records.len()];
+        let mut visited = vec![usize::MAX; ids.len()];
         for (right, tokens) in token_sets.iter().enumerate() {
             for &token in tokens.iter().take(tokens.len() / MISMATCH_DENOMINATOR + 1) {
                 let prior = postings.entry(token).or_default();
@@ -363,9 +376,9 @@ impl MemoryConsolidation {
                 prior.push(right);
             }
         }
-        let mut slots: Vec<Option<usize>> = vec![None; records.len()];
+        let mut slots: Vec<Option<usize>> = vec![None; ids.len()];
         let mut components: Vec<Vec<usize>> = Vec::new();
-        for index in 0..records.len() {
+        for index in 0..ids.len() {
             let root = Self::root(&mut parent, index);
             match slots[root] {
                 Some(slot) => components[slot].push(index),
@@ -375,21 +388,22 @@ impl MemoryConsolidation {
                 }
             }
         }
-        Some(Self::order_groups(&ids, components))
+        Self::order_groups(ids, components)
     }
 
     fn shared_source_groups(records: &[Value]) -> Option<Value> {
-        let mut ids = Vec::with_capacity(records.len());
+        let ids = Self::row_ids(records, 2)?;
+        let sources = records
+            .iter()
+            .map(|row| row.get("source")?.as_str())
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self::source_components(&ids, sources.into_iter()))
+    }
+
+    fn source_components<'a>(ids: &[&str], sources: impl Iterator<Item = &'a str>) -> Value {
         let mut slots: BTreeMap<&str, usize> = BTreeMap::new();
         let mut components: Vec<Vec<usize>> = Vec::new();
-        for (index, item) in records.iter().enumerate() {
-            let row = item.as_object()?;
-            if row.len() != 2 {
-                return None;
-            }
-            let id = row.get("id")?.as_str()?;
-            let source = row.get("source")?.as_str()?;
-            ids.push(id);
+        for (index, source) in sources.enumerate() {
             match slots.get(source).copied() {
                 Some(slot) => components[slot].push(index),
                 None => {
@@ -398,7 +412,7 @@ impl MemoryConsolidation {
                 }
             }
         }
-        Some(Self::order_groups(&ids, components))
+        Self::order_groups(ids, components)
     }
 
     fn order_groups(ids: &[&str], components: Vec<Vec<usize>>) -> Value {
