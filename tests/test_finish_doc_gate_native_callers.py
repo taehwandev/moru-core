@@ -21,6 +21,27 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class FinishDocGateNativeCallersTest(unittest.TestCase):
+    def test_batch_keeps_documentation_after_policy_and_legacy_rechecks(self):
+        from agent_finish_gate_policy import validate_gate_evidence
+
+        gate = "documentation"
+        evidence = {gate: "not applicable"}
+        base = {"failures": ["policy"], "memory_store_check": None}
+        with patch.object(NativeProbe, "available", return_value=True):
+            with patch.object(NativeProbe, "request", return_value=dict(
+                base, documentation_failures=[DOCUMENTATION_SKIP_NEEDS_APPROVAL],
+            )) as request:
+                self.assertEqual(["policy", DOCUMENTATION_SKIP_NEEDS_APPROVAL],
+                                 validate_gate_evidence(evidence, [gate]))
+                self.assertEqual(1, request.call_count)
+                self.assertTrue(request.call_args.args[2]["include_documentation"])
+            for reply in (base, dict(base, documentation_failures=[False])):
+                with patch.object(NativeProbe, "request", side_effect=lambda *args: (
+                    reply if args[1] == "finish-gate-policy-batch" else None
+                )):
+                    self.assertIn(DOCUMENTATION_SKIP_NEEDS_APPROVAL, validate_gate_evidence(evidence, [gate]))
+
+
     def test_transport_isolates_doc_gate_probe(self) -> None:
         with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
             env = _process_environment("--completion-probe", "finish-doc-gate-validate")

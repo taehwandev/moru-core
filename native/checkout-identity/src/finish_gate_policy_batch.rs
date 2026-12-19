@@ -1,4 +1,4 @@
-//! owner: FinishGatePolicyBatch; allowed imports: FinishGateGuardRules, FinishGateDocRules, FinishGateLearningRules, serde_json;
+//! owner: FinishGatePolicyBatch; allowed imports: FinishGateGuardRules, FinishGateDocRules, FinishGateLearningRules, finish_doc_gate_validator, serde_json;
 //! forbidden imports: filesystem writes, shells, providers, lifecycle authority;
 //! callers/tests: agent_finish_gate_policy, test_finish_evidence_native_callers, test_agent_finish_gate_policy;
 //! verification: single-pass finish-gate policy batch combining skip, doc, surface, and retrospective validators.
@@ -39,6 +39,14 @@ impl FinishGatePolicyBatch {
             has_project,
         )?;
         let mut out = json!({ "failures": failures, "memory_store_check": store_ref });
+        if obj.get("include_documentation") == Some(&Value::Bool(true))
+            && required.contains(&"documentation")
+        {
+            let doc = super::finish_doc_gate_validator::validate(
+                &json!({"evidence": ev_for("documentation")}),
+            )?;
+            out["documentation_failures"] = doc.get("failures")?.clone();
+        }
         if include_by_gate {
             let mut by_gate = Map::new();
             for &gate in &required {

@@ -150,7 +150,7 @@ def _probe_policy_batch(
     gate_evidence: dict[str, str], required_gates: list[str], *,
     route: dict[str, object] | None, project: Path | None,
     allowed_skill_ids: set[str] | None, loaded: set[str] | None,
-) -> list[str] | None:
+) -> tuple[list[str], list[str] | None] | None:
     if not NativeProbe.available() or not required_gates:
         return None
     contract = (route or {}).get("retrospective_contract", "legacy")
@@ -177,8 +177,17 @@ def _probe_policy_batch(
         "retrospective_contract": contract,
         "project_memory_contract": memory_contract,
         "has_project": project is not None,
+        **({"include_documentation": True} if DOCUMENTATION_GATE in req_list else {}),
     })
-    if (not isinstance(reply, dict) or set(reply) != {"failures", "memory_store_check"}
+    keys = {"failures", "memory_store_check"}
+    documentation = None
+    if (DOCUMENTATION_GATE in req_list and isinstance(reply, dict)
+            and set(reply) == keys | {"documentation_failures"}):
+        documentation = reply["documentation_failures"]
+        if type(documentation) is not list or not all(type(item) is str and item for item in documentation):
+            return None
+        keys.add("documentation_failures")
+    if (not isinstance(reply, dict) or set(reply) != keys
             or not isinstance(reply["failures"], list)
             or not all(isinstance(item, str) and item for item in reply["failures"])):
         return None
@@ -188,7 +197,7 @@ def _probe_policy_batch(
     failures = list(reply["failures"])
     if store_ref is not None and project is not None:
         failures.extend(_verify_stored_memory_record(project, str((route or {}).get("command") or "all"), store_ref))
-    return failures
+    return failures, documentation
 
 
 def _validate(
@@ -203,8 +212,10 @@ def _validate(
         gate_evidence, required_gates, route=route, project=project,
         allowed_skill_ids=allowed_skill_ids, loaded=loaded,
     )
+    documentation = None
     if native_batch is not None:
-        failures.extend(native_batch)
+        policy_failures, documentation = native_batch
+        failures.extend(policy_failures)
     else:
         for gate in required:
             failures.extend(
@@ -226,7 +237,9 @@ def _validate(
                 )
             )
     if DOCUMENTATION_GATE in required:
-        failures.extend(validate_documentation(gate_evidence.get(DOCUMENTATION_GATE, "")))
+        if documentation is None:
+            documentation = validate_documentation(gate_evidence.get(DOCUMENTATION_GATE, ""))
+        failures.extend(documentation)
     if native_batch is None:
         if SOURCE_DOCS_GATE in required:
             required_docs = required_docs_for_route(route) if route is not None else None
