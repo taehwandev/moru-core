@@ -136,7 +136,7 @@ mod newline_tests {
 }
 
 // Python accepts only nonnegative integers here, excluding booleans and floats.
-fn tokens(value: &PythonValue) -> Option<u64> {
+fn tokens(value: &PythonValue) -> Option<u128> {
     match value {
         PythonValue::Number(Number::Integer(raw)) if !raw.starts_with('-') => raw.parse().ok(),
         _ => Some(0),
@@ -216,9 +216,11 @@ impl Rollout {
 
     fn usage(&mut self, info: &PythonValue, keyed: bool) -> Option<()> {
         let last = &info["last_token_usage"];
-        let input = tokens(&last["input_tokens"])?;
-        let output = tokens(&last["output_tokens"])?;
-        if input == 0 && output == 0 {
+        // None denotes a positive integer beyond u128. It is still evidence
+        // of usage for records that contribute only to coverage.
+        let input = tokens(&last["input_tokens"]);
+        let output = tokens(&last["output_tokens"]);
+        if input == Some(0) && output == Some(0) {
             return Some(());
         }
         if !keyed {
@@ -254,14 +256,20 @@ impl Rollout {
                 return Some(());
             }
         }
-        let counts = self.goals.last_mut()?;
+        let (input, output) = (input?, output?);
+        let cache_write = tokens(&last["cache_write_input_tokens"])?;
         // An overflowing positive integer is necessarily above the input cap.
         let cached = input.min(tokens(&last["cached_input_tokens"]).unwrap_or(input));
+        let fresh = input - cached;
+        if fresh.max(cached).max(output).max(cache_write) > u128::from(u64::MAX) {
+            return None;
+        }
+        let counts = self.goals.last_mut()?;
         counts.records += 1;
-        counts.fresh += u128::from(input - cached);
-        counts.cached += u128::from(cached);
-        counts.cache_write += u128::from(tokens(&last["cache_write_input_tokens"])?);
-        counts.output += u128::from(output);
+        counts.fresh += fresh;
+        counts.cached += cached;
+        counts.cache_write += cache_write;
+        counts.output += output;
         Some(())
     }
 
@@ -483,7 +491,17 @@ mod ordinal_tests {
         for raw in ["false", "-1", "1e400", "NaN", "Infinity", "2.0"] {
             assert_eq!(tokens(&PythonJson::parse(raw).unwrap()), Some(0));
         }
-        assert!(!rollout.record(r#"{"type":"event_msg","ordinal":2,"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":18446744073709551616}}}}"#));
+        assert!(rollout.record(r#"{"type":"event_msg","ordinal":2,"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":340282366920938463463374607431768211456}}}}"#));
+        assert_eq!(rollout.unknown_records, 1);
+        rollout.start_turn(
+            "goal",
+            &PythonJson::parse(r#"{"turn_id":"goal","turn_trigger":"goal"}"#).unwrap(),
+        );
+        assert!(rollout.record(r#"{"type":"event_msg","ordinal":3,"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":18446744073709551616,"cached_input_tokens":1}}}}"#));
+        let report = rollout.report("test").unwrap();
+        assert_eq!(report["goal"]["freshInput"].as_u64(), Some(u64::MAX));
+        assert_eq!(report["goal"]["cachedInput"], 1);
+        assert!(!rollout.record(r#"{"type":"event_msg","ordinal":4,"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":18446744073709551616}}}}"#));
     }
 
     #[test]

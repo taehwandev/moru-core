@@ -40,6 +40,15 @@ class GoalUsageTests(unittest.TestCase):
         self.assertEqual(20, report["goal"]["cachedInput"])
         self.assertEqual(0, report["goal"]["freshInput"])
 
+    def test_excluded_records_and_split_columns_can_exceed_machine_input_width(self):
+        rows = [usage(1, 1, 2**150), start(2, "manual", "user"), usage(3, 2, 0, 0, 2**150),
+                start(4, "goal", "goal"), usage(5, 2, 2**150), usage(6, 3, 2**64, 1, 0)]
+        report = goal_usage(rows)
+        for key in ("orphanUsageRecords", "manualUsageRecords", "duplicateRecords"):
+            self.assertEqual(1, report["coverage"][key])
+        self.assertEqual(2**64 - 1, report["goal"]["freshInput"])
+        self.assertEqual(1, report["goal"]["cachedInput"])
+
     def test_independent_token_totals_do_not_include_manual_costs(self):
         limit = 2**64 - 1
         rows = [
