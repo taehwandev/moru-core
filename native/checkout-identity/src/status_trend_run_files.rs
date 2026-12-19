@@ -18,6 +18,31 @@ const MAX_SCAN_BYTES: u64 = 32 * MAX_FILE_BYTES;
 const MAX_RESULT_BYTES: usize = 512 * 1024;
 type Object = Map<String, Value>;
 
+// Count compact JSON bytes without materializing a second copy of each row.
+struct ProjectionBudget(usize);
+
+impl std::io::Write for ProjectionBudget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(std::io::ErrorKind::WriteZero)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl ProjectionBudget {
+    fn reserve_row(&mut self, row: &Value) -> Option<()> {
+        // Preserve the existing allowance of one separator byte per row.
+        self.0 = self.0.checked_sub(1)?;
+        serde_json::to_writer(self, row).ok()
+    }
+}
+
 pub(super) fn read(request: &Value) -> Option<Value> {
     let state = Path::new(request.get("state_dir")?.as_str()?);
     if !state.is_absolute() || state.file_name()?.to_str()? != ".moru" {
@@ -49,7 +74,7 @@ pub(super) fn read(request: &Value) -> Option<Value> {
     }
     names.sort_unstable();
     let mut rows = Vec::new();
-    let mut result_bytes = 0usize;
+    let mut budget = ProjectionBudget(MAX_RESULT_BYTES);
     for name in names {
         let directory = runs.join(&name);
         let Some(preflight) = read_object(&directory.join("preflight.json"), &mut remaining)?
@@ -73,14 +98,20 @@ pub(super) fn read(request: &Value) -> Option<Value> {
         let (preflight, docs) = project_preflight(&preflight)?;
         let gates = read_object(&directory.join("gate-evidence.json"), &mut remaining)?;
         let reused = count_reused(gates.as_ref())?;
-        let row = json!([name, registry, preflight, docs, reused]);
-        result_bytes = result_bytes.checked_add(serde_json::to_vec(&row).ok()?.len() + 1)?;
-        if result_bytes > MAX_RESULT_BYTES {
-            return None;
-        }
+        let row = Value::Array(vec![
+            Value::String(name),
+            Value::Object(registry),
+            Value::Object(preflight),
+            Value::from(docs),
+            Value::from(reused),
+        ]);
+        budget.reserve_row(&row)?;
         rows.push(row);
     }
-    Some(json!({"runs": rows}))
+    Some(Value::Object(Object::from_iter([(
+        "runs".into(),
+        Value::Array(rows),
+    )])))
 }
 
 fn metadata(path: &Path) -> Option<Option<fs::Metadata>> {
@@ -236,7 +267,19 @@ fn truthy(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{json, project, project_preflight};
+    use super::{json, project, project_preflight, ProjectionBudget};
+
+    #[test]
+    fn row_limit_includes_utf8_escapes_and_each_separator() {
+        let row = json!(["한글", {}, {"timestamp": "a\n\"b"}, 3, 4]);
+        let size = serde_json::to_vec(&row).unwrap().len() + 1;
+        let mut exact = ProjectionBudget(size * 2);
+        assert!(exact.reserve_row(&row).is_some());
+        assert!(exact.reserve_row(&row).is_some());
+        assert_eq!(exact.0, 0);
+        assert!(exact.reserve_row(&json!(null)).is_none());
+        assert!(ProjectionBudget(size - 1).reserve_row(&row).is_none());
+    }
 
     #[test]
     fn discard_compound_commands_without_exposing_argv() {

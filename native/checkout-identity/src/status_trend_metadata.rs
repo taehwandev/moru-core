@@ -124,7 +124,10 @@ pub(super) fn project(sources: &Value) -> Option<Value> {
             "started_at": started, "settled_at": settled,
         }));
     }
-    Some(json!({"runs": runs}))
+    Some(Value::Object(serde_json::Map::from_iter([(
+        "runs".into(),
+        Value::Array(runs),
+    )])))
 }
 
 #[cfg(test)]

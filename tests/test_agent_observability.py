@@ -21,6 +21,19 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_projected_run_rows_are_accepted_only_as_a_complete_batch(self):
+        from agent_observability import _trend_run_sources
+
+        state = Path("/example/.moru")
+        row = ["한글", {}, {"timestamp": 'a\n"b'}, 3, 4]
+        for reply in ({"runs": [row]}, None, {"runs": [row, row[:-1]]}):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value=reply),
+                  patch("agent_observability._trend_run_sources_reference", return_value=[]) as fallback):
+                accepted = reply == {"runs": [row]}
+                self.assertEqual([row] if accepted else [], list(_trend_run_sources(state)))
+                self.assertEqual(0 if accepted else 1, fallback.call_count)
+
     def test_interleaved_period_ties_use_first_seen_model(self):
         from agent_observability import _trend_groups_reference
 
