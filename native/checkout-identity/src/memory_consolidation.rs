@@ -157,9 +157,8 @@ impl MemoryConsolidation {
         let mut result = json!({"review":null,"relations":null});
         if let Some(Some(days)) = render_days {
             result["date_entries"] = Self::review_entries(records, &selected, days)?;
-            result["replacement_entries"] =
-                Self::replacement_entries(records, &selected, &relations)?;
-            result["group_entries"] = Self::group_entries(records, &selected, &relations)?;
+            result["replacement_entries"] = Self::replacement_entries(&live, &relations)?;
+            result["group_entries"] = Self::group_entries(&live, &relations)?;
         }
         result["review"] = selected;
         result["relations"] = relations;
@@ -202,13 +201,11 @@ impl MemoryConsolidation {
         Some(entry)
     }
 
-    fn live_row<'a>(records: &'a [Value], live: &[Value], index: &Value) -> Option<&'a Value> {
-        let original = live.get(usize::try_from(index.as_u64()?).ok()?)?;
-        records.get(usize::try_from(original.as_u64()?).ok()?)
+    fn live_row<'a>(live: &[&'a Value], index: &Value) -> Option<&'a Value> {
+        live.get(usize::try_from(index.as_u64()?).ok()?).copied()
     }
 
-    fn group_entries(records: &[Value], selected: &Value, relations: &Value) -> Option<Value> {
-        let live = selected.get("live")?.as_array()?;
+    fn group_entries(live: &[&Value], relations: &Value) -> Option<Value> {
         let groups = |key: &str, reason: &str| {
             relations
                 .get(key)?
@@ -219,7 +216,7 @@ impl MemoryConsolidation {
                     let mut ids = Vec::with_capacity(indices.len());
                     let mut entries = Vec::with_capacity(indices.len());
                     for index in indices {
-                        let row = Self::live_row(records, live, index)?;
+                        let row = Self::live_row(live, index)?;
                         ids.push(Value::from(row.get("id")?.as_str()?));
                         entries.push(Self::report_entry(row, "")?);
                     }
@@ -239,13 +236,8 @@ impl MemoryConsolidation {
         Some(result)
     }
 
-    fn replacement_entries(
-        records: &[Value],
-        selected: &Value,
-        relations: &Value,
-    ) -> Option<Value> {
-        let live = selected.get("live")?.as_array()?;
-        let row_at = |index: &Value| Self::live_row(records, live, index);
+    fn replacement_entries(live: &[&Value], relations: &Value) -> Option<Value> {
+        let row_at = |index: &Value| Self::live_row(live, index);
         let reason =
             "a live record replaces this one; `retire` it to finish the interrupted replacement";
         let rows = relations

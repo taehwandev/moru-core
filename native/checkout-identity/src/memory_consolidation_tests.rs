@@ -53,11 +53,15 @@ fn rendered_group_arrays_follow_live_indices_and_decline_missing_members() {
         {"id":"a","scope":"task","body":"alpha","source":"same","review":"2099-01-01"},
         {"id":"b","scope":"task","body":"beta","source":"same","review":"2099-01-01"}
     ]);
-    let selected = json!({"live":[1,0]});
+    let live = [&records[1], &records[0]];
     let mut relations = json!({"duplicates":[],"shared_sources":[[0,1]]});
-    let render = |links: &Value| {
-        MemoryConsolidation::group_entries(records.as_array().unwrap(), &selected, links)
-    };
+    let render = |links: &Value| MemoryConsolidation::group_entries(&live, links);
+    let mut links = json!({"findings":[{"index":1,"replacements":[0]}]});
+    let replacements = MemoryConsolidation::replacement_entries(&live, &links).unwrap();
+    assert_eq!(replacements[0]["id"], "a");
+    assert_eq!(replacements[0]["replaced_by"], json!(["b"]));
+    links["findings"][0]["replacements"][0] = json!(-1);
+    assert!(MemoryConsolidation::replacement_entries(&live, &links).is_none());
     let output = render(&relations).unwrap();
     assert_eq!(output["duplicate_groups"], json!([]));
     let group = &output["shared_source_groups"][0];
