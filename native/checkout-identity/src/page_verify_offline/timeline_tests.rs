@@ -7,6 +7,24 @@ use super::{super::probe, render};
 use serde_json::{json, Value};
 
 #[test]
+fn identical_excerpts_use_full_text_identity_before_sampling() {
+    let prefix = "界".repeat(160);
+    let mut rows = vec![
+        json!({"t":0,"excerpt":prefix}),
+        json!({"t":1,"text_ref":0}),
+        json!({"t":2,"excerpt":prefix}),
+        json!({"t":3,"text_ref":0}),
+        json!({"t":4,"text":prefix}),
+    ];
+    let expected = [0, 2, 3, 4].map(|t| format!("- {t}s: {prefix}")).join("\n");
+    assert_eq!(render(&rows).unwrap()["text"], json!(expected));
+    for invalid in [json!("short"), json!("x".repeat(161)), json!(true)] {
+        rows[0]["excerpt"] = invalid;
+        assert!(render(&rows).is_none());
+    }
+}
+
+#[test]
 fn evidence_view_accepts_numeric_observer_samples() {
     let input = json!({
         "steps":[{"label":"initial","seconds":"0","text":"Ready","overflow":null}],

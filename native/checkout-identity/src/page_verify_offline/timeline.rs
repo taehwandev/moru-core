@@ -29,23 +29,31 @@ pub(super) fn render(samples: &[Value]) -> Option<Value> {
         let seconds = timestamp(sample)?;
         // Only point directly at an earlier literal. The original timestamp
         // still belongs to this row, even when a previous scene returns.
-        let literal = if let Some(reference) = fields.get("text_ref") {
+        let (position, source) = if let Some(reference) = fields.get("text_ref") {
             let position = usize::try_from(reference.as_u64()?).ok()?;
-            let value = samples.get(..index)?.get(position)?.get("text")?;
-            value.as_str()?;
-            value
+            (position, samples.get(..index)?.get(position)?.as_object()?)
         } else {
-            fields.get("text")?
+            (index, fields)
         };
-        let text = match literal {
-            Value::Null if previous.is_none() => continue,
-            value => value.as_str()?,
+        // Excerpts identify full texts by their first occurrence. A different
+        // suffix still counts as a change when the displayed characters match.
+        let (text, identity) = if let Some(excerpt) = source.get("excerpt") {
+            let text = excerpt.as_str()?;
+            if text.chars().take(161).count() != 160 {
+                return None;
+            }
+            (text, Some(position))
+        } else {
+            match source.get("text")? {
+                Value::Null if position == index && previous.is_none() => continue,
+                value => (value.as_str()?, None),
+            }
         };
-        if previous == Some(text) {
+        if previous == Some((text, identity)) {
             continue;
         }
         changes.push((seconds, text));
-        previous = Some(text);
+        previous = Some((text, identity));
     }
     let length = changes.len();
     if length == 0 {

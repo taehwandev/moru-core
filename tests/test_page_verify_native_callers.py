@@ -381,7 +381,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 self.assertEqual(rows[1]["overflow"], -12)
 
     def test_recurring_timeline_text_keeps_transitions_without_mutating_evidence(self):
-        first, second = "a" * 160 + "1", "a" * 160 + "2"
+        first, second = "a" * 160 + "1" * 401000, "a" * 160 + "2" * 401000
         samples = [{"t": i + 0.125, "text": text, "private": "hidden"}
                    for i, text in enumerate((first, first, second, first))]
         evidence = {"timeline": samples}
@@ -391,8 +391,8 @@ class OfflineProbeCallerTests(unittest.TestCase):
                   patch.object(verify.NativeProbe, "request", return_value=result) as probe):
                 self.assertEqual(verify_judging.timeline_text(evidence), expected)
                 self.assertEqual(probe.call_args.args[-1]["samples"], [
-                    {"seconds": "0.125", "text": first}, {"seconds": "1.125", "text_ref": 0},
-                    {"seconds": "2.125", "text": second}, {"seconds": "3.125", "text_ref": 0},
+                    {"seconds": "0.125", "excerpt": first[:160]}, {"seconds": "1.125", "text_ref": 0},
+                    {"seconds": "2.125", "excerpt": second[:160]}, {"seconds": "3.125", "text_ref": 0},
                 ])
                 self.assertEqual(samples[1]["text"], first)
 
@@ -412,7 +412,8 @@ class OfflineProbeCallerTests(unittest.TestCase):
 
                 self.assertEqual([], verify.judge_loaded([], evidence, {}, ask=ask))
                 request.assert_called_once_with("--completion-probe", "page-verify-timeline-text", {
-                    "samples": [*evidence["timeline"][:2], {"t": 1, "text_ref": 1}, evidence["timeline"][3]],
+                    "samples": [evidence["timeline"][0], {"t": 0.5, "excerpt": "🧪" * 160},
+                                {"t": 1, "text_ref": 1}, evidence["timeline"][3]],
                 })
 
     def test_code_judge_qualifies_only_failure_citations_and_falls_back(self):

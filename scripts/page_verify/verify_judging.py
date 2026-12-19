@@ -138,10 +138,12 @@ def _view_samples(samples: list[dict]) -> list[dict] | None:
         if text is None or len(text) < 32:
             continue
         position = first.setdefault(text, index)
-        if position != index:
+        if position != index or len(text) > 160:
             if compact is None:
                 compact = rows.copy()
-            compact[index] = {time_key: row[time_key], "text_ref": position}
+            # Each excerpt starts a distinct full text, even for equal visible prefixes.
+            compact[index] = ({time_key: row[time_key], "text_ref": position} if position != index
+                              else {time_key: row[time_key], "excerpt": text[:160]})
     return rows if compact is None else compact
 
 
