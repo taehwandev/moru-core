@@ -16,6 +16,25 @@ from figma_render import FigmaRenderer
 
 
 class RenderNodeAdmissionTests(unittest.TestCase):
+    def test_resolution_batch_and_legacy_results_are_equivalent(self):
+        from figma_render import _resolve_assets
+
+        unique = [(key, {"renderFallbackIds": [{"id": "4:1"}]}) for key in ("1:1", "2:1")]
+        updates = [["1:1", "x.png"], ["3:1", "x.png"]]
+        for reply, calls in (([{"updates": updates, "missing": [1]}], 1),
+                             ([updates[0]], 2), (None, 2),
+                             ([{"updates": updates, "missing": [True]}], 2),
+                             ([{"updates": [["1:1", "unknown"]], "missing": [1]}], 2)):
+            with patch("figma_render.extraction_rows", side_effect=[reply, None]) as probe:
+                result = {}
+                missing = _resolve_assets(unique, {"1:1": "png", "2:1": "svg"},
+                                          {("4:1", "png"): "x.png"}, result,
+                                          {"a": "1:1", "b": "2:1"},
+                                          {"a": ["1:1", "3:1"], "b": ["2:1"]})
+                self.assertEqual(dict(updates), result)
+                self.assertEqual([1], missing)
+                self.assertEqual(calls, probe.call_count)
+
     def test_candidate_admission_survives_group_fallback_without_reprobe(self):
         from figma_render import _dedupe_candidates
 

@@ -124,11 +124,7 @@ class FigmaRenderer:
             )
             fallback_result.update({(node_id, image_format): path for node_id, path in rendered.items()})
 
-        _apply_fallbacks(unique, formats, fallback_result, result)
-        _propagate_dedup_results(representatives, members, result)
-        missing = prepared_indices(
-            "figma-render-warnings", [node_id not in result for node_id, _ in unique], __file__
-        )
+        missing = _resolve_assets(unique, formats, fallback_result, result, representatives, members)
         for index in missing:
             node_id, _ = unique[index]
             warnings.append(
@@ -273,29 +269,53 @@ def _dedupe_candidates(
     return unique, representatives, members, names, formats
 
 
-def _apply_fallbacks(
+def _resolve_assets(
     unique: list[tuple[str, dict[str, Any]]],
     formats: dict[str, str],
     fallback_result: dict[tuple[str, str], str],
     result: dict[str, str],
-) -> None:
+    representatives: dict[str, str],
+    members: dict[str, list[str]],
+) -> list[int]:
     rows = [[node_id, formats[node_id],
              [normalize_node_id(str(ancestor.get("id", "")))
               for ancestor in candidate.get("renderFallbackIds", []) or []]]
             for node_id, candidate in unique if node_id not in result]
     paths = [[node_id, image_format, path]
              for (node_id, image_format), path in fallback_result.items()]
-    if _apply_native_updates("figma-render-fallbacks", [rows, paths], result):
-        return
-    for node_id, candidate in unique:
-        if node_id in result:
-            continue
-        image_format = formats[node_id]
-        for ancestor in candidate.get("renderFallbackIds", []) or []:
-            key = (normalize_node_id(str(ancestor.get("id", ""))), image_format)
-            if key in fallback_result:
-                result[node_id] = fallback_result[key]
-                break
+    groups = [[representatives[key], nodes] for key, nodes in members.items()]
+    ids = [node for node, _ in unique]
+    reply = extraction_rows("figma-render-fallbacks", [rows, paths, result, groups, ids], __file__)
+    if reply and len(reply) == 1 and type(reply[0]) is dict:
+        updates, missing = reply[0].get("updates"), reply[0].get("missing")
+        if (_valid_updates(updates) and type(missing) is list
+                and all(type(i) is int for i in missing)):
+            resolved = {**result, **dict(updates)}
+            known_paths = set(result.values()) | set(fallback_result.values())
+            nodes = {node for _, group in groups for node in group}
+            if (all(node in nodes and path in known_paths for node, path in updates)
+                    and all(resolved[node] == path for node, path in result.items())
+                    and missing == [i for i, node in enumerate(ids) if node not in resolved]):
+                result.update(updates)
+                return missing
+    if _valid_updates(reply):  # Legacy fallback-only response.
+        result.update(reply)
+    else:
+        for node_id, image_format, ancestors in rows:
+            for ancestor in ancestors:
+                key = (ancestor, image_format)
+                if key in fallback_result:
+                    result[node_id] = fallback_result[key]
+                    break
+    _propagate_dedup_results(representatives, members, result)
+    return prepared_indices("figma-render-warnings", [node not in result for node in ids], __file__)
+
+
+def _valid_updates(updates):
+    return type(updates) is list and all(
+        type(pair) is list and len(pair) == 2 and all(type(value) is str for value in pair)
+        for pair in updates
+    )
 
 
 def _propagate_dedup_results(
@@ -314,9 +334,7 @@ def _propagate_dedup_results(
 
 def _apply_native_updates(operation, payload, result):
     updates = extraction_rows(operation, payload, __file__)
-    if updates is None or any(type(pair) is not list or len(pair) != 2
-                              or any(type(value) is not str for value in pair)
-                              for pair in updates):
+    if not _valid_updates(updates):
         return False
     result.update(updates)
     return True

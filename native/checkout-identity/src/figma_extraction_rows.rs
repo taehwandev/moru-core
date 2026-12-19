@@ -29,13 +29,16 @@ pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
     let input = serde_json::from_str(text).ok()?;
     let rows = match operation {
         "figma-render-group" => group(&input)?,
+        "figma-render-fallbacks" if input.get(2).is_some() => resolve_assets(&input)?,
         "figma-render-fallbacks" => fallbacks(&input)?,
         "figma-render-propagate" => propagate(&input)?,
         "figma-nodes-partition" => nodes_partition::partition(&input)?,
         "figma-render-cap" => render_cap::retained_prefix(&input)?,
         "figma-flow-admission" => flow_admission::admit(&input)?,
         "figma-flow-frontier" => flow_frontier::select(&input)?,
-        "figma-render-response" | "figma-render-warnings" | "figma-style-missing"
+        "figma-render-response"
+        | "figma-render-warnings"
+        | "figma-style-missing"
         | "figma-frame-eligibility" => render_selection::compute(operation, &input)?,
         "figma-flow-edges" => edges(&input)?,
         _ => return None,
@@ -150,6 +153,43 @@ fn fallbacks(input: &Json) -> Option<Json> {
         }
     }
     Some(json!(updates))
+}
+
+fn resolve_assets(input: &Json) -> Option<Json> {
+    let mut result = input.get(2)?.as_object()?.clone();
+    let mut updates = fallbacks(input)?.as_array()?.clone();
+    for row in &updates {
+        result.insert(row.get(0)?.as_str()?.to_owned(), row.get(1)?.clone());
+    }
+    let duplicates = propagate(&json!([input.get(3)?, result]))?;
+    updates.extend(duplicates.as_array()?.iter().cloned());
+    for row in duplicates.as_array()? {
+        result.insert(row.get(0)?.as_str()?.to_owned(), row.get(1)?.clone());
+    }
+    let mut missing = Vec::new();
+    for (index, node) in input.get(4)?.as_array()?.iter().enumerate() {
+        if !result.contains_key(node.as_str()?) {
+            missing.push(index);
+        }
+    }
+    Some(json!([{"updates":updates,"missing":missing}]))
+}
+
+#[cfg(test)]
+#[test]
+fn resolution_keeps_format_and_missing_order() {
+    let input = json!([
+        [["a","png",["p"]],["b","svg",["p"]]],
+        [["p","png","x.png"]],{"c":"c.svg"},
+        [["a",["a","d"]],["b",["b"]],["c",["c"]]],["a","b","c"]
+    ]);
+    assert_eq!(
+        resolve_assets(&input),
+        Some(json!([{
+            "updates":[["a","x.png"],["a","x.png"],["d","x.png"],["c","c.svg"]],
+            "missing":[1]
+        }]))
+    );
 }
 
 fn propagate(input: &Json) -> Option<Json> {
