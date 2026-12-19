@@ -39,6 +39,10 @@ fn index(documents: &Object) -> Option<HashMap<String, Node>> {
                 Some(Rc::from(id))
             };
             if let Some(children) = node.get("children").filter(|v| PythonJson::truthy(v)) {
+                // Only dictionary children contribute to the fallback chain.
+                if matches!(children, Value::String(_) | Value::Object(_)) {
+                    continue;
+                }
                 for child in children.as_array()?.iter().rev().filter(|v| v.is_object()) {
                     stack.push((child, current.clone()));
                 }
@@ -95,4 +99,24 @@ pub(super) fn enrich(candidates: &mut [Value], documents: &Value, labels: &Value
         }
     }
     Some(())
+}
+
+#[test]
+fn ancestry_indexes_children_only_from_arrays() {
+    use serde_json::json;
+    let child = json!({"id":"2:2"});
+    for children in [
+        json!({"key":child}),
+        json!("abc"),
+        json!(false),
+        json!([child]),
+    ] {
+        let input = json!({"screen":{"id":"1:1","children":children}});
+        let docs = PythonJson::parse(&input.to_string()).unwrap();
+        let nodes = index(docs.as_object().unwrap()).unwrap();
+        assert_eq!(nodes.contains_key("2:2"), children.is_array());
+        assert!(nodes.contains_key("1:1"));
+    }
+    let docs = PythonJson::parse(r#"{"screen":{"children":true}}"#).unwrap();
+    assert!(index(docs.as_object().unwrap()).is_none());
 }

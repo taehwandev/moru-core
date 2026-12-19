@@ -204,6 +204,10 @@ impl Layout {
             Some(id.as_str())
         };
         if let Some(children) = node.get("children").filter(|v| PythonJson::truthy(v)) {
+            // The reference walk ignores characters and mapping keys.
+            if matches!(children, Value::String(_) | Value::Object(_)) {
+                return Some(());
+            }
             let children = children.as_array()?;
             if hidden || transparent {
                 let label = if id.is_empty() {
@@ -255,4 +259,22 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     };
     response["layout_nodes_json"] = encoded.into();
     Some(response)
+}
+
+#[test]
+fn layout_ignores_non_node_iterables_without_leaking_ancestor_visibility() {
+    use serde_json::json;
+    let mut docs = json!([{"id":"1:1","visible":false},{"id":"2:2"}]);
+    let baseline = summarize(&docs.to_string()).unwrap();
+    for children in [json!({"key":{"id":"3:3"}}), json!("abc"), json!(false)] {
+        docs[0]["children"] = children;
+        for input in [docs.clone(), json!({"documents":docs})] {
+            let result = summarize(&input.to_string()).unwrap();
+            assert_eq!(result["layout_nodes_json"], baseline["layout_nodes_json"]);
+        }
+    }
+    docs[0]["children"] = json!([{"id":"3:3"}]);
+    assert_ne!(summarize(&docs.to_string()).unwrap(), baseline);
+    docs[0]["children"] = json!(1);
+    assert!(summarize(&docs.to_string()).is_none());
 }
