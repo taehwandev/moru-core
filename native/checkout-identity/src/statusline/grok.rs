@@ -49,9 +49,8 @@ impl GrokStatusline {
         let mut segments = String::new();
         for (label, used) in crate::grok_offline_decisions::windows::plan_windows(&record["data"])?
         {
-            if label.chars().nth(8).is_some() {
-                return None;
-            }
+            // Window selection truncates free-form names. Python displays generated
+            // minute/hour/day labels in full, including their unit suffix.
             super::Quota::append(&mut segments, &label, used, color)?;
         }
         Some(segments)
@@ -211,6 +210,21 @@ mod tests {
             GrokStatusline::plan(invalid, 0.0, false).as_deref(),
             Some("")
         );
+    }
+
+    #[test]
+    fn generated_duration_labels_keep_units_and_distinct_windows() {
+        let raw = r#"{"data":[{"window_minutes":10000001,"percent":10},{"window_minutes":10000002,"percent":90},{"name":"abcdefghij","percent":30}]}"#;
+        let line = GrokStatusline::plan(raw, 0.0, false).unwrap();
+        assert!(line.starts_with("10000001m "));
+        assert!(line.contains(" · !10000002m "));
+        assert!(line.contains(" · abcdefgh "));
+        assert_eq!(
+            GrokStatusline::plan(raw, 3601.0, false).as_deref(),
+            Some("")
+        );
+        let unsupported = r#"{"data":{"window_minutes":9007199254740992,"percent":10}}"#;
+        assert!(GrokStatusline::plan(unsupported, 0.0, false).is_none());
     }
 
     #[test]
