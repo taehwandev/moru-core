@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let expected_keys = match (operation, payload.get("version")) {
-        ("marketing-copy-claims", Some(version)) if version == 3 => 4,
+        ("marketing-copy-claims", Some(version)) if version == 3 || version == 4 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         _ => 2,
     };
@@ -52,7 +52,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores": [on_score, off_score]}))
         }
-        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2 | 3)) => {
+        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=4)) => {
             let rows = payload.get("fields")?.as_array()?;
             if !(1..=128).contains(&rows.len()) {
                 return None;
@@ -73,7 +73,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 }
                 issues.push(mask);
             }
-            if payload["version"] == 3 {
+            if payload["version"] != 2 {
                 if payload.get("claims")?.as_array()?.len() != rows.len() {
                     return None;
                 }
@@ -246,7 +246,8 @@ fn grouped_claim(value: &Value) -> Option<String> {
 fn copy_claims(payload: &Value) -> Option<Value> {
     let claims = payload.get("claims")?.as_array()?;
     let verified = payload.get("verified")?.as_array()?;
-    let mixed = payload.get("version") == Some(&json!(3));
+    let masked = payload.get("version") == Some(&json!(4));
+    let mixed = masked || payload.get("version") == Some(&json!(3));
     let limit = if mixed { 128 } else { 64 };
     if claims.len() > limit || verified.len() > 4351 {
         return None;
@@ -256,6 +257,7 @@ fn copy_claims(payload: &Value) -> Option<Value> {
     let mut remaining = 4096usize.min(capacity.checked_sub(verified.len())?);
     let verified = verified
         .iter()
+        .filter(|value| !masked || !value.is_null())
         .map(number_token)
         .collect::<Option<HashSet<_>>>()?;
     let mut rejected = Vec::with_capacity(claims.len());
@@ -586,6 +588,23 @@ mod tests {
         for bad in [",123", "1,23", "1,000.", "1.0.0", "1,000,"] {
             assert_eq!(copy_claims(&json!({"claims":[[bad]],"verified":[]})), None);
         }
+    }
+
+    #[test]
+    fn masked_entries_cost_slots_but_do_not_verify_claims() {
+        let mut input = json!({"version":4,"fields":[[1,1,-1,-1,-1,-1,-1,-1]],
+            "verified":[null,"٤٢"],"claims":[["42","٤٢"]]});
+        assert_eq!(
+            probe("marketing-copy-claims", &input),
+            Some(json!({"issues":[0],"rejected":[[0]]}))
+        );
+        input["version"] = json!(3);
+        assert_eq!(probe("marketing-copy-claims", &input), None);
+        input["version"] = json!(4);
+        input["verified"] = json!([42]);
+        assert_eq!(probe("marketing-copy-claims", &input), None);
+        input["verified"] = json!(vec![Value::Null; 4351]);
+        assert_eq!(probe("marketing-copy-claims", &input), None);
     }
 
     #[test]

@@ -225,7 +225,7 @@ def _validate_copy_batch(variants, allowed_numbers):
         0 < len(variants) <= 128
         and type(allowed_numbers) in (list, tuple)
         and len(allowed_numbers) <= 4351
-        and all(_is_bounded_number(number) for number in allowed_numbers)
+        and all(type(number) in (str, int, float, bool, type(None)) for number in allowed_numbers)
         and all(type(variant) is dict and all(
             type(variant.get(key, "")) is str and len(variant.get(key, "")) <= 4096
             for key in ("headline", "subhead", "cta")
@@ -254,7 +254,10 @@ def _validate_copy_batch(variants, allowed_numbers):
         wide = [n for row in claims for n in row if len(n) > 32] if count <= slots else []
         if count + len(wide) > slots or any(len(n) - n.count(",") > 32 for n in wide):
             return [_local_copy_variant(v, allowed_numbers) for v in variants]
-        payload.update(version=3, claims=claims, verified=list(allowed_numbers))
+        # Only strings can equal normalized claims. Mask impossible matches
+        # without dropping their slots or disclosing unrelated ledger text.
+        ledger = [n if _is_bounded_number(n) else None for n in allowed_numbers]
+        payload.update(version=4 if None in ledger else 3, claims=claims, verified=ledger)
     reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
     keys = {"issues", "rejected"} if count else {"issues"}
     if type(reply) is dict and set(reply) == keys:

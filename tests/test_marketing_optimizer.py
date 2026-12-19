@@ -392,6 +392,22 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(result["results"][0]["issues"], ["unverified_number:42"] * 65)
         probe.assert_called_once()
 
+    def test_mixed_copy_ledger_only_verifies_exact_strings(self):
+        variant = {"headline": "42 ٤٢ 1,234 1", "cta": "Try"}
+        ledger = [42, "٤٢", "1,234", True, None, 1.0, "private", "5" * 33]
+        expected = self.mod._local_copy_variant(variant, ledger)
+        with patch.object(self.mod.NativeProbe, "request", return_value={"issues": [0], "rejected": [[0, 2, 3]]}) as probe:
+            self.assertEqual(self.mod.validate_copy_variant(variant, ledger), expected)
+            payload = probe.call_args.args[-1]
+            self.assertEqual(payload["version"], 4)
+            self.assertEqual(payload["verified"], [None, "٤٢"] + [None] * 6)
+            probe.return_value = None
+            self.assertEqual(self.mod.validate_copy_variant(variant, tuple(ledger)), expected)
+            probe.reset_mock()
+            with self.assertRaises(TypeError):
+                self.mod.validate_copy_variant(variant, [[]])
+            probe.assert_not_called()
+
     def test_single_copy_reuses_claim_probe_and_keeps_iterators_local(self):
         variant = {"headline": "Private ١,٢٣٤ 7 7", "cta": "Try"}
         check = self.mod.validate_copy_variant
