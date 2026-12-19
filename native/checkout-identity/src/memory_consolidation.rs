@@ -122,6 +122,11 @@ impl MemoryConsolidation {
         for item in records {
             let row = item.as_object()?;
             if date_key == "review" {
+                // Keep original indices without requiring inactive content.
+                // Findings validates id/status and requires a date on live rows.
+                if row.len() == 2 && row.contains_key("id") && row.contains_key("status") {
+                    continue;
+                }
                 let mut expected = 7;
                 if conditions {
                     for key in ["applies_when", "not_when"] {

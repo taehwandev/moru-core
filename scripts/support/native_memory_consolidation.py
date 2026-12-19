@@ -90,7 +90,8 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
     if not upkeep.NativeMemoryUpkeep._profile(records,("id","status")):
         return None, False
     horizon = today + review.timedelta(days=within_days)
-    if not upkeep.NativeMemoryUpkeep._profile(records,("id","status","scope","body","source","review_on"),links=True):
+    live = [row for row in records if row["status"] in statuses]
+    if not upkeep.NativeMemoryUpkeep._profile(live,("scope","body","source","review_on"),links=True):
         return None, False
     if not records:
         return {"review":{"live":[],"expired":[],"expiring":[]},
@@ -100,18 +101,21 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
             return None, False
     except (OSError, ValueError, RuntimeError):
         return None, False
-    rows = [{key:row[key] for key in ("id","status","scope","body","source")} for row in records]
-    for row,record in zip(rows,records):
-        row.update(review=record["review_on"],replaces=record.get("replaces"))
+    rows = [{"id":record["id"], "status":record["status"]} for record in records]
+    for row, record in zip(rows, records):
+        if record["status"] in statuses:
+            row.update(scope=record["scope"], body=record["body"], source=record["source"],
+                       review=record["review_on"], replaces=record.get("replaces"))
     try:
         review_fields = {"today":today.isoformat(), "horizon":horizon.isoformat(),
                          "statuses":sorted(statuses)}
         if render_dates:
             review_fields["render_days"] = within_days
-        assemble = render_dates and _portable_conditions(records)
+        assemble = render_dates and _portable_conditions(live)
         if assemble:
             for row, record in zip(rows, records):
-                row.update((key, record[key]) for key in _CONDITIONS if key in record)
+                if record["status"] in statuses:
+                    row.update((key, record[key]) for key in _CONDITIONS if key in record)
         result = NativeProbe.request("--memory-probe","report-text-groups",{
             "unicode":unicodedata.unidata_version,"records":rows,
             **({"assemble":True} if assemble else {}),

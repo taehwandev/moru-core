@@ -1015,3 +1015,23 @@ fn duplicate_member_order_is_stable_for_equal_ids() {
         Some(json!({"groups":[[1,2,0]]}))
     );
 }
+
+#[test]
+fn sparse_report_preserves_live_positions_and_requires_selected_fields() {
+    let mut input = plan_payload(json!([
+        {"id":"x","status":"retired"},
+        {"id":"a","status":"active","scope":"task","body":"same","source":"S",
+         "review":"2026-11-16","replaces":null}
+    ]));
+    let result = MemoryConsolidation::evaluate("report-text-groups", &input).unwrap();
+    assert_eq!(result["review"]["live"], json!([1]));
+    assert_eq!(result["review"]["expired"], json!([1]));
+    for row in [
+        json!({"id":"x","status":"active"}),
+        json!({"id":"x","status":false}),
+        json!({"id":"x","status":"retired","source":"unexpected"}),
+    ] {
+        input["records"][0] = row;
+        assert!(MemoryConsolidation::evaluate("report-text-groups", &input).is_none());
+    }
+}

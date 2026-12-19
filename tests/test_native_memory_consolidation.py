@@ -50,6 +50,23 @@ class ConsolidationReportGroupsTests(unittest.TestCase):
                 self.assertEqual(["custom"], source._duplicate_groups(records))
                 custom.assert_called_once()
 
+    def test_sparse_report_omits_retired_content_and_retains_positions(self):
+        marker = object()
+        rows = self.records()
+        rows.insert(1, {"id":"retired", "status":"retired", "body":marker, "not_when":marker})
+        with patch("support.native_memory_consolidation.NativeProbe.available", return_value=False):
+            expected = source.findings(rows, 0, today=date(2026,11,16))
+        packet = {"review":{"live":[2,0],"expired":[],"expiring":[]},
+                  "relations":{"duplicates":[[0,1]],"shared_sources":[[0,1]],"findings":[]}}
+        with patch("support.native_memory_consolidation.NativeProbe.available", return_value=True), \
+             patch("support.native_memory_consolidation.NativeProbe.request", return_value=packet) as probe:
+            self.assertEqual(expected, source.findings(rows, 0, today=date(2026,11,16)))
+            probe.assert_called_once()
+            self.assertEqual({"id":"retired","status":"retired"}, probe.call_args.args[2]["records"][1])
+            packet["review"]["live"] = [1,0]
+            self.assertEqual(expected, source.findings(rows, 0, today=date(2026,11,16)))
+        self.assertIs(marker, rows[1]["body"])
+
     def test_complete_report_uses_one_request_for_dates_groups_and_relations(self):
         records = self.records()
         records[0].update(review_on="2026-11-16",replaces="a")
