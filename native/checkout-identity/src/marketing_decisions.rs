@@ -7,6 +7,9 @@ use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
+// Eight fields per extra row are charged against the numeric frame below.
+const COPY_ROWS: usize = 512;
+
 pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let expected_keys = match (operation, payload.get("version")) {
         ("marketing-bot-score", None) if payload.get("cohorts").is_some() => 3,
@@ -98,7 +101,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         }
         "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=4)) => {
             let rows = payload.get("fields")?.as_array()?;
-            if !(1..=128).contains(&rows.len()) {
+            if !(1..=COPY_ROWS).contains(&rows.len()) {
                 return None;
             }
             let mut issues = Vec::with_capacity(rows.len());
@@ -379,7 +382,7 @@ fn copy_claims(payload: &Value) -> Option<Value> {
     let verified = payload.get("verified")?.as_array()?;
     let masked = payload.get("version") == Some(&json!(4));
     let mixed = masked || payload.get("version") == Some(&json!(3));
-    let limit = if mixed { 128 } else { 64 };
+    let limit = if mixed { COPY_ROWS } else { 64 };
     if claims.len() > limit || verified.len() > 4351 {
         return None;
     }
@@ -888,6 +891,20 @@ mod tests {
         }
         data["prefixes"] = json!(".private");
         assert_eq!(probe("marketing-profile-ledger", &data), None);
+    }
+
+    #[test]
+    fn compact_variants_borrow_only_unused_numeric_slots() {
+        let mut input = json!({"version":3,
+            "fields":vec![[1,1,-1,-1,-1,-1,-1,-1];512],
+            "claims":vec![vec!["7"];512], "verified":vec!["7";256]});
+        let op = "marketing-copy-claims";
+        let result = probe(op, &input).unwrap();
+        assert_eq!(result["rejected"], json!(vec![Vec::<usize>::new(); 512]));
+        input["verified"].as_array_mut().unwrap().push(json!("8"));
+        assert!(probe(op, &input).is_none());
+        let fields = vec![[1, 1, -1, -1, -1, -1, -1, -1]; 513];
+        assert!(probe(op, &json!({"version":2,"fields":fields})).is_none());
     }
 
     #[test]

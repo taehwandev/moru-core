@@ -253,7 +253,7 @@ def _validate_copy_batch(variants, allowed_numbers):
     # Only built-in scalars have side-effect-free, repeatable spelling.
     scalars = (str, int, float, bool, type(None))
     if not (
-        0 < len(variants) <= 128
+        0 < len(variants) <= 512
         and type(allowed_numbers) in (list, tuple, set, frozenset)
         and len(allowed_numbers) <= 4351
         and all(type(number) in scalars for number in allowed_numbers)
@@ -266,7 +266,8 @@ def _validate_copy_batch(variants, allowed_numbers):
 
     fields = [[str(v.get(k, "")) for k in ("headline", "subhead", "cta")] for v in variants]
     # Share the existing three-field character budget within each variant.
-    if any(sum(map(len, row)) > 3 * 4096 for row in fields):
+    lengths = [sum(map(len, row)) for row in fields]
+    if max(lengths) > 3 * 4096 or sum(lengths) > 128 * 3 * 4096:
         return [_local_copy_variant(variant, allowed_numbers) for variant in variants]
     signals = []
     for headline, subhead, cta in fields:

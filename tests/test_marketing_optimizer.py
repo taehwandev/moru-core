@@ -593,6 +593,23 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             probe.return_value = {"issues": [0], "rejected": [[True]]}
             self.assertEqual(check(variant, ["١٢٣٤"]), expected)
 
+    def test_large_short_copy_batches_share_numeric_space_and_preserve_text_cap(self):
+        variants = [{"headline": "7", "cta": "Try"}] * 512
+        ledger = ["7"] * 256
+        expected = [self.mod._local_copy_variant(v, ledger) for v in variants]
+        check = self.mod._validate_copy_batch
+        with patch.object(self.mod.NativeProbe, "request", return_value={
+                "issues": [0] * 512, "rejected": [[]] * 512}) as send:
+            with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError):
+                self.assertEqual(check(variants, ledger), expected)
+            send.assert_called_once()
+            send.reset_mock()
+            self.assertEqual(check(variants, ledger + ["8"]), expected)
+            self.assertEqual(check(variants + variants[:1], ledger), expected + expected[:1])
+            long = {"headline": "a" * 3072, "cta": "x"}
+            self.assertEqual(check([long] * 512, []), [self.mod._local_copy_variant(long, [])] * 512)
+            send.assert_not_called()
+
     def test_extended_copy_rows_charge_signals_and_recover_from_short_reply(self):
         variants = [{"headline": str(i), "cta": "Try"} for i in range(128)]
         ledger = ["7"] * 3712
