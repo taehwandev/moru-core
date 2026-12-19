@@ -7,9 +7,11 @@
 //! verification: typed requests, strict rows envelope, and Python fallback fixtures.
 
 use serde_json::{json, Map, Value};
+mod answer_text;
 pub(crate) mod basic;
 mod blocking;
 mod checklist;
+pub(crate) use answer_text::answer_text;
 mod citation;
 mod code_citation;
 mod combine;

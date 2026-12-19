@@ -1,9 +1,9 @@
-//! owner: parsed checklist item validation; allowed imports: typed JSON and pure normalization;
+//! owner: parsed checklist items; allowed imports: typed JSON, answer spelling and pure normalization;
 //! forbidden imports: request routing, prompts, browser, provider and filesystem I/O;
 //! callers/tests: derive_checklist through clean_items and offline caller fixtures;
 //! verification: evidence vocabulary, default fields, Unicode lowercase before ASCII filtering and row/claim caps.
 
-use super::Row;
+use super::{answer_text, Row};
 use serde_json::{json, Value};
 
 pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
@@ -12,23 +12,27 @@ pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
         let Some(row) = entry.as_object() else {
             continue;
         };
-        let id = text(row, "id")?;
-        let claim = text(row, "claim")?;
+        let id = answer_text(entry, "id")?;
+        let claim = answer_text(entry, "claim")?;
         if id.is_empty() || claim.is_empty() {
             continue;
         }
-        let phase = text(row, "phase")?;
+        let phase = answer_text(entry, "phase")?;
         let evidence = evidence_kinds(row.get("evidence"))?;
         if items.len() < 10 {
             items.push(Row::from_iter([
-                ("id".into(), json!(slug(id))),
+                ("id".into(), json!(slug(&id))),
                 (
                     "claim".into(),
                     json!(claim.chars().take(300).collect::<String>()),
                 ),
                 (
                     "phase".into(),
-                    json!(if phase.is_empty() { "any" } else { phase }),
+                    json!(if phase.is_empty() {
+                        "any"
+                    } else {
+                        phase.as_ref()
+                    }),
                 ),
                 ("evidence".into(), json!(evidence)),
                 ("source".into(), json!("derived")),
@@ -96,11 +100,21 @@ fn iterable_evidence_preserves_python_iteration_and_declines_lost_order() {
     }
 }
 
-fn text<'a>(row: &'a Row, key: &str) -> Option<&'a str> {
-    match row.get(key) {
-        None | Some(Value::Null) => Some(""),
-        Some(value) => value.as_str(),
-    }
+#[test]
+fn standalone_items_use_the_same_spelling_as_answer_batches() {
+    let items = clean(&[
+        json!({"id":0,"claim":"skip"}),
+        json!({"id":-7,"claim":["화면",false,null],"phase":true}),
+        json!({"id":true,"claim":{"a":1},"phase":[]}),
+    ])
+    .unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], "7");
+    assert_eq!(items[0]["claim"], "['화면', False, None]");
+    assert_eq!(items[0]["phase"], "True");
+    assert_eq!(items[1]["claim"], "{'a': 1}");
+    assert_eq!(items[1]["phase"], "any");
+    assert!(clean(&[json!({"id":"a","claim":{"a":1,"b":2}})]).is_none());
 }
 
 fn slug(id: &str) -> String {

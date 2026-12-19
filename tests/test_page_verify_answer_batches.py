@@ -8,6 +8,20 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_standalone_derived_rows_preserve_nested_spelling(self):
+        from verify_checklist import clean_items
+        raw = [{"id": 0, "claim": "skip"}, {"id": -7, "claim": ["화면", False, None], "phase": True},
+               {"id": True, "claim": {"a": 1}, "phase": []}]
+        rows = [{"id": "7", "claim": "['화면', False, None]", "phase": "True"},
+                {"id": "true", "claim": "{'a': 1}", "phase": "any"}]
+        rows = [dict(row, evidence=["screenshots"], source="derived") for row in rows]
+        for reply in ({"rows": rows}, None, {"rows": raw}):
+            with patch.object(verify.NativeProbe, "request", return_value=reply) as send:
+                self.assertEqual(clean_items(raw), rows)
+                send.assert_called_once_with("--completion-probe", "page-verify-checklist-items", {"items": raw})
+        with patch.object(verify.NativeProbe, "request", return_value=None):
+            self.assertEqual(clean_items([{"id": 1, "claim": {"z": 1, "a": 2}}])[0]["claim"], "{'z': 1, 'a': 2}")
+
     def test_service_uses_combined_verdict_without_sockets_or_a_second_answer(self):
         from io import BytesIO
         import judge_service

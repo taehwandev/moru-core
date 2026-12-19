@@ -3,8 +3,7 @@
 //! callers/tests: derive_checklist, judge_loaded, judge_code, judge_any and test_page_verify_answer_batches;
 //! verification: ordered coverage, duplicate IDs, grounded failures and Python fallback.
 
-use crate::page_verify_offline;
-use crate::python_text::PythonText;
+use crate::page_verify_offline::{self, answer_text};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -111,22 +110,7 @@ fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value], repeated: bool)
     Some(merged)
 }
 
-fn checklist(ids: &[Value], mut raw: Vec<Value>) -> Option<Value> {
-    // Use the same bounded Python spelling as screen and code answers.
-    for entry in &mut raw {
-        if !entry.is_object() {
-            continue;
-        }
-        for key in ["id", "claim", "phase"] {
-            if entry
-                .get(key)
-                .is_some_and(|v| !v.is_string() && !v.is_null())
-            {
-                let value = answer_text(entry, key)?.into_owned();
-                entry[key] = Value::String(value);
-            }
-        }
-    }
+fn checklist(ids: &[Value], raw: Vec<Value>) -> Option<Value> {
     let cleaned = page_verify_offline::probe("page-verify-checklist-items", &json!({"items":raw}))?;
     let derived = cleaned.get("rows")?.as_array()?;
     let seen: HashSet<_> = derived
@@ -177,61 +161,6 @@ fn text<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
 
 fn clipped(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
-}
-
-// Inside a container Python retains falsey values and quotes strings.
-// Multi-key objects need the original insertion order, which may be lost.
-fn nested_repr(value: &Value, depth: usize, out: &mut String) -> Option<()> {
-    if depth > 8 {
-        return None;
-    }
-    match value {
-        Value::Null => out.push_str("None"),
-        Value::Bool(flag) => out.push_str(if *flag { "True" } else { "False" }),
-        Value::String(s) => out.push_str(&PythonText::repr(s)),
-        Value::Number(n) if !n.is_f64() => out.push_str(&n.to_string()),
-        Value::Array(items) if items.len() <= 128 => {
-            out.push('[');
-            for (index, item) in items.iter().enumerate() {
-                if index != 0 {
-                    out.push_str(", ");
-                }
-                nested_repr(item, depth + 1, out)?;
-            }
-            out.push(']');
-        }
-        Value::Object(fields) if fields.len() <= 1 => {
-            out.push('{');
-            if let Some((name, item)) = fields.iter().next() {
-                out.push_str(&PythonText::repr(name));
-                out.push_str(": ");
-                nested_repr(item, depth + 1, out)?;
-            }
-            out.push('}');
-        }
-        _ => return None,
-    }
-    Some(())
-}
-
-// Top-level answer fields use str(value or "").
-fn answer_text<'a>(answer: &'a Value, key: &str) -> Option<Cow<'a, str>> {
-    let empty = Cow::Borrowed("");
-    match answer.get(key) {
-        None | Some(Value::Null | Value::Bool(false)) => Some(empty),
-        Some(Value::String(value)) => Some(Cow::Borrowed(value)),
-        Some(Value::Bool(true)) => Some(Cow::Borrowed("True")),
-        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => Some(empty),
-        Some(Value::Number(n)) if !n.is_f64() => Some(Cow::Owned(n.to_string())),
-        Some(Value::Array(values)) if values.is_empty() => Some(empty),
-        Some(Value::Object(values)) if values.is_empty() => Some(empty),
-        Some(value @ (Value::Array(_) | Value::Object(_))) => {
-            let mut rendered = String::new();
-            nested_repr(value, 0, &mut rendered)?;
-            Some(Cow::Owned(rendered))
-        }
-        _ => None,
-    }
 }
 
 fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Value> {
