@@ -43,7 +43,7 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 rows = list(search._score_offline_batch(batch, ["abc"], ["i"], True))
                 self.assertEqual(rows, [{"score": expected}])
                 self.assertEqual(probe.call_args.args[2]["rows"][0][1],
-                                 [{"ascii": "ABC"}, {"hangul": "한ABC"}, "İ".lower(), {"cjk": "漢あア한XYZ"}])
+                                 [{"raw": field} for field in batch[0][1]])
 
     def test_latin_score_declined(self):
         import workflow_search as search
@@ -52,7 +52,7 @@ class WorkflowOfflineFileTests(unittest.TestCase):
             batch = [({"score": 0}, ("É한ß", "", "", ""))]
             rows = list(search._score_offline_batch(batch, ["é"], [], True))
             self.assertEqual(rows, [{"score": 4 * search.RAW_TERM_WEIGHT}])
-            self.assertEqual(probe.call_args.args[2]["rows"][0][1][0], {"latin1": "É한ß"})
+            self.assertEqual(probe.call_args.args[2]["rows"][0][1][0], {"raw": "É한ß"})
 
     def test_signed_limit_preserves_duplicate_order_on_invalid_selection(self):
         import workflow_search as search

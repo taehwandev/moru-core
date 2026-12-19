@@ -10,6 +10,26 @@ fn normalized(field: &Value) -> Option<Cow<'_, str>> {
     if let Some(text) = field.as_str() {
         return Some(Cow::Borrowed(text));
     }
+    if let Some(raw) = field.get("raw") {
+        let raw = raw.as_str()?;
+        if field.as_object()?.len() != 1 {
+            return None;
+        }
+        if raw.is_ascii() {
+            return Some(Cow::Owned(raw.to_ascii_lowercase()));
+        }
+        // Decline scripts outside stable mappings for Python parity.
+        return raw
+            .chars()
+            .all(|c| {
+                matches!(c,
+                    '\0'..='\u{024f}' | 'А'..='я' | 'Ё' | 'ё' | '가'..='힣' |
+                    '぀'..='ヿ' | '一'..='鿿' | '\u{2000}'..='\u{206f}' |
+                    '\u{3000}'..='\u{303f}' | '\u{ff01}'..='\u{ff5e}'
+                )
+            })
+            .then(|| Cow::Owned(raw.to_lowercase()));
+    }
     if let Some(raw) = field.get("latin1") {
         let raw = raw.as_str()?;
         return (field.as_object()?.len() == 1
@@ -101,6 +121,15 @@ fn ascii_fields_and_prepared_unicode() {
     assert_eq!(
         normalized(&serde_json::json!({"latin1":"É한ß"})).as_deref(),
         Some("é한ß")
+    );
+    assert_eq!(
+        normalized(&serde_json::json!({"raw":"İЁÉ한…Ａ"})).as_deref(),
+        Some("i\u{307}ёé한…ａ")
+    );
+    assert_eq!(normalized(&serde_json::json!({"raw":"ΟΣ"})), None);
+    assert_eq!(
+        normalized(&serde_json::json!({"raw":"x","ascii":"x"})),
+        None
     );
     assert_eq!(normalized(&serde_json::json!({"latin1":"Σ"})), None);
     assert_eq!(normalized(&serde_json::json!({"cjk":"漢Σ"})), None);
