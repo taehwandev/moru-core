@@ -39,6 +39,31 @@ class ContextReplyTests(unittest.TestCase):
             self.assertEqual((None, True), result)
             self.assertEqual(parts, probe.call_args.args[2]["context"])
 
+    def test_indexed_parent_rows_are_bounded_and_reuse_original_objects(self):
+        from support.native_memory_context import _indexed_context
+        records = [row("old", body="first"), row("now", replaces="old"), row("old", body="last")]
+        limits = {"items":3, "chars":1200, "previous":160}
+        packet = {"indices":[1], "parents":{"old":2}}
+        projected = _indexed_context(packet, records, limits)
+        self.assertIs(projected["parents"][0], records[2])
+        for parents in ({}, {"old":True}, {"old":1}, {"old":3}, {"other":0}, None):
+            self.assertIsNone(_indexed_context(dict(packet, parents=parents), records, limits))
+        self.assertNotIn("parents", _indexed_context({"indices":[1]}, records, limits))
+
+    def test_mixed_source_recall_uses_only_projected_predecessors(self):
+        records = [row("old", body="first"), row("now", replaces="old",
+                   source_files=[{"path":"a","blob":"a"*40}]), row("old", body="last")]
+        packet = {"indices":[1], "parents":{"old":2}}
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=packet) as probe, \
+             patch.object(source, "_source_blob", return_value="a"*40), \
+             patch("support.native_memory_status.NativeMemoryStatus.evaluate", return_value=None), \
+             patch.object(source, "_recall_lines_reference", wraps=source._recall_lines_reference) as render:
+            lines = source.recall_lines(Path("."), "task", records=records)
+            self.assertTrue(probe.call_args.args[2]["parents"])
+            self.assertEqual([records[2]], render.call_args.kwargs["records"])
+            self.assertEqual("last", json.loads(lines[1][2:])["previously"])
+
     def test_filtered_suffix_keeps_the_original_predecessor(self):
         records = [row("a", source_files=[{"path":"a","blob":"a"*40}]),
                    row("b", body="x"*1500), row("c", replaces="b")]

@@ -394,3 +394,23 @@ fn oversized_suffix_is_skipped_without_losing_previous_body() {
     packet["records"][1]["replaces"] = json!(["invalid"]);
     assert!(MemoryContext::evaluate(&packet).is_none());
 }
+
+#[test]
+fn indexed_parent_positions_choose_last_duplicate_and_defer_missing_links() {
+    let mut current = row("a", "now");
+    current["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
+    current["replaces"] = json!("z");
+    let mut packet = payload(json!([row("z", "old"), current, row("z", "newer")]));
+    for flag in ["render", "evidence", "indexed", "parents"] {
+        packet[flag] = json!(true);
+    }
+    assert_eq!(
+        MemoryContext::evaluate(&packet),
+        Some(json!({"indices":[1],"parents":{"z":2}}))
+    );
+    packet["records"][1]["replaces"] = json!("missing");
+    let legacy = MemoryContext::evaluate(&packet).unwrap();
+    assert!(legacy.get("parents").is_none());
+    packet.as_object_mut().unwrap().remove("indexed");
+    assert!(MemoryContext::evaluate(&packet).is_none());
+}

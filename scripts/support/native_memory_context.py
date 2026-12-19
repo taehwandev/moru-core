@@ -78,7 +78,7 @@ class NativeMemoryContext:
                 "unicode": unicodedata.unidata_version, "scope": scope, "today": today.isoformat(),
                 "records": records, "context": [request, summary, *map(str, paths)],
                 "limits": limits, "render": True,
-                **({"evidence": True, "indexed": True} if sourced else {})})
+                **({"evidence": True, "indexed": True, "parents": True} if sourced else {})})
         except (OSError, ValueError, RuntimeError):
             return None, True
         if sourced:
@@ -109,12 +109,25 @@ class NativeMemoryContext:
 def _indexed_context(packet, records, limits):
     if type(packet) is not dict:
         return None
-    if set(packet) == {"indices"}:
+    if set(packet) in ({"indices"}, {"indices", "parents"}):
         indices = packet["indices"]
         if (type(indices) is list and indices
                 and all(type(i) is int and 0 <= i < len(records) for i in indices)
                 and len(set(indices)) == len(indices)):
-            return {"selected": [records[i] for i in indices]}
+            selected = [records[i] for i in indices]
+            if "parents" not in packet:
+                return {"selected":selected}
+            parents = packet["parents"]
+            if type(parents) is not dict or any(
+                    row.get("replaces") is not None and type(row["replaces"]) is not str
+                    for row in selected):
+                return None
+            targets = {row["replaces"] for row in selected if row.get("replaces")}
+            if set(parents) != targets or any(
+                    type(i) is not int or not 0 <= i < len(records) or records[i]["id"] != key
+                    for key, i in parents.items()):
+                return None
+            return {"selected":selected, "parents":[records[i] for i in parents.values()]}
         return None
     if set(packet) != {"lines"}:
         return None

@@ -761,7 +761,8 @@ def recall_lines(project: Path, scope: str, *,
         lines, attempted = NativeMemoryContext.render(scope, today, records, request,
             target_summary, target_paths, limits, valid_files=_valid_source_files)
         if type(lines) is dict:
-            return _recall_lines_reference(project, scope, records=records, _selected=lines["selected"])
+            return _recall_lines_reference(project, scope, records=lines.get("parents", records),
+                                           _selected=lines["selected"])
         if lines is not None:
             return [_RECALL_HEADER, *lines] if lines else []
         if attempted:

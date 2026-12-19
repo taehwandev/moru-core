@@ -15,7 +15,13 @@ impl MemoryContext {
         let render = object.contains_key("render");
         let evidence = object.contains_key("evidence");
         let indexed = object.contains_key("indexed");
-        if object.len() != 6 + usize::from(render) + usize::from(evidence) + usize::from(indexed)
+        let parents = object.contains_key("parents");
+        if object.len()
+            != 6 + usize::from(render)
+                + usize::from(evidence)
+                + usize::from(indexed)
+                + usize::from(parents)
+            || (parents && (!indexed || !object.get("parents")?.as_bool()?))
             || (indexed && (!evidence || !object.get("indexed")?.as_bool()?))
             || (evidence && (!render || !object.get("evidence")?.as_bool()?))
             || (render && !object.get("render")?.as_bool()?)
@@ -82,6 +88,23 @@ impl MemoryContext {
             // Preloaded callers already own every row and predecessor.
             // Return positions so duplicate ids retain their original evidence.
             if indexed {
+                if parents
+                    && records
+                        .iter()
+                        .all(|row| row["id"].as_str().is_some_and(|id| !id.is_empty()))
+                {
+                    let targets: HashSet<_> = indices
+                        .iter()
+                        .filter_map(|&i| records[i]["replaces"].as_str())
+                        .filter(|id| !id.is_empty())
+                        .collect();
+                    let count = targets.len();
+                    let prior = Self::predecessor_map(records, targets, |index, _| index);
+                    // Keep the full Python lookup for incomplete chains.
+                    if prior.len() == count {
+                        return Some(json!({"indices":indices, "parents":prior}));
+                    }
+                }
                 return Some(json!({"indices": indices}));
             }
             if records.iter().any(|row| !row["id"].is_string()) {
@@ -249,18 +272,26 @@ impl MemoryContext {
 
     pub(crate) fn predecessors<'a>(
         records: &'a [Value],
-        mut targets: HashSet<&'a str>,
+        targets: HashSet<&'a str>,
     ) -> HashMap<&'a str, &'a Value> {
+        Self::predecessor_map(records, targets, |_, row| row)
+    }
+
+    fn predecessor_map<'a, T>(
+        records: &'a [Value],
+        mut targets: HashSet<&'a str>,
+        project: impl Fn(usize, &'a Value) -> T,
+    ) -> HashMap<&'a str, T> {
         let mut found = HashMap::with_capacity(targets.len());
         // A reverse scan makes the last duplicate authoritative. No links
         // means no index allocation and no record lookups.
-        for row in records.iter().rev() {
+        for (index, row) in records.iter().enumerate().rev() {
             if targets.is_empty() {
                 break;
             }
             if let Some(id) = row.get("id").and_then(Value::as_str) {
                 if targets.remove(id) {
-                    found.insert(id, row);
+                    found.insert(id, project(index, row));
                 }
             }
         }
