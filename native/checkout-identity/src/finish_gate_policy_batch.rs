@@ -1,4 +1,4 @@
-//! owner: FinishGatePolicyBatch; allowed imports: FinishGateGuardRules, FinishGateDocRules, FinishGateLearningRules, finish_doc_gate_validator, finish_evidence_phrases, serde_json;
+//! owner: FinishGatePolicyBatch; allowed imports: FinishGateGuardRules, FinishGateDocRules, FinishGateLearningRules, finish_doc_gate_validator, finish_evidence_phrases, finish_gate_evidence, serde_json;
 //! forbidden imports: filesystem writes, shells, providers, lifecycle authority;
 //! callers/tests: agent_finish_gate_policy, test_finish_evidence_native_callers, test_agent_finish_gate_policy;
 //! verification: single-pass finish-gate policy batch combining skip, doc, surface, and retrospective validators.
@@ -39,6 +39,11 @@ impl FinishGatePolicyBatch {
             has_project,
         )?;
         let mut out = json!({ "failures": failures, "memory_store_check": store_ref });
+        if obj.get("include_evidence") == Some(&Value::Bool(true)) {
+            if let Some(rows) = evidence_rows(&required, gate_ev) {
+                out["evidence_rows"] = rows;
+            }
+        }
         if obj.get("include_documentation") == Some(&Value::Bool(true))
             && required.contains(&"documentation")
         {
@@ -153,4 +158,47 @@ impl FinishGatePolicyBatch {
         }
         Some((failures, store_ref))
     }
+}
+
+// Keep the validator order independent of the order of gates in a route.
+fn evidence_rows(required: &[&str], evidence: &Map<String, Value>) -> Option<Value> {
+    let mut entries = Vec::new();
+    let mut gates = Vec::new();
+    for (gate, validator) in [
+        ("cycle contract", "cycle_contract"),
+        ("boundary plan", "boundary_plan"),
+        ("multi-agent split decision", "multi_agent"),
+        ("side-effect audit", "side_effect_audit"),
+        ("agentic run state", "agentic_run_state"),
+        ("roles", "multi_agent_roles"),
+        ("write scopes", "multi_agent_write_scopes"),
+        ("agent briefs", "multi_agent_briefs"),
+        ("integration review", "multi_agent_integration_review"),
+        ("workspace scope checkpoint", "workspace_scope_checkpoint"),
+        ("scope expansion checkpoint", "workspace_scope_checkpoint"),
+        ("cross-repo scope checkpoint", "workspace_scope_checkpoint"),
+    ] {
+        if required.contains(&gate) {
+            let text = evidence.get(gate)?.as_str()?;
+            if !text.is_empty() {
+                entries.push(json!({"validator":validator,"evidence":text}));
+                gates.push(gate);
+            }
+        }
+    }
+    let results = super::finish_gate_evidence::validate(&json!({"entries":entries}))?;
+    Some(json!({"gates":gates,"results":results.get("results")?}))
+}
+
+#[cfg(test)]
+#[test]
+fn evidence_rows_skip_empty_and_ignore_route_order() {
+    let evidence = json!({"roles":"missing","agent briefs":"","cycle contract":"partial"});
+    let result = evidence_rows(
+        &["roles", "agent briefs", "cycle contract"],
+        evidence.as_object().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["gates"], json!(["cycle contract", "roles"]));
+    assert_eq!(result["results"].as_array().unwrap().len(), 2);
 }

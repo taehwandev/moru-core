@@ -160,7 +160,7 @@ def _probe_policy_batch(
     route: dict[str, object] | None, project: Path | None,
     allowed_skill_ids: set[str] | None, loaded: set[str] | None,
     test_fields: dict[str, object] | None, hints: dict[str, list[str]] | None = None,
-) -> tuple[list[str], list[str] | None, dict, list[str] | None] | None:
+) -> tuple[list[str], list[str] | None, dict, list[str] | None, dict | None] | None:
     if not NativeProbe.available() or not required_gates:
         return None
     contract = (route or {}).get("retrospective_contract", "legacy")
@@ -179,6 +179,7 @@ def _probe_policy_batch(
         loaded = skill_ids_from_doc_paths(required_docs_for_route(route)) if route is not None else set()
     phrases = phrase_checks(ev_map)
     reply = NativeProbe.request("--completion-probe", "finish-gate-policy-batch", {
+        **({"include_evidence": True} if hints is None and _evidence_checks(ev_map, set(req_list)) else {}),
         **({"include_by_gate": True} if hints is not None else {}),
         **({"phrase_checks": phrases} if phrases else {}),
         "gate_evidence": ev_map,
@@ -193,6 +194,10 @@ def _probe_policy_batch(
         **({"test_fields": _native_test_fields(test_fields)} if TEST_GATE in req_list else {}),
         **({"include_documentation": True} if DOCUMENTATION_GATE in req_list else {}),
     })
+    evidence_rows = None
+    if type(reply) is dict and "evidence_rows" in reply:
+        reply = reply.copy()
+        evidence_rows = reply.pop("evidence_rows")
     individual = None
     if hints is not None and type(reply) is dict:
         reply = reply.copy()
@@ -233,7 +238,7 @@ def _probe_policy_batch(
         failures.extend(_verify_stored_memory_record(project, str((route or {}).get("command") or "all"), store_ref))
     if hints is not None and individual is not None and store_ref is None:
         hints.update(individual)
-    return failures, documentation, checks, tests
+    return failures, documentation, checks, tests, evidence_rows
 
 
 def _validate(
@@ -252,8 +257,9 @@ def _validate(
     tests = None
     documentation = None
     checks = {}
+    evidence_rows = None
     if native_batch is not None:
-        policy_failures, documentation, checks, tests = native_batch
+        policy_failures, documentation, checks, tests, evidence_rows = native_batch
         failures.extend(policy_failures)
     else:
         for gate in required:
@@ -330,11 +336,11 @@ def _validate(
                 fields=(gate_fields or {}).get(TEST_GATE),
             )
         )
-    failures.extend(_remaining_gate_failures(gate_evidence, required))
+    failures.extend(_remaining_gate_failures(gate_evidence, required, evidence_rows))
     return failures
 
 
-def _remaining_gate_failures(evidence, required):
+def _evidence_checks(evidence, required):
     validators = (
         (CYCLE_CONTRACT_GATE, "cycle_contract", validate_cycle_contract),
         (BOUNDARY_PLAN_GATE, "boundary_plan", validate_boundary_plan),
@@ -347,15 +353,28 @@ def _remaining_gate_failures(evidence, required):
         (MULTI_AGENT_INTEGRATION_REVIEW_GATE, "multi_agent_integration_review",
          validate_multi_agent_integration_review),
     )
-    checks = [(name, validate, evidence[gate]) for gate, name, validate in validators
+    checks = [(gate, name, validate, evidence[gate]) for gate, name, validate in validators
               if gate in required and evidence.get(gate)]
-    checks.extend(("workspace_scope_checkpoint", validate_workspace_scope_checkpoint, evidence[gate])
+    checks.extend((gate, "workspace_scope_checkpoint", validate_workspace_scope_checkpoint, evidence[gate])
                   for gate in WORKSPACE_SCOPE_CHECKPOINT_GATES if evidence.get(gate))
-    if len(checks) > 1 and all(type(text) is str for _, _, text in checks):
-        entries = [{"validator": name, "evidence": text} for name, _, text in checks]
+    return checks
+
+
+def _remaining_gate_failures(evidence, required, combined=None):
+    checks = _evidence_checks(evidence, required)
+    if type(combined) is dict and combined.get("gates") == [check[0] for check in checks]:
+        rows = combined.get("results")
+        if _valid_evidence_rows(rows, checks):
+            return [failure for row in rows for failure in row]
+    if len(checks) > 1 and all(type(text) is str for _, _, _, text in checks):
+        entries = [{"validator": name, "evidence": text} for _, name, _, text in checks]
         reply = NativeProbe.request("--completion-probe", "finish-gate-evidence", {"entries": entries})
         rows = reply.get("results") if type(reply) is dict and set(reply) == {"results"} else None
-        if (type(rows) is list and len(rows) == len(checks)
-                and all(type(row) is list and all(type(item) is str and item for item in row) for row in rows)):
+        if _valid_evidence_rows(rows, checks):
             return [failure for row in rows for failure in row]
-    return [failure for _, validate, text in checks for failure in validate(text)]
+    return [failure for _, _, validate, text in checks for failure in validate(text)]
+
+
+def _valid_evidence_rows(rows, checks):
+    return (type(rows) is list and len(rows) == len(checks)
+            and all(type(row) is list and all(type(item) is str and item for item in row) for row in rows))

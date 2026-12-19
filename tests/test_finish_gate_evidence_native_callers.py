@@ -44,6 +44,27 @@ VALIDATORS = (
 
 
 class FinishGateEvidenceNativeCallersTest(unittest.TestCase):
+    def test_policy_reuses_ordered_boundary_checks_without_losing_extra_checkpoints(self):
+        from agent_finish_gate_policy import validate_gate_evidence
+
+        evidence = {"roles": "bad", "cycle contract": "bad", "write scopes": ""}
+        reply = {"failures": ["policy"], "memory_store_check": None, "evidence_rows": {
+            "gates": ["cycle contract", "roles"], "results": [["first"], ["second"]],
+        }}
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=reply) as probe:
+            required = list(evidence)
+            self.assertEqual(["policy", "first", "second"], validate_gate_evidence(evidence, required))
+            self.assertTrue(probe.call_args.args[2]["include_evidence"])
+            self.assertEqual(1, probe.call_count)
+            for invalid in ({"gates": ["roles", "cycle contract"], "results": [[], []]},
+                            {"gates": ["cycle contract", "roles"], "results": [[], [False]]}, None):
+                probe.side_effect = [dict(reply, evidence_rows=invalid), {"results": [["legacy"], []]}]
+                self.assertEqual(["policy", "legacy"], validate_gate_evidence(evidence, required))
+            evidence["workspace scope checkpoint"] = "extra"
+            probe.side_effect = [reply, {"results": [[], [], ["extra failure"]]}]
+            self.assertEqual(["policy", "extra failure"], validate_gate_evidence(evidence, required))
+
     def test_batch_preserves_gate_and_checkpoint_order_and_rejects_partial_results(self):
         from agent_finish_gate_policy import _remaining_gate_failures
 
