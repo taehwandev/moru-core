@@ -275,3 +275,57 @@ def _pattern_groups(value: Any) -> list[list[str]]:
 def request_pattern_matches(pattern: str, text: str) -> bool:
     normalized = _LATIN_HANGUL_JUNCTION.sub(" ", text)
     return re.search(pattern, normalized, re.IGNORECASE) is not None
+
+
+def _selection_inputs(matches):
+    return [{
+        "name": match["name"], "intent": match["type"] == "request_intent",
+        "owner": match["type"] == "path_surface" and bool(match.get("paths")),
+        "explicit": match.get("required_priority", 0) > 0, "reference": bool(match.get("reference_only")),
+        "clauses": match.get("request_clauses", []), "narrows": match.get("narrows", []),
+    } for match in matches]
+
+
+def _apply_selection(matches, rows, inputs):
+    if type(rows) is not list or len(rows) != len(matches):
+        return
+    eligible = {"verified_owner_path", "explicit_required_priority", "independent_change",
+                "request_intent_without_resolved_owner"}
+    has_owner = any(row["owner"] and not row["reference"] for row in inputs)
+    intents = {}
+    for i, source in enumerate(inputs):
+        if source["intent"]:
+            intents.setdefault(source["name"], []).append(i)
+    narrowed, separate = set(), set()
+    for source in inputs:
+        clauses = set(source["clauses"])
+        siblings = set(source["narrows"])
+        others = {i for name in siblings for i in intents.get(name, ())
+                  if not clauses.issuperset(inputs[i]["clauses"])}
+        if others:
+            separate.update(others)
+        else:
+            narrowed.update(siblings)
+    for i, (row, source) in enumerate(zip(rows, inputs)):
+        if (type(row) is not list or len(row) != 3 or type(row[0]) is not int or row[0] != i
+                or type(row[1]) is not str or type(row[2]) is not bool):
+            return
+        _, reason, independent = row
+        if independent != (i in separate):
+            return
+        expected = (
+            "reference_only_surface" if source["reference"] else
+            "narrowed_by_a_more_specific_rule" if source["name"] in narrowed else
+            "verified_owner_path" if source["owner"] else
+            "explicit_required_priority" if source["explicit"] else
+            "independent_change" if independent else
+            "request_intent_without_resolved_owner" if source["intent"] and not has_owner else
+            "keyword_candidate_without_owner_evidence"
+        )
+        if reason != expected:
+            return
+    for match, (_, reason, independent) in zip(matches, rows):
+        if independent:
+            match["independent_change"] = True
+        match["selection_reason"] = reason
+        match["required_eligible"] = reason in eligible

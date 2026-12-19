@@ -179,6 +179,33 @@ class EntrypointResolutionTests(unittest.TestCase):
 
 
 class RequiredDocMembershipTests(unittest.TestCase):
+    def test_surface_group_selection_is_atomic_and_matches_required_docs(self):
+        import workflow_doc_surfaces as surfaces
+        from copy import deepcopy
+
+        matches = [
+            {"type": "request_intent", "name": "ui", "request_clauses": [1]},
+            {"type": "request_intent", "name": "edit", "required_priority": 1,
+             "narrows": ["ui", "owner"], "request_clauses": [0]},
+            {"type": "path_surface", "name": "owner", "paths": ["src/App.kt"]},
+            {"type": "path_surface", "name": "ref", "paths": ["src/Foo.kt"], "reference_only": True},
+        ]
+        rules = [{"docs": [row["name"]]} for row in matches]
+        expected = deepcopy(matches)
+        surfaces.required_surface_docs(expected)
+        selection = [[0, "independent_change", True], [1, "explicit_required_priority", False],
+                     [2, "verified_owner_path", False], [3, "reference_only_surface", False]]
+        invalid = [*selection[:2], [2, "narrowed_by_a_more_specific_rule", False], selection[3]]
+        for rows in (selection, invalid, selection[:-1], selection[:-1] + [[3, "verified_owner_path", False]], None):
+            target = deepcopy(matches)
+            reply = {"state": "valid", "groups": [[[0, 0]]] * 4, "selection": rows}
+            with patch.object(surfaces.NativeProbe, "request", return_value=reply) as probe:
+                groups = surfaces._surface_groups(ROOT, {"schema_version": 1}, rules, matches=target)
+            self.assertEqual([[m["name"]] for m in matches], groups)
+            self.assertEqual(expected if rows == selection else matches, target)
+            self.assertEqual(1, probe.call_count)
+            self.assertNotIn("paths", probe.call_args.args[2]["selection"][2])
+
     def test_application_prompts_preserve_lookup_exception(self) -> None:
         for name in ("use-moru-prompt.md", "apply-moru-request.md"):
             text = (ROOT / "templates" / name).read_text(encoding="utf-8")
@@ -1415,7 +1442,8 @@ class ReferenceOnlyMeansTheSameOnBothRuleKindsTests(unittest.TestCase):
 
         matches: list = []
         rule = {"name": "probe", "docs": ["common/skills/testing/SKILL.md"], **extra}
-        _append_request_match({}, rule, "feature", matches)
+        _append_request_match(rule, "feature", matches)
+        matches[0]["docs"] = rule["docs"]
         return matches[0]
 
     def test_a_request_rule_carries_the_flag_into_its_match(self):

@@ -267,7 +267,7 @@ def _resolve_documents(
             platform=platform,
             request_text=request_text,
             surface_paths=surface_paths,
-            project_root=project_root,
+            project_root=project_root, select_required=True,
         )
         if owner_lookup:
             search_outcome = SearchOutcome(results=[], backend="owner-lookup")
@@ -285,7 +285,11 @@ def _resolve_documents(
         # resolver treats as evidence rather than a keyword guess, and a rule
         # that narrows a broader one carries that priority precisely so it can
         # stand in the broader rule's place.
-        eligible_surface_docs = required_surface_docs(surface_matches)
+        if all("required_eligible" in match for match in surface_matches):
+            eligible_surface_docs = unique(str(doc) for match in surface_matches
+                                           if match["required_eligible"] for doc in match.get("docs", []))
+        else:
+            eligible_surface_docs = required_surface_docs(surface_matches)
         scope_change_surface_docs = unique([
             str(doc)
             for match in surface_matches

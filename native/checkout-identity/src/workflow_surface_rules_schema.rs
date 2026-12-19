@@ -9,8 +9,12 @@ use std::collections::{HashMap, HashSet};
 pub(crate) fn validate(input: &Value) -> Option<Value> {
     let requested = input.get("inventory");
     let groups = input.get("groups");
-    if (requested.is_some() && groups.is_some())
-        || input.as_object()?.len() != 1 + usize::from(requested.is_some() || groups.is_some())
+    let selection = input.get("selection");
+    if selection.is_some() && groups.is_none()
+        || (requested.is_some() && groups.is_some())
+        || input.as_object()?.len()
+            != 1 + usize::from(requested.is_some() || groups.is_some())
+                + usize::from(selection.is_some())
     {
         return None;
     }
@@ -30,9 +34,82 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
         }
         if let Some(groups) = groups {
             result["groups"] = expand_groups(rules, groups)?;
+            if let Some(matches) = selection {
+                if matches.as_array()?.len() != groups.as_array()?.len() {
+                    return None;
+                }
+                result["selection"] = select(matches.as_array()?)?;
+            }
         }
     }
     Some(result)
+}
+
+// A separate clause for any broader sibling keeps the entire sibling set.
+fn select(rows: &[Value]) -> Option<Value> {
+    let mut owners = false;
+    let mut requests = HashMap::<&str, Vec<usize>>::new();
+    let mut clauses = Vec::new();
+    let mut budget = 65536usize;
+    for (i, row) in rows.iter().enumerate() {
+        let name = row.get("name")?.as_str()?;
+        if row.get("intent")?.as_bool()? {
+            requests.entry(name).or_default().push(i);
+        }
+        owners |= row.get("owner")?.as_bool()? && !row.get("reference")?.as_bool()?;
+        let ids = row.get("clauses")?.as_array()?;
+        budget = budget.checked_sub(ids.len())?;
+        clauses.push(
+            ids.iter()
+                .map(Value::as_u64)
+                .collect::<Option<HashSet<_>>>()?,
+        );
+    }
+    let mut independent = vec![false; rows.len()];
+    let mut narrowed = HashSet::<&str>::new();
+    for (i, row) in rows.iter().enumerate() {
+        let names = row
+            .get("narrows")?
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<HashSet<_>>>()?;
+        let mut separate = false;
+        for name in &names {
+            if let Some(indices) = requests.get(name) {
+                for &j in indices {
+                    budget = budget.checked_sub(1 + clauses[j].len())?;
+                    if !clauses[j].is_subset(&clauses[i]) {
+                        independent[j] = true;
+                        separate = true;
+                    }
+                }
+            }
+        }
+        if !separate {
+            narrowed.extend(names);
+        }
+    }
+    let mut output = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let reason = if row.get("reference")?.as_bool()? {
+            "reference_only_surface"
+        } else if narrowed.contains(row.get("name")?.as_str()?) {
+            "narrowed_by_a_more_specific_rule"
+        } else if row.get("owner")?.as_bool()? {
+            "verified_owner_path"
+        } else if row.get("explicit")?.as_bool()? {
+            "explicit_required_priority"
+        } else if independent[i] {
+            "independent_change"
+        } else if !owners && row.get("intent")?.as_bool()? {
+            "request_intent_without_resolved_owner"
+        } else {
+            "keyword_candidate_without_owner_evidence"
+        };
+        output.push(json!([i, reason, independent[i]]));
+    }
+    Some(Value::Array(output))
 }
 
 // Each admitted rule references its named sets in order, then its direct docs.
@@ -162,3 +239,31 @@ mod group_tests;
 #[cfg(test)]
 #[path = "workflow_surface_inventory_tests.rs"]
 mod inventory_tests;
+
+#[cfg(test)]
+#[test]
+fn independent_clause_preserves_broader_siblings() {
+    let mut rows = json!([
+        {"name":"ui","intent":true,"owner":false,"reference":false,"explicit":false,"clauses":[1],"narrows":[]},
+        {"name":"edit","intent":true,"owner":false,"reference":false,"explicit":true,"clauses":[0],"narrows":["ui","owner"]},
+        {"name":"owner","intent":false,"owner":true,"reference":false,"explicit":false,"clauses":[],"narrows":[]}
+    ]);
+    assert_eq!(
+        select(rows.as_array().unwrap()),
+        Some(json!([
+            [0, "independent_change", true],
+            [1, "explicit_required_priority", false],
+            [2, "verified_owner_path", false]
+        ]))
+    );
+    rows[0]["clauses"] = json!([0]);
+    rows[2]["reference"] = json!(true);
+    assert_eq!(
+        select(rows.as_array().unwrap()),
+        Some(json!([
+            [0, "narrowed_by_a_more_specific_rule", false],
+            [1, "explicit_required_priority", false],
+            [2, "reference_only_surface", false]
+        ]))
+    );
+}

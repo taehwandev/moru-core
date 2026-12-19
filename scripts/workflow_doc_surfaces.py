@@ -12,6 +12,7 @@ from typing import Any, Iterable
 from support.native_probe_transport import NativeProbe
 from workflow_common import ROOT, unique
 from workflow_doc_surface_rules import (
+    _apply_selection, _selection_inputs,
     # Re-export candidate extractors for launchers and compatibility callers.
     extract_request_surface_paths,
     git_status_surface_paths,
@@ -90,20 +91,23 @@ def _group_rules(root: Path) -> dict[str, Any]:
     return _read_surface_rules(root, _INVENTORY_ROOT.get() == root, grouping=True)[0]
 
 
-def _surface_groups(root: Path, rules: dict[str, Any], selected: list[dict[str, Any]]) -> list[list[str]]:
+def _surface_groups(root: Path, rules: dict[str, Any], selected: list[dict[str, Any]], *, matches=None) -> list[list[str]]:
     """Expand only admitted rules, preserving their caller-selected order."""
     sets = rules.get("doc_sets")
     sets = sets if isinstance(sets, dict) else {}
     groups = [[string_list(rule.get("doc_sets")), rule.get("docs")] for rule in selected]
     if 2 <= len(groups) <= 1024 and _INVENTORY_ROOT.get() != root:
         used = {name: sets[name] for names, _ in groups for name in names if name in sets}
-        reply = NativeProbe.request("--workflow-query-probe", "surface-rules-schema", {
-            "payload": {"schema_version": rules["schema_version"], "doc_sets": used},
-            "groups": groups,
-        })
-        if type(reply) is dict and set(reply) == {"state", "groups"} and reply["state"] == "valid":
+        request = {"payload": {"schema_version": rules["schema_version"], "doc_sets": used}, "groups": groups}
+        if matches is not None:
+            request["selection"] = _selection_inputs(matches)
+        reply = NativeProbe.request("--workflow-query-probe", "surface-rules-schema", request)
+        if type(reply) is dict and reply.get("state") == "valid" and set(reply) in (
+                {"state", "groups"}, {"state", "groups", "selection"}):
             projected = _project_groups(groups, used, reply["groups"])
             if projected is not None:
+                if matches is not None:
+                    _apply_selection(matches, reply.get("selection"), request["selection"])
                 return projected
     # Keep the existing fallback, filtering only the sets this rule names.
     return [rule_docs({"doc_sets": {name: sets[name] for name in names if name in sets}}, rule)
@@ -165,6 +169,7 @@ def infer_surface_docs(
     surface_paths: Iterable[str] | None = None,
     root: Path = ROOT,
     project_root: Path | None = None,
+    select_required: bool = False,
 ) -> tuple[list[str], list[dict[str, object]]]:
     """Return docs from semantic intent and explicitly verified owner paths."""
     rules = _group_rules(root)
@@ -240,7 +245,7 @@ def infer_surface_docs(
             selected.append(rule)
             _append_signal_match(rule, signal_files, matches)
 
-    groups = _surface_groups(root, rules, selected)
+    groups = _surface_groups(root, rules, selected, matches=matches if select_required else None)
     for match, docs in zip(matches, groups):
         match["docs"] = docs
     return unique(doc for docs in groups for doc in docs), matches
