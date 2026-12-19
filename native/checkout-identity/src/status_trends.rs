@@ -1,7 +1,7 @@
 //! owner: efficiency trend grouping and summaries; allowed: typed metrics, JSON, exact mean;
 //! forbidden: database reads, filesystem access, clocks, session IDs and state changes;
 //! callers/tests: status trend report and synthetic Python/Rust parity.
-use crate::python_mean::PythonMean;
+use crate::{overhead_aggregate::OverheadAggregate, python_mean::PythonMean};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -123,7 +123,7 @@ impl StatusTrends {
             "weighted_tokens_m_mean": weighted[2],
             "avg_required_docs": Self::integer_mean(rows.iter().map(|row| row.docs), rows.len())?,
             "avg_reused_gates": Self::integer_mean(rows.iter().map(|row| row.reused), rows.len())?,
-            "reasoning_tokens_per_turn": Self::rounded(reasoning as f64 / total_turns as f64, 1)?,
+            "reasoning_tokens_per_turn": Self::rounded(Self::ratio(reasoning, total_turns), 1)?,
         });
         match value {
             Value::Object(map) => Some(map),
@@ -151,20 +151,47 @@ impl StatusTrends {
 
     fn integer_mean(values: impl Iterator<Item = i64>, length: usize) -> Option<Value> {
         let total = Self::total(values)?;
-        let length = i64::try_from(length).ok()?;
-        if total % length == 0 {
-            return Some(json!(total / length));
+        let length = i128::try_from(length).ok()?;
+        if length == 0 {
+            return None;
         }
-        Some(json!(Self::rounded(total as f64 / length as f64, 2)?))
+        if total % length == 0 {
+            return Some(json!(i64::try_from(total / length).ok()?));
+        }
+        Some(json!(Self::rounded(Self::ratio(total, length), 2)?))
     }
 
-    fn total(mut values: impl Iterator<Item = i64>) -> Option<i64> {
-        let total = values.try_fold(0i64, i64::checked_add)?;
-        (total.unsigned_abs() <= (1 << 53)).then_some(total)
+    fn total(values: impl Iterator<Item = i64>) -> Option<i128> {
+        values.map(i128::from).try_fold(0i128, i128::checked_add)
+    }
+
+    fn ratio(total: i128, divisor: i128) -> f64 {
+        if total.unsigned_abs() <= (1 << 53) && divisor <= (1 << 53) {
+            total as f64 / divisor as f64
+        } else {
+            OverheadAggregate::integer_ratio(total, divisor)
+        }
     }
 
     fn rounded(value: f64, digits: usize) -> Option<f64> {
         value.is_finite().then_some(())?;
         format!("{value:.digits$}").parse().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_counters_round_once_and_integral_means_stay_integers() {
+        let n = (1i128 << 53) + 1;
+        assert_eq!(StatusTrends::ratio(n, 3), 3002399751580331.0);
+        assert_ne!(StatusTrends::ratio(n, 3), n as f64 / 3.0);
+        assert_eq!(
+            StatusTrends::integer_mean([i64::MAX; 2].into_iter(), 2),
+            Some(json!(i64::MAX))
+        );
+        assert!(StatusTrends::integer_mean(std::iter::empty(), 0).is_none());
     }
 }

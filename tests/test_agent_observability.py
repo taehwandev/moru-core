@@ -21,6 +21,18 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_large_trend_totals_round_once_and_keep_integer_means(self):
+        from agent_observability import _summarize_runs
+
+        row = {"turns": 1, "weighted_tokens": 0, "reasoning_tokens": 0, "state": "completed",
+               "required_docs_count": 2**63 - 1, "reused_gate_count": 0}
+        numerator = 2**53 + 1
+        result = _summarize_runs([row, row, {**row, "reasoning_tokens": numerator}])
+        self.assertEqual(3002399751580331.0, result["reasoning_tokens_per_turn"])
+        self.assertNotEqual(float(numerator) / 3, result["reasoning_tokens_per_turn"])
+        self.assertEqual(2**63 - 1, result["avg_required_docs"])
+        self.assertIs(type(result["avg_required_docs"]), int)
+
     def test_missing_events_keep_thread_model_without_inventing_usage(self):
         from agent_observability import _bind_run_metrics_reference
 
