@@ -144,6 +144,28 @@ def route_doc(path: str) -> str:
 
 
 class FinishGatePolicyTests(unittest.TestCase):
+    def test_repair_hints_never_replace_combined_policy_failure(self):
+        from agent_finish_gate_policy import NativeProbe, validate_gate_records
+
+        evidence = {"source docs": "a", "documentation impact": "b"}
+        combined = {"failures": ["cross-check"], "memory_store_check": None}
+        single = {"failures": ["individual"], "memory_store_check": None}
+        valid = {"source docs": [], "documentation impact": ["impact"]}
+        for hints in (valid, {}, {**valid, "source docs": [False]}, None):
+            batch = dict(combined, by_gate=hints)
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", side_effect=[combined, batch, single, single]
+            ) as probe:
+                failures, by_gate, _ = validate_gate_records(evidence, {}, ROOT, ROOT)
+                self.assertEqual(["cross-check"], failures)
+                self.assertTrue(probe.call_args_list[1].args[2]["include_by_gate"])
+                if hints == valid:
+                    self.assertEqual(valid, by_gate)
+                    self.assertEqual(2, probe.call_count)
+                else:
+                    self.assertEqual({gate: ["individual"] for gate in evidence}, by_gate)
+
+
     def setUp(self) -> None:
         self._old_state_home = os.environ.get("MORU_STATE_HOME")
 

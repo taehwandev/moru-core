@@ -138,8 +138,16 @@ def validate_gate_records(
     if not failures:
         return [], {}, set()
     # Only the combined verdict decides acceptance. Attribute failures for hints.
+    independent = [gate for gate in evidence if gate in {
+        DOCUMENTATION_IMPACT_GATE, SOURCE_DOCS_GATE, PRODUCT_REENTRY_GATE, WORK_SURFACE_RESOLUTION_GATE,
+        PRD_DRAFT_GATE, PLATFORM_SELECTION_GATE, REVIEW_READINESS_GATE,
+    }]
+    hints = {}
+    if len(independent) > 1:
+        _probe_policy_batch(evidence, independent, route=route, project=project, allowed_skill_ids=allowed,
+                            loaded=loaded, test_fields=None, hints=hints)
     by_gate = {
-        gate: failures if len(evidence) == 1 else check({gate: value})
+        gate: failures if len(evidence) == 1 else hints[gate] if gate in hints else check({gate: value})
         for gate, value in evidence.items()
     }
     if loaded is None:
@@ -151,7 +159,7 @@ def _probe_policy_batch(
     gate_evidence: dict[str, str], required_gates: list[str], *,
     route: dict[str, object] | None, project: Path | None,
     allowed_skill_ids: set[str] | None, loaded: set[str] | None,
-    test_fields: dict[str, object] | None,
+    test_fields: dict[str, object] | None, hints: dict[str, list[str]] | None = None,
 ) -> tuple[list[str], list[str] | None, dict, list[str] | None] | None:
     if not NativeProbe.available() or not required_gates:
         return None
@@ -171,6 +179,7 @@ def _probe_policy_batch(
         loaded = skill_ids_from_doc_paths(required_docs_for_route(route)) if route is not None else set()
     phrases = phrase_checks(ev_map)
     reply = NativeProbe.request("--completion-probe", "finish-gate-policy-batch", {
+        **({"include_by_gate": True} if hints is not None else {}),
         **({"phrase_checks": phrases} if phrases else {}),
         "gate_evidence": ev_map,
         "required_gates": req_list,
@@ -184,6 +193,14 @@ def _probe_policy_batch(
         **({"test_fields": _native_test_fields(test_fields)} if TEST_GATE in req_list else {}),
         **({"include_documentation": True} if DOCUMENTATION_GATE in req_list else {}),
     })
+    individual = None
+    if hints is not None and type(reply) is dict:
+        reply = reply.copy()
+        individual = reply.pop("by_gate", None)
+        if (type(individual) is not dict or set(individual) != set(req_list)
+                or not all(type(row) is list and all(type(item) is str and item for item in row)
+                           for row in individual.values())):
+            return None
     checks = {}
     if phrases and isinstance(reply, dict) and "phrase_checks" in reply:
         reply = reply.copy()
@@ -214,6 +231,8 @@ def _probe_policy_batch(
     failures = list(reply["failures"])
     if store_ref is not None and project is not None:
         failures.extend(_verify_stored_memory_record(project, str((route or {}).get("command") or "all"), store_ref))
+    if hints is not None and individual is not None and store_ref is None:
+        hints.update(individual)
     return failures, documentation, checks, tests
 
 
