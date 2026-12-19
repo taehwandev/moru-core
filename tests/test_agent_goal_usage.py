@@ -85,10 +85,12 @@ class GoalUsageTests(unittest.TestCase):
         zero = usage(0, 12).replace('"ordinal": 0', '"ordinal": -0')
         rows = [start(1, "a", "goal"), zero, usage(0, 24), usage(-0.0, 36),
                 usage(-(2**63)-1, 48), usage(2**64, 60), usage(2**64+1, 72),
-                usage(2**64, 84), usage(1e25, 96)]
+                usage(2**64, 84), usage(1e25, 96),
+                usage(10**640-1, 12), usage(10**640-1, 24),
+                usage(1-10**640, 36), usage(10**640-2, 48)]
         expected = goal_usage(rows, work_type="validation")
-        self.assertEqual(4, expected["goal"]["usageRecords"])
-        self.assertEqual(2, expected["coverage"]["duplicateRecords"])
+        self.assertEqual(7, expected["goal"]["usageRecords"])
+        self.assertEqual(3, expected["coverage"]["duplicateRecords"])
         self.assertEqual(2, expected["coverage"]["unkeyedUsageRecords"])
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "rollout.jsonl"

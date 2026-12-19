@@ -34,6 +34,7 @@ struct Rollout {
     turns: BTreeMap<String, (Cohort, Counts)>,
     active: Option<String>,
     ordinals: HashSet<i128>,
+    wide_ordinals: HashSet<String>,
     cumulative: u64,
     invalid: u64,
     duplicate: u64,
@@ -111,13 +112,6 @@ mod newline_tests {
     }
 }
 
-fn ordinal_key(value: &PythonValue) -> Option<Option<i128>> {
-    match value {
-        PythonValue::Number(Number::Integer(raw)) => Some(Some(raw.parse().ok()?)),
-        _ => Some(None),
-    }
-}
-
 // Python accepts only nonnegative integers here, excluding booleans and floats.
 fn tokens(value: &PythonValue) -> Option<u64> {
     match value {
@@ -142,10 +136,16 @@ impl Rollout {
         }
         let event = &entry["payload"];
         let kind = event["type"].as_str().unwrap_or_default();
-        let Some(ordinal) = ordinal_key(&entry["ordinal"]) else {
-            return false;
+        let ordinal = match &entry["ordinal"] {
+            // JSON integers have a unique decimal spelling except for -0, which
+            // fits the ordinary numeric set. Allocate only for wider identifiers.
+            PythonValue::Number(Number::Integer(raw)) => Some(match raw.parse::<i128>() {
+                Ok(key) => self.ordinals.insert(key),
+                Err(_) => self.wide_ordinals.insert(raw.clone()),
+            }),
+            _ => None,
         };
-        if ordinal.is_some_and(|key| !self.ordinals.insert(key)) {
+        if ordinal == Some(false) {
             self.duplicate += u64::from(kind == "token_count");
             return true;
         }
@@ -373,18 +373,26 @@ mod ordinal_tests {
 
     #[test]
     fn distinguishes_integer_keys_from_json_floats() {
-        let key = |raw: &str| {
-            let line = format!(r#"{{"ordinal":{raw}}}"#);
-            ordinal_key(&PythonJson::parse(&line)?["ordinal"])
-        };
-        assert_eq!(key("-0"), Some(Some(0)));
-        assert_eq!(key("-0.0"), Some(None));
-        assert_eq!(key("1e25"), Some(None));
-        assert_eq!(
-            key("-9223372036854775809"),
-            Some(Some(-9223372036854775809))
-        );
-        assert_eq!(key("18446744073709551616"), Some(Some(1_i128 << 64)));
-        assert_eq!(key(&u128::MAX.to_string()), None);
+        let mut rollout = Rollout::default();
+        let wide = "9".repeat(640);
+        for raw in [
+            "-0",
+            "0",
+            "-0.0",
+            "1e25",
+            "-9223372036854775809",
+            "18446744073709551616",
+            &wide,
+            &wide,
+            &format!("-{wide}"),
+        ] {
+            let line = format!(
+                r#"{{"type":"event_msg","ordinal":{raw},"payload":{{"type":"token_count"}}}}"#
+            );
+            assert!(rollout.record(&line));
+        }
+        assert_eq!(rollout.ordinals.len(), 3);
+        assert_eq!(rollout.wide_ordinals.len(), 2);
+        assert_eq!(rollout.duplicate, 2);
     }
 }
