@@ -9,7 +9,7 @@ pub(in super::super) fn scan(text: &str) -> Option<Value> {
     let (mut cursor, mut number, mut last) = (0, 1usize, 0);
     for (start, token) in text.match_indices("--gate") {
         if let Some(next) = text[start + token.len()..].chars().next() {
-            if !next.is_ascii() && !matches!(next, '\u{85}' | '\u{2028}' | '\u{2029}') {
+            if !next.is_ascii() && !next.is_whitespace() {
                 return None;
             }
             if next.is_ascii_alphanumeric() || matches!(next, '-' | '_') {
@@ -46,6 +46,11 @@ fn repeated_matches_and_multibyte_bounds() {
         Some(json!([1, 3, 4]))
     );
     assert!(scan("--gate --gate명").is_none());
+    assert_eq!(
+        scan("--gate\u{a0}x --gate\u{3000}\r\n--gate\u{2003}"),
+        Some(json!([1, 2]))
+    );
+    assert!(scan("--gate\u{200b}").is_none());
     assert_eq!(scan(&"한".repeat(65536)), Some(json!([])));
     assert!(scan(&"한".repeat(65537)).is_none());
 }

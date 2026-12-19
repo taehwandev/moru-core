@@ -782,6 +782,17 @@ class DocValidationTransportTests(unittest.TestCase):
                 else {"total": True, "order": []},
             )
 
+    def test_removed_option_unicode_spaces_and_plausible_wrong_line_numbers(self):
+        text = "--gate\u00a0x --gate\u3000\r\n--gate-batch\n--gate\u2003"
+        invoke = lambda: workflow_validate.removed_cli_option_failures(Path("guide.md"), text)
+        self.check_probe(invoke, "removed-doc-cli-option", {"text": text}, {"lines": [1, 3]}, {"lines": [2]})
+        with patch.object(workflow_validate.NativeProbe, "request", return_value=None):
+            expected = invoke()
+        for invalid in ([], [1], [1, 2], [True, 3], [1, 1, 3]):
+            self.assertFalse(workflow_validate._markdown_row(text, [[1, 0, False], None, [], invalid]))
+            with patch.object(workflow_validate.NativeProbe, "request", return_value={"lines": invalid}):
+                self.assertEqual(invoke(), expected)
+
     def test_multilingual_removed_option_line_breaks(self):
         text = "안내\x85--gate\u2028--gate-batch\u2029--gate."
         self.check_probe(

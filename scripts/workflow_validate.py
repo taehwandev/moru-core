@@ -44,7 +44,7 @@ from workflow_spill import validate_spill_label_contracts
 
 
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
-_UNICODE_GATE_SUFFIX = re.compile(r"--gate[^\x00-\x7f\x85\u2028\u2029]")
+_UNICODE_GATE_SUFFIX = re.compile(r"--gate[^\x00-\x7f\s]")
 REMOVED_GATE_OPTION_RE = re.compile(r"--gate(?![-\w])")
 FRONTMATTER_REQUIRED_KEYS = ("keyflow_id:", "status:", "type:")
 STRICT_CARD_MARKER = "moru_card_contract: strict"
@@ -100,7 +100,7 @@ def removed_cli_option_failures(relative: Path, text: str) -> list[str]:
         reply = NativeProbe.request(
             "--workflow-query-probe", "removed-doc-cli-option", {"text": text}
         )
-        if reply is not None and set(reply) == {"lines"}:
+        if type(reply) is dict and set(reply) == {"lines"}:
             lines = reply["lines"]
             if _valid_removed_lines(text, lines):
                 line_numbers = lines
@@ -115,8 +115,15 @@ def removed_cli_option_failures(relative: Path, text: str) -> list[str]:
 def _valid_removed_lines(text, lines):
     if not isinstance(lines, list):
         return False
-    line_count = len(text.splitlines()) if lines else 0
-    return all(type(line) is int and 1 <= line <= line_count for line in lines) and lines == sorted(set(lines))
+    if "--gate" not in text:
+        return not lines
+    if any(type(line) is not int for line in lines):
+        return False
+    # In-range indices alone can hide an occurrence or flag a valid --gate-batch.
+    return lines == [
+        n for n, line in enumerate(text.splitlines(), start=1)
+        if "--gate" in line and REMOVED_GATE_OPTION_RE.search(line)
+    ]
 
 
 def _removed_option_messages(relative, line_numbers):
