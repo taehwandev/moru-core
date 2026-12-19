@@ -6,7 +6,11 @@
 use serde_json::{json, Value};
 
 pub(crate) fn validate(input: &Value) -> Option<Value> {
-    let texts = input.get("texts")?.as_array()?;
+    let (texts, limit) = if let Some(values) = input.get("long_texts") {
+        (values.as_array()?, 65_536)
+    } else {
+        (input.get("texts")?.as_array()?, 8192)
+    };
     if input.as_object()?.len() != 1 || texts.len() > 16 {
         return None;
     }
@@ -14,7 +18,7 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
         .iter()
         .map(|text| {
             let text = text.as_str()?;
-            (text.chars().take(8193).count() <= 8192).then(|| frontmatter(text))
+            (text.chars().take(limit + 1).count() <= limit).then(|| frontmatter(text))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(json!({"rows": rows}))

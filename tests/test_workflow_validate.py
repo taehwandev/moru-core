@@ -431,6 +431,35 @@ class DocValidationTransportTests(unittest.TestCase):
                 self.assertEqual(expected, stream.getvalue())
                 self.assertEqual([("--workflow-query-probe", {"links": [links]})], calls)
 
+    def test_long_markdown_groups_keep_character_limits_and_final_heading(self):
+        header = "---\nmoru_card_contract: strict\n---\n"
+        tail = "\n## Verification"
+        card = header + "문" * (8193 - len(header + tail)) + tail
+        texts = ["x" * 8192, card, "🌱" * 65536, "z" * 8193, "a" * 65537]
+        paths = [ROOT / "docs" / f"row-{i}.md" for i in range(len(texts))]
+        groups = []
+
+        def request(protocol, operation, payload):
+            if "long_texts" not in payload:
+                return None
+            self.assertEqual("markdown-validation-batch", operation)
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            groups.append(list(map(len, payload["long_texts"])))
+            return {"rows": [[[0, 7, True], 63, [], []] if text == card else [[1, 0, False], None, [], []]
+                             for text in payload["long_texts"]]}
+
+        with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                workflow_validate.NativeProbe, "request", side_effect=request):
+            result = list(workflow_validate._markdown_documents(paths, {}))
+        self.assertEqual([[8193, 65536], [8193]], groups)
+        self.assertEqual(63, result[1][4])
+        self.assertEqual([0, 4], [i for i, row in enumerate(result) if row[-1] is None])
+        with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                workflow_validate.NativeProbe, "request", return_value=None):
+            fallback = list(workflow_validate._markdown_documents(paths, {}))
+        self.assertEqual([row[:3] for row in result], [row[:3] for row in fallback])
+        self.assertEqual([tuple(row[3]) for row in result], [tuple(row[3]) for row in fallback])
+
     def test_markdown_row_decline_preserves_neighbors_and_next_batch(self):
         paths = [ROOT / "docs" / f"row-{i}.md" for i in range(18)]
         overflow = "---\nstatus: draft\n---\n" + "[x](a)" * 257

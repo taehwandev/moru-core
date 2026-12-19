@@ -10,16 +10,26 @@ use super::{
 use serde_json::{json, Value};
 
 pub(super) fn validate(input: &Value) -> Option<Value> {
-    let partial = input.get("partial") == Some(&Value::Bool(true));
+    let long = input.get("long_texts").is_some();
+    let partial = long || input.get("partial") == Some(&Value::Bool(true));
     let normalized;
-    let input = if partial && input.as_object()?.len() == 2 {
+    let input = if !long && partial && input.as_object()?.len() == 2 {
         normalized = json!({"texts":input.get("texts")?});
         &normalized
     } else {
         input
     };
+    let field = if long { "long_texts" } else { "texts" };
+    let texts = input.get(field)?.as_array()?;
+    if long
+        && (texts.len() > 16
+            || texts.iter().try_fold(0usize, |total, value| {
+                Some(total + value.as_str()?.chars().count())
+            })? > 81_920)
+    {
+        return None;
+    }
     let envelopes = markdown_frontmatter::validate(input)?;
-    let texts = input.get("texts")?.as_array()?;
     if texts.is_empty() {
         return None;
     }
@@ -27,7 +37,7 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
     for (text, envelope) in texts.iter().zip(envelopes["rows"].as_array()?) {
         let text = text.as_str()?;
         let headings = if envelope[2].as_bool()? {
-            strict_card_headings::validate(&json!({"texts":[text]}))?["rows"][0].take()
+            strict_card_headings::validate(&json!({(field):[text]}))?["rows"][0].take()
         } else {
             Value::Null
         };
@@ -56,6 +66,9 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
     let mut result = json!({"rows":rows});
     // The graph recognizes references even where local Markdown checks skip
     // a link. Reuse its text-only parser after the envelope rejected path DTOs.
+    if long {
+        return Some(result);
+    }
     if let Some(mut refs) = raw_document_refs::extract(input) {
         result["references"] = refs["rows"].take();
         // An optional projection must not crowd out the original 1 MiB reply.
@@ -224,6 +237,20 @@ mod tests {
         let result = super::validate(&json!({"texts":[text, "plain"], "partial":true})).unwrap();
         assert_eq!(result["rows"], json!([null, [[1, 0, false], null, [], []]]));
         assert!(super::validate(&json!({"texts":["plain"], "partial":true,"extra":1})).is_none());
+    }
+
+    #[test]
+    fn long_documents_check_final_heading_and_keep_legacy_limits() {
+        let text = format!(
+            "---\nmoru_card_contract: strict\n---\n{}\n## Verification",
+            "문".repeat(8193)
+        );
+        let result = super::validate(&json!({"long_texts":[text]})).unwrap();
+        assert_eq!(result["rows"][0][1], 63);
+        assert!(super::validate(&json!({"long_texts":["x".repeat(65537)]})).is_none());
+        assert!(
+            super::validate(&json!({"long_texts":["x".repeat(50000),"x".repeat(40000)]})).is_none()
+        );
     }
 
     #[test]

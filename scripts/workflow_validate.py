@@ -864,9 +864,25 @@ def _markdown_row(text, row):
     return _valid_removed_lines(text, removed)
 
 
+def _long_markdown_groups(texts):
+    # ensure_ascii transport can spend 12 bytes per non-BMP character.
+    group = {}
+    size = 0
+    for i, text in enumerate(texts):
+        if text is None or not 8192 < len(text) <= 65536:
+            continue
+        if size + len(text) > 81920:
+            yield group
+            group, size = {}, 0
+        group[i] = text
+        size += len(text)
+    if group:
+        yield group
+
+
 def _markdown_documents(paths, references):
     pending = iter(paths)
-    try_batch = True
+    try_batch = try_long = True
     while batch := list(islice(pending, 16)):
         errors = [[] for _ in batch]
         texts = [_read_markdown(path, path.relative_to(ROOT), error) for path, error in zip(batch, errors)]
@@ -886,6 +902,16 @@ def _markdown_documents(paths, references):
                     _remember_references(references, batch, admitted, reply.get("references"))
                 elif "partial" not in payload:
                     try_batch = False  # Avoid retrying unsupported launchers for every batch.
+        if try_long:
+            for group in _long_markdown_groups(texts):
+                reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch",
+                                            {"long_texts": list(group.values())})
+                rows = reply.get("rows") if isinstance(reply, dict) else None
+                if not isinstance(rows, list) or len(rows) != len(group):
+                    try_long = False
+                    break
+                prepared.update((i, row) for (i, text), row in zip(group.items(), rows)
+                                if _markdown_row(text, row))
         fallback = _legacy_markdown_rows([text for i, text in enumerate(texts) if i not in prepared])
         for i, path in enumerate(batch):
             row = prepared[i] if i in prepared else next(fallback)
