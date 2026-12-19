@@ -39,11 +39,11 @@ class WorkflowOfflineFileTests(unittest.TestCase):
         expected = -1 + 7 * search.RAW_TERM_WEIGHT + 2 * search.EXPANDED_TERM_WEIGHT
         for reply in (None, {"scores": [False]}, {"scores": [expected]}):
             with patch.object(search.NativeProbe, "request", return_value=reply) as probe:
-                batch = [({"score": -1}, ("ABC", "abc", "İ", ""))]
+                batch = [({"score": -1}, ("ABC", "한ABC", "İ", ""))]
                 rows = list(search._score_offline_batch(batch, ["abc"], ["i"], True))
                 self.assertEqual(rows, [{"score": expected}])
                 self.assertEqual(probe.call_args.args[2]["rows"][0][1],
-                                 [{"ascii": "ABC"}, {"ascii": "abc"}, "İ".lower(), {"ascii": ""}])
+                                 [{"ascii": "ABC"}, {"hangul": "한ABC"}, "İ".lower(), {"ascii": ""}])
 
     def test_signed_limit_preserves_duplicate_order_on_invalid_selection(self):
         import workflow_search as search
@@ -401,7 +401,7 @@ class WorkflowQueryTextTests(unittest.TestCase):
                 "        return {'fields': []} if os.environ.get('REJECT_EXTRACTION') else result\n"
                 "    if args[1] != 'score-offline': return result\n"
                 "    body=args[2]['rows']\n"
-                "    if os.environ.get('REJECT_BATCH') and any('한' in row[1][3] for row in body):\n"
+                "    if os.environ.get('REJECT_BATCH') and any('한' in str(row[1][3]) for row in body):\n"
                 "        result={'scores': []}\n"
                 "    print(args[1], len(body), len(result['scores']) if result else -1, file=sys.stderr)\n"
                 "    return result\n"

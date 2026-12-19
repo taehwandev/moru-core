@@ -10,6 +10,15 @@ fn normalized(field: &Value) -> Option<Cow<'_, str>> {
     if let Some(text) = field.as_str() {
         return Some(Cow::Borrowed(text));
     }
+    if let Some(raw) = field.get("hangul") {
+        let raw = raw.as_str()?;
+        // Hangul syllables are uncased, so only ASCII letters need folding.
+        return (field.as_object()?.len() == 1
+            && raw
+                .chars()
+                .all(|c| c.is_ascii() || ('가'..='힣').contains(&c)))
+        .then(|| Cow::Owned(raw.to_ascii_lowercase()));
+    }
     let raw = field.get("ascii")?.as_str()?;
     (field.as_object()?.len() == 1 && raw.is_ascii()).then(|| Cow::Owned(raw.to_ascii_lowercase()))
 }
@@ -71,6 +80,12 @@ fn ascii_fields_and_prepared_unicode() {
         "raw": [["abc"], 2], "expanded": [["한"], 1]
     });
     assert_eq!(OfflineScore::batch(&input), Some(vec![15]));
-    input["rows"][0][1][0]["ascii"] = serde_json::json!("İ");
+    input["rows"][0][1][0] = serde_json::json!({"hangul":"한ABC"});
+    assert_eq!(
+        normalized(&input["rows"][0][1][0]).as_deref(),
+        Some("한abc")
+    );
+    assert_eq!(normalized(&serde_json::json!({"hangul":"한İ"})), None);
+    input["rows"][0][1][0] = serde_json::json!({"ascii":"İ"});
     assert_eq!(OfflineScore::batch(&input), None);
 }
