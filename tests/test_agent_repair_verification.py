@@ -882,7 +882,11 @@ class RepairVerifyRequiredDocReceiptTests(unittest.TestCase):
             def fake_probe(protocol: str, operation: str, payload: dict):
                 if operation == "repair-verification-plan":
                     seen_kinds.append(payload["kind"])
-                return None  # Verify dispatch shape and safe Python fallback on decline.
+                    if payload["kind"] == "doc_receipt_plan":
+                        self.assertTrue(payload["slot_only"])
+                        self.assertNotIn("receipt_path", payload)
+                        return {"action": "record", "fields": {"target": "other.md"}, "slot": True}
+                return None
 
             with (
                 patch.object(NativeProbe, "available", return_value=True),
@@ -902,6 +906,8 @@ class RepairVerifyRequiredDocReceiptTests(unittest.TestCase):
             self.assertEqual("SUCCESS", receipt["status"])
             self.assertIn("receipt_core", seen_kinds)
             self.assertIn("doc_receipt_plan", seen_kinds)
+            self.assertTrue(receipt["documentation_receipt"]["recorded"])
+            self.assertEqual(receipt["documentation_receipt"]["target"], "guide.md")
 
 
 if __name__ == "__main__":

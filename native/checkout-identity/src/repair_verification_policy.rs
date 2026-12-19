@@ -127,6 +127,12 @@ impl RepairVerificationPolicy {
             .iter()
             .map(|v| v.as_str())
             .collect::<Option<Vec<_>>>()?;
+        if obj.get("slot_only").and_then(Value::as_bool) == Some(true) {
+            let slot = req_docs
+                .iter()
+                .position(|doc| target_scope == "rules" && root_matches && *doc == target_rel);
+            return Some(json!({ "slot": slot }));
+        }
         let has_baseline = obj.get("has_baseline_sha256")?.as_bool()?;
         if target_scope != "rules"
             || !root_matches

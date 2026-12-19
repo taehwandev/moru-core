@@ -230,52 +230,43 @@ def _record_repaired_required_doc_receipt(
         root_matches = target_root.resolve() == rules.resolve()
     except OSError:
         return None
+    if target_scope != "rules" or not root_matches:
+        return None
     req_docs = list(required_docs_for_route(route))
-    has_baseline = required_doc_baseline_sha256(evidence_path, preflight, target_relative) is not None
-    current_sha = sha256_file(target_path) if (target_scope == "rules" and root_matches and target_relative in set(req_docs) and has_baseline) else ""
-    doc_fields = None
+    slot = None
     if NativeProbe.available():
         reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
             "kind": "doc_receipt_plan",
+            "slot_only": True,
             "target_scope": target_scope,
             "target_root_matches_rules": root_matches,
             "target_relative": target_relative,
             "required_docs": req_docs,
-            "has_baseline_sha256": has_baseline,
-            "current_sha256": current_sha,
-            "verified_sha256": verified_sha256,
-            "checkpoint": checkpoint,
-            "verification_kind": verification_kind,
-            "receipt_id": receipt_id,
-            "receipt_path": str(receipt_path),
         })
         if isinstance(reply, dict):
-            if reply == {"action": "none"}:
-                return None
-            if reply.get("action") == "reject" and isinstance(reply.get("receipt"), dict):
-                return reply["receipt"]
-            if (reply.get("action") == "record" and isinstance(reply.get("fields"), dict)
-                    and all(type(k) is str and type(v) is str for k, v in reply["fields"].items())):
-                doc_fields = reply["fields"]
-    if doc_fields is None:
-        if target_scope != "rules" or not root_matches or target_relative not in set(req_docs) or not has_baseline:
+            slot = reply.get("slot")
+    if not (type(slot) is int and 0 <= slot < len(req_docs) and req_docs[slot] == target_relative):
+        if target_relative not in req_docs:
             return None
-        if current_sha != verified_sha256:
-            return {
-                "recorded": False,
-                "target": target_relative,
-                "reason": "target_changed_after_verification",
-            }
-        doc_fields = {
-            "decision": "updated",
+    if required_doc_baseline_sha256(evidence_path, preflight, target_relative) is None:
+        return None
+    current_sha = sha256_file(target_path)
+    if current_sha != verified_sha256:
+        return {
+            "recorded": False,
             "target": target_relative,
-            "reason": (
-                f"verified rules-root required-doc repair at checkpoint "
-                f"{checkpoint} ({verification_kind}, receipt {receipt_id})"
-            ),
-            "resume_checkpoint": checkpoint,
-            "repair_evidence": str(receipt_path),
+            "reason": "target_changed_after_verification",
         }
+    doc_fields = {
+        "decision": "updated",
+        "target": target_relative,
+        "reason": (
+            f"verified rules-root required-doc repair at checkpoint "
+            f"{checkpoint} ({verification_kind}, receipt {receipt_id})"
+        ),
+        "resume_checkpoint": checkpoint,
+        "repair_evidence": str(receipt_path),
+    }
     try:
         entry = record_gate_evidence(
             evidence_path=evidence_path,
