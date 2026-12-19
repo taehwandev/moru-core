@@ -12,6 +12,34 @@ pub(super) fn compute(text: &str) -> Option<String> {
         return None;
     };
     let rows = match kind.as_str()? {
+        "layout-coverage" => {
+            let [nodes, warnings] = data.as_array()?.as_slice() else {
+                return None;
+            };
+            let mut counts = [0usize; 8];
+            let fields = [
+                "opacity",
+                "strokeWeight",
+                "rotation",
+                "absoluteRenderBounds",
+                "constraints",
+            ];
+            for node in nodes.as_array()? {
+                let row = node.as_object()?;
+                counts[0] += usize::from(row.get("renderedPaints").is_some_and(Py::truthy));
+                for (i, field) in fields.iter().enumerate() {
+                    if !matches!(row.get(*field), None | Some(Value::Null)) {
+                        counts[i + 1] += 1;
+                    }
+                }
+            }
+            for warning in warnings.as_array()? {
+                let text = warning.as_str()?;
+                counts[6] += usize::from(text.contains("not renderable standalone"));
+                counts[7] += usize::from(text.contains("Variables") || text.contains("variables"));
+            }
+            counts.into_iter().map(index).collect()
+        }
         "icon-coverage" => {
             let rows = data.as_array()?;
             let mut unclear = 0;

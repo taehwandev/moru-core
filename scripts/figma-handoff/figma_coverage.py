@@ -76,11 +76,24 @@ def coverage_report(summary: Any) -> dict[str, Any]:
         if isinstance(item, dict)
     ]
 
-    def count_with(field: str) -> int:
-        return sum(1 for node in layout_nodes if node.get(field) is not None)
-
-    asset_warning_count = sum("not renderable standalone" in warning for warning in warnings)
-    variable_warning_count = sum("Variables" in warning or "variables" in warning for warning in warnings)
+    layout_keys = ("withRenderedPaints", "withOpacity", "withStrokeWeight",
+                   "withRotation", "withRenderBounds", "withConstraints")
+    projection = (
+        bundle_projection("layout-coverage", [layout_nodes, warnings], __file__)
+        if layout_nodes or warnings else None
+    )
+    if (projection and len(projection) == 8
+            and all(type(n) is int and 0 <= n <= len(layout_nodes) for n in projection[:6])
+            and all(type(n) is int and 0 <= n <= len(warnings) for n in projection[6:])):
+        layout_counts = dict(zip(layout_keys, projection[:6]))
+        asset_warning_count, variable_warning_count = projection[6:]
+    else:
+        fields = ("opacity", "strokeWeight", "rotation", "absoluteRenderBounds", "constraints")
+        layout_counts = {"withRenderedPaints": sum(bool(node.get("renderedPaints")) for node in layout_nodes)}
+        for key, field in zip(layout_keys[1:], fields):
+            layout_counts[key] = sum(node.get(field) is not None for node in layout_nodes)
+        asset_warning_count = sum("not renderable standalone" in warning for warning in warnings)
+        variable_warning_count = sum("Variables" in warning or "variables" in warning for warning in warnings)
     return {
         "screens": len(_sequence(root.get("screens"))),
         "components": {
@@ -97,12 +110,7 @@ def coverage_report(summary: Any) -> dict[str, Any]:
             "total": len(layout_nodes),
             "rendered": len(rendered_node_ids) if implementation_inventory else len(layout_nodes),
             "excluded": len(excluded_nodes),
-            "withRenderedPaints": sum(bool(node.get("renderedPaints")) for node in layout_nodes),
-            "withOpacity": count_with("opacity"),
-            "withStrokeWeight": count_with("strokeWeight"),
-            "withRotation": count_with("rotation"),
-            "withRenderBounds": count_with("absoluteRenderBounds"),
-            "withConstraints": count_with("constraints"),
+            **layout_counts,
         },
         "colors": len(_sequence(root.get("colors"))),
         "gradients": len(_sequence(root.get("gradients"))),

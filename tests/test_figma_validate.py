@@ -214,6 +214,22 @@ class AssetCoverageTests(unittest.TestCase):
                 probe.return_value = result
                 self.assertEqual(list(coverage_report(summary)["iconInventory"].values()), [2, 1, 1])
 
+    def test_layout_projection_and_overlapping_warnings(self):
+        from unittest.mock import patch
+
+        nodes = [{"opacity": 0, "rotation": None, "constraints": False, "renderedPaints": []}]
+        warnings = ["Variables not renderable standalone"]
+        summary = {"layoutNodes": [None, *nodes], "warnings": [3, *warnings]}
+        with patch("figma_coverage.bundle_projection", return_value=None) as probe:
+            baseline = coverage_report(summary)
+            self.assertEqual(probe.call_args.args[:2], ("layout-coverage", [nodes, warnings]))
+            self.assertEqual(baseline["warnings"]["other"], -1)
+            for counts in ([0, 1, 0, 0, 0, 1, 1, 1], [True] * 8, [0], [2] * 8, [0] * 7 + [-1]):
+                probe.return_value = counts
+                self.assertEqual(coverage_report(summary), baseline)
+            probe.return_value = [0] * 8
+            self.assertEqual(coverage_report(summary)["layoutNodes"]["withOpacity"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
