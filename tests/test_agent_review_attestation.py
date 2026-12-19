@@ -62,7 +62,8 @@ class ReviewAttestationTests(unittest.TestCase):
 
         with patch("agent_review_attestation.NativeProbe") as native:
             native.available.return_value = True
-            for response in (None, {"mismatches": True}, {"mismatches": 128}):
+            for response in (None, {"mismatches": True}, {"mismatches": 128},
+                             {"mismatches": 0}, {"mismatches": 0, "stale": 0}):
                 with self.subTest(response=response):
                     native.request.return_value = response
                     self.assertEqual([], failures(fields))
@@ -71,6 +72,11 @@ class ReviewAttestationTests(unittest.TestCase):
                                   failures(fields, "foreign"))
                     self.assertIn("review hook attestation review_attestation does not match the ledger",
                                   failures({}))
+            from agent_review_attestation import _ledger_binding_failures
+            altered = dict(record, attestation_id="0" * 64)
+            native.request.return_value = {"mismatches": 0}
+            self.assertEqual(["review hook attestation integrity does not match"],
+                             _ledger_binding_failures(altered, ReviewAttestation.ledger_fields(altered), "review"))
             native.request.return_value = {"mismatches": 1}
             self.assertEqual(["review hook attestation integrity does not match"], failures(fields))
             native.request.return_value = {"mismatches": 0, "stale": 0}

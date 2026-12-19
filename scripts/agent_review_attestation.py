@@ -548,9 +548,16 @@ def _ledger_binding_failures(
                 if record[field] != value)
     live_failures = [f"review hook attestation {label} binding is stale or foreign"
                      for index, label in enumerate(("preflight", "route", "run")) if stale & (1 << index)]
+    canonical = _attestation_bytes(record)
+    mismatches = [
+        record["attestation_id"] != hashlib.sha256(canonical).hexdigest(),
+        ledger_source != "review",
+        *(ledger_fields.get(field) != expected for field, expected in fields.items()),
+    ]
+    mask = sum(1 << index for index, mismatch in enumerate(mismatches) if mismatch)
     if NativeProbe.available():
         result = NativeProbe.request("--completion-probe", "review-attestation-binding", {
-            "canonical": _attestation_bytes(record).decode("ascii"),
+            "canonical": canonical.decode("ascii"),
             "attestation_id": record["attestation_id"],
             "ledger_source": ledger_source,
             "ledger": [ledger_fields.get(field) for field in fields],
@@ -560,15 +567,11 @@ def _ledger_binding_failures(
                 and type(result["stale"]) is int and result["stale"] == stale):
             result = {"mismatches": result["mismatches"]}
         if type(result) is dict and set(result) == {"mismatches"}:
-            mask = result["mismatches"]
-            if type(mask) is int and 0 <= mask < 1 << len(messages):
-                return [message for index, message in enumerate(messages) if mask & (1 << index)] + live_failures
-    mismatches = [
-        record["attestation_id"] != _attestation_id(record),
-        ledger_source != "review",
-        *(ledger_fields.get(field) != expected for field, expected in fields.items()),
-    ]
-    return [message for message, mismatch in zip(messages, mismatches) if mismatch] + live_failures
+            reported = result["mismatches"]
+            if type(reported) is int and 0 <= reported < 1 << len(messages):
+                # A native rejection can add diagnostics but cannot clear a local mismatch.
+                mask |= reported
+    return [message for index, message in enumerate(messages) if mask & (1 << index)] + live_failures
 
 
 def _attestation_id(payload: dict[str, Any]) -> str:
