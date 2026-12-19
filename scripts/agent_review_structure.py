@@ -1537,34 +1537,19 @@ def _review_sources(
     exclude_paths: list[str] | tuple[str, ...] = (),
     exclude_blender_scripts: bool = False,
 ) -> list[Path]:
-    meta_paths = list(discovery["path_metadata"]) if discovery is not None else []
-    check_keys = list(dict.fromkeys([*(str(p) for p in paths), *meta_paths]))
-    excluded_map: dict[str, bool] | None = None
-    if check_keys:
-        batch = classify_review_paths_batch(
-            exclude_check_paths=check_keys,
-            exclude_paths=exclude_paths,
-            exclude_blender_scripts=exclude_blender_scripts,
+    def excluded(path):
+        return is_excluded_asset_or_build_script(
+            path, exclude_paths, exclude_blender_scripts=exclude_blender_scripts
         )
-        if batch is not None:
-            excluded_map = dict(zip(check_keys, batch["excluded"]))
-    filtered_paths = [
-        path
-        for path in paths
-        if not (
-            excluded_map[str(path)]
-            if excluded_map is not None
-            else is_excluded_asset_or_build_script(
-                path, exclude_paths, exclude_blender_scripts=exclude_blender_scripts
-            )
-        )
-    ]
-    if filtered_paths and NativeProbe.available():
+
+    if paths and NativeProbe.available():
         read_attributes = _declares_generated(project)
         payload = {
             "project": str(project),
             "read_git_attributes": read_attributes,
-            "paths": [{"path": str(path), "suffix": path.suffix.lower()} for path in filtered_paths],
+            "paths": [{"path": str(path), "suffix": path.suffix.lower()} for path in paths],
+            "exclusions": {"exclude_paths": list(exclude_paths),
+                           "exclude_blender_scripts": exclude_blender_scripts},
             "policy": {
                 "extensions": sorted(REVIEW_SOURCE_EXTENSIONS),
                 "skipped": sorted(REVIEW_SKIP_PARTS),
@@ -1576,14 +1561,6 @@ def _review_sources(
         if discovery is not None:
             counts = []
             for path, metadata in discovery["path_metadata"].items():
-                if (
-                    excluded_map[path]
-                    if excluded_map is not None
-                    else is_excluded_asset_or_build_script(
-                        path, exclude_paths, exclude_blender_scripts=exclude_blender_scripts
-                    )
-                ):
-                    continue
                 additions, deletions = metadata.get("additions"), metadata.get("deletions")
                 if isinstance(additions, int) and isinstance(deletions, int):
                     counts.append([path, additions, deletions])
@@ -1591,18 +1568,23 @@ def _review_sources(
             payload["net_deletions"] = {"limit": REVIEW_NET_DELETION_LIMIT, "positions": True,
                                         "counts": [[a, d] for _, a, d in counts]}
         native = NativeProbe.request("--completion-probe", "structure-source-paths", payload)
-        if native is not None and "selected" in native and (
+        if type(native) is dict and "selected" in native and (
             not read_attributes or native.get("git_attributes_read") is True
         ):
             selected = native["selected"]
-            if (isinstance(selected, list) and len(selected) == len(filtered_paths)
+            positions = native.get("positions")
+            expected = [i for i, path in enumerate(paths) if not excluded(path)]
+            if "positions" not in native and len(expected) == len(paths):
+                positions = expected
+            if (positions == expected and all(type(i) is int for i in positions)
+                    and isinstance(selected, list) and len(selected) == len(positions)
                     and all(value is None or type(value) is bool for value in selected)):
                 if discovery is not None:
                     deletions = _net_positions(native.get("net_deletions"), counts)
                     if deletions is not None:
-                        discovery["_net_deletions"] = deletions
+                        discovery["_net_deletions"] = [row for row in deletions if not excluded(row["path"])]
                 return [
-                    path for path, keep in zip(filtered_paths, selected)
+                    path for path, keep in zip((paths[i] for i in positions), selected)
                     if (
                         review_source_path(
                             project,
@@ -1616,7 +1598,7 @@ def _review_sources(
                 ]
     return [
         path
-        for path in filtered_paths
+        for path in paths
         if review_source_path(
             project,
             path,

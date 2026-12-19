@@ -1,5 +1,5 @@
 //! owner: batch eligibility of ordinary source paths for structural review.
-//! allowed imports: read-only filesystem metadata, vendor README, bounded Git attributes and JSON.
+//! allowed imports: read-only filesystem metadata, vendor README, bounded Git attributes, review_structure_path_policy and JSON.
 //! forbidden imports: state writes, arbitrary Git execution and review decisions.
 //! callers/tests: structural review and preview via private completion probe.
 //! verification: configured source exclusions and per-path fallback.
@@ -32,8 +32,35 @@ impl StructureSourcePaths {
         if paths.len() > 4096 {
             return None;
         }
+        let filtered;
+        let mut positions = Vec::new();
+        let paths = if let Some(exclusions) = payload.get("exclusions") {
+            let check = json!({
+                "exclude_paths": exclusions.get("exclude_paths")?,
+                "exclude_blender_scripts": exclusions.get("exclude_blender_scripts")?.as_bool()?,
+                "exclude_check_paths": paths.iter().map(|entry| &entry["path"]).collect::<Vec<_>>(),
+            });
+            let flags = super::review_structure_path_policy::classify_paths(&check)?;
+            let excluded = flags.get("excluded")?.as_array()?;
+            if excluded.len() != paths.len() {
+                return None;
+            }
+            for (i, flag) in excluded.iter().enumerate() {
+                if !flag.as_bool()? {
+                    positions.push(i);
+                }
+            }
+            filtered = positions
+                .iter()
+                .map(|&i| paths[i].clone())
+                .collect::<Vec<_>>();
+            &filtered
+        } else {
+            paths
+        };
         let query = payload.get("read_git_attributes").and_then(Value::as_bool) == Some(true);
         let attributes = match (query, payload.get("git_attributes")) {
+            (true, None) if paths.is_empty() => Vec::new(),
             (true, None) => Self::generated_flags(&Self::git_attributes(project, paths)?, paths)?,
             (false, Some(records)) => Self::generated_flags(records.as_str()?, paths)?,
             (false, None) => vec![false; paths.len()],
@@ -79,6 +106,9 @@ impl StructureSourcePaths {
             })
             .collect::<Vec<_>>();
         let mut result = json!({"selected": selected});
+        if payload.get("exclusions").is_some() {
+            result["positions"] = json!(positions);
+        }
         if query {
             result["git_attributes_read"] = Value::Bool(true);
         }

@@ -36,6 +36,31 @@ class StructureDeclarationBatchTests(unittest.TestCase):
                 self.assertEqual(rows, [(None, None)] * 3)
                 self.assertEqual(flags, {})
 
+    def test_exclusions_and_deletions_share_source_selection(self):
+        paths = list(map(Path, ["scripts/agent_review_structure.py", "scene.glb", "tools/blender/a.py"]))
+        discovery = {"path_metadata": {
+            str(path): {"additions": 0, "deletions": structure.REVIEW_NET_DELETION_LIMIT} for path in paths}}
+        for positions in ([0], [False], [], [1]):
+            reply = {"positions": positions, "selected": [True] * len(positions),
+                     "net_deletions": {"indices": [0, 1, 2]}}
+            data = discovery.copy()
+            with (patch.object(structure.NativeProbe, "available", return_value=True),
+                  patch.object(structure.NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(structure, "_declares_generated", return_value=False),
+                  patch.object(structure, "review_source_path", side_effect=lambda _, p, **kw: p == paths[0]) as local):
+                selected = structure._review_sources(
+                    Path("."), paths, data, exclude_paths=["**"], exclude_blender_scripts=True)
+            self.assertEqual(selected, paths[:1])
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[1], "structure-source-paths")
+            self.assertTrue(probe.call_args.args[2]["exclusions"]["exclude_blender_scripts"])
+            if positions and type(positions[0]) is int and positions == [0]:
+                local.assert_not_called()
+                self.assertEqual([row["path"] for row in data["_net_deletions"]], [str(paths[0])])
+            else:
+                self.assertTrue(local.called)
+                self.assertNotIn("_net_deletions", data)
+
     def setUp(self):
         self.source = {
             Path("widget.py"): (["class One:", "    pass", "class Two: pass"], False),
