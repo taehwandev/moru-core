@@ -324,17 +324,16 @@ impl MemoryConsolidation {
         ids: &[&str],
         duplicate: bool,
     ) -> Option<Value> {
-        let field = if duplicate { "body" } else { "source" };
+        if !duplicate {
+            return Self::source_components(
+                ids,
+                records.map(|row| Some(MemoryTerms::normalize(row.get("source")?.as_str()?))),
+            );
+        }
         let text = records
             .clone()
-            .map(|row| Some(MemoryTerms::normalize(row.get(field)?.as_str()?)))
+            .map(|row| Some(MemoryTerms::normalize(row.get("body")?.as_str()?)))
             .collect::<Option<Vec<_>>>()?;
-        if !duplicate {
-            return Some(Self::source_components(
-                ids,
-                text.iter().map(String::as_str),
-            ));
-        }
         let scopes = records
             .map(|row| row.get("scope")?.as_str())
             .collect::<Option<Vec<_>>>()?;
@@ -411,26 +410,27 @@ impl MemoryConsolidation {
 
     fn shared_source_groups(records: &[Value]) -> Option<Value> {
         let ids = Self::row_ids(records, 2)?;
-        let sources = records
-            .iter()
-            .map(|row| row.get("source")?.as_str())
-            .collect::<Option<Vec<_>>>()?;
-        Some(Self::source_components(&ids, sources.into_iter()))
+        Self::source_components(&ids, records.iter().map(|row| row.get("source")?.as_str()))
     }
 
-    fn source_components<'a>(ids: &[&str], sources: impl Iterator<Item = &'a str>) -> Value {
-        let mut slots: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut components: Vec<Vec<usize>> = Vec::new();
+    fn source_components<T: Ord>(
+        ids: &[&str],
+        sources: impl Iterator<Item = Option<T>>,
+    ) -> Option<Value> {
+        let mut first = BTreeMap::new();
+        let mut groups = BTreeMap::new();
         for (index, source) in sources.enumerate() {
-            match slots.get(source).copied() {
-                Some(slot) => components[slot].push(index),
-                None => {
-                    slots.insert(source, components.len());
-                    components.push(vec![index]);
-                }
+            let start = *first.entry(source?).or_insert(index);
+            if start != index {
+                groups
+                    .entry(start)
+                    .or_insert_with(|| vec![start])
+                    .push(index);
             }
         }
-        Self::order_groups(ids, components)
+        // Equal id lists retain Python's first-source order, even if the
+        // second occurrence of another group was seen earlier.
+        Some(Self::order_groups(ids, groups.into_values().collect()))
     }
 
     fn order_groups(ids: &[&str], components: Vec<Vec<usize>>) -> Value {

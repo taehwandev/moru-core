@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn repeated_sources_keep_first_seen_order_when_member_ids_tie() {
+    let mut rows = json!([
+        {"id":"b","source":"z"}, {"id":"b","source":"a"},
+        {"id":"a","source":"a"}, {"id":"a","source":"z"},
+        {"id":"c","source":"unique"}
+    ]);
+    for normalize in [false, true] {
+        let check = |rows: &Value| {
+            let rows = rows.as_array()?;
+            if normalize {
+                MemoryConsolidation::text_groups(rows, false)
+            } else {
+                MemoryConsolidation::shared_source_groups(rows)
+            }
+        };
+        assert_eq!(check(&rows), Some(json!({"groups":[[3,0],[2,1]]})));
+        rows[4]["source"] = json!(false);
+        assert!(check(&rows).is_none());
+        rows[4]["source"] = json!("unique");
+    }
+}
+
+#[test]
 fn rendered_group_arrays_follow_live_indices_and_decline_missing_members() {
     let records = json!([
         {"id":"a","scope":"task","body":"alpha","source":"same","review":"2099-01-01"},
