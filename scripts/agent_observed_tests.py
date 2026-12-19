@@ -358,7 +358,7 @@ def validate_observed_test_execution(
         return []
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return ["tests gate observed-tests record is unreadable or malformed; rerun tests before finish"]
     entries = loaded.get("entries") if isinstance(loaded, dict) else None
     if not isinstance(loaded, dict) or not isinstance(entries, list):
@@ -403,7 +403,7 @@ def promote_observed_test_evidence(evidence_path: Path, project: Path) -> tuple[
         return None, []
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None, ["tests gate observed-tests record is unreadable or malformed; rerun tests before finish"]
     entries = loaded.get("entries") if isinstance(loaded, dict) else None
     if not isinstance(loaded, dict) or not isinstance(entries, list):
@@ -435,6 +435,26 @@ def _promotion_text(entry: dict) -> str:
     return f"{cmd}: exit 0 (observed on current worktree)"
 
 
+def _confirmed_observation(path, fingerprint, promoted=None):
+    """Bind positive native verdicts to the last test in the current local record."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    entries = record.get("entries") if type(record) is dict else None
+    if type(entries) is not list:
+        return False
+    if promoted is None and not entries and not record.get("observer_active"):
+        return True
+    if not fingerprint:
+        return False
+    for entry in reversed(entries):
+        if (type(entry) is dict and entry.get("is_test_command")
+                and entry.get("worktree_fingerprint") == fingerprint):
+            return entry.get("exit_code") == 0 and (promoted is None or promoted == _promotion_text(entry))
+    return False
+
+
 def _native_enforce_plan(
     *, has_test_gate: bool, has_gate_evidence: bool, skip_promotion: bool,
     ledger_source: str, test_evidence: str, evidence_path: Path, project: Path,
@@ -458,12 +478,18 @@ def _native_enforce_plan(
     if not isinstance(reply, dict) or type(reply.get("action")) is not str:
         return None
     action = reply["action"]
-    if action == "noop" and set(reply) == {"action"}:
+    if action == "noop" and not has_gate_evidence and set(reply) == {"action"}:
         return reply
     if (action == "promote" and set(reply) == {"action", "promoted_text", "failures"}
-            and type(reply["promoted_text"]) is str and reply["promoted_text"] and reply["failures"] == []):
+            and not has_gate_evidence and not skip_promotion and reply["failures"] == []
+            and type(reply["promoted_text"]) is str and reply["promoted_text"]
+            and _confirmed_observation(path, current_fp, reply["promoted_text"])):
         return reply
-    if (action in ("valid", "reject") and isinstance(reply.get("failures"), list)
+    if (action == "valid" and has_gate_evidence and reply.get("failures") == []
+            and (ledger_source == "execution" or _is_explained_skip(test_evidence)
+                 or not path.is_file() or _confirmed_observation(path, current_fp))):
+        return reply
+    if (action == "reject" and isinstance(reply.get("failures"), list) and reply["failures"]
             and all(type(f) is str and f for f in reply["failures"])):
         return reply
     return None

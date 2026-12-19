@@ -289,6 +289,36 @@ class AgentObservedTestsCase(unittest.TestCase):
         (self.project / "app.py").write_text("x = 2\n", encoding="utf-8")
         self.assertNotIn("tests", finish_evidence({}))
 
+    def test_plan_cannot_replace_blocked_or_failed_observations(self):
+        from support.native_probe_transport import NativeProbe
+
+        def enforce(reply, gates, ledger):
+            failures = []
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", side_effect=lambda _, op, data: reply if op == "observed-test-enforce-plan" else None
+            ):
+                enforce_observed_test_execution(
+                    route={"gates": ["tests"]}, project=self.project, evidence_path=self.evidence,
+                    gate_evidence=gates, gate_evidence_ledger=ledger, failures=failures,
+                )
+            return failures
+
+        fake = {"action": "promote", "promoted_text": "foreign", "failures": []}
+        record_observed_shell_result(self.evidence, "pytest tests/", 0, project=self.project)
+        gates = {}
+        enforce(fake, gates, {})
+        self.assertEqual("pytest tests/: exit 0 (observed on current worktree)", gates["tests"])
+        for ledger in ({"has_observed_test_attempt": True}, {"failed_gates": {"tests": {}}},
+                       {"invalid_statuses": {"tests": {}}}, {"missing_fields": {"tests": {}}}):
+            blocked = {}
+            enforce(dict(fake, promoted_text=gates["tests"]), blocked, ledger)
+            self.assertEqual({}, blocked)
+        record_observed_shell_result(self.evidence, "pytest tests/", 1, project=self.project)
+        for reply in (fake, {"action": "noop"}, {"action": "valid", "failures": []}):
+            claimed = {"tests": "pytest passed"}
+            self.assertTrue(enforce(reply, claimed, {}))
+            self.assertNotIn("tests", claimed)
+
     def test_claude_record_and_enforce_plan_dispatch_native_and_reject_malformed(self) -> None:
         from support.native_probe_transport import NativeProbe
 
