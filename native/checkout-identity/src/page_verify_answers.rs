@@ -239,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    fn code_checks_entire_citation_and_declines_unicode_syntax() {
+    fn code_checks_entire_citation_and_unicode_syntax() {
         let request = |quoted: &str| {
             let replies = json!([{"id":"a","verdict":"fail","evidence":quoted}]);
             probe(&json!({"kind":"code","ids":["a"],"answer":replies.to_string()}))
@@ -247,6 +247,10 @@ mod tests {
         let result = request(&format!("{} app.js:3", "x".repeat(300))).unwrap();
         assert_eq!(result["rows"][0]["verdict"], "fail");
         assert_eq!(result["rows"][0]["evidence"], "x".repeat(300));
-        assert!(request("화면.ts:٢").is_none());
+        assert_eq!(request("화면.ts:٢").unwrap()["rows"][0]["verdict"], "fail");
+        assert_eq!(
+            request("화면.ts:²").unwrap()["rows"][0]["verdict"],
+            "unobserved"
+        );
     }
 }

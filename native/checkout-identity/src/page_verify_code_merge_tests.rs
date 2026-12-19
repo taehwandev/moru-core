@@ -98,12 +98,12 @@ fn citation_is_checked_before_both_character_caps() {
 }
 
 #[test]
-fn unicode_citation_declines_for_python_word_boundaries() {
+fn unicode_citation_grounds_code_failure() {
     let input = request(
         "pass",
         json!([{"id":"a","verdict":"fail","evidence":"화면.ts:٢"}]),
     );
-    assert!(probe(&input).is_none());
+    assert_eq!(probe(&input).unwrap()["rows"][0]["verdict"], "fail");
 }
 
 #[test]

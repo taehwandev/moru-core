@@ -350,6 +350,18 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 else:
                     self.assertIsNone(view)
 
+    def test_unicode_code_citation_flags_match_offline_regex(self):
+        for citation, valid in (("화면.ts:٢", True), ("src/界.脚本:４", True), ("a.b:²", False),
+                                (".ts:1", False), ("a.b/c:2", False), ("🍀.ts:3", False)):
+            item = {"id": "a", "claim": "visible", "evidence": ["code"]}
+            answer = json.dumps([{"id": "a", "verdict": "fail", "evidence": citation}])
+            for flags in (None, {"flags": [valid]}, {"flags": [1]}):
+                with (self.subTest(citation=citation, flags=flags),
+                      patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                      patch.object(verify_evidence.NativeProbe, "request", side_effect=[None, flags])):
+                    rows = verify.judge_code([item], "fixture", ask=lambda *a, **kw: answer)
+                    self.assertEqual(rows["a"]["verdict"], "fail" if valid else "unobserved")
+
     def test_sample_preserves_old_probe_order_and_equal_frame_expansion(self):
         late = {"label": "late-a", "text": "same"}
         initial = {"label": "initial"}
