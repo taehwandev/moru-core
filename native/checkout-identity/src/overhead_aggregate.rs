@@ -26,12 +26,6 @@ impl OverheadAggregate {
         "moru_injected_events",
     ];
     pub(super) fn analyze(payload: &Value) -> Option<Value> {
-        Self::analyze_groups(payload, false)
-    }
-    pub(super) fn analyze_report(payload: &Value) -> Option<Value> {
-        Self::analyze_groups(payload, true)
-    }
-    fn analyze_groups(payload: &Value, wide_tokens: bool) -> Option<Value> {
         let rows = payload["sessions"].as_array()?;
         let mut core = Vec::new();
         let mut other = Vec::new();
@@ -53,15 +47,9 @@ impl OverheadAggregate {
             );
         }
         let mut result = Object::new();
-        result.insert("all".into(), Self::aggregate_group(rows, wide_tokens)?);
-        result.insert(
-            "moru_core".into(),
-            Self::aggregate_group(&core, wide_tokens)?,
-        );
-        result.insert(
-            "other_projects".into(),
-            Self::aggregate_group(&other, wide_tokens)?,
-        );
+        result.insert("all".into(), Self::aggregate(rows)?);
+        result.insert("moru_core".into(), Self::aggregate(&core)?);
+        result.insert("other_projects".into(), Self::aggregate(&other)?);
         result.insert(
             "moru_hook_latency_ms_from_transcripts".into(),
             Value::Object(latency),
@@ -69,9 +57,6 @@ impl OverheadAggregate {
         Some(Value::Object(result))
     }
     pub(super) fn aggregate(rows: &[Value]) -> Option<Value> {
-        Self::aggregate_group(rows, false)
-    }
-    fn aggregate_group(rows: &[Value], wide_tokens: bool) -> Option<Value> {
         let mut result = Object::new();
         result.insert(
             "sessions".into(),
@@ -82,7 +67,7 @@ impl OverheadAggregate {
                 .iter()
                 .map(|row| row.get(field).cloned())
                 .collect::<Option<Vec<_>>>()?;
-            let summary = if wide_tokens && field.starts_with("tok_") {
+            let summary = if field.starts_with("tok_") {
                 Self::token_summary(&values)?
             } else {
                 for value in &values {
@@ -131,7 +116,7 @@ impl OverheadAggregate {
             );
             result.insert(
                 "injected_tokens_vs_new_input_pct".into(),
-                Self::input_share(rows, wide_tokens)?,
+                Self::input_share(rows)?,
             );
         }
         Some(Value::Object(result))
@@ -180,15 +165,8 @@ impl OverheadAggregate {
     fn exact_integer(value: i128) -> Value {
         Value::Number(Number::Integer(value.to_string()))
     }
-    fn input_share(rows: &[Value], wide_tokens: bool) -> Option<Value> {
+    fn input_share(rows: &[Value]) -> Option<Value> {
         let numerator = Self::total(rows, "moru_injected_tokens_est")?;
-        if !wide_tokens {
-            return Self::share(
-                numerator,
-                Self::total(rows, "tok_input")?
-                    .checked_add(Self::total(rows, "tok_cache_create")?)?,
-            );
-        }
         let denominator = rows.iter().try_fold(0i128, |sum, row| {
             Some(sum + Self::token(&row["tok_input"])? + Self::token(&row["tok_cache_create"])?)
         })?;
@@ -282,5 +260,35 @@ impl OverheadAggregate {
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_wide_token_fields_do_not_widen_ordinary_counters() {
+        let wide = (1i128 << 53) + 1;
+        let mut row = Object::new();
+        for field in OverheadAggregate::NUMERIC {
+            row.insert(field.into(), OverheadAggregate::exact_integer(0));
+        }
+        row.insert("tok_total".into(), OverheadAggregate::exact_integer(wide));
+        row.insert("tok_input".into(), OverheadAggregate::exact_integer(wide));
+        row.insert("tools".into(), Value::Object(Object::new()));
+        row.insert("lifecycle_calls".into(), Value::Object(Object::new()));
+        let item = Value::Object(row.clone());
+        let result = OverheadAggregate::aggregate(&[item.clone(), item]).unwrap();
+        assert_eq!(
+            PythonJson::string(&result["tok_total"]["sum"]),
+            (wide * 2).to_string()
+        );
+        assert_eq!(
+            PythonJson::string(&result["tok_total"]["mean"]),
+            wide.to_string()
+        );
+        row.insert("tool_calls".into(), OverheadAggregate::exact_integer(wide));
+        assert!(OverheadAggregate::aggregate(&[Value::Object(row)]).is_none());
     }
 }

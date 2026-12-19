@@ -181,6 +181,25 @@ class OverheadReportTests(unittest.TestCase):
         self.assertIn("| lifecycle (launcher) Bash calls | 1.0 |", text)
         self.assertIn("Sessions: all=1, moru-core=0, other=1", text)
 
+    def test_wide_token_aggregates_require_exact_integer_sums(self):
+        wide = 2**53 + 1
+        row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
+        row.update(tok_input=wide, tok_total=wide, tools={}, lifecycle_calls={}, moru_core=True)
+        with patch.object(NativeProbe, "request", return_value=None):
+            expected = aggregate([row, row])
+            empty = aggregate([])
+        self.assertEqual(2 * wide, expected["tok_total"]["sum"])
+        self.assertEqual(wide, expected["tok_total"]["mean"])
+        result = {"all": expected, "moru_core": expected, "other_projects": empty,
+                  "moru_hook_latency_ms_from_transcripts": {}}
+        with patch.object(NativeProbe, "request", return_value=result):
+            self.assertEqual(result, NativeOverheadReport.analyze([row, row], {}))
+        with patch.object(NativeProbe, "request", return_value=expected):
+            self.assertEqual(expected, NativeOverheadReport.aggregate([row, row]))
+            for bad in (float(2 * wide), True, 2**64, -2**63 - 1):
+                expected["tok_total"]["sum"] = bad
+                self.assertIsNone(NativeOverheadReport.aggregate([row, row]))
+
     def test_private_timings_reject_nonfinite_or_inexact_statistics(self):
         summary = {"n": 1, "median": -0.0, "mean": -0.0, "p90": -0.0, "sum": 0}
         result = {"records": 1, "per_hook_ms": {"한": summary}, "status": {"한:ok": 1}}

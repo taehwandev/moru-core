@@ -32,7 +32,7 @@ impl OverheadReport {
             "hook_latency".into(),
             Self::hook_latency(&collection.shared["hook_latency"])?,
         );
-        let analysis = OverheadAggregate::analyze_report(&ReportValue::Object(payload))?;
+        let analysis = OverheadAggregate::analyze(&ReportValue::Object(payload))?;
         let header = json!({"generated_at":clock.now,"window":{"since":clock.window()[0],"until":clock.window()[1]},
             "sources":{"transcript_files_in_window":collection.sessions.len(),"include_subagents":args.include_subagents},
             "notes":"tokens sum input, cache read, cache creation and output per unique assistant message; moru_injected_tokens_est is chars/4 of Moru hook context, plain-text hook stdout and Moru PreToolUse denial reasons, an approximation rather than a tokenizer count."});

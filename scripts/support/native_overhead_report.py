@@ -53,6 +53,16 @@ def _format_report(report, style):
             and type(value["text"]) is str else None)
 
 
+def _token_summary(value):
+    # Token inputs are signed 64-bit counts. Strict JSON can also transport
+    # an unsigned total, but never a rounded float sum.
+    return (set(value) == {"n", "median", "p90", "mean", "sum"}
+            and type(value["sum"]) is int and -(1 << 63) <= value["sum"] < 1 << 64
+            and all(type(value[k]) is float and math.isfinite(value[k]) for k in ("median", "p90"))
+            and ((type(value["mean"]) is int and -(1 << 63) <= value["mean"] < 1 << 63)
+                 or (type(value["mean"]) is float and math.isfinite(value["mean"]))))
+
+
 class NativeOverheadReport:
     render = staticmethod(_format_report)
     NUMERIC = (
@@ -94,11 +104,13 @@ class NativeOverheadReport:
                 and all(type(k) is str and type(v) is int for k, v in value.items()))
 
     @staticmethod
-    def _summary(value):
+    def _summary(value, *, tokens=False):
         if type(value) is not dict or type(value.get("n")) is not int or value["n"] < 0:
             return False
         if not value["n"]:
             return set(value) == {"n"}
+        if tokens:
+            return _token_summary(value)
         return (set(value) == {"n", "median", "p90", "mean", "sum"}
                 and all((type(value[k]) is int and abs(value[k]) <= 1 << 53)
                         or (type(value[k]) is float and math.isfinite(value[k]))
@@ -114,7 +126,8 @@ class NativeOverheadReport:
                 and type(value["sessions"]) is int and value["sessions"] == count
                 and type(value["sessions_with_lifecycle_calls"]) is int
                 and 0 <= value["sessions_with_lifecycle_calls"] <= count
-                and all(NativeOverheadReport._summary(value[k]) and value[k]["n"] == count
+                and all(NativeOverheadReport._summary(value[k], tokens=k.startswith("tok_"))
+                        and value[k]["n"] == count
                         for k in NativeOverheadReport.NUMERIC)
                 and all(NativeOverheadReport._counter(value[k]) for k in
                         ("tool_calls_by_name_total", "lifecycle_calls_by_subcommand_total"))
