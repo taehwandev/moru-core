@@ -21,7 +21,11 @@ pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
         let mut evidence = Vec::new();
         if let Some(value) = row.get("evidence") {
             for kind in value.as_array()? {
-                let kind = kind.as_str()?;
+                let kind = match kind {
+                    Value::String(name) => name.as_str(),
+                    Value::Array(_) | Value::Object(_) => return None,
+                    _ => continue,
+                };
                 if matches!(kind, "screenshots" | "text" | "console" | "code") {
                     evidence.push(kind);
                 }

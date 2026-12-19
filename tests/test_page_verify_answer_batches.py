@@ -136,6 +136,23 @@ class AnswerBatchTests(unittest.TestCase):
             ask.assert_called_once()
             probe.assert_called_once()
 
+    def test_scalar_checklist_batch_matches_reference_and_keeps_unhashable_errors(self):
+        answer = json.dumps([{"id": 0, "claim": "ignore"}, {"id": True, "claim": False},
+                             {"id": -7, "claim": True, "phase": 0, "evidence": [False, None, 1, "text", "text"]},
+                             {"id": True, "claim": 42, "phase": -1}])
+        rows = [{"id": "7", "claim": "True", "phase": "any", "evidence": ["text", "text"], "source": "derived"},
+                {"id": "true", "claim": "42", "phase": "-1", "evidence": ["screenshots"], "source": "derived"}]
+        plan = {"generic": [0, 1, 2], "derived": rows, "flags": [False, False]}
+        for reply in (plan, None):
+            ask = Mock(return_value=answer)
+            with patch.object(verify.NativeProbe, "request", return_value=reply) as send:
+                self.assertEqual(verify.derive_checklist("page", ask=ask), [*verify.GENERIC_ITEMS, *rows])
+                ask.assert_called_once()
+                if reply:
+                    self.assertEqual(send.call_count, 1)
+        with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
+            verify.derive_checklist("page", ask=Mock(return_value='[{"id":"a","claim":"x","evidence":[[]]}]'))
+
     def test_checklist_batch_keeps_remaining_generic_objects_in_order(self):
         answer = 'Here is the list.\n[{"id":"Loads Clean","claim":"Chosen"}]\nDone.'
         derived = {"id": "loads-clean", "claim": "Chosen", "phase": "any",

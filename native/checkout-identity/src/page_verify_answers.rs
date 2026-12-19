@@ -79,7 +79,23 @@ fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value], repeated: bool)
     )
 }
 
-fn checklist(ids: &[Value], raw: Vec<Value>) -> Option<Value> {
+fn checklist(ids: &[Value], mut raw: Vec<Value>) -> Option<Value> {
+    // Preserve the model answer's Python scalar spelling without projecting
+    // arbitrary nonempty containers through a different repr implementation.
+    for entry in &mut raw {
+        if !entry.is_object() {
+            continue;
+        }
+        for key in ["id", "claim", "phase"] {
+            if entry
+                .get(key)
+                .is_some_and(|v| !v.is_string() && !v.is_null())
+            {
+                let value = answer_text(entry, key)?.into_owned();
+                entry[key] = Value::String(value);
+            }
+        }
+    }
     let cleaned = page_verify_offline::probe("page-verify-checklist-items", &json!({"items":raw}))?;
     let derived = cleaned.get("rows")?.as_array()?;
     let seen: HashSet<_> = derived

@@ -136,6 +136,34 @@ fn multilingual_ids_replace_generic_rows_after_lowercasing() {
 }
 
 #[test]
+fn scalar_checklist_fields_keep_python_spelling_and_default_phase() {
+    let mut data = input("page");
+    data["answer"] = json!([
+        {"id":0,"claim":"ignore"},
+        {"id":true,"claim":false},
+        {"id":-7,"claim":true,"phase":0,"evidence":[false,null,1,"text","text"]},
+        {"id":true,"claim":42,"phase":-1}
+    ])
+    .to_string()
+    .into();
+    let plan = probe(&data).unwrap();
+    assert_eq!(
+        plan["derived"],
+        json!([
+            {"id":"7","claim":"True","phase":"any","evidence":["text","text"],"source":"derived"},
+            {"id":"true","claim":"42","phase":"-1","evidence":["screenshots"],"source":"derived"}
+        ])
+    );
+    for bad in [
+        json!({"id":"a","claim":1.5}),
+        json!({"id":"a","claim":"x","evidence":[[]]}),
+    ] {
+        data["answer"] = json!([bad]).to_string().into();
+        assert!(probe(&data).is_none());
+    }
+}
+
+#[test]
 fn stale_signature_or_missing_generic_claim_declines() {
     let mut data = input("drag");
     data["rules"][1][0] = json!(r"\bdrag\b");
