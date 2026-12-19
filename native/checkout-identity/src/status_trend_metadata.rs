@@ -4,6 +4,7 @@
 //! Callers/tests: status trend completion probe and observability report tests.
 use crate::python_text::PythonText;
 use serde_json::Value;
+use std::borrow::Cow;
 
 #[path = "status_trend_normalized_runs.rs"]
 pub(super) mod normalized_runs;
@@ -18,12 +19,12 @@ fn present(value: &Value) -> Option<&Value> {
     }
 }
 
-fn scalar(value: Option<&Value>, default: &str) -> Option<String> {
+fn scalar<'a>(value: Option<&'a Value>, default: &'a str) -> Option<Cow<'a, str>> {
     match value {
-        None => Some(default.into()),
-        Some(Value::String(s)) => Some(s.clone()),
-        Some(Value::Bool(true)) => Some("True".into()),
-        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(n.to_string()),
+        None => Some(Cow::Borrowed(default)),
+        Some(Value::String(s)) => Some(Cow::Borrowed(s)),
+        Some(Value::Bool(true)) => Some(Cow::Borrowed("True")),
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(Cow::Owned(n.to_string())),
         _ => None,
     }
 }
@@ -94,6 +95,21 @@ pub(super) fn project(sources: &Value) -> Option<Value> {
 mod tests {
     use super::{generation, normalized_runs as bounded};
     use serde_json::json;
+
+    #[test]
+    fn ordinary_metadata_borrows_text_and_declines_unsupported_scalars() {
+        use super::{scalar, Cow};
+        let text = json!("한글");
+        assert!(matches!(
+            scalar(Some(&text), ""),
+            Some(Cow::Borrowed("한글"))
+        ));
+        assert_eq!(scalar(None, "fallback").unwrap(), "fallback");
+        assert_eq!(scalar(Some(&json!(true)), "").unwrap(), "True");
+        assert_eq!(scalar(Some(&json!(-12)), "").unwrap(), "-12");
+        assert!(scalar(Some(&json!(1.2)), "").is_none());
+        assert!(scalar(Some(&json!([])), "").is_none());
+    }
 
     #[test]
     fn report_limit_counts_only_normalized_rows_across_projects() {

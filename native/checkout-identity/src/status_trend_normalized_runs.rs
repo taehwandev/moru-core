@@ -48,23 +48,22 @@ pub(in super::super) fn append_runs(
         let continuation = resume > 0 || !Text::py_strip(&previous).is_empty();
         let route = &preflight["route"];
         let argv = &preflight["route_command"]["command"];
-        let mut candidates = vec![
+        let candidates = [
             &reg["command"],
             &route["command"],
             &route["workflow_command"],
         ];
-        if argv.get(2).and_then(Value::as_str) == Some("route") {
-            if let Some(word) = argv.get(3) {
-                candidates.push(word);
-            }
-        }
         let route = candidates
             .into_iter()
             .filter_map(Value::as_str)
             .find_map(route_token)
+            .or_else(|| {
+                (argv.get(2)?.as_str()? == "route").then_some(())?;
+                route_token(argv.get(3)?.as_str()?)
+            })
             .unwrap_or("unknown");
         let state = scalar(present(&reg["state"]), "unknown")?;
-        let settled = if matches!(state.as_str(), "completed" | "cancelled") {
+        let settled = if matches!(state.as_ref(), "completed" | "cancelled") {
             utc(&scalar(present(&reg["updated_at"]), "")?)?
         } else {
             String::new()
