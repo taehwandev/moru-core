@@ -598,7 +598,9 @@ def _judge_code_into(screens, items, source, *, ask):
         selected = [(i, row) for i, row in enumerate(screens) if row["id"] in wanted]
         # A code verdict applies to every screen with the same ID, including screen-only copies.
         targets = [row for _, row in selected]
-        if all(type(key) is str for key in ids) and {row["id"] for row in targets} == wanted:
+        if targets and all(type(key) is str for key in ids):
+            observed = {row["id"] for row in targets}
+            unmatched = [key for key in dict.fromkeys(ids) if key not in observed]
             facts = [[row["verdict"], row["reason"]] for _, row in selected]
             if all(v in VERDICTS and type(r) is str for v, r in facts):
                 # The visual contribution follows "screens: " in a 600-character result.
@@ -616,8 +618,10 @@ def _judge_code_into(screens, items, source, *, ask):
                         restore.append(unique.setdefault(key, len(unique)))
                     targets = [{"id": key} for key, _, _ in unique]
                     facts = [[status, reason] for _, status, reason in unique]
-                kind = "code-repeated" if len(targets) > len(wanted) else "code-combined"
-                rows = _answer_rows(kind, targets, reply, screens=facts)
+                kind = "code-repeated" if len(targets) > len(observed) else "code-combined"
+                if len(targets) + len(unmatched) <= 1024:
+                    extra = {"unmatched": unmatched} if unmatched else {}
+                    rows = _answer_rows(kind, targets, reply, screens=facts, **extra)
                 if rows is not None and restore is not None:
                     rows = [rows[index] for index in restore]
     if rows is None:

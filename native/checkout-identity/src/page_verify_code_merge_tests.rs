@@ -10,6 +10,25 @@ fn request(visual: &str, answers: Value) -> Value {
 }
 
 #[test]
+fn missing_screens_validate_code_without_inventing_rows() {
+    let mut input = request(
+        "pass",
+        json!([{"id":"a","verdict":"pass"},{"id":"b","verdict":"fail","evidence":"x.js:1"}]),
+    );
+    input["unmatched"] = json!(["b"]);
+    let result = probe(&input).unwrap();
+    assert_eq!(result["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(result["rows"][0]["id"], "a");
+    for bad in [json!(["a"]), json!(["b", "b"]), json!([]), json!([1])] {
+        input["unmatched"] = bad;
+        assert!(probe(&input).is_none());
+    }
+    input["unmatched"] = json!(["b"]);
+    input["answer"] = json!(json!([{"id":"b","verdict":[]}]).to_string());
+    assert!(probe(&input).is_none());
+}
+
+#[test]
 fn large_repeated_screens_retain_individual_reasons_and_bound_output() {
     let mut input = json!({"kind":"code-repeated","ids":vec!["a";1024],
         "screens":vec![json!(["pass","seen"]);1024],

@@ -179,6 +179,24 @@ class AnswerBatchTests(unittest.TestCase):
                 send.assert_called_once()
                 self.assertEqual(send.call_args.args[-1]["screens"], [["pass", "seen"], ["fail", "last"]])
 
+    def test_partial_screens_validate_missing_ids_without_synthesizing_rows(self):
+        screens = [self.rows[0], dict(self.rows[1], id="other")]
+        answer = json.dumps([dict(id=i, verdict="fail", reason="bug", evidence="a.ts:3") for i in ("a", "b")])
+        decision = dict(id="a", verdict="fail", reason="code: bug [a.ts:3]")
+        for reply in ({"rows": [decision]}, {"rows": [decision, dict(decision, id="b")]}, None):
+            ask = Mock(return_value=answer)
+            with patch.object(verify.NativeProbe, "request", return_value=reply) as send:
+                result = verify_judging._judge_code_into(screens, self.items, "private", ask=ask)
+                self.assertEqual(result, [decision, screens[1]])
+                self.assertIs(result[1], screens[1])
+                ask.assert_called_once()
+                send.assert_called_once_with("--completion-probe", "page-verify-answers", {
+                    "kind": "code-combined", "ids": ["a"], "unmatched": ["b"],
+                    "answer": answer, "screens": [["pass", "visible"]]})
+        with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
+            verify_judging._judge_code_into(screens, self.items, "private",
+                                            ask=Mock(return_value='[{"id":"b","verdict":[]}]'))
+
     def test_duplicate_code_id_also_applies_to_its_screen_only_copy(self):
         items = [self.items[0], {**self.items[0], "evidence": ["screenshots"]}]
         screens = [{**item, "verdict": "pass", "reason": "seen"} for item in items]

@@ -49,11 +49,20 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         ("checklist", 3) => checklist(ids, raw),
         ("checklist-menu", 6) => checklist_menu(payload, ids, raw),
         ("code", 3) => adjudicate(ids, &raw, None),
-        (kind @ ("code-combined" | "code-repeated"), 4) => combine_code(
+        (kind @ ("code-combined" | "code-repeated"), count @ (4 | 5)) => combine_code(
             ids,
             &raw,
             payload.get("screens")?.as_array()?,
             kind == "code-repeated",
+            if count == 5 {
+                let rest = payload.get("unmatched")?.as_array()?;
+                if rest.is_empty() || rest.len() + ids.len() > 1024 {
+                    return None;
+                }
+                rest.as_slice()
+            } else {
+                &[]
+            },
         ),
         ("screen", 6) => adjudicate(ids, &raw, Some(payload)),
         ("screen-error", 3) => adjudicate(ids, &raw, Some(payload)),
@@ -61,7 +70,13 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     }
 }
 
-fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value], repeated: bool) -> Option<Value> {
+fn combine_code<'a>(
+    ids: &'a [Value],
+    raw: &[Value],
+    screens: &[Value],
+    repeated: bool,
+    unmatched: &'a [Value],
+) -> Option<Value> {
     if ids.len() != screens.len() {
         return None;
     }
@@ -90,6 +105,14 @@ fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value], repeated: bool)
     // Ground the final reply once per ID, retaining every screen and its own reason.
     if repeated != (unique.len() != ids.len()) {
         return None;
+    }
+    // Check every requested answer, including IDs without a visual result.
+    // Only actual screen rows contribute to the merged report.
+    for id in unmatched {
+        if !seen.insert(id.as_str()?) {
+            return None;
+        }
+        unique.push(id.clone());
     }
     let mut grounded = adjudicate(&unique, raw, None)?;
     let mut code = serde_json::Map::new();
