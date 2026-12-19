@@ -18,6 +18,23 @@ fn packet(records: Value) -> Value {
 }
 
 #[test]
+fn raw_store_query_trims_without_folding_and_declines_invalid_bindings() {
+    let version = json!(MemoryTerms::version());
+    assert_eq!(
+        super::query_binding(json!({"question":" Q ","context":" C "}), &version),
+        Some(json!({"question":"Q","context":"C"}))
+    );
+    for bad in [
+        json!({"question":"Q","context":""}),
+        json!({"question":"","context":""}),
+        json!({"question":"Q\n","context":"C"}),
+        json!({"question":"Q","context":"C","unicode":"other"}),
+    ] {
+        assert!(super::query_binding(bad, &version).is_none());
+    }
+}
+
+#[test]
 fn projection_retains_evidence_only_in_the_original_candidates() {
     let row = candidate("a");
     let result = analysis(packet(json!([row]))).unwrap();

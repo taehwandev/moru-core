@@ -136,11 +136,11 @@ def project_output(records):
     return _matching_rows(packet, records)
 
 
-def store_output(path, scope, today, binding):
+def store_output(path, scope, today, binding, *, query=False):
     from support.native_memory import store_profile
 
-    packet = store_profile("analysis", path, scope=scope, today=today.isoformat(),
-                           binding=binding, output=True)
+    packet = store_profile("analysis", path, scope=scope, today=today.isoformat(), output=True,
+                           **({"query": binding} if query else {"binding": binding}))
     if type(packet) is not dict or set(packet) not in ({"items"}, {"items", "rows"}):
         return None, None
     records = packet["items"]

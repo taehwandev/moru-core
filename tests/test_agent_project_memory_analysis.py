@@ -67,6 +67,24 @@ class AnalysisReuseTests(unittest.TestCase):
         return memory._analysis_recall(self.project, overrides.get("scope", "analysis"),
                                        overrides.get("question", self.question), overrides.get("context", self.context))
 
+    def test_raw_query_uses_one_store_request(self):
+        from support.native_probe_transport import NativeProbe
+        with patch.object(memory, "store_dir", return_value=self.root), \
+                patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value={"items": []}) as probe:
+            self.assertEqual(self.recall(question=" Q ", context=" C "), [])
+            probe.assert_called_once()
+            self.assertIn("store-analysis", probe.call_args.args)
+
+    def test_declined_raw_query_uses_original_validation_and_selection(self):
+        from support import native_memory_analysis as owner
+        with patch.object(owner, "store_output", return_value=(None, None)) as store:
+            self.assertEqual(self.recall(), [])
+            store.assert_called_once()
+            with self.assertRaises(ValueError):
+                self.recall(context="   ")
+            store.assert_called_once()
+
     def test_scanned_projection_reuses_original_and_rejects_mismatched_output(self):
         from support.native_probe_transport import NativeProbe
         record = self.capture()

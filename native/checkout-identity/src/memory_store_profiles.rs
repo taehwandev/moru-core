@@ -24,6 +24,13 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
         let record = record.as_object()?;
         return Some(json!({"text":MemoryJson::command_output(&Value::Object(record.clone()))?}));
     }
+    if operation == "store-analysis" && fields.contains_key("query") {
+        if fields.contains_key("binding") || fields.get("output")?.as_bool()? != true {
+            return None;
+        }
+        let binding = query_binding(fields.remove("query")?, fields.get("unicode")?)?;
+        fields.insert("binding".into(), binding);
+    }
     let mut scan = MemoryFiles::evaluate("scan", &file_packet)?;
     let records = scan.as_object_mut()?.remove("records")?;
     if fields.contains_key("records") {
@@ -36,6 +43,17 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
         "store-consolidate" => MemoryConsolidation::store_report(&payload, scan.get("unreadable")?),
         _ => None,
     }
+}
+
+fn query_binding(mut query: Value, unicode: &Value) -> Option<Value> {
+    if query.as_object()?.len() != 2 {
+        return None;
+    }
+    query["unicode"] = unicode.clone();
+    let mut result = MemoryAnalysis::evaluate("analysis-binding", &query)?;
+    let binding = result.get_mut("binding")?;
+    binding.as_object()?;
+    Some(binding.take())
 }
 
 fn analysis(mut payload: Value) -> Option<Value> {
