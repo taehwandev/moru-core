@@ -37,6 +37,10 @@ class FigmaLiveSmokePolicyTests(unittest.TestCase):
                 self.assertIs(probe.call_args.args[1]["quick"], quick)
                 self.assertIn("(20, 30)", output.getvalue())
                 read.assert_not_called()
+            for quick, count, errors in ((False, 0, []), (False, 0, [missing, missing]),
+                                         (True, 0, [missing]), (False, 1, [missing])):
+                probe.return_value = dict(old, sample="(20, 30)", svg_count=count, failures=errors)
+                self.assertIsNone(live_smoke._discovered_frames({}, Path(root), 1, quick))
             probe.return_value = old
             self.assertEqual([missing], live_smoke._inspect_bundle({}, Path(root), False, 1, stream=io.StringIO()))
             read.assert_called_once()

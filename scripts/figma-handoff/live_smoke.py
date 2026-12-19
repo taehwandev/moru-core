@@ -81,6 +81,9 @@ def _frame_probe(summary, bundle_root, scale, selection):
     return receipt
 
 
+_MISSING_SVG = "no vector SVG assets exported (asset split broken?)"
+
+
 def _discovered_frames(summary, root, scale, quick):
     receipt = _frame_probe(summary, root, scale, {"discover": True, "quick": quick})
     keys = {"frames", "failures", "svg_count", "png_count"}
@@ -89,6 +92,9 @@ def _discovered_frames(summary, root, scale, quick):
             or any(type(receipt[k]) is not int or not 0 <= receipt[k] <= 32000 for k in ("svg_count", "png_count"))):
         return None
     if "sample" in receipt:
+        expected = int(not quick and receipt["svg_count"] == 0)
+        if receipt["failures"].count(_MISSING_SVG) != expected:
+            return None
         sample = receipt["sample"]
         if sample != "None" and (not receipt["frames"] or type(sample) is not str
                                  or not re.fullmatch(r"\([0-9]{1,10}, [0-9]{1,10}\)", sample)):
@@ -200,7 +206,7 @@ def _inspect_bundle(summary, out, quick, scale, *, use_native=True, stream=None)
     else:
         sample = _png_size(frames[0]) if frames else None
         if not quick and not svg_count:
-            failures.append("no vector SVG assets exported (asset split broken?)")
+            failures.append(_MISSING_SVG)
 
     if verdict is None:
         cov = coverage_report(summary)
