@@ -213,6 +213,29 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
                 self.assertEqual(build_summary(**inputs)["layoutMetrics"], expected)
                 fallback.assert_called_once_with([self.section, self.frame])
 
+    def test_anonymous_layout_rows_and_encoded_child_ids(self):
+        import figma_layout_analysis as layout
+        from figma_summary import _layout_sources
+        from figma_visibility_analysis import _build_inventory_reference
+
+        child = {"id": "I1-2%3B3-4", "itemSpacing": 4, "name": "Child"}
+        docs = [{"children": [child], "itemSpacing": 99}]
+        rows = layout._summarize_layout_nodes_reference(docs)
+        inventory = _build_inventory_reference(rows)
+        metrics = layout._summarize_layout_metrics_reference([child])
+        paths = [[0], [0, 0]]
+        reply = {"layout_nodes_json": json.dumps(rows), "inventory_json": json.dumps(inventory),
+                 "source_paths_json": json.dumps(paths), "identified_metrics_json": json.dumps(metrics)}
+        with patch.object(layout, "_probe", return_value=reply) as probe:
+            self.assertEqual(layout.LayoutAnalysis.layout_snapshot(docs), (rows, inventory, paths, metrics))
+            probe.assert_called_once()
+            reply["metrics_json"] = reply.pop("identified_metrics_json")
+            self.assertIsNone(layout.LayoutAnalysis.layout_snapshot(docs)[3])
+        rendered = set(inventory["renderedNodeIds"])
+        self.assertEqual(_layout_sources(docs, paths, rows, rendered), ([child], {"I1:2;3:4": "Child"}))
+        child["id"] = "1-3"
+        self.assertIsNone(_layout_sources(docs, paths, rows, rendered))
+
     def test_combined_layout_inventory_and_invalid_receipts(self) -> None:
         import figma_layout_analysis as layout
         from figma_visibility_analysis import _build_inventory_reference

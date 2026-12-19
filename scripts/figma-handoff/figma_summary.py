@@ -178,8 +178,13 @@ def _layout_sources(documents, paths, rows, rendered):
             node = children[index]
             children = node.get("children")
         key = row.get("id")
-        if type(key) is not str or not key or key in names or node.get("id") != key:
+        raw = node.get("id", "")
+        if type(key) is not str or type(raw) is not str or key in names:
             return None
+        if raw != key and normalize_node_id(raw) != key:
+            return None
+        if not key:
+            continue
         names[key] = str(node.get("name", ""))
         if key in rendered:
             selected.append(node)

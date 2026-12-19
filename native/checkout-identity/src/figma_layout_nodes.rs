@@ -250,7 +250,9 @@ impl Layout {
 fn visible_metrics(documents: &Value, paths: &[Vec<usize>], rows: &[Object]) -> Option<String> {
     let mut visible = Vec::new();
     for (path, row) in paths.iter().zip(rows) {
-        if !matches!(row.get("effectiveVisible"), Some(Value::Bool(true))) {
+        if !matches!(row.get("effectiveVisible"), Some(Value::Bool(true)))
+            || row.get("id")?.as_str()?.is_empty()
+        {
             continue;
         }
         // Read original values: rounding the flattened rows again changes 0.0 to 0.
@@ -302,7 +304,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let rows = Value::Array(layout.rows.into_iter().map(Value::Object).collect());
     let encoded = PythonJson::render(&rows, false, false)?;
     let mut response = if combined {
-        super::visibility_inventory::build(&encoded)?
+        super::visibility_inventory::rows::from_rows(&rows)?
     } else {
         serde_json::json!({})
     };
@@ -310,7 +312,18 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         response["source_paths_json"] = serde_json::to_string(&paths).ok()?.into();
     }
     if let Some(metrics) = metrics {
-        response["metrics_json"] = metrics.into();
+        // Older projections counted anonymous rows. Mark the corrected subset
+        // separately so a mixed-version caller can safely recompute it.
+        let anonymous = rows
+            .as_array()?
+            .iter()
+            .any(|row| row["id"].as_str() == Some(""));
+        let key = if anonymous {
+            "identified_metrics_json"
+        } else {
+            "metrics_json"
+        };
+        response[key] = metrics.into();
     }
     response["layout_nodes_json"] = encoded.into();
     Some(response)
@@ -369,4 +382,22 @@ fn layout_metrics_use_original_sources_after_visibility_merges() {
     assert_eq!(metrics, standalone["metrics"]);
     assert_eq!(metrics["itemSpacing"][0]["value"], "0.0");
     assert_eq!(metrics["cornerRadius"][0]["count"], 2);
+}
+
+#[test]
+fn anonymous_layout_rows_do_not_contribute_to_inventory_or_metrics() {
+    let request = serde_json::json!({"sourcePaths":true,"includeMetrics":true,"documents":[
+        {"itemSpacing":99,"children":[{"id":"1-2","itemSpacing":4}]}
+    ]});
+    let receipt = summarize(&request.to_string()).unwrap();
+    let standalone =
+        super::visibility_inventory::build(receipt["layout_nodes_json"].as_str().unwrap()).unwrap();
+    assert_eq!(receipt["inventory_json"], standalone["inventory_json"]);
+    assert!(receipt.get("metrics_json").is_none());
+    let metrics: serde_json::Value =
+        serde_json::from_str(receipt["identified_metrics_json"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        metrics["itemSpacing"],
+        serde_json::json!([{"value":"4","count":1}])
+    );
 }

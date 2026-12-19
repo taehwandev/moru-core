@@ -115,7 +115,9 @@ def _layout_snapshot(documents, with_paths=True, with_metrics=True):
     if type(receipt) is dict:
         if with_paths and "source_paths_json" in receipt:
             keys.add("source_paths_json")
-        if with_metrics and "metrics_json" in receipt:
+        if with_metrics and "identified_metrics_json" in receipt:
+            keys.add("identified_metrics_json")
+        elif with_metrics and "metrics_json" in receipt:
             keys.add("metrics_json")
     if (type(receipt) is dict and set(receipt) == keys
             and all(type(value) is str for value in receipt.values())):
@@ -130,7 +132,9 @@ def _layout_snapshot(documents, with_paths=True, with_metrics=True):
                     and type(inventory["renderedNodeIds"]) is list and type(inventory["excludedNodes"]) is list
                     and all(type(key) is str for key in inventory["renderedNodeIds"])
                     and all(type(row) is dict for row in inventory["excludedNodes"])
-                    and len(rows) == len(inventory["renderedNodeIds"]) + len(inventory["excludedNodes"])):
+                    and all(type(row.get("id")) is str for row in rows)
+                    and sum(bool(row["id"]) for row in rows)
+                    == len(inventory["renderedNodeIds"]) + len(inventory["excludedNodes"])):
                 paths = []
                 if "source_paths_json" in keys:
                     try:
@@ -139,7 +143,9 @@ def _layout_snapshot(documents, with_paths=True, with_metrics=True):
                         paths = None
                     if type(paths) is not list or len(paths) != len(rows):
                         paths = []
-                metrics = _metric_rows(receipt.get("metrics_json"), len(inventory["renderedNodeIds"]))
+                anonymous = len(rows) > len(inventory["renderedNodeIds"]) + len(inventory["excludedNodes"])
+                metric_key = "identified_metrics_json" if anonymous else "metrics_json"
+                metrics = _metric_rows(receipt.get(metric_key), len(inventory["renderedNodeIds"]))
                 return rows, inventory, paths, metrics
     rows = _summarize_layout_nodes(documents)
     return rows, VisibilityAnalysis.build_inventory(rows), [], None
