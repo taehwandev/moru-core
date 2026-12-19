@@ -6,21 +6,22 @@ use serde_json::json;
 
 const LIMIT: usize = 1024 * 1024;
 
-fn numeric(value: &Value) -> Option<f64> {
-    match value {
-        Value::Bool(value) => Some(u8::from(*value) as f64),
-        Value::Number(n) => n
-            .as_float()
-            .filter(|v| v.is_finite() && v.abs() < 9_007_199_254_740_992.0),
-        _ => None,
-    }
-}
-
 fn same(a: &Value, b: &Value) -> Option<bool> {
     match (a, b) {
         (Value::Number(Number::Integer(a)), Value::Number(Number::Integer(b))) => Some(a == b),
-        (Value::Bool(_) | Value::Number(_), Value::Bool(_) | Value::Number(_)) => {
-            Some(numeric(a)? == numeric(b)?)
+        (Value::Number(Number::Float(a)), Value::Number(Number::Float(b))) => Some(a == b),
+        (Value::Bool(a), Value::Bool(b)) => Some(a == b),
+        (Value::Bool(flag), Value::Number(number)) | (Value::Number(number), Value::Bool(flag)) => {
+            Some(number.equals_u64(u64::from(*flag)))
+        }
+        (Value::Number(Number::Integer(integer)), Value::Number(Number::Float(float)))
+        | (Value::Number(Number::Float(float)), Value::Number(Number::Integer(integer))) => {
+            // Converting the integer to f64 would merge adjacent IDs above 2^53.
+            Some(if *float == 0.0 {
+                integer == "0"
+            } else {
+                float.fract() == 0.0 && integer == &format!("{float:.0}")
+            })
         }
         (Value::Null, Value::Null) => Some(true),
         (Value::String(a), Value::String(b)) => Some(a == b),
@@ -112,3 +113,21 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
 
 #[path = "figma_text_run_projection.rs"]
 pub(super) mod projection;
+
+#[test]
+fn mixed_numeric_ids_preserve_exact_run_boundaries() {
+    let input = PythonJson::parse(
+        "[9007199254740993,9007199254740992.0,9007199254740992,-0.0,false,0,true,1,1.5]",
+    )
+    .unwrap();
+    let ids = input.as_array().unwrap();
+    let adjacent: Vec<_> = ids
+        .windows(2)
+        .map(|pair| same(&pair[0], &pair[1]).unwrap())
+        .collect();
+    assert_eq!(
+        adjacent,
+        vec![false, true, false, true, true, false, true, false]
+    );
+    assert_eq!(same(&ids[3], &ids[5]), Some(true));
+}

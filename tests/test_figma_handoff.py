@@ -29,6 +29,17 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_mixed_numeric_override_ranges(self):
+        from figma_layout_analysis import _summarize_text_runs_reference
+
+        wide = 2 ** 53
+        node = {"id": "1:1", "type": "TEXT", "characters": "한🙂ABCDEF",
+                "characterStyleOverrides": [wide + 1, float(wide), wide, -0.0, False, 0, True, 1],
+                "styleOverrideTable": {str(wide + 1): {}, str(float(wide)): {}, "True": {}}}
+        rows = _summarize_text_runs_reference([node])
+        self.assertEqual([(row["overrideId"], row["text"]) for row in rows],
+                         [(str(wide + 1), "한"), (str(float(wide)), "🙂A"), ("True", "EF")])
+
     def test_channel_conversion_and_variable_defaults(self):
         from figma_variable_parse import _parse_variables_reference
 
