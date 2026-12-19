@@ -78,10 +78,11 @@ impl OverheadStats {
         let Some(drop) = floats.windows(2).position(|pair| pair[1] < pair[0]) else {
             return Some(());
         };
-        // Stay below the merge threshold and require a strictly rising pair
-        // at the start. Descending or ambiguous run detection stays in Python.
+        // A nondecreasing prefix can start with ties. A strict increase across
+        // it rules out a descending run with a leading plateau. Keep ambiguous
+        // prefixes and sequences requiring merges on the Python path.
         if floats.len() >= 64
-            || floats[0].partial_cmp(&floats[1]) != Some(std::cmp::Ordering::Less)
+            || floats[0].partial_cmp(&floats[drop]) != Some(std::cmp::Ordering::Less)
             || floats[..=drop].iter().any(|value| value.is_nan())
         {
             return None;
@@ -167,6 +168,10 @@ mod nan_tests {
         assert_eq!(OverheadStats::float(&run["p90"]), Some(3.2));
         let inserted = summary(&[1., 5., 2., nan, 3., 4., 0.]).unwrap();
         assert_eq!(OverheadStats::float(&inserted["median"]), Some(3.));
+        let tied = summary(&[1., 1., 5., 2., nan, 3., 4., 0.]).unwrap();
+        assert_eq!(OverheadStats::float(&tied["median"]), Some(3.));
+        assert!(OverheadStats::float(&tied["p90"]).unwrap().is_nan());
+        assert!(summary(&[3., 3., 2., nan]).is_none());
         assert!(summary(&[3., 2., nan, 1.]).is_none());
         let mut large = [nan; 64];
         large[..3].copy_from_slice(&[1., 3., 2.]);
