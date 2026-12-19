@@ -89,7 +89,6 @@ impl OverheadProcess {
         }
     }
     fn measure(payload: &Value) -> Option<Value> {
-        let path = payload.get("path")?.as_str()?;
         let roots = payload
             .get("roots")?
             .as_array()?
@@ -100,9 +99,26 @@ impl OverheadProcess {
         if window.len() != 2 {
             return None;
         }
+        if let Some(paths) = payload.get("paths") {
+            let paths = paths.as_array()?;
+            if payload.get("path").is_some() || !(2..=8).contains(&paths.len()) {
+                return None;
+            }
+            let mut results = Vec::with_capacity(paths.len());
+            let mut remaining = 1024 * 1024usize;
+            for path in paths {
+                let row = Self::measure_file(path.as_str()?, &roots, window)?;
+                remaining = remaining.checked_sub(serde_json::to_vec(&row).ok()?.len())?;
+                results.push(row);
+            }
+            return Some(json!({"sessions": results}));
+        }
+        Self::measure_file(payload.get("path")?.as_str()?, &roots, window)
+    }
+    fn measure_file(path: &str, roots: &[String], window: &[Value]) -> Option<Value> {
         let bytes = Self::read(path)?;
         let text = Text::universal_newlines(&String::from_utf8_lossy(&bytes));
-        let measured = OverheadSession::measure(path, &text, &roots, window)?;
+        let measured = OverheadSession::measure(path, &text, roots, window)?;
         // Keep the private adapter's strict numeric response contract. The
         // full report alone decodes the internal infinite-latency markers.
         let hooks = measured["shared"]["hook_latency"].as_object()?;

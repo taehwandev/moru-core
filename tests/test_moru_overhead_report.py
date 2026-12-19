@@ -52,6 +52,29 @@ class OverheadReportTests(unittest.TestCase):
         ])
         return build_report(args, NOW)
 
+    def test_session_batch_validates_every_row_before_updating_counters(self):
+        from claude_transcript_overhead import SessionTally, new_shared_counters
+        from support.native_overhead import NativeOverhead
+
+        paths = ["/p/a.jsonl", "/p/b.jsonl"]
+        items = []
+        for index, path in enumerate(paths):
+            row = SessionTally(path, [], new_shared_counters()).finish()
+            delta = {"notes": {"note": 1}, "denials": {}, "hook_latency": {"hook": [index]}}
+            items.append(json.loads(json.dumps({"row": row, "shared": delta})))
+        shared = new_shared_counters()
+        for invalid in (items[:1], items[::-1], [items[0], {}]):
+            with patch.object(NativeProbe, "request", return_value={"sessions": invalid}):
+                self.assertIsNone(NativeOverhead.measure_many(paths, [], shared, (None, NOW)))
+                self.assertEqual(new_shared_counters(), shared)
+        with patch.object(NativeProbe, "request", return_value={"sessions": items}) as probe:
+            rows = NativeOverhead.measure_many(paths, [], shared, (None, NOW))
+            probe.assert_called_once_with("--overhead-probe", "session", {
+                "paths": paths, "roots": [], "window": [None, NOW.isoformat()]})
+        self.assertEqual(["a.jsonl", "b.jsonl"], [row["file"] for row in rows])
+        self.assertEqual(2, shared["notes"]["note"])
+        self.assertEqual([0, 1], shared["hook_latency"]["hook"])
+
     def test_dual_output_uses_one_request_and_rejects_partial_pairs(self):
         from moru_overhead_report import main
 
