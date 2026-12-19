@@ -45,7 +45,9 @@ class FinishCheckStepsNativeCallersTest(unittest.TestCase):
         }
         signals, missed, failures = [], [], []
         with patch.object(NativeProbe, "request", return_value=reply) as probe:
-            required = check_request_intake(route, {}, {}, {}, signals, missed, failures)
+            required = check_request_intake(route, {"classification_evidence": "clear-scoped"},
+                                            {"grill_me": True}, {}, signals, missed, failures)
+            self.assertIsNone(probe.call_args.args[2]["block_reason"])
             self.assertEqual("finish-request-intake-check", probe.call_args.args[1])
         self.assertTrue(required)
         self.assertEqual(["grill-me"], missed)
@@ -56,6 +58,20 @@ class FinishCheckStepsNativeCallersTest(unittest.TestCase):
             with patch.object(NativeProbe, "request", return_value=malformed):
                 check_request_intake(route, {}, {}, {}, signals, missed, failures)
             self.assertIn("--request-classified used without classification evidence", failures)
+
+    def test_intake_cannot_drop_required_classification_or_grill_failures(self):
+        reply = {"grill_me_required": False, "signals": [], "missed_gates": [], "failures": []}
+        for intake, classification, gate in (
+            ({}, {}, "request intake"),
+            ({"classification_evidence": "unresolved blockers"}, {}, "request intake"),
+            ({"classification_evidence": "clear-scoped"}, {"question_drill": True}, "grill-me"),
+        ):
+            signals, missed, failures = [], [], []
+            with patch.object(NativeProbe, "request", return_value=reply):
+                check_request_intake({"command": "feature", "request_classified": True},
+                                     intake, classification, {}, signals, missed, failures)
+            self.assertIn(gate, missed)
+            self.assertTrue(failures)
 
     def test_preflight_vibeguard_and_readonly_use_native_and_fall_back(self) -> None:
         failures: list[str] = []

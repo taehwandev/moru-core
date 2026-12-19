@@ -47,7 +47,11 @@ impl FinishGrillMe {
         }
         let request_classified = obj.get("request_classified")?.as_bool()?;
         let classification_evidence = obj.get("classification_evidence")?.as_str()?;
-        let block_reason = obj.get("block_reason")?.as_str()?;
+        // Resolved classified routes use Python None for an absent blocker.
+        let block_reason = match obj.get("block_reason")? {
+            Value::Null => "",
+            value => value.as_str()?,
+        };
         let clarification_required = obj.get("clarification_required")?.as_bool()?;
         let request_text = obj.get("request_text")?.as_str()?;
         let classification = obj.get("request_classification")?.as_object()?;
@@ -273,4 +277,19 @@ impl FinishGrillMe {
         }
         vec!["Grill-Me evidence must name the Grill-Me protocol, skill, or /grilling session and its output; unstructured manual blocker questions alone are not enough".into()]
     }
+}
+
+#[cfg(test)]
+#[test]
+fn resolved_classification_accepts_null_without_skipping_grill_checks() {
+    let mut input = json!({"request_classified":true,"classification_evidence":"clear-scoped",
+        "block_reason":null,"clarification_required":false,"request_text":"",
+        "request_classification":{},"gate_evidence":{}});
+    let resolved = FinishGrillMe::request_intake(&input).unwrap();
+    assert_eq!(resolved["failures"], json!([]));
+    input["request_classification"] = json!({"question_drill":true});
+    let required = FinishGrillMe::request_intake(&input).unwrap();
+    assert_eq!(required["missed_gates"], json!(["grill-me"]));
+    input["block_reason"] = json!(false);
+    assert!(FinishGrillMe::request_intake(&input).is_none());
 }

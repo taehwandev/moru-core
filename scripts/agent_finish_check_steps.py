@@ -364,6 +364,24 @@ def _current_preflight_snapshot_binding(
     return binding
 
 
+def _intake_covers_blockers(reply, missing_classification, reason, clarification, evidence):
+    expected = []
+    if missing_classification:
+        expected.append("--request-classified used without classification evidence")
+    if reason:
+        expected.append(reason)
+    if expected and ("request intake" not in reply["missed_gates"] or reply["failures"][:len(expected)] != expected):
+        return False
+    if clarification and not reply["grill_me_required"]:
+        return False
+    if reply["grill_me_required"] and not any(evidence.get(gate) for gate in GRILL_ME_EVIDENCE_GATES):
+        if "grill-me" not in reply["missed_gates"] or len(reply["failures"]) <= len(expected):
+            return False
+    failed = [row["gate"] for row in reply["signals"] if row["signal"] == "FAIL"]
+    return (len(failed) == len(reply["failures"]) and list(dict.fromkeys(failed)) == reply["missed_gates"]
+            and all(reply["failures"]))
+
+
 def check_request_intake(
     route: dict[str, Any],
     request_intake: dict[str, Any],
@@ -414,6 +432,10 @@ def check_request_intake(
         )
         and all(isinstance(item, str) for item in native["missed_gates"])
         and all(isinstance(item, str) for item in native["failures"])
+        and _intake_covers_blockers(
+            native, request_classified and not classification_evidence, block_reason,
+            clarification_required or _classification_requires_grill_me(request_classification), gate_evidence,
+        )
     ):
         gate_signals.extend(native["signals"])
         for gate_name in native["missed_gates"]:
