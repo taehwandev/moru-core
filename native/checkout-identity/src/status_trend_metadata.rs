@@ -2,10 +2,11 @@
 //! Allowed imports: Python text and UTC helpers, SHA-256, JSON.
 //! Forbidden imports: filesystem, database, network and provider clients.
 //! Callers/tests: status trend completion probe and observability report tests.
-use super::{status_trend_route::route_token, status_trend_stamp::utc};
-use crate::{discovery_fs::DiscoveryFs, python_text::PythonText, text::Text};
-use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use crate::python_text::PythonText;
+use serde_json::Value;
+
+#[path = "status_trend_normalized_runs.rs"]
+pub(super) mod normalized_runs;
 
 // Python's "value or fallback" applied to projected scalar JSON.
 fn present(value: &Value) -> Option<&Value> {
@@ -82,72 +83,7 @@ fn generation(value: Option<&Value>) -> Option<i64> {
 
 pub(super) fn project(sources: &Value) -> Option<Value> {
     let mut runs = Vec::new();
-    for source in sources.get("runs")?.as_array()? {
-        let [name, reg, preflight, docs, gates] = source.as_array()?.as_slice() else {
-            return None;
-        };
-        let started = present(&reg["started_at"]).or_else(|| present(&preflight["timestamp"]));
-        let started = utc(&scalar(started, "")?)?;
-        if started.is_empty() {
-            continue;
-        }
-        let name = name.as_str()?;
-        let session = &preflight["runtime_session"];
-        let mut runtime =
-            DiscoveryFs::lower(Text::py_strip(&scalar(present(&session["runtime"]), "")?))?;
-        if runtime == "agy" {
-            runtime = "antigravity".into();
-        }
-        let sid_raw = scalar(present(&session["session_id"]), "")?;
-        let sid = Text::py_strip(&sid_raw);
-        let spill = match runtime.as_str() {
-            "" => String::new(),
-            "codex" | "antigravity" if !sid.is_empty() => {
-                let digest = format!("{:x}", Sha256::digest(sid.as_bytes()));
-                format!("run_{}", &digest[..24])
-            }
-            _ => sid.to_owned(),
-        };
-        let work = &preflight["work"];
-        let resume = generation(
-            present(&reg["resume_generation"]).or_else(|| present(&session["resume_generation"])),
-        )?;
-        let previous = scalar(present(&work["previous_action"]), "")?;
-        let continuation = resume > 0 || !Text::py_strip(&previous).is_empty();
-        let route = &preflight["route"];
-        let argv = &preflight["route_command"]["command"];
-        let mut candidates = vec![
-            &reg["command"],
-            &route["command"],
-            &route["workflow_command"],
-        ];
-        if argv.get(2).and_then(Value::as_str) == Some("route") {
-            if let Some(word) = argv.get(3) {
-                candidates.push(word);
-            }
-        }
-        let route = candidates
-            .into_iter()
-            .filter_map(Value::as_str)
-            .find_map(route_token)
-            .unwrap_or("unknown");
-        let state = scalar(present(&reg["state"]), "unknown")?;
-        let settled = if matches!(state.as_str(), "completed" | "cancelled") {
-            utc(&scalar(present(&reg["updated_at"]), "")?)?
-        } else {
-            String::new()
-        };
-        let model = scalar(present(&session["model"]), "")?;
-        let effort = scalar(present(&session["reasoning_effort"]), "")?;
-        runs.push(json!({
-            "run_id": name, "work_id": scalar(present(&work["id"]), name)?,
-            "runtime": runtime, "session_id": sid, "spill_run_id": spill,
-            "stamped_model": Text::py_strip(&model), "stamped_effort": DiscoveryFs::lower(Text::py_strip(&effort))?,
-            "route": route, "state": state, "same_work_mode": if continuation {"continuation"} else {"fresh"},
-            "resume_generation": resume, "required_docs_count": docs.as_u64()?, "reused_gate_count": gates.as_u64()?,
-            "started_at": started, "settled_at": settled,
-        }));
-    }
+    normalized_runs::append_runs(sources, &mut runs, usize::MAX)?;
     Some(Value::Object(serde_json::Map::from_iter([(
         "runs".into(),
         Value::Array(runs),
@@ -156,7 +92,21 @@ pub(super) fn project(sources: &Value) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{generation, json};
+    use super::{generation, normalized_runs as bounded};
+    use serde_json::json;
+
+    #[test]
+    fn report_limit_counts_only_normalized_rows_across_projects() {
+        let source = json!({"runs":[["skip", {}, {}, 0, 0],
+            ["keep", {"started_at":"2026-01-01T00:00:00Z"}, {}, 1, 0]]});
+        let mut rows = vec![json!("previous")];
+        bounded::append_runs(&source, &mut rows, 2).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1], super::project(&source).unwrap()["runs"][0]);
+        assert!(bounded::append_runs(&source, &mut rows, 2).is_none());
+        assert_eq!(rows.len(), 2);
+        assert!(bounded::append_runs(&json!({"runs":[[]]}), &mut rows, 3).is_none());
+    }
 
     #[test]
     fn resume_values_preserve_continuation_decisions() {

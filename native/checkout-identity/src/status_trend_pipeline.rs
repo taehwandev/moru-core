@@ -102,12 +102,7 @@ pub(crate) fn report(
         }
         let state = project.join(".moru");
         let sources = status_trend_run_files::read(&json!({"state_dir": state.to_str()?}))?;
-        let mut result = status_trend_metadata::project(&sources)?;
-        let rows = result.get_mut("runs")?.as_array_mut()?;
-        if runs.len().checked_add(rows.len())? > 32768 {
-            return None;
-        }
-        runs.append(rows);
+        status_trend_metadata::normalized_runs::append_runs(&sources, &mut runs, 32768)?;
     }
     let ids = |key: &str| {
         runs.iter()
