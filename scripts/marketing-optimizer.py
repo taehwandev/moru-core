@@ -95,18 +95,29 @@ def _stage_diagnosis(counts: List[int], thresholds: List[float], stage: Optional
     return ("healthy_funnel", "Stage conversion ratios meet archetype benchmarks; scale traffic on winning keywords.")
 
 
-def _funnel_stages(measurements: List[Tuple[List[int], List[float]]]) -> List[Optional[int]]:
+def _funnel_stages(measurements: List[Tuple[List[int], List[float]]], wins: List[int],
+                   draws: int, minimum: Optional[float]) -> Tuple[List[Optional[int]], Optional[List[float]]]:
     if (0 < len(measurements) <= 512 and NativeProbe.available()
             and all(abs(count) <= 2**53 for counts, _ in measurements for count in counts)):
         counts, thresholds = zip(*measurements)
-        reply = NativeProbe.request("--completion-probe", "marketing-funnel-stage", {
-            "counts": list(counts), "thresholds": list(thresholds),
-        })
-        stages = reply.get("stages") if reply is not None and set(reply) == {"stages"} else None
+        payload = {"counts": list(counts), "thresholds": list(thresholds)}
+        if (type(minimum) is float and 0 <= minimum <= 1 and len(wins) > 1
+                and type(draws) is int and 0 < draws <= 2**53):
+            payload["allocation"] = [wins, draws, repr(minimum)]
+        reply = NativeProbe.request("--completion-probe", "marketing-funnel-stage", payload)
+        keys = {"stages", "weights"} if "allocation" in payload else {"stages"}
+        stages = reply.get("stages") if type(reply) is dict and set(reply) == keys else None
         if (type(stages) is list and len(stages) == len(measurements)
                 and all(type(stage) is int and 0 <= stage <= 3 for stage in stages)):
-            return stages
-    return [None] * len(measurements)
+            if "allocation" not in payload:
+                return stages, None
+            weights = reply["weights"]
+            floor = min(minimum, 1.0 / len(wins))
+            if (type(weights) is list and len(weights) == len(wins)
+                    and all(type(w) is float and w >= floor and w >= n / draws
+                            and w in (floor, n / draws) for w, n in zip(weights, wins))):
+                return stages, weights
+    return [None] * len(measurements), None
 
 
 def compute_thompson_allocation(
@@ -151,20 +162,22 @@ def compute_thompson_allocation(
                    for idx, (a, b) in enumerate(parameters)]
         wins[max(sampled, key=lambda pair: pair[0])[1]] += 1
 
-    raw_shares = [w / float(draws) for w in wins]
     if explore is None:
         explore = any(int(v.get(trial_key, 0)) < 100 for v in variants) and len(variants) > 1
+    measured = [_funnel_measurement(row, str(row.get("archetype") or archetype)) for row in variants]
+    stages, adjusted = _funnel_stages(measured, wins, draws, min_explore_floor if explore else None)
     if explore:
-        floor = min(min_explore_floor, 1.0 / len(variants))
-        adjusted = [max(floor, s) for s in raw_shares]
+        if adjusted is None:
+            floor = min(min_explore_floor, 1.0 / len(variants))
+            adjusted = [max(floor, w / float(draws)) for w in wins]
+        # Python owns seeded random draws, version-specific summation and rounding.
         total = sum(adjusted)
         shares = [round(s / total, 4) for s in adjusted]
     else:
-        shares = [round(s, 4) for s in raw_shares]
+        shares = [round(w / float(draws), 4) for w in wins]
 
     enriched: List[Dict[str, Any]] = []
-    measured = [_funnel_measurement(row, str(row.get("archetype") or archetype)) for row in variants]
-    for row, share, (counts, thresholds), stage in zip(variants, shares, measured, _funnel_stages(measured)):
+    for row, share, (counts, thresholds), stage in zip(variants, shares, measured, stages):
         views, engaged, activated, connected = counts
         paid = int(row.get("paid_converted", 0))
         code, advice = _stage_diagnosis(counts, thresholds, stage)

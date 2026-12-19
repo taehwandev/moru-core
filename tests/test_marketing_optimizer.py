@@ -253,6 +253,22 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                   patch.object(self.mod.NativeProbe, "request", side_effect=[{"beta": beta, "explore": True}, None])):
                 self.assertEqual(allocate(), expected)
 
+    def test_exploration_weights_share_the_stage_request_and_keep_python_rounding(self):
+        variants = [{"landing_view": 1}, {"landing_view": 200, "activation_click": 200}]
+        def allocate():
+            return self.mod.compute_thompson_allocation(variants, draws=10, min_explore_floor=0.9)
+        with patch.object(self.mod.NativeProbe, "available", return_value=False):
+            expected = allocate()
+        self.assertEqual([v["thompson_traffic_share"] for v in expected], [0.3333, 0.6667])
+        for weights in ([0.5, 1.0], [0.9, 1.0], [0.5, True], [], None):
+            replies = [{"beta": [[1, 2], [201, 1]], "explore": True},
+                       {"stages": [0, 0], "weights": weights}]
+            with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                  patch.object(self.mod.NativeProbe, "request", side_effect=replies) as probe):
+                self.assertEqual(allocate(), expected)
+                self.assertEqual(probe.call_count, 2)
+                self.assertEqual(probe.call_args.args[-1]["allocation"], [[0, 10], 10, "0.9"])
+
     def test_exploration_boundary_and_legacy_fallback(self):
         for views in (99, 100):
             variants = [{"landing_view": views}, {"landing_view": 200, "activation_click": 200}]

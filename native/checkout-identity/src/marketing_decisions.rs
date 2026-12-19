@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let expected_keys = match (operation, payload.get("version")) {
+        ("marketing-funnel-stage", None) if payload.get("allocation").is_some() => 3,
         ("marketing-copy-claims", Some(version)) if version == 3 || version == 4 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
@@ -167,6 +168,9 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
     let counts = payload.get("counts")?.as_array()?;
     let thresholds = payload.get("thresholds")?.as_array()?;
     if !counts.first()?.is_array() {
+        if payload.get("allocation").is_some() {
+            return None;
+        }
         return Some(json!({"stage": funnel_stage(&payload["counts"], &payload["thresholds"])?}));
     }
     if counts.len() > 512 || counts.len() != thresholds.len() {
@@ -177,6 +181,38 @@ fn funnel_stage_projection(payload: &Value) -> Option<Value> {
         .zip(thresholds)
         .map(|(row, floors)| funnel_stage(row, floors))
         .collect::<Option<Vec<_>>>()?;
+    if let Some(allocation) = payload.get("allocation") {
+        let [wins, draws, minimum] = allocation.as_array()?.as_slice() else {
+            return None;
+        };
+        let draws = draws.as_u64()?;
+        let wins = wins.as_array()?;
+        let minimum = minimum.as_str()?;
+        if !(1..=1 << 53).contains(&draws)
+            || wins.len() != stages.len()
+            || wins.len() < 2
+            || minimum.len() > 32
+        {
+            return None;
+        }
+        // Parse the caller's exact shortest representation, not a rounded percentage.
+        let minimum: f64 = minimum.parse().ok()?;
+        if !(0.0..=1.0).contains(&minimum) {
+            return None;
+        }
+        let floor = minimum.min(1.0 / wins.len() as f64);
+        let mut remaining = draws;
+        let mut weights = Vec::with_capacity(wins.len());
+        for win in wins {
+            let count = win.as_u64()?;
+            remaining = remaining.checked_sub(count)?;
+            weights.push(floor.max(count as f64 / draws as f64));
+        }
+        if remaining != 0 {
+            return None;
+        }
+        return Some(json!({"stages": stages, "weights":weights}));
+    }
     Some(json!({"stages": stages}))
 }
 
@@ -343,6 +379,25 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exploration_caps_the_minimum_and_accounts_for_every_draw() {
+        let mut payload = json!({"counts":[[1,0,0,0],[200,200,200,200]],
+            "thresholds":[[0.2,0.3,0.5],[0.2,0.3,0.5]],"allocation":[[0,10],10,"0.9"]});
+        assert_eq!(
+            probe("marketing-funnel-stage", &payload),
+            Some(json!({"stages":[0,3],"weights":[0.5,1.0]}))
+        );
+        for invalid in [
+            json!([[1, 10], 10, "0.1"]),
+            json!([[0, 9], 10, "0.1"]),
+            json!([[10], 10, "0.1"]),
+            json!([[0, 10], 10, "NaN"]),
+        ] {
+            payload["allocation"] = invalid;
+            assert_eq!(probe("marketing-funnel-stage", &payload), None);
+        }
+    }
 
     #[test]
     fn exploration_requires_multiple_variants_and_an_under_sampled_row() {
