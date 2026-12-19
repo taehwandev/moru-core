@@ -5,6 +5,9 @@
 //! verification: fragments, title separators, Unicode trim and ASCII URI schemes.
 use serde_json::{json, Value};
 
+#[path = "workflow_markdown_link_group.rs"]
+pub(super) mod group;
+
 pub(crate) fn validate(input: &Value) -> Option<Value> {
     let groups = input.get("links")?.as_array()?;
     if input.as_object()?.len() != 1 || groups.len() > 16 {
@@ -14,20 +17,7 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
         .iter()
         .map(|group| {
             let links = group.as_array()?;
-            if links.len() > 256 {
-                return None;
-            }
-            let mut size = 0;
-            let mut targets = Vec::new();
-            for link in links {
-                let link = link.as_str()?;
-                size += link.chars().take(8193).count();
-                if size > 8192 {
-                    return None;
-                }
-                targets.push(local_target(link));
-            }
-            Some(targets)
+            group::project(links.iter().map(Value::as_str), |_, target| target)
         })
         .collect::<Option<Vec<_>>>()?;
     Some(json!({"rows": rows}))
@@ -61,6 +51,13 @@ fn has_scheme(target: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_budget_is_per_document_and_never_truncates() {
+        let full = "한".repeat(8192);
+        assert!(validate(&json!({"links":[[full],[full]]})).is_some());
+        assert!(validate(&json!({"links":[[full,"a"]]})).is_none());
+    }
 
     #[test]
     fn keeps_link_order_and_distinguishes_uri_schemes_from_paths() {

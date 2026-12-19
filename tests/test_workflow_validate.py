@@ -450,7 +450,7 @@ class DocValidationTransportTests(unittest.TestCase):
 
     def test_validate_checks_local_markdown_targets_and_preserves_raw_diagnostics(self):
         path = ROOT / "docs" / "fixture.md"
-        links = ["native-runtime-migration.md#fragment", "#anchor", "https://example.invalid",
+        links = ["native-runtime-migration.md#fragment", "#anchor", "https://example.invalid", "git+ssh://host",
                  "<missing-link.md> title"]
         markdown = (
             "---\nkeyflow_id: fixture\nstatus: stable\ntype: guide\n---\n"
@@ -467,7 +467,7 @@ class DocValidationTransportTests(unittest.TestCase):
                     calls.append((protocol, payload))
                     if mode == "deferred":
                         return None
-                    rows = [["native-runtime-migration.md", None, None, "missing-link.md"]]
+                    rows = [["native-runtime-migration.md", None, None, None, "missing-link.md"]]
                     if mode == "malformed":
                         rows = [[None]]
                     output = json.dumps({"schema_version": 1, "result": {"rows": rows}}).encode()

@@ -127,12 +127,9 @@ fn links(mut text: &str) -> Option<Vec<Value>> {
             text = rest;
         }
     }
-    if links.is_empty() {
-        return Some(Vec::new());
-    }
-    let targets = markdown_local_targets::validate(&json!({"links":[links]}))?;
-    let pairs = links.iter().zip(targets["rows"][0].as_array()?);
-    Some(pairs.map(|(raw, target)| json!([raw, target])).collect())
+    markdown_local_targets::group::project(links.into_iter().map(Some), |raw, target| {
+        json!([raw, target])
+    })
 }
 
 #[cfg(test)]
