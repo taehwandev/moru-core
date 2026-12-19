@@ -12,6 +12,14 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
 };
 
+fn blueprint_children(value: &Value) -> Option<&[Value]> {
+    // Python iterates characters or mapping keys, which cannot be node dictionaries.
+    if value.as_str().is_some() || value.is_object() {
+        return Some(&[]);
+    }
+    Some(value.as_array()?.as_slice())
+}
+
 fn collect_instances<'a>(
     node: &'a Value,
     included: Option<&HashSet<&str>>,
@@ -39,7 +47,7 @@ fn collect_instances<'a>(
         }
     }
     if PythonJson::truthy(&node["children"]) {
-        for child in node["children"].as_array()? {
+        for child in blueprint_children(&node["children"])? {
             collect_instances(child, included, seen, instances, depth + 1)?;
         }
     }
@@ -55,7 +63,7 @@ fn descendant_count(root: &Value, included: Option<&HashSet<&str>>) -> Option<us
         }
         count += 1;
         if PythonJson::truthy(&node["children"]) {
-            for child in node["children"].as_array()? {
+            for child in blueprint_children(&node["children"])? {
                 if !child.is_object() {
                     continue;
                 }
@@ -146,7 +154,7 @@ fn emit_structure(
     }
     out.push(Value::Object(item));
     if !nested && PythonJson::truthy(&node["children"]) {
-        for child in node["children"].as_array()? {
+        for child in blueprint_children(&node["children"])? {
             if child.is_object() {
                 emit_structure(child, depth + 1, max_nodes, included, dedup, out)?;
             }
@@ -204,7 +212,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         }
         let mut structure = Vec::new();
         if PythonJson::truthy(&representative["children"]) {
-            for child in representative["children"].as_array()? {
+            for child in blueprint_children(&representative["children"])? {
                 if child.is_object() {
                     emit_structure(
                         child,

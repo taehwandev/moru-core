@@ -77,3 +77,20 @@ fn component_blueprints_respect_included_filter_max_nodes_and_non_ascii_defer() 
     });
     assert!(summarize(&non_ascii.to_string()).is_none());
 }
+
+#[test]
+fn blueprint_children_ignore_mapping_keys_and_characters_only() {
+    let mut input = json!({
+        "documents": {"a": {"id":"1:1","type":"INSTANCE","componentId":"2:1",
+            "children":[{"id":"1:2","type":"FRAME","children":[]}] }},
+        "components": [], "max_nodes": 80, "included": null, "asset_dedup_by_id": null
+    });
+    let expected = summarize(&input.to_string()).unwrap();
+    assert_ne!(expected["rows_json"], "[]");
+    for children in [json!("abc"), json!({"nested":{"type":"TEXT"}})] {
+        input["documents"]["a"]["children"][0]["children"] = children;
+        assert_eq!(summarize(&input.to_string()).unwrap(), expected);
+    }
+    input["documents"]["a"]["children"][0]["children"] = json!(1);
+    assert!(summarize(&input.to_string()).is_none());
+}
