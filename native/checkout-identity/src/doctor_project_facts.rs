@@ -7,7 +7,7 @@ use super::{
     doctor_memory::DoctorMemory, doctor_permission_count::DoctorPermissionCount,
     doctor_project::DoctorProject,
 };
-use crate::status_process::StatusProcess;
+use crate::{cards_process::CardsProcess, cards_store::CardStore, status_process::StatusProcess};
 use serde_json::{json, Value};
 
 pub(super) struct DoctorProjectFacts;
@@ -16,7 +16,8 @@ impl DoctorProjectFacts {
     pub(super) fn checks(payload: &Value) -> Option<Value> {
         let memory = payload.get("memory")?;
         let statuses = memory.get("statuses")?.as_array()?;
-        if payload.as_object()?.len() != 2
+        let repo = payload.get("repo");
+        if payload.as_object()?.len() != 2 + usize::from(repo.is_some())
             || !payload.get("project")?.is_string()
             || memory.as_object()?.len() != 4
             || !memory.get("path")?.is_string()
@@ -29,7 +30,26 @@ impl DoctorProjectFacts {
         // A missing status lock or unsupported memory record declines only its own read.
         let facts = Self::collect(payload);
         let memory = DoctorMemory::summarize(memory);
-        Some(json!({"facts": facts, "memory": memory}))
+        let mut result = json!({"facts": facts, "memory": memory});
+        if let Some(key) = repo {
+            result["open_cards"] = json!(Self::open_cards(key.as_str()?));
+        }
+        Some(result)
+    }
+
+    fn open_cards(repo: &str) -> Option<u64> {
+        if repo.len() != 24
+            || !repo
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        let database = CardsProcess::state_home()?.join("work-cards/cards.sqlite3");
+        match CardStore::open(&database)? {
+            Some(store) => store.count_open(repo),
+            None => Some(0),
+        }
     }
 
     pub(super) fn collect(payload: &Value) -> Option<Value> {

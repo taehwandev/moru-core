@@ -83,11 +83,13 @@ class DoctorChecksTests(unittest.TestCase):
             mock.patch.object(doctor.NativeProbe, "request", side_effect=request),
             mock.patch.object(doctor.NativeProbe, "available", return_value=True),
             mock.patch.object(doctor, "project_memory_store", return_value=self.directory),
-            mock.patch.object(doctor.NativeCards, "count_open", return_value=3),
+            mock.patch.object(doctor.NativeCards, "count_open", return_value=3) as cards,
+            mock.patch.object(doctor, "repository_key", return_value="a" * 24),
             mock.patch.object(doctor.locale, "getpreferredencoding", return_value=encoding),
             mock.patch.object(doctor, "stable_launcher_issue", return_value=""),
             mock.patch.object(doctor, "date") as clock,
         ):
+            self.cards = cards
             clock.today.side_effect = [self.today, *([tomorrow or self.today] * 4)]
             return doctor.inspect_project_health(self.project)
 
@@ -95,7 +97,7 @@ class DoctorChecksTests(unittest.TestCase):
         report = self.inspect()
         self.assertEqual(["doctor-project-checks", "doctor-report"], [name for name, _ in self.calls])
         self.assertEqual({
-            "project": str(self.project),
+            "project": str(self.project), "repo": "a" * 24,
             "memory": {"path": str(self.directory), "today": self.today.isoformat(),
                        "unicode": doctor.unicodedata.unidata_version, "statuses": sorted(doctor.RECALLABLE_STATUSES)},
         }, self.calls[0][1])
@@ -104,6 +106,14 @@ class DoctorChecksTests(unittest.TestCase):
         self.assertEqual(2, report["state"]["active_runs"])
         self.assertEqual(3, report["state"]["open_work_cards"])
         self.assertEqual(self.memory, report["state"]["project_memory"])
+
+    def test_card_count_is_independently_validated(self):
+        for value in (0, 3, None, True, -1, "4"):
+            with self.subTest(value=value):
+                self.replies["doctor-project-checks"]["open_cards"] = value
+                valid = type(value) is int and value >= 0
+                self.assertEqual(value if valid else 3, self.inspect()["state"]["open_work_cards"])
+                self.assertEqual(0 if valid else 1, self.cards.call_count)
 
     def test_unsupported_batch_keeps_individual_probes(self):
         self.replies = {"doctor-project-facts": self.facts, "doctor-memory": self.memory}

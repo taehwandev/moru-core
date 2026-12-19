@@ -27,6 +27,7 @@ from agent_project_memory import store_dir as project_memory_store
 from agent_project_memory_consolidate import findings as project_memory_findings
 from agent_work_cards import list_cards
 from support.global_state import global_state_dir, project_state_dir_target
+from agent_repository_key import repository_key
 from support.native_cards import NativeCards
 from support.native_probe_transport import NativeProbe
 from support.project_type_detection import detect_project_permissions
@@ -122,6 +123,7 @@ class _DoctorChecks(NamedTuple):
     facts: dict | None
     memory: dict | None
     today: date
+    open_cards: int | None = None
 
 
 def _memory_request(project: Path, today: date) -> dict[str, Any]:
@@ -139,9 +141,16 @@ def _doctor_checks(project: Path) -> _DoctorChecks | None:
         memory = _memory_request(project, today)
     except (OSError, ValueError):
         return None
-    native = NativeProbe.request("--completion-probe", "doctor-project-checks", {
-        "project": str(project), "memory": memory,
-    })
+    payload = {"project": str(project), "memory": memory}
+    try:
+        payload["repo"] = repository_key(project)
+    except (OSError, ValueError, RuntimeError):
+        pass
+    native = NativeProbe.request("--completion-probe", "doctor-project-checks", payload)
+    if isinstance(native, dict) and set(native) == {"facts", "memory", "open_cards"}:
+        count = native["open_cards"]
+        return _DoctorChecks(native["facts"], native["memory"], today,
+                             count if type(count) is int and count >= 0 else None)
     if isinstance(native, dict) and set(native) == {"facts", "memory"}:
         return _DoctorChecks(native["facts"], native["memory"], today)
     return None
@@ -170,7 +179,9 @@ def _project_health_report(
     state_dir = project_state_dir_target(resolved)
     checks = _doctor_checks(resolved)
     (stacks, has_agents, has_managed_block), permission_count, active_runs = _project_facts(resolved, checks)
-    open_cards = NativeCards.count_open(resolved)
+    open_cards = checks.open_cards if checks else None
+    if open_cards is None:
+        open_cards = NativeCards.count_open(resolved)
     if open_cards is None:
         open_cards = len(list_cards(resolved, include_settled=False))
     memory_stats = _project_memory_stats(resolved, checks)
