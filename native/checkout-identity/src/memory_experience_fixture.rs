@@ -54,7 +54,7 @@ impl ExperienceFixture {
     }
 
     pub(super) fn load(path: &OsStr, digit_limit: usize) -> Option<Result<Value, String>> {
-        let fixture = Self::decode(path, digit_limit, false)?.ok()?;
+        let (fixture, _) = Self::decode(path, digit_limit, false)?.ok()?;
         Some(Self::validate(&fixture).map(|()| fixture))
     }
 
@@ -62,7 +62,7 @@ impl ExperienceFixture {
         path: &OsStr,
         digit_limit: usize,
         diagnostics: bool,
-    ) -> Option<Result<Value, String>> {
+    ) -> Option<Result<(Value, Vec<u8>), String>> {
         let bytes = match PythonInputFile::read(path, MAX_FIXTURE_BYTES, false)? {
             FileRead::Bytes(bytes) => bytes,
             FileRead::Error(error) if diagnostics && path.to_str()?.is_ascii() => {
@@ -78,7 +78,7 @@ impl ExperienceFixture {
         let text = Text::universal_newlines(decoded);
         let digit_limit = Some(digit_limit);
         match PythonJson::parse_with_diagnostic(&text, digit_limit, Some(false)) {
-            Ok(Some(decoded)) => wire_value(&decoded).map(Ok),
+            Ok(Some(decoded)) => wire_value(&decoded).map(|fixture| Ok((fixture, bytes))),
             Err(InputDiagnostic::Syntax(error)) if diagnostics => {
                 // The launcher cannot assume the consumer's JSON diagnostic profile.
                 match PythonJson::parse_with_diagnostic(&text, digit_limit, Some(true)) {
