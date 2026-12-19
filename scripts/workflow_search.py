@@ -253,7 +253,7 @@ def _legacy_search_rows(root, doc_boosts):
             "description": index_desc,
             "score": doc_boosts.get(rel, 0),
         }
-        yield item, (index_desc.lower(), title.lower(), headings.lower(), body.lower())
+        yield item, (index_desc, title, headings, body)
 
 
 def _offline_fields(root):
@@ -369,7 +369,11 @@ def _score_offline_batch(batch, raw_terms, expanded_terms, native):
     scores = None
     if native:
         response = NativeProbe.request("--workflow-query-probe", "score-offline", {
-            "rows": [(item["score"], fields) for item, fields in batch],
+            # Older probes decline tagged fields instead of scoring mixed case.
+            "rows": [
+                (item["score"], [{"ascii": f} if f.isascii() else f.lower() for f in fields])
+                for item, fields in batch
+            ],
             "raw": [raw_terms, RAW_TERM_WEIGHT],
             "expanded": [expanded_terms, EXPANDED_TERM_WEIGHT],
         })
@@ -379,6 +383,7 @@ def _score_offline_batch(batch, raw_terms, expanded_terms, native):
                 scores = values
     for index, (item, fields) in enumerate(batch):
         if scores is None:
+            fields = tuple(field.lower() for field in fields)
             item["score"] += _score_terms(raw_terms, RAW_TERM_WEIGHT, *fields)
             item["score"] += _score_terms(expanded_terms, EXPANDED_TERM_WEIGHT, *fields)
         else:

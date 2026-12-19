@@ -33,6 +33,18 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_ascii_score_transport_and_declined_batch(self):
+        import workflow_search as search
+
+        expected = -1 + 7 * search.RAW_TERM_WEIGHT + 2 * search.EXPANDED_TERM_WEIGHT
+        for reply in (None, {"scores": [False]}, {"scores": [expected]}):
+            with patch.object(search.NativeProbe, "request", return_value=reply) as probe:
+                batch = [({"score": -1}, ("ABC", "abc", "İ", ""))]
+                rows = list(search._score_offline_batch(batch, ["abc"], ["i"], True))
+                self.assertEqual(rows, [{"score": expected}])
+                self.assertEqual(probe.call_args.args[2]["rows"][0][1],
+                                 [{"ascii": "ABC"}, {"ascii": "abc"}, "İ".lower(), {"ascii": ""}])
+
     def test_signed_limit_preserves_duplicate_order_on_invalid_selection(self):
         import workflow_search as search
 

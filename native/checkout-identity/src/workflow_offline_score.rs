@@ -4,6 +4,15 @@
 //! callers/tests: WorkflowQueryProcess; test_workflow_query_text.
 //! verification: weighted field presence, signed boosts and compatibility.
 use serde_json::Value;
+use std::borrow::Cow;
+
+fn normalized(field: &Value) -> Option<Cow<'_, str>> {
+    if let Some(text) = field.as_str() {
+        return Some(Cow::Borrowed(text));
+    }
+    let raw = field.get("ascii")?.as_str()?;
+    (field.as_object()?.len() == 1 && raw.is_ascii()).then(|| Cow::Owned(raw.to_ascii_lowercase()))
+}
 
 pub(crate) struct OfflineScore;
 
@@ -22,17 +31,17 @@ impl OfflineScore {
                     return None;
                 };
                 let fields = [
-                    (description.as_str()?, 4),
-                    (title.as_str()?, 3),
-                    (headings.as_str()?, 2),
-                    (body.as_str()?, 1),
+                    (normalized(description)?, 4),
+                    (normalized(title)?, 3),
+                    (normalized(headings)?, 2),
+                    (normalized(body)?, 1),
                 ];
                 let mut score = boost.as_i64()?;
                 for (terms, weight) in &groups {
                     for term in terms {
-                        for (field, points) in fields {
+                        for (field, points) in &fields {
                             if field.contains(*term) {
-                                score = score.checked_add(weight.checked_mul(points)?)?;
+                                score = score.checked_add(weight.checked_mul(*points)?)?;
                             }
                         }
                     }
@@ -53,4 +62,15 @@ fn terms<'a>(payload: &'a Value, key: &str) -> Option<(Vec<&'a str>, i64)> {
         .map(Value::as_str)
         .collect::<Option<_>>()?;
     Some((words, weight.as_i64()?))
+}
+
+#[test]
+fn ascii_fields_and_prepared_unicode() {
+    let mut input = serde_json::json!({
+        "rows": [[-1, [{"ascii":"ABC"}, "abc", "한", ""]]],
+        "raw": [["abc"], 2], "expanded": [["한"], 1]
+    });
+    assert_eq!(OfflineScore::batch(&input), Some(vec![15]));
+    input["rows"][0][1][0]["ascii"] = serde_json::json!("İ");
+    assert_eq!(OfflineScore::batch(&input), None);
 }
