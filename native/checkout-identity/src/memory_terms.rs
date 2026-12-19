@@ -162,15 +162,20 @@ impl MemoryTerms {
         words.intersection(&query.0).count() + 12 * matches + 8 * (module_matches + word_only)
     }
     fn word(c: char) -> bool {
+        if c.is_ascii() {
+            return c.is_ascii_alphanumeric() || c == '_';
+        }
         let cp = c as u32;
         WORD_RANGES
             .get(WORD_RANGES.partition_point(|(_, end)| *end < cp))
             .is_some_and(|(start, _)| *start <= cp)
     }
     fn fold(text: &str) -> String {
-        let mut output = String::new();
+        let mut output = String::with_capacity(text.len());
         for c in text.chars() {
-            if let Ok(i) = CASE_FOLDS.binary_search_by_key(&(c as u32), |(cp, _)| *cp) {
+            if c.is_ascii() {
+                output.push(c.to_ascii_lowercase());
+            } else if let Ok(i) = CASE_FOLDS.binary_search_by_key(&(c as u32), |(cp, _)| *cp) {
                 output.push_str(CASE_FOLDS[i].1);
             } else {
                 output.push(c);

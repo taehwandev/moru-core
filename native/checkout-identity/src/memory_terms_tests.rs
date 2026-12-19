@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn ascii_matches_generated_tables_without_changing_mixed_text() {
+    for cp in 0u32..128 {
+        let c = char::from_u32(cp).unwrap();
+        let word = WORD_RANGES.iter().any(|&(a, b)| a <= cp && cp <= b);
+        assert_eq!(MemoryTerms::word(c), word);
+        let text = c.to_string();
+        let expected = CASE_FOLDS
+            .iter()
+            .find(|pair| pair.0 == cp)
+            .map_or(text.as_str(), |pair| pair.1);
+        assert_eq!(MemoryTerms::fold(&text), expected);
+    }
+    assert_eq!(MemoryTerms::fold("A한ßİΣ_9-Z"), "a한ssi\u{307}σ_9-z");
+    assert!(!MemoryTerms::word('-'));
+    assert!(!MemoryTerms::word('\u{301}'));
+}
+
+#[test]
 fn only_two_parents_and_the_stem_contribute_separate_words() {
     let (words, paths, modules) = MemoryTerms::terms("lead distant/alpha/./beta/Retry_queue.rs 끝");
     assert!(paths.contains("distant/alpha/./beta/retry_queue.rs"));
