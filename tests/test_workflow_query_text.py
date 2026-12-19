@@ -53,12 +53,16 @@ class WorkflowOfflineFileTests(unittest.TestCase):
         )]
         for selected in ([[3, []], [1, ["tag", "tag"]]], [[True, []]], [[5, []]], None):
             with patch.object(search, "_scored_offline_rows", return_value=rows), patch.object(
-                search, "facet_docs", return_value={"a"},
-            ), patch.object(search.NativeProbe, "available", return_value=True), patch.object(
+                search, "facet_docs", return_value={"other"},
+            ), patch.dict(search.CONCERNS, {"tag": ["a", "other"]}), patch.object(
+                search.NativeProbe, "available", return_value=True,
+            ), patch.object(
                 search.NativeProbe, "request", return_value={"selected": selected},
             ) as request:
                 result = search._legacy_search_docs(Path("."), [], [], ["tag", "tag"], {}, -2)
                 self.assertEqual(request.call_args.args[2]["limit"], -2)
+                self.assertEqual(request.call_args.args[2]["facet_groups"],
+                                 [("tag", ["other"], ["a", "other"])] * 2)
                 self.assertEqual([(r["ordinal"], r["matched_facets"]) for r in result],
                                  [(3, []), (1, ["tag", "tag"])])
 
