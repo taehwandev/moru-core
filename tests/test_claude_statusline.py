@@ -14,6 +14,25 @@ import unittest
 from pathlib import Path
 
 class ExplicitEncodingTests(unittest.TestCase):
+    def test_standalone_help_and_errors(self):
+        for script in ("agy_statusline.py", "claude_statusline.py"):
+            usage = f"usage: {script} [-h] [--chain CHAIN]\n"
+            for flag, error in (("--he", ""), ("--cha", "argument --chain: expected one argument"),
+                                ("--invalid", "unrecognized arguments: --invalid")):
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts" / script), flag],
+                    input=b'{"model":"must-not-print"}', capture_output=True, timeout=10,
+                    env={"COLUMNS": "80", "LC_ALL": "C", "NO_COLOR": "1"},
+                )
+                if error:
+                    self.assertEqual((2, b"", (usage + f"{script}: error: {error}\n").encode()),
+                                     (result.returncode, result.stdout, result.stderr))
+                else:
+                    self.assertEqual((0, b""), (result.returncode, result.stderr))
+                    self.assertTrue(result.stdout.startswith(usage.encode()))
+                    self.assertTrue(result.stdout.endswith(
+                        b"it is\n                 given the same payload and its output is kept\n"))
+
     def test_local_stream_profiles(self):
         for script in ("agy_statusline.py", "claude_statusline.py"):
             for encoding in ("UTF8", "UTF_8:strict", "UTF-8", "utf-8:strict", "ascii:ignore",

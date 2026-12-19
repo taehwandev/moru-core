@@ -247,7 +247,17 @@ class NativeStatuslineTests(unittest.TestCase):
             self.assertEqual(expected.stdout, actual.stdout)
         self.assertEqual(b"x" * 10, counter.read_bytes())
 
-    def test_help_unsupported_cli_and_custom_root_use_python_before_read(self):
+    def test_standalone_diagnostics_without_python(self):
+        for alias in ("agy-statusline", "claude-statusline"):
+            for width in ("72", "80", "160"):
+                for flag in ("--he", "--cha", "--invalid"):
+                    options = dict(alias=alias, COLUMNS=width, LC_ALL="C")
+                    actual = self.cli(b"{}", flag, path=self.empty, **options)
+                    reference = self.cli(b"{}", flag, backend="python", **options)
+                    self.assertEqual((reference.returncode, reference.stdout, reference.stderr),
+                                     (actual.returncode, actual.stdout, actual.stderr))
+
+    def test_diagnostics_chain_and_custom_root_before_read(self):
         for args in [("--help",), ("--invalid",), ("--cha", "printf abbreviated")]:
             actual = self.cli(b'{"model":"kept"}', *args)
             reference = self.cli(b'{"model":"kept"}', *args, backend="python")

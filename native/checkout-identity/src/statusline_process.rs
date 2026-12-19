@@ -10,6 +10,8 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+#[path = "statusline_cli.rs"]
+mod cli;
 
 pub(crate) struct StatuslineProcess;
 
@@ -24,9 +26,6 @@ impl StatuslineProcess {
         } else {
             Self::chain(&args[1..])
         };
-        let Some(chain) = chain else {
-            crate::exec_python(launcher, args)
-        };
         let Some(home) = Self::home() else {
             crate::exec_python(launcher, args)
         };
@@ -34,11 +33,19 @@ impl StatuslineProcess {
         // Select compatibility before consuming stdin; never override it.
         let encoding = env::var_os("PYTHONIOENCODING");
         if !Self::same_root(launcher, &home)
-            || !Self::encoding_supported(&chain, encoding.as_deref())
+            || !Self::encoding_supported(chain.as_deref().unwrap_or(""), encoding.as_deref())
             || env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
         {
             crate::exec_python(launcher, args)
         }
+        let Some(chain) = chain else {
+            if !grok {
+                if let Some(status) = cli::standalone(agy, &args[1..]) {
+                    return status;
+                }
+            }
+            crate::exec_python(launcher, args)
+        };
         let color = match env::var("NO_COLOR") {
             Ok(value) => Renderer::strip(&value).is_empty(),
             Err(env::VarError::NotPresent) => true,
