@@ -121,6 +121,25 @@ class DoctorChecksTests(unittest.TestCase):
         self.assertEqual(["doctor-project-checks", "doctor-project-facts", "doctor-memory", "doctor-report"],
                          [name for name, _ in self.calls])
 
+    def test_partial_project_counts_retry_only_missing_reads(self):
+        for permissions, runs in ((None, 0), (0, None), (None, None)):
+            with self.subTest(permissions=permissions, runs=runs):
+                self.replies["doctor-project-checks"].update(
+                    facts={**self.facts, "permissions": permissions, "active_runs": runs}, open_cards=0,
+                )
+                with (
+                    mock.patch.object(doctor, "_inspect_project_files", side_effect=AssertionError("rescan")),
+                    mock.patch.object(doctor, "_permission_count", return_value=8) as permission_read,
+                    mock.patch.object(doctor, "_active_run_count", return_value=2) as run_read,
+                ):
+                    report = self.inspect()
+                self.assertEqual(["rust"], report["stacks"])
+                self.assertEqual(8 if permissions is None else 0, report["detected_permission_count"])
+                self.assertEqual(2 if runs is None else 0, report["state"]["active_runs"])
+                self.assertEqual(int(permissions is None), permission_read.call_count)
+                self.assertEqual(int(runs is None), run_read.call_count)
+                self.cards.assert_not_called()
+
     def test_declined_or_malformed_project_counts_do_not_discard_valid_memory(self):
         for facts in (None, {**self.facts, "active_runs": True}):
             self.replies["doctor-project-checks"]["facts"] = facts

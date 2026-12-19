@@ -28,7 +28,11 @@ impl DoctorProjectFacts {
             return None;
         }
         // A missing status lock or unsupported memory record declines only its own read.
-        let facts = Self::collect(payload);
+        let facts = if repo.is_some() {
+            Self::available_facts(payload)
+        } else {
+            Self::collect(payload)
+        };
         let memory = DoctorMemory::summarize(memory);
         let mut result = json!({"facts": facts, "memory": memory});
         if let Some(key) = repo {
@@ -53,14 +57,22 @@ impl DoctorProjectFacts {
     }
 
     pub(super) fn collect(payload: &Value) -> Option<Value> {
+        // Standalone probes promise a complete snapshot or a decline.
+        let facts = Self::available_facts(payload)?;
+        facts["permissions"].as_u64()?;
+        facts["active_runs"].as_u64()?;
+        Some(facts)
+    }
+
+    fn available_facts(payload: &Value) -> Option<Value> {
         let project = DoctorProject::project(payload)?;
         let files = DoctorProject::inspect_path(project)?;
-        let permissions = DoctorPermissionCount::count(project)?;
-        let runs = StatusProcess::active_runs(payload)?;
+        let permissions = DoctorPermissionCount::count(project);
+        let runs = StatusProcess::active_runs(payload);
         Some(json!({
             "files": files,
             "permissions": permissions,
-            "active_runs": runs.get("active_runs")?,
+            "active_runs": runs.as_ref().and_then(|value| value.get("active_runs")),
         }))
     }
 }
