@@ -1,5 +1,5 @@
 //! owner: file-size and line-addition diagnostics from prepared review facts.
-//! allowed imports: JSON and standard-library formatting.
+//! allowed imports: JSON, sibling structure policies and standard-library formatting.
 //! forbidden imports: filesystem changes, Git execution and approval decisions.
 //! callers/tests: structural review via the private completion probe.
 //! verification: exact threshold, rewrite and initial-build diagnostics.
@@ -19,7 +19,15 @@ impl StructureFileSize {
         let findings = rows.iter().map(Self::review).collect::<Option<Vec<_>>>()?;
         let mut result = json!({"findings": findings});
         if let Some(input) = payload.get("source_layout") {
-            result["source_layout"] = StructureSourceLayout::findings(input)?;
+            let mut layout = StructureSourceLayout::findings(input)?;
+            if payload.get("include_review_files") == Some(&Value::Bool(true)) {
+                if let Some(mut review) =
+                    super::review_structure_path_policy::classify_paths(payload)
+                {
+                    layout["structure_review_files"] = review["structure_review_files"].take();
+                }
+            }
+            result["source_layout"] = layout;
         }
         Some(result)
     }

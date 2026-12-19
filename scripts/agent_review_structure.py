@@ -356,7 +356,6 @@ def structure_review(
         run_command, subject_run_command, review_commits, result, policy,
     )
     files = [row for _, _, row in file_checks]
-    result["structure_review_files"] = _structure_review_files(files)
     _attach_block_baselines(source_root, files, subject_run_command, baselines)
     path_metadata = discovery["path_metadata"]
     file_findings, source_layout = _file_findings(files, source_layout={
@@ -370,6 +369,7 @@ def structure_review(
             "role_pairs": MIXED_ROLE_BLOCKS,
         },
     })
+    result["structure_review_files"] = _review_threshold_entries(files, source_layout)
     owner_findings = source_layout.get("owner_failures") if source_layout is not None else None
     if owner_findings is None:
         owner_findings = [
@@ -1694,6 +1694,8 @@ def _file_findings(
     payload = {"files": rows}
     if source_layout is not None:
         payload["source_layout"] = source_layout
+        if all(row.get("max_file_lines") and row.get("review_warning_file_lines") for row in rows):
+            payload["include_review_files"] = True
     native = NativeProbe.request("--completion-probe", "structure-file-size", payload)
     expected = {"findings", "source_layout"} if source_layout is not None else {"findings"}
     if native is not None and set(native) == expected:
@@ -1739,6 +1741,26 @@ def _file_findings(
             result["warnings"].extend(block_warnings)
         findings.append((result["failures"], result["warnings"]))
     return findings, None
+
+
+def _review_threshold_entries(files, layout):
+    entries = layout.get("structure_review_files") if layout else None
+    if isinstance(entries, list):
+        remaining = (row for row in files if row["line_count"] >
+                     min(row["max_file_lines"], row["review_warning_file_lines"]))
+        for item in entries:
+            if (type(item) is not dict or set(item) != {"path", "line_count", "limit", "added_lines"}
+                    or type(item["path"]) is not str
+                    or any(type(item[k]) is not int for k in ("line_count", "limit", "added_lines"))):
+                break
+            source = next(remaining, None)
+            if (source is None or source["path"] != item["path"] or item["line_count"] != source["line_count"]
+                    or item["limit"] not in (source["max_file_lines"], source["review_warning_file_lines"])):
+                break
+        else:
+            if next(remaining, None) is None:
+                return entries
+    return _structure_review_files(files)
 
 
 def _structure_review_files(files: list[dict[str, Any]]) -> list[dict[str, Any]]:

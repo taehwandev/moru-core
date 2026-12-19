@@ -67,7 +67,11 @@ pub(super) fn classify_paths(payload: &Value) -> Option<Value> {
             .collect();
         out.insert("creative".into(), json!(flags));
     }
-    if let Some(files) = obj.get("review_files") {
+    let review_files = match obj.get("include_review_files") {
+        Some(Value::Bool(true)) => obj.get("files"),
+        _ => obj.get("review_files"),
+    };
+    if let Some(files) = review_files {
         out.insert("structure_review_files".into(), review_files_batch(files)?);
     }
     if let Some(rule) = obj.get("import_rule") {

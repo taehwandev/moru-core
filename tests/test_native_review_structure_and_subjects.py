@@ -83,6 +83,23 @@ class NativeReviewStructurePolicyTests(unittest.TestCase):
                 self.assertEqual(600, fallback["max_file_lines"])
                 self.assertTrue(any("HEAD fallback" in w for w in fallback["warnings"]))
 
+    def test_file_size_batch_reuses_threshold_rows_and_declines_missing_entries(self):
+        files = [{"path": "big.py", "line_count": 520, "max_file_lines": 500,
+                  "review_warning_file_lines": 300, "metadata": {"status": "M", "additions": 12}}]
+        entries = [{"path": "big.py", "line_count": 520, "limit": 500, "added_lines": 12}]
+        layout = {"added": 0, "copied": 0, "warnings": [], "structure_review_files": entries}
+        reply = {"findings": [[[], []]], "source_layout": layout}
+        with patch.object(NativeProbe, "request", return_value=reply) as probe:
+            _, returned = structure_mod._file_findings(files, source_layout={"paths": []})
+            self.assertEqual(entries, structure_mod._review_threshold_entries(files, returned))
+            self.assertEqual(1, probe.call_count)
+            self.assertTrue(probe.call_args.args[2]["include_review_files"])
+        for bad in (None, [], [dict(entries[0], path="other.py")], [dict(entries[0], added_lines=True)]):
+            with patch.object(structure_mod, "_structure_review_files", return_value=entries) as legacy:
+                self.assertEqual(entries, structure_mod._review_threshold_entries(
+                    files, dict(layout, structure_review_files=bad)))
+                legacy.assert_called_once_with(files)
+
     def test_structure_review_files_batches_via_native_and_falls_back(self) -> None:
         rows = [
             {
