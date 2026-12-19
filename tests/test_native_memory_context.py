@@ -25,6 +25,20 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_store_predecessors_are_bounded_and_belong_to_selected_rows(self):
+        limits = {"items": 1, "chars": 200, "previous": 3}
+        packet = {"selected": [row(replaces="old")], "previous": {"old": "한글…"}}
+        with patch("support.native_memory.store_profile", return_value=packet):
+            def render():
+                return NativeMemoryContext.store_lines(Path("."), "task", date.today(), "", "", (), limits)
+
+            self.assertEqual(render(), packet)
+            for previous in ({"old": "한글본문"}, {"other": "abc"}, {"old": "", "other": ""}):
+                packet["previous"] = previous
+                self.assertIsNone(render())
+            packet["previous"] = {}
+            self.assertEqual(render(), packet)
+
     def test_plain_lines_must_match_the_canonical_record_profile(self):
         record = row()
         fields = {key: record[key] for key in ("id", "body", "source", "review_on")}
