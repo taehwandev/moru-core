@@ -119,3 +119,22 @@ fn admission_bound_counts_repeats() {
     samples.push(json!({"t":1,"text":"start"}));
     assert!(render(&samples).is_none());
 }
+
+#[test]
+fn recurring_text_uses_its_new_timestamp_and_never_follows_chains() {
+    let samples = [
+        json!({"t":0,"text":"start"}),
+        json!({"t":1,"text_ref":0}),
+        json!({"seconds":"2.5","text":"pause"}),
+        json!({"t":3,"text_ref":0}),
+    ];
+    assert_eq!(
+        render(&samples).unwrap()["text"],
+        "- 0s: start\n- 2.5s: pause\n- 3s: start"
+    );
+    for invalid in [json!(1), json!(4), json!(-1), json!(true), json!(null)] {
+        let mut rows = samples.to_vec();
+        rows.push(json!({"t":4,"text_ref":invalid}));
+        assert!(render(&rows).is_none());
+    }
+}

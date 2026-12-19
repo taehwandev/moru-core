@@ -129,7 +129,20 @@ def _view_samples(samples: list[dict]) -> list[dict] | None:
         if (len(sample) != 2 or "text" not in sample or type(t) not in (int, float)
                 or not 0 <= t <= 86_400 or (type(t) is float and round(t * 10) / 10 != t)):
             direct = False
-    return samples if direct else _timeline_rows(samples)
+    rows = samples if direct else _timeline_rows(samples)
+    first = {}
+    compact = None
+    time_key = "t" if direct else "seconds"
+    for index, row in enumerate(rows):
+        text = row["text"]
+        if text is None or len(text) < 32:
+            continue
+        position = first.setdefault(text, index)
+        if position != index:
+            if compact is None:
+                compact = rows.copy()
+            compact[index] = {time_key: row[time_key], "text_ref": position}
+    return rows if compact is None else compact
 
 
 def timeline_text(evidence: dict) -> str:

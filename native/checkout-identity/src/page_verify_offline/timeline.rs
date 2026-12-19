@@ -21,13 +21,23 @@ pub(super) fn render(samples: &[Value]) -> Option<Value> {
     }
     let mut changes = Vec::new();
     let mut previous = None;
-    for sample in samples {
+    for (index, sample) in samples.iter().enumerate() {
         let fields = sample.as_object()?;
         if fields.len() != 2 {
             return None;
         }
         let seconds = timestamp(sample)?;
-        let text = match fields.get("text")? {
+        // Only point directly at an earlier literal. The original timestamp
+        // still belongs to this row, even when a previous scene returns.
+        let literal = if let Some(reference) = fields.get("text_ref") {
+            let position = usize::try_from(reference.as_u64()?).ok()?;
+            let value = samples.get(..index)?.get(position)?.get("text")?;
+            value.as_str()?;
+            value
+        } else {
+            fields.get("text")?
+        };
+        let text = match literal {
             Value::Null if previous.is_none() => continue,
             value => value.as_str()?,
         };

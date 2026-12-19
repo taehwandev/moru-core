@@ -340,6 +340,22 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 self.assertEqual(json.dumps([r["seconds"] for r in rows]), json.dumps([-0.0, 2.0, "1e-07", str(2**64)]))
                 self.assertEqual(rows[1]["overflow"], -12)
 
+    def test_recurring_timeline_text_keeps_transitions_without_mutating_evidence(self):
+        first, second = "a" * 160 + "1", "a" * 160 + "2"
+        samples = [{"t": i + 0.125, "text": text, "private": "hidden"}
+                   for i, text in enumerate((first, first, second, first))]
+        evidence = {"timeline": samples}
+        expected = "\n".join(f"- {t}s: " + "a" * 160 for t in (0.125, 2.125, 3.125))
+        for result in ({"text": expected}, None, {"text": False}):
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=result) as probe):
+                self.assertEqual(verify_judging.timeline_text(evidence), expected)
+                self.assertEqual(probe.call_args.args[-1]["samples"], [
+                    {"seconds": "0.125", "text": first}, {"seconds": "1.125", "text_ref": 0},
+                    {"seconds": "2.125", "text": second}, {"seconds": "3.125", "text_ref": 0},
+                ])
+                self.assertEqual(samples[1]["text"], first)
+
     def test_judge_prompt_uses_timeline_projection_with_exact_fallback(self):
         evidence = {"timeline": [
             {"t": 0, "text": None}, {"t": 0.5, "text": "🧪" * 161},
@@ -356,7 +372,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
 
                 self.assertEqual([], verify.judge_loaded([], evidence, {}, ask=ask))
                 request.assert_called_once_with("--completion-probe", "page-verify-timeline-text", {
-                    "samples": evidence["timeline"],
+                    "samples": [*evidence["timeline"][:2], {"t": 1, "text_ref": 1}, evidence["timeline"][3]],
                 })
 
     def test_code_judge_qualifies_only_failure_citations_and_falls_back(self):
