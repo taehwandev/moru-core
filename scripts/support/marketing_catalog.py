@@ -203,11 +203,25 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     defaults = dict(ARCHETYPES[archetype]["defaults"])
     heading_match = re.search(r"^#\s+(.+)$", readme_text, flags=re.MULTILINE)
     name = heading_match.group(1).strip() if heading_match else str(pkg_json.get("name") or root.name)
-    urls = [
-        u.rstrip(".,;)") for u in re.findall(r"https?://[^\s)>\"'`]+", readme_text)
-        if not any(skip in u for skip in ("127.0.0.1", "localhost", "schema.org", "nodejs.org"))
-    ]
-    primary_url = urls[0] if urls else defaults["url"]
+    candidates = re.findall(r"https?://[^\s)>\"'`]+", readme_text)
+    exclusions = ("127.0.0.1", "localhost", "schema.org", "nodejs.org")
+    selected = None
+    if 2 <= len(candidates) <= 512 and NativeProbe.available():
+        # Keep URLs and query strings local. Each bit identifies one excluded substring.
+        masks = [sum(1 << i for i, term in enumerate(exclusions) if term in url)
+                 for url in candidates]
+        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
+            "version": 3, "url_masks": masks,
+        })
+        index = reply.get("primary") if type(reply) is dict and set(reply) == {"primary"} else None
+        if (type(index) is int and 0 <= index <= len(masks)
+                and all(masks[:index]) and (index == len(masks) or not masks[index])):
+            selected = index
+    if selected is None:
+        selected = next((i for i, url in enumerate(candidates)
+                         if not any(term in url for term in exclusions)), len(candidates))
+    has_url = selected < len(candidates)
+    primary_url = candidates[selected].rstrip(".,;)") if has_url else defaults["url"]
     nums = _profile_ledger(readme_text, defaults["verified_numbers"])
     paragraphs = [
         ln.strip() for ln in readme_text.splitlines()
@@ -227,7 +241,7 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         or "application/ld+json" in lower
         or "json-ld" in lower
     )
-    has_quickstart = "```" in readme_text or bool(urls)
+    has_quickstart = "```" in readme_text or has_url
     has_test_suite = (
         (root / "tests").is_dir()
         or (root / "test").is_dir()

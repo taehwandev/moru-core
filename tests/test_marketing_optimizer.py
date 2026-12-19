@@ -71,6 +71,25 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertIn("42", prof["verified_numbers"])
             self.assertIn("14", prof["verified_numbers"])
 
+    def test_seo_url_priority_exclusion_and_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "README.md"
+            blocked = "http://127.0.0.1 https://localhost https://schema.org https://nodejs.org"
+            for extra in ("", " https://first.example/private., https://second.example"):
+                path.write_text(blocked + extra, encoding="utf-8")
+                with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                    expected = self.mod.resolve_profile(project=tmp)
+                self.assertEqual(expected["signals"]["agent_executable_action"], bool(extra))
+                if extra:
+                    self.assertEqual(expected["url"], "https://first.example/private")
+                for index in (4, 0, True, 5, -1, 999, None):
+                    with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                          patch.object(self.mod.NativeProbe, "request", return_value={"primary": index}) as probe):
+                        self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                    probe.assert_called_once_with("--completion-probe", "marketing-profile-ledger", {
+                        "version": 3, "url_masks": [1, 2, 4, 8] + ([0, 0] if extra else []),
+                    })
+
     def test_seo_mixed_signals_keep_cli_exception_and_private_text_local(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "src/seo/sitePages.ts"

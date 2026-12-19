@@ -95,6 +95,21 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 .unwrap_or(3);
             Some(json!({"kind": kind}))
         }
+        "marketing-profile-ledger" if payload.get("version") == Some(&json!(3)) => {
+            let masks = payload.get("url_masks")?.as_array()?;
+            if !(2..=512).contains(&masks.len()) {
+                return None;
+            }
+            let mut primary = masks.len();
+            for (index, mask) in masks.iter().enumerate() {
+                match mask.as_u64()? {
+                    0 => primary = primary.min(index),
+                    1..=15 => (),
+                    _ => return None,
+                }
+            }
+            Some(json!({"primary": primary}))
+        }
         "marketing-profile-ledger" => profile_ledger(payload),
         "marketing-keyword-templates" => keyword_templates(payload),
         _ => None,
@@ -451,6 +466,24 @@ mod tests {
             funnel_stage_projection(&json!({"counts": [[100, 25, 7, 2]], "thresholds": []})),
             None,
         );
+    }
+
+    #[test]
+    fn primary_url_checks_the_entire_mask_batch() {
+        let choose = |rows: Value| {
+            probe(
+                "marketing-profile-ledger",
+                &json!({"version":3,"url_masks":rows}),
+            )
+        };
+        assert_eq!(
+            choose(json!([1, 2, 4, 8, 0, 0])),
+            Some(json!({"primary":4}))
+        );
+        assert_eq!(choose(json!([15, 1])), Some(json!({"primary":2})));
+        for invalid in [json!([0, 16]), json!([0, false]), json!(vec![0; 513])] {
+            assert!(choose(invalid).is_none());
+        }
     }
 
     #[test]
