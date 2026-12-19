@@ -75,6 +75,28 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         "project": str(root), "build_root": "auto",
                     })
 
+    def test_relative_fingerprint_anchors_only_workspace_and_preserves_relative_hash_inputs(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+            root = Path(tmp)
+            relative = root.relative_to(Path.cwd())
+            for name in ("dist", "build", "src"):
+                (root / name).mkdir()
+                (root / name / "index.html").write_text(name, encoding="utf-8")
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify.project_fingerprint(root)
+                self.assertEqual(verify.project_fingerprint(relative), expected)
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value={"fingerprint": expected}) as send):
+                self.assertEqual(verify.project_fingerprint(relative), expected)
+                send.assert_called_once_with("--completion-probe", "page-verify-project-fingerprint", {
+                    "project": str(root), "build_root": "auto",
+                })
+                send.reset_mock()
+                self.assertEqual(verify.project_fingerprint(relative / "src" / ".."), expected)
+                send.assert_not_called()
+                send.return_value = None
+                self.assertEqual(verify.project_fingerprint(relative), expected)
+
     def test_source_only_fingerprint_excludes_root_files_until_root_page_exists(self):
         import hashlib
         with tempfile.TemporaryDirectory() as tmp:
