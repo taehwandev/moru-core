@@ -3,11 +3,14 @@
 //! callers/tests: status process and shell-run fixtures; verification: privacy, stale states and linked roots.
 
 use crate::{
-    callback_state::LocalState, overhead_clock::OverheadClock, overhead_stamp::OverheadStamp,
-    python_text::PythonText, status_snapshot::StatusSnapshot,
+    callback_state::LocalState,
+    overhead_clock::OverheadClock,
+    overhead_stamp::OverheadStamp,
+    python_json::{ParseOutcome, PythonJson, Value},
+    python_text::PythonText,
+    status_snapshot::StatusSnapshot,
 };
 use moru_checkout_identity::CheckoutIdentity;
-use serde_json::Value;
 use std::{
     fmt::Write,
     fs,
@@ -49,9 +52,14 @@ impl LongRunStatus {
                     continue;
                 }
                 let folder = entry.path();
-                let document = LocalState::read(&folder.join("status.json"), 256 * 1024)
-                    .and_then(|text| serde_json::from_str(&text).ok())
-                    .unwrap_or(Value::Null);
+                let document = match LocalState::read(&folder.join("status.json"), 256 * 1024)
+                    .as_deref()
+                    .map(PythonJson::parse_outcome)
+                {
+                    Some(ParseOutcome::Value(value)) => value,
+                    Some(ParseOutcome::Unsupported) => return None,
+                    Some(ParseOutcome::Invalid) | None => Value::Null,
+                };
                 rows.push(row(project, &folder, name, shell, &document, now)?);
             }
         }
@@ -75,17 +83,13 @@ fn row(
     doc: &Value,
     now: i64,
 ) -> Option<(String, String)> {
-    if doc
-        .get("updatedAt")
-        .is_some_and(|value| !value.is_null() && !value.is_string())
-    {
-        return None;
-    }
+    // Python selects the first truthy value before attempting ISO parsing.
+    // A truthy non-string is an unknown date, not a reason to use startedAt.
     let stamp = doc
         .get("updatedAt")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| doc.get("startedAt").and_then(Value::as_str));
+        .filter(|value| PythonJson::truthy(value))
+        .or_else(|| doc.get("startedAt"))
+        .and_then(Value::as_str);
     let updated = match stamp {
         Some(value) => OverheadStamp::parse(value)?.filter(OverheadStamp::aware),
         None => None,
@@ -141,7 +145,7 @@ fn status(
         Some("starting") => "시작 중",
         Some("running") => "실행 중",
         Some("done") => "완료",
-        Some("failed") if doc.get("quotaLimited").and_then(Value::as_bool) == Some(true) => {
+        Some("failed") if matches!(doc.get("quotaLimited"), Some(Value::Bool(true))) => {
             "사용 한도 중단"
         }
         Some("failed") => "실패",
@@ -169,4 +173,29 @@ fn relative(base: &Path, target: &Path) -> PathBuf {
     let mut path: PathBuf = base.components().skip(common).map(|_| "..").collect();
     path.extend(target.components().skip(common));
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamp_selection_precedes_string_conversion() {
+        for (raw, expected) in [
+            ("false", "2020-01-01T00:00:00+00:00"),
+            ("[]", "2020-01-01T00:00:00+00:00"),
+            ("[1]", "—"),
+            ("true", "—"),
+            ("NaN", "—"),
+        ] {
+            let text = format!(
+                r#"{{"startedAt":"2020-01-01T00:00:00Z","updatedAt":{raw},"state":"done"}}"#
+            );
+            let doc = PythonJson::parse(&text).unwrap();
+            let (stamp, line) =
+                row(Path::new("/p"), Path::new("/p/run"), "run", false, &doc, 0).unwrap();
+            assert_eq!(stamp, expected);
+            assert!(line.contains("\t완료\t"));
+        }
+    }
 }

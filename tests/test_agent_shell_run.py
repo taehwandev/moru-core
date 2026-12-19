@@ -126,6 +126,22 @@ class ShellRunTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             assert_no_direct_notifications('Command::new("/usr/bin/osascript")')
 
+    def test_long_run_timestamp_truthiness_precedes_iso_parsing(self):
+        show = runpy.run_path(str(SCRIPTS / "agent-os-status.py"))["show_long_runs"]
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder).resolve()
+            path = project / ".moru/hq/runs/local/status.json"
+            path.parent.mkdir(parents=True)
+            for value in (False, 0, [], {}, True, [1], float("nan")):
+                path.write_text(json.dumps({"state": "done", "startedAt": "2020-01-01T00:00:00Z",
+                                            "updatedAt": value, "lastStep": "private"}))
+                with redirect_stdout(io.StringIO()) as out:
+                    show(project)
+                line = out.getvalue().splitlines()[-1]
+                self.assertEqual("—" if value else "2020-01-01T00:00:00+00:00", line.split("\t")[4])
+                self.assertIn("\t완료\t", line)
+                self.assertNotIn("private", line)
+
     def test_list_reads_existing_hq_records_and_never_finalizes_stale_runs(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder) / ".moru/hq/runs"
