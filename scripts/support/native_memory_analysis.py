@@ -94,7 +94,7 @@ class NativeMemoryAnalysis:
     def candidates(scope, binding, records):
         if (type(scope) is not str or type(binding) is not dict
                 or any(type(key) is not str for key in binding)
-                or set(binding) != {"question","context"} or type(records) is not list
+                or not binding or not set(binding) <= {"question","context"} or type(records) is not list
                 or any(type(v) is not str for v in binding.values())):
             return None
         if not records:
@@ -145,7 +145,7 @@ def project_output(records):
 def _bound_candidate(item, scope, binding):
     analysis = item.get("analysis")
     return (item.get("scope") == scope and type(analysis) is dict
-            and all(analysis.get(k) == binding[k] for k in ("question", "context")))
+            and all(analysis.get(k) == v for k, v in binding.items()))
 
 
 def store_output(path, scope, today, binding, *, query=False):

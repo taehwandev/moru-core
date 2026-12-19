@@ -282,3 +282,19 @@ class SparseCandidateTests(unittest.TestCase):
             for reply in (None, {"indices":[1]}, {"indices":[False]}):
                 probe.return_value = reply
                 self.assertIsNone(NativeMemoryAnalysis.candidates("task", binding, rows))
+
+    def test_partial_candidate_reference_and_fallback(self):
+        rows = [{"scope":"task","analysis":{"question":"q"}},
+                {"scope":"task","analysis":{"context":"c"}},
+                {"scope":"other","analysis":{"context":"c"}}]
+        for index, binding in enumerate(({"question":"q"}, {"context":"c"})):
+            expected = source._analysis_candidates_reference("task", binding, rows)
+            with patch.object(NativeMemoryAnalysis, "_request", return_value={"indices":[index]}) as probe:
+                actual = NativeMemoryAnalysis.candidates("task", binding, rows)
+                self.assertEqual(expected, actual)
+                self.assertIs(actual[0], rows[index])
+                self.assertEqual(binding, probe.call_args.args[1]["binding"])
+                for reply in (None, {"indices":[1-index]}, {"indices":[2]}):
+                    probe.return_value = reply
+                    self.assertIsNone(NativeMemoryAnalysis.candidates("task", binding, rows))
+                    self.assertEqual(expected, source._analysis_candidates("task", binding, rows))
