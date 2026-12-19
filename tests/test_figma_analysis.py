@@ -33,6 +33,24 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         self.section = {"id": "1:1", "name": "Flow", "type": "SECTION", "children": [self.frame]}
         self.documents = {"1:1": self.section, "2:1": self.frame}
 
+    def test_combined_layout_inventory_and_invalid_receipts(self) -> None:
+        import figma_layout_analysis as layout
+        from figma_visibility_analysis import _build_inventory_reference
+
+        self.section["visible"] = False
+        docs = [self.frame, self.section, {"id": "9:9", "type": "FRAME"}]
+        rows = layout._summarize_layout_nodes_reference(docs)
+        inventory = _build_inventory_reference(rows)
+        reply = {"layout_nodes_json": json.dumps(rows), "inventory_json": json.dumps(inventory)}
+        with patch.object(layout, "_probe", return_value=reply) as probe:
+            self.assertEqual((rows, inventory), layout.LayoutAnalysis.layout_inventory(docs))
+            probe.assert_called_once_with("figma-layout-nodes", {"documents": docs}, layout.__file__)
+        for invalid in (None, {"layout_nodes_json": "[]"}, dict(reply, inventory_json="{"),
+                        dict(reply, inventory_json=json.dumps(dict(inventory, excludedNodes=[])))):
+            with patch.object(layout, "_probe", side_effect=[invalid, None]), patch(
+                    "figma_visibility_analysis._probe", return_value=None):
+                self.assertEqual((rows, inventory), layout.LayoutAnalysis.layout_inventory(docs))
+
     def test_direct_analyzers_count_overlapping_nodes_once(self) -> None:
         layout_nodes = summarize_layout_nodes(list(self.documents.values()))
         self.assertEqual([node["id"] for node in layout_nodes].count("2:1"), 1)
