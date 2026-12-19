@@ -177,12 +177,14 @@ impl MemoryConsolidation {
                 })
                 .collect::<Option<Vec<_>>>()
         };
-        Some(json!({
-            "expired":entries("expired",
-                "review date reached; recheck the source, then renew with `capture --replaces` and a new date, or `retire`")?,
-            "expiring":entries("expiring",
-                &format!("review date within {days} days; renew or retire ahead of time"))?
-        }))
+        let mut result = json!({});
+        result["expired"] = Value::Array(entries("expired",
+            "review date reached; recheck the source, then renew with `capture --replaces` and a new date, or `retire`")?);
+        result["expiring"] = Value::Array(entries(
+            "expiring",
+            &format!("review date within {days} days; renew or retire ahead of time"),
+        )?);
+        Some(result)
     }
 
     fn report_entry(row: &Value, reason: &str) -> Option<Value> {
@@ -207,35 +209,34 @@ impl MemoryConsolidation {
 
     fn group_entries(records: &[Value], selected: &Value, relations: &Value) -> Option<Value> {
         let live = selected.get("live")?.as_array()?;
-        let groups = |key, reason| {
+        let groups = |key: &str, reason: &str| {
             relations
                 .get(key)?
                 .as_array()?
                 .iter()
                 .map(|group| {
-                    let members = group
-                        .as_array()?
-                        .iter()
-                        .map(|index| Self::live_row(records, live, index))
-                        .collect::<Option<Vec<_>>>()?;
-                    let ids = members
-                        .iter()
-                        .map(|row| row.get("id")?.as_str())
-                        .collect::<Option<Vec<_>>>()?;
-                    let entries = members
-                        .iter()
-                        .map(|row| Self::report_entry(row, ""))
-                        .collect::<Option<Vec<_>>>()?;
-                    Some(json!({"ids":ids,"reason":reason,"records":entries}))
+                    let indices = group.as_array()?;
+                    let mut ids = Vec::with_capacity(indices.len());
+                    let mut entries = Vec::with_capacity(indices.len());
+                    for index in indices {
+                        let row = Self::live_row(records, live, index)?;
+                        ids.push(Value::from(row.get("id")?.as_str()?));
+                        entries.push(Self::report_entry(row, "")?);
+                    }
+                    let mut result = json!({});
+                    result["ids"] = Value::Array(ids);
+                    result["reason"] = reason.into();
+                    result["records"] = Value::Array(entries);
+                    Some(result)
                 })
                 .collect::<Option<Vec<_>>>()
         };
-        Some(json!({
-            "duplicate_groups":groups("duplicates",
-                "bodies share at least 80% of their words in overlapping scopes; merge with `capture --replaces <one>`, then retire the others")?,
-            "shared_source_groups":groups("shared_sources",
-                "records cite the same source; open it and keep, merge or retire the ones that disagree")?
-        }))
+        let mut result = json!({});
+        result["duplicate_groups"] = Value::Array(groups("duplicates",
+            "bodies share at least 80% of their words in overlapping scopes; merge with `capture --replaces <one>`, then retire the others")?);
+        result["shared_source_groups"] = Value::Array(groups("shared_sources",
+            "records cite the same source; open it and keep, merge or retire the ones that disagree")?);
+        Some(result)
     }
 
     fn replacement_entries(
@@ -263,7 +264,7 @@ impl MemoryConsolidation {
                 Some(row)
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(json!(rows))
+        Some(Value::Array(rows))
     }
 
     fn row_ids(records: &[Value], width: usize) -> Option<Vec<&str>> {

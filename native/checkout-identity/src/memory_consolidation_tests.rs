@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn rendered_group_arrays_follow_live_indices_and_decline_missing_members() {
+    let records = json!([
+        {"id":"a","scope":"task","body":"alpha","source":"same","review":"2099-01-01"},
+        {"id":"b","scope":"task","body":"beta","source":"same","review":"2099-01-01"}
+    ]);
+    let selected = json!({"live":[1,0]});
+    let mut relations = json!({"duplicates":[],"shared_sources":[[0,1]]});
+    let render = |links: &Value| {
+        MemoryConsolidation::group_entries(records.as_array().unwrap(), &selected, links)
+    };
+    let output = render(&relations).unwrap();
+    assert_eq!(output["duplicate_groups"], json!([]));
+    let group = &output["shared_source_groups"][0];
+    assert_eq!(group["ids"], json!(["b", "a"]));
+    assert_eq!(group["records"][0]["body"], "beta");
+    assert_eq!(group["records"][1]["body"], "alpha");
+    relations["shared_sources"][0][1] = json!(2);
+    assert!(render(&relations).is_none());
+}
+
+#[test]
 fn borrowed_links_preserve_duplicate_targets_and_reject_malformed_rows() {
     let mut live = json!([
         {"id":"base","body":"first"}, {"id":"z","replaces":"base"},
