@@ -15,9 +15,9 @@ const SOURCE_LIMIT: usize = 150_000;
 #[serde(deny_unknown_fields)]
 struct Step {
     label: String,
-    seconds: String,
+    seconds: Value,
     text: String,
-    overflow: Option<String>,
+    overflow: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -103,13 +103,34 @@ fn numbered<'a>(lines: impl Iterator<Item = &'a str>, remaining: &mut usize) -> 
     Some(body)
 }
 
+// Older callers supply exact Python spelling. Common observer numbers need
+// neither string allocation in Python nor a general float representation here.
+fn observation_number(value: Value) -> Option<String> {
+    match value {
+        Value::String(label) => Some(label),
+        Value::Number(number) if number.is_f64() => {
+            let n = number.as_f64()?;
+            (n.abs() <= 86_400.0 && (n * 10.0).round() / 10.0 == n).then(|| format!("{n:.1}"))
+        }
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
 fn step_text(rows: Vec<Step>) -> Option<String> {
     let mut lines = Vec::new();
     for row in rows {
         let text: String = row.text.chars().take(400).collect();
-        let mut line = format!("- {} ({}s): {text}", row.label, row.seconds);
+        let mut line = format!(
+            "- {} ({}s): {text}",
+            row.label,
+            observation_number(row.seconds)?
+        );
         if row.label.starts_with("mobile-") {
-            line.push_str(&format!(" [overflowX={}]", row.overflow?));
+            line.push_str(&format!(
+                " [overflowX={}]",
+                observation_number(row.overflow?)?
+            ));
         } else if row.overflow.is_some() {
             return None;
         }
@@ -162,6 +183,22 @@ mod tests {
         let mut missing = rows;
         missing["rows"][0]["overflow"] = Value::Null;
         assert!(render("page-verify-step-text", &missing).is_none());
+    }
+
+    #[test]
+    fn observer_decimals_and_legacy_strings_keep_python_spelling() {
+        let rows = json!({"rows":[
+            {"label":"initial","seconds":-0.0,"text":"ready"},
+            {"label":"mobile-x","seconds":2.0,"text":"","overflow":-12},
+            {"label":"late","seconds":"1e-07","text":"end"}
+        ]});
+        assert_eq!(
+            render("page-verify-step-text", &rows).unwrap()["text"],
+            "- initial (-0.0s): ready\n- mobile-x (2.0s):  [overflowX=-12]\n- late (1e-07s): end"
+        );
+        for bad in [json!(false), json!(0.125), json!(86400.5), Value::Null] {
+            assert!(observation_number(bad).is_none());
+        }
     }
 
     #[test]
