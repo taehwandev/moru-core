@@ -138,8 +138,9 @@ def timeline_text(evidence: dict) -> str:
     samples = evidence.get("timeline") or []
     if (type(samples) is list and 0 < len(samples) <= 4096 and NativeProbe.available()
             and all(type(sample) is dict and "t" in sample for sample in samples)):
+        rows = _view_samples(samples)
         native = NativeProbe.request("--completion-probe", "page-verify-timeline-text", {
-            "samples": _timeline_rows(samples),
+            "samples": rows if rows is not None else _timeline_rows(samples),
         })
         if isinstance(native, dict) and set(native) == {"text"} and type(native["text"]) is str:
             return native["text"]
@@ -149,6 +150,14 @@ def timeline_text(evidence: dict) -> str:
             lines.append(f"- {sample['t']}s: {sample['text'][:160]}")
             last = sample.get("text")
     return "\n".join(spread(lines, 70)) or "(none)"
+
+
+def _observation_number(value):
+    if type(value) is int and -(2**63) <= value < 2**63:
+        return value
+    if type(value) is float and abs(value) <= 86_400 and round(value * 10) / 10 == value:
+        return value
+    return str(value)
 
 
 def _step_rows(steps: list[dict]) -> list[dict] | None:
@@ -162,8 +171,8 @@ def _step_rows(steps: list[dict]) -> list[dict] | None:
         overflow = step.get("overflowX") if label.startswith("mobile-") else None
         if label.startswith("mobile-") and type(overflow) not in (int, float):
             return None
-        rows.append({"label": label, "seconds": str(seconds), "text": text,
-                     "overflow": None if overflow is None else str(overflow)})
+        rows.append({"label": label, "seconds": _observation_number(seconds), "text": text,
+                     "overflow": None if overflow is None else _observation_number(overflow)})
     return rows
 
 

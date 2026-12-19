@@ -77,7 +77,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
                  "=== page.ts\n1: α\n2: \n3: ω"),
                 ("step-text", lambda: verify_judging.observation_step_text([
                     {"label": "mobile-1", "seconds": 0.5, "text": "界" * 401, "overflowX": 0, "ignored": "x"},
-                ]), [{"label": "mobile-1", "seconds": "0.5", "text": "界" * 401, "overflow": "0"}],
+                ]), [{"label": "mobile-1", "seconds": 0.5, "text": "界" * 401, "overflow": 0}],
                  "- mobile-1 (0.5s): " + "界" * 400 + " [overflowX=0]"),
                 ("result-table", lambda: verify.render([
                     {"id": "a", "verdict": "pass", "reason": "ok", "ignored": "x"},
@@ -287,6 +287,21 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 request.assert_called_once_with(
                     "--completion-probe", "page-verify-observer-error", {"results": rows})
 
+    def test_observer_numbers_keep_signed_zero_and_unusual_python_spellings(self):
+        steps = [{"label": "initial", "seconds": -0.0},
+                 {"label": "mobile-menu", "seconds": 2.0, "overflowX": -12},
+                 {"label": "late", "seconds": 1e-7},
+                 {"label": "last", "seconds": 2**64}]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify_judging.observation_step_text(steps)
+        for reply in (None, {"text": expected}, {"text": True}):
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as probe):
+                self.assertEqual(verify_judging.observation_step_text(steps), expected)
+                rows = probe.call_args.args[-1]["rows"]
+                self.assertEqual(json.dumps([r["seconds"] for r in rows]), json.dumps([-0.0, 2.0, "1e-07", str(2**64)]))
+                self.assertEqual(rows[1]["overflow"], -12)
+
     def test_judge_prompt_uses_timeline_projection_with_exact_fallback(self):
         evidence = {"timeline": [
             {"t": 0, "text": None}, {"t": 0.5, "text": "🧪" * 161},
@@ -303,8 +318,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
 
                 self.assertEqual([], verify.judge_loaded([], evidence, {}, ask=ask))
                 request.assert_called_once_with("--completion-probe", "page-verify-timeline-text", {
-                    "samples": [{"seconds": str(row["t"]), "text": row["text"]}
-                                for row in evidence["timeline"]],
+                    "samples": evidence["timeline"],
                 })
 
     def test_code_judge_qualifies_only_failure_citations_and_falls_back(self):
@@ -415,7 +429,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
                     items, evidence, {}, ask=lambda *args, **kwargs: json.dumps(answers)))
                 self.assertEqual(request.call_args_list, [
                     call("--completion-probe", "page-verify-step-text", {
-                        "rows": [{"label": "initial", "seconds": "0", "text": "", "overflow": None}],
+                        "rows": [{"label": "initial", "seconds": 0, "text": "", "overflow": None}],
                     }),
                     call("--completion-probe", "page-verify-answers", {
                         "kind": "screen", "ids": ["captured", "invented", "passed"], "answer": json.dumps(answers),
