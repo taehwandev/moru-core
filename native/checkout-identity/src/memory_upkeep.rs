@@ -135,8 +135,15 @@ impl MemoryUpkeep {
                 }
             }
         }
+        if links.is_empty() {
+            return Some(Value::Array(Vec::new()));
+        }
+        // Consolidation passes live rows in id order, so each link list is
+        // already stable. Direct callers can still supply unsorted rows.
         for members in links.values_mut() {
-            members.sort_by_key(|&member| ids[member]);
+            if members.windows(2).any(|pair| ids[pair[0]] > ids[pair[1]]) {
+                members.sort_unstable_by_key(|&member| (ids[member], member));
+            }
         }
         let mut findings = Vec::new();
         for (index, id) in ids.iter().enumerate() {
