@@ -83,7 +83,7 @@ impl VerificationCoverage {
                     direct_overlap(&selectors, &affected)
                 } else {
                     let wanted = index.get_or_insert_with(|| selectors.iter().copied().collect());
-                    !failure_labels(wanted, &affected).is_empty()
+                    indexed_overlap(wanted, &affected)
                 };
                 if overlaps {
                     return Some(json!({"invalidated_by": pos}));
@@ -236,25 +236,25 @@ fn in_scope(label: &str, chosen: &HashSet<&str>) -> bool {
 fn visit_matches<'a>(
     wanted: &HashSet<&str>,
     ids: impl Iterator<Item = &'a str>,
-    mut record: impl FnMut(&'a str, usize) -> usize,
-) {
+    mut record: impl FnMut(&'a str, usize) -> bool,
+) -> bool {
     if wanted.is_empty() {
-        return;
+        return false;
     }
     for (position, id) in ids.enumerate() {
-        let mut complete =
-            |label: &'a str| wanted.contains(label) && record(label, position) == wanted.len();
+        let mut complete = |label: &'a str| wanted.contains(label) && record(label, position);
         if complete(id) {
-            return;
+            return true;
         }
         for (index, _) in id.match_indices('.') {
             if complete(&id[..index])
                 || (id[..index].ends_with("_FailedTest") && complete(&id[index + 1..]))
             {
-                return;
+                return true;
             }
         }
     }
+    false
 }
 
 fn first_positions<'a>(
@@ -264,7 +264,7 @@ fn first_positions<'a>(
     let mut hits = HashMap::new();
     visit_matches(wanted, ids, |label, position| {
         hits.entry(label).or_insert(position);
-        hits.len()
+        hits.len() == wanted.len()
     });
     hits
 }
@@ -276,7 +276,7 @@ fn successful_labels<'a>(
     let mut hits = HashSet::new();
     visit_matches(wanted, ids, |label, _| {
         hits.insert(label);
-        hits.len()
+        hits.len() == wanted.len()
     });
     hits
 }
@@ -289,6 +289,19 @@ fn direct_overlap(selectors: &[&str], affected: &[&str]) -> bool {
                 .iter()
                 .any(|item| covers(item, selector) || descendant(selector, item))
         })
+}
+
+fn indexed_overlap(wanted: &HashSet<&str>, affected: &[&str]) -> bool {
+    if wanted.is_empty()
+        || affected.is_empty()
+        || visit_matches(wanted, affected.iter().copied(), |_, _| true)
+    {
+        return true;
+    }
+    // A failed parent also invalidates a narrower target. Loader suffixes
+    // only apply in the forward direction handled above.
+    let failed = affected.iter().copied().collect();
+    wanted.iter().any(|label| in_scope(label, &failed))
 }
 
 fn failure_labels<'a>(wanted: &HashSet<&'a str>, affected: &[&'a str]) -> HashSet<&'a str> {
@@ -373,6 +386,27 @@ mod tests {
         }
         payload["passed_selectors"] = json!(["b", false]);
         assert!(VerificationCoverage::project_fact(&payload).is_none());
+    }
+
+    #[test]
+    fn broad_timeline_stops_at_first_witness_and_checks_reverse_scope() {
+        let wanted = HashSet::from(["a.b", "x", "m.n", "z", "한.글"]);
+        let ids = std::iter::once("a.b.case").chain(std::iter::from_fn(|| panic!("extra id")));
+        assert!(visit_matches(&wanted, ids, |_, _| true));
+        for last in [
+            "a.bc",
+            "a",
+            "loader._FailedTest.m.n",
+            "한",
+            "x.y",
+            "missing",
+        ] {
+            let affected = ["aa", "bb", "cc", "dd", last];
+            assert_eq!(
+                indexed_overlap(&wanted, &affected),
+                !failure_labels(&wanted, &affected).is_empty()
+            );
+        }
     }
 
     #[test]
