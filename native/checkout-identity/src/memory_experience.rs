@@ -79,9 +79,10 @@ impl ExperienceMetrics {
         if cases.is_empty() {
             return Some(report.finish());
         }
-        let project = MemoryContext::projector(records, limits, |row, _, text, characters| {
-            (row["id"].as_str(), text.len(), characters)
-        })?;
+        let project =
+            MemoryContext::projector(records, limits, false, |row, _, _, bytes, characters| {
+                (row["id"].as_str(), bytes, characters)
+            })?;
         let mut rank = MemoryRecall::ranker(records, today, true);
         let mut observation_bytes = 0;
         for case in cases {

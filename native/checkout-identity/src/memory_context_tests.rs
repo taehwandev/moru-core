@@ -45,13 +45,42 @@ fn predecessor_index_ignores_unreferenced_ids_and_uses_last_duplicate() {
 }
 
 #[test]
+fn measurement_matches_escaped_json_and_previous_clipping_at_exact_budget() {
+    let mut current = row("new", &('\0'..='\u{1f}').collect::<String>());
+    current["applies_when"] = json!("한😀\"\\");
+    current["replaces"] = json!("old");
+    let rows = vec![row("old", "가나다라"), current];
+    let mut limits = json!({"items":1,"chars":1000,"previous":3});
+    let rendered = MemoryContext::project(&rows, &[1], &limits, true).unwrap();
+    let payload = &rendered[0].as_str().unwrap()[2..];
+    let size = payload.chars().count();
+    for budget in [size - 1, size] {
+        limits["chars"] = json!(budget);
+        let measure =
+            MemoryContext::projector(&rows, &limits, false, |_, _, text, bytes, count| {
+                assert!(text.is_none());
+                (bytes, count)
+            })
+            .unwrap();
+        let expected = if budget < size {
+            vec![]
+        } else {
+            vec![(payload.len(), size)]
+        };
+        assert_eq!(measure(&[1]), Some(expected));
+    }
+}
+
+#[test]
 fn measurement_only_receives_emitted_rows_and_exact_utf8_sizes() {
     let records = vec![row("a", &"x".repeat(8000)), row("b", "한😀\n")];
     let limits = json!({"items":1,"chars":200,"previous":8});
-    let measure = MemoryContext::projector(&records, &limits, |record, _, text, count| {
-        (record["id"].as_str(), text.len(), count)
-    })
-    .unwrap();
+    let measure =
+        MemoryContext::projector(&records, &limits, false, |record, _, text, bytes, count| {
+            assert!(text.is_none());
+            (record["id"].as_str(), bytes, count)
+        })
+        .unwrap();
     let lines = MemoryContext::project(&records, &[0, 1], &limits, true).unwrap();
     let text = &lines[0].as_str().unwrap()[2..];
     assert!(text.len() > text.chars().count());
