@@ -14,45 +14,46 @@ impl Location {
             _ => None,
         };
         let selected = workspace.or_else(|| Py::pick(root, &["cwd"]));
+        let converted;
         let path = match selected {
             None => return Some(String::new()),
-            Some(value) => PythonJson::string(value),
+            Some(Value::String(path)) => path.as_str(),
+            Some(value) => {
+                converted = PythonJson::string(value);
+                &converted
+            }
         };
-        let shown = Self::shorten(Self::fold(path, home));
-        Some(if color {
-            format!("\x1b[34m{shown}\x1b[0m")
+        let (alias, tail) = Self::fold(path, home);
+        let (prefix, gap, leaf) = Self::shorten(tail, MAX_CHARS - alias.len());
+        let (start, end) = if color {
+            ("\x1b[34m", "\x1b[0m")
         } else {
-            shown
-        })
+            ("", "")
+        };
+        Some([start, alias, prefix, gap, leaf, end].concat())
     }
 
-    fn fold(mut path: String, home: &str) -> String {
-        if home.is_empty() {
-            return path;
+    fn fold<'a>(path: &'a str, home: &str) -> (&'static str, &'a str) {
+        match path.strip_prefix(home) {
+            Some(tail) if !home.is_empty() && (tail.is_empty() || tail.starts_with('/')) => {
+                ("~", tail)
+            }
+            _ => ("", path),
         }
-        if path == home {
-            return "~".to_string();
-        }
-        if path
-            .strip_prefix(home)
-            .is_some_and(|tail| tail.starts_with('/'))
-        {
-            path.replace_range(..home.len(), "~");
-        }
-        path
     }
 
-    fn shorten(path: String) -> String {
-        if path.chars().nth(MAX_CHARS).is_none() {
-            return path;
+    fn shorten(path: &str, limit: usize) -> (&str, &str, &str) {
+        let unchanged = (path, "", "");
+        if path.chars().nth(limit).is_none() {
+            return unchanged;
         }
         let Some((prefix_end, _)) = path.match_indices('/').nth(2) else {
-            return path;
+            return unchanged;
         };
         let Some((_, leaf)) = path[prefix_end + 1..].rsplit_once('/') else {
-            return path;
+            return unchanged;
         };
-        format!("{}/…/{leaf}", &path[..prefix_end])
+        (&path[..prefix_end], "/…/", leaf)
     }
 }
 
@@ -63,9 +64,15 @@ mod tests {
     #[test]
     fn unicode_limits_and_empty_leaves_keep_python_split_semantics() {
         let path = format!("a/b/c/d/{}", "한".repeat(26));
-        assert_eq!(Location::shorten(path.clone()), path);
-        assert_eq!(Location::shorten(format!("{path}/")), "a/b/c/…/");
+        assert_eq!(Location::shorten(&path, 34), (path.as_str(), "", ""));
+        assert_eq!(
+            Location::shorten(&format!("{path}/"), 34),
+            ("a/b/c", "/…/", "")
+        );
+        let tail = format!("/a/b/c/{}", "한".repeat(27));
+        assert_eq!(Location::shorten(&tail, 33), ("/a/b", "/…/", &tail[7..]));
+        assert_eq!(Location::fold("/users/a", "/users/a"), ("~", ""));
         let sibling = "/users/abc/work";
-        assert_eq!(Location::fold(sibling.into(), "/users/a"), sibling);
+        assert_eq!(Location::fold(sibling, "/users/a"), ("", sibling));
     }
 }

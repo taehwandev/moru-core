@@ -194,6 +194,12 @@ class GaugeTests(unittest.TestCase):
 
 
 class WorkingPathTests(unittest.TestCase):
+    def test_home_alias_counts_as_one_character_before_truncation(self):
+        leaf = "한" * 26
+        path = "/users/a/a/b/c/" + leaf
+        self.assertEqual("~/a/b/c/" + leaf, shorten_path(path, Path("/users/a")))
+        self.assertEqual("~/a/b/…/" + leaf + "한", shorten_path(path + "한", Path("/users/a")))
+
     def test_pathlib_home_aliases_and_unicode_display_limit(self):
         for root in ("/users/a/", "/users/./a", "/users//a/."):
             self.assertEqual("~/work", shorten_path("/users/a/work", Path(root)))
