@@ -348,23 +348,26 @@ def settle_input_items(results: list[dict], evidence: dict, *, blockers: list[st
     if blockers is None:
         blockers = invisible_blockers(evidence)
     probed = bool(evidence.get("inputProbes"))
-    if results:
-        native = native_rows("page-verify-settle-input-items", {
-            "results": results, "invisible_blockers": blockers, "probed": probed,
-        })
-        if native is not None:
-            return native
-    settled = []
-    for result in results:
-        if result["id"] == "input-reaches-controls":
-            if blockers:
-                result = {**result, "verdict": "fail", "reason": "; ".join(blockers)[:400]}
-            elif probed:
-                result = {**result, "verdict": "pass", "reason": "no invisible element sat over the probed controls or scene"}
-            else:
-                result = {**result, "verdict": "unobserved", "reason": "input was not probed"}
-        settled.append(result)
-    return settled
+    target = "input-reaches-controls"
+    if not any(row["id"] == target for row in results):
+        return list(results)
+    # Every occurrence shares one probe decision. Keep checklist metadata local.
+    native = native_rows("page-verify-settle-input-items", {
+        "results": [{"id": target}], "invisible_blockers": blockers, "probed": probed,
+    })
+    status = "fail" if blockers else "pass" if probed else "unobserved"
+    decision = native[0] if native and len(native) == 1 else {}
+    if not (set(decision) == {"id", "verdict", "reason"} and decision["id"] == target
+            and decision["verdict"] == status and type(decision["reason"]) is str
+            and len(decision["reason"]) <= 400):
+        if blockers:
+            reason = "; ".join(blockers)[:400]
+        elif probed:
+            reason = "no invisible element sat over the probed controls or scene"
+        else:
+            reason = "input was not probed"
+        decision = {"verdict": status, "reason": reason}
+    return [{**row, **decision} if row["id"] == target else row for row in results]
 
 
 def find_dist(project: Path) -> Path | None:

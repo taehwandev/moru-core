@@ -5,9 +5,21 @@
 
 use super::{verdict, Row};
 
+fn blocker_reason(blockers: &[String]) -> String {
+    blockers
+        .iter()
+        .enumerate()
+        .flat_map(|(index, line)| {
+            let separator = if index == 0 { "" } else { "; " };
+            separator.chars().chain(line.chars())
+        })
+        .take(400)
+        .collect()
+}
+
 pub(super) fn settle(results: &[Row], blockers: &[String], probed: bool) -> Option<Vec<Row>> {
     let (status, reason) = if !blockers.is_empty() {
-        ("fail", blockers.join("; ").chars().take(400).collect())
+        ("fail", blocker_reason(blockers))
     } else if probed {
         (
             "pass",
@@ -26,4 +38,15 @@ pub(super) fn settle(results: &[Row], blockers: &[String], probed: bool) -> Opti
             })
         })
         .collect()
+}
+
+#[test]
+fn blocker_limit_counts_separators_and_unicode_characters() {
+    for length in [0, 397, 398, 399, 400, 401] {
+        let blockers = vec!["界".repeat(length), "🧪".repeat(500), "end".into()];
+        assert_eq!(
+            blocker_reason(&blockers),
+            blockers.join("; ").chars().take(400).collect::<String>()
+        );
+    }
 }
