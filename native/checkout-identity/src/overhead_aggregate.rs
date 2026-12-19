@@ -3,7 +3,11 @@
 //! verification: group counts, exact statistics, stable Counter ties and refusal parity.
 use super::overhead_stats::OverheadStats;
 use crate::python_json::{Number, Object, PythonJson, Value};
-use serde_json::{json, Map, Value as Json};
+use serde_json::Value as Json;
+use std::{cmp::Reverse, collections::HashMap};
+
+// Preserve Python Counter insertion order independently of hash iteration.
+type Counts<'a> = HashMap<&'a str, (i64, usize)>;
 
 pub(super) struct OverheadAggregate;
 impl OverheadAggregate {
@@ -102,17 +106,17 @@ impl OverheadAggregate {
                 .collect::<Option<Vec<_>>>()?;
             result.insert(field.into(), Self::integer_summary(numbers, wide)?);
         }
-        let mut tools = Map::new();
-        let mut lifecycle = Map::new();
+        let mut tools = Counts::new();
+        let mut lifecycle = Counts::new();
         for row in rows {
             Self::update(&mut tools, &row["tools"])?;
             Self::update(&mut lifecycle, &row["lifecycle_calls"])?;
         }
-        let reads = tools.get("Read").map_or(Some(0), Json::as_i64)?;
-        result.insert("tool_calls_by_name_total".into(), Self::common(tools, 25)?);
+        let reads = tools.get("Read").map_or(0, |entry| entry.0);
+        result.insert("tool_calls_by_name_total".into(), Self::common(tools, 25));
         result.insert(
             "lifecycle_calls_by_subcommand_total".into(),
-            Self::common(lifecycle, usize::MAX)?,
+            Self::common(lifecycle, usize::MAX),
         );
         let sessions_with_lifecycle_calls = rows
             .iter()
@@ -269,28 +273,37 @@ impl OverheadAggregate {
                 },
         )
     }
-    fn update(counter: &mut Map<String, Json>, value: &Value) -> Option<()> {
+    fn update<'a>(counter: &mut Counts<'a>, value: &'a Value) -> Option<()> {
         for (key, value) in value.as_object()?.iter() {
             let count = OverheadStats::integer(value)?;
-            let prior = counter.get(key).map_or(Some(0), Json::as_i64)?;
-            counter.insert(key.into(), json!(prior.checked_add(count)?));
+            let position = counter.len();
+            let entry = counter.entry(key.as_str()).or_insert((0, position));
+            entry.0 = entry.0.checked_add(count)?;
         }
         Some(())
     }
-    fn common(counter: Map<String, Json>, limit: usize) -> Option<Value> {
-        let mut values: Vec<_> = counter.into_iter().collect();
-        values.sort_by(|a, b| b.1.as_i64().cmp(&a.1.as_i64()));
-        let mut result = Object::new();
-        for (key, count) in values.into_iter().take(limit) {
-            result.insert(key, Self::exact_integer(i128::from(count.as_i64()?)));
+    fn common(counter: Counts<'_>, limit: usize) -> Value {
+        let mut values: Vec<_> = counter
+            .into_iter()
+            .map(|(key, (count, position))| (Reverse(count), position, key))
+            .collect();
+        if values.len() > limit {
+            values.select_nth_unstable(limit);
+            values.truncate(limit);
         }
-        Some(Value::Object(result))
+        values.sort_unstable();
+        let mut result = Object::new();
+        for (Reverse(count), _, key) in values {
+            result.insert(key.to_owned(), Self::exact_integer(i128::from(count)));
+        }
+        Value::Object(result)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn analysis_preserves_order_after_header_and_rejects_invalid_timings() {
@@ -363,11 +376,12 @@ mod tests {
 
     #[test]
     fn counter_ties_keep_first_seen_keys_and_reject_nonintegers() {
-        let mut values = Map::new();
-        values.insert("z\n한".into(), json!(1));
-        values.insert("a".into(), json!(1));
-        values.insert("b".into(), json!(2));
-        let ordered = OverheadAggregate::common(values, 2).unwrap();
+        let mut values = Counts::new();
+        let first = PythonJson::parse(r#"{"z\n한":1,"a":1,"b":1}"#).unwrap();
+        let next = PythonJson::parse(r#"{"b":1}"#).unwrap();
+        OverheadAggregate::update(&mut values, &first).unwrap();
+        OverheadAggregate::update(&mut values, &next).unwrap();
+        let ordered = OverheadAggregate::common(values, 2);
         let keys: Vec<_> = ordered
             .as_object()
             .unwrap()
@@ -375,9 +389,10 @@ mod tests {
             .map(|(k, _)| k.as_str())
             .collect();
         assert_eq!(keys, ["b", "z\n한"]);
-        let mut invalid = Map::new();
-        invalid.insert("bad".into(), Json::Bool(true));
-        assert!(OverheadAggregate::common(invalid, 1).is_none());
+        let bad = PythonJson::parse(r#"{"bad":true}"#).unwrap();
+        assert!(OverheadAggregate::update(&mut Counts::new(), &bad).is_none());
+        let mut full = Counts::from([("b", (i64::MAX, 0))]);
+        assert!(OverheadAggregate::update(&mut full, &next).is_none());
     }
 
     #[test]
