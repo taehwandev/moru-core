@@ -25,6 +25,8 @@ fn normalized(field: &Value) -> Option<Cow<'_, str>> {
                 matches!(c,
                     '\0'..='\u{024f}' | 'А'..='я' | 'Ё' | 'ё' | '가'..='힣' |
                     '぀'..='ヿ' | '一'..='鿿' | '\u{2000}'..='\u{206f}' |
+                    '\u{2190}'..='\u{23ff}' | '\u{2500}'..='\u{27bf}' |
+                    '\u{fe00}'..='\u{fe0f}' | '\u{1f300}'..='\u{1faff}' |
                     '\u{3000}'..='\u{303f}' | '\u{ff01}'..='\u{ff5e}'
                 )
             })
@@ -123,8 +125,8 @@ fn ascii_fields_and_prepared_unicode() {
         Some("é한ß")
     );
     assert_eq!(
-        normalized(&serde_json::json!({"raw":"İЁÉ한…Ａ"})).as_deref(),
-        Some("i\u{307}ёé한…ａ")
+        normalized(&serde_json::json!({"raw":"İЁÉ한…Ａ→✅️🦀"})).as_deref(),
+        Some("i\u{307}ёé한…ａ→✅️🦀")
     );
     assert_eq!(normalized(&serde_json::json!({"raw":"ΟΣ"})), None);
     assert_eq!(
