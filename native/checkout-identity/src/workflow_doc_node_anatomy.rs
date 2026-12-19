@@ -3,24 +3,17 @@
 //! forbidden imports: filesystem, Git, network.
 //! callers/tests: workflow_doc_node_rules and guidance node validation tests.
 //! verification: Python whitespace, headings and body line counts.
-use serde_json::{json, Value};
+use serde_json::Value;
+#[path = "workflow_node_body.rs"]
+pub(super) mod node_body;
 
 pub(crate) fn validate(input: &Value) -> Option<Value> {
     let header = input.get("header")?.as_str()?;
     let body = input.get("body")?.as_str()?;
-    if input.as_object()?.len() != 2 || header.len().checked_add(body.len())? > 65536 {
+    if input.as_object()?.len() != 2 {
         return None;
     }
-    let normalized = body.replace("\r\n", "\n");
-    let line_breaks = [
-        '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
-    ];
-    Some(json!({
-        "use_when": has_trigger(header, "use_when:"),
-        "skip_when": has_trigger(header, "skip_when:"),
-        "body_lines": normalized.split_terminator(line_breaks).count(),
-        "verification": body.split('\n').any(|line| line.trim_end_matches(whitespace) == "## Verification"),
-    }))
+    node_body::NodeBody::facts(header, body)
 }
 
 fn whitespace(ch: char) -> bool {

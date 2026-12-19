@@ -15,20 +15,8 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
     let rows = input
         .iter()
         .map(|row| {
-            let text = row.as_str()?;
-            if (!unicode && !text.is_ascii()) || text.chars().take(8193).count() > 8192 {
-                return None;
-            }
-            let (header, body) = text
-                .strip_prefix("---\n")
-                .and_then(|rest| rest.split_once("\n---"))
-                .map_or(("", text), |(header, body)| {
-                    (header, body.trim_start_matches('\n'))
-                });
-            let facts =
-                super::doc_node_anatomy::validate(&json!({"header": header, "body": body}))?;
-            let start = text[..text.len() - body.len()].chars().count();
-            Some(Value::Array(vec![json!(start), facts]))
+            let node = super::doc_node_anatomy::node_body::NodeBody::parse(row.as_str()?, unicode)?;
+            Some(Value::Array(vec![json!(node.start), node.facts]))
         })
         .collect::<Option<Vec<_>>>()?;
     let mut result = json!({});
