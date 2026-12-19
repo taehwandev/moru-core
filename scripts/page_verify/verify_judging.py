@@ -264,6 +264,16 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
     ids = [item["id"] for item in items]
     if not all(type(key) is str for key in ids):
         return None
+    if kind == "screen" and context.get("observer_error"):
+        error = context["observer_error"]
+        if type(error) is not str or not all(type(label) is str for label in context["labels"]):
+            return None
+        rows = native_rows("page-verify-answers", {"kind": "screen-error", "answer": answer, "ids": ids})
+        if (rows is None or len(rows) != len(ids)
+                or any(row != {"id": key, "verdict": "unobserved"} for row, key in zip(rows, ids))):
+            return None
+        reason = f"observer failed: {error}"
+        return [{**row, "reason": reason} for row in rows]
     rows = native_rows("page-verify-answers", {"kind": kind, "answer": answer, "ids": ids, **context})
     if rows is None or len(rows) != len(ids):
         return None
@@ -277,9 +287,6 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
                 return None
         elif kind in ("code-combined", "code-repeated"):
             if not _valid_merge(context["screens"][index], row):
-                return None
-        elif context["observer_error"]:
-            if row["verdict"] != "unobserved" or row["reason"] != f"observer failed: {context['observer_error']}":
                 return None
         elif len(row["reason"]) > 400:
             return None

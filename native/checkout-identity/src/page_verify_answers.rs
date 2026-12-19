@@ -31,6 +31,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
             kind == "code-repeated",
         ),
         ("screen", 6) => adjudicate(ids, &raw, Some(payload)),
+        ("screen-error", 3) => adjudicate(ids, &raw, Some(payload)),
         _ => None,
     }
 }
@@ -176,6 +177,9 @@ fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Va
             _ => {}
         }
     }
+    // A failed observation overrides every usable answer. Keep checking the
+    // last answer for each ID so Python still raises on unhashable verdicts.
+    let observer_failed = screen.is_some_and(|context| context["kind"] == "screen-error");
     let mut rows = Vec::with_capacity(ids.len());
     let mut citations = Vec::with_capacity(ids.len());
     for id in ids {
@@ -185,6 +189,10 @@ fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Va
             Some(Value::Array(_) | Value::Object(_)) => return None,
             _ => "unobserved",
         };
+        if observer_failed {
+            rows.push(json!({"id":id, "verdict":"unobserved"}));
+            continue;
+        }
         let mut reason = answer_text(answer, "reason")?;
         if screen.is_some() && reason.is_empty() {
             reason = Cow::Borrowed("the judge gave no answer for this item");
@@ -207,6 +215,9 @@ fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Va
             Cow::Borrowed("")
         });
         rows.push(row);
+    }
+    if observer_failed {
+        return Some(json!({"rows": rows}));
     }
     ground(rows, citations, screen)
 }
@@ -280,6 +291,22 @@ mod tests {
         assert_eq!(plan["derived"][0]["id"], "loads-clean");
         input["answer"] = json!("[] []");
         assert!(probe(&input).is_none());
+    }
+
+    #[test]
+    fn failed_observation_still_validates_last_answer_without_citations() {
+        let mut input = json!({"kind":"screen-error","ids":["a","b"],
+            "answer":r#"[{"id":"a","verdict":[]},{"id":"a","verdict":"pass"}]"#});
+        assert_eq!(
+            probe(&input).unwrap()["rows"],
+            json!([
+                {"id":"a","verdict":"unobserved"},{"id":"b","verdict":"unobserved"}
+            ])
+        );
+        for invalid in [r#"[{"id":"a","verdict":[]}]"#, r#"[{"id":{}}]"#, "bad"] {
+            input["answer"] = json!(invalid);
+            assert!(probe(&input).is_none());
+        }
     }
 
     #[test]

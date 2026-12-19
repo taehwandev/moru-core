@@ -178,6 +178,24 @@ class AnswerBatchTests(unittest.TestCase):
                                  or type(reply["generic"][0]) is bool)
         self.assertEqual(ask.call_count, 4)
 
+    def test_failed_observation_keeps_long_diagnostic_local_and_reuses_answer(self):
+        error = "private" * 70000
+        evidence = {"observerError": error}
+        answer = '[{"id":"a","verdict":"pass"}]'
+        rows = [{"id": key, "verdict": "unobserved"} for key in ("a", "b")]
+        expected = [{**item, "verdict": "unobserved", "reason": "observer failed: " + error}
+                    for item in self.items]
+        for reply in ({"rows": rows}, {"rows": rows[::-1]}, {"rows": self.rows}, None):
+            ask = Mock(return_value=answer)
+            with patch.object(verify.NativeProbe, "request", return_value=reply) as send:
+                self.assertEqual(verify.judge_loaded(self.items, evidence, {}, ask=ask), expected)
+                send.assert_called_once_with("--completion-probe", "page-verify-answers", {
+                    "kind": "screen-error", "answer": answer, "ids": ["a", "b"],
+                })
+                ask.assert_called_once()
+        with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
+            verify.judge_loaded(self.items, evidence, {}, ask=Mock(return_value='[{"id":"a","verdict":[]}]'))
+
     def test_screen_answer_batch_returns_only_decisions_and_preserves_metadata(self):
         ask = Mock(return_value=json.dumps(self.rows))
         with (patch.object(verify.NativeProbe, "request", return_value={"rows": self.rows}) as request,
