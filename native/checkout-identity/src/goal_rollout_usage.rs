@@ -43,7 +43,20 @@ struct Rollout {
 }
 
 pub(crate) fn read(path: &Path, work_type: &str) -> io::Result<Option<Value>> {
-    read_stream(BufReader::new(File::open(path)?), work_type)
+    use std::os::unix::fs::OpenOptionsExt;
+    // Only replayable regular files may fall back after a native parse.
+    let path = path.canonicalize()?;
+    if path.starts_with("/dev") || path.starts_with("/proc") || !path.is_file() {
+        return Ok(None);
+    }
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Ok(None);
+    }
+    read_stream(BufReader::new(file), work_type)
 }
 
 fn read_stream(mut input: impl BufRead, work_type: &str) -> io::Result<Option<Value>> {

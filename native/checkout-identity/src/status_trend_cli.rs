@@ -1,4 +1,4 @@
-//! Owner: efficiency trend CLI selection and rendering. Allowed imports: native trend pipeline,
+//! Owner: status report CLI selection and rendering. Allowed imports: goal usage and trend pipeline,
 //! discovery, source guard, Python JSON/text and status clock. Forbidden: writes and subprocesses.
 //! Callers/tests: status process dispatch and native status command tests.
 use crate::{
@@ -46,7 +46,11 @@ impl StatusOptions<'_> {
         }
         // Newer argparse wraps between the members of the exclusive report group.
         let group: &[&str] = if env!("MORU_ARGPARSE_SPLIT_GROUPS") == "1" {
-            &["[--long-runs |", "--efficiency-trends |", "--goal-usage ROLLOUT]"]
+            &[
+                "[--long-runs |",
+                "--efficiency-trends |",
+                "--goal-usage ROLLOUT]",
+            ]
         } else {
             &["[--long-runs | --efficiency-trends | --goal-usage ROLLOUT]"]
         };
@@ -110,6 +114,8 @@ pub(crate) struct StatusOptions<'a> {
     pub(crate) validated: bool,
     pub(crate) long_runs: bool,
     pub(crate) efficiency_trends: bool,
+    pub(crate) goal_usage: Option<&'a str>,
+    work_type: Option<&'a str>,
     pub(crate) project: Option<&'a str>,
     all: bool,
     workspace: Option<&'a str>,
@@ -119,7 +125,9 @@ pub(crate) struct StatusOptions<'a> {
 }
 
 impl<'a> StatusOptions<'a> {
-    const FLAGS: [&'static str; 10] = [
+    const FLAGS: [&'static str; 12] = [
+        "--goal-usage",
+        "--work-type",
         "--help",
         "--project",
         "--validate",
@@ -175,10 +183,22 @@ impl<'a> StatusOptions<'a> {
                 "--spill-db" => options.spill = Some(value),
                 "--codex-db" => options.codex = Some(value),
                 "--month" => options.month = value,
+                "--goal-usage" => options.goal_usage = Some(value),
+                "--work-type"
+                    if matches!(
+                        value,
+                        "unknown" | "fix" | "feature" | "refactor" | "review" | "validation"
+                    ) =>
+                {
+                    options.work_type = Some(value)
+                }
                 _ => return None,
             }
         }
-        if options.long_runs && options.efficiency_trends {
+        if (options.long_runs && options.efficiency_trends)
+            || (options.goal_usage.is_some() && (options.long_runs || options.efficiency_trends))
+            || (options.goal_usage.is_none() && options.work_type.is_some())
+        {
             return None;
         }
         Some(options)
@@ -193,6 +213,18 @@ fn expand(value: &str) -> Option<PathBuf> {
 }
 
 impl StatusOptions<'_> {
+    pub(crate) fn goal_report(&self, launcher: &OsStr) -> Option<String> {
+        CallbackGuard::root(launcher, "agent-os-status")?;
+        let mut report = crate::goal_rollout_usage::read(
+            Path::new(self.goal_usage?),
+            self.work_type.unwrap_or("unknown"),
+        )
+        .ok()??;
+        report.sort_all_objects();
+        let value = PythonJson::parse(&serde_json::to_string(&report).ok()?)?;
+        Some(PythonJson::render(&value, false, true)? + "\n")
+    }
+
     pub(crate) fn trend_snapshot(&self, launcher: &OsStr) -> Option<String> {
         CallbackGuard::root(launcher, "agent-os-status")?;
         let home = PathBuf::from(env::var_os("HOME")?);

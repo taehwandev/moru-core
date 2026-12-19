@@ -4,9 +4,8 @@
 //! Callers/tests: native launcher; generated native status and consumer tests.
 //! Verification: canonical output and lock/contention/source/CLI fallback parity.
 use crate::{
-    long_run_status::LongRunStatus,
-    pretool_guard::CallbackGuard, status_snapshot::StatusSnapshot, status_state::StatusState,
-    status_trend_cli::StatusOptions,
+    long_run_status::LongRunStatus, pretool_guard::CallbackGuard, status_snapshot::StatusSnapshot,
+    status_state::StatusState, status_trend_cli::StatusOptions,
 };
 use serde_json::{json, Value};
 use std::{
@@ -57,6 +56,9 @@ fn snapshot(launcher: &OsString, args: &[OsString], prepared_only: bool) -> Opti
         .map(|s| s.to_str())
         .collect::<Option<Vec<_>>>()?;
     let options = StatusOptions::from_words(&words)?;
+    if options.goal_usage.is_some() {
+        return options.goal_report(launcher);
+    }
     if options.efficiency_trends {
         return options.trend_snapshot(launcher);
     }

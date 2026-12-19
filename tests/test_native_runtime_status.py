@@ -30,6 +30,23 @@ class NativeRuntimeStatusTests(unittest.TestCase):
         self.empty.mkdir()
         self.local = self.project / ".moru"
 
+    def test_goal_usage_cli_without_python_and_conflicting_reports(self):
+        from test_agent_goal_usage import start, usage
+
+        path = self.project / "rollout.jsonl"
+        path.write_text("\r".join([start(1, "private", "goal"), usage(2, 12), usage(3, 24)]))
+        for args in (["--goal-usage", str(path)], ["--work-type=fix", "--goal-u=rollout.jsonl"]):
+            expected = invoke(self.entry, self.base, self.project, args, backend="python")
+            actual = invoke(self.entry, self.base, self.project, args, PATH=str(self.empty))
+            self.assertEqual(0, actual.returncode, actual.stderr)
+            self.assertEqual(expected.stdout, actual.stdout)
+            self.assertNotIn(b"private", actual.stdout)
+        for args in (["--long-runs"], ["--efficiency-trends"], ["--work-type=bad"], ["--w", "fix"]):
+            actual = invoke(self.entry, self.base, self.project,
+                            ["--native-probe", "--goal-usage", str(path), *args], PATH=str(self.empty))
+            self.assertNotEqual(0, actual.returncode)
+            self.assertEqual(b"", actual.stdout)
+
     def parity(self, args=None, *, validated=False, native_only=False, **overrides):
         reference = invoke(self.entry, self.base, self.project, args, backend="python", **overrides)
         actual = invoke(self.entry, self.base, self.project, args,
