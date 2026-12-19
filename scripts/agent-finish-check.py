@@ -47,7 +47,7 @@ from agent_gate_evidence import (
 )
 from agent_hq_report import emit_hq_report_for_finish
 from agent_finish_evidence import write_run_finish
-from agent_repair_ledger import failure_signature, record_failure_checkpoints
+from agent_repair_ledger import failure_signature, finish_policy_groups, record_failure_checkpoints
 from agent_review_attestation import REVIEW_HOOK_GATE
 from agent_skill_backlog import skill_backlog_notice
 from agent_skill_followup import skill_followup_failures
@@ -290,31 +290,22 @@ def _report_finish_failures(
     if not failures:
         return emit_finish_compact_verdict(0, missed_gates, failures)
     try:
-        policy_failed_gates = [
-            gate
-            for gate in required_gates
-            if gate_evidence.get(gate, "").strip()
-            and any(gate.lower() in failure.lower() for failure in gate_policy_failures)
-        ]
+        groups = finish_policy_groups(
+            [gate for gate in required_gates if gate_evidence.get(gate, "").strip()],
+            gate_policy_failures,
+        )
         checkpoint_signatures = {
             gate: failure_signature([f"missing required gate evidence: {gate}"])
             for gate in missed_gates
         }
-        for gate in policy_failed_gates:
-            gate_failures = [
-                failure
-                for failure in gate_policy_failures
-                if gate.lower() in failure.lower()
-            ]
-            checkpoint_signatures[gate] = failure_signature(
-                gate_failures or [f"gate policy failure: {gate}"]
-            )
+        for gate, gate_failures in groups:
+            checkpoint_signatures[gate] = failure_signature(gate_failures)
         checkpoint_signatures["finish"] = failure_signature(failures)
         record_failure_checkpoints(
             evidence_path=evidence_path,
             preflight=preflight,
-            checkpoints=[*missed_gates, *policy_failed_gates, "finish"],
-            signature=failure_signature(failures),
+            checkpoints=[*missed_gates, *(gate for gate, _ in groups), "finish"],
+            signature=checkpoint_signatures["finish"],
             checkpoint_signatures=checkpoint_signatures,
         )
     except (OSError, ValueError):

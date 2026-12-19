@@ -28,6 +28,7 @@ from agent_route_state import (
     route_fingerprint,
 )
 from agent_state_lock import state_lock
+from support.native_probe_transport import NativeProbe
 
 
 SCHEMA_VERSION = 1
@@ -38,6 +39,31 @@ CONFLICT = "conflict"
 
 def failure_signature(failures: list[str]) -> str:
     return hashlib.sha256(";".join(sorted(failures)).encode("utf-8")).hexdigest()[:16]
+
+
+def finish_policy_groups(gates: list[str], failures: list[str]) -> list[tuple[str, list[str]]]:
+    """Bind every attributed error to its original text, including repeated errors."""
+    if not gates or not failures:
+        return []
+    labels = [gate.lower() for gate in gates]
+    messages = [failure.lower() for failure in failures]
+    if NativeProbe.available():
+        reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
+            "kind": "finish_checkpoint_plan", "labels": labels, "messages": messages,
+        })
+        rows = reply.get("rows") if isinstance(reply, dict) else None
+        if isinstance(rows, list) and len(rows) == len(labels) and all(
+            isinstance(row, list) and all(type(i) is int for i in row)
+            and row == [i for i, message in enumerate(messages) if label in message]
+            for label, row in zip(labels, rows)
+        ):
+            return [(gate, [failures[i] for i in row]) for gate, row in zip(gates, rows) if row]
+    groups = []
+    for gate, label in zip(gates, labels):
+        matches = [raw for raw, message in zip(failures, messages) if label in message]
+        if matches:
+            groups.append((gate, matches))
+    return groups
 
 
 def repair_checkpoint_path_for_preflight(evidence_path: Path) -> Path:

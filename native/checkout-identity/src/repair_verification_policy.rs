@@ -18,6 +18,7 @@ impl RepairVerificationPolicy {
         match obj.get("kind")?.as_str()? {
             "receipt_core" => Self::receipt_core(obj),
             "doc_receipt_plan" => Self::doc_receipt_plan(obj),
+            "finish_checkpoint_plan" => Self::finish_checkpoint_plan(obj),
             "failure_checkpoint_plan" => Self::failure_checkpoint_plan(obj),
             _ => None,
         }
@@ -167,6 +168,26 @@ impl RepairVerificationPolicy {
                 "repair_evidence": receipt_path,
             },
         }))
+    }
+
+    fn finish_checkpoint_plan(obj: &Map<String, Value>) -> Option<Value> {
+        let messages = obj
+            .get("messages")?
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?;
+        let mut rows = Vec::new();
+        for gate in obj.get("labels")?.as_array()? {
+            let label = gate.as_str()?;
+            let row: Vec<_> = messages
+                .iter()
+                .enumerate()
+                .filter_map(|(i, text)| text.contains(label).then_some(i))
+                .collect();
+            rows.push(row);
+        }
+        Some(json!({"rows": rows}))
     }
 
     fn failure_checkpoint_plan(obj: &Map<String, Value>) -> Option<Value> {
