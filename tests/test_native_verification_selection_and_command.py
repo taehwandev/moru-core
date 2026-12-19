@@ -108,13 +108,23 @@ class NativeVerificationCommandTests(unittest.TestCase):
             with patch.object(cmd_mod, "run_verification_command", return_value={"returncode": 0, "stdout": ""}), \
                     patch.object(NativeProbe, "available", return_value=True), \
                     patch.object(NativeProbe, "request", return_value={"changed": True}) as probe:
-                self.assertTrue(cmd_mod.verification_target_is_changed(root, doc))
-                self.assertEqual(
-                    ("--completion-probe", "verification-target-changed"),
-                    probe.call_args.args[:2],
-                )
-                probe.return_value = None
                 self.assertFalse(cmd_mod.verification_target_is_changed(root, doc))
+                preflight = {"execution_snapshot": {"required_docs": [
+                    {"path": "doc.md"}, {"path": "doc.md", "sha256": "later"},
+                ]}, "request": "not part of projection"}
+                options = dict(preflight=preflight, target_relative="doc.md")
+                self.assertFalse(cmd_mod.verification_target_is_changed(root, doc, **options))
+                probe.assert_not_called()
+                preflight["execution_snapshot"]["required_docs"][0]["sha256"] = "a" * 64
+                for reply in (None, {"changed": False}, {"changed": False, "current_sha256": "b" * 64},
+                              {"changed": True, "current_sha256": "b" * 64}):
+                    probe.return_value = reply
+                    self.assertTrue(cmd_mod.verification_target_is_changed(root, doc, **options))
+                    payload = probe.call_args.args[2]
+                    self.assertNotIn("request", payload["preflight"])
+                    self.assertEqual([{"path": "doc.md", "sha256": "a" * 64}],
+                                     payload["preflight"]["execution_snapshot"]["required_docs"])
+                    self.assertEqual("verification-target-changed", probe.call_args.args[1])
 
 
 class NativeVerificationHookReceiptTests(unittest.TestCase):

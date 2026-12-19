@@ -34,6 +34,9 @@ pub(super) fn target_changed(payload: &Value) -> Option<Value> {
     if let Some(baseline_sha) = required_doc_sha256(preflight, target_relative) {
         let bytes = fs::read(target).ok()?;
         let digest = format!("{:x}", Sha256::digest(&bytes));
+        if obj.get("include_digest") == Some(&Value::Bool(true)) {
+            return Some(json!({"changed": digest != baseline_sha, "current_sha256": digest}));
+        }
         return Some(json!({"changed": digest != baseline_sha}));
     }
     if git_rc == 0 {
@@ -85,13 +88,10 @@ fn required_doc_sha256<'a>(
         .get("required_docs")?
         .as_array()?
         .iter()
-        .find_map(|item| {
-            let item = item.as_object()?;
-            (item.get("path")?.as_str()? == target_relative)
-                .then(|| item.get("sha256").and_then(Value::as_str))
-                .flatten()
-                .filter(|s| !s.is_empty())
-        })
+        .find(|item| item.get("path").and_then(Value::as_str) == Some(target_relative))?
+        .get("sha256")?
+        .as_str()
+        .filter(|s| !s.is_empty())
 }
 
 fn expand_tilde(raw: &str) -> Option<PathBuf> {
@@ -164,6 +164,14 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_matching_entry_controls_baseline_even_when_empty() {
+        let input = json!({"execution_snapshot":{"required_docs":[
+            {"path":"a"}, {"path":"a","sha256":"later"}
+        ]}});
+        assert_eq!(required_doc_sha256(input.as_object().unwrap(), "a"), None);
+    }
 
     #[test]
     fn parses_iso8601_and_detects_sha256_change() {

@@ -186,17 +186,6 @@ def verification_target_is_changed(
         ["git", "status", "--porcelain", "--untracked-files=all", "--", relative.as_posix()],
         root,
     )
-    if NativeProbe.available():
-        native = NativeProbe.request("--completion-probe", "verification-target-changed", {
-            "root": str(root),
-            "target": str(target),
-            "git_status_returncode": int(result.get("returncode", 1)),
-            "git_status_stdout": str(result.get("stdout") or ""),
-            "target_relative": target_relative,
-            "preflight": preflight,
-        })
-        if isinstance(native, dict) and set(native) == {"changed"} and type(native["changed"]) is bool:
-            return native["changed"]
     if result["returncode"] == 0 and bool(str(result.get("stdout") or "").strip()):
         return True
     if preflight is None or not target_relative:
@@ -211,6 +200,29 @@ def verification_target_is_changed(
         None,
     )
     baseline_sha256 = str((baseline or {}).get("sha256") or "")
+    # No snapshot or file probe is needed for an ordinary clean Git target.
+    rc = int(result.get("returncode", 1))
+    if not baseline_sha256 and rc == 0:
+        return False
+    if NativeProbe.available():
+        snapshot = [{"path": target_relative, "sha256": baseline_sha256}] if baseline_sha256 else []
+        native = NativeProbe.request("--completion-probe", "verification-target-changed", {
+            "root": str(root), "target": str(target), "target_relative": target_relative,
+            "git_status_returncode": rc, "git_status_stdout": "", "include_digest": True,
+            "preflight": {
+                "execution_snapshot": {"required_docs": snapshot},
+                "project": preflight.get("project"), "timestamp": preflight.get("timestamp"),
+                "git_status": {"review_only": (preflight.get("git_status") or {}).get("review_only") is True},
+            },
+        })
+        if isinstance(native, dict) and type(native.get("changed")) is bool:
+            digest = native.get("current_sha256")
+            if (baseline_sha256 and type(digest) is str and len(digest) == 64
+                    and all(char in "0123456789abcdef" for char in digest)
+                    and native["changed"] == (digest != baseline_sha256)):
+                return native["changed"]
+            if not baseline_sha256 and set(native) == {"changed"}:
+                return native["changed"]
     if baseline_sha256:
         current_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
         return current_sha256 != baseline_sha256
