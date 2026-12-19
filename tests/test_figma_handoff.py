@@ -319,6 +319,25 @@ class FigmaHandoffRegressionTests(unittest.TestCase):
         self.assertEqual(by_name["Fill"]["gradientValues"][0]["type"], "GRADIENT_LINEAR")
         self.assertEqual(by_name["Stroke"]["hexValues"], ["#00FF00"])
 
+    def test_manifest_sequence_lengths_and_missing_fields(self):
+        from figma_manifest import _build_manifest_reference
+
+        summary = {
+            "screens": "홈🖼", "flowEdges": {"a": 1}, "colors": [], "textStyles": [], "assetCandidates": [],
+            "designTokens": {"colorStyles": [], "textStyles": [], "effectStyles": [], "variables": {}},
+        }
+        args = SimpleNamespace(format="png", scale=2.0, max_flow_depth=1, no_images=False, include_image_fills=False)
+        expected = _build_manifest_reference(summary, args)
+        self.assertEqual(build_manifest(summary, args), expected)
+        counts = expected["summary"]
+        self.assertEqual((counts["screenCount"], counts["flowEdgeCount"], counts["textRunCount"]), (2, 1, 0))
+        for invalid in (None, True, 1):
+            with self.assertRaises(TypeError):
+                build_manifest(dict(summary, textRuns=invalid), args)
+        del summary["screens"]
+        with self.assertRaises(KeyError):
+            build_manifest(summary, args)
+
     def test_interaction_details_use_legacy_transition_destination_fallback(self) -> None:
         node = {
             "id": "1:2",
