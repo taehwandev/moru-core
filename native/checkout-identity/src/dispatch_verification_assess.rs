@@ -1,5 +1,5 @@
 //! owner: dispatch completion verification planning, best-candidate verdict selection, and retry-command policy.
-//! allowed imports: serde_json and standard collections.
+//! allowed imports: serde_json, standard collections, dispatch_verification_probe and dispatch_verification_spec.
 //! forbidden imports: filesystem reads, process execution, lifecycle writes, and approval bypasses.
 //! callers/tests: workflow_dispatch_verification, test_workflow_dispatch_verification, test_native_verification_receipts_and_dispatch.
 //! verification: exact early verdicts, worker_owned_verification key selection, deduplicated execution_ids, and forbidden-retry suppression.
@@ -17,6 +17,18 @@ const FORBIDDEN_RETRY_REASONS: &[&str] = &[
 
 pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
     match operation {
+        "dispatch-verification-plan" if payload.get("declaration").is_some() => {
+            let mut input = super::dispatch_verification_spec::spec(payload)?;
+            let checks = super::dispatch_verification_probe::classify(payload)?;
+            input["classification"] = checks["classification"].clone();
+            input["prepared"] = payload["prepared"].clone();
+            input["working_dir"] = payload["working_dir"].clone();
+            let result = plan(&input)?;
+            Some(
+                json!({"classification": checks["classification"], "required": input["required"],
+                "spec": input["spec"], "plan": result}),
+            )
+        }
         "dispatch-verification-plan" => plan(payload),
         "dispatch-verification-verdict" => verdict(payload),
         _ => None,

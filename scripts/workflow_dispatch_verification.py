@@ -71,7 +71,7 @@ def requires_verification(prepared, *, allow_findings=False, required_verificati
     return False, {}
 
 
-def _native_verification_spec(declaration):
+def _prepared_declaration(declaration):
     # JSON encodes tuples as arrays. Keep Python-only mappings and selectors
     # under the reference contract instead of changing their validation.
     if type(declaration) is not dict or any(type(key) is not str for key in declaration):
@@ -83,8 +83,20 @@ def _native_verification_spec(declaration):
         return None
     if type(declaration.get("required", True)) is not bool:
         return None
-    result = NativeProbe.request("--completion-probe", "dispatch-verification-spec", {"declaration": declaration})
-    if result is None or set(result) != {"required", "spec"} or type(result["required"]) is not bool:
+    return {"declaration": declaration}
+
+
+def _native_verification_spec(declaration):
+    payload = _prepared_declaration(declaration)
+    if payload is None:
+        return None
+    result = NativeProbe.request("--completion-probe", "dispatch-verification-spec", payload)
+    return _bound_spec(declaration, result)
+
+
+def _bound_spec(declaration, result):
+    selectors = declaration.get("selectors", [])
+    if not isinstance(result, dict) or set(result) != {"required", "spec"} or type(result["required"]) is not bool:
         return None
     spec = result["spec"]
     if result["required"] is True and spec == {"invalid": True} and spec["invalid"] is True:
@@ -95,9 +107,7 @@ def _native_verification_spec(declaration):
     return None
 
 
-def _native_assessment_plan(classification, required, spec, prepared, working_dir):
-    if not NativeProbe.available():
-        return None
+def _planning_context(prepared, working_dir):
     prepared_obj = None
     if isinstance(prepared, Mapping):
         prepared_obj = {
@@ -105,21 +115,41 @@ def _native_assessment_plan(classification, required, spec, prepared, working_di
             for k in ("rules", "worker_owned_verification", "worker_preflight_evidence", "preflight_evidence")
             if k in prepared
         }
-    reply = NativeProbe.request("--completion-probe", "dispatch-verification-plan", {
-        "classification": classification,
-        "required": required,
-        "spec": spec,
-        "prepared": prepared_obj,
-        "working_dir": str(working_dir) if working_dir else "",
-    })
-    if not isinstance(reply, dict):
+    return {"prepared": prepared_obj, "working_dir": str(working_dir) if working_dir else ""}
+
+
+def _combined_plan(packet, declaration, prepared, working_dir):
+    if not NativeProbe.available() or type(packet) is not dict:
         return None
-    if set(reply) == {"early_verdict"} and isinstance(reply["early_verdict"], dict):
-        return ("early", reply["early_verdict"])
-    paths = reply.get("evidence_paths")
-    if set(reply) == {"evidence_paths"} and isinstance(paths, list) and all(isinstance(p, str) for p in paths):
-        return ("paths", paths)
-    return None
+    if declaration is None and isinstance(prepared, Mapping):
+        declaration = prepared.get("required_verification")
+    payload = _prepared_declaration(declaration)
+    checks = packet.get("checks")
+    if (payload is None or set(declaration) - {"required", "selectors", "test_directory"}
+            or type(checks) is not list or not checks or any(type(row) is not dict for row in checks)):
+        return None
+    fields = [{key: item.get(key) for key in ("provenance", "cmd")} for item in checks]
+    if any(value is not None and type(value) is not str for row in fields for value in row.values()):
+        return None
+    reply = NativeProbe.request("--completion-probe", "dispatch-verification-plan", {
+        **payload, "checks": fields, **_planning_context(prepared, working_dir),
+    })
+    if type(reply) is not dict or set(reply) != {"classification", "required", "spec", "plan"}:
+        return None
+    classification = reply["classification"]
+    bound = _bound_spec(declaration, {key: reply[key] for key in ("required", "spec")})
+    if classification not in (PROCESS_COMPLETION, CALLER_REPORT) or bound is None:
+        return None
+    return classification, *bound, reply["plan"]
+
+
+def _native_assessment_plan(classification, required, spec, prepared, working_dir):
+    if not NativeProbe.available():
+        return None
+    return NativeProbe.request("--completion-probe", "dispatch-verification-plan", {
+        "classification": classification, "required": required, "spec": spec,
+        **_planning_context(prepared, working_dir),
+    })
 
 
 def _native_assessment_verdict(classification, candidates):
@@ -139,12 +169,15 @@ def _native_assessment_verdict(classification, candidates):
 
 def assess_completion_verification(packet, *, prepared=None, required_verification=None,
                                   allow_findings=False, working_dir=None, authoring_policy=""):
-    classification = classify_worker_checks(packet)
-    required, spec = requires_verification(prepared, allow_findings=allow_findings,
-        required_verification=required_verification, authoring_policy=authoring_policy)
-    planned = _native_assessment_plan(classification, required, spec, prepared, working_dir)
-    if planned is not None and planned[0] == "early":
-        return planned[1]
+    batch = _combined_plan(packet, required_verification, prepared, working_dir)
+    if batch is None:
+        classification = classify_worker_checks(packet)
+        required, spec = requires_verification(prepared, allow_findings=allow_findings,
+            required_verification=required_verification, authoring_policy=authoring_policy)
+        planned = _native_assessment_plan(classification, required, spec, prepared, working_dir)
+    else:
+        classification, required, spec, planned = batch
+    # An early reply cannot substitute for observed verification.
     result = {"verification_required": required, "satisfied": not required,
               "classification": classification, "reason": "verification_not_required"}
     if not required:
@@ -154,12 +187,10 @@ def assess_completion_verification(packet, *, prepared=None, required_verificati
     if not isinstance(prepared, Mapping) or not prepared.get("rules") or not working_dir:
         return {**result, "reason": "missing_handoff_evidence_context"}
     reader = ExecutionReceipts(working_dir, prepared["rules"])
-    if planned is not None:
-        evidence_paths = planned[1]
-    else:
-        evidence_keys = ("worker_preflight_evidence",) if prepared.get("worker_owned_verification") is True else (
-            "worker_preflight_evidence", "preflight_evidence")
-        evidence_paths = [str(prepared[key]) for key in evidence_keys if prepared.get(key)]
+    evidence_keys = ("worker_preflight_evidence",) if prepared.get("worker_owned_verification") is True else (
+        "worker_preflight_evidence", "preflight_evidence")
+    expected_paths = [str(prepared[key]) for key in evidence_keys if prepared.get(key)]
+    evidence_paths = planned["evidence_paths"] if planned == {"evidence_paths": expected_paths} else expected_paths
     candidates = []
     for raw_evidence in evidence_paths:
         # Keep the lexical path; resolving first would conceal a symlink.
