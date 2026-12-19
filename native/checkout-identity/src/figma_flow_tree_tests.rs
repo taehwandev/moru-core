@@ -78,9 +78,22 @@ fn flow_tree_defers_non_ascii_ids_keys_and_malformed_containers() {
 
     let bad_children = json!({
         "id": "1:1",
-        "children": {"id": "1:2"}
+        "children": true
     });
     assert!(collect(&bad_children.to_string()).is_none());
 
     assert!(collect("[]").is_none());
+}
+
+#[test]
+fn iterable_non_nodes_preserve_parent_edges_only() {
+    let mut root = json!({"id":"1:1","transitionNodeID":"2:2"});
+    let expected = collect(&root.to_string()).unwrap();
+    let child = json!({"id":"3:3","transitionNodeID":"4:4"});
+    for children in [json!("abc"), json!({"entry":child}), json!(0)] {
+        root["children"] = children;
+        assert_eq!(collect(&root.to_string()), Some(expected.clone()));
+    }
+    root["children"] = json!([child]);
+    assert_ne!(collect(&root.to_string()).unwrap(), expected);
 }
