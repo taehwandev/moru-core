@@ -22,6 +22,22 @@ from test_figma_validate import _valid_summary, _valid_v4_summary
 
 
 class LoadedFigmaReceipt(unittest.TestCase):
+    def test_individual_style_packet_and_decline(self):
+        import figma_style_parse as parser
+        item = {"style_type": "FILL", "node_id": "2-3"}
+        styles = {"meta": {"styles": [{"style_type": "TEXT"}, item, item]}}
+        docs = {"2:3": {"fills": [], "children": [1]}}
+        parse = parser.StyleParser.parse_named_color_styles
+        with patch.object(parser, "extraction_rows", return_value=None):
+            expected = parse(styles, docs)
+        self.assertEqual([row["nodeId"] for row in expected], ["2:3", "2:3"])
+        with patch.object(parser, "extraction_rows", return_value=expected) as probe:
+            self.assertEqual(parse(styles, docs), expected)
+            probe.assert_called_once_with("figma-named-fill", {"named": [
+                [item, item], {"2:3": {"fills": []}}]}, parser.__file__)
+        with patch.object(parser, "extraction_rows", side_effect=[[{}, {}], None]):
+            self.assertEqual(parse(styles, docs), expected)
+
     def test_variable_projection_preserves_duplicate_ids_and_fallback(self):
         import figma_variable_parse as parser
 

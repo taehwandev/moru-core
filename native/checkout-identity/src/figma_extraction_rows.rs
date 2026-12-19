@@ -48,6 +48,16 @@ pub(super) fn compute(text: &str, operation: &str) -> Option<String> {
 
 fn styles(text: &str, kind: &str) -> Option<String> {
     let input = PythonJson::parse(text)?;
+    if let Some(packet) = input.as_object() {
+        let slot = match kind {
+            "figma-named-fill" => 0,
+            "figma-named-text" => 1,
+            "figma-named-effect" => 2,
+            _ => return None,
+        };
+        let groups = named_style_groups(packet.get("named")?)?;
+        return PythonJson::render(&groups[slot], false, false);
+    }
     let mut rows = Vec::new();
     for pair in input.as_array()? {
         let pair = pair.as_array()?;
@@ -289,4 +299,13 @@ fn edges(input: &Json) -> Option<Json> {
         }
     }
     Some(json!(indices))
+}
+
+#[test]
+fn individual_named_styles_join_normalized_ids() {
+    let packet = r#"{"named":[[{"style_type":"EFFECT","node_id":"2-3"}],{"2:3":{"effects":[]}}]}"#;
+    let rows = styles(packet, "figma-named-effect").unwrap();
+    assert!(rows.contains(r#""nodeId":"2:3""#));
+    assert_eq!(styles(packet, "figma-named-text").unwrap(), "[]");
+    assert!(styles(r#"{"named":[]}"#, "figma-named-fill").is_none());
 }

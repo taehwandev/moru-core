@@ -107,6 +107,19 @@ def _parse_named_effect_styles(
 
 
 def _native_named_styles(kind, field, empty, styles, documents):
+    meta = styles.get("meta", {})
+    items = meta.get("styles", [])
+    if (type(items) is list and all(type(item) is dict for item in items)
+            and type(documents) is dict and all(type(doc) is dict for doc in documents.values())):
+        selected = [item for item in items if item.get("style_type") == kind]
+        details = {key: {field: doc[field]} for key, doc in documents.items() if field in doc}
+        result = extraction_rows("figma-named-" + kind.lower(), {"named": [selected, details]}, __file__)
+        required = {"FILL": {"hexValues", "gradientValues"}, "TEXT": {"fontFamily", "fontSize"},
+                    "EFFECT": {"effects"}}[kind]
+        if (type(result) is list and len(result) == len(selected)
+                and all(type(row) is dict and type(row.get("nodeId")) is str
+                        and {"key", "name", "description"} | required <= row.keys() for row in result)):
+            return result
     rows = [(base, document.get(field) or empty)
             for base, document in _iter_named_styles(styles, documents, kind)]
     result = extraction_rows("figma-named-" + kind.lower(), [list(row) for row in rows], __file__)
