@@ -58,6 +58,14 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         "project": str(root), "build_root": "dist",
                     })
 
+    def test_unicode_source_budget_matches_split_lines(self):
+        for delimiter in ("\r\n", "\x85", "\u2028", "\u2029", "\x1f"):
+            for tail in ("", "마지막"):
+                text = f"화면{delimiter}{delimiter}😀{delimiter}{tail}"
+                raw = {"name": "a.ts", "text": text}
+                legacy = {"name": "a.ts", "lines": text.splitlines()}
+                self.assertEqual(verify_judging._source_size(raw), verify_judging._source_size(legacy))
+
     def test_projection_callers_send_only_admitted_rows_and_fall_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -65,7 +73,7 @@ class OfflineProbeCallerTests(unittest.TestCase):
             (root / "secret.ts").write_text("excluded", encoding="utf-8")
             cases = [
                 ("source-packet", lambda: verify.collect_source(root),
-                 [{"name": "page.ts", "lines": ["α", "", "ω"]}],
+                 [{"name": "page.ts", "text": "α\n\nω"}],
                  "=== page.ts\n1: α\n2: \n3: ω"),
                 ("step-text", lambda: verify_judging.observation_step_text([
                     {"label": "mobile-1", "seconds": 0.5, "text": "界" * 401, "overflowX": 0, "ignored": "x"},

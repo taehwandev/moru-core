@@ -93,9 +93,18 @@ fn line_number_width_is_part_of_the_limit() {
 }
 
 #[test]
-fn non_ascii_raw_or_ambiguous_rows_decline_without_partial_output() {
+fn unicode_lines_match_legacy_rows_and_keep_character_budgets() {
+    let raw = "화면\u{85}\u{2028}😀\u{2029}Ω\r\n";
+    let legacy = packet(json!([{"name":"a.js","lines":["화면","","😀","Ω"]}])).unwrap();
+    assert_eq!(text(raw), legacy["text"].as_str().unwrap());
+    let full = format!("界{}", "x".repeat(SOURCE_LIMIT - 4));
+    assert_eq!(text(&full), format!("=== a.js\n1: {full}"));
+    assert_eq!(text(&format!("{full}界")), "");
+}
+
+#[test]
+fn ambiguous_rows_decline_without_partial_output() {
     for row in [
-        json!({"name":"b.js","text":"Ω"}),
         json!({"name":"b.js","text":"x","lines":[]}),
         json!({"name":"b.js","lines":["valid",null]}),
         json!({"name":"b.js","text":false}),

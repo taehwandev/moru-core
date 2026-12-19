@@ -59,13 +59,13 @@ fn source_packet(rows: &[Value]) -> Option<String> {
         let name = row.get("name")?.as_str()?;
         let body = if let Some(raw) = row.get("text") {
             let text = raw.as_str()?;
-            if !text.is_ascii() {
-                return None;
-            }
             // Python splitlines treats CRLF as one break and omits a final empty line.
             let normalized = text.contains("\r\n").then(|| text.replace("\r\n", "\n"));
             let text = normalized.as_deref().unwrap_or(text);
-            let lines = text.split_terminator(['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e']);
+            let lines = text.split_terminator([
+                '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}',
+                '\u{2029}',
+            ]);
             numbered(lines, &mut remaining)
         } else {
             let lines = row

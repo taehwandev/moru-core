@@ -336,11 +336,11 @@ def source_candidates(project: Path) -> list[Path]:
 
 
 def _source_size(file: dict) -> int:
-    """Count the name and one separator per split line without materializing ASCII lines."""
+    """Count the name and one separator per split line without materializing lines."""
     if "lines" in file:
         return len(file["name"]) + sum(len(line) + 1 for line in file["lines"])
     text = file["text"]
-    unterminated = bool(text) and text[-1] not in "\n\r\v\f\x1c\x1d\x1e"
+    unterminated = bool(text) and text[-1] not in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
     return len(file["name"]) + len(text) - text.count("\r\n") + int(unterminated)
 
 
@@ -358,10 +358,7 @@ def collect_source(project: Path) -> str:
                     or not path.resolve().is_relative_to(root)):
                 continue
             text = path.read_text(errors="ignore")
-            if text.isascii():
-                yield {"name": str(relative), "text": text}
-            else:
-                yield {"name": str(relative), "lines": text.splitlines()}
+            yield {"name": str(relative), "text": text}
 
     files = admitted()
     if NativeProbe.available():
