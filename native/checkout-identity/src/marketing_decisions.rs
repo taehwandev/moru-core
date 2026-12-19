@@ -82,10 +82,15 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             let mut issues = Vec::with_capacity(rows.len());
             for row in rows {
                 let values: [i32; 8] = serde_json::from_value(row.clone()).ok()?;
+                // Headline and CTA may borrow unused subhead space, but
+                // their trimmed lengths must fit one original three-field row.
+                if values[0].checked_add(values[1])? > 3 * 4096 {
+                    return None;
+                }
                 let mut mask = 0u8;
                 for (index, value) in values.into_iter().enumerate() {
                     let flagged = match index {
-                        0 | 1 if (0..=4096).contains(&value) => value == 0,
+                        0 | 1 if (0..=3 * 4096).contains(&value) => value == 0,
                         2.. if (-1..=36870).contains(&value) => value >= 0,
                         _ => return None,
                     };
@@ -763,6 +768,22 @@ mod tests {
         }
         data["prefixes"] = json!(".private");
         assert_eq!(probe("marketing-profile-ledger", &data), None);
+    }
+
+    #[test]
+    fn uneven_fields_share_one_character_budget_without_overflow() {
+        let mut input = json!({"version":2,"fields":[[12288,0,-1,-1,-1,-1,-1,-1]]});
+        assert_eq!(
+            probe("marketing-copy-claims", &input),
+            Some(json!({"issues":[2]}))
+        );
+        for bad in [12289, i32::MAX] {
+            input["fields"][0][0] = json!(bad);
+            input["fields"][0][1] = json!(1);
+            assert_eq!(probe("marketing-copy-claims", &input), None);
+        }
+        input["fields"][0][0] = json!(12288);
+        assert_eq!(probe("marketing-copy-claims", &input), None);
     }
 
     #[test]

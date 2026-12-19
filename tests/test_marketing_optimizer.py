@@ -446,6 +446,28 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(result["results"][0]["issues"], ["unverified_number:42"] * 65)
         probe.assert_called_once()
 
+    def test_copy_fields_share_space_and_preserve_json_scalar_spelling(self):
+        variants = [{"headline": "한" * 12288, "cta": ""},
+                    {"headline": 0, "subhead": 1.25, "cta": False},
+                    {"headline": None, "subhead": "GATE-BATCH", "cta": True}]
+        expected = [self.mod._local_copy_variant(v, ["0"]) for v in variants]
+        reply = {"issues": [2, 0, 4], "rejected": [[], [1], []]}
+        with patch.object(self.mod.NativeProbe, "request", return_value=reply) as send:
+            with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError("fallback")):
+                actual = self.mod._validate_copy_batch(variants, ["0"])
+            self.assertEqual(actual, expected)
+            self.assertIs(actual[1]["variant"], variants[1])
+            payload = send.call_args.args[-1]
+            self.assertEqual(payload["claims"], [[], ["0", "1.25"], []])
+            self.assertEqual([row[:2] for row in payload["fields"]], [[12288, 0], [1, 5], [4, 4]])
+            self.assertNotIn("한", str(payload))
+            send.return_value = None
+            self.assertEqual(self.mod._validate_copy_batch(variants, ["0"]), expected)
+            send.reset_mock()
+            for v in (dict(variants[0], cta="x"), {"headline": [42], "cta": "Go"}):
+                self.assertEqual(self.mod.validate_copy_variant(v, []), self.mod._local_copy_variant(v, []))
+            send.assert_not_called()
+
     def test_mixed_copy_ledger_only_verifies_exact_strings(self):
         variant = {"headline": "42 ٤٢ 1,234 1", "cta": "Try"}
         ledger = [42, "٤٢", "1,234", True, None, 1.0, "private", "5" * 33]
