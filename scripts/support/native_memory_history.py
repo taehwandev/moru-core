@@ -41,11 +41,12 @@ class NativeMemoryHistory:
                 or any(type(i) is not int or not 0 <= i < len(records) for i in indices)
                 or len(indices) != len(set(indices))):
             return None
-        if len({records[i]["id"] for i in indices}) != len(indices):
+        selected = [records[i] for i in indices]
+        if len({record["id"] for record in selected}) != len(selected):
             return None
         if fields is not None:
-            return NativeMemoryHistory._project(result["fields"], [records[i] for i in indices], fields)
-        return [records[i] for i in indices]
+            return NativeMemoryHistory._project(result["fields"], selected, fields)
+        return selected
 
     @staticmethod
     def _project(projection, records, fields):
@@ -53,11 +54,19 @@ class NativeMemoryHistory:
             return None
         result = []
         for row, positions in zip(records, projection):
-            if (type(positions) is not list
-                    or any(type(i) is not int or not 0 <= i < len(fields) or fields[i] not in row for i in positions)
-                    or any(a >= b for a,b in zip(positions,positions[1:]))):
+            if type(positions) is not list or len(positions) != sum(key in row for key in fields):
                 return None
-            result.append({fields[i]:row[fields[i]] for i in positions})
+            entry = {}
+            previous = -1
+            for index in positions:
+                if type(index) is not int or not previous < index < len(fields):
+                    return None
+                key = fields[index]
+                if key not in row:
+                    return None
+                entry[key] = row[key]
+                previous = index
+            result.append(entry)
         return result
 
 

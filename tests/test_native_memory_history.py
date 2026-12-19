@@ -18,6 +18,20 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_partial_field_plan_declines_without_losing_explicit_null_or_opaque_values(self):
+        marker = object()
+        records = [{"id":"a", "not_when":None, "body":marker}]
+        fields = ("id", "source", "body", "not_when")
+        with patch.object(NativeProbe, "request") as probe:
+            for positions in ([], [0, 2], [0, 1, 2], [0, 2, 2], [0, 3, 2], [False, 2, 3]):
+                probe.return_value = {"indices":[0], "fields":[positions]}
+                self.assertIsNone(NativeMemoryHistory.select("a", records, fields=fields))
+            probe.return_value = {"indices":[0], "fields":[[0, 2, 3]]}
+            result = NativeMemoryHistory.select("a", records, fields=fields)
+            self.assertEqual(list(result[0]), ["id", "body", "not_when"])
+            self.assertIs(result[0]["body"], marker)
+            self.assertIsNone(result[0]["not_when"])
+
     def test_caller_requests_field_plan_without_transporting_metadata_values(self):
         marker = object()
         records = [{"id":"a","body":marker,"unused":object(),"status":"active"}]
@@ -39,6 +53,7 @@ class HistoryProjectionContractTests(unittest.TestCase):
         marker = object()
         records = [{"id":"a","status":"active","body":marker}]
         bad = (None, {}, {"indices":[0]}, {"indices":[0],"fields":[]},
+               {"indices":[0],"fields":[[]]}, {"indices":[0],"fields":[[0,1]]},
                {"indices":[0],"fields":[[True]]}, {"indices":[0],"fields":[[-1]]},
                {"indices":[0],"fields":[[9]]}, {"indices":[0],"fields":[[2,0]]},
                {"indices":[0],"fields":[[0,0]]}, {"indices":[0],"fields":[[3]]},
