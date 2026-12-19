@@ -59,6 +59,8 @@ class NativeMemoryAnalysis:
                 or len(indices) != len(set(indices))):
             return None, True
         selected = [records[i] for i in indices]
+        if any(not _bound_candidate(item, scope, binding) for item in selected):
+            return None, True
         if output_rows is not None:
             rows = _matching_rows(result, selected)
             if rows:
@@ -116,7 +118,8 @@ class NativeMemoryAnalysis:
         if (type(indices) is not list or any(type(i) is not int or not 0 <= i < len(records) for i in indices)
                 or any(left >= right for left, right in zip(indices, indices[1:]))):
             return None
-        return [records[i] for i in indices]
+        selected = [records[i] for i in indices]
+        return selected if all(_bound_candidate(item, scope, binding) for item in selected) else None
 
     @staticmethod
     def _request(operation, payload):
@@ -136,6 +139,12 @@ def project_output(records):
     return _matching_rows(packet, records)
 
 
+def _bound_candidate(item, scope, binding):
+    analysis = item.get("analysis")
+    return (item.get("scope") == scope and type(analysis) is dict
+            and all(analysis.get(k) == binding[k] for k in ("question", "context")))
+
+
 def store_output(path, scope, today, binding, *, query=False):
     from support.native_memory import store_profile
 
@@ -144,9 +153,10 @@ def store_output(path, scope, today, binding, *, query=False):
     if type(packet) is not dict or set(packet) not in ({"items"}, {"items", "rows"}):
         return None, None
     records = packet["items"]
+    expected = {key: value.strip() for key, value in binding.items()} if query else binding
     if type(records) is not list or any(
             type(item) is not dict or type(item.get("id")) is not str
-            or type(item.get("analysis")) is not dict or type(item["analysis"].get("inputs")) is not str
+            or not _bound_candidate(item, scope, expected) or type(item["analysis"].get("inputs")) is not str
             for item in records):
         return None, None
     return records, _matching_rows(packet, records)

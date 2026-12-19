@@ -17,6 +17,24 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_crossed_identity_declines_even_when_indices_and_fields_are_valid(self):
+        from support import native_memory_analysis as owner
+        binding = {"question": "Q", "context": "C"}
+        good = {"id": "a", "scope": "analysis", "analysis": dict(binding, inputs="snapshot")}
+        raw = {"question": " Q ", "context": " C "}
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+                patch.object(owner.NativeProbe, "request", return_value={"indices": [0]}), \
+                patch("support.native_memory.store_profile") as store:
+            store.return_value = {"items": [good]}
+            self.assertEqual(owner.store_output(Path(), "analysis", date.today(), raw, query=True), ([good], None))
+            for bad in (dict(good, scope="all"), dict(good, analysis=dict(good["analysis"], question="q")),
+                        dict(good, analysis=dict(good["analysis"], context="other"))):
+                store.return_value = {"items": [bad]}
+                self.assertEqual(owner.store_output(Path(), "analysis", date.today(), raw, query=True), (None, None))
+                self.assertIsNone(owner.NativeMemoryAnalysis.candidates("analysis", binding, [bad]))
+                self.assertEqual(owner.NativeMemoryAnalysis.shortlist("analysis", date.today(), [bad], binding),
+                                 (None, True))
+
     def test_separate_output_probe_rejects_crossed_rows_and_missing_fields(self):
         from support import native_memory_analysis as owner
         records = [{"id": "a", "body": "".join(map(chr, range(32))) + '"\\한😀'},

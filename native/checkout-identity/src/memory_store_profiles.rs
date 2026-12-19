@@ -45,15 +45,16 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
     }
 }
 
-fn query_binding(mut query: Value, unicode: &Value) -> Option<Value> {
-    if query.as_object()?.len() != 2 {
+fn query_binding(query: Value, unicode: &Value) -> Option<Value> {
+    if unicode.as_str()? != crate::memory_terms::MemoryTerms::version()
+        || query.as_object()?.len() != 2
+    {
         return None;
     }
-    query["unicode"] = unicode.clone();
-    let mut result = MemoryAnalysis::evaluate("analysis-binding", &query)?;
-    let binding = result.get_mut("binding")?;
-    binding.as_object()?;
-    Some(binding.take())
+    MemoryAnalysis::query_identity(
+        query.get("question")?.as_str()?,
+        query.get("context")?.as_str()?,
+    )
 }
 
 fn analysis(mut payload: Value) -> Option<Value> {

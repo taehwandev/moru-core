@@ -138,16 +138,16 @@ impl MemoryAnalysis {
         if question.is_empty() && context.is_empty() {
             return Some(json!({ "binding": null }));
         }
-        let (Some(question), Some(context)) =
-            (Self::clean_line(question), Self::clean_line(context))
-        else {
-            return Some(json!({ "invalid": true }));
-        };
+        Some(match Self::query_identity(question, context) {
+            Some(binding) => json!({"binding": binding}),
+            None => json!({"invalid": true}),
+        })
+    }
+
+    pub(crate) fn query_identity(question: &str, context: &str) -> Option<Value> {
         Some(json!({
-            "binding": {
-                "question": question,
-                "context": context,
-            }
+            "question": Self::clean_line(question)?,
+            "context": Self::clean_line(context)?,
         }))
     }
 

@@ -20,6 +20,12 @@ fn packet(records: Value) -> Value {
 #[test]
 fn raw_store_query_trims_without_folding_and_declines_invalid_bindings() {
     let version = json!(MemoryTerms::version());
+    let query = json!({"question":" Do NOT change X ", "context":" 한글 "});
+    assert!(super::query_binding(query.clone(), &json!("wrong")).is_none());
+    assert_eq!(
+        super::query_binding(query, &version),
+        Some(json!({"question":"Do NOT change X","context":"한글"}))
+    );
     assert_eq!(
         super::query_binding(json!({"question":" Q ","context":" C "}), &version),
         Some(json!({"question":"Q","context":"C"}))
