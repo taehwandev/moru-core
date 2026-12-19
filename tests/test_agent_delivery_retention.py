@@ -14,6 +14,29 @@ from agent_delivery_retention import DeliveryRetention
 
 
 class RetentionTests(fixtures.FinishBase):
+    def test_patch_equivalence_releases_push_retention_without_settling_receipt(self):
+        git = fixtures.git
+        integration = git(self.project, 'symbolic-ref', '--short', 'HEAD')
+        if integration != 'main':
+            git(self.project, 'branch', 'main')
+        git(self.project, 'checkout', '-b', 'topic')
+        (self.project / 'source.txt').write_text('delivered patch\n')
+        git(self.project, 'commit', '-qam', 'topic patch')
+        tip = git(self.project, 'rev-parse', 'HEAD')
+        self.assertEqual('', pending.record_pending(self.project, self.evidence, [
+            {'checkpoint': 'publication.push', 'action': 'push'}]))
+        transition_run(self.project, self.evidence, 'completed')
+        self.assertIn('publication.push', checkout_removal_hazard(self.project))
+        git(self.project, 'checkout', 'main')
+        git(self.project, 'commit', '--allow-empty', '-qm', 'advance main')
+        git(self.project, 'cherry-pick', tip)
+        git(self.project, 'checkout', 'topic')
+        self.assertTrue(git(self.project, 'cherry', 'main', 'HEAD').startswith('- '))
+        receipt = self.evidence.with_name('pending-publication.json')
+        before = receipt.read_bytes()
+        self.assertEqual('', checkout_removal_hazard(self.project))
+        self.assertEqual(before, receipt.read_bytes())
+
     def test_cancelled_prepared_receipt_and_incomplete_scan_still_hold(self):
         self.assertEqual('', pending.record_pending(self.project, self.evidence, self.REMAINING))
         transition_run(self.project, self.evidence, 'cancelled')

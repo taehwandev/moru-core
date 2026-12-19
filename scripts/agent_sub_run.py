@@ -636,14 +636,14 @@ _TOOL_CACHE_NAMES = frozenset({".pytest_cache", "__pycache__", ".vibeguard", ".r
 
 
 def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes, *,
-                            run_ended: bool = False, run_id: str = "") -> bool:
+                            run_id: str = "") -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch."""
     try:
         from agent_repository_checkouts import checkout_removal_hazard
     except ImportError:
         return False
     if (_git(work, "rev-parse", "HEAD").decode().strip() != base
-            or checkout_removal_hazard(work, count_changes=False, count_open_runs=not run_ended)):
+            or checkout_removal_hazard(work, count_changes=False)):
         return False
     metadata = work / ".moru"
     if metadata.is_symlink() or (metadata.exists() and not metadata.is_dir()):
@@ -749,10 +749,8 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
     """Remove a finished sub run's worktree and branch when nothing in them would be lost.
 
     Runs whose work was merged, never changed anything, or failed before editing leave no reason to keep their
-    checkout. A run that ended without review/finish (stopped, blocked, cancelled) still leaves its checkout
-    retirable: only the HQ run's end state counts, not an inner Moru run left open. It stays (with the reason
-    reported) when the run is not finished, the checkout is dirty or locked, or its branch has commits the project
-    HEAD does not contain. Never forced.
+    checkout once both the HQ attempt and the inner Moru run have settled.
+    Open runs, dirty or locked checkouts and unintegrated commits keep the checkout. Never forced.
     """
     kept = lambda reason: {"runId": run_id, "worktreeRemoved": False, "kept": reason}  # noqa: E731
     try:
@@ -779,7 +777,10 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
         from agent_checkout_judgment import retirement_allowed
         if not retirement_allowed(target_root, head, "refs/heads/main"):
             return kept(UNMERGED_CHECKOUT)
-        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_ended=True, run_id=run_id)
+        from agent_repository_checkouts import checkout_removal_hazard
+        if reason := checkout_removal_hazard(work_dir, count_changes=False):
+            return kept(reason)
+        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_id=run_id)
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except (OSError, RuntimeError, ValueError, ImportError, subprocess.TimeoutExpired) as error:
         return kept("checkout verification failed (" + type(error).__name__ + ")")

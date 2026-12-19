@@ -24,7 +24,7 @@ class DeliveryRetention:
         try:
             from agent_registry_read import active_run_bindings
             from agent_state_read import evidence_binding_key
-            from agent_pending_publication import outstanding, kind
+            from agent_pending_publication import outstanding, kind, push_content_integrated
             from agent_work_completion import bound_work_packet
             from agent_continuation_store import continuation_path
             from support.global_state import project_state_dir_target
@@ -80,7 +80,7 @@ class DeliveryRetention:
                 if evidence is None or not evidence.is_file() or evidence.is_symlink():
                     return 'declared delivery evidence is unavailable; inspect or restore it before cleanup'
                 owed = outstanding(project, evidence, declared)
-                if owed:
+                if owed and not (run.get('state') == 'completed' and push_content_integrated(project, evidence, owed)):
                     return 'it retains unobserved delivery (' + ', '.join(owed) + '); settle authorized actions or retain records for inspection'
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, ImportError):
             return 'delivery evidence could not be inspected; restore or inspect the retained records before cleanup'

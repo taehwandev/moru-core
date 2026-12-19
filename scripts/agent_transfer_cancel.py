@@ -20,6 +20,7 @@ from agent_run_owner import (
     process_owner,
 )
 from agent_run_registry import TRANSFER_CANCELLABLE_RUN_STATES, cancel_run, registered_run
+from agent_run_states import CLAIMING_RUN_STATE
 from agent_runtime_session import (
     SETTLED_SUFFIX,
     recorded_session_id,
@@ -389,14 +390,15 @@ def abandon_run(args: Any) -> int:
 
     def unchanged_owner(current: dict) -> str | None:
         if any(current.get(key) != run.get(key) for key in (
-            "owner", "resume_generation", "request_fingerprint", "started_at", "updated_at",
+            "state", owner_field, "resume_generation", "request_fingerprint", "started_at", "updated_at",
         )):
             return "source run changed after abandonment was requested"
-        if owner_dead and not foreign_owner_death_is_proven(current):
+        if owner_dead and not owner_death_is_proven(current.get(owner_field)):
             return "source run's recorded owner is no longer provably gone"
         return None
 
-    owner_dead = foreign_owner_death_is_proven(run)
+    owner_field = "claim_owner" if run.get("state") == CLAIMING_RUN_STATE else "owner"
+    owner_dead = owner_death_is_proven(run.get(owner_field))
     return _settle_cancellation(
         args, evidence,
         {

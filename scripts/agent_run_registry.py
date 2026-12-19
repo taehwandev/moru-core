@@ -268,8 +268,14 @@ def cancel_run(
         if not candidates:
             return None
         target = candidates[-1]
+        stranded_claim = (
+            target.get("state") == CLAIMING_RUN_STATE
+            and (cancellation or {}).get("reason") == "abandoned_without_completion"
+            and not require_owner
+            and owner_death_is_proven(target.get("claim_owner"))
+        )
         if (
-            target.get("state") not in TRANSFER_CANCELLABLE_RUN_STATES
+            (target.get("state") not in TRANSFER_CANCELLABLE_RUN_STATES and not stranded_claim)
             or (require_owner and not _closeout_owner_matches(target))
             or (not require_owner and run_precondition is None)
         ):
@@ -311,6 +317,10 @@ def cancel_run(
             return None
         target["state"] = "cancelled"
         target["updated_at"] = datetime.now(timezone.utc).isoformat()
+        if stranded_claim:
+            target.pop("claim_owner", None)
+            target.pop("refresh_previous_state", None)
+            target.pop("refresh_previous_owner", None)
         if cancellation is not None:
             target["cancellation"] = cancellation
         _write_registry(path, payload)

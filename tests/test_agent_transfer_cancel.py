@@ -43,6 +43,24 @@ from agent_transfer_cancel import (
 
 
 class CancellationReceiptValidationTests(unittest.TestCase):
+    def test_abandon_claiming_requires_proven_claim_owner_death(self):
+        for pid, expected in ((1, 1), (999999, 0)):
+            with self.subTest(pid=pid), TransferFixture(False, "same request") as fixture:
+                args = Namespace(project=fixture.source, evidence=fixture.source_evidence,
+                                 abandon_reason="Stranded preflight", output=None, repair_cycle=0)
+                fixture.hold_source_by_another_live_process(pid=pid)
+                fixture.set_source_state("claiming")
+                registry = fixture.source / ".moru/run-registry.json"
+                payload = json.loads(registry.read_text())
+                for run in payload["runs"]:
+                    run["claim_owner"] = run.pop("owner")
+                registry.write_text(json.dumps(payload))
+                args.evidence.unlink()
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(expected, transfer_cancel.abandon_run(args))
+                self.assertEqual("claiming" if expected else "cancelled",
+                                 registered_run(args.project, args.evidence)["state"])
+
     def test_abandon_preserves_evidence_without_a_continuation_packet(self):
         with TransferFixture(complete_replacement=False, replacement_request="same request") as fixture:
             args = Namespace(

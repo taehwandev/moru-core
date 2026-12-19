@@ -208,7 +208,7 @@ def unsettled_run_states(checkout: Path) -> list[str]:
     return sorted(states)
 
 
-def checkout_removal_hazard(checkout: Path, *, count_changes: bool = True, count_open_runs: bool = True) -> str:
+def checkout_removal_hazard(checkout: Path, *, count_changes: bool = True) -> str:
     """Why deleting ``checkout`` would lose something, or "" when it would not.
 
     Two things are lost with a checkout and no branch keeps them: changes
@@ -220,11 +220,10 @@ def checkout_removal_hazard(checkout: Path, *, count_changes: bool = True, count
     One exception: a run left interrupted, blocked or failed does not hold a
     clean checkout whose HEAD the remote integration branch already has.
     ``count_changes=False`` is for a checkout declared disposable, whose files
-    are scratch by definition; its open run still counts. ``count_open_runs=False`` is for a caller that already
-    knows the owning run ended (its owner exited), so a registry entry left running no longer holds the checkout.
+    are scratch by definition; its open run still counts.
     """
 
-    states = unsettled_run_states(checkout) if count_open_runs else []
+    states = unsettled_run_states(checkout)
     if states and not (count_changes and _stale_run_on_merged_clean_checkout(checkout, states)):
         return f"it holds an unsettled Moru run ({', '.join(states)})"
     try:

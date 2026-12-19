@@ -673,14 +673,13 @@ class SubRunTests(unittest.TestCase):
         self.assertTrue(work.exists())
         self.assertNotEqual("", self.git(self.project, "branch", "--list", branch))
 
-    def test_retire_ignores_an_inner_moru_run_left_open_once_the_hq_run_ended(self):
+    def test_retire_preserves_an_open_inner_moru_run_after_hq_exit(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(state="stopped", branch=branch)
         (work / ".moru" / "run-registry.json").write_text(json.dumps({"runs": [{"state": "running"}]}))
         result = sub.retire_finished_checkout(self.project, "hqrun-9")
-        self.assertTrue(result["worktreeRemoved"], result)
-        self.assertFalse(work.exists())
-        self.assertEqual(1, len(list((self.project / ".moru/cleanup-archives").glob("*/runs/x.json"))))
+        self.assertFalse(result["worktreeRemoved"], result)
+        self.assertTrue((work / ".moru/runs/x.json").is_file())
 
     def test_retire_with_an_open_inner_run_still_keeps_dirty_unmerged_and_live_checkouts(self):
         branch = "tester/feat/hq-subreq-9"

@@ -332,6 +332,27 @@ def outstanding(project: Path, evidence: Path, declared: list | None = None) -> 
     return _status(evidence, declared)[0]
 
 
+def push_content_integrated(project: Path, evidence: Path, owed: list[str]) -> bool:
+    """Check retirement evidence without recording a push or clearing delivery debt."""
+    if not owed or any(name not in (PUSH, f"{PUSH}/origin/main") for name in owed):
+        return False
+    record, _ = _load(evidence)
+    if record is None or not set(owed) <= {
+        item["checkpoint"] for item in record["items"] if item["state"] == "pending"
+    }:
+        return False
+    delivery = record.get("local_delivery") or {}
+    reviewed = delivery.get("reviewed_commit") if record["schema_version"] == 2 else record["base_head"]
+    if (not isinstance(reviewed, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", reviewed)
+            or _git(project, "symbolic-ref", "--short", "HEAD") != record.get("source_branch")
+            or _git(project, "rev-parse", "--verify", "HEAD") != reviewed):
+        return False
+    from agent_checkout_judgment import retirement_allowed
+    return any(ref != f"refs/heads/{record.get('source_branch')}"
+               and retirement_allowed(project, reviewed, ref)
+               for ref in ("refs/heads/main", "refs/remotes/origin/main"))
+
+
 def _status(evidence: Path, declared: list | None) -> tuple[list[str], str]:
     names = [i["checkpoint"] for i in declared or [] if isinstance(i, dict) and kind(i.get("checkpoint"))]
     result = NativeProbe.request("--completion-probe", "pending-publication-status", {
