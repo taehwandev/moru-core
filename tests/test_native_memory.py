@@ -16,6 +16,23 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_store_and_cli_preserve_parts_and_fallback(self):
+        from argparse import Namespace
+        args = Namespace(scope="task", request="", target_summary="한 글", target_path=["x y", ""])
+        parts = ["", "한 글", "x y", ""]
+        with patch("support.native_memory.store_profile", return_value={"items":[]}) as probe:
+            self.assertEqual([], source._recall(Path("."), "task", request=args.request,
+                target_summary=args.target_summary, target_paths=tuple(args.target_path)))
+            self.assertEqual(parts, probe.call_args.kwargs["context"])
+            self.assertTrue(probe.call_args.kwargs["raw"])
+            probe.return_value = "rendered"
+            self.assertEqual("rendered", source._cli_recall(Path("."), args))
+            self.assertEqual(parts, probe.call_args.kwargs["context"])
+            probe.return_value = None
+            with patch.object(source, "scan_records", return_value=([], [])), patch.object(
+                    NativeMemory, "recall", return_value=None):
+                self.assertEqual([], source._cli_recall(Path("."), args))
+
     def test_parts_and_legacy_decline(self):
         rows = [{"id":"a"}, {"id":"b"}]
         args = ("task", date.today(), rows, "", "요약 ", [Path("a b"), ""])

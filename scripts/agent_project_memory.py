@@ -480,7 +480,7 @@ def _recall(project: Path, scope: str, *, today: date | None = None,
                 and _context_bound(scan_records, _STORE_SCAN_BINDING)):
             from support.native_memory import store_items
             selected = store_items("recall", store_dir(project), raw=True, scope=scope,
-                today=today.isoformat(), context=" ".join((request, target_summary, *target_paths)))
+                today=today.isoformat(), context=[request, target_summary, *target_paths])
             if selected is not None:
                 return selected
         records = scan_records(project)[0]
@@ -830,7 +830,7 @@ def _cli_recall(project, args):
                   and _context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"]))
         selected = store_profile("recall", store_dir(project),
             scope=args.scope, today=date.today().isoformat(),
-            context=" ".join((args.request, args.target_summary, *args.target_path)),
+            context=[args.request, args.target_summary, *args.target_path],
             **({"render": True} if render else {}))
         if render and type(selected) is str:
             return selected

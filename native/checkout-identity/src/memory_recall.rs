@@ -219,3 +219,12 @@ fn query_parts_keep_empty_segments_and_decline_malformed_input() {
         "legacy"
     );
 }
+
+#[test]
+fn stored_recall_accepts_ordered_parts_after_store_read() {
+    let mut packet = json!({"unicode":MemoryTerms::version(), "scope":"task",
+        "today":"2026-01-01", "records":[], "context":["", "한 글", "x y", ""]});
+    assert_eq!(MemoryRecall::rank_payload(&packet), Some(vec![]));
+    packet["context"] = json!(["", "한 글", null]);
+    assert!(MemoryRecall::rank_payload(&packet).is_none());
+}
