@@ -384,13 +384,13 @@ _STORE_SCAN_BINDING = _context_binding(scan_records)
 def consolidate(project: Path, *, today: date | None = None,
                 within_days: int = DEFAULT_WITHIN_DAYS) -> dict[str, Any]:
     """Scan one repository's store and report what needs a decision."""
-    if (today is None and type(within_days) is int and 0 <= within_days
+    if ((today is None or type(today) is _NATIVE_DATE) and type(within_days) is int and 0 <= within_days
             and date is _NATIVE_DATE and timedelta is _NATIVE_DELTA
             and _date_entry_profile() and _native_relation_profile()
             and _context_bound(scan_records, _STORE_SCAN_BINDING)):
         from agent_project_memory import store_dir
         from support.native_memory import store_profile
-        current = date.today()
+        current = date.today() if today is None else today
         try:
             horizon = current + timedelta(days=within_days)
         except OverflowError:
@@ -400,7 +400,14 @@ def consolidate(project: Path, *, today: date | None = None,
                 review={"today": current.isoformat(), "horizon": horizon.isoformat(),
                         "render_days": within_days, "statuses": sorted(RECALLABLE_STATUSES)})
             if type(result) is dict and set(result) == {"report"} and type(result["report"]) is dict:
-                return result["report"]
+                report = result["report"]
+                buckets = ("expired", "expiring", "duplicate_groups", "shared_source_groups",
+                           "unfinished_replacements")
+                if (report.get("today") == current.isoformat()
+                        and type(report.get("within_days")) is int and report["within_days"] == within_days
+                        and type(report.get("unreadable")) is int and report["unreadable"] >= 0
+                        and len(report) == 8 and all(type(report.get(k)) is list for k in buckets)):
+                    return report
     records, unreadable = scan_records(project)
     return findings(records, unreadable, today=today or date.today(), within_days=within_days)
 

@@ -720,3 +720,19 @@ fn strict_schema_version_row_and_operation_validation_declines() {
     ]));
     assert!(MemoryConsolidation::evaluate("duplicate-groups", &mixed).is_none());
 }
+
+#[test]
+fn pinned_leap_day_report_crosses_month_and_declines_invalid_dates() {
+    let mut input = store_packet(json!([
+        store_row("a", "before", "x", "2024-02-28"),
+        store_row("b", "after", "y", "2024-03-01")
+    ]));
+    input["review"]["today"] = json!("2024-02-29");
+    input["review"]["horizon"] = json!("2024-03-01");
+    input["review"]["render_days"] = json!(1);
+    let output = MemoryConsolidation::store_report(&input, &json!(0)).unwrap();
+    assert_eq!(output["report"]["expired"][0]["id"], "a");
+    assert_eq!(output["report"]["expiring"][0]["id"], "b");
+    input["review"]["today"] = json!("2023-02-29");
+    assert!(MemoryConsolidation::store_report(&input, &json!(0)).is_none());
+}

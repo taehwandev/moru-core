@@ -20,6 +20,26 @@ TODAY = date(2026, 10, 7)
 
 
 class ConsolidateTests(unittest.TestCase):
+    def test_pinned_window_and_declined_responses(self):
+        from agent_project_memory_consolidate import findings
+        today = date(2024, 2, 29)
+        empty = findings([], 0, today=today, within_days=1)
+        expected = dict(empty, unreadable=2)
+        with mock.patch("support.native_memory.store_profile") as probe:
+            probe.return_value = {"report": expected}
+            self.assertEqual(consolidate(self.project, today=today, within_days=1), expected)
+            review = probe.call_args.kwargs["review"]
+            self.assertEqual(review["today"], "2024-02-29")
+            self.assertEqual(review["horizon"], "2024-03-01")
+            for response in (None, {"report": dict(expected, today="stale")},
+                             {"report": dict(expected, expired=None)}):
+                probe.return_value = response
+                self.assertEqual(consolidate(self.project, today=today, within_days=1), empty)
+            probe.reset_mock()
+            with self.assertRaises(OverflowError):
+                consolidate(self.project, today=date.max, within_days=1)
+            probe.assert_not_called()
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
