@@ -7,7 +7,6 @@ use crate::{
     memory_json::MemoryJson, memory_recall::MemoryRecall,
 };
 use serde_json::{json, Value};
-use std::collections::HashMap;
 
 pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
     let fields = payload.as_object_mut()?;
@@ -169,15 +168,22 @@ fn shortlist(mut payload: Value, selection: &Value) -> Option<Value> {
 fn recall(payload: Value) -> Option<Value> {
     let selection = MemoryRecall::evaluate("recall", &payload)?;
     let records = payload.get("records")?.as_array()?;
-    let by_id: HashMap<_, _> = records
+    let indices = selection.get("indices")?.as_array()?;
+    let targets = indices
         .iter()
-        .map(|row| (row["id"].as_str(), row))
+        .filter_map(|index| {
+            records
+                .get(usize::try_from(index.as_u64()?).ok()?)?
+                .get("replaces")?
+                .as_str()
+        })
         .collect();
+    let by_id = MemoryContext::predecessors(records, targets);
     // Resolve links before moving rows so every lookup sees the full store.
-    let mut annotations = Vec::new();
-    for index in selection.get("indices")?.as_array()? {
+    let mut annotations = Vec::with_capacity(indices.len());
+    for index in indices {
         let row = records.get(usize::try_from(index.as_u64()?).ok()?)?;
-        let previous = if let Some(old) = by_id.get(&row["replaces"].as_str()) {
+        let previous = if let Some(old) = row["replaces"].as_str().and_then(|id| by_id.get(id)) {
             json!({"previously":MemoryContext::previous_body(old, 160)?})
         } else {
             json!({})

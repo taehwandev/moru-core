@@ -3,7 +3,7 @@
 //! callers/tests: live recall and offline evaluation; verification: Python output oracles.
 use crate::{memory_recall::MemoryRecall, memory_terms::MemoryTerms};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) struct MemoryContext;
 const REQUIRED: [&str; 4] = ["id", "body", "source", "review_on"];
@@ -63,10 +63,16 @@ impl MemoryContext {
             if indexed {
                 return Some(json!({"indices": indices}));
             }
-            let by_id = records
-                .iter()
-                .map(|row| Some((row["id"].as_str()?, row)))
-                .collect::<Option<HashMap<_, _>>>()?;
+            if records.iter().any(|row| !row["id"].is_string()) {
+                return None;
+            }
+            let by_id = Self::predecessors(
+                records,
+                indices
+                    .iter()
+                    .filter_map(|&i| records[i].get("replaces")?.as_str())
+                    .collect(),
+            );
             let mut previous = Map::new();
             let mut selected = Vec::new();
             for index in indices {
@@ -140,7 +146,7 @@ impl MemoryContext {
         if previous == 0 {
             return None;
         }
-        let mut by_id = HashMap::new();
+        let mut targets = HashSet::new();
         for row in records {
             let fields = row.as_object()?;
             for key in REQUIRED.into_iter().chain(["status", "scope"]) {
@@ -154,8 +160,15 @@ impl MemoryContext {
             if let Some(files) = fields.get("source_files") {
                 files.as_array()?;
             }
-            by_id.insert(fields.get("id")?.as_str()?, row);
+            if let Some(target) = fields.get("replaces").and_then(Value::as_str) {
+                targets.insert(target);
+            }
+            // The reference lookup uses an empty id for absent links.
+            if fields.get("id")?.as_str()?.is_empty() {
+                targets.insert("");
+            }
         }
+        let by_id = Self::predecessors(records, targets);
         // The store and limits are shared. Each query has its own budget.
         Some(move |indices: &[usize]| {
             let mut result = Vec::new();
@@ -196,6 +209,26 @@ impl MemoryContext {
             }
             Some(result)
         })
+    }
+
+    pub(crate) fn predecessors<'a>(
+        records: &'a [Value],
+        mut targets: HashSet<&'a str>,
+    ) -> HashMap<&'a str, &'a Value> {
+        let mut found = HashMap::with_capacity(targets.len());
+        // A reverse scan makes the last duplicate authoritative. No links
+        // means no index allocation and no record lookups.
+        for row in records.iter().rev() {
+            if targets.is_empty() {
+                break;
+            }
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                if targets.remove(id) {
+                    found.insert(id, row);
+                }
+            }
+        }
+        found
     }
 
     pub(crate) fn previous_body(record: &Value, limit: usize) -> Option<Value> {

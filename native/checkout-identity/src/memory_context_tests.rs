@@ -12,6 +12,16 @@ fn payload(records: Value) -> Value {
 }
 
 #[test]
+fn predecessor_index_ignores_unreferenced_ids_and_uses_last_duplicate() {
+    let records = vec![row("a", "old"), row("b", "unused"), row("a", "latest")];
+    let empty = MemoryContext::predecessors(&records, HashSet::new());
+    assert_eq!(empty.capacity(), 0);
+    let found = MemoryContext::predecessors(&records, HashSet::from(["a", "missing"]));
+    assert_eq!(found.len(), 1);
+    assert!(std::ptr::eq(found["a"], &records[2]));
+}
+
+#[test]
 fn measurement_only_receives_emitted_rows_and_exact_utf8_sizes() {
     let records = vec![row("a", &"x".repeat(8000)), row("b", "한😀\n")];
     let limits = json!({"items":1,"chars":200,"previous":8});
