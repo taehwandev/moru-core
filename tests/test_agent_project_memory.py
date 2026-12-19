@@ -60,6 +60,23 @@ class ProjectMemoryTests(unittest.TestCase):
             self.assertIs(recall(self.project, "task", records=[record])[0], record)
             probe.assert_not_called()
 
+    def test_store_context_respects_projection_budget_and_preloaded_records(self):
+        record = self.candidate("한글")
+        expected = agent_project_memory._recall_lines_reference(self.project, "task", records=[record])
+        with mock.patch("support.native_memory.store_profile") as probe:
+            probe.return_value = {"lines": expected[1:]}
+            self.assertEqual(recall_lines(self.project, "task"), expected)
+            self.assertEqual(probe.call_args.args[0], "context")
+            self.assertNotIn("records", probe.call_args.kwargs)
+            probe.return_value = {"lines": []}
+            self.assertEqual(recall_lines(self.project, "task"), [])
+            probe.reset_mock()
+            self.assertEqual(recall_lines(self.project, "task", records=[record]), expected)
+            probe.assert_not_called()
+            for bad in ("- {}", "- invalid", expected[1] + " ", "- " + "x" * 1000001):
+                probe.return_value = {"lines": [bad]}
+                self.assertEqual(recall_lines(self.project, "task"), expected)
+
     def test_capture_is_recalled_without_approval(self) -> None:
         record = self.candidate()
         self.assertEqual("active", record["status"])

@@ -18,6 +18,39 @@ _OPTIONAL = ("applies_when", "not_when")
 
 class NativeMemoryContext:
     @staticmethod
+    def store_lines(path, scope, today, request, summary, paths, limits):
+        from support.native_memory import store_profile
+        if (type(request) is not str or type(summary) is not str
+                or type(paths) not in (tuple, list) or any(type(p) is not str for p in paths)
+                or any(type(n) is not int or n < 0 for n in limits.values())
+                or limits["items"] > 256 or limits["chars"] > 1_000_000
+                or not 1 <= limits["previous"] <= 1_000_000):
+            return None
+        result = store_profile("context", path, scope=scope, today=today.isoformat(),
+                               context=" ".join((request, summary, *paths)), limits=limits, render=True)
+        if type(result) is not dict or set(result) != {"lines"}:
+            return None
+        lines = result["lines"]
+        if type(lines) is not list or len(lines) > limits["items"]:
+            return None
+        remaining = limits["chars"]
+        for line in lines:
+            if type(line) is not str or not line.startswith("- ") or len(line) - 2 > remaining:
+                return None
+            remaining -= len(line) - 2
+            try:
+                item = json.loads(line[2:])
+            except (ValueError, RecursionError):
+                return None
+            if (type(item) is not dict or any(k not in item for k in _REQUIRED)
+                    or list(item) != [k for k in (*_REQUIRED, *_OPTIONAL, "previously") if k in item]
+                    or any(type(v) is not str for v in item.values())
+                    or len(item.get("previously", "")) > limits["previous"]
+                    or json.dumps(item, ensure_ascii=False) != line[2:]):
+                return None
+        return lines
+
+    @staticmethod
     def render(scope, today, records, request, summary, paths, limits):
         if (type(scope) is not str or re.fullmatch(r"[a-z][a-z0-9_-]{1,40}", scope) is None
                 or type(today) is not date or type(records) is not list

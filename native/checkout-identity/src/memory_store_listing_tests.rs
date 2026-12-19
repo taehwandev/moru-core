@@ -192,3 +192,21 @@ fn library_history_projects_only_public_fields_and_declines_absent_start() {
     input["record_id"] = json!("missing");
     assert!(listing("store-history", input).is_none());
 }
+
+#[test]
+fn store_context_keeps_budgets_and_declines_source_checks() {
+    let mut input = query(json!([row("a", "한글")]), "");
+    input["limits"] = json!({"items":1,"chars":512,"previous":160});
+    let lines = listing("store-context", input.clone()).unwrap();
+    assert_eq!(
+        lines["lines"][0],
+        r#"- {"id": "a", "body": "한글", "source": "note", "review_on": "2027-01-01"}"#
+    );
+    input["limits"]["chars"] = json!(1);
+    assert_eq!(
+        listing("store-context", input.clone()),
+        Some(json!({"lines":[]}))
+    );
+    input["records"][0]["source_files"] = json!([{"path":"a"}]);
+    assert!(listing("store-context", input).is_none());
+}
