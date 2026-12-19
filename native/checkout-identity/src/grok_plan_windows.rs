@@ -53,11 +53,14 @@ fn first_number(entry: &Value, keys: &[&str]) -> Option<Option<f64>> {
             let number = if text.is_ascii() && !text.contains('_') {
                 text.trim_matches([' ', '\t', '\r', '\n', '\x0b', '\x0c'])
                     .parse::<f64>()
-                    .ok()?
+                    .ok()
             } else {
-                PythonFloat::parse(text)?
+                PythonFloat::parse(text)
             };
-            return number.is_finite().then_some(Some(number));
+            // ValueError skips only this alias. Nonfinite values still need Python.
+            if let Some(number) = number {
+                return number.is_finite().then_some(Some(number));
+            }
         }
     }
     Some(None)
@@ -78,8 +81,21 @@ fn cached_numeric_strings_keep_percentage_precedence_and_decline_ambiguous_data(
             ("1d".to_owned(), 25.0)
         ]
     );
-    for bad in ["_5", "1__0", "NaN", "5\u{1c}%"] {
-        assert!(plan_windows(&serde_json::json!({"week":{"percent":bad}})).is_none());
+    for bad in ["_5", "1__0", "5\u{1c}%", "bad", ""] {
+        assert!(plan_windows(&serde_json::json!({"week":{"percent":bad}}))
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            plan_windows(&serde_json::json!({"week":{"used_percent":bad,"percent":"１２%"}}))
+                .unwrap(),
+            vec![("7d".to_owned(), 12.0)]
+        );
+    }
+    for ambiguous in ["NaN", "Infinity", "-inf", "1e999"] {
+        assert!(
+            plan_windows(&serde_json::json!({"week":{"used_percent":ambiguous,"percent":12}}))
+                .is_none()
+        );
     }
 }
 
@@ -221,4 +237,26 @@ fn cached_labels_keep_original_case_after_unicode_matching() {
         ]
     );
     assert!(plan_windows(&serde_json::json!({"name":["week"],"percent":40})).is_none());
+}
+
+#[test]
+fn malformed_numeric_aliases_preserve_category_and_window_order() {
+    let data = serde_json::json!([
+        {"window_minutes":"bad","periodMinutes":"３００","used_percentage":"_","ratio":0.25},
+        {"name":"week","used_fraction":"2","remainingPercent":"10%"},
+        {"name":"daily","used":"invalid","usage":2,"limit":"unknown","max":4}
+    ]);
+    assert_eq!(
+        plan_windows(&data).unwrap(),
+        vec![
+            ("5h".to_owned(), 25.0),
+            ("7d".to_owned(), 90.0),
+            ("1d".to_owned(), 50.0)
+        ]
+    );
+    let nested = serde_json::json!({"percent":"?","child":{"name":"week","percent":55}});
+    assert_eq!(
+        plan_windows(&nested).unwrap(),
+        vec![("7d".to_owned(), 55.0)]
+    );
 }

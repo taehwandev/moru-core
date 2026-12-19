@@ -246,6 +246,19 @@ class GrokStatuslineTests(unittest.TestCase):
         for bad in ("_5", "1__0", "5\x1c%"):
             self.assertEqual([], grok_plan_usage.plan_windows({"week": {"percent": bad}}))
 
+    def test_local_plan_numeric_alias_precedence(self):
+        for invalid in ("_5", "1__0", "5\x1c%", "bad", ""):
+            entry = {"week": {"used_percent": invalid, "percent": "１２%"}}
+            self.assertEqual([("7d", 12.0)], grok_plan_usage.plan_windows(entry))
+        rows = [
+            {"window_minutes": "bad", "periodMinutes": "３００", "used_percentage": "_", "ratio": 0.25},
+            {"name": "week", "used_fraction": "2", "remainingPercent": "10%"},
+            {"name": "daily", "used": "invalid", "usage": 2, "limit": "unknown", "max": 4},
+        ]
+        self.assertEqual([("5h", 25.0), ("7d", 90.0), ("1d", 50.0)], grok_plan_usage.plan_windows(rows))
+        nested = {"percent": "?", "child": {"name": "week", "percent": 55}}
+        self.assertEqual([("7d", 55.0)], grok_plan_usage.plan_windows(nested))
+
     def test_local_plan_expiry_and_low_remaining_display(self):
         cache = grok_plan_usage.cache_path()
         cache.parent.mkdir(parents=True)
