@@ -68,6 +68,24 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
         ):
             self.assertEqual(expected, _utc_iso(raw))
 
+    def test_unmatched_rows_contribute_only_to_coverage(self):
+        from agent_observability import _trend_report_reference
+
+        unmatched = {"session_id": "a", "runtime": "codex", "turns": 0, "same_work_mode": "fresh"}
+        matched = {
+            **unmatched, "session_id": "b", "turns": 1, "same_work_mode": "continuation",
+            "route": "task", "state": "completed", "model": "m", "reasoning_effort": "high",
+            "period_bucket": "2026-10", "weighted_tokens": 4, "reasoning_tokens": 1,
+            "required_docs_count": 2, "reused_gate_count": 0,
+        }
+        with patch.object(NativeProbe, "available", return_value=False):
+            report = _trend_report_reference([unmatched, matched], "", 1)
+            single = _trend_report_reference([matched], "", 1)
+        self.assertEqual(0.5, report["binding_coverage_ratio"])
+        self.assertEqual((0, 1), (report["fresh_runs"], report["continuation_runs"]))
+        for key in ("cohorts", "route_cohorts", "period_trends"):
+            self.assertEqual(single[key], report[key])
+
     def test_one_request_for_normal_and_multi_project_reports(self) -> None:
         from agent_observability import _trend_report_reference
 

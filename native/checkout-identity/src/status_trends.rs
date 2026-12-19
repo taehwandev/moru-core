@@ -61,10 +61,14 @@ impl StatusTrends {
             .iter()
             .map(Metric::read)
             .collect::<Option<Vec<_>>>()?;
+        Self::groups(&metrics)
+    }
+
+    fn groups(metrics: &[Metric<'_>]) -> Option<Value> {
         Some(json!({
-            "cohorts": Self::group(&metrics, COHORT, false)?,
-            "route_cohorts": Self::group(&metrics, ROUTE, false)?,
-            "period_trends": Self::group(&metrics, PERIOD, true)?,
+            "cohorts": Self::group(metrics, COHORT, false)?,
+            "route_cohorts": Self::group(metrics, ROUTE, false)?,
+            "period_trends": Self::group(metrics, PERIOD, true)?,
         }))
     }
 
