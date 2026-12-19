@@ -48,14 +48,21 @@ class StartupSelectionContractTests(unittest.TestCase):
             self.assertEqual("upkeep-startup-text",operation)
             self.assertEqual(sorted(source.RECALLABLE_STATUSES),fields["statuses"])
             self.assertEqual(["active","retired","pending"],[r["status"] for r in packet])
-            self.assertEqual({"id":None,"status":"retired","body":None,"scope":None,
-                              "source":None,"review":None,"replaces":None},packet[1])
+            self.assertEqual({"status":"retired"},packet[1])
             return {"counts":counts}
         with patch.object(NativeProbe,"available",return_value=True), \
              patch.object(NativeMemoryUpkeep,"_request",side_effect=request) as probe:
             self.assertEqual(counts,NativeMemoryStartup.hints(rows,TODAY,source.RECALLABLE_STATUSES))
         self.assertIs(marker,rows[1]["body"])
         self.assertEqual(1,probe.call_count)
+
+    def test_sparse_packet_decline_preserves_reference_summary(self):
+        rows = [record("a"), {"status":"retired","source":object()}, record("b")]
+        expected = source._startup_summary_line_reference(rows, Path("."), "launcher", today=TODAY)
+        with patch.object(NativeProbe,"available",return_value=True), \
+             patch.object(NativeMemoryUpkeep,"_request",return_value=None) as request:
+            self.assertEqual(expected, source.startup_summary_line(rows, Path("."), "launcher", today=TODAY))
+            self.assertEqual({"status":"retired"}, request.call_args.args[1][1])
 
     def test_counts_remain_bounded_by_live_admission_not_total_rows(self):
         rows = [record("a"),{"status":"retired"},{"status":"retired"}]

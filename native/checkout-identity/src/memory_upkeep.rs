@@ -180,20 +180,24 @@ impl MemoryUpkeep {
         let mut expired = 0;
         for item in records {
             let row = item.as_object()?;
-            if row.len() != 6 + usize::from(statuses.is_some()) {
-                return None;
-            }
             if let Some(statuses) = &statuses {
                 let status = row.get("status")?.as_str()?;
-                if ["id", "body", "scope", "source", "review", "replaces"]
-                    .iter()
-                    .any(|key| !row.contains_key(*key))
+                let live = statuses.contains(status);
+                if !live && row.len() == 1 {
+                    continue;
+                }
+                if row.len() != 7
+                    || ["id", "body", "scope", "source", "review", "replaces"]
+                        .iter()
+                        .any(|key| !row.contains_key(*key))
                 {
                     return None;
                 }
-                if !statuses.contains(status) {
+                if !live {
                     continue;
                 }
+            } else if row.len() != 6 {
+                return None;
             }
             ids.push(row.get("id")?.as_str()?);
             let body = Self::text_key(row.get("body")?.as_str()?, normalize);

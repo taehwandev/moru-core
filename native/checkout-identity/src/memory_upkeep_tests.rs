@@ -473,3 +473,26 @@ fn malformed_later_rows_decline_without_returning_a_partial_prefix() {
     bad["body"] = json!(null);
     assert!(MemoryUpkeep::evaluate("upkeep-startup", &startup(json!([bad]), 1)).is_none());
 }
+
+#[test]
+fn sparse_inactive_summary_rows_require_a_non_selected_status() {
+    let mut packet = startup_selection();
+    let expected = MemoryUpkeep::evaluate("upkeep-startup-text", &packet).unwrap();
+    packet["records"][2] = json!({"status":"retired"});
+    packet["records"][3] = json!({"status":"ACTIVE"});
+    assert_eq!(
+        MemoryUpkeep::evaluate("upkeep-startup-text", &packet),
+        Some(expected)
+    );
+    for invalid in [
+        json!({"status":"active"}),
+        json!({"status":false}),
+        json!({"status":"retired","body":null}),
+    ] {
+        packet["records"][2] = invalid;
+        assert!(MemoryUpkeep::evaluate("upkeep-startup-text", &packet).is_none());
+    }
+    packet["records"][2] = json!({"status":"retired"});
+    packet["statuses"] = json!(["retired"]);
+    assert!(MemoryUpkeep::evaluate("upkeep-startup-text", &packet).is_none());
+}

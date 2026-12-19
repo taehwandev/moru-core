@@ -32,8 +32,7 @@ class NativeMemoryStartup:
             return None
         rows = []
         for record in records:
-            row = dict.fromkeys(("id", "body", "scope", "source", "review", "replaces"))
-            row["status"] = record["status"]
+            row = {"status":record["status"]}
             if record["status"] in statuses:
                 row.update({key:record[key] for key in ("id", "body", "scope", "source")},
                            review=record["review_on"],replaces=record.get("replaces"))
