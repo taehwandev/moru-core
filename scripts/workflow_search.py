@@ -376,7 +376,8 @@ def _score_offline_batch(batch, raw_terms, expanded_terms, native):
                 (item["score"], [
                     {"ascii": f} if f.isascii() else
                     {"hangul": f} if re.fullmatch(r"[\x00-\x7f가-힣]+", f) else
-                    {"cjk": f} if re.fullmatch(r"[\x00-\x7f가-힣\u3040-\u30ff一-鿿]+", f) else f.lower()
+                    {"cjk": f} if re.fullmatch(r"[\x00-\x7f가-힣\u3040-\u30ff一-鿿]+", f) else
+                    {"latin1": f} if re.fullmatch(r"[\x00-\xff가-힣\u3040-\u30ff一-鿿]+", f) else f.lower()
                     for f in fields
                 ])
                 for item, fields in batch

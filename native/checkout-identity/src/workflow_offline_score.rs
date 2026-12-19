@@ -10,6 +10,14 @@ fn normalized(field: &Value) -> Option<Cow<'_, str>> {
     if let Some(text) = field.as_str() {
         return Some(Cow::Borrowed(text));
     }
+    if let Some(raw) = field.get("latin1") {
+        let raw = raw.as_str()?;
+        return (field.as_object()?.len() == 1
+            && raw
+                .chars()
+                .all(|c| matches!(c, '\0'..='ÿ' | '가'..='힣' | '぀'..='ヿ' | '一'..='鿿')))
+        .then(|| Cow::Owned(raw.to_lowercase()));
+    }
     if let Some(raw) = field.get("hangul").or_else(|| field.get("cjk")) {
         let raw = raw.as_str()?;
         // Hangul syllables, kana and unified ideographs are uncased, so only ASCII letters need folding.
@@ -90,6 +98,11 @@ fn ascii_fields_and_prepared_unicode() {
         normalized(&serde_json::json!({"cjk":"漢あア한ABC"})).as_deref(),
         Some("漢あア한abc")
     );
+    assert_eq!(
+        normalized(&serde_json::json!({"latin1":"É한ß"})).as_deref(),
+        Some("é한ß")
+    );
+    assert_eq!(normalized(&serde_json::json!({"latin1":"Σ"})), None);
     assert_eq!(normalized(&serde_json::json!({"cjk":"漢Σ"})), None);
     input["rows"][0][1][0] = serde_json::json!({"ascii":"İ"});
     assert_eq!(OfflineScore::batch(&input), None);
