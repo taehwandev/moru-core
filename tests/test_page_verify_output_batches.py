@@ -15,6 +15,22 @@ class PageOutputBatchTests(unittest.TestCase):
         self.rows = [{"id": "item", "claim": "Visible", "verdict": "fail", "reason": "missing",
                       "basis": "unverified"}]
 
+    def test_floor_settles_once_and_declines_incomplete_rows(self):
+        items = [{"id": "loads-clean"}, {"id": "other"}]
+        evidence = {"steps": [{"label": "first"}], "consoleErrors": ["broken"]}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify._judged_floor(items, evidence)
+        self.assertEqual("unchecked", expected[1]["basis"])
+        for rows in (expected, [], expected[::-1], expected[:1], None):
+            with (patch.object(verify, "invisible_blockers", return_value=[]) as blockers,
+                  patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                               {"rows": rows} if data.get("mode") == "floor" else None) as send):
+                actual = verify._judged_floor(items, evidence if rows != [] else {})
+                self.assertEqual([] if rows == [] else expected, actual)
+                if rows in (expected, []):
+                    blockers.assert_called_once()
+                    self.assertEqual(1, send.call_count)
+
     def test_unchecked_round_skips_later_probes_when_complete(self):
         items = [{"id": "a"}, {"id": "b"}]
         failures = [{"id": "a", "verdict": "fail", "reason": why} for why in ("first", "last")]

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 pub(super) fn probe(payload: &Value) -> Option<Value> {
     let mode = payload.get("mode")?.as_str()?;
     match (mode, payload.as_object()?.len()) {
+        ("floor", 3) => floor_round(payload),
         ("skipped", 5) => skipped(payload),
         ("finalized", 4) => finalized(payload),
         ("round" | "cli" | "retry" | "final", 2) => {
@@ -43,6 +44,24 @@ fn round_report(rows: &[Value]) -> Option<Value> {
     }
     let summary = offline("page-verify-effect-summary", &json!({"rows": effects}))?;
     Some(json!({"table": table_text(rows)?, "summary": summary}))
+}
+
+fn floor_round(payload: &Value) -> Option<Value> {
+    let floor = payload.get("floor")?;
+    let items = floor.get("items")?.as_array()?;
+    let probed = payload.get("probed")?.as_bool()?;
+    if !(1..=128).contains(&items.len()) || floor.get("steps")?.as_array()?.len() > 1024 {
+        return None;
+    }
+    let result = offline("page-verify-floor-results", floor)?;
+    let failures = result.get("rows")?.as_array()?;
+    if failures.is_empty() {
+        return Some(result);
+    }
+    skipped(&json!({
+        "items": items, "failures": failures, "probed": probed,
+        "invisible_blockers": floor.get("invisible_blockers")?,
+    }))
 }
 
 fn skipped(payload: &Value) -> Option<Value> {
