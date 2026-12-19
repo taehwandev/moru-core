@@ -489,7 +489,8 @@ def _clear_pointer_masks(evidence):
         return None
     if not 0 < sum(len(entries) for _, _, entries in groups) <= 16_384:
         return None
-    if not all(type(p) is dict and all(type(p.get(k)) in (bool, type(None)) for k in ("reaches", "invisible"))
+    if not all(type(p) is dict and all(type(p.get(k)) in (bool, int, float, str, list, dict, type(None))
+                                      for k in ("reaches", "invisible"))
                for _, _, entries in groups for p in entries):
         return None
     masks = _pointer_masks(groups)
@@ -562,21 +563,19 @@ def settle_input_items(results: list[dict], evidence: dict, *, blockers: list[st
     if not any(row["id"] == target for row in results):
         return list(results)
     # Every occurrence shares one probe decision. Keep checklist metadata local.
+    visible = _visible_blockers(blockers) if len(blockers) > 1 or (blockers and len(blockers[0]) > 512) else blockers
     native = native_rows("page-verify-settle-input-items", {
-        "results": [{"id": target}], "invisible_blockers": blockers, "probed": probed,
+        "results": [{"id": target}], "invisible_blockers": visible, "probed": probed,
     })
     status = "fail" if blockers else "pass" if probed else "unobserved"
-    decision = native[0] if native and len(native) == 1 else {}
-    if not (set(decision) == {"id", "verdict", "reason"} and decision["id"] == target
-            and decision["verdict"] == status and type(decision["reason"]) is str
-            and len(decision["reason"]) <= 400):
-        if blockers:
-            reason = "; ".join(blockers)[:400]
-        elif probed:
-            reason = "no invisible element sat over the probed controls or scene"
-        else:
-            reason = "input was not probed"
-        decision = {"verdict": status, "reason": reason}
+    if blockers:
+        reason = "; ".join(visible)[:400]
+    elif probed:
+        reason = "no invisible element sat over the probed controls or scene"
+    else:
+        reason = "input was not probed"
+    expected = {"id": target, "verdict": status, "reason": reason}
+    decision = native[0] if native == [expected] else expected
     return [{**row, **decision} if row["id"] == target else row for row in results]
 
 

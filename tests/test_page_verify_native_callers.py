@@ -1037,6 +1037,29 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 self.assertEqual(verify.finalize(original, {}), expected)
                 request.assert_any_call("--completion-probe", operation, {"settled": settled})
 
+    def test_mixed_clear_points_share_one_request_and_long_blockers_preserve_separators(self):
+        target = {"id": "input-reaches-controls"}
+        points = [{"reaches": ["private"], "invisible": "yes"}, {"reaches": 0, "invisible": {}},
+                  {"invisible": []}, {"reaches": 0.5}]
+        evidence = {"inputProbes": {"canvasRunning": points}}
+        screen = [dict(target, verdict="fail", reason="judge")]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.finalize(screen, evidence)
+        with (patch.object(verify.NativeProbe, "available", return_value=True),
+              patch.object(verify.NativeProbe, "request", return_value={"rows": expected}) as send):
+            self.assertEqual(verify.finalize(screen, evidence), expected)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[-1]["groups"], ["", "", "3011", "", "", ""])
+            self.assertNotIn("private", str(send.call_args))
+        for length in (397, 398, 399, 400, 2000):
+            lines = ["界" * length, "💡" * 1000, "private"]
+            row = dict(target, verdict="fail", reason="; ".join(lines)[:400])
+            for result in (row, dict(row, reason="stale")):
+                with patch.object(verify.NativeProbe, "request", return_value={"rows": [result]}) as send:
+                    self.assertEqual(verify_evidence.settle_input_items([target], {}, blockers=lines), [row])
+                    self.assertNotIn("private", str(send.call_args))
+                    self.assertEqual("; ".join(send.call_args.args[-1]["invisible_blockers"])[:400], row["reason"])
+
     def test_input_settlement_is_driven_by_formatted_pointer_probe_evidence(self):
         target = {"id": "input-reaches-controls", "verdict": "pass", "reason": "judge", "source": "checklist"}
         unrelated = {"id": "loads-clean", "verdict": "pass"}
