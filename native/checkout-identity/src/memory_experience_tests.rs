@@ -134,6 +134,23 @@ fn counts_raw_unicode_payload_characters_including_literal_escapes() {
 }
 
 #[test]
+fn shared_projection_resets_each_case_budget_and_rejects_invalid_rows() {
+    let mut input = batch();
+    input["limits"]["items"] = json!(1);
+    let mut second = input["cases"][0].clone();
+    second["id"] = json!("other");
+    second["request"] = json!("second");
+    input["cases"].as_array_mut().unwrap().push(second);
+    let result = ExperienceCli::evaluate(input.clone()).unwrap();
+    assert_eq!(result["cases"][0]["rendered_ids"], json!([A]));
+    assert_eq!(result["cases"][1]["rendered_ids"], json!([B]));
+    input["limits"]["previous"] = json!(0);
+    assert!(ExperienceCli::evaluate(input.clone()).is_none());
+    input["cases"] = json!([]);
+    assert_eq!(ExperienceCli::evaluate(input).unwrap()["case_count"], 0);
+}
+
+#[test]
 fn evaluation_keeps_ranking_when_unicode_budget_skips_the_first_row() {
     let mut request = batch();
     request["records"][0]["body"] = json!("큰 기록 🚀 ".repeat(12));
