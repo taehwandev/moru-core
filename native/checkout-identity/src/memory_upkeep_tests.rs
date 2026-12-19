@@ -496,3 +496,14 @@ fn sparse_inactive_summary_rows_require_a_non_selected_status() {
     packet["statuses"] = json!(["retired"]);
     assert!(MemoryUpkeep::evaluate("upkeep-startup-text", &packet).is_none());
 }
+
+#[test]
+fn status_only_selection_requires_inactive_status() {
+    let mut packet = live(json!([{"status":"retired"},{"status":"active","id":"a"}]));
+    assert_eq!(
+        MemoryUpkeep::evaluate("upkeep-live", &packet),
+        Some(json!({"indices":[1]}))
+    );
+    packet["statuses"] = json!(["retired"]);
+    assert!(MemoryUpkeep::evaluate("upkeep-live", &packet).is_none());
+}

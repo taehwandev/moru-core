@@ -206,3 +206,15 @@ fn invalid_later_rows_never_return_a_valid_prefix() {
         assert!(MemoryReview::evaluate("review-findings", &fused(json!([bad]))).is_none());
     }
 }
+
+#[test]
+fn status_only_review_rows_keep_absolute_indices() {
+    let mut input = fused(json!([{"status":"retired"},
+        {"id":"a","status":"active","review":"2026-11-13"}]));
+    assert_eq!(
+        MemoryReview::evaluate("review-findings", &input),
+        Some(json!({"live":[1],"expired":[1],"expiring":[]}))
+    );
+    input["records"][0]["status"] = json!("active");
+    assert!(MemoryReview::evaluate("review-findings", &input).is_none());
+}

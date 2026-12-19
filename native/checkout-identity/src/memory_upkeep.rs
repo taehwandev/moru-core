@@ -86,7 +86,7 @@ impl MemoryUpkeep {
     fn live(records: &[Value], statuses: &Value) -> Option<Value> {
         if records
             .iter()
-            .any(|row| row.as_object().map(|m| m.len()) != Some(2))
+            .any(|row| !matches!(row.as_object().map(|m| m.len()), Some(1 | 2)))
         {
             return None;
         }
@@ -103,8 +103,12 @@ impl MemoryUpkeep {
         let mut live = Vec::new();
         for (index, item) in records.iter().enumerate() {
             let row = item.as_object()?;
+            let selected = allowed.contains(row.get("status")?.as_str()?);
+            if !selected && row.len() == 1 {
+                continue;
+            }
             let id = row.get("id")?.as_str()?;
-            if allowed.contains(row.get("status")?.as_str()?) {
+            if selected {
                 live.push((id, index));
             }
         }

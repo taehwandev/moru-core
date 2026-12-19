@@ -27,6 +27,10 @@ impl MemoryReview {
             "review-findings" if object.len() == 5 => {
                 for item in records {
                     let row = item.as_object()?;
+                    if row.len() == 1 && row.contains_key("status") {
+                        // live_indices still requires an id for every selected row.
+                        continue;
+                    }
                     if row.len() != 3 {
                         return None;
                     }

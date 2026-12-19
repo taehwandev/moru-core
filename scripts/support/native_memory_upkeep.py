@@ -27,18 +27,31 @@ class NativeMemoryUpkeep:
             return None
 
     @staticmethod
+    def _selection_rows(records, statuses):
+        if (type(statuses) is not frozenset or any(type(s) is not str for s in statuses)
+                or not NativeMemoryUpkeep._profile(records, ("status",))):
+            return None
+        rows = []
+        for record in records:
+            row = {"status":record["status"]}
+            if record["status"] in statuses:
+                if type(record.get("id")) is not str:
+                    return None
+                row["id"] = record["id"]
+            rows.append(row)
+        return rows
+
+    @staticmethod
     def _ordered(indices, records):
-        return (type(indices) is list and all(type(i) is int and 0 <= i < len(records) for i in indices)
+        return (type(indices) is list and all(type(i) is int and 0 <= i < len(records)
+            and type(records[i].get("id")) is str for i in indices)
             and all((records[a]["id"], a) < (records[b]["id"], b) for a,b in zip(indices, indices[1:])))
 
     @staticmethod
     def live(records, statuses):
-        if (not NativeMemoryUpkeep._profile(records, ("id", "status"))
-                or type(statuses) is not frozenset or any(type(s) is not str for s in statuses)):
-            return None
-        if not records:
-            return []
-        rows = [{key:row[key] for key in ("id", "status")} for row in records]
+        rows = NativeMemoryUpkeep._selection_rows(records, statuses)
+        if not rows:
+            return rows
         result = NativeMemoryUpkeep._request("upkeep-live", rows, statuses=sorted(statuses))
         if (type(result) is not dict or set(result) != {"indices"}
                 or not NativeMemoryUpkeep._ordered(result["indices"], records)

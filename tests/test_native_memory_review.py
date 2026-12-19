@@ -26,6 +26,28 @@ TODAY = date(2026,11,13)
 HORIZON = TODAY + timedelta(days=14)
 
 
+class InactiveSelectionTests(unittest.TestCase):
+    def test_sparse_live_and_review_preserve_positions_and_decline_invalid_indices(self):
+        from support.native_memory_upkeep import NativeMemoryUpkeep
+        rows = [{"id":"b","status":"active","review_on":"2099-01-01"},
+                {"status":"retired","id":object(),"review_on":object()},
+                {"id":"a","status":"pending","review_on":"2026-11-13"}]
+        statuses = source.RECALLABLE_STATUSES
+        expected = source._live_records_reference(rows)
+        with patch.object(NativeMemoryUpkeep, "_request", return_value={"indices":[2,0]}) as probe:
+            self.assertEqual(expected, NativeMemoryUpkeep.live(rows, statuses))
+            self.assertEqual({"status":"retired"}, probe.call_args.args[1][1])
+            probe.return_value = {"indices":[1,0]}
+            self.assertIsNone(NativeMemoryUpkeep.live(rows, statuses))
+        packet = {"live":[2,0],"expired":[2],"expiring":[]}
+        with patch.object(NativeMemoryReview, "_request", return_value=packet) as probe:
+            self.assertEqual((expected,[rows[2]],[]), NativeMemoryReview.findings_inputs(rows,TODAY,14,statuses))
+            self.assertEqual({"status":"retired"}, probe.call_args.args[1][1])
+            packet["live"] = [1,0]
+            self.assertIsNone(NativeMemoryReview.findings_inputs(rows,TODAY,14,statuses))
+            self.assertIsNone(NativeMemoryReview.findings_inputs(rows,TODAY,14,frozenset({"retired"})))
+
+
 class NativeMemoryReviewTests(unittest.TestCase):
     def setUp(self):
         temporary=tempfile.TemporaryDirectory(prefix="native-memory-review-")

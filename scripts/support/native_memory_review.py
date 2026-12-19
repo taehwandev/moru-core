@@ -60,17 +60,18 @@ class NativeMemoryReview:
 
     @staticmethod
     def findings_inputs(records, today, within_days, statuses):
-        if (not NativeMemoryUpkeep._profile(records,("id","status")) or type(today) is not date
-                or type(within_days) is not int or type(statuses) is not frozenset
-                or any(type(status) is not str for status in statuses)):
+        rows = NativeMemoryUpkeep._selection_rows(records, statuses)
+        if rows is None or type(today) is not date or type(within_days) is not int:
             return None
         # Ordinary IDs/statuses cannot fail the original preceding filter/sort.
         # Preserve horizon overflow before parsing dates, including empty stores.
         horizon = today + timedelta(days=within_days)
         if not records:
             return [], [], []
-        rows = [{"id":row["id"],"status":row["status"],
-                 "review":row.get("review_on") if type(row.get("review_on")) is str else None} for row in records]
+        for row, record in zip(rows, records):
+            if "id" in row:
+                review = record.get("review_on")
+                row["review"] = review if type(review) is str else None
         result = NativeMemoryReview._request("review-findings",rows,today,horizon,statuses=sorted(statuses))
         return NativeMemoryReview._decode(result,records,statuses)
 
