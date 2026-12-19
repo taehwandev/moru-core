@@ -9,6 +9,7 @@ These checks make those failures visible in workflow validation.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from itertools import islice
 from pathlib import Path
@@ -99,6 +100,21 @@ def node_graph_failures(
     return failures
 
 
+def _target_matches_snapshot(doc, raw, target, docs):
+    if raw.startswith("/") or any(mark in raw for mark in ("#", "?", "://", "\\", "'", '"', "`")):
+        return False
+    explicit = raw.startswith(("./", "../"))
+    if not explicit and raw in docs:
+        return target == raw
+    sibling = posixpath.normpath(posixpath.join(posixpath.dirname(doc), raw))
+    if sibling.startswith("../"):
+        return False
+    if sibling not in docs:
+        return not target
+    # A root entry outside the inventory can shadow an unqualified sibling.
+    return target == sibling or (not explicit and not target)
+
+
 def _snapshot_resolver(root, docs, texts, prepared):
     cache = {}
     if 16 <= len(prepared) and len(docs) <= 4096 and root.is_absolute() and NativeProbe.available():
@@ -118,7 +134,9 @@ def _snapshot_resolver(root, docs, texts, prepared):
             if type(indices) is list and len(indices) == len(pairs):
                 for key, index in zip(pairs, indices):
                     if type(index) is int and -1 <= index < len(paths):
-                        cache[key] = "" if index == -1 else paths[index]
+                        target = "" if index == -1 else paths[index]
+                        if _target_matches_snapshot(*key, target, docs):
+                            cache[key] = target
 
     def resolve(doc, raw):
         key = doc, raw

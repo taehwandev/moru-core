@@ -263,7 +263,7 @@ class NodeValidationTest(unittest.TestCase):
             prepared = {doc: {"relations": [["frontmatter:requires", "./0.md"]],
                               "inline": ["./0.md"], "links": []} for doc in paths}
             prepared[paths[0]]["links"] = ["missing.md"]
-            for indices in ([0, -1, True, None, 16] + [0] * 12, [], None):
+            for indices in ([0, -1, True, None, 16, 1, -1] + [0] * 10, [], None):
                 with patch.object(rules.NativeProbe, "available", return_value=True), \
                         patch.object(rules.NativeProbe, "request", return_value={"resolved": indices}) as probe, \
                         patch.object(rules, "resolve_doc_ref", wraps=rules.resolve_doc_ref) as fallback:
@@ -273,7 +273,7 @@ class NodeValidationTest(unittest.TestCase):
                         self.assertEqual(paths[0], resolve(doc, "./0.md"))
                         self.assertEqual(paths[0], resolve(doc, "./0.md"))
                     self.assertEqual("", resolve(paths[0], "missing.md"))
-                    self.assertEqual(3 if indices else 17, fallback.call_count)
+                    self.assertEqual(5 if indices else 17, fallback.call_count)
 
     def test_raw_document_refs_batch_preserves_dangling_and_reachability_diagnostics(self):
         a, b = "kmp/nodes/a.md", "kmp/nodes/b.md"
