@@ -1,8 +1,11 @@
-//! owner: MemoryConsolidation; allowed imports: serde_json, std::collections, MemoryTerms, MemoryUpkeep, MemoryReview;
+//! owner: MemoryConsolidation; allowed imports: serde_json, std::collections, MemoryTerms, MemoryUpkeep, MemoryReview, MemoryJson;
 //! forbidden imports: filesystem, processes, stores, writes, providers, clock, authority;
 //! callers/tests: MemoryProcess consolidation dispatch and memory_consolidation_tests;
 //! verification: Python _duplicate_groups and _shared_source_groups parity.
-use crate::{memory_review::MemoryReview, memory_terms::MemoryTerms, memory_upkeep::MemoryUpkeep};
+use crate::{
+    memory_json::MemoryJson, memory_review::MemoryReview, memory_terms::MemoryTerms,
+    memory_upkeep::MemoryUpkeep,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -42,7 +45,12 @@ impl MemoryConsolidation {
     }
 
     pub(super) fn store_report(payload: &Value, unreadable: &Value) -> Option<Value> {
-        if payload.as_object()?.len() != 3
+        let render = match payload.get("render") {
+            None => false,
+            Some(Value::Bool(true)) => true,
+            _ => return None,
+        };
+        if payload.as_object()?.len() != 3 + usize::from(render)
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
         {
             return None;
@@ -80,6 +88,14 @@ impl MemoryConsolidation {
         report["today"] = review.get("today")?.clone();
         report["within_days"] = review.get("render_days")?.clone();
         report["unreadable"] = unreadable.clone();
+        if render {
+            if let Some(text) = MemoryJson::command_output(&report) {
+                let escapes = text.bytes().filter(|&b| matches!(b, b'"' | b'\\')).count();
+                if text.len() + escapes + 64 <= 1024 * 1024 {
+                    return Some(json!({"text":text}));
+                }
+            }
+        }
         Some(json!({"report":report}))
     }
 

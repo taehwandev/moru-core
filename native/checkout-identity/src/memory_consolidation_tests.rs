@@ -736,3 +736,19 @@ fn pinned_leap_day_report_crosses_month_and_declines_invalid_dates() {
     input["review"]["today"] = json!("2023-02-29");
     assert!(MemoryConsolidation::store_report(&input, &json!(0)).is_none());
 }
+
+#[test]
+fn rendered_report_uses_sorted_command_json_and_declines_false_flag() {
+    let mut input = store_packet(json!([]));
+    input["render"] = json!(true);
+    let result = MemoryConsolidation::store_report(&input, &json!(2)).unwrap();
+    assert_eq!(
+        result["text"],
+        concat!(
+            r#"{"duplicate_groups": [], "expired": [], "expiring": [], "shared_source_groups": [], "#,
+            r#""today": "2026-11-16", "unfinished_replacements": [], "unreadable": 2, "within_days": 14}"#
+        )
+    );
+    input["render"] = json!(false);
+    assert!(MemoryConsolidation::store_report(&input, &json!(2)).is_none());
+}

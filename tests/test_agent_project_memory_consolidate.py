@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -20,6 +21,21 @@ TODAY = date(2026, 10, 7)
 
 
 class ConsolidateTests(unittest.TestCase):
+    def test_cli_report_text_and_invalid_transport_fallback(self):
+        from agent_project_memory import _main
+        from agent_project_memory_consolidate import findings
+        empty = findings([], 0, today=date.today(), within_days=3)
+        report = dict(empty, unreadable=2)
+        text = json.dumps(report, ensure_ascii=False, sort_keys=True)
+        for packet, expected in (({"text": text}, report), ({"report": report}, report),
+                                 ({"text": text + "\n"}, empty), ({"text": "{"}, empty)):
+            with mock.patch("support.native_memory.store_profile", return_value=packet) as probe, \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+                self.assertEqual(_main(["--project", str(self.project), "consolidate",
+                                        "--within-days", "3"]), 0)
+                self.assertIs(probe.call_args.kwargs["render"], True)
+                self.assertEqual(output.getvalue(), json.dumps(expected, sort_keys=True) + "\n")
+
     def test_pinned_window_and_declined_responses(self):
         from agent_project_memory_consolidate import findings
         today = date(2024, 2, 29)

@@ -884,9 +884,9 @@ def _main(argv: list[str] | None = None) -> int:
                 result = _history(project, args.id, store_attempted=True)
         elif args.command == "consolidate":
             # Imported here: the rules module imports this one.
-            from agent_project_memory_consolidate import consolidate
+            from agent_project_memory_consolidate import _read_report
 
-            result = consolidate(project, within_days=args.within_days)
+            result = _read_report(project, None, args.within_days, render=_default_context_encoder())
         elif args.analysis_question or args.analysis_context:
             if args.request or args.target_summary or args.target_path:
                 raise ValueError("analysis lookup cannot be mixed with lexical recall options")
@@ -895,7 +895,7 @@ def _main(argv: list[str] | None = None) -> int:
             result = _cli_recall(project, args)
     except (OSError, ValueError) as error:
         parser.exit(2, f"project memory: {error}\n")
-    if args.command in {"history", "recall"} and type(result) is str:
+    if args.command in {"history", "recall", "consolidate"} and type(result) is str:
         print(result)
     else:
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))

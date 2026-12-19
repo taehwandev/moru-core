@@ -8,6 +8,7 @@ existing `capture --replaces` and `retire` mutations apply that decision.
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 from collections import Counter, defaultdict
@@ -384,6 +385,10 @@ _STORE_SCAN_BINDING = _context_binding(scan_records)
 def consolidate(project: Path, *, today: date | None = None,
                 within_days: int = DEFAULT_WITHIN_DAYS) -> dict[str, Any]:
     """Scan one repository's store and report what needs a decision."""
+    return _read_report(project, today, within_days, render=False)
+
+
+def _read_report(project, today, within_days, *, render):
     if ((today is None or type(today) is _NATIVE_DATE) and type(within_days) is int and 0 <= within_days
             and date is _NATIVE_DATE and timedelta is _NATIVE_DELTA
             and _date_entry_profile() and _native_relation_profile()
@@ -397,8 +402,18 @@ def consolidate(project: Path, *, today: date | None = None,
             horizon = None  # The compatibility path preserves validation order.
         if horizon is not None:
             result = store_profile("consolidate", store_dir(project),
+                **({"render": True} if render else {}),
                 review={"today": current.isoformat(), "horizon": horizon.isoformat(),
                         "render_days": within_days, "statuses": sorted(RECALLABLE_STATUSES)})
+            text = None
+            if render and type(result) is dict and set(result) == {"text"}:
+                candidate = result["text"]
+                if type(candidate) is str and "\n" not in candidate and "\r" not in candidate:
+                    try:
+                        result = {"report": json.loads(candidate)}
+                        text = candidate
+                    except (ValueError, RecursionError):
+                        pass
             if type(result) is dict and set(result) == {"report"} and type(result["report"]) is dict:
                 report = result["report"]
                 buckets = ("expired", "expiring", "duplicate_groups", "shared_source_groups",
@@ -407,7 +422,7 @@ def consolidate(project: Path, *, today: date | None = None,
                         and type(report.get("within_days")) is int and report["within_days"] == within_days
                         and type(report.get("unreadable")) is int and report["unreadable"] >= 0
                         and len(report) == 8 and all(type(report.get(k)) is list for k in buckets)):
-                    return report
+                    return text if text is not None else report
     records, unreadable = scan_records(project)
     return findings(records, unreadable, today=today or date.today(), within_days=within_days)
 
