@@ -11,6 +11,24 @@ from support.native_memory import NativeMemory
 from support.native_probe_transport import NativeProbe
 
 
+def _source_groups(pairs, blobs):
+    groups, pending, probes = [], set(), 0
+    for record, _ in pairs:
+        files = record.get("source_files")
+        if not NativeMemoryStatus._files(files):
+            break
+        fresh = {f["path"] for f in files if f["path"] not in blobs} - pending
+        # Four 2-second Git reads fit the existing 10-second transport.
+        if len(pending) + len(fresh) > 4:
+            break
+        # Repeated paths still need independent comparisons.
+        if fresh:
+            probes += 1
+        pending.update(fresh)
+        groups.append(files)
+    return groups if probes >= 2 else []
+
+
 class NativeMemoryStatus:
     @staticmethod
     def attach_sources(project, pairs, status, trusted):
@@ -18,18 +36,7 @@ class NativeMemoryStatus:
         output, blobs = [], {}
         while len(output) < len(pairs):
             start = len(output)
-            groups, pending = [], set()
-            if trusted:
-                for record, _ in pairs[start:start + 4]:
-                    files = record.get("source_files")
-                    if not NativeMemoryStatus._files(files):
-                        break
-                    fresh = {f["path"] for f in files if f["path"] not in blobs} - pending
-                    # Four 2-second Git reads fit the existing 10-second transport.
-                    if not fresh or len(pending) + len(fresh) > 4:
-                        break
-                    pending.update(fresh)
-                    groups.append(files)
+            groups = _source_groups(pairs[start:start + 4], blobs) if trusted else []
             batch = None
             if len(groups) > 1:
                 batch = NativeMemoryStatus._request(project, groups, blobs)

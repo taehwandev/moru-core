@@ -137,6 +137,20 @@ mod tests {
     }
 
     #[test]
+    fn repeated_paths_keep_independent_expected_blobs_in_a_batch() {
+        let files = json!([{"path":"a","blob":"now"},{"path":"a","blob":"old"},
+            {"path":"b","blob":"expected"}]);
+        let mut request = payload(files, json!({"a":"now","b":""}));
+        request["sizes"] = json!([1, 1, 1]);
+        let result = MemoryStatus::evaluate(&request).unwrap();
+        assert_eq!(result["result"][0]["source_status"], "unchanged");
+        assert_eq!(result["result"][1]["source_status"], "changed");
+        assert_eq!(result["result"][2]["source_status"], "unavailable");
+        request["sizes"] = json!([1, 1]);
+        assert!(MemoryStatus::evaluate(&request).is_none());
+    }
+
+    #[test]
     fn changed_precedence_preserves_duplicate_warning_order() {
         let files = json!([{"path":"a","blob":"old"},{"path":"b","blob":"old"},
             {"path":"a","blob":"new"},{"path":"a","blob":"old"}]);

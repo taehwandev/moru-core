@@ -92,6 +92,18 @@ class RecallSourceBatchTests(unittest.TestCase):
         self.assertNotIn("source_status", output[0])
         self.assertEqual("unchanged", output[2]["source_status"])
 
+    def test_repeated_source_between_fresh_rows_keeps_its_own_warning(self):
+        self.groups = [[self.a], [dict(self.a, blob="c" * 40)], [self.b]]
+        expected = self.run_cli(None, admitted=False)
+        packet = {"blobs": self.hashes, "result": [
+            self.unchanged, {"source_status": "changed", "unverified_sources": ["a"],
+                             "warning": "Source evidence changed — verify before use"}, self.warning]}
+        self.assertEqual(expected, self.run_cli(packet))
+        self.assertEqual([[1, 1, 1]], [p["sizes"] for p in self.calls])
+        self.assertEqual([], self.reads)
+        self.assertEqual(expected, self.run_cli({"blobs": {"a": self.a["blob"]}, "result": None}))
+        self.assertEqual(["b"], self.reads)
+
     def test_large_selection_batches_at_most_four_fresh_paths(self):
         self.hashes = {c: c * 40 for c in "abcdef"}
         self.groups = [[{"path": c, "blob": c * 40} for c in row]
