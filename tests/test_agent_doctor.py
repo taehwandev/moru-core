@@ -41,6 +41,14 @@ class AgentDoctorTests(unittest.TestCase):
             (child / "build.gradle.kts").touch()
             self.assertEqual(["rust"], doctor.detect_project_stacks(self.project))
             self.assertEqual(before + 4, doctor._permission_count(self.project))
+            hidden = self.project / ".hidden"
+            hidden.mkdir()
+            (hidden / "ignored.py").touch()
+            (child / "deep").mkdir()
+            (child / "deep" / "ignored.py").touch()
+            self.assertEqual(before + 4, doctor._permission_count(self.project))
+            (child / "visible.py").touch()
+            self.assertEqual(before + 5, doctor._permission_count(self.project))
 
     def test_detect_project_stacks_identifies_manifests(self) -> None:
         self.assertEqual([], doctor.detect_project_stacks(self.project))

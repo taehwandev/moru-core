@@ -82,14 +82,14 @@ impl DoctorProject {
     }
 
     fn permissions(project: &Path, markers: &RootMarkers) -> Option<Self> {
+        let (gradle, python) = Self::nested_markers(project, markers)?;
         Some(Self {
             swift: markers.swift,
-            gradle: markers.gradle || Self::nested_gradle(project)?,
+            gradle,
             rust: markers.rust,
             go: markers.go,
             python_packaged: markers.python_packaged,
-            python_scripts: !markers.python_packaged
-                && (markers.python_source || Self::child_python(project)?),
+            python_scripts: !markers.python_packaged && python,
         })
     }
 
@@ -150,10 +150,20 @@ impl DoctorProject {
         })
     }
 
-    fn nested_gradle(project: &Path) -> Option<bool> {
+    fn nested_markers(project: &Path, markers: &RootMarkers) -> Option<(bool, bool)> {
+        let mut gradle = markers.gradle;
+        let mut python = markers.python_packaged || markers.python_source;
         let mut pending = vec![(project.to_owned(), 0)];
         let mut seen = 0;
         while let Some((directory, depth)) = pending.pop() {
+            if gradle && python {
+                break;
+            }
+            // Gradle is recursive. Python looks only one visible directory down.
+            let check_python = depth == 1 && !directory.file_name()?.as_bytes().starts_with(b".");
+            if gradle && depth > 0 && !check_python {
+                continue;
+            }
             if depth > 64 || !fs::symlink_metadata(&directory).ok()?.is_dir() {
                 return None;
             }
@@ -163,45 +173,25 @@ impl DoctorProject {
                     return None;
                 }
                 let entry = entry.ok()?;
-                if entry.file_name() == "build.gradle.kts" {
-                    return Some(true);
+                let name = entry.file_name();
+                gradle |= name == "build.gradle.kts";
+                python |= check_python && name.as_bytes().ends_with(b".py");
+                if gradle && python {
+                    return Some((true, true));
                 }
-                if entry.file_type().ok()?.is_dir() {
-                    pending.push((entry.path(), depth + 1));
-                }
-            }
-        }
-        Some(false)
-    }
-
-    fn child_python(project: &Path) -> Option<bool> {
-        let mut seen = 0;
-        for entry in fs::read_dir(project).ok()? {
-            seen += 1;
-            if seen > MAX_ENTRIES {
-                return None;
-            }
-            let entry = entry.ok()?;
-            if entry.file_name().as_bytes().starts_with(b".") {
-                continue;
-            }
-            let kind = entry.file_type().ok()?;
-            if kind.is_symlink() && entry.path().is_dir() {
-                return None;
-            }
-            if kind.is_dir() {
-                for child in fs::read_dir(entry.path()).ok()? {
-                    seen += 1;
-                    if seen > MAX_ENTRIES {
+                let child_candidate = depth == 0 && !python && !name.as_bytes().starts_with(b".");
+                if !gradle || child_candidate {
+                    let kind = entry.file_type().ok()?;
+                    if child_candidate && kind.is_symlink() && entry.path().is_dir() {
                         return None;
                     }
-                    if child.ok()?.file_name().as_bytes().ends_with(b".py") {
-                        return Some(true);
+                    if kind.is_dir() {
+                        pending.push((entry.path(), depth + 1));
                     }
                 }
             }
         }
-        Some(false)
+        Some((gradle, python))
     }
 
     fn instructions(project: &Path) -> Option<(bool, bool)> {
@@ -258,6 +248,22 @@ mod tests {
         assert_eq!(files.unwrap()["stacks"], json!(["rust"]));
         let markers = permissions.unwrap();
         assert!(markers.rust && markers.gradle);
+        let hidden = root.join(".hidden");
+        fs::create_dir(&hidden).unwrap();
+        fs::write(hidden.join("ignored.py"), "").unwrap();
+        fs::create_dir(child.join("deep")).unwrap();
+        fs::write(child.join("deep/ignored.py"), "").unwrap();
+        assert!(
+            !DoctorProject::read_permission_markers(&root)
+                .unwrap()
+                .python_scripts
+        );
+        fs::write(child.join("visible.py"), "").unwrap();
+        assert!(
+            DoctorProject::read_permission_markers(&root)
+                .unwrap()
+                .python_scripts
+        );
         fs::write(
             root.join("AGENTS.md"),
             vec![b'x'; MAX_INSTRUCTIONS as usize + 1],
