@@ -21,7 +21,11 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     }
     // Large answer sets cannot fan out one long citation across repeated IDs.
     // Combined verdicts still need a separate screen reason per occurrence.
-    if ids.len() > 128 {
+    let combined = matches!(
+        payload.get("kind")?.as_str()?,
+        "code-combined" | "code-repeated"
+    );
+    if ids.len() > 128 && !combined {
         let mut seen = HashSet::new();
         if !matches!(
             payload.get("kind")?.as_str()?,
@@ -96,10 +100,15 @@ fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value], repeated: bool)
             return None;
         }
     }
-    page_verify_offline::probe(
+    let merged = page_verify_offline::probe(
         "page-verify-combine-verdicts",
         &json!({"results": results, "code": code}),
-    )
+    )?;
+    // A single citation can be repeated across otherwise distinct screens.
+    if ids.len() > 128 && serde_json::to_vec(&merged).ok()?.len() > 400_000 {
+        return None;
+    }
+    Some(merged)
 }
 
 fn checklist(ids: &[Value], mut raw: Vec<Value>) -> Option<Value> {

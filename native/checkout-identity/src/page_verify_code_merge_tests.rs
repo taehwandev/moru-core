@@ -10,6 +10,25 @@ fn request(visual: &str, answers: Value) -> Value {
 }
 
 #[test]
+fn large_repeated_screens_retain_individual_reasons_and_bound_output() {
+    let mut input = json!({"kind":"code-repeated","ids":vec!["a";1024],
+        "screens":vec![json!(["pass","seen"]);1024],
+        "answer":json!([{"id":"a","verdict":"fail","evidence":"a.js:1"}]).to_string()});
+    input["screens"][1023] = json!(["fail", "last"]);
+    let result = probe(&input).unwrap();
+    assert_eq!(result["rows"][0]["reason"], "code:  [a.js:1]");
+    assert_eq!(
+        result["rows"][1023]["reason"],
+        "screens: last | code:  [a.js:1]"
+    );
+    input["answer"] = json!([{"id":"a","verdict":"fail","reason":"한".repeat(300),
+        "evidence":"a.js:1"}])
+    .to_string()
+    .into();
+    assert!(probe(&input).is_none());
+}
+
+#[test]
 fn cited_code_failure_overrides_visual_pass() {
     let input = request(
         "pass",

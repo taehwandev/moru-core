@@ -309,14 +309,12 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
     if not all(type(key) is str for key in ids):
         return None
     order = None
-    if len(ids) > 128:
-        if kind not in ("screen", "code"):
-            return None
+    if len(ids) > 128 and kind in ("screen", "code"):
         # The last answer for each ID applies to all copies of that item.
         order = ids
         ids = list(dict.fromkeys(order))
-        if len(ids) > 1024:
-            return None
+    if len(ids) > 1024:
+        return None
     if kind == "screen" and context.get("observer_error"):
         error = context["observer_error"]
         if type(error) is not str or not all(type(label) is str for label in context["labels"]):
@@ -573,7 +571,7 @@ def _judge_code_into(screens, items, source, *, ask):
     if not chosen:
         return list(screens)
     rows = None
-    if 0 < len(screens) <= 128 and len(chosen) <= 128 and NativeProbe.available():
+    if 0 < len(screens) <= 4096 and len(chosen) <= 4096 and NativeProbe.available():
         ids = [item["id"] for item in chosen]
         wanted = {key for key in ids if type(key) is str}
         selected = [(i, row) for i, row in enumerate(screens) if row["id"] in wanted]
@@ -586,8 +584,21 @@ def _judge_code_into(screens, items, source, *, ask):
                 # Keep the original screen intact for fallback and unmatched rows.
                 for fact in facts:
                     fact[1] = fact[1][:591]
+                restore = None
+                if len(targets) > 128:
+                    # Reuse only identical visible decisions. Equal IDs with
+                    # different screen evidence must still be merged separately.
+                    unique = {}
+                    restore = []
+                    for target, (status, reason) in zip(targets, facts):
+                        key = (target["id"], status, reason)
+                        restore.append(unique.setdefault(key, len(unique)))
+                    targets = [{"id": key} for key, _, _ in unique]
+                    facts = [[status, reason] for _, status, reason in unique]
                 kind = "code-repeated" if len(targets) > len(wanted) else "code-combined"
                 rows = _answer_rows(kind, targets, reply, screens=facts)
+                if rows is not None and restore is not None:
+                    rows = [rows[index] for index in restore]
     if rows is None:
         return _combine_reference(screens, _code_reference(chosen, reply, probe_citations=False))
     merged = list(screens)

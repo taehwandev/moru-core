@@ -149,6 +149,22 @@ class AnswerBatchTests(unittest.TestCase):
                 result = verify_judging._judge_code_into(screens, self.items[:1], "x", ask=Mock(return_value=answer))
                 self.assertEqual(result, [{**screens[0], **row}])
 
+    def test_large_combined_answer_reuses_only_identical_screen_facts(self):
+        items = [dict(self.items[0], claim=str(i)) for i in range(1025)]
+        screens = [dict(item, verdict="pass", reason="seen") for item in items]
+        screens[-1].update(verdict="fail", reason="last")
+        answer = json.dumps([dict(id="a", verdict="fail", reason="bug", evidence="x.ts:1")])
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify_judging._judge_code_into(screens, items, "local", ask=Mock(return_value=answer))
+        rows = [{k: row[k] for k in ("id", "verdict", "reason")} for row in (expected[0], expected[-1])]
+        for reply in ({"rows": rows}, {"rows": rows[::-1]}, None):
+            ask = Mock(return_value=answer)
+            with patch.object(verify.NativeProbe, "request", return_value=reply) as send:
+                self.assertEqual(verify_judging._judge_code_into(screens, items, "local", ask=ask), expected)
+                ask.assert_called_once()
+                send.assert_called_once()
+                self.assertEqual(send.call_args.args[-1]["screens"], [["pass", "seen"], ["fail", "last"]])
+
     def test_duplicate_code_id_also_applies_to_its_screen_only_copy(self):
         items = [self.items[0], {**self.items[0], "evidence": ["screenshots"]}]
         screens = [{**item, "verdict": "pass", "reason": "seen"} for item in items]
