@@ -59,21 +59,27 @@ fn retry_delay(input: &Value) -> Option<Value> {
 }
 
 fn render_node_id(input: &Value) -> Option<Value> {
-    let [node_id] = input.as_array()?.as_slice() else {
-        return None;
-    };
-    let node_id = node_id.as_str()?;
-    if !node_id.is_ascii() {
+    let ids = input.as_array()?;
+    if ids.is_empty() {
         return None;
     }
-    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    let valid = node_id.split(';').all(|segment| {
-        let segment = segment.strip_prefix('I').unwrap_or(segment);
-        segment
-            .split_once(':')
-            .is_some_and(|(left, right)| digits(left) && digits(right))
-    });
-    Some(json!([valid]))
+    let mut results = Vec::with_capacity(ids.len());
+    for node_id in ids {
+        let node_id = node_id.as_str()?;
+        if !node_id.is_ascii() {
+            return None;
+        }
+        let digits =
+            |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+        let valid = node_id.split(';').all(|segment| {
+            let segment = segment.strip_prefix('I').unwrap_or(segment);
+            segment
+                .split_once(':')
+                .is_some_and(|(left, right)| digits(left) && digits(right))
+        });
+        results.push(valid);
+    }
+    Some(json!(results))
 }
 
 #[cfg(test)]
@@ -128,6 +134,10 @@ mod tests {
         ] {
             assert_eq!(render_node_id(&json!([id])), Some(json!([valid])));
         }
-        assert_eq!(render_node_id(&json!(["١:٢"])), None);
+        assert_eq!(
+            render_node_id(&json!(["1:2", "bad", "I3:4"])),
+            Some(json!([true, false, true]))
+        );
+        assert_eq!(render_node_id(&json!(["1:2", "١:٢"])), None);
     }
 }

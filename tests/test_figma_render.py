@@ -16,6 +16,27 @@ from figma_render import FigmaRenderer
 
 
 class RenderNodeAdmissionTests(unittest.TestCase):
+    def test_request_checks_all_ids_before_api(self):
+        from figma_render import _render_image_ids, _valid_render_request
+        from unittest.mock import Mock
+
+        ids = ["1:2", "3:4", "I5:6"]
+        api = Mock()
+        with patch("figma_render.extraction_rows", return_value=[True, False, True]) as probe:
+            with self.assertRaisesRegex(RuntimeError, "invalid node id"):
+                _render_image_ids(api, "FILE", ids, {}, Path("."), Path("."), "svg", 1, [], "data.json")
+            api.get_json.assert_not_called()
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(probe.call_args.args[1], ids)
+            for response in (None, [True], [True, 1, True]):
+                probe.return_value = response
+                self.assertTrue(_valid_render_request(ids))
+                self.assertFalse(_valid_render_request(["1:2", "../bad", "3:4"]))
+            probe.reset_mock()
+            self.assertTrue(_valid_render_request(["1:2", "١:２"]))
+            self.assertTrue(_valid_render_request([]))
+            probe.assert_not_called()
+
     def test_prepared_ascii_admission_and_unicode_fallback(self) -> None:
         from figma_render import _valid_node_id
 

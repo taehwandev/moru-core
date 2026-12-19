@@ -149,7 +149,7 @@ def _render_image_ids(
     response_filename: str,
 ) -> dict[str, str]:
     normalized_ids = [normalize_node_id(str(node_id)) for node_id in node_ids]
-    if any(not _valid_node_id(node_id) for node_id in normalized_ids):
+    if not _valid_render_request(normalized_ids):
         raise RuntimeError("Figma render request contained an invalid node id.")
     if not normalized_ids:
         return {}
@@ -324,11 +324,15 @@ def _apply_native_updates(operation, payload, result):
 
 
 def _valid_node_id(node_id: str) -> bool:
-    if node_id.isascii():
-        native = extraction_rows("figma-render-node-id", [node_id], __file__)
-        if native is not None and len(native) == 1 and type(native[0]) is bool:
-            return native[0]
-    return bool(_SAFE_NODE_ID.fullmatch(node_id))
+    return _valid_render_request([node_id])
+
+
+def _valid_render_request(ids: list[str]) -> bool:
+    if ids and all(node_id.isascii() for node_id in ids):
+        native = extraction_rows("figma-render-node-id", ids, __file__)
+        if type(native) is list and len(native) == len(ids) and all(type(item) is bool for item in native):
+            return all(native)
+    return all(_SAFE_NODE_ID.fullmatch(node_id) for node_id in ids)
 
 
 def _output_path(output_dir: Path, name: str, node_id: str, image_format: str) -> Path:
