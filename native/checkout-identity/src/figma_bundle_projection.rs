@@ -281,7 +281,7 @@ fn link_rows(rows: &Value, names: &Object, rendered: Option<&Value>) -> Option<V
         let row = row.as_object()?;
         if let Some(visible) = &visible {
             let source = row.get("fromNodeId").map_or(Some(""), Value::as_str)?;
-            if !visible.contains(Target::normalize(source)?.as_str()) {
+            if !visible.contains(Target::offline_id(source)?.as_str()) {
                 continue;
             }
         }

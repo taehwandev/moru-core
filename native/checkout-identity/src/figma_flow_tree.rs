@@ -2,7 +2,7 @@
 //! ordered JSON, node ID normalization and std collections; forbidden imports:
 //! I/O, network and Figma provider access; callers/tests: FigmaProcess and
 //! flow-tree parity fixtures; verification: nested transition discovery, order,
-//! ID normalization, self-loop filtering and non-ASCII fallback.
+//! ID normalization, self-loop filtering and Unicode decimal recognition.
 use super::target::Target;
 use crate::python_json::{Object, PythonJson, Value};
 use std::collections::HashSet;
@@ -17,24 +17,15 @@ fn is_transition_key(key: &str) -> bool {
     lower == "transitionnodeid" || (lower.contains("destination") && lower.contains("id"))
 }
 
-fn looks_like_node_id(value: &str) -> Option<bool> {
-    if !value.is_ascii() {
-        return None;
-    }
-    Some(
-        !value.is_empty()
-            && value.split(';').all(|segment| {
-                let body = segment.strip_prefix('I').unwrap_or(segment);
-                let Some((left, right)) = body.split_once(':').or_else(|| body.split_once('-'))
-                else {
-                    return false;
-                };
-                !left.is_empty()
-                    && !right.is_empty()
-                    && left.bytes().all(|b| b.is_ascii_digit())
-                    && right.bytes().all(|b| b.is_ascii_digit())
-            }),
-    )
+fn looks_like_node_id(value: &str) -> bool {
+    value.split(';').all(|segment| {
+        let body = segment.strip_prefix('I').unwrap_or(segment);
+        body.split_once(':')
+            .or_else(|| body.split_once('-'))
+            .is_some_and(|(left, right)| {
+                Target::decimal_digits(left) && Target::decimal_digits(right)
+            })
+    })
 }
 
 fn find_transition_ids(node: &Object) -> Option<Vec<String>> {
@@ -52,8 +43,8 @@ fn find_transition_ids(node: &Object) -> Option<Vec<String>> {
             WalkItem::Entry(key, child) => {
                 if is_transition_key(key) {
                     if let Some(text) = child.as_str() {
-                        if looks_like_node_id(text)? {
-                            let target_id = Target::normalize(text)?;
+                        if looks_like_node_id(text) {
+                            let target_id = Target::offline_id(text)?;
                             if seen.insert(target_id.clone()) {
                                 targets.push(target_id);
                             }
@@ -102,7 +93,7 @@ pub(super) fn collect(text: &str) -> Option<serde_json::Value> {
             _ => return None,
         }
         let raw_id = obj.get("id").map(PythonJson::string).unwrap_or_default();
-        let node_id = Target::normalize(&raw_id)?;
+        let node_id = Target::offline_id(&raw_id)?;
         if node_id.is_empty() {
             continue;
         }

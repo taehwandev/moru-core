@@ -15,7 +15,7 @@ fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
 
 fn optional_id(value: &Value) -> Option<Value> {
     match value.as_str().filter(|id| !id.is_empty()) {
-        Some(id) => Some(Value::String(Target::normalize(id)?)),
+        Some(id) => Some(Value::String(Target::offline_id(id)?)),
         None => Some(Value::Null),
     }
 }
@@ -154,7 +154,7 @@ fn visit(input: &Value, mut emit: impl FnMut(Value) -> Option<()>) -> Option<()>
     for row in input.as_array()? {
         row.as_object()?;
         let id = row.get("id").map(PythonJson::string).unwrap_or_default();
-        let id = Target::normalize(&id)?;
+        let id = Target::offline_id(&id)?;
         if id.is_empty() {
             continue;
         }
