@@ -172,7 +172,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod.compute_thompson_allocation(variants, draws=20, seed=27), expected)
             self.assertEqual(probe.call_count, 2)
             self.assertEqual(probe.call_args_list[0].args[2], {
-                "version": 2, "observations": [[200, 25], [200, 25]],
+                "version": 3, "observations": [[200, 25], [200, 25]],
             })
             probe.assert_called_with("--completion-probe", "marketing-funnel-stage", {
                 "counts": [[200, 60, 25, 15], [200, 60, 25, 15]],
@@ -190,8 +190,21 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         for beta in ([[1, 2], [5, 1], [3, 4]], [], [[True, 2], [5, 1], [3, 4]],
                      [[1, 2], [5, 1], [1, 1]]):
             with (patch.object(self.mod.NativeProbe, "available", return_value=True),
-                  patch.object(self.mod.NativeProbe, "request", side_effect=[{"beta": beta}, None])):
+                  patch.object(self.mod.NativeProbe, "request", side_effect=[{"beta": beta, "explore": True}, None])):
                 self.assertEqual(allocate(), expected)
+
+    def test_exploration_boundary_and_legacy_fallback(self):
+        for views in (99, 100):
+            variants = [{"landing_view": views}, {"landing_view": 200, "activation_click": 200}]
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.compute_thompson_allocation(variants, draws=10)
+            self.assertEqual(expected[0]["thompson_traffic_share"], 0.0909 if views < 100 else 0)
+            beta = [[1, views + 1], [201, 1]]
+            for reply in ({"beta": beta, "explore": views < 100}, {"beta": beta},
+                          {"beta": beta, "explore": int(views == 100)}):
+                with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", side_effect=[reply, None])):
+                    self.assertEqual(self.mod.compute_thompson_allocation(variants, draws=10), expected)
 
     def test_traffic_projection_rounding_and_invalid_replies(self):
         split = self.mod.split_dual_lane_traffic
