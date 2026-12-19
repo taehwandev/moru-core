@@ -77,7 +77,7 @@ class FigmaFlowDecisionTests(unittest.TestCase):
              [False, "4", False], "error", "batch 1: status=404 unavailable"),
             ({"status": 200, "nodes": []},
              [False, "2", False], "malformed", "malformed nodes object."),
-            ({"nodes": {"1-1": None}}, [False, "", True], "merge", "Node 1:1 was not returned"),
+            ({"nodes": {"1-1": None}}, [False, "", True, [None]], "merge", "Node 1:1 was not returned"),
             ({}, [False, "", True], "merge", None),
         ):
             for receipt in ({"result_json": json.dumps([decision])}, None, {"result_json": '["unknown"]'}):
@@ -98,6 +98,19 @@ class FigmaFlowDecisionTests(unittest.TestCase):
                     self.assertEqual(len(warnings), int(warning is not None))
                     if warning:
                         self.assertIn(warning, warnings[0])
+
+    def test_document_actions_keep_warning_order_and_original_documents(self):
+        document = {}
+        response = {"nodes": {"1-1": None, "2-1": {}, "3-1": {"document": document}}}
+        api = type("FakeApi", (), {"get_json": lambda self, url: response})()
+        for actions in (["missing", "no_document", "merge"], ["missing"], ["merge"] * 3, ["?"] * 3):
+            warnings = []
+            with patch.object(flow_fetch, "extraction_rows", return_value=["merge", actions]) as probe:
+                _, documents, _, _, _ = FigmaFlowFetcher(api).fetch("FILE", "1:1", 0, warnings)
+            self.assertEqual(probe.call_args_list[0].args[1], [False, "", True, [None, False, True]])
+            self.assertIs(documents["3:1"], document)
+            self.assertEqual(warnings, ["Node 1:1 was not returned by Figma.",
+                                        "Node 2:1 has no document payload."])
 
     def test_frontier_filters_later_visited_nodes_and_keeps_first_discovery(self) -> None:
         graph = {
@@ -261,9 +274,9 @@ class FigmaFlowTreeProjectionTests(unittest.TestCase):
             self.document, {"id": "2:1", "name": "Next", "type": "FRAME"},
         ])
         self.assertEqual(decision_calls, [
-            ("figma-flow-admission", [False, "", True]),
+            ("figma-flow-admission", [False, "", True, [True]]),
             ("figma-flow-frontier", [["2:1"], ["1:1"]]),
-            ("figma-flow-admission", [False, "", True]),
+            ("figma-flow-admission", [False, "", True, [True]]),
         ])
 
     def test_native_receipt_validation_and_python_fallbacks(self) -> None:

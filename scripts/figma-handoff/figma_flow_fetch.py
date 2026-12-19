@@ -56,7 +56,7 @@ class FigmaFlowFetcher:
                     )
                     continue
                 raw_responses.append(response)
-                admission, nodes = _response_admission(response)
+                admission, nodes, actions = _response_admission(response)
                 if admission == "error":
                     warnings.append(
                         f"Figma nodes API returned an error response at depth {depth} "
@@ -68,6 +68,7 @@ class FigmaFlowFetcher:
                     continue
                 _merge_response(
                     nodes,
+                    actions,
                     visited,
                     documents,
                     edges,
@@ -87,7 +88,7 @@ class FigmaFlowFetcher:
         return raw_responses, documents, _dedupe_edges(edges), file_styles, component_index
 
 
-def _response_admission(response: dict[str, Any]) -> tuple[str, Any]:
+def _response_admission(response: dict[str, Any]) -> tuple[str, Any, list[str] | None]:
     has_error = bool(response.get("error"))
     status = "" if has_error else str(response.get("status", ""))
     plain_response = type(response) is dict
@@ -95,14 +96,23 @@ def _response_admission(response: dict[str, Any]) -> tuple[str, Any]:
         # Only send the status prefix and shape. Documents and metadata stay in Python.
         nodes = response.get("nodes", {})
         payload = [has_error, status[:1], isinstance(nodes, dict)]
+        if type(nodes) is dict and nodes and not has_error and not status.startswith(("4", "5")):
+            payload.append([isinstance(item.get("document"), dict) if isinstance(item, dict) else None
+                            for item in nodes.values()])
         native = extraction_rows("figma-flow-admission", payload, __file__)
         if native in (["error"], ["malformed"], ["merge"]) and (native != ["merge"] or payload[2]):
-            return native[0], nodes
+            return native[0], nodes, None
+        if (len(payload) == 4 and type(native) is list and len(native) == 2 and native[0] == "merge"
+                and type(native[1]) is list and len(native[1]) == len(nodes)
+                and all(action in ("missing", "no_document", "merge")
+                        and (action != "merge" or shape is True)
+                        for action, shape in zip(native[1], payload[3]))):
+            return "merge", nodes, native[1]
     if has_error or status.startswith(("4", "5")):
-        return "error", None
+        return "error", None, None
     if not plain_response:
         nodes = response.get("nodes", {})
-    return ("merge" if isinstance(nodes, dict) else "malformed"), nodes
+    return ("merge" if isinstance(nodes, dict) else "malformed"), nodes, None
 
 
 def _next_frontier(targets: list[str], visited: set[str]) -> list[str]:
@@ -118,6 +128,7 @@ def _next_frontier(targets: list[str], visited: set[str]) -> list[str]:
 
 def _merge_response(
     nodes: dict[str, Any],
+    actions: list[str] | None,
     visited: set[str],
     documents: dict[str, dict[str, Any]],
     edges: list[dict[str, str]],
@@ -126,14 +137,15 @@ def _merge_response(
     file_component_sets: dict[str, Any],
     warnings: list[str],
 ) -> None:
-    for requested_id, node_payload in nodes.items():
+    for index, (requested_id, node_payload) in enumerate(nodes.items()):
         normalized_requested_id = normalize_node_id(str(requested_id))
         visited.add(normalized_requested_id)
-        if not isinstance(node_payload, dict):
+        action = actions[index] if actions is not None else None
+        if action == "missing" or (action is None and not isinstance(node_payload, dict)):
             warnings.append(f"Node {normalized_requested_id} was not returned by Figma.")
             continue
-        document = node_payload.get("document")
-        if not isinstance(document, dict):
+        document = node_payload.get("document") if action != "no_document" else None
+        if action == "no_document" or (action is None and not isinstance(document, dict)):
             warnings.append(f"Node {normalized_requested_id} has no document payload.")
             continue
         document_id = normalize_node_id(str(document.get("id", normalized_requested_id)))

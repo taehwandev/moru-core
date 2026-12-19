@@ -5,7 +5,8 @@
 use serde_json::{json, Value};
 
 pub(super) fn admit(input: &Value) -> Option<Value> {
-    let [error, status_prefix, nodes_are_mapping] = input.as_array()?.as_slice() else {
+    let [error, status_prefix, nodes_are_mapping, details @ ..] = input.as_array()?.as_slice()
+    else {
         return None;
     };
     let error = error.as_bool()?;
@@ -18,5 +19,20 @@ pub(super) fn admit(input: &Value) -> Option<Value> {
     } else {
         "malformed"
     };
-    Some(json!([decision]))
+    if decision != "merge" || details.is_empty() {
+        return Some(json!([decision]));
+    }
+    let [rows] = details else {
+        return None;
+    };
+    let mut actions = Vec::new();
+    for row in rows.as_array()? {
+        actions.push(match row {
+            Value::Null => "missing",
+            Value::Bool(false) => "no_document",
+            Value::Bool(true) => "merge",
+            _ => return None,
+        });
+    }
+    Some(json!([decision, actions]))
 }
