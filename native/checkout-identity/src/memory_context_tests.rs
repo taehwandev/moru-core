@@ -12,6 +12,25 @@ fn payload(records: Value) -> Value {
 }
 
 #[test]
+fn measurement_only_receives_emitted_rows_and_exact_utf8_sizes() {
+    let records = vec![row("a", &"x".repeat(8000)), row("b", "한😀\n")];
+    let limits = json!({"items":1,"chars":200,"previous":8});
+    let measure = MemoryContext::projector(&records, &limits, |record, _, text, count| {
+        (record["id"].as_str(), text.len(), count)
+    })
+    .unwrap();
+    let lines = MemoryContext::project(&records, &[0, 1], &limits, true).unwrap();
+    let text = &lines[0].as_str().unwrap()[2..];
+    assert!(text.len() > text.chars().count());
+    assert_eq!(
+        measure(&[0, 1]),
+        Some(vec![(Some("b"), text.len(), text.chars().count())])
+    );
+    assert_eq!(measure(&[0]), Some(vec![]));
+    assert!(measure(&[2]).is_none());
+}
+
+#[test]
 fn preloaded_evidence_hands_off_only_ranked_positions() {
     let mut sourced = row("a", "same");
     sourced["source_files"] = json!([{"path":"src/a.rs","blob":"a".repeat(40)}]);

@@ -79,7 +79,9 @@ impl ExperienceMetrics {
         if cases.is_empty() {
             return Some(report.finish());
         }
-        let project = MemoryContext::projector(records, limits)?;
+        let project = MemoryContext::projector(records, limits, |row, _, text, characters| {
+            (row["id"].as_str(), text.len(), characters)
+        })?;
         let mut rank = MemoryRecall::ranker(records, today, true);
         let mut observation_bytes = 0;
         for case in cases {
@@ -99,14 +101,14 @@ impl ExperienceMetrics {
             let projected = project(&indices)?;
             let rendered: Vec<_> = projected
                 .iter()
-                .map(|(item, _)| item.get("id")?.as_str())
+                .map(|(id, _, _)| *id)
                 .collect::<Option<_>>()?;
             observation_bytes += ranked.iter().map(|id| id.len()).sum::<usize>()
-                + projected.iter().map(|(_, text)| text.len()).sum::<usize>();
+                + projected.iter().map(|(_, bytes, _)| *bytes).sum::<usize>();
             if observation_bytes > MAX_BATCH_OBSERVATION_BYTES {
                 return None;
             }
-            let characters = projected.iter().map(|(_, text)| text.chars().count()).sum();
+            let characters = projected.iter().map(|(_, _, count)| *count).sum();
             report.add(case, &ranked, &rendered, characters)?;
         }
         Some(report.finish())

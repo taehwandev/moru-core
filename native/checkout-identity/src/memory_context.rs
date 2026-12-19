@@ -52,9 +52,9 @@ impl MemoryContext {
             Self::limit(limits.get("chars")?, 1_000_000)?;
             // A long prefix may still fall short when oversized rows are skipped.
             if position >= items {
-                if let Some(prefix) = Self::project(records, &indices[..position], limits) {
+                if let Some(prefix) = Self::project(records, &indices[..position], limits, true) {
                     if prefix.len() == items {
-                        return Some(Self::lines(prefix));
+                        return Some(Self::packet("lines", prefix));
                     }
                 }
             }
@@ -90,34 +90,46 @@ impl MemoryContext {
             }
             return Some(json!({"selected":selected,"previous":previous}));
         }
-        let projected = Self::project(records, &indices, limits)?;
-        if render {
-            return Some(Self::lines(projected));
-        }
-        let items: Vec<_> = projected.into_iter().map(|(fields, _)| fields).collect();
-        Some(json!({"items": items}))
+        let projected = Self::project(records, &indices, limits, render)?;
+        Some(Self::packet(
+            if render { "lines" } else { "items" },
+            projected,
+        ))
     }
 
-    fn lines(projected: Vec<(Value, String)>) -> Value {
-        let lines: Vec<_> = projected
-            .into_iter()
-            .map(|(_, text)| format!("- {text}"))
-            .collect();
-        json!({"lines":lines})
+    fn packet(key: &str, rows: Vec<Value>) -> Value {
+        let mut packet = json!({});
+        packet[key] = Value::Array(rows);
+        packet
     }
 
     fn project(
         records: &[Value],
         indices: &[usize],
         limits: &Value,
-    ) -> Option<Vec<(Value, String)>> {
-        Self::projector(records, limits)?(indices)
+        render: bool,
+    ) -> Option<Vec<Value>> {
+        Self::projector(records, limits, move |row, prior, text, _| {
+            if render {
+                return Value::String(format!("- {text}"));
+            }
+            let mut fields: Map<String, Value> = REQUIRED
+                .into_iter()
+                .chain(OPTIONAL)
+                .filter_map(|key| row.get(key).map(|value| (key.to_owned(), value.clone())))
+                .collect();
+            if let Some(previous) = prior {
+                fields.insert("previously".to_owned(), previous);
+            }
+            Value::Object(fields)
+        })?(indices)
     }
 
-    pub(crate) fn projector<'a>(
+    pub(crate) fn projector<'a, T: 'a>(
         records: &'a [Value],
         limits: &Value,
-    ) -> Option<impl Fn(&[usize]) -> Option<Vec<(Value, String)>> + 'a> {
+        emit: impl Fn(&'a Value, Option<Value>, String, usize) -> T + 'a,
+    ) -> Option<impl Fn(&[usize]) -> Option<Vec<T>> + 'a> {
         let limits = limits.as_object()?;
         if limits.len() != 3 {
             return None;
@@ -175,14 +187,11 @@ impl MemoryContext {
                     .chain(OPTIONAL)
                     .filter_map(|key| row.get(key).map(|value| (key, value)))
                     .chain(prior.as_ref().map(|value| ("previously", value)));
-                let payload = Self::python_payload(fields.clone())?;
+                let payload = Self::python_payload(fields)?;
                 let size = payload.chars().count();
                 if used + size <= budget {
                     used += size;
-                    let fields = fields
-                        .map(|(key, value)| (key.to_owned(), value.clone()))
-                        .collect();
-                    result.push((Value::Object(fields), payload));
+                    result.push(emit(row, prior, payload, size));
                 }
             }
             Some(result)
