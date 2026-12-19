@@ -14,10 +14,15 @@ pub(super) fn indices(groups: &[Value]) -> Option<Value> {
         let mut found = Vec::new();
         for (index, point) in group.as_array()?.iter().enumerate() {
             let row = point.as_object()?;
-            if row.len() != 2 {
+            if row
+                .keys()
+                .any(|key| !matches!(key.as_str(), "reaches" | "invisible"))
+            {
                 return None;
             }
-            if !truth(row.get("reaches")?)? && truth(row.get("invisible")?)? {
+            let reaches = truth(row.get("reaches").unwrap_or(&Value::Bool(true)))?;
+            let invisible = truth(row.get("invisible").unwrap_or(&Value::Null))?;
+            if !reaches && invisible {
                 found.push(index);
             }
         }
@@ -31,5 +36,23 @@ fn truth(value: &Value) -> Option<bool> {
         Value::Null => Some(false),
         Value::Bool(value) => Some(*value),
         _ => None,
+    }
+}
+
+#[test]
+fn sparse_points_distinguish_missing_reach_from_null() {
+    let groups = json!([[{}, {"invisible":true}, {"reaches":null,"invisible":true},
+        {"reaches":false}],[],[],[],[],[{"reaches":false,"invisible":true}]]);
+    assert_eq!(
+        indices(groups.as_array().unwrap()),
+        Some(json!({"indices":[[2],[],[],[],[],[0]]}))
+    );
+    for invalid in [
+        json!({"extra":false}),
+        json!({"invisible":1}),
+        json!({"reaches":"false"}),
+    ] {
+        let bad = json!([[invalid], [], [], [], [], []]);
+        assert!(indices(bad.as_array().unwrap()).is_none());
     }
 }

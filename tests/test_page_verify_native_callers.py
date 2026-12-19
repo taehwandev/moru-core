@@ -230,9 +230,24 @@ class OfflineProbeCallerTests(unittest.TestCase):
                   patch.object(verify_evidence.NativeProbe, "request", return_value=response) as request):
                 self.assertEqual(expected, verify.invisible_blockers(evidence))
                 request.assert_called_once_with("--completion-probe", "page-verify-pointer-occlusion", {
-                    "groups": [[{"reaches": False, "invisible": True}, {"reaches": True, "invisible": True}],
+                    "groups": [[{"reaches": False, "invisible": True}, {"invisible": True}],
                                [], [], [], [], [{"reaches": None, "invisible": True}]],
                 })
+
+    def test_sparse_pointer_points_preserve_missing_and_null(self):
+        points = [{}, {"invisible": True}, {"reaches": None, "invisible": True, "x": 0, "y": 1},
+                  {"reaches": False}]
+        evidence = {"inputProbes": {"primary": points}}
+        with patch.object(verify_evidence.NativeProbe, "available", return_value=False):
+            expected = verify.invisible_blockers(evidence)
+        self.assertEqual(len(expected), 1)
+        for reply in (None, {"indices": [[2], [], [], [], [], []]}, {"indices": [[False], [], [], [], [], []]}):
+            with (patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                self.assertEqual(verify.invisible_blockers(evidence), expected)
+                self.assertEqual(request.call_args.args[-1]["groups"][0], [
+                    {}, {"invisible": True}, {"reaches": None, "invisible": True}, {"reaches": False},
+                ])
 
     def test_derived_checklist_validates_native_shape_and_keeps_python_defaults(self):
         raw = [{"id": "Show -- Progress!", "claim": "🧪" * 301, "evidence": ["unknown"]},

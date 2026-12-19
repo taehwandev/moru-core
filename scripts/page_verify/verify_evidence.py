@@ -306,7 +306,7 @@ def _native_occluded_indices(groups) -> list[list[int]] | None:
     ):
         return None
     native = NativeProbe.request("--completion-probe", "page-verify-pointer-occlusion", {
-        "groups": [[{"reaches": point.get("reaches", True), "invisible": point.get("invisible")}
+        "groups": [[{key: point[key] for key in ("reaches", "invisible") if key in point}
                     for point in entries] for _, _, entries in groups],
     })
     if not isinstance(native, dict) or set(native) != {"indices"}:
