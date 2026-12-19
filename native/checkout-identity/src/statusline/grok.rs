@@ -19,15 +19,28 @@ impl GrokStatusline {
     }
 
     pub(crate) fn plan(raw: &str, now: f64, color: bool) -> Option<String> {
-        let record = Self::overlay(raw)?;
+        let mut record = Self::overlay(raw)?;
         if record.get("data").is_none_or(serde_json::Value::is_null) {
             return Some(String::new());
         }
-        let fetched = record.get("fetched_at")?.as_f64()?;
-        let request = serde_json::json!({
+        use serde_json::Value as Json;
+        let fetched = match record.get("fetched_at") {
+            None | Some(Json::Null) => 0.0,
+            Some(Json::Bool(flag)) => f64::from(u8::from(*flag)),
+            Some(Json::Number(number)) => number.as_f64()?,
+            Some(Json::String(text)) if text.is_empty() => 0.0,
+            Some(Json::String(text)) => crate::python_float::PythonFloat::parse(text)?,
+            Some(Json::Array(items)) if items.is_empty() => 0.0,
+            Some(Json::Object(items)) if items.is_empty() => 0.0,
+            _ => return Some(String::new()),
+        };
+        if !fetched.is_finite() {
+            return None;
+        }
+        let mut request = serde_json::json!({
             "now": now, "fetched": fetched, "max_age": 3600,
-            "data": record.get("data")?,
         });
+        request["data"] = record["data"].take();
         let reply = crate::grok_offline_decisions::probe("grok-cached-windows", &request)?;
         let mut segments = Vec::new();
         for window in reply.get("windows")?.as_array()? {
@@ -173,6 +186,26 @@ mod tests {
         );
         assert_eq!(GrokStatusline::rounded(-0.5).as_deref(), Some("0"));
         assert!(GrokStatusline::rounded(f64::INFINITY).is_none());
+    }
+
+    #[test]
+    fn local_cache_timestamp_coercion_obeys_exact_expiry() {
+        for (stamp, time) in [
+            (r#"" 1_0.5 ""#, 3610.5),
+            ("true", 3601.0),
+            ("[]", 3600.0),
+            ("null", 3600.0),
+        ] {
+            let raw = format!(r#"{{"fetched_at":{stamp},"data":{{"week":{{"percent":90}}}}}}"#);
+            assert!(GrokStatusline::plan(&raw, time, false)
+                .unwrap()
+                .starts_with("!7d "));
+            assert_eq!(
+                GrokStatusline::plan(&raw, time + 0.1, false).as_deref(),
+                Some("")
+            );
+        }
+        assert!(GrokStatusline::plan(r#"{"fetched_at":"nan","data":{}}"#, 0.0, false).is_none());
     }
 
     #[test]

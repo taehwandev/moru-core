@@ -212,6 +212,16 @@ class GrokStatuslineTests(unittest.TestCase):
         with patch("time.time", return_value=now + 1):
             self.assertNotIn("limit hit", grok_statusline.render(self.payload()))
 
+    def test_local_cache_timestamp_coercion(self):
+        cache = grok_plan_usage.cache_path()
+        cache.parent.mkdir(parents=True)
+        for stamp, time in [(" 1_0.5 ", 3610.5), (True, 3601), ([], 3600), (None, 3600)]:
+            cache.write_text(json.dumps({"fetched_at": stamp, "data": {"week": {"percent": 90}}}))
+            with self.subTest(stamp=stamp), patch("time.time", return_value=time):
+                self.assertIn("!7d ", grok_statusline.render(self.payload()))
+            with patch("time.time", return_value=time + 0.1):
+                self.assertNotIn("!7d ", grok_statusline.render(self.payload()))
+
     def test_local_plan_expiry_and_low_remaining_display(self):
         cache = grok_plan_usage.cache_path()
         cache.parent.mkdir(parents=True)
