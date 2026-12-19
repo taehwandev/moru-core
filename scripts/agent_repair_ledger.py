@@ -282,6 +282,21 @@ def record_finish_failure_checkpoints(
     )
 
 
+def recorded_failure_snapshot(route: dict[str, Any], evidence_path: Path) -> tuple[str, dict[str, str]]:
+    """Resolve every recorded checkpoint against one validated ledger generation."""
+    payload = _recorded_failure_payload(route, evidence_path)
+    names = payload.get("failed_checkpoints")
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return "", {}
+    signatures = payload.get("failure_signatures")
+    if not isinstance(signatures, dict):
+        signatures = {}
+    legacy = payload.get("failure_signature")
+    return str(payload.get("preflight_evidence_sha256") or ""), {
+        name: str(signatures.get(name, legacy) or "") for name in names
+    }
+
+
 def checkpoint_has_recorded_failure(
     *, route: dict[str, Any], evidence_path: Path, checkpoint: str
 ) -> bool:

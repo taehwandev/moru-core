@@ -19,8 +19,7 @@ from agent_gate_evidence import (
     record_gate_evidence,
 )
 from agent_repair_ledger import (
-    checkpoint_failure_signature,
-    checkpoint_has_recorded_failure,
+    recorded_failure_snapshot,
     failure_signature,
     record_failure_checkpoints,
     repair_checkpoint_path_for_preflight,
@@ -43,10 +42,11 @@ from support.native_probe_transport import NativeProbe
 SCHEMA_VERSION = 1
 
 
-def _native_receipt_core(core, before, missing_module):
+def _native_receipt_core(core, before, missing_module, before_sha, before_signature):
     if not NativeProbe.available():
         return None
     return NativeProbe.request("--completion-probe", "repair-verification-plan", {
+        "preflight_before": before_sha, "signature_before": before_signature,
         **core, "kind": "receipt_core", "target_before": before, "missing_module": missing_module,
     })
 
@@ -70,18 +70,17 @@ def create_repair_receipt(
         return {"created": False, "reason": "unsupported_verification_kind"}
     if not checkpoint_text:
         return {"created": False, "reason": "checkpoint_not_failed"}
-    if not checkpoint_has_recorded_failure(
-        route=route, evidence_path=evidence_path, checkpoint=checkpoint_text
-    ):
+    before_sha, prior_signatures = recorded_failure_snapshot(route, evidence_path)
+    if checkpoint_text not in prior_signatures:
         _record_structural_preflight_failure(
             preflight=preflight,
             evidence_path=evidence_path,
             checkpoint=checkpoint_text,
         )
-    if not checkpoint_has_recorded_failure(
-        route=route, evidence_path=evidence_path, checkpoint=checkpoint_text
-    ):
-        return {"created": False, "reason": "checkpoint_not_failed"}
+        before_sha, prior_signatures = recorded_failure_snapshot(route, evidence_path)
+        if checkpoint_text not in prior_signatures:
+            return {"created": False, "reason": "checkpoint_not_failed"}
+    before_signature = prior_signatures[checkpoint_text]
     resolved = resolve_verification_target(project, rules, target)
     if resolved is None or not resolved[0].is_file():
         return {"created": False, "reason": "target_not_found"}
@@ -118,12 +117,10 @@ def create_repair_receipt(
     )
     returncode = int(result.get("returncode", 1))
     state_dir = project_state_dir_target(project)
-    failure_sig = checkpoint_failure_signature(
-        route=route,
-        evidence_path=evidence_path,
-        checkpoint=checkpoint_text,
-    )
-    preflight_sha = preflight_evidence_sha256(evidence_path)
+    preflight_sha, current_signatures = recorded_failure_snapshot(route, evidence_path)
+    if checkpoint_text not in current_signatures:
+        return {"created": False, "reason": "checkpoint_changed_during_verification"}
+    failure_sig = current_signatures[checkpoint_text]
     route_fp = route_fingerprint(route)
     try:
         if not target_path.is_file() or target_path.resolve() != target_path:
@@ -151,7 +148,9 @@ def create_repair_receipt(
     receipt_id = hashlib.sha256(
         json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()[:24]
-    projection = _native_receipt_core(core, target_before, missing_module)
+    projection = _native_receipt_core(core, target_before, missing_module, before_sha, before_signature)
+    if before_sha != preflight_sha or before_signature != failure_sig:
+        return {"created": False, "reason": "checkpoint_changed_during_verification"}
     if target_before != target_sha:
         return {"created": False, "reason": "target_changed_during_verification"}
     destination = output_path or state_dir / "repair-verification" / f"{receipt_id}.json"
@@ -371,11 +370,7 @@ def _record_failed_gate_checkpoint(
         return
     sig_input = f"{checkpoint}:{failed['source']}:{failed['evidence']}"
     signature = failure_signature([sig_input])
-    signatures = {
-        name: checkpoint_failure_signature(route=route, evidence_path=evidence_path, checkpoint=name)
-        for name in prior.get("failed_checkpoints", [])
-        if checkpoint_has_recorded_failure(route=route, evidence_path=evidence_path, checkpoint=name)
-    }
+    _, signatures = recorded_failure_snapshot(route, evidence_path)
     signatures[checkpoint] = signature
     record_failure_checkpoints(
         evidence_path=evidence_path, preflight=preflight,

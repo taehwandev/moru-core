@@ -35,6 +35,13 @@ impl RepairVerificationPolicy {
         let kind = obj.get("verification_kind")?.as_str()?;
         let raw_sel = obj.get("test_selector")?.as_str()?;
         let returncode = obj.get("returncode")?.as_i64()?;
+        if let Some(before) = obj.get("preflight_before") {
+            if before.as_str()? != preflight_sha
+                || obj.get("signature_before")?.as_str()? != failure_sig
+            {
+                return Some(json!({"reason":"checkpoint_changed_during_verification"}));
+            }
+        }
         let compact = obj.get("target_before");
         if let Some(before) = compact {
             if before.as_str()? != target_sha {

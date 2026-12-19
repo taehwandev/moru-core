@@ -67,6 +67,21 @@ class AgentRepairGateReceiptTests(unittest.TestCase):
             self.assertEqual(plans[-1]["failed_gate_names"], ["tests"])
             self.assertNotIn("failed_gates", plans[-1])
 
+    def test_runner_cannot_transfer_success_to_a_replaced_failure(self):
+        self.record("FAIL")
+
+        def replace_failure(*args):
+            record_failure_checkpoints(evidence_path=self.evidence, preflight=self.preflight,
+                                       checkpoints=["tests"], signature="replacement")
+            return {"returncode": 0}
+
+        result = create_repair_receipt(
+            project=self.project, rules=ROOT, evidence_path=self.evidence,
+            preflight=self.preflight, target="target.py", checkpoint="tests",
+            verification_kind="py_compile", runner=replace_failure,
+        )
+        self.assertEqual(result, {"created": False, "reason": "checkpoint_changed_during_verification"})
+
     def test_latest_failed_gate_can_produce_a_valid_receipt(self):
         self.record("FAIL")
         receipt = self.receipt()
