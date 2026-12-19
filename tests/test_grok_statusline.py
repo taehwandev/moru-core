@@ -222,6 +222,14 @@ class GrokStatuslineTests(unittest.TestCase):
             with patch("time.time", return_value=time + 0.1):
                 self.assertNotIn("!7d ", grok_statusline.render(self.payload()))
 
+    def test_local_plan_numeric_strings(self):
+        data = [{"window_minutes": "３_００", "used_percent": "\x1c４_０ %%", "percent": 80},
+                {"name": "week", "remainingPercent": "١٠%"},
+                {"name": "daily", "used_fraction": "０.２５"}]
+        self.assertEqual([("5h", 40.0), ("7d", 90.0), ("1d", 25.0)], grok_plan_usage.plan_windows(data))
+        for bad in ("_5", "1__0", "5\x1c%"):
+            self.assertEqual([], grok_plan_usage.plan_windows({"week": {"percent": bad}}))
+
     def test_local_plan_expiry_and_low_remaining_display(self):
         cache = grok_plan_usage.cache_path()
         cache.parent.mkdir(parents=True)

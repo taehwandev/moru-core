@@ -1,4 +1,5 @@
-//! owner: Grok cached window selection; allowed imports: serde_json; forbidden imports: providers, files and refresh; callers/tests: GrokStatusline and offline decision probe; verification: expiry, first label and display limits
+//! owner: Grok cached window selection; allowed imports: serde_json, PythonFloat and PythonText; forbidden imports: providers, files and refresh; callers/tests: GrokStatusline and offline decision probe; verification: expiry, first label and display limits
+use crate::{python_float::PythonFloat, python_text::PythonText};
 use serde_json::Value;
 
 pub(crate) fn plan_windows(data: &Value) -> Option<Vec<(String, f64)>> {
@@ -44,21 +45,42 @@ fn first_number(entry: &Value, keys: &[&str]) -> Option<Option<f64>> {
             return Some(Some(number));
         }
         if let Some(text) = value.as_str() {
-            // Python accepts additional float spellings (Unicode, underscores,
-            // and non-finite values). Defer unfamiliar strings to Python.
-            if !text.is_ascii() {
-                return None;
-            }
-            let number = text
-                .trim()
-                .trim_end_matches('%')
-                .trim()
-                .parse::<f64>()
-                .ok()?;
+            // The reference strips the input before removing percent signs.
+            // Whitespace exposed by that removal follows float() semantics.
+            let text = text
+                .trim_matches(PythonText::whitespace)
+                .trim_end_matches('%');
+            let number = if text.is_ascii() && !text.contains('_') {
+                text.trim_matches([' ', '\t', '\r', '\n', '\x0b', '\x0c'])
+                    .parse::<f64>()
+                    .ok()?
+            } else {
+                PythonFloat::parse(text)?
+            };
             return number.is_finite().then_some(Some(number));
         }
     }
     Some(None)
+}
+
+#[test]
+fn cached_numeric_strings_keep_percentage_precedence_and_decline_ambiguous_data() {
+    let data = serde_json::json!([
+        {"window_minutes":"３_００","used_percent":"\u{1c}４_０ %%","percent":80},
+        {"name":"week","remainingPercent":"١٠%"},
+        {"name":"daily","used_fraction":"０.２５"}
+    ]);
+    assert_eq!(
+        plan_windows(&data).unwrap(),
+        vec![
+            ("5h".to_owned(), 40.0),
+            ("7d".to_owned(), 90.0),
+            ("1d".to_owned(), 25.0)
+        ]
+    );
+    for bad in ["_5", "1__0", "NaN", "5\u{1c}%"] {
+        assert!(plan_windows(&serde_json::json!({"week":{"percent":bad}})).is_none());
+    }
 }
 
 fn used_percent(entry: &Value) -> Option<Option<f64>> {
