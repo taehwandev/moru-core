@@ -147,8 +147,12 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
             if !node.is_object() {
                 continue;
             }
-            if PythonJson::truthy(&node["children"]) {
-                pending.extend(node["children"].as_array()?.iter().rev());
+            match &node["children"] {
+                Value::Array(children) => pending.extend(children.iter().rev()),
+                // Python iterates characters or object keys, which cannot be nodes.
+                Value::String(_) | Value::Object(_) => {}
+                other if !PythonJson::truthy(other) => {}
+                _ => return None,
             }
             let raw_id = node.get("id").map(PythonJson::string).unwrap_or_default();
             let id = Target::normalize(&raw_id)?;
@@ -207,6 +211,25 @@ mod tests {
                 {"componentId":"8:1","name":"Icon","usageCount":1,"usedInScreens":["first"],"instanceNodeIds":["3:2"]}
             ])
         );
+    }
+
+    #[test]
+    fn catalog_skips_non_node_iterables_but_defers_invalid_scalars() {
+        let mut input = json!({"documents":{"screen":{"type":"INSTANCE","id":"1:2",
+            "componentId":"3:4","children":[]}},"index":null,"included":null});
+        let expected = summarize(&input.to_string()).unwrap();
+        for children in [
+            json!("abc"),
+            json!({"key":{"type":"INSTANCE","componentId":"9:1"}}),
+            json!(0),
+        ] {
+            input["documents"]["screen"]["children"] = children;
+            assert_eq!(summarize(&input.to_string()), Some(expected.clone()));
+        }
+        for children in [json!(1), json!(true)] {
+            input["documents"]["screen"]["children"] = children;
+            assert!(summarize(&input.to_string()).is_none());
+        }
     }
 
     #[test]

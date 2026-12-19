@@ -2,6 +2,22 @@ use super::build;
 use serde_json::{json, Value};
 
 #[test]
+fn only_array_children_supply_style_samples() {
+    let mut input = json!({"file_styles":{"1:1":{"key":"k","name":"Title","styleType":"TEXT"}},
+        "documents":{"s":{"children":[]}}});
+    let baseline = build(&input.to_string()).unwrap();
+    let sample = json!({"styles":{"text":"1:1"},"style":{"fontFamily":"Inter"}});
+    for children in [json!("abc"), json!({"key":sample}), json!(false)] {
+        input["documents"]["s"]["children"] = children;
+        assert_eq!(build(&input.to_string()), Some(baseline.clone()));
+    }
+    input["documents"]["s"]["children"] = json!([sample]);
+    assert_ne!(build(&input.to_string()).unwrap(), baseline);
+    input["documents"]["s"]["children"] = json!(1);
+    assert!(build(&input.to_string()).is_none());
+}
+
+#[test]
 fn referenced_styles_sample_fill_text_effect_and_deduplicate_by_key_and_name() {
     let input = json!({
         "file_styles": {

@@ -86,8 +86,12 @@ fn collect_samples(file_styles: &Object, documents: &Object) -> Option<HashMap<S
             if !node.is_object() {
                 continue;
             }
-            if PythonJson::truthy(&node["children"]) {
-                stack.extend(node["children"].as_array()?.iter().rev());
+            match &node["children"] {
+                Value::Array(children) => stack.extend(children.iter().rev()),
+                // iter_nodes ignores characters and dictionary keys.
+                Value::String(_) | Value::Object(_) => {}
+                other if !PythonJson::truthy(other) => {}
+                _ => return None,
             }
             let Some(refs) = node["styles"].as_object() else {
                 continue;
