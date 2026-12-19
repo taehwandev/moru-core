@@ -1405,8 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
             result = intake(project, text, title=args.title)
         elif args.action == "inbox-wait":
             import agent_owner_wait as owner_wait
-            result = (owner_wait.cancel(project, args.id) if args.cancel else owner_wait.wait(
-                project, args.id, args.question, options=args.option, kind=args.kind, why=args.why, issue=args.issue))
+            result = owner_wait.handle(project, args)
         elif args.action == "inbox":
             session = _id_or_none(args.session)
             result = _native_read(project, "hq-sub-run-inbox", list, session=session)

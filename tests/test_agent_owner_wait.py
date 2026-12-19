@@ -48,6 +48,19 @@ class OwnerWaitTest(unittest.TestCase):
         self.item = "leadreq-00000000-0000-4000-8000-000000000000"
         self.assertEqual(self.run_cli("--question", "x")[0], 1)
 
+    def test_resolve_one_wait_by_number_then_id(self) -> None:
+        first = self.run_cli("--question", "Which layout?")[1]["waitId"]
+        second = self.run_cli("--question", "Ship now?")[1]["waitId"]
+        folder = self.waits()[0].parent
+        (folder / "numbers.json").write_text(json.dumps({"4": first, "5": second}))
+        self.assertTrue(self.run_cli("--resolve", "4", "--answer", "List")[1]["resolved"])
+        self.assertEqual(json.loads((folder / f"{first}.resolved.json").read_text())["answer"], "List")
+        self.assertFalse((folder / f"{second}.resolved.json").exists())
+        self.assertTrue(self.run_cli("--resolve", first)[1]["alreadyResolved"])
+        self.assertTrue(self.run_cli("--question", "Which layout?")[1]["alreadyResolved"])
+        self.assertEqual(len(self.waits()), 2)
+        self.assertTrue(self.run_cli("--resolve", second)[1]["resolved"])
+
 
 if __name__ == "__main__":
     unittest.main()

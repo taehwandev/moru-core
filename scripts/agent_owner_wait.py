@@ -66,6 +66,13 @@ def wait(project: Path, item_id: str, question: str, *, options: list[str] | Non
     for existing in _open_waits(project, item_id):
         if existing.get("question") == record["question"]:
             return {"waitId": existing["id"], "requestId": item_id, "alreadyWaiting": True}
+    folder = sub._hq(project) / "owner-waits"
+    for receipt in folder.glob("wait-*.resolved.json"):
+        resolved = sub._read(receipt) or {}
+        existing = sub._read(folder / receipt.name.replace(".resolved.json", ".json")) or {}
+        if (not resolved.get("cancelled") and resolved.get("id") == existing.get("id")
+                and existing.get("requestId") == item_id and existing.get("question") == record["question"]):
+            return {"waitId": existing["id"], "requestId": item_id, "alreadyResolved": True}
     sub._write_atomic(sub._hq(project) / "owner-waits" / f"{record['id']}.json", record, exclusive=True)
     return {"waitId": record["id"], "requestId": item_id, "kind": kind}
 
@@ -82,14 +89,51 @@ def cancel(project: Path, item_id: str) -> dict[str, Any]:
     return {"requestId": item_id, "cancelled": cancelled}
 
 
+def resolve(project: Path, selector: str, answer: str | None = None) -> dict[str, Any]:
+    import agent_sub_run as sub
+
+    folder = sub._hq(project) / "owner-waits"
+    if selector.isdecimal():
+        numbers = sub._read(folder / "numbers.json") or {}
+        selector = numbers.get(str(int(selector)), "")
+    if not isinstance(selector, str) or not selector.startswith("wait-") or not all(
+        c.isascii() and (c.isalnum() or c == "-") for c in selector
+    ):
+        raise ValueError("unknown owner wait number or id")
+    record = sub._read(folder / f"{selector}.json") or {}
+    if record.get("id") != selector:
+        raise ValueError("unknown owner wait id")
+    receipt = folder / f"{selector}.resolved.json"
+    fields = {"schema": 1, "id": selector, "by": "leader", "at": sub._now()}
+    if answer is not None:
+        fields["answer"] = _line(answer, "--answer", 3000)
+    try:
+        sub._write_atomic(receipt, fields, exclusive=True)
+    except FileExistsError:
+        return {"waitId": selector, "alreadyResolved": True}
+    return {"waitId": selector, "resolved": True}
+
+
+def handle(project: Path, args: Any) -> dict[str, Any]:
+    if args.resolve:
+        return resolve(project, args.resolve, args.answer)
+    if not args.id:
+        raise ValueError("--id is required with --question or --cancel")
+    if args.cancel:
+        return cancel(project, args.id)
+    return wait(project, args.id, args.question, options=args.option, kind=args.kind, why=args.why, issue=args.issue)
+
+
 def add_parser(subparsers: Any) -> None:
     """The `inbox-wait` arguments of the lead helper."""
     waiting = subparsers.add_parser("inbox-wait", help="a request waits for the owner: list it in the CEO Room, stop "
                                                 "reminders, and get the answer back once")
-    waiting.add_argument("--id", required=True, help="the lead inbox request (open or already closed)")
+    waiting.add_argument("--id", help="the lead inbox request (open or already closed)")
     asked = waiting.add_mutually_exclusive_group(required=True)
     asked.add_argument("--question", help="one sentence the owner can answer")
     asked.add_argument("--cancel", action="store_true", help="withdraw this request's open waits")
+    asked.add_argument("--resolve", help="resolve one wait by id or displayed number")
+    waiting.add_argument("--answer", help="answer received by the leader")
     waiting.add_argument("--option", action="append", default=[], help="a choice, recommended first (repeatable)")
     waiting.add_argument("--kind", choices=("decision", "action"), default="decision",
                          help="action: something only the owner can do (a device, a restart)")

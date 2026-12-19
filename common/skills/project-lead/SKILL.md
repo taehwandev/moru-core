@@ -231,8 +231,10 @@ reminders for that request stop, and the answer comes back once:
 ```text
 $CLI inbox-wait --id <REQUEST_ID> --question "<one sentence>" [--option "<choice>"]... [--why "<one line>"] [--kind decision|action] [--issue <MADANG_ISSUE>]
 $CLI inbox-wait --id <REQUEST_ID> --cancel
+$CLI inbox-wait --resolve <WAIT_ID|NUMBER> [--answer "<answer>"]
 ```
 
+- When the owner answers in leader chat, immediately run `inbox-wait --resolve` for that item.
 - One question per item. Put the option you recommend first: Moru may take it
   for an everyday, reversible choice (the owner can still overturn it).
   Money, secrets, publishing, deploys, builds or installs, deletion, naming and
