@@ -533,6 +533,20 @@ class OfflineProbeCallerTests(unittest.TestCase):
                   patch.object(verify_evidence.NativeProbe, "request", return_value={"indices": indices})):
                 self.assertEqual(verify.select_steps(steps, 2), expected)
 
+    def test_long_sample_compares_hidden_suffix_and_preserves_empty_frames(self):
+        prefix = "비공개" * 50000
+        texts = [prefix, prefix, prefix + "!", None, "", prefix]
+        steps = [{"label": f"late-{i}", "text": value} for i, value in enumerate(texts)]
+        indices = [0, 2, 3, 4, 5]
+        for reply in ({"indices": indices}, None, {"indices": [False]}):
+            with (patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=reply) as request):
+                self.assertEqual(verify.select_steps(steps, 5), [steps[i] for i in indices])
+                self.assertEqual(request.call_args.args[-1], {
+                    "frames": [[f"late-{i}", n] for i, n in enumerate([1, 1, 2, 0, 0, 1])],
+                    "limit": 5, "late_limit": 5,
+                })
+
     def test_sample_indices_select_original_frames_and_preserve_late_sampling_fallback(self):
         steps = [{"label": "initial"}, {"label": "control-menu"}]
         steps += [{"label": f"late-{index}", "text": str(index)} for index in range(7)]

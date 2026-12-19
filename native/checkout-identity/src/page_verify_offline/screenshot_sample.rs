@@ -10,7 +10,10 @@ pub(super) fn sample(input: &Row) -> Option<Value> {
     if input.len() != 3 {
         return None;
     }
-    let steps = input.get("steps")?.as_array()?;
+    let compact = input.contains_key("frames");
+    let steps = input
+        .get(if compact { "frames" } else { "steps" })?
+        .as_array()?;
     let limit = input.get("limit")?.as_u64()?;
     let late_limit = input.get("late_limit")?.as_u64()?;
     if steps.len() > 1024 || !(1..=1024).contains(&limit) || !(2..=64).contains(&late_limit) {
@@ -19,10 +22,30 @@ pub(super) fn sample(input: &Row) -> Option<Value> {
     let mut keep = Vec::new();
     let mut controls = Vec::new();
     let mut late = Vec::new();
-    let mut previous_late_text = "";
+    let mut previous_late_text = None;
+    let mut next_id = 1;
     let mut labels = std::collections::HashSet::new();
     for (index, step) in steps.iter().enumerate() {
-        let label = step.get("label")?.as_str()?;
+        let (label, identity) = if compact {
+            let [label, id] = step.as_array()?.as_slice() else {
+                return None;
+            };
+            let number = id.as_u64()?;
+            if number > next_id {
+                return None;
+            }
+            if number == next_id {
+                next_id += 1;
+            }
+            (label.as_str()?, (number != 0).then_some(id))
+        } else {
+            let label = step.get("label")?.as_str()?;
+            let identity = match step.get("text") {
+                None | Some(Value::Null) => None,
+                Some(value) => (!value.as_str()?.is_empty()).then_some(value),
+            };
+            (label, identity)
+        };
         labels.insert(label);
         if label == "initial"
             || ["default-view", "pointer-", "mobile-"]
@@ -33,13 +56,9 @@ pub(super) fn sample(input: &Row) -> Option<Value> {
         } else if label.starts_with("control-") {
             controls.push(index);
         } else if label.starts_with("late-") {
-            let text = match step.get("text") {
-                None | Some(Value::Null) => "",
-                Some(value) => value.as_str()?,
-            };
-            if text.is_empty() || text != previous_late_text {
+            if identity.is_none() || identity != previous_late_text {
                 late.push(index);
-                previous_late_text = text;
+                previous_late_text = identity;
             }
         }
     }
@@ -60,6 +79,20 @@ pub(super) fn sample(input: &Row) -> Option<Value> {
         keep.truncate(limit as usize);
     }
     Some(json!({"indices": keep}))
+}
+
+#[test]
+fn compact_frames_keep_empty_text_and_reject_identity_gaps() {
+    let mut request = json!({"frames":[["late-a",1],["late-b",1],["late-c",0],
+        ["late-d",0],["late-e",1]],"limit":4,"late_limit":5});
+    assert_eq!(
+        sample(request.as_object().unwrap()),
+        Some(json!({"indices":[0,2,3,4]}))
+    );
+    for invalid in [json!(2), json!(true), json!(-1)] {
+        request["frames"][0][1] = invalid;
+        assert_eq!(sample(request.as_object().unwrap()), None);
+    }
 }
 
 fn round_half_even(numerator: usize, denominator: usize) -> usize {

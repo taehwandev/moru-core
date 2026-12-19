@@ -100,10 +100,18 @@ def select_steps(steps: list[dict], limit: int = MAX_IMAGES) -> list[dict]:
 def _native_sample_indices(steps: list[dict], limit: int) -> list[int] | None:
     if not NativeProbe.available() or type(limit) is not int or not 1 <= limit <= 1024 or len(steps) > 1024:
         return None
-    result = NativeProbe.request("--completion-probe", "page-verify-screenshot-sample", {
-        "steps": [{"label": step["label"], "text": step.get("text")} for step in steps],
-        "limit": limit, "late_limit": LATE_IMAGES,
-    })
+    rows = [{"label": step["label"], "text": step.get("text")} for step in steps]
+    if any(row["text"] is not None and type(row["text"]) is not str for row in rows):
+        return None
+    payload = {"limit": limit, "late_limit": LATE_IMAGES}
+    if sum(len(row["text"] or "") for row in rows) > 16_384:
+        # Sampling compares complete texts, but never displays them.
+        ids = {"": 0}
+        payload["frames"] = [[row["label"], ids.setdefault(row["text"] or "", len(ids))]
+                             for row in rows]
+    else:
+        payload["steps"] = rows
+    result = NativeProbe.request("--completion-probe", "page-verify-screenshot-sample", payload)
     if not isinstance(result, dict) or set(result) != {"indices"}:
         return None
     indices = result["indices"]
