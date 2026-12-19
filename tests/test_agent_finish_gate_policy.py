@@ -144,6 +144,25 @@ def route_doc(path: str) -> str:
 
 
 class FinishGatePolicyTests(unittest.TestCase):
+    def test_repair_batch_attributes_specialized_failures_without_per_gate_probes(self):
+        from agent_finish_gate_policy import NativeProbe, validate_gate_records
+
+        evidence = {"roles": "worker", "tests": "ran", "documentation": "updated"}
+        combined = {"failures": [], "memory_store_check": None, "test_failures": ["test issue"],
+                    "documentation_failures": ["doc issue"],
+                    "evidence_rows": {"gates": ["roles"], "results": [["role issue"]]}}
+        hints = {"roles": ["role issue"], "tests": ["test issue"], "documentation": ["doc issue"]}
+        details = ["tests", "documentation", "roles"]
+        batch = dict(combined, by_gate=hints, detail_gates=details)
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", side_effect=[combined, batch]
+        ) as probe:
+            failures, by_gate, _ = validate_gate_records(evidence, {}, ROOT, ROOT)
+            self.assertEqual(["doc issue", "test issue", "role issue"], failures)
+            self.assertEqual(hints, by_gate)
+            self.assertEqual(2, probe.call_count)
+            self.assertEqual(details, probe.call_args.args[2]["detail_gates"])
+
     def test_repair_hints_never_replace_combined_policy_failure(self):
         from agent_finish_gate_policy import NativeProbe, validate_gate_records
 

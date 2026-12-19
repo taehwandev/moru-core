@@ -93,6 +93,28 @@ impl FinishGatePolicyBatch {
                 )?;
                 by_gate.insert(gate.to_owned(), json!(gf));
             }
+            if let Some(details) = obj.get("detail_gates") {
+                let names = Learn::str_vec(details)?;
+                for name in names {
+                    let extra = match name {
+                        "tests" => out.get("test_failures")?,
+                        "documentation" => out.get("documentation_failures")?,
+                        _ => {
+                            let rows = out.get("evidence_rows")?;
+                            let index = rows["gates"]
+                                .as_array()?
+                                .iter()
+                                .position(|gate| gate.as_str() == Some(name))?;
+                            rows["results"].get(index)?
+                        }
+                    };
+                    by_gate
+                        .get_mut(name)?
+                        .as_array_mut()?
+                        .extend(extra.as_array()?.iter().cloned());
+                }
+                out["detail_gates"] = details.clone();
+            }
             out.as_object_mut()?
                 .insert("by_gate".into(), Value::Object(by_gate));
         }

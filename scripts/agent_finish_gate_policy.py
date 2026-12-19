@@ -138,7 +138,9 @@ def validate_gate_records(
     if not failures:
         return [], {}, set()
     # Only the combined verdict decides acceptance. Attribute failures for hints.
-    independent = [gate for gate in evidence if gate in {
+    detailed = {check[0] for check in _evidence_checks(evidence, set(evidence))}
+    independent = [gate for gate in evidence if gate in detailed or gate in {
+        TEST_GATE, DOCUMENTATION_GATE,
         DOCUMENTATION_IMPACT_GATE, SOURCE_DOCS_GATE, PRODUCT_REENTRY_GATE, WORK_SURFACE_RESOLUTION_GATE,
         PRD_DRAFT_GATE, PLATFORM_SELECTION_GATE, REVIEW_READINESS_GATE,
     }]
@@ -178,8 +180,12 @@ def _probe_policy_batch(
     if loaded is None and RETROSPECTIVE_CHECK_GATE in req_list:
         loaded = skill_ids_from_doc_paths(required_docs_for_route(route)) if route is not None else set()
     phrases = phrase_checks(ev_map)
+    checks_requested = _evidence_checks(ev_map, set(req_list))
+    details = ([gate for gate in req_list if gate in (TEST_GATE, DOCUMENTATION_GATE)]
+               + [check[0] for check in checks_requested]) if hints is not None else []
     reply = NativeProbe.request("--completion-probe", "finish-gate-policy-batch", {
-        **({"include_evidence": True} if hints is None and _evidence_checks(ev_map, set(req_list)) else {}),
+        **({"include_evidence": True} if checks_requested else {}),
+        **({"detail_gates": details} if details else {}),
         **({"include_by_gate": True} if hints is not None else {}),
         **({"phrase_checks": phrases} if phrases else {}),
         "gate_evidence": ev_map,
@@ -201,6 +207,8 @@ def _probe_policy_batch(
     individual = None
     if hints is not None and type(reply) is dict:
         reply = reply.copy()
+        if details and reply.pop("detail_gates", None) != details:
+            return None
         individual = reply.pop("by_gate", None)
         if (type(individual) is not dict or set(individual) != set(req_list)
                 or not all(type(row) is list and all(type(item) is str and item for item in row)
