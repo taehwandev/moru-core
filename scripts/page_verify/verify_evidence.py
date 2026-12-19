@@ -363,21 +363,31 @@ def _floor_decisions(items, evidence, steps, errors, blockers):
                 or key in decisions or row["verdict"] != "fail" or type(row["reason"]) is not str):
             return None
         decisions[key] = row
-    for key in keys:
-        if key in console and (key in decisions) != bool(errors and steps):
-            return None
-        if key == pointer and (key in decisions) != bool(blockers):
-            return None
-    if action in keys:
-        frames = payload["steps"]
-        if len(steps) > 1 and frames is steps:
-            return None
-        unchanged = (payload["has_primary_action"] and payload["has_secondary_controls"] and len(steps) > 1
-                     and all(frame["text"] == frame["shotHash"] == 0 for frame in frames))
-        if (action in decisions) != unchanged:
-            return None
+    if set(decisions) != _floor_failure_ids(payload, steps, errors, blockers):
+        return None
     return [{**item, **decisions[item["id"]]} for group in groups for item in items
             if item["id"] in group and item["id"] in decisions]
+
+
+def _floor_failure_ids(payload, steps, errors, blockers):
+    """Check failure coverage without constructing a second set of verdicts."""
+    keys = {row["id"] for row in payload["items"]}
+    frames = payload["steps"]
+    if len(steps) > 1 and frames is steps:
+        return None
+    failures = set()
+    if errors and steps:
+        if type(errors[0]) is not str:
+            return None
+        failures.update(keys & {"loads-clean", "no-console-errors"})
+    if ("action-responds" in keys and payload["has_primary_action"] and payload["has_secondary_controls"]
+            and len(steps) > 1 and all(frame["text"] == frame["shotHash"] == 0 for frame in frames)):
+        failures.add("action-responds")
+    if failures and (type(steps[-1]) is not dict or type(steps[-1].get("label")) is not str):
+        return None
+    if blockers and "input-reaches-controls" in keys:
+        failures.add("input-reaches-controls")
+    return failures
 
 
 def _floor_reference(items, evidence, steps, errors, blockers):

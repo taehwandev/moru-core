@@ -37,7 +37,7 @@ from verify_backend import (  # noqa: E402,F401
     require_backend, require_paid_calls)
 from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ensure_menu_items  # noqa: E402,F401
 from verify_evidence import (  # noqa: E402,F401
-    _floor_payload, _floor_reference, can_observe, find_dist, floor_results, invisible_blockers, native_basic_round, native_flags, native_projection,
+    _floor_failure_ids, _floor_payload, _floor_reference, can_observe, find_dist, floor_results, invisible_blockers, native_basic_round, native_flags, native_projection,
     native_finalized, native_rows, native_verdict_fields, observe, observe_mobile, observe_with_mobile,
     project_fingerprint, settle_input_items)
 from verify_judging import (  # noqa: E402,F401
@@ -317,26 +317,29 @@ def _valid_skipped_rows(items, rows, failing, probed):
 def _judged_floor(items, evidence):
     """Return the settled skipped round, or no rows when judging should continue."""
     steps, errors = evidence.get("steps", []), evidence.get("consoleErrors", [])
-    if (0 < len(items) <= 128 and type(steps) is list and len(steps) <= 1024
+    if (0 < len(items) <= 128 and type(steps) is list and len(steps) <= 4096
             and type(errors) is list and NativeProbe.available()):
         blockers = invisible_blockers(evidence)
         if not all(type(item) is dict and type(item.get("id")) is str and "basis" not in item for item in items):
             failing = _floor_reference(items, evidence, steps, errors, blockers)
             return _skipped_round(items, failing, evidence) if failing else []
         keys = [{"id": key} for key in dict.fromkeys(item["id"] for item in items)]
+        payload = _floor_payload(keys, evidence, steps, errors, blockers)
+        failures = _floor_failure_ids(payload, steps, errors, blockers)
         rows = native_rows("page-verify-output", {
             "mode": "floor", "probed": bool(evidence.get("inputProbes")),
-            "floor": _floor_payload(keys, evidence, steps, errors, blockers),
-        })
-        if rows == [] and not blockers and not errors and not evidence.get("primaryAction"):
+            "floor": payload,
+        }) if failures is not None else None
+        if rows == [] and not failures:
             return []
-        failing = _floor_reference(items, evidence, steps, errors, blockers)
+        failing = [item for item in items if item["id"] in failures] if failures else []
         if _valid_skipped_rows(keys, rows, failing, bool(evidence.get("inputProbes"))):
             # The last failure replaces all duplicates. Unchecked items keep
             # their own claims, including controls settled by pointer probes.
             decisions = {row["id"]: row for row in rows}
             last = {row["id"]: row for row in failing}
             return [{**last.get(item["id"], item), **decisions[item["id"]]} for item in items]
+        failing = _floor_reference(items, evidence, steps, errors, blockers)
     else:
         failing = floor_results(items, evidence)
     return _skipped_round(items, failing, evidence) if failing else []
@@ -491,7 +494,13 @@ def finalize(results: list[dict], evidence: dict) -> list[dict]:
         return batch
     settled = settle_input_items(results, evidence, blockers=blockers)
     native = native_rows("page-verify-normalize-verdicts", {"settled": settled})
-    if native is not None:
+    # A declined floor batch can reach this legacy route. Never let a
+    # missing or reordered failure turn a skipped round into a judge call.
+    if native is not None and len(native) == len(settled) and all(
+        after.get("id") == before.get("id")
+        and after.get("verdict") == ("fail" if before["verdict"] == "unobserved" else before["verdict"])
+        for before, after in zip(settled, native)
+    ):
         return native
     final = []
     for result in settled:

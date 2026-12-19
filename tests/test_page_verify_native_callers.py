@@ -735,13 +735,15 @@ class OfflineProbeCallerTests(unittest.TestCase):
     def test_normalization_receives_already_settled_input(self):
         original = [{"id": "input-reaches-controls", "verdict": "pass", "reason": "judge answer"}]
         settled = [{"id": "input-reaches-controls", "verdict": "unobserved", "reason": "input was not probed"}]
-        self.assert_probe(
-            "page-verify-normalize-verdicts",
-            {"settled": settled},
-            lambda: verify.finalize(original, {}),
-            [{"id": "input-reaches-controls", "verdict": "fail", "basis": "unverified",
-              "reason": "unverified: input was not probed"}],
-        )
+        expected = [{"id": "input-reaches-controls", "verdict": "fail", "basis": "unverified",
+                     "reason": "unverified: input was not probed"}]
+        operation = "page-verify-normalize-verdicts"
+        for rows in (expected, [], original, [dict(expected[0], id="other")], ["bad row"], None):
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                               {"rows": rows} if op == operation else None) as request):
+                self.assertEqual(verify.finalize(original, {}), expected)
+                request.assert_any_call("--completion-probe", operation, {"settled": settled})
 
     def test_input_settlement_is_driven_by_formatted_pointer_probe_evidence(self):
         target = {"id": "input-reaches-controls", "verdict": "pass", "reason": "judge", "source": "checklist"}

@@ -78,6 +78,22 @@ class PageOutputBatchTests(unittest.TestCase):
         with patch.object(verify.NativeProbe, "request", return_value={"rows": [success]}):
             self.assertIsNone(verify.native_basic_round([item], {"observerError": "lost"}))
 
+    def test_long_judged_floor_does_not_rebuild_accepted_rows_or_lose_failures(self):
+        items = [{"id": "action-responds"}, {"id": "other"}]
+        steps = [{"label": "first", "text": "private"}] * 1024 + [{"label": "end", "text": "private"}]
+        evidence = {"steps": steps, "primaryAction": True, "secondaryControls": []}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify._judged_floor(items, evidence)
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": []}):
+            self.assertEqual(verify._judged_floor(items, evidence), expected)
+        for change, rows in [({}, expected), ({"shotHash": "new"}, [])]:
+            steps[-1].update(change)
+            with (patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as send,
+                  patch.object(verify, "_floor_reference", side_effect=AssertionError("recomputed"))):
+                self.assertEqual(verify._judged_floor(items, evidence), rows)
+                send.assert_called_once()
+                self.assertNotIn("private", str(send.call_args.args[-1]))
+
     def test_floor_settles_once_and_declines_incomplete_rows(self):
         items = [{"id": "loads-clean"}, {"id": "other"}]
         evidence = {"steps": [{"label": "first"}], "consoleErrors": ["broken"]}

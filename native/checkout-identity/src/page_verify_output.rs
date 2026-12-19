@@ -97,7 +97,7 @@ fn floor_round(payload: &Value) -> Option<Value> {
     let floor = payload.get("floor")?;
     let items = floor.get("items")?.as_array()?;
     let probed = payload.get("probed")?.as_bool()?;
-    if !(1..=128).contains(&items.len()) || floor.get("steps")?.as_array()?.len() > 1024 {
+    if !(1..=128).contains(&items.len()) || floor.get("steps")?.as_array()?.len() > 4096 {
         return None;
     }
     let result = offline("page-verify-floor-results", floor)?;
@@ -326,6 +326,20 @@ mod tests {
             result["summary"],
             json!({"counts":[0,1,0,1],"failing":["load","later"]})
         );
+    }
+
+    #[test]
+    fn long_judged_floor_skips_only_on_unchanged_frames() {
+        let mut input = json!({"mode":"floor","probed":false,"floor":{
+            "steps":vec![json!({"text":0,"shotHash":0});1025],
+            "items":[{"id":"action-responds"}],"first_console_error":null,
+            "invisible_blockers":[],"has_primary_action":true,"has_secondary_controls":true}});
+        input["floor"]["steps"][1024]["label"] = json!("end");
+        assert_eq!(probe(&input).unwrap()["rows"][0]["basis"], "contradicted");
+        input["floor"]["steps"][1024]["shotHash"] = json!(1024);
+        assert_eq!(probe(&input).unwrap()["rows"], json!([]));
+        input["floor"]["steps"][1024]["shotHash"] = json!(1025);
+        assert!(probe(&input).is_none());
     }
 
     #[test]
