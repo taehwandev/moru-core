@@ -1,13 +1,13 @@
-//! owner: standard UX coverage selection; allowed imports: typed JSON and ASCII matching;
+//! owner: standard UX coverage selection; allowed imports: typed JSON and PythonText;
 //! forbidden imports: prompt generation, provider calls, filesystem and browser access;
 //! callers/tests: derive_checklist through ensure_menu_items and offline caller fixtures;
 //! verification: exact rule signatures, boundaries, optional character gaps and exclusions.
 
 use super::Row;
+use crate::python_text::PythonText;
 use serde_json::{json, Value};
 
-// Only these known Python rules are accepted by the dependency-free ASCII
-// matcher. Changed rules and Unicode inputs keep the original regex semantics.
+// Only these known Python rules are accepted by the literal matcher.
 const LEVEL_RULE: [&str; 3] = [
     r"take.?off|landing|\bland\b|lift.?off|hover|ascen|descen|vtol|\bfl(?:y|ies|ight)\b|aircraft|spaceship|drone",
     "level|pitch|nose|attitude|tail",
@@ -26,15 +26,26 @@ pub(super) fn flags(input: &Row) -> Option<Value> {
     let request = input.get("request")?.as_str()?;
     let observed = input.get("observed")?.as_str()?;
     let rules = input.get("rules")?.as_array()?;
-    if !request.is_ascii()
-        || !observed.is_ascii()
+    if request.len() > 65_536
         || rules.len() != 2
         || !matches_rule(&rules[0], LEVEL_RULE)
         || !matches_rule(&rules[1], POINTER_RULE)
     {
         return None;
     }
-    let request = request.to_ascii_lowercase();
+    // Preserve one byte per Python character for .? and word boundaries.
+    // Python re.I also matches these four non-ASCII forms of ASCII letters.
+    let request: String = request
+        .chars()
+        .map(|ch| match ch {
+            'İ' | 'ı' => 'i',
+            'ſ' => 's',
+            'K' => 'k',
+            c if c.is_ascii() => c.to_ascii_lowercase(),
+            c if PythonText::word(c) => '_',
+            _ => '.',
+        })
+        .collect();
     let level_added = level_applies(&request)
         && !contains_any(observed, &["level", "pitch", "nose", "attitude", "tail"])
         && !contains_any(

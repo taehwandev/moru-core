@@ -283,6 +283,14 @@ class OfflineProbeCallerTests(unittest.TestCase):
         rules = [[row["applies"], row["covered"], row.get("excludes", "")] for row in MENU_ITEMS]
         for request_text, items, flags in (
             ("TAKE-OFF and orbit", [], [True, True]),
+            ("비행land 화면drag", [], [False, False]),
+            ("비행 land・dragging", [], [True, True]),
+            ("take✈off・pan글", [], [True, False]),
+            ("take✈✈off・pan", [], [False, True]),
+            ("flİght and ſwipe", [], [True, True]),
+            ("lıft off rocKet", [], [False, False]),
+            ("²land pan²", [], [False, False]),
+            ("비행 flight", [{"id": "ready", "claim": "한글 PITCH"}], [False, False]),
             ("Rocket takeoff over a panorama", [], [False, False]),
             ("take\noff", [], [False, False]),
             ("Landing and mouse", [{"id": "pitch", "claim": "Already covers pointer."}], [False, False]),

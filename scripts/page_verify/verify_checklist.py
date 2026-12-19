@@ -129,7 +129,7 @@ def ensure_menu_items(request: str, items: list[dict]) -> list[dict]:
     have = observed.lower()
     flags = native_flags("page-verify-menu-coverage", {
         "request": request, "observed": have, "rules": _menu_rules(),
-    }, len(MENU_ITEMS)) if type(request) is str and request.isascii() and observed.isascii() else None
+    }, len(MENU_ITEMS)) if type(request) is str and len(request) <= 65_536 else None
     if flags is None:
         flags = [bool(re.search(m["applies"], request, re.I) and not re.search(m["covered"], have)
                       and not (m.get("excludes") and re.search(m["excludes"], request, re.I)))
@@ -150,7 +150,7 @@ def _planned_items(plan: dict) -> list[dict] | None:
 
 def _native_checklist(request: str, answer: str) -> list[dict] | None:
     data = {"answer": answer, "ids": [item["id"] for item in GENERIC_ITEMS]}
-    if type(request) is str and len(request) <= 65_536 and request.isascii() and answer.isascii():
+    if type(request) is str and len(request) <= 65_536:
         plan = NativeProbe.request("--completion-probe", "page-verify-answers", {
             **data, "kind": "checklist-menu", "request": request, "rules": _menu_rules(),
             "claims": [item["claim"] for item in GENERIC_ITEMS],

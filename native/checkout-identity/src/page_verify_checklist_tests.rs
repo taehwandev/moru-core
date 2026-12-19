@@ -96,11 +96,23 @@ fn truncated_claim_does_not_cover_a_rule_past_the_cutoff() {
 }
 
 #[test]
-fn unicode_request_or_escaped_claim_declines() {
-    assert!(probe(&input("비행")).is_none());
+fn mixed_script_requests_preserve_python_boundaries_and_literal_gaps() {
+    for (request, expected) in [
+        ("비행land 화면drag", [false, false]),
+        ("비행 land・dragging", [true, true]),
+        ("take✈off・pan글", [true, false]),
+        ("take✈✈off・pan", [false, true]),
+        ("flİght and ſwipe", [true, true]),
+        ("lıft off rocKet", [false, false]),
+        ("²land pan²", [false, false]),
+    ] {
+        assert_eq!(uncovered(request)["flags"], json!(expected), "{request}");
+    }
     let mut data = input("flight");
     data["answer"] = json!(r#"[{"id":"x","claim":"\ud55c"}]"#);
-    assert!(probe(&data).is_none());
+    assert_eq!(probe(&data).unwrap()["flags"], json!([true, false]));
+    data["answer"] = json!(r#"[{"id":"x","claim":"한글 PITCH"}]"#);
+    assert_eq!(probe(&data).unwrap()["flags"], json!([false, false]));
 }
 
 #[test]

@@ -97,11 +97,7 @@ fn checklist(ids: &[Value], raw: Vec<Value>) -> Option<Value> {
 fn checklist_menu(payload: &Value, ids: &[Value], raw: Vec<Value>) -> Option<Value> {
     let request = payload.get("request")?.as_str()?;
     let claims = payload.get("claims")?.as_array()?;
-    if request.len() > 65_536
-        || !request.is_ascii()
-        || claims.len() != ids.len()
-        || !claims.iter().all(Value::is_string)
-    {
+    if request.len() > 65_536 || claims.len() != ids.len() || !claims.iter().all(Value::is_string) {
         return None;
     }
     let mut plan = checklist(ids, raw)?;
@@ -115,8 +111,7 @@ fn checklist_menu(payload: &Value, ids: &[Value], raw: Vec<Value>) -> Option<Val
     for row in plan["derived"].as_array()? {
         parts.extend([row["id"].as_str()?, row["claim"].as_str()?]);
     }
-    let mut observed = parts.join(" ");
-    observed.make_ascii_lowercase();
+    let observed = parts.join(" ").to_lowercase();
     let coverage = page_verify_offline::probe(
         "page-verify-menu-coverage",
         &json!({"request":request, "observed":observed, "rules":payload.get("rules")?}),
