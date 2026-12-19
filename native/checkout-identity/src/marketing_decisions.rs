@@ -166,7 +166,7 @@ fn grouped_claim(value: &Value) -> Option<String> {
 fn copy_claims(payload: &Value) -> Option<Value> {
     let claims = payload.get("claims")?.as_array()?;
     let verified = payload.get("verified")?.as_array()?;
-    if claims.len() > 64 || verified.len() > 256 {
+    if claims.len() > 64 || verified.len() > 4351 {
         return None;
     }
     let verified = verified
@@ -174,8 +174,8 @@ fn copy_claims(payload: &Value) -> Option<Value> {
         .map(number_token)
         .collect::<Option<HashSet<_>>>()?;
     let mut rejected = Vec::with_capacity(claims.len());
-    // Share the existing 64 x 64 token budget across uneven rows.
-    let mut remaining = 4096usize;
+    // Large ledgers can borrow unused claim slots from the 4096 + 256 frame.
+    let mut remaining = 4096usize.min(4352 - verified.len());
     for row in claims {
         let row = row.as_array()?;
         remaining = remaining.checked_sub(row.len())?;
@@ -380,6 +380,16 @@ mod tests {
             copy_claims(&json!({"claims": [vec!["5"; 4096], ["6"]], "verified": []})),
             None
         );
+    }
+
+    #[test]
+    fn large_ledger_shares_claim_capacity_and_keeps_exact_spelling() {
+        let mut ledger = vec!["5"; 4349];
+        ledger.push("١٢٣٤");
+        let mut input = json!({"claims":[["١,٢٣٤","1234"]],"verified":ledger});
+        assert_eq!(copy_claims(&input), Some(json!({"rejected":[[1]]})));
+        input["claims"][0] = json!(["5", "5", "5"]);
+        assert_eq!(copy_claims(&input), None);
     }
 
     #[test]

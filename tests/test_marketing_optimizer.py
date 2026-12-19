@@ -275,6 +275,18 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod._validate_copy_batch(variants, allowed), expected)
                 probe.assert_called_once()
 
+    def test_large_ledger_shares_copy_frame(self):
+        variant = {"headline": "١,٢٣٤ 1234", "cta": "Go"}
+        ledger = ["5"] * 4349 + ["١٢٣٤"]
+        expected = self.mod._local_copy_variant(variant, ledger)
+        for reply in ({"rejected": [[1]]}, {"rejected": [[2]]}, None):
+            with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
+                self.assertEqual(self.mod.validate_copy_variant(variant, ledger), expected)
+                self.assertEqual(probe.call_args.args[2]["verified"], ledger)
+        with patch.object(self.mod.NativeProbe, "request") as probe:
+            self.assertEqual(self.mod.validate_copy_variant(variant, ledger + ["5"]), expected)
+            probe.assert_not_called()
+
     def test_unicode_copy_exact_membership_and_bad_reply(self):
         variants = [{"headline": "٤٢ ١,٢٣٤ 42", "cta": "Go"}]
         allowed = ["١٢٣٤", "42"]

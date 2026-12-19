@@ -201,7 +201,7 @@ def _validate_copy_batch(variants, allowed_numbers):
     if not (
         0 < len(variants) <= 64
         and type(allowed_numbers) in (list, tuple)
-        and len(allowed_numbers) <= 256
+        and len(allowed_numbers) <= 4351
         and all(_is_bounded_number(number) for number in allowed_numbers)
         and all(type(variant) is dict and all(
             type(variant.get(key, "")) is str and len(variant.get(key, "")) <= 4096
@@ -214,7 +214,9 @@ def _validate_copy_batch(variants, allowed_numbers):
     claims = [numbers for _, numbers in evidence]
     rejected = None
     # Only numeric tokens from the extraction regex cross the boundary.
-    if 0 < sum(map(len, claims)) <= 4096 and all(
+    # Share unused claim space with larger ledgers without growing the frame.
+    count = sum(map(len, claims))
+    if 0 < count <= 4096 and count + len(allowed_numbers) <= 4352 and all(
         len(n) <= 32 for row in claims for n in row
     ):
         reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", {
