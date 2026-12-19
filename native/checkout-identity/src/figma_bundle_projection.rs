@@ -59,27 +59,38 @@ pub(super) fn compute(text: &str) -> Option<String> {
 fn coverage_section(kind: &str, data: &Value) -> Option<Vec<Value>> {
     Some(match kind {
         "component-coverage" => {
-            let mut instances = 0i128;
+            let mut instances = Some(0i128);
             let mut variants = 0usize;
             for item in data.as_array()? {
                 let row = item.as_object()?;
                 match row.get("usageCount") {
                     Some(Value::Number(Number::Integer(n))) => {
-                        instances = instances.checked_add(n.parse::<i128>().ok()?)?;
+                        instances =
+                            instances.and_then(|sum| sum.checked_add(n.parse::<i128>().ok()?));
                     }
                     Some(Value::Number(_)) => return None,
                     _ => {}
                 }
                 variants += usize::from(row.get("variantProperties").is_some_and(Py::truthy));
             }
-            // Python accepts signed terms but only consumes nonnegative receipts.
-            if instances < 0 {
+            // Replay only when a term or an intermediate sum exceeded i128.
+            // A later correction can still bring the total back into range.
+            let total = match instances {
+                Some(n) => n.to_string(),
+                None => {
+                    let Value::Number(Number::Integer(n)) = crate::python_sum::PythonSum::sum(
+                        data.as_array()?.iter().map(|item| &item["usageCount"]),
+                    )?
+                    else {
+                        return None;
+                    };
+                    n
+                }
+            };
+            if total.starts_with('-') {
                 return None;
             }
-            vec![
-                Value::Number(Number::Integer(instances.to_string())),
-                index(variants),
-            ]
+            vec![Value::Number(Number::Integer(total)), index(variants)]
         }
         "implementation-coverage" => {
             let [ids, excluded] = data.as_array()?.as_slice() else {
@@ -520,7 +531,7 @@ fn component_coverage_sums_signed_terms_before_validating_the_total() {
     for invalid in [
         r#"["component-coverage",[{"usageCount":-1}]]"#,
         r#"["component-coverage",[{"usageCount":0.5}]]"#,
-        r#"["component-coverage",[{"usageCount":170141183460469231731687303715884105727},{"usageCount":1}]]"#,
+        r#"["component-coverage",[{"usageCount":-170141183460469231731687303715884105729}]]"#,
     ] {
         assert!(compute(invalid).is_none());
     }
@@ -565,4 +576,15 @@ fn flow_links_keep_sections_independent_and_skip_hidden_edges() {
     assert_eq!(rows[0][0]["toName"], "");
     assert!(rows[1].is_null());
     assert!(compute(r#"["flow-links",[[],[],{}]]"#).is_none());
+}
+
+#[test]
+fn wide_usage_replays_exactly_after_term_or_intermediate_overflow() {
+    let input = r#"["component-coverage",[{"usageCount":170141183460469231731687303715884105727},{"usageCount":1}]]"#;
+    assert_eq!(
+        compute(input).unwrap().replace(" ", ""),
+        "[170141183460469231731687303715884105728,0]"
+    );
+    let input = r#"["component-coverage",[{"usageCount":-170141183460469231731687303715884105729},{"usageCount":true},{"usageCount":170141183460469231731687303715884105731,"variantProperties":{"size":1}}]]"#;
+    assert_eq!(compute(input).unwrap().replace(" ", ""), "[2,1]");
 }

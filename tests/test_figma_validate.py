@@ -128,6 +128,19 @@ class FigmaValidatorShapeTests(unittest.TestCase):
             rows[0]["usageCount"] = -0.5
             self.assertEqual(coverage_report(summary)["components"]["instances"], -0.5)
 
+    def test_wide_component_totals_keep_exact_integer_corrections(self):
+        from unittest.mock import patch
+
+        wide = 1 << 127
+        for terms, total in (([wide - 1, 1], wide), ([-wide - 1, True, wide + 3], 2), ([-wide - 1], -wide - 1)):
+            rows = [{"usageCount": n} for n in terms]
+            rows[-1]["variantProperties"] = {"size": 1}
+            with patch("figma_coverage.bundle_projection", return_value=None) as probe:
+                expected = coverage_report({"components": rows})
+                self.assertEqual(expected["components"]["instances"], total)
+                probe.return_value = [total, 1] if total >= 0 else [-1, 1]
+                self.assertEqual(coverage_report({"components": rows}), expected)
+
     def test_implementation_coverage_projection(self) -> None:
         from unittest.mock import ANY, patch
 
