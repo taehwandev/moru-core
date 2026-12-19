@@ -323,6 +323,25 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertEqual("fail", verify.judge_code(
                 items[:1], "fixture source", ask=lambda *a, **k: json.dumps([unicode_answer]))["line"]["verdict"])
 
+    def test_repeated_label_distinct_text_view_matches_reference(self):
+        steps = [{"label": "initial", "seconds": 0}]
+        steps.extend({"label": "late-view", "seconds": i, "text": str(i), "image": f"private-{i}"}
+                     for i in range(1, 18))
+        with patch.object(verify_evidence.NativeProbe, "available", return_value=False):
+            expected = verify.select_steps(steps)
+        reply = {"text": "- initial (0s): \nTIMELINE:\n(none)",
+                 "indices": [0, 1, 5, 9, 13, 17]}
+        for response in (reply, None, {**reply, "indices": [0, 1, 1]}):
+            with (patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value=response) as probe):
+                view = verify_judging._native_evidence_view(steps, {}, True)
+                self.assertNotIn("private-", str(probe.call_args))
+                if response is reply:
+                    self.assertEqual(view[1], expected)
+                    self.assertIs(view[1][-1], steps[-1])
+                else:
+                    self.assertIsNone(view)
+
     def test_sample_preserves_old_probe_order_and_equal_frame_expansion(self):
         late = {"label": "late-a", "text": "same"}
         initial = {"label": "initial"}

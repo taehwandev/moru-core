@@ -34,10 +34,11 @@ fn frames(input: &Row, steps: &[Value]) -> Option<Vec<usize>> {
     if steps.len() <= limit as usize {
         return Some((0..steps.len()).collect());
     }
-    // Only Python has the full rows needed to compare same-label steps for equality.
-    let mut labels = HashSet::new();
+    // Distinct text proves same-label rows unequal. Matching pairs still need
+    // the full Python rows, since image paths and other fields are omitted.
+    let mut identities = HashSet::new();
     for step in steps {
-        if !labels.insert(step.get("label")?.as_str()?) {
+        if !identities.insert((step.get("label")?.as_str()?, step.get("text")?.as_str()?)) {
             return None;
         }
     }

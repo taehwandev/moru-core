@@ -169,3 +169,21 @@ fn touch_view_follows_desktop_controls_without_reordering() {
     input["late_limit"] = json!(2);
     assert_eq!(probe(VIEW, &input).unwrap()["indices"], json!([0, 1, 3, 4]));
 }
+
+#[test]
+fn repeated_labels_with_distinct_text_can_be_sampled() {
+    let mut input = capture(vec![
+        step("initial"),
+        step("late-view"),
+        step("late-view"),
+        step("late-view"),
+    ]);
+    input["limit"] = json!(3);
+    input["late_limit"] = json!(2);
+    for i in 1..=3 {
+        input["steps"][i]["text"] = json!(i.to_string());
+    }
+    assert_eq!(probe(VIEW, &input).unwrap()["indices"], json!([0, 1, 3]));
+    input["steps"][3]["text"] = json!("1");
+    assert!(probe(VIEW, &input).is_none());
+}
