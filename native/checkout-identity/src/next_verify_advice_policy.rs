@@ -91,9 +91,30 @@ impl NextVerifyAdvicePolicy {
             Some(Value::String(s)) => Some(s.as_str()),
             _ => return None,
         };
-        Some(json!({
-            "command": Self::build_command(launcher, project, rules, evidence, &selectors, test_dir),
-        }))
+        let command = Self::build_command(launcher, project, rules, evidence, &selectors, test_dir);
+        let Some(pending) = obj.get("pending") else {
+            return Some(json!({"command": command}));
+        };
+        let count = pending.get("count")?.as_u64()?;
+        if count == 0 {
+            return None;
+        }
+        let remaining = match pending.get("remaining")? {
+            Value::Null => Value::Null,
+            gates => {
+                let current = Self::str_list(gates)?;
+                let route = Self::str_list(pending.get("route")?)?;
+                let mut open: std::collections::HashSet<_> = current.into_iter().collect();
+                open.insert("tests");
+                json!(route
+                    .into_iter()
+                    .filter(|gate| open.contains(gate))
+                    .collect::<Vec<_>>())
+            }
+        };
+        Some(json!({"command":command,"progress":{
+            "remaining_gates":remaining,"ledger_complete":false,"pending_test_targets":count
+        }}))
     }
 
     fn apply_advice(obj: &serde_json::Map<String, Value>) -> Option<Value> {
@@ -157,4 +178,22 @@ impl NextVerifyAdvicePolicy {
             "suggested_commands": commands,
         }))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pending_gates_preserve_route_order_and_unknown_state() {
+    let mut payload = json!({"kind":"build_verify_command","launcher":"tool","project":"p","rules":"r",
+        "evidence_path":"e","selectors":["a"],"pending":{"count":2,"route":["tests","review","tests"],
+        "remaining":["review","unknown"]}});
+    let run = |p: &Value| NextVerifyAdvicePolicy::evaluate(p).unwrap()["progress"].clone();
+    assert_eq!(
+        run(&payload)["remaining_gates"],
+        json!(["tests", "review", "tests"])
+    );
+    payload["pending"]["remaining"] = Value::Null;
+    assert_eq!(
+        run(&payload),
+        json!({"remaining_gates":null,"ledger_complete":false,"pending_test_targets":2})
+    );
 }

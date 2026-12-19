@@ -119,7 +119,7 @@ def _verification_progress(args, path, preflight, success):
     if not success:
         return progress, ["This selection did not pass."]
     from agent_next_action import pending_observed_batch
-    from agent_next_verification import build_verify_command
+    from agent_next_verification import _verify_advice
     from support.stable_launcher import stable_launcher_path
 
     try:
@@ -129,12 +129,13 @@ def _verification_progress(args, path, preflight, success):
             "This selection passed. Check the next action to confirm remaining verification."]
     if not count:
         return progress, ["Pass recorded for this selection. Final review still applies."]
-    remaining = set(progress["remaining_gates"] or []) | {"tests"}
-    if progress["remaining_gates"] is not None:
-        progress["remaining_gates"] = [gate for gate in preflight["route"]["gates"] if gate in remaining]
-    progress.update(ledger_complete=False, pending_test_targets=count)
-    command = build_verify_command(str(stable_launcher_path()), args.project, args.rules, path, batch)
-    progress["next_verify_command"] = command
+    remaining = progress["remaining_gates"]
+    command, update = _verify_advice(
+        str(stable_launcher_path()), args.project, args.rules, path, batch,
+        pending={"remaining": remaining, "count": count,
+                 "route": preflight["route"]["gates"] if remaining is not None else []},
+    )
+    progress.update(update, next_verify_command=command)
     return progress, [f"This selection passed. {count} test targets remain.",
                       f"Next verification batch: {command}"]
 

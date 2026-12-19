@@ -57,6 +57,28 @@ class NativeUnittestSelectionTests(unittest.TestCase):
 
 
 class NativeVerificationCommandTests(unittest.TestCase):
+    def test_pending_progress_binds_command_count_and_route_order(self):
+        from agent_next_verification import _verify_advice
+
+        args = ("tool path", ROOT, ROOT, ROOT / "preflight.json", ["a"] * 65)
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", return_value=None) as probe:
+            for remaining, expected in ((None, None), (["review", "other"], ["tests", "review", "tests"]),
+                                        (["tests"], ["tests", "tests"])):
+                pending = {"remaining": remaining, "route": ["tests", "review", "tests"], "count": 1}
+                probe.return_value = None
+                command, update = _verify_advice(*args, pending=pending)
+                self.assertEqual(expected, update["remaining_gates"])
+                self.assertEqual(64, command.count("--test-selector"))
+                probe.return_value = {"command": command, "progress": update}
+                self.assertIs(update, _verify_advice(*args, pending=pending)[1])
+                for bad in (dict(update, ledger_complete=True), dict(update, pending_test_targets=True),
+                            dict(update, remaining_gates=[])):
+                    probe.return_value = {"command": command, "progress": bad}
+                    self.assertIsNot(bad, _verify_advice(*args, pending=pending)[1])
+                probe.return_value = {"command": "wrong"}
+                self.assertEqual((command, update), _verify_advice(*args, pending=pending))
+
     def test_skill_bundle_new_target_and_target_changed_probe_and_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

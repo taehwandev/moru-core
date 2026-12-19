@@ -225,6 +225,11 @@ def build_verify_command(
     test_directory: str | None = None,
 ) -> str:
     """Build a shell-quoted `moru-hook verify` command for up to 64 selectors."""
+    return _verify_advice(launcher, project, rules, evidence_path, selectors, test_directory)[0]
+
+
+def _verify_advice(launcher, project, rules, evidence_path, selectors, test_directory=None, *, pending=None):
+    reply = None
     if (NativeProbe.available() and type(launcher) is str
             and (test_directory is None or type(test_directory) is str)
             and isinstance(selectors, list) and all(type(s) is str for s in selectors)):
@@ -236,9 +241,11 @@ def build_verify_command(
             "evidence_path": str(evidence_path),
             "selectors": selectors,
             "test_directory": test_directory,
+            **({"pending": pending} if pending is not None else {}),
         })
-        if isinstance(reply, dict) and set(reply) == {"command"} and isinstance(reply["command"], str) and reply["command"]:
-            return reply["command"]
+        if (pending is None and isinstance(reply, dict) and set(reply) == {"command"}
+                and isinstance(reply["command"], str) and reply["command"]):
+            return reply["command"], None
     parts = [
         shell_quote(launcher),
         "verify",
@@ -253,7 +260,20 @@ def build_verify_command(
         parts.extend(["--test-directory", shell_quote(test_directory)])
     for selector in selectors[:RUNNER_SELECTOR_LIMIT]:
         parts.extend(["--test-selector", shell_quote(selector)])
-    return " ".join(parts)
+    command = " ".join(parts)
+    if pending is None:
+        return command, None
+    remaining = pending["remaining"]
+    if remaining is not None:
+        open_gates = set(remaining) | {"tests"}
+        remaining = [gate for gate in pending["route"] if gate in open_gates]
+    expected = {"remaining_gates": remaining, "ledger_complete": False, "pending_test_targets": pending["count"]}
+    if type(reply) is dict and reply.get("command") == command:
+        update = reply.get("progress")
+        if (type(update) is dict and update == expected and update["ledger_complete"] is False
+                and type(update["pending_test_targets"]) is int):
+            return command, update
+    return command, expected
 
 
 def reconcile_verify_batches(verification, *, project, rules, evidence_path):
