@@ -12,6 +12,7 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import agent_finish_check_steps as steps
 from agent_finish_check_steps import (
     check_preflight_vibeguard,
     check_read_only_execution,
@@ -23,6 +24,26 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class FinishCheckStepsNativeCallersTest(unittest.TestCase):
+    def test_capsule_binding_checks_reject_omitted_and_reordered_failures(self):
+        route = {"gates": ["tests", "review", "absent", "review", "commit"]}
+        evidence = {"tests": "private", "review": "ok", "commit": "ok"}
+        ledger = {"capsule_bindings": {"tests": "old", "review": "current"}}
+        with patch.object(steps, "read_execution_capsule", return_value={}), \
+                patch.object(steps, "read_preflight", return_value={}), \
+                patch.object(steps, "_current_execution_capsule_binding", return_value="current"), \
+                patch.object(steps, "_current_preflight_snapshot_binding", return_value=None), \
+                patch.object(NativeProbe, "request") as probe:
+            for reply in ({"failures": []}, None, *({"mismatches": values} for values in
+                          ([0, 2], [], [False, 2], [2, 0], [0], [1], [0, 2, 3]))):
+                probe.return_value = reply
+                self.assertEqual([
+                    f"gate evidence for {gate} is not bound to the current execution capsule"
+                    for gate in ("tests", "commit")
+                ], steps.route_gate_capsule_binding_failures(
+                    route, ROOT, ROOT, ROOT / "preflight.json", evidence, ledger))
+                self.assertEqual({"completed_bindings": ["old", "current", None],
+                                  "expected_binding": "current"}, probe.call_args.args[2])
+
     def test_transport_isolates_check_step_probes(self) -> None:
         for op in (
             "finish-request-intake-check",

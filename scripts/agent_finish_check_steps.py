@@ -274,31 +274,22 @@ def route_gate_capsule_binding_failures(
         return ["execution capsule or preflight snapshot is not ready for route gate evidence"]
 
     bindings = gate_evidence_ledger.get("capsule_bindings") or {}
+    completed = list(dict.fromkeys(gate for gate in required_gates if gate_evidence.get(gate)))
+    observed = [bindings.get(gate) if isinstance(bindings.get(gate), str) else None
+                for gate in completed]
     native = NativeProbe.request(
-        "--completion-probe",
-        "finish-gate-bindings-check",
-        {
-            "required_gates": required_gates,
-            "gate_evidence": {str(k): str(v) for k, v in gate_evidence.items() if v},
-            "capsule_bindings": {str(k): str(v) for k, v in bindings.items() if isinstance(v, str)},
-            "expected_binding": expected_binding,
-        },
+        "--completion-probe", "finish-gate-bindings-check",
+        {"completed_bindings": observed, "expected_binding": expected_binding},
     )
-    if (
-        native is not None
-        and set(native) == {"failures"}
-        and isinstance(native["failures"], list)
-        and all(isinstance(item, str) for item in native["failures"])
-    ):
-        return native["failures"]
-    for gate in required_gates:
-        if not gate_evidence.get(gate):
-            continue
-        if bindings.get(gate) != expected_binding:
-            failures.append(
-                f"gate evidence for {gate} is not bound to the current execution capsule"
-            )
-    return list(dict.fromkeys(failures))
+    positions = native.get("mismatches") if isinstance(native, dict) else None
+    # A partial or stale reply must never clear an unbound gate.
+    expected = [i for i, value in enumerate(observed) if value != expected_binding]
+    if (not isinstance(positions, list)
+            or any(type(i) is not int for i in positions)
+            or positions != expected):
+        positions = expected
+    return [f"gate evidence for {completed[i]} is not bound to the current execution capsule"
+            for i in positions]
 
 
 def _current_execution_capsule_binding(

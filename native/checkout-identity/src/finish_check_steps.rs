@@ -142,6 +142,17 @@ impl FinishCheckSteps {
 
     fn gate_bindings(payload: &Value) -> Option<Value> {
         let obj = payload.as_object()?;
+        if obj.len() == 2 {
+            let completed = obj.get("completed_bindings")?.as_array()?;
+            let expected = obj.get("expected_binding")?.as_str()?;
+            let mut mismatches = Vec::new();
+            for (index, value) in completed.iter().enumerate() {
+                if value.is_null() || value.as_str()? != expected {
+                    mismatches.push(index);
+                }
+            }
+            return Some(json!({"mismatches": mismatches}));
+        }
         if obj.len() != 4 {
             return None;
         }
