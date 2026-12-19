@@ -21,7 +21,7 @@ impl DoctorPermissionCount {
     }
 
     pub(super) fn from_markers(project: &Path, markers: DoctorProject) -> Option<usize> {
-        let scripts = DoctorNodeManifests::script_groups(project)?;
+        let scripts = DoctorNodeManifests::script_groups(project, markers.entries)?;
 
         // Each build command has an exact and wildcard form. Python projects
         // also get one edit entry, even when they have no packaging manifest.

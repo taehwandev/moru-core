@@ -75,6 +75,17 @@ class AgentDoctorTests(unittest.TestCase):
             expanded = _entries_for_scripts([*names, *names])
             self.assertEqual(expected, len(set(expanded)), names)
 
+    def test_node_children_still_count_after_gradle_and_python_are_known(self):
+        (self.project / "build.gradle").touch()
+        (self.project / "pyproject.toml").touch()
+        with mock.patch.object(doctor.NativeProbe, "request", return_value=None):
+            baseline = doctor._permission_count(self.project)
+            for folder in ("one", "two", "node_modules", "build"):
+                child = self.project / folder
+                child.mkdir()
+                (child / "package.json").write_text(json.dumps({"scripts": {folder: "ignored"}}))
+            self.assertEqual(baseline + 34, doctor._permission_count(self.project))
+
     def test_legacy_script_sequences_count_once_per_distinct_name(self):
         manifest = self.project / "package.json"
         with mock.patch.object(doctor.NativeProbe, "request", return_value=None):

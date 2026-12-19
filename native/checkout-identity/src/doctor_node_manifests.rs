@@ -24,25 +24,33 @@ const EXCLUDED_NAMES: [&str; 5] = ["node_modules", ".git", "dist", ".next", "bui
 impl DoctorNodeManifests {
     pub(super) fn inspect(payload: &Value) -> Option<Value> {
         let project = super::doctor_project::DoctorProject::project(payload)?;
-        Some(json!({"scripts": Self::scan(project, false)?}))
+        Some(json!({"scripts": Self::scan(project, false, fs::read_dir(project).ok()?)?}))
     }
 
-    pub(super) fn script_groups(project: &Path) -> Option<Vec<Vec<String>>> {
-        Self::scan(project, true)
+    pub(super) fn script_groups(
+        project: &Path,
+        entries: Vec<fs::DirEntry>,
+    ) -> Option<Vec<Vec<String>>> {
+        Self::scan(project, true, entries.into_iter().map(Ok))
     }
 
-    fn scan(project: &Path, count_only: bool) -> Option<Vec<Vec<String>>> {
+    fn scan(
+        project: &Path,
+        count_only: bool,
+        entries: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
+    ) -> Option<Vec<Vec<String>>> {
         let mut groups = Vec::new();
         let mut remaining = MAX_TOTAL;
         if let Some(names) = Self::read(project, &mut remaining, count_only)? {
             groups.push(names);
         }
-        for (index, entry) in fs::read_dir(project).ok()?.enumerate() {
+        for (index, entry) in entries.enumerate() {
             if index == MAX_ENTRIES {
                 return None;
             }
             let entry = entry.ok()?;
-            if EXCLUDED_NAMES.iter().any(|name| entry.file_name() == *name) {
+            let entry_name = entry.file_name();
+            if EXCLUDED_NAMES.iter().any(|name| entry_name == *name) {
                 continue;
             }
             let kind = entry.file_type().ok()?;

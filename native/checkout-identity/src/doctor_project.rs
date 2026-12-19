@@ -14,6 +14,7 @@ use std::{
 };
 
 pub(super) struct DoctorProject {
+    pub(super) entries: Vec<fs::DirEntry>,
     pub(super) swift: bool,
     pub(super) gradle: bool,
     pub(super) rust: bool,
@@ -52,7 +53,7 @@ impl DoctorProject {
         };
         (
             Self::files(project, &root),
-            Self::permissions(project, &root),
+            Self::permissions(project, root),
         )
     }
 
@@ -79,12 +80,13 @@ impl DoctorProject {
     }
 
     pub(super) fn read_permission_markers(project: &Path) -> Option<Self> {
-        Self::permissions(project, &Self::root_markers(project, true)?)
+        Self::permissions(project, Self::root_markers(project, true)?)
     }
 
-    fn permissions(project: &Path, markers: &RootMarkers) -> Option<Self> {
-        let (gradle, python) = Self::nested_markers(project, markers)?;
+    fn permissions(project: &Path, markers: RootMarkers) -> Option<Self> {
+        let (gradle, python) = Self::nested_markers(project, &markers)?;
         Some(Self {
+            entries: markers.entries,
             swift: markers.swift,
             gradle,
             rust: markers.rust,
@@ -143,7 +145,9 @@ impl DoctorProject {
             let raw = name.as_bytes();
             swift_name |= raw.ends_with(b".xcodeproj") || raw.ends_with(b".xcworkspace");
             python_name |= raw.ends_with(b".py");
-            if for_permissions && !(gradle && (python_packaged || python_name)) {
+            // The Node count needs every immediate child, including those
+            // visited after Python and Gradle markers are both known.
+            if for_permissions {
                 entries.push(entry);
             }
         }
@@ -293,6 +297,10 @@ mod tests {
         assert_eq!(files, DoctorProject::inspect_path(&root));
         assert_eq!(files.unwrap()["stacks"], json!(["rust"]));
         let markers = permissions.unwrap();
+        assert!(markers
+            .entries
+            .iter()
+            .any(|entry| entry.file_name() == "child"));
         assert!(markers.rust && markers.gradle);
         let hidden = root.join(".hidden");
         fs::create_dir(&hidden).unwrap();
