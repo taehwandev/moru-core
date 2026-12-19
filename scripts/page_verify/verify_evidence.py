@@ -302,7 +302,8 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
     last = {item["id"]: item for item in items}
     roles = _round_roles(items)
     keys = [{"id": key} for key in dict.fromkeys(roles.values())]
-    blockers = invisible_blockers(evidence)
+    masks = _clear_pointer_masks(evidence) if not error else None
+    blockers = [] if masks else invisible_blockers(evidence)
     probed = bool(evidence.get("inputProbes"))
     if error:
         if (not all(type(step) is dict for step in steps)
@@ -327,7 +328,10 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
         if len(steps) > 1024 and payload["steps"] is steps:
             return None
         payload.update(observer_error=error, probed=probed)
-        rows = native_rows("page-verify-basic-round", payload)
+        if masks:
+            rows = native_rows("page-verify-output", {"mode": "basic", "groups": masks, "floor": payload})
+        else:
+            rows = native_rows("page-verify-basic-round", payload)
         failures = _floor_failure_ids(payload, steps, errors, blockers)
         if failures is None:
             return None
@@ -453,15 +457,37 @@ def _floor_reference(items, evidence, steps, errors, blockers):
     return failing
 
 
-def invisible_blockers(evidence: dict) -> list[str]:
-    """Where pointer input lands on something invisible (transparent or hidden) instead of the control or scene."""
-
+def _pointer_groups(evidence):
     groups = []
     for viewport, probes in (("desktop", evidence.get("inputProbes") or {}),
                              ("mobile", evidence.get("mobileInputProbes") or {})):
         for name in ("primary", "canvasInitial", "canvasRunning"):
             entries = probes.get(name) or []
             groups.append((viewport, name, [entries] if isinstance(entries, dict) else entries))
+    return groups
+
+
+def _pointer_masks(groups):
+    return ["".join("0123"[bool(p.get("reaches", True)) + 2 * bool(p.get("invisible"))]
+                    for p in entries) for _, _, entries in groups]
+
+
+def _clear_pointer_masks(evidence):
+    groups = _pointer_groups(evidence)
+    if not all(type(entries) is list for _, _, entries in groups):
+        return None
+    if not 0 < sum(len(entries) for _, _, entries in groups) <= 16_384:
+        return None
+    if not all(type(p) is dict and all(type(p.get(k)) in (bool, type(None)) for k in ("reaches", "invisible"))
+               for _, _, entries in groups for p in entries):
+        return None
+    masks = _pointer_masks(groups)
+    return None if any("2" in group for group in masks) else masks
+
+
+def invisible_blockers(evidence: dict) -> list[str]:
+    """Where pointer input lands on something invisible (transparent or hidden) instead of the control or scene."""
+    groups = _pointer_groups(evidence)
     native = _native_occluded_indices(groups)
     found = []
     for index, (viewport, name, entries) in enumerate(groups):
@@ -492,8 +518,7 @@ def _native_occluded_indices(groups) -> list[list[int]] | None:
                for _, _, entries in groups for point in entries for key in ("reaches", "invisible")):
             return None
         # Keep truthy strings and containers local. A missing reach defaults to true.
-        wire = ["".join("0123"[bool(p.get("reaches", True)) + 2 * bool(p.get("invisible"))]
-                        for p in entries) for _, _, entries in groups]
+        wire = _pointer_masks(groups)
     else:
         wire = [[{key: point[key] for key in ("reaches", "invisible") if key in point}
                  for point in entries] for _, _, entries in groups]

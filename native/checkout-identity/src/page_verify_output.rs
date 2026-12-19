@@ -10,6 +10,31 @@ use std::collections::HashMap;
 pub(super) fn probe(payload: &Value) -> Option<Value> {
     let mode = payload.get("mode")?.as_str()?;
     match (mode, payload.as_object()?.len()) {
+        ("floor", 4) | ("basic", 3) => {
+            // An occlusion needs a local description. Never settle a clear
+            // round when any of the six groups contains a blocked point.
+            let groups = payload.get("groups")?.as_array()?;
+            let floor = payload.get("floor")?;
+            if !groups.iter().all(Value::is_string)
+                || !floor.get("invisible_blockers")?.as_array()?.is_empty()
+            {
+                return None;
+            }
+            let hits = offline("page-verify-pointer-occlusion", &json!({"groups":groups}))?;
+            if !hits
+                .get("indices")?
+                .as_array()?
+                .iter()
+                .all(|row| row.as_array().is_some_and(Vec::is_empty))
+            {
+                return None;
+            }
+            if mode == "floor" {
+                floor_round(payload)
+            } else {
+                offline("page-verify-basic-round", floor)
+            }
+        }
         ("floor", 3) => floor_round(payload),
         ("observer", 5) => {
             let items = payload.get("items")?.as_array()?;
@@ -341,6 +366,23 @@ mod tests {
             result["summary"],
             json!({"counts":[0,1,0,1],"failing":["load","later"]})
         );
+    }
+
+    #[test]
+    fn pointer_groups_must_be_clear_before_floor_settlement() {
+        let mut payload = json!({"mode":"floor","probed":true,"groups":["13","","","","","0"],
+            "floor":{"items":[{"id":"input-reaches-controls"}],"steps":[],"first_console_error":null,
+                "invisible_blockers":[],"has_primary_action":false,"has_secondary_controls":false}});
+        assert_eq!(probe(&payload).unwrap()["rows"], json!([]));
+        payload["mode"] = json!("basic");
+        payload.as_object_mut().unwrap().remove("probed");
+        payload["floor"]["probed"] = json!(true);
+        payload["floor"]["observer_error"] = Value::Null;
+        assert_eq!(probe(&payload).unwrap()["rows"][0]["verdict"], "pass");
+        for bad in ["02", "x"] {
+            payload["groups"][5] = json!(bad);
+            assert!(probe(&payload).is_none());
+        }
     }
 
     #[test]

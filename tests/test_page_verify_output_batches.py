@@ -141,6 +141,26 @@ class PageOutputBatchTests(unittest.TestCase):
                 dict(id=k, verdict="pass", reason="clear") for k in ("loads-clean", "other")]}):
             self.assertIsNone(verify.native_basic_round(items, evidence))
 
+    def test_clear_probe_groups_share_basic_and_judged_floor_requests(self):
+        items = [{"id": "input-reaches-controls"}]
+        evidence = {"inputProbes": {"primary": {"reaches": True, "text": "private"}},
+                    "mobileInputProbes": {"canvasRunning": [{"reaches": False}]}}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.finalize(verify.basic_results(items, evidence, []), evidence)
+        for check, mode, rows in ((verify.native_basic_round, "basic", expected),
+                                  (verify._judged_floor, "floor", [])):
+            with patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as send:
+                self.assertEqual(check(items, evidence), rows)
+                send.assert_called_once()
+                payload = send.call_args.args[-1]
+                self.assertEqual(payload["mode"], mode)
+                self.assertEqual(payload["groups"], ["1", "", "", "", "", "0"])
+                self.assertNotIn("private", str(payload))
+        evidence["mobileInputProbes"]["canvasRunning"][0].update(invisible=True, x=1, y=2)
+        with patch.object(verify.NativeProbe, "request", return_value=None) as send:
+            self.assertEqual(verify._judged_floor(items, evidence)[0]["basis"], "contradicted")
+            self.assertEqual(send.call_args_list[0].args[1], "page-verify-pointer-occlusion")
+
     def test_observer_failure_rejects_pointer_success_without_probes(self):
         item = {"id": "input-reaches-controls"}
         success = {**item, "verdict": "pass", "reason": "clear"}
