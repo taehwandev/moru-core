@@ -237,11 +237,10 @@ def covered_executions(facts, selectors, test_directory):
         result = NativeProbe.request(
             '--completion-probe', 'verification-coverage',
             {'facts': facts, 'selectors': selectors, 'test_directory': test_directory})
-        pairs = result.get('coverage') if isinstance(result, dict) else None
-        if isinstance(pairs, list) and all(
-                isinstance(pair, list) and len(pair) == 2 and pair[0] in selectors
-                and isinstance(pair[1], str) and _ID.fullmatch(pair[1]) for pair in pairs):
-            return dict(pairs)
+        if isinstance(result, dict) and set(result) == {'coverage'}:
+            covered = _bound_coverage(result['coverage'], reversed(facts), selectors, test_directory)
+            if covered is not None:
+                return covered
     return _local_coverage(facts, selectors, test_directory)
 
 
@@ -361,7 +360,8 @@ def _selection_coverage(facts, selectors, directory):
             'facts': [fact for _, fact in facts], 'selectors': selectors, 'test_directory': directory,
         })
         if isinstance(result, dict) and set(result) == {'coverage'}:
-            covered = _bound_coverage(result['coverage'], facts, selectors, directory)
+            paired = (fact for _, fact in _newest_first(facts))
+            covered = _bound_coverage(result['coverage'], paired, selectors, directory)
             if covered is not None:
                 return covered
     paired = (fact for _, fact in _pair_timeline(facts))
@@ -373,16 +373,14 @@ def _bound_coverage(pairs, facts, selectors, directory):
     if not isinstance(pairs, list):
         return None
     covered = {}
-    claims = {}
     for pair in pairs:
         if (not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[0], str)
-                or pair[0] not in selectors or pair[0] in covered or not isinstance(pair[1], str)):
+                or pair[0] not in selectors or pair[0] in covered or not isinstance(pair[1], str)
+                or not _ID.fullmatch(pair[1])):
             return None
-        selector, execution = pair
-        covered[selector] = execution
-        claims.setdefault(execution, []).append(selector)
+        covered[pair[0]] = pair[1]
     pending = set(covered)
-    for _, fact in _newest_first(facts):
+    for fact in facts:
         if not pending or fact is None:
             break
         if fact['test_directory'] != directory:
@@ -390,12 +388,12 @@ def _bound_coverage(pairs, facts, selectors, directory):
         if not fact['successful']:
             if ExecutionReceipts.failure_overlaps(fact, pending):
                 return None
-        elif fact['id'] in claims:
-            labels = claims.pop(fact['id'])
-            ids = fact['passed_ids'] + fact['passed_selectors']
-            if not all(_selection_covers(fact, label, ids) for label in labels):
-                return None
-            pending.difference_update(labels)
+            continue
+        ids = fact['passed_ids'] + fact['passed_selectors']
+        matched = {label for label in pending if _selection_covers(fact, label, ids)}
+        if any(covered[label] != fact['id'] for label in matched):
+            return None
+        pending.difference_update(matched)
     return None if pending else covered
 
 

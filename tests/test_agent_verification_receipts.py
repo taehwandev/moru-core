@@ -136,6 +136,25 @@ class ExecutionReceiptTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertEqual('missing_required_selector', result['reason'])
 
+    def test_flat_coverage_binds_latest_success_and_later_invalidations(self):
+        from agent_verification_receipts import NativeProbe, covered_executions
+
+        first = dict(id='a' * 32, successful=True, test_directory='tests',
+                     passed_ids=['case.test'], passed_selectors=[], selectors=['case'])
+        last = dict(first, id='b' * 32)
+        failed = dict(last, successful=False, ids_complete=True, failed_ids=['case.test'])
+        for facts, expected in (([first, last], {'case': last['id']}), ([first, None], {}),
+                                ([first, failed], {}), ([dict(first, test_directory='other')], {}),
+                                ([dict(first, selectors=['elsewhere'])], {})):
+            with patch.object(NativeProbe, 'available', return_value=True), patch.object(
+                NativeProbe, 'request', return_value={'coverage': [['case', first['id']]]}
+            ):
+                self.assertEqual(expected, covered_executions(iter(facts), ['case'], 'tests'))
+        with patch.object(NativeProbe, 'available', return_value=True), patch.object(
+            NativeProbe, 'request', return_value={'coverage': [['case', last['id']]]}
+        ), patch('agent_verification_receipts._local_coverage', side_effect=AssertionError('fallback')):
+            self.assertEqual({'case': last['id']}, covered_executions([first, last], ['case'], 'tests'))
+
     def test_selection_pairs_and_covers_in_one_probe_after_admission(self):
         from agent_verification_receipts import NativeProbe, _local_coverage
         f = self.fixture()
