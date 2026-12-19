@@ -152,6 +152,12 @@ class QuotaTests(unittest.TestCase):
 
 
 class GaugeTests(unittest.TestCase):
+    def test_integer_eighths_match_all_levels(self):
+        for percent in range(101):
+            full, partial = divmod((percent * 16 + 12) // 25, 8)
+            bar = "█" * full + (" ▏▎▍▌▋▊▉"[partial] if partial else "")
+            self.assertEqual(bar.ljust(8, "░"), gauge(percent))
+
     def test_the_bar_fills_to_what_is_left(self) -> None:
         self.assertEqual("████████", gauge(100))
         self.assertEqual("████░░░░", gauge(50))

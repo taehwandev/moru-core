@@ -72,12 +72,9 @@ impl Quota {
                 "\x1b[36m"
             });
         }
-        write!(
-            line,
-            "{mark}{label} {} {remaining:>3}%",
-            Gauge::render(remaining)
-        )
-        .ok()?;
+        write!(line, "{mark}{label} ").ok()?;
+        Gauge::append(line, remaining);
+        write!(line, " {remaining:>3}%").ok()?;
         if color {
             line.push_str("\x1b[0m");
         }
