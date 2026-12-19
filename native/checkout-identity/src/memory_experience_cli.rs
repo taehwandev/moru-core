@@ -69,7 +69,8 @@ impl ExperienceCli {
             Err(error) => return Some(Err(error)),
         };
         // A conservative digit limit allows exact fallback for larger inputs.
-        let fixture = match ExperienceFixture::decode(fixture_path.as_os_str(), 640, true)? {
+        let (fixture, bytes) = match ExperienceFixture::decode(fixture_path.as_os_str(), 640, true)?
+        {
             Ok(fixture) => fixture,
             Err(error) => return Some(Err(error)),
         };
@@ -79,7 +80,7 @@ impl ExperienceCli {
         if let Err(error) = ExperienceFixture::validate(&fixture) {
             return Some(Err(error));
         }
-        Self::render(&root, &fixture_path, &fixture).map(Ok)
+        Self::render(&root, snapshot(&fixture_path, &bytes)?, fixture).map(Ok)
     }
 
     fn limits() -> Option<Value> {
@@ -90,22 +91,25 @@ impl ExperienceCli {
         }))
     }
 
-    fn render(root: &Path, fixture_path: &Path, fixture: &Value) -> Option<String> {
+    fn render(root: &Path, source: Value, mut fixture: Value) -> Option<String> {
         let today = local_date()?;
-        let report = Self::evaluate(json!({
+        let mut evaluation = json!({
             "today": today, "unicode": MemoryTerms::version(),
-            "records": fixture.get("records")?, "cases": fixture.get("cases")?,
             "limits": Self::limits()?,
-        }))?;
+        });
+        evaluation["records"] = fixture.get_mut("records")?.take();
+        evaluation["cases"] = fixture.get_mut("cases")?.take();
+        let report = Self::evaluate(evaluation)?;
         if local_date()? != today {
             return None;
         }
-        let mut output = Self::assemble(root, fixture_path, &today, report)?;
+        let mut output = Self::assemble(root, source, &today, report)?;
         output.push('\n');
         Some(output)
     }
 
     pub(super) fn complete(root: &Path, mut payload: Value) -> Option<Value> {
+        let mut source = None;
         if payload.as_object()?.len() == 5 {
             let fixture = root.join(DEFAULT_FIXTURE);
             if payload.get("unicode")?.as_str()? != MemoryTerms::version()
@@ -115,14 +119,18 @@ impl ExperienceCli {
                 return None;
             }
             let digits = usize::try_from(payload.get("digit_limit")?.as_u64()?).ok()?;
-            let mut data = ExperienceFixture::load(fixture.as_os_str(), digits)?.ok()?;
+            let (mut data, bytes) =
+                ExperienceFixture::decode(fixture.as_os_str(), digits, false)?.ok()?;
+            ExperienceFixture::validate(&data).ok()?;
+            source = Some(snapshot(&fixture, &bytes)?);
             let mut evaluation = json!({
                 "today":payload.get("today")?, "unicode":MemoryTerms::version(),
                 "limits": Self::limits()?
             });
             evaluation["records"] = data.get_mut("records")?.take();
             evaluation["cases"] = data.get_mut("cases")?.take();
-            payload = json!({"fixture":fixture, "evaluation":evaluation});
+            payload = json!({"fixture":fixture});
+            payload["evaluation"] = evaluation;
         }
         if payload.as_object()?.len() != 2 {
             return None;
@@ -132,11 +140,16 @@ impl ExperienceCli {
         let fixture = Path::new(payload.get("fixture")?.as_str()?);
         let report = Self::evaluate(evaluation)?;
         let count = report.get("case_count")?.as_u64()?;
-        let text = Self::assemble(root, fixture, &today, report)?;
+        let text = Self::assemble(
+            root,
+            source.or_else(|| provenance(fixture))?,
+            &today,
+            report,
+        )?;
         Some(json!({"text": text, "case_count": count, "evaluation_date": today}))
     }
 
-    fn assemble(root: &Path, fixture_path: &Path, today: &str, report: Value) -> Option<String> {
+    fn assemble(root: &Path, source: Value, today: &str, report: Value) -> Option<String> {
         let mut result = json!({
             "schema_version": 1, "synthetic": true, "evaluation_date": today,
             "measurement": MEASUREMENT,
@@ -147,7 +160,7 @@ impl ExperienceCli {
         result.as_object_mut()?.extend(fields);
         result["inputs"] = json!({
             "engine": provenance(&root.join(ENGINE))?,
-            "fixture": provenance(fixture_path)?,
+            "fixture": source,
         });
         OverheadReportText::json(&result)
     }
@@ -293,10 +306,14 @@ fn unstable_dotted_component(value: &str) -> bool {
 }
 
 fn provenance(path: &Path) -> Option<Value> {
-    let resolved = path.canonicalize().ok()?;
     let FileRead::Bytes(bytes) = PythonInputFile::read(path.as_os_str(), 4 * 1024 * 1024, false)?
     else {
         return None;
     };
-    Some(json!({"path": resolved.to_str()?, "sha256": format!("{:x}", Sha256::digest(&bytes))}))
+    snapshot(path, &bytes)
+}
+
+fn snapshot(path: &Path, bytes: &[u8]) -> Option<Value> {
+    let resolved = path.canonicalize().ok()?;
+    Some(json!({"path": resolved.to_str()?, "sha256": format!("{:x}", Sha256::digest(bytes))}))
 }

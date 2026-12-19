@@ -160,6 +160,18 @@ fn evaluation_declines_the_entire_batch_for_unsupported_profiles() {
 }
 
 #[test]
+fn fixture_snapshot_preserves_original_bytes_and_declines_directories() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let path = root.join("tests/fixtures/project-memory-experience-cases.json");
+    let (fixture, bytes) = ExperienceFixture::decode(path.as_os_str(), 640, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, std::fs::read(&path).unwrap());
+    assert_eq!(fixture, serde_json::from_slice::<Value>(&bytes).unwrap());
+    assert!(ExperienceFixture::decode(root.as_os_str(), 640, false).is_none());
+}
+
+#[test]
 fn combined_report_keeps_checked_in_limitations_and_rooted_provenance() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let path = root.join("tests/fixtures/project-memory-experience-cases.json");
