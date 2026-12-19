@@ -51,6 +51,7 @@ impl VerificationCoverage {
         if let Some(target) = payload.get("target") {
             let selectors = strings(&target["selectors"])?;
             let directory = target["test_directory"].as_str()?;
+            let wanted = selectors.iter().copied().collect();
             for &pos in &positions {
                 let fact = &facts[pos];
                 if fact.is_null() {
@@ -60,14 +61,7 @@ impl VerificationCoverage {
                     continue;
                 }
                 let affected = affected_selectors(fact, strings(&fact["selectors"])?)?;
-                if selectors.is_empty()
-                    || affected.is_empty()
-                    || selectors.iter().any(|selector| {
-                        affected
-                            .iter()
-                            .any(|item| covers(item, selector) || descendant(selector, item))
-                    })
-                {
+                if selectors.is_empty() || !failure_labels(&wanted, &affected).is_empty() {
                     return Some(json!({"invalidated_by": pos}));
                 }
             }
@@ -145,12 +139,8 @@ impl VerificationCoverage {
                     }
                 } else {
                     let affected = affected_selectors(fact, requested)?;
-                    covered.retain(|(selector, _)| {
-                        !affected.is_empty()
-                            && !affected
-                                .iter()
-                                .any(|item| covers(item, selector) || descendant(selector, item))
-                    });
+                    let failed = failure_labels(&wanted, &affected);
+                    covered.retain(|(selector, _)| !failed.contains(*selector));
                     if covered.len() != positions.len() {
                         positions.clear();
                         positions.extend(
@@ -206,6 +196,23 @@ fn successful_labels<'a>(
     hits
 }
 
+fn failure_labels<'a>(wanted: &HashSet<&'a str>, affected: &[&'a str]) -> HashSet<&'a str> {
+    if affected.is_empty() {
+        return wanted.clone();
+    }
+    let mut hits = successful_labels(wanted, affected.iter().copied());
+    let failed: HashSet<_> = affected.iter().copied().collect();
+    for &selector in wanted {
+        if selector
+            .match_indices('.')
+            .any(|(i, _)| failed.contains(&selector[..i]))
+        {
+            hits.insert(selector);
+        }
+    }
+    hits
+}
+
 fn affected_selectors<'a>(fact: &'a Value, requested: Vec<&'a str>) -> Option<Vec<&'a str>> {
     let failed: Vec<_> = strings(&fact["failed_ids"])?
         .into_iter()
@@ -255,6 +262,22 @@ fn identifier(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_failures_match_direct_ancestor_and_loader_scope() {
+        let affected = ["a.b", "loader._FailedTest.c.d", "y"];
+        let wanted = HashSet::from(["a", "a.b", "a.b.case", "a.c", "c", "c.d", "c.d.case", "y.z"]);
+        let hits = failure_labels(&wanted, &affected);
+        assert_eq!(failure_labels(&wanted, &[]), wanted);
+        for label in wanted {
+            assert_eq!(
+                hits.contains(label),
+                affected
+                    .iter()
+                    .any(|item| covers(item, label) || descendant(label, item))
+            );
+        }
+    }
 
     #[test]
     fn indexed_success_matches_literal_prefix_and_failed_loader_suffix() {

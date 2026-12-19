@@ -273,8 +273,8 @@ def _local_coverage(facts, selectors, test_directory):
                     if _selection_covers(fact, selector, ids):
                         covered[selector] = fact['id']
             else:
-                covered = {sel: eid for sel, eid in covered.items()
-                           if not ExecutionReceipts.failure_overlaps(fact, [sel])}
+                for label in _failed_labels(covered, fact):
+                    covered.pop(label)
     return covered
 
 
@@ -401,6 +401,14 @@ def _matched_success_labels(candidates, fact):
     ids = fact['passed_ids'] + fact['passed_selectors']
     if len(candidates) <= 3:
         return {label for label in candidates if _selection_covers(fact, label, ids)}
+    matched = _indexed_labels(candidates, ids)
+    chosen = fact['selectors']
+    if not chosen:
+        return matched
+    return {label for label in matched if any(label == name or label.startswith(name + '.') for name in chosen)}
+
+
+def _indexed_labels(candidates, ids):
     matched = set()
     for test_id in ids:
         if test_id in candidates:
@@ -413,10 +421,25 @@ def _matched_success_labels(candidates, fact):
             if prefix.endswith('_FailedTest') and test_id[end + 1:] in candidates:
                 matched.add(test_id[end + 1:])
             end = test_id.find('.', end + 1)
-    chosen = fact['selectors']
-    if not chosen:
-        return matched
-    return {label for label in matched if any(label == name or label.startswith(name + '.') for name in chosen)}
+    return matched
+
+
+def _failed_labels(candidates, fact):
+    failed = [item.removeprefix('unittest.loader._FailedTest.') for item in fact['failed_ids']]
+    precise = fact['ids_complete'] and failed and all(
+        all(part.isidentifier() for part in item.split('.')) for item in failed)
+    affected = set(failed if precise else fact['selectors'])
+    if not affected:
+        return set(candidates)
+    matched = _indexed_labels(candidates, affected)
+    for label in candidates:
+        end = label.find('.')
+        while end >= 0:
+            if label[:end] in affected:
+                matched.add(label)
+                break
+            end = label.find('.', end + 1)
+    return matched
 
 
 def _bound_coverage(pairs, facts, selectors, directory):
@@ -442,7 +465,7 @@ def _bound_coverage(pairs, facts, selectors, directory):
             continue
         candidates = pending | tracking
         if not fact['successful']:
-            failed = {label for label in candidates if ExecutionReceipts.failure_overlaps(fact, [label])}
+            failed = _failed_labels(candidates, fact)
             if not failed.isdisjoint(pending.intersection(covered)):
                 return None
             pending.difference_update(failed)
@@ -568,13 +591,7 @@ class ExecutionReceipts:
             return {'ok': False, 'reason': 'invalid_execution_evidence', 'missing_selectors': list(selectors)}
     @staticmethod
     def failure_overlaps(fact, selectors):
-        failed = [item.removeprefix('unittest.loader._FailedTest.') for item in fact['failed_ids']]
-        precise = fact['ids_complete'] and failed and all(
-            all(part.isidentifier() for part in item.split('.')) for item in failed)
-        affected = failed if precise else fact['selectors']
-        return (not selectors or not affected
-                or any(_covers(affected, [sel]) or any(sel.startswith(item + '.') for item in affected)
-                       for sel in selectors))
+        return not selectors or bool(_failed_labels(set(selectors), fact))
 
     def review(self, evidence, file_path):
         try:

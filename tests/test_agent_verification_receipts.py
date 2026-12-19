@@ -223,6 +223,23 @@ class ExecutionReceiptTests(unittest.TestCase):
                 self.assertEqual({'b': fact['id']}, covered_executions([fact, failed], ['a', 'b'], 'tests'))
                 self.assertEqual({}, covered_executions([fact, None], ['a', 'b'], 'tests'))
 
+    def test_indexed_failures_preserve_mixed_ids_and_loader_scope(self):
+        from agent_verification_receipts import _failed_labels, _covers
+
+        wanted = {"a", "a.b", "a.b.case", "a.c", "c", "c.d", "c.d.case", "한.글", "other"}
+        for ids, complete, affected in (
+            (["a.b", "loader._FailedTest.c.d", "한"], True, ["a.b", "loader._FailedTest.c.d", "한"]),
+            (["unittest.loader._FailedTest.c.d"], True, ["c.d"]),
+            (["a.b", "bad-id"], True, ["other"]),
+            (["a.b"], False, ["other"]),
+            ([], True, ["other"]),
+        ):
+            fact = dict(failed_ids=ids, ids_complete=complete, selectors=["other"])
+            expected = {label for label in wanted if _covers(affected, [label])
+                        or any(label.startswith(item + ".") for item in affected)}
+            self.assertEqual(_failed_labels(wanted, fact), expected)
+            self.assertEqual(_failed_labels(wanted, dict(fact, ids_complete=False, selectors=[])), wanted)
+
     def test_indexed_success_matches_direct_coverage_for_unicode_and_loader_ids(self):
         from agent_verification_receipts import _matched_success_labels, _selection_covers
 
