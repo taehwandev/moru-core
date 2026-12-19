@@ -93,11 +93,10 @@ fn listing(operation: &str, mut payload: Value) -> Option<Value> {
         if operation != "store-recall" || render || !raw.as_bool()? {
             return None;
         }
-        let selection = MemoryRecall::evaluate("recall", &payload)?;
-        return shortlist(payload, &selection);
+        return recall(payload, true);
     }
     let result = match operation {
-        "store-recall" => recall(payload)?,
+        "store-recall" => recall(payload, false)?,
         "store-history" => MemoryHistory::store_items(payload)?,
         _ => return None,
     };
@@ -161,40 +160,36 @@ fn shortlist(mut payload: Value, selection: &Value) -> Option<Value> {
     Some(result)
 }
 
-fn recall(payload: Value) -> Option<Value> {
-    let selection = MemoryRecall::evaluate("recall", &payload)?;
-    let records = payload.get("records")?.as_array()?;
-    let indices = selection.get("indices")?.as_array()?;
-    let targets = indices
-        .iter()
-        .filter_map(|index| {
-            records
-                .get(usize::try_from(index.as_u64()?).ok()?)?
-                .get("replaces")?
-                .as_str()
-        })
-        .collect();
-    let by_id = MemoryContext::predecessors(records, targets);
-    // Resolve links before moving rows so every lookup sees the full store.
-    let mut annotations = Vec::with_capacity(indices.len());
-    for index in indices {
-        let row = records.get(usize::try_from(index.as_u64()?).ok()?)?;
-        let previous = if let Some(old) = row["replaces"].as_str().and_then(|id| by_id.get(id)) {
-            json!({"previously":MemoryContext::previous_body(old, 160)?})
-        } else {
-            json!({})
-        };
-        annotations.push(previous);
+fn recall(mut payload: Value, raw: bool) -> Option<Value> {
+    let indices = MemoryRecall::rank_payload(&payload)?;
+    let records = payload.get_mut("records")?.as_array_mut()?;
+    let mut items = Vec::with_capacity(indices.len());
+    if raw {
+        for index in indices {
+            items.push(records.get_mut(index)?.take());
+        }
+    } else {
+        let targets = indices
+            .iter()
+            .filter_map(|&i| records.get(i)?.get("replaces")?.as_str())
+            .collect();
+        let by_id = MemoryContext::predecessors(records, targets);
+        // Resolve links while the entire store is intact, then move each
+        // ranked record into its reserved slot.
+        for &index in &indices {
+            let row = records.get(index)?;
+            let mut previous = json!({});
+            if let Some(old) = row["replaces"].as_str().and_then(|id| by_id.get(id)) {
+                previous["previously"] = MemoryContext::previous_body(old, 160)?;
+            }
+            items.push(Value::Array(vec![Value::Null, previous]));
+        }
+        for (pair, index) in items.iter_mut().zip(indices) {
+            pair[0] = records.get_mut(index)?.take();
+        }
     }
-    let mut result = shortlist(payload, &selection)?;
-    for (row, previous) in result
-        .get_mut("items")?
-        .as_array_mut()?
-        .iter_mut()
-        .zip(annotations)
-    {
-        *row = Value::Array(vec![row.take(), previous]);
-    }
+    let mut result = json!({});
+    result["items"] = Value::Array(items);
     Some(result)
 }
 

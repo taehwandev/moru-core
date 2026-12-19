@@ -8,6 +8,9 @@ pub(crate) struct MemoryRecall;
 
 impl MemoryRecall {
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
+        if operation == "recall" {
+            return Some(json!({"indices":Self::rank_payload(payload)?}));
+        }
         let object = payload.as_object()?;
         if object.get("unicode")?.as_str()? != MemoryTerms::version() {
             return None;
@@ -17,18 +20,23 @@ impl MemoryRecall {
                 let (words, paths, modules) = MemoryTerms::terms(object.get("text")?.as_str()?);
                 Some(json!({"words":words,"paths":paths,"modules":modules}))
             }
-            "recall" if object.len() == 5 => {
-                let indices = Self::rank(
-                    object.get("scope")?.as_str()?,
-                    object.get("today")?.as_str()?,
-                    object.get("context")?.as_str()?,
-                    object.get("records")?.as_array()?,
-                )?;
-                Some(json!({"indices": indices}))
-            }
             _ => None,
         }
     }
+
+    pub(crate) fn rank_payload(payload: &Value) -> Option<Vec<usize>> {
+        let object = payload.as_object()?;
+        if object.len() != 5 || object.get("unicode")?.as_str()? != MemoryTerms::version() {
+            return None;
+        }
+        Self::rank(
+            object.get("scope")?.as_str()?,
+            object.get("today")?.as_str()?,
+            object.get("context")?.as_str()?,
+            object.get("records")?.as_array()?,
+        )
+    }
+
     pub(crate) fn rank(
         scope: &str,
         today: &str,

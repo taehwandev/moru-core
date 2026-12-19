@@ -5,6 +5,27 @@ use super::listing;
 use crate::memory_terms::MemoryTerms;
 use serde_json::{json, Value};
 
+#[test]
+fn typed_store_positions_preserve_duplicate_order_and_closed_requests() {
+    let mut packet = query(json!([row("a", "first"), row("a", "second")]), "second");
+    packet.as_object_mut().unwrap().remove("render");
+    let pairs = listing("store-recall", packet.clone()).unwrap();
+    assert_eq!(
+        pairs["items"],
+        json!([[row("a", "first"), {}], [row("a", "second"), {}]])
+    );
+    packet["raw"] = json!(true);
+    assert_eq!(
+        listing("store-recall", packet.clone()).unwrap()["items"],
+        packet["records"]
+    );
+    packet["extra"] = Value::Null;
+    assert!(listing("store-recall", packet.clone()).is_none());
+    packet.as_object_mut().unwrap().remove("extra");
+    packet["unicode"] = json!("wrong");
+    assert!(listing("store-recall", packet).is_none());
+}
+
 fn row(id: &str, body: &str) -> Value {
     json!({"id":id, "body":body, "source":"note", "scope":"task",
         "status":"active", "review_on":"2027-01-01"})
