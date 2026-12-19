@@ -219,7 +219,7 @@ fn profile_ledger(payload: &Value) -> Option<Value> {
 
 fn grouped_claim(value: &Value) -> Option<String> {
     let token = value.as_str()?;
-    if token.chars().count() > 32 {
+    if token.chars().count() > 42 {
         return None;
     }
     let digits = |s: &str| !s.is_empty() && s.chars().all(PythonText::decimal);
@@ -232,7 +232,8 @@ fn grouped_claim(value: &Value) -> Option<String> {
     if !digits(groups.next()?) || !groups.all(|g| g.chars().count() == 3 && digits(g)) {
         return None;
     }
-    Some(token.replace(',', ""))
+    let normalized = token.replace(',', "");
+    (normalized.chars().count() <= 32).then_some(normalized)
 }
 
 fn copy_claims(payload: &Value) -> Option<Value> {
@@ -256,6 +257,12 @@ fn copy_claims(payload: &Value) -> Option<Value> {
         remaining = remaining.checked_sub(row.len())?;
         let mut indices = Vec::new();
         for (index, value) in row.iter().enumerate() {
+            if value.as_str()?.chars().nth(32).is_some() {
+                if !mixed {
+                    return None;
+                }
+                remaining = remaining.checked_sub(1)?;
+            }
             if !verified.contains(grouped_claim(value)?.as_str()) {
                 indices.push(index);
             }
@@ -506,6 +513,22 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn wide_grouped_claims_charge_two_slots_and_keep_exact_spelling() {
+        let wide = format!("١٢{}", ",٣٤٥".repeat(10));
+        let mut input = json!({
+            "version":3,"fields":[[1,1,-1,-1,-1,-1,-1,-1]],
+            "claims":[[wide, "7"]],"verified":vec![wide.replace(',', ""); 4349]
+        });
+        let op = "marketing-copy-claims";
+        assert_eq!(probe(op, &input).unwrap()["rejected"], json!([[1]]));
+        input["verified"].as_array_mut().unwrap().push(json!("7"));
+        assert!(probe(op, &input).is_none());
+        input["verified"] = json!([]);
+        input["claims"] = json!([[format!("{},000", "1".repeat(30))]]);
+        assert!(probe(op, &input).is_none());
     }
 
     #[test]

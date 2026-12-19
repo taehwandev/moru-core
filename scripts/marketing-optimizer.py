@@ -248,12 +248,13 @@ def _validate_copy_batch(variants, allowed_numbers):
     count = sum(map(len, claims))
     # Each additional row consumes eight field signals from the shared budget.
     capacity = 4352 - 8 * max(0, len(fields) - 64)
-    if 0 < count <= 4096 and count + len(allowed_numbers) <= capacity and all(
-        len(n) <= 32 for row in claims for n in row
-    ):
+    if count:
+        slots = min(4096, capacity - len(allowed_numbers))
+        # Charge a second slot only for grouping separators beyond the ledger width.
+        wide = [n for row in claims for n in row if len(n) > 32] if count <= slots else []
+        if count + len(wide) > slots or any(len(n) - n.count(",") > 32 for n in wide):
+            return [_local_copy_variant(v, allowed_numbers) for v in variants]
         payload.update(version=3, claims=claims, verified=list(allowed_numbers))
-    elif count:
-        return [_local_copy_variant(v, allowed_numbers) for v in variants]
     reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
     keys = {"issues", "rejected"} if count else {"issues"}
     if type(reply) is dict and set(reply) == keys:

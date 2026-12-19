@@ -401,6 +401,22 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                              expected + expected[:1])
             probe.assert_not_called()
 
+    def test_group_separators_use_spare_slots_without_widening_ledger(self):
+        wide = "١٢" + ",٣٤٥" * 10
+        variant = {"headline": wide + " 7", "cta": "Try"}
+        ledger = [wide.replace(",", "")] * 4349
+        check = self.mod.validate_copy_variant
+        expected = check(variant, iter(ledger))
+        for reply in ({"issues": [0], "rejected": [[1]]}, None, {"issues": [0], "rejected": [[2]]}):
+            with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
+                self.assertEqual(check(variant, ledger), expected)
+                self.assertEqual(probe.call_args.args[-1]["claims"], [[wide, "7"]])
+        with patch.object(self.mod.NativeProbe, "request") as probe:
+            self.assertEqual(check(variant, ledger + ["0"]), expected)
+            too_long = {"headline": "1" * 30 + ",000", "cta": "Try"}
+            self.assertEqual(check(too_long, []), check(too_long, iter([])))
+            probe.assert_not_called()
+
     def test_copy_shared_budget_preserves_positions_and_fallback(self):
         row = {"headline": "42 " * 1024, "subhead": "42 " * 1024, "cta": "Try"}
         tail = {"headline": "7 " * 2047 + "٤٢", "cta": "Try"}
