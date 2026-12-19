@@ -237,6 +237,16 @@ mod tests {
     }
 
     #[test]
+    fn mixed_lengths_keep_original_order_and_decline_only_link_overflow() {
+        let long = "문".repeat(8193);
+        let overflow = format!("---\nstatus: draft\n---\n{}", "[x](a)".repeat(257));
+        let reply = super::validate(&json!({"long_texts":["---\n",long,overflow]})).unwrap();
+        assert_eq!(reply["rows"][0][0][0], 2);
+        assert_eq!(reply["rows"][1][0][0], 1);
+        assert!(reply["rows"][2].is_null());
+    }
+
+    #[test]
     fn long_document_references_include_the_tail() {
         let text = format!("{} `guide.md` [go](next.md#end)", "문".repeat(8193));
         let reply = super::validate(&json!({"long_texts":[text]})).unwrap();

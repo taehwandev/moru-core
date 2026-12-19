@@ -913,10 +913,18 @@ def _markdown_documents(paths, references):
         errors = [[] for _ in batch]
         texts = [_read_markdown(path, path.relative_to(ROOT), error) for path, error in zip(batch, errors)]
         prepared = {}
-        for long, field in ((False, "texts"), (True, "long_texts")):
+        eligible = {i: text for i, text in enumerate(texts) if text is not None and len(text) <= 65536}
+        lengths = list(map(len, eligible.values()))
+        mixed = ("long_texts" not in unsupported and lengths and min(lengths) <= 8192 < max(lengths)
+                 and sum(lengths) <= 81920)
+        modes = ((True, "long_texts"), (False, "texts")) if mixed else ((False, "texts"), (True, "long_texts"))
+        for long, field in modes:
+            if mixed and not long and "long_texts" not in unsupported:
+                break
             if field in unsupported:
                 continue
-            for group in _markdown_groups(texts, long=long):
+            groups = [eligible] if mixed and long else _markdown_groups(texts, long=long)
+            for group in groups:
                 if not long and len(group) < 2:
                     continue
                 payload = {field: list(group.values())}

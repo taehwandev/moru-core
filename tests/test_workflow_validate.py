@@ -450,6 +450,27 @@ class DocValidationTransportTests(unittest.TestCase):
                 self.assertEqual(expected, stream.getvalue())
                 self.assertEqual([("--workflow-query-probe", {"links": [links]})], calls)
 
+    def test_mixed_lengths_share_long_batch_and_retry_short_on_decline(self):
+        paths = [ROOT / "docs" / f"mixed-{i}.md" for i in range(3)]
+        texts = ["a" * 8192, "🌱" * 65536, "b" * 8192]
+        for decline in (False, True):
+            calls = []
+
+            def request(protocol, operation, payload):
+                if operation != "markdown-validation-batch":
+                    return None
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                calls.append(payload)
+                if decline and "long_texts" in payload:
+                    return None
+                return {"rows": [[[1, 0, False], None, [], []] for _ in next(iter(payload.values()))]}
+
+            with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                    workflow_validate.NativeProbe, "request", side_effect=request):
+                rows = list(workflow_validate._markdown_documents(paths, {}))
+            self.assertEqual([row[1] for row in rows], texts)
+            self.assertEqual([{"long_texts": texts}] + ([{"texts": texts[::2]}] if decline else []), calls)
+
     def test_short_documents_split_only_when_surrogate_pairs_exceed_budget(self):
         paths = [ROOT / "docs" / f"row-{i}.md" for i in range(32)]
         texts = ["🌱" * 8192] * 16 + ["문" * 8192] * 16
