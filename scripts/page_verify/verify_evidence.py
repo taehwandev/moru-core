@@ -201,9 +201,30 @@ def native_flags(operation: str, payload: dict, count: int) -> list[bool] | None
     return None
 
 
+def _floor_frames(steps: list) -> list:
+    """Keep equality within each column and the final label, without exporting frame contents."""
+    if type(steps) is not list or not 2 <= len(steps) <= 1024:
+        return steps
+    columns = {"text": {}, "shotHash": {}}
+    frames = []
+    for index, step in enumerate(steps):
+        if type(step) is not dict:
+            return steps
+        frame = {}
+        for key, positions in columns.items():
+            value = step.get(key)
+            if value is not None and type(value) is not str:
+                return steps
+            frame[key] = positions.setdefault(value, index)
+        frames.append(frame)
+    if "label" in steps[-1]:
+        frames[-1]["label"] = steps[-1]["label"]
+    return frames
+
+
 def _floor_payload(items: list[dict], evidence: dict, steps: list, errors: list, blockers: list[str]) -> dict:
     return {
-        "items": items, "steps": steps,
+        "items": items, "steps": _floor_frames(steps),
         "first_console_error": errors[0] if errors and steps else None,
         "invisible_blockers": blockers,
         "has_primary_action": bool(evidence.get("primaryAction")),

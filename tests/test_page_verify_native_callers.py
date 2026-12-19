@@ -483,6 +483,25 @@ class OfflineProbeCallerTests(unittest.TestCase):
             [{"id": "action-responds", "verdict": "unobserved", "reason": "observer failed: no page"}],
         )
 
+    def test_floor_payload_uses_independent_frame_positions_without_capture_data(self):
+        items = [{"id": "action-responds"}]
+        base = {"label": "initial", "text": "private page", "shotHash": "private hash", "screenshot": "private.png"}
+        for change in ({}, {"text": ""}, {"shotHash": "other"}):
+            steps = [base, {**base, **change}, {**base, "label": "end"}]
+            evidence = {"steps": steps, "primaryAction": True, "secondaryControls": []}
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify_evidence.floor_results(items, evidence)
+            self.assertEqual(bool(expected), not change)
+            for reply in (None, {"rows": expected}, {"rows": [False]}):
+                with (patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", return_value=reply) as probe):
+                    self.assertEqual(verify_evidence.floor_results(items, evidence), expected)
+                    self.assertEqual(probe.call_args.args[-1]["steps"], [
+                        {"text": 0, "shotHash": 0},
+                        {"text": int("text" in change), "shotHash": int("shotHash" in change)},
+                        {"text": 0, "shotHash": 0, "label": "end"},
+                    ])
+
     def test_floor_results_forward_console_and_observation_flags(self):
         items = [{"id": "loads-clean"}]
         steps = [{"label": "first"}]

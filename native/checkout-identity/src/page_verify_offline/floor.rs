@@ -41,12 +41,7 @@ impl FloorEvidence<'_> {
         if evidence.has_primary_action
             && evidence.has_secondary_controls
             && evidence.steps.len() > 1
-            && evidence.steps.iter().any(|step| {
-                ["text", "shotHash"].iter().any(|key| {
-                    step.get(*key)
-                        .is_some_and(|value| !value.is_null() && !value.is_string())
-                })
-            })
+            && !valid_frames(evidence.steps)
         {
             return None;
         }
@@ -84,4 +79,55 @@ fn append_failures(
         }
     }
     Some(())
+}
+
+// Legacy rows carry text and screenshot hashes. Compact rows instead carry
+// the first recording index for each value, independently in both columns.
+fn valid_frames(steps: &[Row]) -> bool {
+    let keys = ["text", "shotHash"];
+    if steps
+        .first()
+        .and_then(|row| row.get("text"))
+        .is_some_and(|v| v.is_number())
+    {
+        return steps.len() <= 1024
+            && steps.iter().enumerate().all(|(index, row)| {
+                keys.iter().all(|key| {
+                    let Some(first) = row.get(*key).and_then(|value| value.as_u64()) else {
+                        return false;
+                    };
+                    first <= index as u64 && steps[first as usize].get(*key) == row.get(*key)
+                })
+            });
+    }
+    steps.iter().all(|row| {
+        keys.iter()
+            .all(|key| row.get(*key).is_none_or(|v| v.is_null() || v.is_string()))
+    })
+}
+
+#[test]
+fn compact_frames_check_both_columns_and_reject_forward_or_indirect_references() {
+    use serde_json::json;
+    let mut input = json!({
+        "items":[{"id":"action-responds"}],
+        "steps":[{"text":0,"shotHash":0},{"text":0,"shotHash":0},{"text":0,"shotHash":0,"label":"end"}],
+        "first_console_error":null,"invisible_blockers":[],
+        "has_primary_action":true,"has_secondary_controls":true
+    });
+    let op = "page-verify-floor-results";
+    assert_eq!(
+        super::probe(op, &input).unwrap()["rows"][0]["verdict"],
+        "fail"
+    );
+    for key in ["text", "shotHash"] {
+        input["steps"][1][key] = json!(1);
+        assert_eq!(super::probe(op, &input).unwrap()["rows"], json!([]));
+        input["steps"][1][key] = json!(2);
+        assert!(super::probe(op, &input).is_none());
+        input["steps"][1][key] = json!(0);
+        input["steps"][2][key] = json!(1);
+        assert!(super::probe(op, &input).is_none());
+        input["steps"][2][key] = json!(0);
+    }
 }
