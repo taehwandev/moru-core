@@ -731,7 +731,13 @@ def recall_lines(project: Path, scope: str, *,
             if _context_bound(scan_records, _STORE_SCAN_BINDING):
                 lines = NativeMemoryContext.store_lines(store_dir(project), scope, today, request,
                                                         target_summary, target_paths, limits)
-                if lines is not None:
+                if type(lines) is dict:
+                    rows = lines["selected"]
+                    if all("source_files" not in row or _valid_source_files(row["source_files"])
+                           for row in rows):
+                        previous = [{"id":key, "body":body} for key, body in lines["previous"].items()]
+                        return _recall_lines_reference(project, scope, records=previous, _selected=rows)
+                elif lines is not None:
                     return [_RECALL_HEADER, *lines] if lines else []
             records = scan_records(project)[0]
         lines, attempted = NativeMemoryContext.render(scope, today, records, request,

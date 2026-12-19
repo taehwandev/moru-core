@@ -145,3 +145,22 @@ fn mixed_store_checks_sources_only_for_selected_rows() {
     input["records"][0]["source_files"] = Value::Null;
     assert!(MemoryContext::evaluate(&input).is_none());
 }
+
+#[test]
+fn evidence_handoff_keeps_ranked_fields_and_only_linked_bodies() {
+    let mut current = row("new", "check");
+    current["source_files"] = json!([{"path":"target.py","blob":"a".repeat(40)}]);
+    current["replaces"] = json!("old");
+    current["analysis"] = json!({"inputs":"private"});
+    let mut input = payload(json!([row("old", "earlier"), current]));
+    input["render"] = json!(true);
+    assert!(MemoryContext::evaluate(&input).is_none());
+    input["evidence"] = json!(true);
+    let packet = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(packet["previous"], json!({"old":"earlier"}));
+    assert_eq!(packet["selected"].as_array().unwrap().len(), 1);
+    assert_eq!(packet["selected"][0]["id"], "new");
+    assert!(packet["selected"][0].get("analysis").is_none());
+    input["limits"]["previous"] = json!(0);
+    assert!(MemoryContext::evaluate(&input).is_none());
+}

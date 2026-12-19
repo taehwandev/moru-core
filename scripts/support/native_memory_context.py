@@ -27,7 +27,17 @@ class NativeMemoryContext:
                 or not 1 <= limits["previous"] <= 1_000_000):
             return None
         result = store_profile("context", path, scope=scope, today=today.isoformat(),
-                               context=" ".join((request, summary, *paths)), limits=limits, render=True)
+                               context=" ".join((request, summary, *paths)), limits=limits, render=True, evidence=True)
+        if type(result) is dict and set(result) == {"selected", "previous"}:
+            rows, previous = result["selected"], result["previous"]
+            if (type(rows) is not list or not rows or type(previous) is not dict
+                    or any(type(k) is not str or type(v) is not str for k, v in previous.items())
+                    or any(type(row) is not dict
+                           or any(type(row.get(k)) is not str for k in _REQUIRED)
+                           or any(k in row and type(row[k]) is not str for k in (*_OPTIONAL, "replaces"))
+                           for row in rows)):
+                return None
+            return result
         if type(result) is not dict or set(result) != {"lines"}:
             return None
         lines = result["lines"]

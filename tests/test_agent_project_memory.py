@@ -385,6 +385,22 @@ class ProjectMemoryTests(unittest.TestCase):
                 self.assertEqual(useful["id"], recall(self.project, "task", request=request)[0]["id"])
 
     @mock.patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"})
+    def test_source_context_reuses_ranking_and_checks_paths_before_hashing(self):
+        self.tracked_source()
+        old = self.candidate("previous advice")
+        current = self.candidate("updated", replaces=old["id"], source_paths=("src/queue.py",))
+        expected = agent_project_memory._recall_lines_reference(self.project, "task")
+        packet = {"selected": [current], "previous": {old["id"]: old["body"]}}
+        with mock.patch("support.native_memory.store_profile", return_value=packet) as probe, \
+                mock.patch("support.native_memory.NativeMemory.files",
+                           side_effect=AssertionError("duplicate scan")):
+            self.assertEqual(recall_lines(self.project, "task"), expected)
+            self.assertIs(probe.call_args.kwargs["evidence"], True)
+        bad = dict(current, source_files=[{"path": "../outside", "blob": "a" * 40}])
+        with mock.patch("support.native_memory.store_profile",
+                        return_value={"selected": [bad], "previous": {}}):
+            self.assertEqual(recall_lines(self.project, "task"), expected)
+
     def test_one_recall_hashes_each_source_file_once(self) -> None:
         files = tuple(f"src/f{number}.py" for number in range(4))
         for path in files:

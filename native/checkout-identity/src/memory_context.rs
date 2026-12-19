@@ -13,7 +13,9 @@ impl MemoryContext {
     pub(crate) fn evaluate(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
         let render = object.contains_key("render");
-        if object.len() != 6 + usize::from(render)
+        let evidence = object.contains_key("evidence");
+        if object.len() != 6 + usize::from(render) + usize::from(evidence)
+            || (evidence && (!render || !object.get("evidence")?.as_bool()?))
             || (render && !object.get("render")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
         {
@@ -26,6 +28,49 @@ impl MemoryContext {
             object.get("context")?.as_str()?,
             records,
         )?;
+        if evidence
+            && indices.iter().any(|&i| {
+                records[i]
+                    .get("source_files")
+                    .and_then(Value::as_array)
+                    .is_some_and(|files| !files.is_empty())
+            })
+        {
+            // Only the caller can check workspace state. Reuse this ranking
+            // and send the predecessor bodies needed for the bounded renderer.
+            let limits = object.get("limits")?.as_object()?;
+            if limits.len() != 3 || Self::limit(limits.get("previous")?, 1_000_000)? == 0 {
+                return None;
+            }
+            Self::limit(limits.get("items")?, 256)?;
+            Self::limit(limits.get("chars")?, 1_000_000)?;
+            let by_id = records
+                .iter()
+                .map(|row| Some((row["id"].as_str()?, row)))
+                .collect::<Option<HashMap<_, _>>>()?;
+            let mut previous = Map::new();
+            let mut selected = Vec::new();
+            for index in indices {
+                let row = records.get(index)?;
+                if let Some(id) = row.get("replaces").and_then(Value::as_str) {
+                    if let Some(old) = by_id.get(id) {
+                        previous.insert(id.to_owned(), old.get("body")?.clone());
+                    }
+                }
+                let mut fields = Map::new();
+                for key in REQUIRED
+                    .into_iter()
+                    .chain(OPTIONAL)
+                    .chain(["replaces", "source_files"])
+                {
+                    if let Some(value) = row.get(key) {
+                        fields.insert(key.to_owned(), value.clone());
+                    }
+                }
+                selected.push(fields);
+            }
+            return Some(json!({"selected":selected,"previous":previous}));
+        }
         let projected = Self::project(records, &indices, object.get("limits")?)?;
         if render {
             let lines: Vec<_> = projected
