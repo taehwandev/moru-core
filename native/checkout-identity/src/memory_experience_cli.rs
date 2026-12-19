@@ -182,10 +182,8 @@ impl ExperienceCli {
         {
             return None;
         }
-        let mut input = json!({"today": payload.get("today")?});
-        input["records"] = payload.get_mut("records")?.take();
-        let mut prepared = ExperienceRecords::evaluate(&input)?;
-        payload["records"] = prepared.get_mut("records")?.take();
+        let today = payload.get("today")?.as_str()?.to_owned();
+        ExperienceRecords::prepare_rows(payload.get_mut("records")?.as_array_mut()?, &today)?;
         ExperienceMetrics::recall(&payload)
     }
 

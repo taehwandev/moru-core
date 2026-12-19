@@ -14,17 +14,22 @@ impl ExperienceRecords {
             return None;
         }
         let today = fields.get("today")?.as_str()?;
-        let records: Vec<_> = fields
-            .get("records")?
-            .as_array()?
-            .iter()
-            .map(|item| Self::prepare(item, today))
-            .collect::<Option<_>>()?;
-        Some(json!({"records": records}))
+        let mut records = fields.get("records")?.as_array()?.clone();
+        Self::prepare_rows(&mut records, today)?;
+        let mut result = json!({});
+        result["records"] = Value::Array(records);
+        Some(result)
     }
 
-    fn prepare(item: &Value, today: &str) -> Option<Value> {
-        let mut record = item.as_object()?.clone();
+    pub(super) fn prepare_rows(records: &mut [Value], today: &str) -> Option<()> {
+        for item in records {
+            Self::prepare(item, today)?;
+        }
+        Some(())
+    }
+
+    fn prepare(item: &mut Value, today: &str) -> Option<()> {
+        let record = item.as_object_mut()?;
         // Ordered removal keeps the original field order used when rendering.
         let days = match record.shift_remove("review_in_days") {
             Some(days) => days.as_i64()?,
@@ -39,9 +44,8 @@ impl ExperienceRecords {
             format!("{today}T00:00:00+00:00").into(),
         );
         record.insert("review_on".into(), review_on.into());
-        let mut prepared = Value::Object(record);
-        let digest = MemoryJson::digest(&prepared)?;
-        prepared["digest"] = digest.into();
-        Some(prepared)
+        let digest = MemoryJson::digest(item)?;
+        item["digest"] = digest.into();
+        Some(())
     }
 }
