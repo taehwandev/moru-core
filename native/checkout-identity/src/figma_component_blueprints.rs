@@ -171,6 +171,19 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     };
     let dedup: HashMap<&str, &Value> = match &input["asset_dedup_by_id"] {
         Value::Null => HashMap::new(),
+        Value::Array(pairs) => {
+            let mut by_id = HashMap::new();
+            for pair in pairs {
+                let [id, key] = pair.as_array()?.as_slice() else {
+                    return None;
+                };
+                if PythonJson::truthy(id) && PythonJson::truthy(key) {
+                    key.as_str()?;
+                    by_id.insert(id.as_str()?, key);
+                }
+            }
+            by_id
+        }
         value => value
             .as_object()?
             .iter()

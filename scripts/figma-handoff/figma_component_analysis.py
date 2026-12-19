@@ -225,6 +225,8 @@ class ComponentAnalysis:
         asset_dedup_by_id: dict[str, str] | None = None,
         max_nodes: int = 80,
         included_node_ids: set[str] | None = None,
+        *,
+        asset_candidates: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         if (
             _probe is not None
@@ -244,7 +246,10 @@ class ComponentAnalysis:
                 {
                     "documents": node_documents,
                     "components": components,
-                    "asset_dedup_by_id": asset_dedup_by_id,
+                    "asset_dedup_by_id": (
+                        [[row.get("id"), row.get("dedupKey")] for row in asset_candidates]
+                        if asset_candidates is not None and asset_dedup_by_id is None else asset_dedup_by_id
+                    ),
                     "max_nodes": max_nodes,
                     "included": None if included_node_ids is None else list(included_node_ids),
                 },
@@ -258,6 +263,10 @@ class ComponentAnalysis:
                 else:
                     if type(rows) is list and all(type(row) is dict for row in rows):
                         return rows
+        if asset_candidates is not None and asset_dedup_by_id is None:
+            asset_dedup_by_id = {
+                row["id"]: row["dedupKey"] for row in asset_candidates if row.get("id") and row.get("dedupKey")
+            }
         return _summarize_component_blueprints(
             node_documents, components, asset_dedup_by_id, max_nodes, included_node_ids
         )

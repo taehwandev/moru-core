@@ -340,9 +340,6 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
                         [{"fromNodeId": "2-2", "toNodeId": "2:1", "toName": "Screen"}]]
             if kind == "component-labels":
                 return [["10:1", "Card"]]
-            if kind == "blueprint-asset-keys":
-                self.assertEqual([row["id"] for row in payload], ["2:4"])
-                return [["2:4", payload[0]["dedupKey"]]]
             if kind == "referenced-style-order":
                 return [0]
             self.fail(f"unexpected projection: {kind}")
@@ -355,7 +352,7 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         self.assertEqual(projected, reference)
         self.assertEqual(seen, [
             "screen-rows", "summary-index", "prototype-links",
-            "component-labels", "blueprint-asset-keys", "referenced-style-order",
+            "component-labels", "referenced-style-order",
         ])
 
     def test_flow_links_recover_invalid_sections_independently(self):

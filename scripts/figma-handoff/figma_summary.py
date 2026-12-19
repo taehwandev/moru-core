@@ -54,7 +54,6 @@ def build_summary(
         node_documents,
         component_labels,
     )
-    asset_keys = _blueprint_asset_keys(asset_candidates)
     summary = {
         "schemaVersion": 4,
         "meta": {
@@ -75,7 +74,7 @@ def build_summary(
         "componentBlueprints": ComponentAnalysis.summarize_component_blueprints(
             node_documents,
             components,
-            asset_keys,
+            asset_candidates=asset_candidates,
             included_node_ids=rendered_node_ids,
         ),
     }
@@ -275,13 +274,6 @@ def _component_labels(components):
     if _string_pairs(pairs) and len(pairs) == len(components):
         return dict(pairs)
     return {row["componentId"]: row.get("componentSetName") or row.get("name") or "" for row in components}
-
-
-def _blueprint_asset_keys(assets):
-    pairs = bundle_projection("blueprint-asset-keys", assets, __file__)
-    if _string_pairs(pairs) and len(pairs) <= len(assets):
-        return dict(pairs)
-    return {row["id"]: row["dedupKey"] for row in assets if row.get("id") and row.get("dedupKey")}
 
 
 def _string_pairs(rows):

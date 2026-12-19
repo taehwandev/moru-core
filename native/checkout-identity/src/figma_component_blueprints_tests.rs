@@ -27,6 +27,18 @@ fn component_blueprints_pick_richest_representative_stop_at_nested_and_order() {
         "included": null
     });
     let result = summarize(&input.to_string()).unwrap();
+    let mut projected = input.clone();
+    projected["asset_dedup_by_id"] = json!([
+        ["3:2", "old"],
+        [null, "unused"],
+        ["3:2", "asset:icon"],
+        ["3:2", ""]
+    ]);
+    assert_eq!(summarize(&projected.to_string()), Some(result.clone()));
+    for invalid in [json!([["3:2"]]), json!([[true, "id"]]), json!([["3:2", 7]])] {
+        projected["asset_dedup_by_id"] = invalid;
+        assert!(summarize(&projected.to_string()).is_none());
+    }
     let rows: Value = serde_json::from_str(result["rows_json"].as_str().unwrap()).unwrap();
     assert_eq!(rows.as_array().unwrap().len(), 2);
     assert_eq!(rows[0]["componentId"], "10:1");

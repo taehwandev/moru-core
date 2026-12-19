@@ -54,6 +54,23 @@ class ComponentBlueprintTests(unittest.TestCase):
             }
         ]
 
+    def test_asset_key_pairs_share_blueprint_request_and_keep_last_valid_key(self):
+        candidates = [{"id": "3:2", "dedupKey": "old", "fills": ["private"]}, {},
+                      {"id": "3:2", "dedupKey": "asset:icon"}, {"id": "3:2", "dedupKey": ""}]
+        build = comp.ComponentAnalysis.summarize_component_blueprints
+        with patch.object(comp, "_probe", return_value=None) as probe:
+            expected = build(self.documents, self.components, {"3:2": "asset:icon"})
+            probe.reset_mock()
+            self.assertEqual(build(self.documents, self.components, asset_candidates=candidates), expected)
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[1]["asset_dedup_by_id"],
+                             [["3:2", "old"], [None, None], ["3:2", "asset:icon"], ["3:2", ""]])
+            probe.return_value = {"rows_json": json.dumps(expected)}
+            with patch.object(comp, "_summarize_component_blueprints", side_effect=AssertionError("fallback")):
+                self.assertEqual(build(self.documents, self.components, asset_candidates=candidates), expected)
+            probe.return_value = {"rows_json": "[false]"}
+            self.assertEqual(build(self.documents, self.components, asset_candidates=candidates), expected)
+
     def test_reference_blueprints_preserve_representative_order_limits_and_filter(self) -> None:
         with patch.object(comp, "_probe", return_value=None):
             rows = comp.ComponentAnalysis.summarize_component_blueprints(
