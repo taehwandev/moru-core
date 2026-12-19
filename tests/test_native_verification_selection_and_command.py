@@ -136,21 +136,32 @@ class NativeVerificationHookReceiptTests(unittest.TestCase):
                 probe.return_value = {"valid": False, "count": 0, "passed": False}
                 self.assertEqual((0, False), hook_mod._native_read_receipt(receipt, "test_*.py", observed))
 
-            verdict_reply = {
-                "success": True,
-                "result": "exit=0; tests=1; passed=1; skip_events=0; elapsed=0.100s; inputs_unchanged=True",
-                "execution_json": '{"schema_version":1}',
-                "failure_signature_input": "verify exit=0; tests=1; inputs_unchanged=True",
-            }
-            with patch.object(NativeProbe, "available", return_value=True), \
-                    patch.object(NativeProbe, "request", return_value=verdict_reply) as probe:
-                out = hook_mod._evaluate_execution_verdict({"schema_version": 1}, 0, 1, True, True, 0.1, observed)
-                self.assertEqual((True, verdict_reply["result"], '{"schema_version":1}', verdict_reply["failure_signature_input"]), out)
-                self.assertEqual("evaluate_execution", probe.call_args.args[2]["mode"])
-                probe.return_value = None
-                fallback = hook_mod._evaluate_execution_verdict({"schema_version": 1}, 0, 1, True, True, 0.1, observed)
-                self.assertTrue(fallback[0])
-                self.assertIn("inputs_unchanged=True", fallback[1])
+            binding = {"schema_version": 1, "id": "current", "snapshot": {"project": "local"}}
+            evaluate = hook_mod._evaluate_execution_verdict
+            with patch.object(NativeProbe, "available", return_value=False):
+                expected = evaluate(binding, 0, 1, True, True, 0.1, observed)
+            execution = json.loads(expected[2])
+            verdict = dict(success=True, result=expected[1], execution_json=json.dumps(execution, sort_keys=True),
+                           failure_signature_input=expected[3], fields=expected[4])
+            with patch.object(NativeProbe, "available", return_value=True), patch.object(
+                NativeProbe, "request", return_value=verdict
+            ) as probe:
+                out = evaluate(binding, 0, 1, True, True, 0.1, observed)
+                self.assertEqual(verdict["execution_json"], out[2])
+                self.assertIs(verdict["fields"], out[4])
+                self.assertTrue(probe.call_args.args[2]["include_fields"])
+                for changed in ({"id": "foreign"}, {"tests_run": True}, {"snapshot": {}}, {"passed_ids": []}):
+                    probe.return_value = dict(verdict, execution_json=json.dumps(dict(execution, **changed)))
+                    self.assertEqual(expected, evaluate(binding, 0, 1, True, True, 0.1, observed))
+                for invalid in (None, dict(verdict, fields={}), dict(verdict, execution_json="{"),
+                                {k: v for k, v in verdict.items() if k != "fields"}):
+                    probe.return_value = invalid
+                    self.assertEqual(expected, evaluate(binding, 0, 1, True, True, 0.1, observed))
+                probe.return_value = verdict
+                for args in ((1, 1, True, True), (0, 0, True, True), (0, 1, False, True), (0, 1, True, False)):
+                    out = evaluate(binding, *args, 0.1, observed)
+                    self.assertFalse(out[0])
+                    self.assertEqual({}, out[4])
 
 
 if __name__ == "__main__":

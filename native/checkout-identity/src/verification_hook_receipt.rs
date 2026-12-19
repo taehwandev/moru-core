@@ -138,12 +138,24 @@ fn evaluate_execution(obj: &Map<String, Value>) -> Option<Value> {
     let execution_json = serde_json::to_string(&Value::Object(execution)).ok()?;
     let failure_sig_input =
         format!("verify exit={code}; tests={count}; inputs_unchanged={stable_py}");
-    Some(json!({
+    let mut reply = json!({
         "success": success,
         "result": result,
         "execution_json": execution_json,
         "failure_signature_input": failure_sig_input,
-    }))
+    });
+    if success && obj.get("include_fields") == Some(&Value::Bool(true)) {
+        let skipped = observed.get("skip_events").map_or(Some(0), Value::as_u64)?;
+        let passed_count = match observed.get("passed_count") {
+            Some(value) => value.as_u64()?,
+            None => count.checked_sub(skipped)?,
+        };
+        reply["fields"] = json!({
+            "executed": count.to_string(), "passed": passed_count.to_string(),
+            "failed": "0", "skipped": skipped.to_string(), "exit_code": code.to_string()
+        });
+    }
+    Some(reply)
 }
 
 fn bounded_ids(value: Option<&Value>) -> Value {

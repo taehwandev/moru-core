@@ -83,19 +83,12 @@ def _verify_selection(args, path, preflight, command):
     code, count, passed = execute_unittest(command, args.project, args.verify_timeout, observed=observed)
     after = _snapshot(preflight, candidate)
     stable = before["reuse_snapshot"] == after["reuse_snapshot"]
-    success, result, execution_json, failure_sig_input = _evaluate_execution_verdict(
+    success, result, execution_json, failure_sig_input, fields = _evaluate_execution_verdict(
         binding, code, count, passed, stable, monotonic() - started, observed,
     )
     after["fields"]["result"] = result
     after["fields"]["execution"] = execution_json
-    if success:
-        # `result` carries `passed=N`, which the tests gate validator reads as a partial structured record.
-        # Give it the whole record so it judges these fields.
-        skipped = observed.get("skip_events", 0)
-        after["fields"].update(
-            executed=str(count), passed=str(observed.get("passed_count", count - skipped)),
-            failed="0", skipped=str(skipped), exit_code=str(code),
-        )
+    after["fields"].update(fields)
     after["status"] = "SUCCESS" if success else "FAIL"
     if not success:
         after.pop("reuse_snapshot", None)
@@ -191,27 +184,6 @@ def unittest_command(args, *, native_discovery: bool = True) -> list[str]:
 
 
 def _evaluate_execution_verdict(binding, code, count, passed, stable, elapsed, observed):
-    if NativeProbe.available():
-        native = NativeProbe.request("--completion-probe", "verification-hook-receipt-eval", {
-            "mode": "evaluate_execution",
-            "binding": binding,
-            "exit_code": code,
-            "count": count,
-            "passed": passed,
-            "stable": stable,
-            "elapsed": elapsed,
-            "observed": observed,
-        })
-        if (isinstance(native, dict)
-                and set(native) == {"success", "result", "execution_json", "failure_signature_input"}
-                and type(native["success"]) is bool
-                and all(isinstance(native[k], str) for k in ("result", "execution_json", "failure_signature_input"))):
-            return (
-                native["success"],
-                native["result"],
-                native["execution_json"],
-                native["failure_signature_input"],
-            )
     success = code == 0 and passed and count > 0 and stable
     counts = "".join(
         f"; {label}={observed[key]}"
@@ -233,8 +205,46 @@ def _evaluate_execution_verdict(binding, code, count, passed, stable, elapsed, o
     for key in ("passed_count", "skip_events"):
         if key in observed:
             execution[key] = observed[key]
+    signature = f"verify exit={code}; tests={count}; inputs_unchanged={stable}"
+    if NativeProbe.available():
+        native = NativeProbe.request("--completion-probe", "verification-hook-receipt-eval", {
+            "mode": "evaluate_execution", "include_fields": True, "binding": binding,
+            "exit_code": code, "count": count, "passed": passed, "stable": stable,
+            "elapsed": elapsed, "observed": observed,
+        })
+        if _bound_verdict(native, execution, success, result, signature):
+            fields = native.get("fields", {})
+            if not success or _valid_test_counts(fields, count, observed):
+                return success, result, native["execution_json"], signature, fields
     execution_json = json.dumps(execution, ensure_ascii=False, separators=(",", ":"))
-    return success, result, execution_json, f"verify exit={code}; tests={count}; inputs_unchanged={stable}"
+    fields = {}
+    if success:
+        skipped = observed.get("skip_events", 0)
+        fields = dict(executed=str(count), passed=str(observed.get("passed_count", count - skipped)),
+                      failed="0", skipped=str(skipped), exit_code=str(code))
+    return success, result, execution_json, signature, fields
+
+
+def _bound_verdict(native, execution, success, result, signature):
+    keys = {"success", "result", "execution_json", "failure_signature_input"}
+    if success:
+        keys.add("fields")
+    if (type(native) is not dict or set(native) != keys or native["success"] is not success
+            or native["result"] != result or native["failure_signature_input"] != signature
+            or type(native["execution_json"]) is not str):
+        return False
+    try:
+        returned = json.loads(native["execution_json"])
+        return json.dumps(returned, sort_keys=True) == json.dumps(execution, sort_keys=True)
+    except (ValueError, RecursionError):
+        return False
+
+
+def _valid_test_counts(fields, count, observed):
+    skipped = observed.get("skip_events", 0)
+    return (type(fields) is dict and len(fields) == 5 and fields.get("executed") == str(count)
+            and fields.get("passed") == str(observed.get("passed_count", count - skipped))
+            and fields.get("skipped") == str(skipped) and fields.get("failed") == fields.get("exit_code") == "0")
 
 
 def _native_read_receipt(receipt: Path, pattern: str, observed: dict | None) -> tuple[int, bool] | None:
