@@ -24,6 +24,14 @@ pub(super) fn utc(raw: &str) -> Option<String> {
             expanded.as_str()
         }
         bytes
+            if bytes.len() >= 13
+                && bytes[..13].is_ascii()
+                && matches!(bytes.get(13), None | Some(b'Z' | b'+' | b'-')) =>
+        {
+            expanded = format!("{}:00:00{}", &text[..13], &text[13..]);
+            expanded.as_str()
+        }
+        bytes
             if bytes.len() >= 16
                 && bytes[..16].is_ascii()
                 && matches!(bytes.get(16), None | Some(b'Z' | b'+' | b'-')) =>
@@ -62,6 +70,10 @@ pub(super) fn utc(raw: &str) -> Option<String> {
         &fraction[digits..]
     } else {
         tail
+    };
+    let suffix = match suffix {
+        [zone @ .., b':', b'0'..=b'5', b'0'..=b'9'] if zone.len() == 6 => zone,
+        _ => suffix,
     };
     match suffix {
         b"" | b"Z" => {}
@@ -102,12 +114,21 @@ mod tests {
     fn reduced_precision_preserves_calendar_boundaries() {
         for (raw, expected) in [
             ("2024-02-29", "2024-02-29T00:00:00+00:00"),
+            ("2024-01-01T00+00:00:01", "2023-12-31T23:59:59+00:00"),
+            ("2024-02-29 23-01:15", "2024-03-01T00:15:00+00:00"),
+            ("2024-01-01T09Z", "2024-01-01T09:00:00+00:00"),
             ("2024-03-01T00:15+01:00", "2024-02-29T23:15:00+00:00"),
             (" 2024-12-31 23:59Z ", "2024-12-31T23:59:00+00:00"),
         ] {
             assert_eq!(utc(raw).as_deref(), Some(expected));
         }
-        for invalid in ["2025-02-29", "2024-03-01T24:00", "2024-01-01T12:00+08:60"] {
+        for invalid in [
+            "2025-02-29",
+            "2024-03-01T24:00",
+            "2024-01-01T12:00+08:60",
+            "2024-01-01T25",
+            "2024-01-01T12+00:00:60",
+        ] {
             assert_eq!(utc(invalid), None);
         }
     }
