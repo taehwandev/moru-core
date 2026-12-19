@@ -12,6 +12,14 @@ the final report. Keep work completable with the currently available runtime.
 
 ## Roles And Reasons
 
+For a consequential design or owner decision needing competing opinions, use
+`agent_sub_run.py discuss --for <inbox-id> --question "..." --runtime codex --runtime claude`.
+The helper runs independent answers, peer reviews and a single synthesis in
+sequence, with two or three distinct standard runtimes and at most seven
+read-only sub runs. It retains the result under `.moru/hq/discussions/`.
+Use the synthesis for the lead's final report. Inspect failed or interrupted
+records before retrying; the request ID prevents duplicate dispatch.
+
 A persona defines its purpose, trigger, allowed scope, output, and stop condition.
 The lead may perform every role in the same session. A role name grants no tools
 or authority and is never assigned permanently to one provider or model.

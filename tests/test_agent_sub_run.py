@@ -27,6 +27,41 @@ class SubRunTests(unittest.TestCase):
         self.project = Path(temp.name).resolve()
         self.hq = self.project / ".moru" / "hq"
 
+    def test_discussion_independence_order_and_failed_participant(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                item = f"discussion-{failed}"
+                sub._write_atomic(self.hq / "lead-inbox" / f"{item}.json", {"id": item})
+                calls = []
+
+                def dispatch(project, runtime, prompt, **kwargs):
+                    self.assertEqual("readonly", kwargs["isolation"])
+                    self.assertFalse(kwargs["madang_ticket"])
+                    self.assertEqual(item if "stage: synthesis" in prompt else None, kwargs["inbox_id"])
+                    calls.append((runtime, prompt))
+                    return {"reqId": str(len(calls))}
+
+                def status(project, req):
+                    return {"state": "failed" if failed and req == "3" else "done", "summary": f"answer-{req}"}
+
+                with patch.object(sub, "request_sub_run", side_effect=dispatch), patch.object(sub, "request_status", side_effect=status):
+                    result = sub.discuss(self.project, item, "Which design?", ["codex", "claude", "agy"])
+                self.assertEqual(6 if failed else 7, len(calls))
+                for _, prompt in calls[:3]:
+                    self.assertIn("independent answer", prompt)
+                    self.assertNotIn("answer-1", prompt)
+                for _, prompt in calls[3:-1]:
+                    self.assertIn("peer review", prompt)
+                    self.assertIn("answer-1", prompt)
+                    self.assertIn("answer-2", prompt)
+                self.assertIn("synthesis", calls[-1][1])
+                self.assertIn("answer-4", calls[-1][1])
+                stored = json.loads(Path(result["resultFile"]).read_text())
+                self.assertEqual(result["synthesis"], stored["synthesis"])
+                self.assertEqual("" if failed else "answer-3", stored["answers"]["agy"])
+                with self.assertRaises(FileExistsError):
+                    sub.discuss(self.project, item, "Which design?", ["codex", "claude"])
+
     def test_madang_ticket_start_overrides(self):
         for flag, expected in (([], None), (["--madang-ticket"], True), (["--no-madang-ticket"], False)):
             with self.subTest(flag=flag), patch.object(sys, "stdin", io.StringIO("Work")), redirect_stdout(io.StringIO()):
