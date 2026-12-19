@@ -117,25 +117,9 @@ pub(crate) fn report(
     };
     let threads = codex_threads(database_rows("codex", codex, ids("session_id"))?)?;
     let events = spill_events(database_rows("spill", spill, ids("spill_run_id"))?)?;
-    for run in &mut runs {
-        run["session_bound"] =
-            json!(!run["runtime"].as_str()?.is_empty() && !run["session_id"].as_str()?.is_empty());
-    }
-    let mut rows = TrendBinding::rows(&runs, month, &threads, |id| {
+    let rows = TrendBinding::rows(&runs, month, &threads, true, |id| {
         Some(events.get(id).map(Vec::as_slice).unwrap_or_default())
     })?;
-    for row in rows.iter_mut() {
-        let fields = row.as_object_mut()?;
-        for key in [
-            "runtime_session",
-            "session_id",
-            "spill_run_id",
-            "work_id",
-            "run_id",
-        ] {
-            fields.remove(key);
-        }
-    }
     let mut request = json!({"month": month, "project_count": projects.len()});
     request["runs"] = Value::Array(rows);
     StatusTrends::report(&request)

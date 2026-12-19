@@ -41,9 +41,29 @@ impl<'a> Run<'a> {
         effort: &str,
         metrics: Value,
         single_month: bool,
+        report_only: bool,
     ) -> Option<Value> {
         let period = period_bucket(self.start, single_month)?;
-        let mut fields = self.fields.clone();
+        let mut fields = if report_only {
+            let mut fields = Map::new();
+            for key in [
+                "runtime",
+                "route",
+                "state",
+                "same_work_mode",
+                "required_docs_count",
+                "reused_gate_count",
+            ] {
+                fields.insert(key.into(), self.fields.get(key)?.clone());
+            }
+            fields.insert(
+                "session_bound".into(),
+                Value::Bool(!self.runtime.is_empty() && !self.session.is_empty()),
+            );
+            fields
+        } else {
+            self.fields.clone()
+        };
         fields.insert("model".into(), json!(model));
         fields.insert("reasoning_effort".into(), json!(effort));
         fields.insert("period_bucket".into(), json!(period));
@@ -86,6 +106,7 @@ impl TrendBinding {
             request.get("runs")?.as_array()?,
             month,
             threads,
+            false,
             |id| match events.get(id) {
                 Some(value) => Some(value.as_array()?.as_slice()),
                 None => Some(&[]),
@@ -100,6 +121,7 @@ impl TrendBinding {
         source: &[Value],
         month: &str,
         threads: &Map<String, Value>,
+        report_only: bool,
         events: impl Fn(&str) -> Option<&'a [Value]>,
     ) -> Option<Vec<Value>> {
         let mut indices = HashMap::new();
@@ -151,7 +173,7 @@ impl TrendBinding {
                     .into_iter()
                     .find(|s| !s.is_empty())
                     .unwrap_or("unknown");
-                bound.push(run.output(model, effort, metrics, !month.is_empty())?);
+                bound.push(run.output(model, effort, metrics, !month.is_empty(), report_only)?);
             }
         }
         for run in unbound
@@ -170,7 +192,7 @@ impl TrendBinding {
             } else {
                 run.effort
             };
-            bound.push(run.output(model, effort, metrics, !month.is_empty())?);
+            bound.push(run.output(model, effort, metrics, !month.is_empty(), report_only)?);
         }
         Some(bound)
     }
@@ -194,6 +216,24 @@ mod tests {
     }
 
     #[test]
+    fn report_projection_keeps_coverage_without_identifiers() {
+        let mut runs = vec![
+            json!({"started_at":"2026-10-01","runtime":"codex","session_id":"private",
+            "spill_run_id":"private","work_id":"private","stamped_model":"","stamped_effort":"",
+            "route":"fix","state":"completed","same_work_mode":"fresh","required_docs_count":2,"reused_gate_count":1}),
+        ];
+        let project =
+            |runs: &[Value]| TrendBinding::rows(runs, "", &Map::new(), true, |_| Some(&[]));
+        let result = project(&runs).unwrap();
+        assert_eq!(result[0]["session_bound"], true);
+        assert!(!result[0].to_string().contains("private"));
+        runs[0]["session_id"] = json!("");
+        assert_eq!(project(&runs).unwrap()[0]["session_bound"], false);
+        runs[0].as_object_mut().unwrap().remove("route");
+        assert!(project(&runs).is_none());
+    }
+
+    #[test]
     fn absent_events_keep_the_thread_model_and_malformed_events_decline() {
         let mut request = json!({
             "runs": [{"started_at": "2026-10-01", "runtime": "codex", "session_id": "s",
@@ -202,6 +242,7 @@ mod tests {
         });
         let result = TrendBinding::bind(&request).unwrap();
         assert_eq!(result["runs"][0]["model"], "thread");
+        assert_eq!(result["runs"][0]["session_id"], "s");
         assert_eq!(result["runs"][0]["turns"], 0);
         request["spill_events"]["k"] = json!(false);
         assert!(TrendBinding::bind(&request).is_none());

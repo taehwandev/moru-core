@@ -227,6 +227,7 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
         base = ROOT.resolve()
         matched = {
             "runtime": "codex", "session_id": "private", "route": "task", "state": "completed",
+            "work_id": "private-work", "run_id": "private-run", "spill_run_id": "private-spill",
             "turns": 2, "weighted_tokens": 42, "reasoning_tokens": 3, "required_docs_count": 4,
             "reused_gate_count": 1, "model": "sample", "same_work_mode": "fresh",
             "period_bucket": "2026-10-W1", "reasoning_effort": "high",
