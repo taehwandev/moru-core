@@ -256,6 +256,15 @@ class GrokStatuslineTests(unittest.TestCase):
         self.assertIsNone(grok_plan_usage.fetch_plan_usage(binary=str(fake)))
 
 
+    def test_local_marker_rounds_after_expiry_check(self):
+        import grok_hook_state as state
+
+        for at, second in ((59.9999998, 60), (59.9999992, 59)):
+            state.record_rate_limit("local", "rate_limit", at)
+            expected = "limit hit " + grok_statusline.datetime.fromtimestamp(second).strftime("%H:%M")
+            self.assertEqual(expected, grok_statusline.limit_segment(now=61))
+            self.assertEqual("", grok_statusline.limit_segment(now=86460))
+
     def test_limit_marker_shows_until_cleared(self):
         import grok_hook_state as state
 

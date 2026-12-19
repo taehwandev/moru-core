@@ -1,5 +1,5 @@
 //! One-shot statusline adapter. Owner: input/selection/output; no policy reads.
-//! Imports: std, bounded local usage reader via AtomicSibling, pure Renderer, Chain.
+//! Imports: std, bounded local usage reader via AtomicSibling, OverheadClock, pure Renderer, Chain.
 //! Callers/tests: launcher, native statusline.
 use crate::atomic_sibling::AtomicSibling;
 use crate::statusline::{GrokStatusline, Renderer};
@@ -135,12 +135,13 @@ impl StatuslineProcess {
         if now - at > 86400.0 {
             return Some(String::new());
         }
-        // Python rounds to microseconds before local time conversion. Defer
-        // timestamps close enough to carry into the next second.
-        if !(0.0..253402300800.0).contains(&at) || at.fract() >= 0.999999 {
+        // Expiry uses the original instant. Display rounds before converting
+        // to local time, so a carry can also cross a DST transition.
+        let rounded = crate::overhead_clock::OverheadClock::rounded_seconds(at)?;
+        if !(0..253402300800).contains(&rounded) {
             return None;
         }
-        let seconds = at as libc::time_t;
+        let seconds = libc::time_t::try_from(rounded).ok()?;
         let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
         // SAFETY: both pointers are valid for the call and a successful
         // localtime_r initializes the supplied tm, including local DST.
@@ -150,6 +151,9 @@ impl StatuslineProcess {
             }
             local.assume_init()
         };
+        if !(1..=9999).contains(&(local.tm_year + 1900)) {
+            return None;
+        }
         let text = format!("limit hit {:02}:{:02}", local.tm_hour, local.tm_min);
         Some(if color {
             format!("\x1b[33m{text}\x1b[0m")
@@ -430,6 +434,18 @@ mod encoding_tests {
         }
         assert!(!StatuslineProcess::encoding_supported("printf x", utf8));
         assert!(StatuslineProcess::encoding_supported("", utf8));
+    }
+
+    #[test]
+    fn local_marker_rounds_after_expiry_check() {
+        let render = |raw| StatuslineProcess::grok_limit(raw, 61.0, false);
+        assert_eq!(render(r#"{"at":59.9999998}"#), render(r#"{"at":60}"#));
+        assert_eq!(render(r#"{"at":59.9999992}"#), render(r#"{"at":59}"#));
+        assert_eq!(
+            StatuslineProcess::grok_limit(r#"{"at":59.9999998}"#, 86460.0, false).as_deref(),
+            Some("")
+        );
+        assert!(render(r#"{"at":253402300800}"#).is_none());
     }
 
     #[test]

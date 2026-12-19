@@ -55,6 +55,10 @@ impl OverheadClock {
     }
 
     pub(crate) fn utc_seconds(timestamp: f64) -> Option<String> {
+        Self::utc_iso(Self::rounded_seconds(timestamp)?.checked_mul(1_000_000)?)
+    }
+
+    pub(crate) fn rounded_seconds(timestamp: f64) -> Option<i64> {
         if !timestamp.is_finite() {
             return None;
         }
@@ -62,8 +66,7 @@ impl OverheadClock {
         // CPython rounds the signed fraction to microseconds before
         // normalizing it into the previous or next second.
         let micros = ((timestamp - whole) * 1_000_000.0).round_ties_even() as i64;
-        let seconds = (whole as i64).checked_add(micros.div_euclid(1_000_000))?;
-        Self::utc_iso(seconds.checked_mul(1_000_000)?)
+        (whole as i64).checked_add(micros.div_euclid(1_000_000))
     }
     fn at(
         now: String,
