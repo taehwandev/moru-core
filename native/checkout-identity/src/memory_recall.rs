@@ -92,25 +92,20 @@ impl MemoryRecall {
             if let (Some(parts), Some(query)) = (parts, &query) {
                 scores.insert(id, MemoryTerms::score(&parts.join(" "), query));
             }
-            eligible.push((index, id, record_scope, review));
+            eligible.push((index, id, record_scope != scope, review, 0));
         }
-        if listing {
-            eligible.sort_by_key(|(_, id, record_scope, review)| {
-                (*record_scope != scope, *review, *id)
+        if !listing {
+            // Resolve the final score once per row after all duplicate ids
+            // have overwritten earlier scores, before sorting the survivors.
+            eligible.retain_mut(|(_, id, _, _, score)| {
+                *score = scores[*id];
+                *score > 0
             });
-            return Some(eligible.into_iter().map(|(index, _, _, _)| index).collect());
         }
-        // Duplicate ids intentionally share the final dictionary score.
-        eligible.retain(|(_, id, _, _)| scores[id] > 0);
-        eligible.sort_by_key(|(_, id, record_scope, review)| {
-            (
-                std::cmp::Reverse(scores[id]),
-                *record_scope != scope,
-                *review,
-                *id,
-            )
+        eligible.sort_by_key(|(_, id, general, review, score)| {
+            (std::cmp::Reverse(*score), *general, *review, *id)
         });
-        Some(eligible.into_iter().map(|(index, _, _, _)| index).collect())
+        Some(eligible.into_iter().map(|row| row.0).collect())
     }
 }
 

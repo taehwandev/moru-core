@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn module_bonus_is_symmetric_and_counted_once_per_identifier() {
+    for (body, query, expected) in [
+        ("RetryQueue", "RetryQueue", 9),
+        ("retryqueue", "RetryQueue", 9),
+        ("RetryQueue", "retryqueue", 9),
+        ("RetryQueue", "retry", 0),
+        ("retry_queue", "retry_queue", 10),
+        ("RetryQueue retry_queue", "RetryQueue retry_queue", 19),
+    ] {
+        assert_eq!(
+            MemoryTerms::score(body, &MemoryTerms::terms(query)),
+            expected
+        );
+    }
+}
+
+#[test]
 fn path_stems_preserve_the_builder_leading_dot_suffix_profile() {
     let (_, _, modules) = MemoryTerms::terms("src/.hidden src/..x src/...x src/.a.b");
     for name in [

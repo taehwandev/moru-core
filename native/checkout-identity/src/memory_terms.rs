@@ -150,12 +150,17 @@ impl MemoryTerms {
                 })
             })
             .count();
-        let mut module_matches: BTreeSet<_> = modules
+        let module_matches = modules
             .iter()
             .filter(|word| query.0.contains(*word) || query.2.contains(*word))
-            .collect();
-        module_matches.extend(query.2.intersection(&words));
-        words.intersection(&query.0).count() + 12 * matches + 8 * module_matches.len()
+            .count();
+        // A query module already counted above must not receive two bonuses.
+        let word_only = query
+            .2
+            .intersection(&words)
+            .filter(|word| !modules.contains(*word))
+            .count();
+        words.intersection(&query.0).count() + 12 * matches + 8 * (module_matches + word_only)
     }
     fn word(c: char) -> bool {
         let cp = c as u32;
