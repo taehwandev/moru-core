@@ -156,12 +156,15 @@ class GoalUsageTests(unittest.TestCase):
     def test_status_cli_sorted_output_and_argument_refusals(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "rollout.jsonl"
-            rows = [start(1, "private", "goal"), usage(2, 12), usage(3, 24)]
+            rows = [start(1, "private한", "goal"), usage(2, 12), usage(3, 24),
+                    start(4, "second", "goal"), usage(5, 36, input_tokens=2**53+15)]
             path.write_text("\r".join(rows), encoding="utf-8")
             command = [sys.executable, str(SCRIPTS / "agent-os-status.py"), f"--goal-u={path}"]
             done = subprocess.run([*command, "--work-type=fix"], capture_output=True, check=True)
             expected = json.dumps(goal_usage(rows, work_type="fix"), sort_keys=True) + "\n"
             self.assertEqual(expected.encode(), done.stdout)
+            self.assertNotIn(b"private", done.stdout)
+            self.assertEqual(1.5, json.loads(done.stdout)["goal"]["usageRecordsMedian"])
             for flag in ("--long-runs", "--efficiency-trends", "--work-type=bad", "--w=fix"):
                 rejected = subprocess.run([*command, flag], capture_output=True)
                 self.assertEqual((2, b""), (rejected.returncode, rejected.stdout))
