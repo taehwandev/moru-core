@@ -161,6 +161,25 @@ class PageOutputBatchTests(unittest.TestCase):
             self.assertEqual(verify._judged_floor(items, evidence)[0]["basis"], "contradicted")
             self.assertEqual(send.call_args_list[0].args[1], "page-verify-pointer-occlusion")
 
+    def test_clear_pointer_facts_join_final_verdicts_and_observer_failure(self):
+        evidence = {"inputProbes": {"primary": {"reaches": True, "text": "private"}},
+                    "observerError": "lost"}
+        items = [{"id": "input-reaches-controls"}]
+        screen = [dict(items[0], verdict="fail", reason="judge")]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify.finalize(screen, evidence)
+        for mode, check, rows in (("finalized", verify.finalize, screen),
+                                  ("observer", verify.native_basic_round, items)):
+            with patch.object(verify.NativeProbe, "request", return_value={"rows": expected}) as send:
+                self.assertEqual(check(rows, evidence), expected)
+                send.assert_called_once()
+                payload = send.call_args.args[-1]
+                self.assertEqual(payload["mode"], mode)
+                self.assertEqual(payload["groups"], ["1", "", "", "", "", ""])
+                self.assertNotIn("private", str(payload))
+        with patch.object(verify.NativeProbe, "request", return_value=None):
+            self.assertEqual(verify.finalize(screen, evidence), expected)
+
     def test_observer_failure_rejects_pointer_success_without_probes(self):
         item = {"id": "input-reaches-controls"}
         success = {**item, "verdict": "pass", "reason": "clear"}

@@ -9,31 +9,35 @@ use std::collections::HashMap;
 
 pub(super) fn probe(payload: &Value) -> Option<Value> {
     let mode = payload.get("mode")?.as_str()?;
-    match (mode, payload.as_object()?.len()) {
-        ("floor", 4) | ("basic", 3) => {
-            // An occlusion needs a local description. Never settle a clear
-            // round when any of the six groups contains a blocked point.
-            let groups = payload.get("groups")?.as_array()?;
-            let floor = payload.get("floor")?;
-            if !groups.iter().all(Value::is_string)
-                || !floor.get("invisible_blockers")?.as_array()?.is_empty()
-            {
-                return None;
-            }
-            let hits = offline("page-verify-pointer-occlusion", &json!({"groups":groups}))?;
-            if !hits
-                .get("indices")?
-                .as_array()?
-                .iter()
-                .all(|row| row.as_array().is_some_and(Vec::is_empty))
-            {
-                return None;
-            }
-            if mode == "floor" {
-                floor_round(payload)
-            } else {
-                offline("page-verify-basic-round", floor)
-            }
+    let mut fields = payload.as_object()?.len();
+    if let Some(groups) = payload.get("groups") {
+        // An occlusion needs a local description. Never settle a clear
+        // round when any of the six groups contains a blocked point.
+        let groups = groups.as_array()?;
+        let floor = match mode {
+            "floor" | "basic" => payload.get("floor")?,
+            "finalized" | "observer" => payload,
+            _ => return None,
+        };
+        if !groups.iter().all(Value::is_string)
+            || !floor.get("invisible_blockers")?.as_array()?.is_empty()
+        {
+            return None;
+        }
+        let hits = offline("page-verify-pointer-occlusion", &json!({"groups":groups}))?;
+        if !hits
+            .get("indices")?
+            .as_array()?
+            .iter()
+            .all(|row| row.as_array().is_some_and(Vec::is_empty))
+        {
+            return None;
+        }
+        fields -= 1;
+    }
+    match (mode, fields) {
+        ("basic", 2) if payload.get("groups").is_some() => {
+            offline("page-verify-basic-round", payload.get("floor")?)
         }
         ("floor", 3) => floor_round(payload),
         ("observer", 5) => {
@@ -366,6 +370,18 @@ mod tests {
             result["summary"],
             json!({"counts":[0,1,0,1],"failing":["load","later"]})
         );
+    }
+
+    #[test]
+    fn final_settlement_rejects_occlusion_even_when_probed() {
+        let mut payload = json!({"mode":"finalized","probed":true,"groups":["1","","","","",""],
+            "rows":[{"id":"input-reaches-controls","verdict":"fail","reason":""}],"invisible_blockers":[]});
+        assert_eq!(probe(&payload).unwrap()["rows"][0]["verdict"], "pass");
+        payload["groups"][4] = json!("2");
+        assert!(probe(&payload).is_none());
+        payload["groups"][4] = json!("");
+        payload["invisible_blockers"] = json!(["conflict"]);
+        assert!(probe(&payload).is_none());
     }
 
     #[test]

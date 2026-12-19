@@ -151,7 +151,7 @@ def native_verdict_fields(results: list[dict], limit: int) -> list[dict] | None:
     return rows
 
 
-def native_finalized(results: list[dict], blockers: list[str], probed: bool) -> list[dict] | None:
+def native_finalized(results: list[dict], blockers: list[str], probed: bool, *, masks=None) -> list[dict] | None:
     """Admit only complete, ordered verdicts before restoring the original item metadata."""
     rows = native_verdict_fields(results, 4096)
     if rows is None or any(row["verdict"] not in ("pass", "fail", "unobserved") for row in rows):
@@ -181,6 +181,7 @@ def native_finalized(results: list[dict], blockers: list[str], probed: bool) -> 
             positions.append(index)
     finalized = native_rows("page-verify-output", {
         "mode": "finalized", "rows": batch, "invisible_blockers": visible, "probed": probed,
+        **({"groups": masks} if masks else {}),
     })
     if finalized is None or len(finalized) != len(batch):
         return None
@@ -302,7 +303,7 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
     last = {item["id"]: item for item in items}
     roles = _round_roles(items)
     keys = [{"id": key} for key in dict.fromkeys(roles.values())]
-    masks = _clear_pointer_masks(evidence) if not error else None
+    masks = _clear_pointer_masks(evidence)
     blockers = [] if masks else invisible_blockers(evidence)
     probed = bool(evidence.get("inputProbes"))
     if error:
@@ -314,6 +315,7 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
         visible = error[:400 - len(prefix)]
         rows = native_rows("page-verify-output", {
             "mode": "observer", "items": keys, "observer_error": visible,
+            **({"groups": masks} if masks else {}),
             "probed": probed, "invisible_blockers": _visible_blockers(blockers),
         })
         for row in rows or []:

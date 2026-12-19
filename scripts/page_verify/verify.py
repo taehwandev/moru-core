@@ -540,8 +540,9 @@ def _record_round(results: list[dict], judged: bool, seconds: float, *, include_
 def finalize(results: list[dict], evidence: dict) -> list[dict]:
     """The only two outcomes a caller sees: pass, or fail with the reason it could not be passed."""
 
-    blockers = invisible_blockers(evidence)
-    batch = native_finalized(results, blockers, bool(evidence.get("inputProbes")))
+    masks = _clear_pointer_masks(evidence) if NativeProbe.available() else None
+    blockers = [] if masks else invisible_blockers(evidence)
+    batch = native_finalized(results, blockers, bool(evidence.get("inputProbes")), masks=masks)
     if batch is not None:
         return batch
     settled = settle_input_items(results, evidence, blockers=blockers)
