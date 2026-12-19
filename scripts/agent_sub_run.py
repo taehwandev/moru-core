@@ -300,7 +300,7 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     if status.get("budgetState") == "exceeded" and usage_budget is None:
         print(f"warning: run {last} is over its usage budget; for the same goal keep this follow-up "
               "(add --budget if Moru Control refuses it)", file=sys.stderr)
-    if state not in ("done", "failed", "stopped"):
+    if state not in ("done", "failed", "stopped", "superseded"):
         raise ValueError(f"run {last} is {state}; wait for it before sending a follow-up")
     if status.get("origin") != "lead_sub":
         raise ValueError(f"run {last} is not a lead sub run")
@@ -353,7 +353,7 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
             "note": "Moru Control has not picked it up yet; `wait --for` keeps waiting for it."}
 
 
-TERMINAL_STATES = ("done", "failed", "stopped", "decision_needed")
+TERMINAL_STATES = ("done", "failed", "stopped", "superseded", "decision_needed")
 MAX_CHAIN = 20
 
 
@@ -757,7 +757,7 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
     kept = lambda reason: {"runId": run_id, "worktreeRemoved": False, "kept": reason}  # noqa: E731
     try:
         status = run_status(project, run_id)
-        if status.get("state") not in ("done", "failed", "stopped", "cancelled"):
+        if status.get("state") not in ("done", "failed", "stopped", "superseded", "cancelled"):
             return kept(f"run is {status.get('state')}")
         folder = _hq(project) / "sub-requests"
         chain = set(run_chain(project, run_id))

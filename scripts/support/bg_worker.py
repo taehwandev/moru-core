@@ -201,7 +201,7 @@ def wait(
         state = doc.get("state")
         if state == "done":
             return _with_denials(str(doc.get("reply") or doc.get("summary") or ""), doc.get("denials"))
-        if state in ("failed", "stopped"):
+        if state in ("failed", "stopped", "superseded"):
             raise ValueError(str(doc.get("summary") or f"Background worker {state}"))
         sleep(poll_seconds)
     raise ValueError(f"No answer within {int(timeout)} seconds; the background worker keeps running (run wait again).")

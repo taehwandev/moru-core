@@ -22,7 +22,7 @@ TOKEN_FILENAME = "raw-agents-grant.token"
 SESSION_CLAIM_FILENAME = "raw-agents-grant.session"
 DEFAULT_TTL_SECONDS = 4 * 3600
 MAX_TTL_SECONDS = 24 * 3600
-TERMINAL_HQ_STATES = frozenset({"done", "failed", "stopped"})
+TERMINAL_HQ_STATES = frozenset({"done", "failed", "stopped", "superseded"})
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}$")
 _GRANT_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
