@@ -1,5 +1,5 @@
 //! owner: review finding batch normalization, deterministic ID hashing, and source binding.
-//! allowed imports: serde_json, sha2, std::collections::BTreeSet, review_findings_resolve.
+//! allowed imports: serde_json, sha2, std::collections::BTreeSet, review_findings_resolve, review_finding_context.
 //! forbidden imports: filesystem, git/process execution, network, and gate mutation.
 //! callers/tests: scripts/agent_review_findings.py and tests/test_agent_review_findings.py.
 //! verification: deterministic IDs, UTF-8 byte truncation, observed-only closure, and inline tests.
@@ -17,6 +17,9 @@ const MAX_FINDINGS_LIMIT: usize = 256;
 pub(super) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
     match operation {
         "review-findings-normalize" => normalize_batch(payload),
+        "review-findings-summary" if payload.get("summary_rows").is_some() => {
+            crate::review_finding_context::project(payload)
+        }
         "review-findings-summary" => FindingResolution::build_summary(payload),
         _ => None,
     }

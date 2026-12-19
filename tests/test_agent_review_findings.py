@@ -110,6 +110,30 @@ class PacketProjectionTests(unittest.TestCase):
             ):
                 self.assertEqual(expected, collect_packet_findings(*args))
 
+    def test_summary_projects_opaque_groups_and_rejects_swapped_states(self):
+        from unittest.mock import patch
+        import agent_review_findings as subject
+
+        findings = [{"state": "resolved", "id": "hidden", "file": "private"},
+                    {"state": "reopened", "id": "retry", "file": "private",
+                     "source_binding": {"status": "missing_source"}},
+                    {"state": "open", "id": "todo", "file": "elsewhere"}]
+        reply = {"counts": [1, 1, 0, 1], "unresolved_ids": [1, 2],
+                 "stale_ids": [1], "reopened_ids": [1], "changed_paths": [1]}
+        for changes in ({}, {"reopened_ids": [2]}, {"stale_ids": []}, {"changed_paths": []},
+                        {"unresolved_ids": [0, 1]}, {"counts": [0, 1, 1, 1]}):
+            with (patch.object(subject.NativeProbe, "available", return_value=True),
+                  patch.object(subject.NativeProbe, "request", return_value=dict(reply, **changes)) as probe):
+                result = subject._native_build_re_review_summary(
+                    findings, provenance="review", changed_repo_paths={"private"})
+            self.assertEqual(probe.call_args.args[2], {"summary_rows": [
+                ["resolved", "", 0, True], ["reopened", "missing_source", 0, True], ["open", "", 2, False]]})
+            if changes:
+                self.assertIsNone(result)
+            else:
+                self.assertEqual(result["reopened_ids"], ["retry"])
+                self.assertEqual(result["changed_paths"], ["private"])
+
     def test_observed_batch_binds_summary_and_skips_repeat_normalization(self):
         from unittest.mock import patch
         from agent_review_findings import NativeProbe, collect_packet_findings

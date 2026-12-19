@@ -243,27 +243,17 @@ def normalize_findings(raw_findings, *, claim_bytes=240, max_findings=MAX_FINDIN
 
 
 def _native_build_re_review_summary(findings, *, provenance, changed_repo_paths):
-    if not NativeProbe.available() or len(findings) > 256 or type(provenance) is not str:
+    if not NativeProbe.available() or len(findings) > MAX_FINDINGS or type(provenance) is not str:
         return None
-    reply = NativeProbe.request("--completion-probe", "review-findings-summary", {
-        "findings": list(findings),
-        "provenance": provenance,
-        "changed_repo_paths": sorted(str(p) for p in (changed_repo_paths or ())),
-    })
-    expected_keys = {"provenance", "total", "counts", "unresolved_ids", "reopened_ids", "stale_ids", "changed_paths"}
-    if (
-        type(reply) is dict and set(reply) == expected_keys
-        and reply["provenance"] == provenance
-        and type(reply["total"]) is int and reply["total"] == len(findings)
-        and type(reply["counts"]) is dict
-        and set(reply["counts"]) == {"open", "reopened", "stale", "resolved"}
-        and all(type(v) is int and v >= 0 for v in reply["counts"].values())
-        and sum(reply["counts"].values()) == len(findings)
-        and all(type(reply[k]) is list and all(type(x) is str for x in reply[k])
-                for k in ("unresolved_ids", "reopened_ids", "stale_ids", "changed_paths"))
-    ):
-        return reply
-    return None
+    groups = {}
+    rows = []
+    for index, entry in enumerate(findings):
+        file = entry["file"]
+        status = (entry.get("source_binding") or {}).get("status") or ""
+        rows.append([entry["state"], status, groups.setdefault(file, index) if file else None,
+                     file in (changed_repo_paths or ())])
+    reply = NativeProbe.request("--completion-probe", "review-findings-summary", {"summary_rows": rows})
+    return _decode_context(findings, provenance, reply, changed_repo_paths)
 
 
 def build_re_review_summary(findings, *, provenance, changed_repo_paths=None):
@@ -311,13 +301,15 @@ def _project_packet_context(findings, changed_repo_paths):
             rows.append([state, changed, path_group])
         reply = NativeProbe.request("--review-packet-probe", "finding-context", {"rows": rows})
         if reply is not None:
-            summary = _decode_context(findings, provenance, reply)
+            summary = _decode_context(findings, provenance, reply, changed_repo_paths)
             if summary is not None:
                 return summary
     return build_re_review_summary(findings, provenance=provenance, changed_repo_paths=changed_repo_paths)
 
 
-def _decode_context(findings, provenance, reply):
+def _decode_context(findings, provenance, reply, changed_repo_paths):
+    if type(reply) is not dict:
+        return None
     counts = reply.get('counts')
     states = ('open', 'reopened', 'stale', 'resolved')
     groups = ('unresolved_ids', 'reopened_ids', 'stale_ids', 'changed_paths')
@@ -338,11 +330,7 @@ def _decode_context(findings, provenance, reply):
         if len(values) != len(set(values)) or (group == 'changed_paths' and '' in values):
             return None
         summary[group] = values
-    unresolved = set(summary['unresolved_ids'])
-    if (len(unresolved) != len(findings) - counts[3]
-            or len(summary['reopened_ids']) != counts[1]
-            or not unresolved.issuperset(summary['reopened_ids'] + summary['stale_ids'])
-            or len(summary['stale_ids']) < counts[2]):
+    if summary != _local_summary(findings, provenance, changed_repo_paths):
         return None
     return summary
 
