@@ -40,7 +40,18 @@ impl OverheadStamp {
             };
             if !matches!(base.len(), 2 | 5 | 8)
                 || !extended(base)
-                || zone.is_some_and(|z| z.len() != 6 || !extended(&z[1..]))
+                || zone.is_some_and(|z| {
+                    let offset = &z[1..];
+                    match offset.split_once('.') {
+                        None => !matches!(offset.len(), 5 | 8) || !extended(offset),
+                        Some((whole, fraction)) => {
+                            whole.len() != 8
+                                || !extended(whole)
+                                || fraction.len() != 6
+                                || !fraction.bytes().all(|b| b.is_ascii_digit())
+                        }
+                    }
+                })
             {
                 return None;
             }

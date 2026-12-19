@@ -59,7 +59,20 @@ fn timestamp_invalid_and_unknown_grammar_are_distinct() {
         .unwrap()
         .unwrap();
     assert_eq!(fractional.iso, "2026-11-06T01:02:03.100000");
-    assert!(OverheadStamp::parse("2026-11-06T01:02:03\0").is_none());
+    for suffix in ["", "+01:02:03", "-04:30:01.000123"] {
+        let raw = format!("2026-11-06T01:02:03\0{suffix}");
+        let parsed = OverheadStamp::parse(&raw).unwrap().unwrap();
+        assert_eq!(parsed.iso, raw.replace('\0', ""));
+    }
+    assert!(OverheadStamp::parse("2026-11-06T01:02:03\0+01:02:03.123").is_none());
+    assert!(matches!(
+        OverheadStamp::parse("2026-11-06T01:0203"),
+        Some(None)
+    ));
+    assert!(matches!(
+        OverheadStamp::parse("2026-11-06T01\0+24:00:00"),
+        Some(None)
+    ));
     let date = OverheadStamp::parse("2024-02-29").unwrap().unwrap();
     assert_eq!(date.iso, "2024-02-29T00:00:00");
     let aware = OverheadStamp::parse("2024-02-29T00:00:00Z")

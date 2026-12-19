@@ -16,29 +16,19 @@ impl OverheadStampTime {
         if clock.len() > 8 || !clock.is_ascii() {
             return None;
         }
-        let fields = if clock.contains(':') {
-            clock.split(':').collect::<Vec<_>>()
-        } else {
-            if clock.len() % 2 != 0 {
-                return None;
-            }
-            (0..clock.len())
-                .step_by(2)
-                .map(|index| &clock[index..index + 2])
-                .collect()
+        let (fields, stride) = match clock.len() {
+            2 | 4 | 6 => (clock.len() / 2, 2),
+            5 if clock.as_bytes()[2] == b':' => (2, 3),
+            8 if clock.as_bytes()[2] == b':' && clock.as_bytes()[5] == b':' => (3, 3),
+            _ => return None,
         };
-        if fields.is_empty() || fields.len() > 3 {
-            return None;
-        }
         let mut values = [0; 3];
-        for (index, value) in fields.iter().enumerate() {
-            if value.len() != 2 {
-                return None;
-            }
-            values[index] = Self::digits(value)?;
+        for (index, value) in values[..fields].iter_mut().enumerate() {
+            let start = index * stride;
+            *value = Self::digits(&clock[start..start + 2])?;
         }
         let micros = if let Some(fraction) = fraction {
-            if fields.len() != 3 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            if fields != 3 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let width = fraction.len().min(6);
