@@ -14,17 +14,8 @@ fn channel(value: &Value, default: f64) -> Option<f64> {
         Value::Number(number) => number.as_float().filter(|n| n.is_finite()),
         Value::Bool(value) => Some(u8::from(*value) as f64),
         Value::String(text) => {
-            let text =
-                text.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c'));
-            // Keep Python-specific numeric spellings and nonfinite values on
-            // the compatibility path.
-            if !text
-                .bytes()
-                .all(|c| c.is_ascii_digit() || b".+-eE".contains(&c))
-            {
-                return None;
-            }
-            text.parse::<f64>().ok().filter(|n| n.is_finite())
+            let number = crate::python_float::PythonFloat::parse(text).unwrap_or(default);
+            number.is_finite().then_some(number)
         }
         _ => Some(default),
     }

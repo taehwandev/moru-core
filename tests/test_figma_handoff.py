@@ -29,6 +29,18 @@ from figma_util import paint_to_hex, parse_gradient_paint, resolve_figma_target,
 
 
 class FigmaHandoffRegressionTests(unittest.TestCase):
+    def test_channel_conversion_and_variable_defaults(self):
+        from figma_variable_parse import _parse_variables_reference
+
+        color = {"r": "　０.５　", "g": "0.2_5", "b": "invalid", "a": {}}
+        self.assertEqual(paint_to_hex({"color": color, "opacity": "٠.٥"}), "#80400080")
+        variable = {"id": "v", "resolvedType": "COLOR", "valuesByMode": {"m": color}}
+        parsed = _parse_variables_reference({"meta": {"variables": {"v": variable}}})
+        self.assertEqual(parsed["variables"][0]["valuesByMode"]["m"]["hex"], "#804000")
+        self.assertIsNone(paint_to_hex({"color": {**color, "b": "NaN"}}))
+        with self.assertRaises(OverflowError):
+            paint_to_hex({"color": {**color, "b": "inf"}})
+
     def test_resolve_url_and_alpha_composition(self) -> None:
         file_key, node_id = resolve_figma_target(
             "https://www.figma.com/design/FILE123/Name?node-id=10-20&m=dev",

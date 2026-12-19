@@ -1,5 +1,5 @@
 //! owner: offline Figma variable collections and alias resolution;
-//! allowed imports: ordered Python JSON and std collections; forbidden: I/O and providers;
+//! allowed imports: sibling paint projection, ordered Python JSON and std collections; forbidden: I/O and providers;
 //! callers/tests: guarded Figma variables probe and variable extraction fixtures.
 use crate::python_json::{Object, PythonJson, Value};
 use std::collections::{HashMap, HashSet};
@@ -22,30 +22,12 @@ fn values<'a>(row: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> {
         .into_iter()
         .flat_map(|o| o.iter().map(|(_, v)| v))
 }
-fn color_channel(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(n) => n.as_float().filter(|v| v.is_finite() && v.abs() < 1e100),
-        Value::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
-        _ => None,
-    }
-}
 fn hex(raw: &Value) -> Option<Value> {
-    if ["r", "g", "b"].iter().any(|k| raw.get(k).is_none()) {
-        return Some(Value::Null);
-    }
-    let channel = |v: f64| (v * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
-    let mut out = String::from("#");
-    for key in ["r", "g", "b"] {
-        out.push_str(&format!("{:02X}", channel(color_channel(&raw[key])?)))
-    }
-    let alpha = match &raw["a"] {
-        Value::Null => 1.0,
-        v => color_channel(v)?,
-    };
-    if alpha < 0.995 {
-        out.push_str(&format!("{:02X}", channel(alpha)))
-    }
-    Some(Value::String(out))
+    Some(
+        super::paint::Paint::solid(raw, &Value::Null)?
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    )
 }
 fn collection(row: &Value) -> Option<Value> {
     row.as_object()?;

@@ -346,6 +346,10 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
         chain = {str(i): row(str(i), alias(str(i + 1))) for i in range(140)}
         chain["140"] = row("140", {"hex": "#FF0000"})
         cases = {
+            "mixed color channels": {"variables": {"v": {
+                **row("v", {"r": "　０.５　", "g": "0.2_5", "b": "invalid", "a": {}}),
+                "resolvedType": "COLOR",
+            }}},
             "iterable collection modes": {"variableCollections": {"c": {"modes": {"ignored": {}}}}},
             "deep alias chain": {"variables": chain},
             "structured terminal metadata": {"variables": {
