@@ -509,15 +509,19 @@ def _source_prefix(batch, prior=0):
     return text, prior + used
 
 
-def _source_wire_cost(file):
-    # Compact JSON bytes govern admission. Source numbering still charges
-    # Unicode characters and excludes headers, independently of wire cost.
+def _source_wire_cost(file) -> tuple[int, int]:
+    # Rust checks compact UTF-8. The launcher serializes ASCII escapes first,
+    # including two surrogate escapes per supplementary character.
     if _source_size(file) > 400_000:
-        return 400_001
+        return 400_001, 0
     try:
-        return len(json.dumps(file, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+        compact = json.dumps(file, ensure_ascii=False, separators=(",", ":"))
+        if compact.isascii() and "\x7f" not in compact:
+            # Two fields: two colon spaces, one comma space, then ", ".
+            return len(compact) + 1, len(compact) + 5
+        return len(compact.encode()) + 1, len(json.dumps(file, ensure_ascii=True)) + 2
     except UnicodeError:
-        return 400_001
+        return 400_001, 0
 
 
 def collect_source(project: Path) -> str:
@@ -551,28 +555,31 @@ def collect_source(project: Path) -> str:
 
     files = admitted()
     if NativeProbe.available():
-        # A comma per row plus one extra byte covers both array brackets.
-        batch, size = [], 1
+        # Reserve the largest continuation envelope, including the prior charge.
+        envelope = len(json.dumps({"rows": [], "prefix": True, "prior": SOURCE_LIMIT})) - 2
+        batch, size, wire = [], 1, envelope
         for file in files:
-            cost = _source_wire_cost(file)
+            cost, escaped = _source_wire_cost(file)
+            overflow = size + cost > 400_000 or wire + escaped > 1024 * 1024
             # A large leading file has no pending packet to flush. Charge it
             # locally and let the next packet continue from the exact balance.
-            if not batch and size + cost > 400_000:
+            if not batch and overflow:
                 append_local(file)
                 continue
-            if len(batch) == 1024 or size + cost > 400_000:
+            if len(batch) == 1024 or overflow:
                 prefix = _source_prefix(batch, total)
                 if prefix is None:
                     files = chain(batch, (file,), files)
                     break
                 packet, total = prefix
                 chunks.append(packet)
-                if cost + 1 > 400_000 or total == SOURCE_LIMIT:
+                if cost + 1 > 400_000 or envelope + escaped > 1024 * 1024 or total == SOURCE_LIMIT:
                     files = chain((file,), files)
                     break
-                batch, size = [], 1
+                batch, size, wire = [], 1, envelope
             batch.append(file)
             size += cost
+            wire += escaped
         else:
             if chunks:
                 tail = _source_prefix(batch, total)

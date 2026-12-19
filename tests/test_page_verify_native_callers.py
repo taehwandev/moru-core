@@ -247,6 +247,27 @@ class OfflineProbeCallerTests(unittest.TestCase):
                             self.assertEqual(len(rows), 1)
                             self.assertLess(len(json.dumps(rows, ensure_ascii=False).encode()), 400000)
 
+    def test_source_packet_splits_escaped_transport_before_utf8_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / name for name in ("a.js", "b.ts")]
+            content = "🧪" * 45000
+            for path in paths:
+                path.write_text(content, encoding="utf-8")
+            chunks = [f"=== {path.name}\n1: {content}" for path in paths]
+            replies = [dict(text=text, included=[0], used=45003) for text in chunks]
+            with (patch.object(verify_judging, "source_candidates", return_value=paths),
+                  patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", side_effect=replies) as send):
+                self.assertEqual(verify.collect_source(root), "\n".join(chunks))
+                self.assertEqual(send.call_count, 2)
+                self.assertEqual(send.call_args.args[-1]["prior"], 45003)
+                for request in send.call_args_list:
+                    self.assertLessEqual(len(json.dumps(request.args[-1])), 1024 * 1024)
+                both = {"rows": [call.args[-1]["rows"][0] for call in send.call_args_list]}
+                self.assertGreater(len(json.dumps(both)), 1024 * 1024)
+                self.assertLess(len(json.dumps(both, ensure_ascii=False).encode()), 400000)
+
     def test_unicode_source_budget_matches_split_lines(self):
         for delimiter in ("\r\n", "\x85", "\u2028", "\u2029", "\x1f"):
             for tail in ("", "마지막"):
