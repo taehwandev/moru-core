@@ -161,3 +161,20 @@ fn history_keeps_legacy_items_and_declines_invalid_render_flags_or_missing_ids()
     assert!(listing("store-history", input).is_none());
     assert!(listing("store-history", chain(json!([]), "missing")).is_none());
 }
+
+#[test]
+fn raw_recall_preserves_selected_rows_without_cli_projection() {
+    let old = row("old", "earlier");
+    let mut new = row("new", "updated");
+    new["replaces"] = json!("old");
+    let mut input = query(json!([old, new]), "");
+    input["raw"] = json!(true);
+    assert!(listing("store-recall", input.clone()).is_none());
+    input.as_object_mut().unwrap().remove("render");
+    assert_eq!(
+        listing("store-recall", input.clone()),
+        Some(json!({"items":[new]}))
+    );
+    input["raw"] = json!(false);
+    assert!(listing("store-recall", input).is_none());
+}
