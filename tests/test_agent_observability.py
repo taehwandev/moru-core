@@ -21,6 +21,16 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_resume_generation_reference_handles_separators_and_invalid_values(self):
+        from agent_observability import _safe_int
+
+        for raw, expected in (
+            (" +0_03\t", 3), ("-1_000", -1000), ("1__2", 0), ("+_2", 0),
+            ("1_", 0), ("1.5", 0), ("\x1c2", 0), ("unknown", 0),
+            ("１２", 12), ("9223372036854775808", 2**63),
+        ):
+            self.assertEqual(expected, _safe_int(raw))
+
     def test_short_timestamp_reference_preserves_month_rollover(self):
         from agent_observability import _utc_iso
 

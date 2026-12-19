@@ -32,9 +32,26 @@ fn generation(value: Option<&Value>) -> Option<i64> {
         None => Some(0),
         Some(Value::Number(n)) => n.as_i64(),
         Some(Value::Bool(b)) => Some(i64::from(*b)),
-        // Python accepts Unicode decimal digits, separators and arbitrary
-        // precision. Defer those uncommon representations to the reference.
-        Some(Value::String(s)) => Text::py_strip(s).parse().ok(),
+        Some(Value::String(s)) => {
+            // Keep Unicode digits, large integers and interpreter digit limits
+            // with Python. Invalid ASCII syntax maps to _safe_int's zero.
+            if !s.is_ascii() || s.len() > 640 {
+                return None;
+            }
+            let text = s.trim_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+            let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+            if !digits
+                .split('_')
+                .all(|group| !group.is_empty() && group.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Some(0);
+            }
+            if text.contains('_') {
+                text.replace('_', "").parse().ok()
+            } else {
+                text.parse().ok()
+            }
+        }
         _ => None,
     }
 }
@@ -108,4 +125,28 @@ pub(super) fn project(sources: &Value) -> Option<Value> {
         }));
     }
     Some(json!({"runs": runs}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{generation, json};
+
+    #[test]
+    fn resume_values_preserve_continuation_decisions() {
+        for (raw, expected) in [
+            (" +0_03\t", 3),
+            ("-1_000", -1000),
+            ("1__2", 0),
+            ("+_2", 0),
+            ("1_", 0),
+            ("1.5", 0),
+            ("\x1c2", 0),
+            ("unknown", 0),
+        ] {
+            assert_eq!(generation(Some(&json!(raw))), Some(expected));
+        }
+        for raw in ["１２", "9223372036854775808"] {
+            assert_eq!(generation(Some(&json!(raw))), None);
+        }
+    }
 }
