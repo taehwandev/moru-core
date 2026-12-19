@@ -478,6 +478,17 @@ def _source_prefix(batch, prior=0):
     return text, prior + used
 
 
+def _source_wire_cost(file):
+    # Compact JSON bytes govern admission. Source numbering still charges
+    # Unicode characters and excludes headers, independently of wire cost.
+    if _source_size(file) > 400_000:
+        return 400_001
+    try:
+        return len(json.dumps(file, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+    except UnicodeError:
+        return 400_001
+
+
 def collect_source(project: Path) -> str:
     """The project's own source, line numbered, without dependencies, builds, tests, secrets or links out of the project."""
 
@@ -497,9 +508,10 @@ def collect_source(project: Path) -> str:
     chunks, total = [], 0
     files = admitted()
     if NativeProbe.available():
-        batch, size = [], 0
+        # A comma per row plus one extra byte covers both array brackets.
+        batch, size = [], 1
         for file in files:
-            cost = _source_size(file)
+            cost = _source_wire_cost(file)
             if len(batch) == 1024 or size + cost > 400_000:
                 prefix = _source_prefix(batch, total)
                 if prefix is None:
@@ -507,10 +519,10 @@ def collect_source(project: Path) -> str:
                     break
                 packet, total = prefix
                 chunks.append(packet)
-                if cost > 400_000 or total == SOURCE_LIMIT:
+                if cost + 1 > 400_000 or total == SOURCE_LIMIT:
                     files = chain((file,), files)
                     break
-                batch, size = [], 0
+                batch, size = [], 1
             batch.append(file)
             size += cost
         else:

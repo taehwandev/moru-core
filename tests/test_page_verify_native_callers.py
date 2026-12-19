@@ -153,6 +153,31 @@ class OfflineProbeCallerTests(unittest.TestCase):
                         "rows": [{"name": "a.ts", "text": "界"}], "prefix": True, "prior": 4096,
                     })
 
+    def test_source_packets_charge_utf8_and_json_escaping_separately_from_numbered_cost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / "한.ts", root / "b.js"]
+            for token in ("界", "\x01"):
+                content = token * 70000
+                if token == "\x01":
+                    content = token * 35000
+                for path in paths:
+                    path.write_text(content, encoding="utf-8")
+                used = len(content) + 3
+                chunks = [f"=== {p.name}\n1: {content}" for p in paths]
+                replies = [dict(text=text, used=used, included=[0]) for text in chunks]
+                for tail in (replies[1], None):
+                    with (patch.object(verify_judging, "source_candidates", return_value=paths),
+                          patch.object(verify.NativeProbe, "available", return_value=True),
+                          patch.object(verify.NativeProbe, "request", side_effect=[replies[0], tail]) as send):
+                        self.assertEqual(verify.collect_source(root), "\n".join(chunks))
+                        self.assertEqual(send.call_count, 2)
+                        self.assertEqual(send.call_args.args[-1]["prior"], used)
+                        for request in send.call_args_list:
+                            rows = request.args[-1]["rows"]
+                            self.assertEqual(len(rows), 1)
+                            self.assertLess(len(json.dumps(rows, ensure_ascii=False).encode()), 400000)
+
     def test_unicode_source_budget_matches_split_lines(self):
         for delimiter in ("\r\n", "\x85", "\u2028", "\u2029", "\x1f"):
             for tail in ("", "마지막"):
