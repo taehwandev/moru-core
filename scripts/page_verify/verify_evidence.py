@@ -218,7 +218,7 @@ def _floor_frames(steps: list) -> list:
     """Keep equality within each column and the final label, without exporting frame contents."""
     if type(steps) is list and len(steps) == 1 and type(steps[0]) is dict:
         return [{"label": steps[0]["label"]} if "label" in steps[0] else {}]
-    if type(steps) is not list or not 2 <= len(steps) <= 1024:
+    if type(steps) is not list or not 2 <= len(steps) <= 4096:
         return steps
     columns = {"text": {}, "shotHash": {}}
     frames = []
@@ -267,7 +267,7 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
         return None
     steps, errors = evidence.get("steps", []), evidence.get("consoleErrors", [])
     error = evidence.get("observerError")
-    if (type(steps) is not list or len(steps) > 1024 or type(errors) is not list
+    if (type(steps) is not list or len(steps) > 4096 or type(errors) is not list
             or (error is not None and type(error) is not str)
             or not all(type(item) is dict and type(item.get("id")) is str and "basis" not in item for item in items)):
         return None
@@ -296,6 +296,8 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
                 return None
     else:
         payload = _floor_payload(keys, evidence, steps, errors, blockers)
+        if len(steps) > 1024 and payload["steps"] is steps:
+            return None
         payload.update(observer_error=error, probed=probed)
         rows = native_rows("page-verify-basic-round", payload)
     if rows and len(rows) == len(keys) and all(
@@ -346,7 +348,11 @@ def _floor_decisions(items, evidence, steps, errors, blockers):
     keys = dict.fromkeys(item["id"] for item in items if item["id"] in (*console, pointer, action))
     if not keys:
         return []
+    if len(steps) > 4096:
+        return None
     payload = _floor_payload([{"id": key} for key in keys], evidence, steps, errors, blockers)
+    if len(steps) > 1024 and payload["steps"] is steps:
+        return None
     rows = native_rows("page-verify-floor-results", payload)
     if rows is None:
         return None

@@ -672,6 +672,26 @@ class OfflineProbeCallerTests(unittest.TestCase):
             [{"id": "action-responds", "verdict": "unobserved", "reason": "observer failed: no page"}],
         )
 
+    def test_long_action_history_keeps_late_canvas_changes_and_declines_raw_frames(self):
+        items = [{"id": "action-responds"}]
+        base = {"label": "initial", "text": "private", "shotHash": "same"}
+        for count, change in [(1025, {}), (4096, {"shotHash": "different"}),
+                              (4096, {"text": 3}), (4097, {})]:
+            steps = [base] * (count - 1) + [{**base, "label": "end", **change}]
+            evidence = {"steps": steps, "primaryAction": True, "secondaryControls": []}
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify_evidence.floor_results(items, evidence)
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value={"rows": expected}) as probe):
+                self.assertEqual(verify_evidence.floor_results(items, evidence), expected)
+                if count > 4096 or "text" in change:
+                    probe.assert_not_called()
+                else:
+                    frames = probe.call_args.args[-1]["steps"]
+                    self.assertEqual(frames[-1], {"label": "end", "text": 0,
+                                                  "shotHash": count - 1 if change else 0})
+                    self.assertNotIn("private", str(frames))
+
     def test_floor_payload_uses_independent_frame_positions_without_capture_data(self):
         items = [{"id": "action-responds"}]
         base = {"label": "initial", "text": "private page", "shotHash": "private hash", "screenshot": "private.png"}

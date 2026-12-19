@@ -120,7 +120,7 @@ fn floor_check(input: &Row, complete_round: bool) -> Option<Vec<Row>> {
     let steps = read_rows(input.get("steps")?)?;
     let primary = input.get("has_primary_action")?.as_bool()?;
     if complete_round {
-        if !(1..=128).contains(&items.len()) || steps.len() > 1024 {
+        if !(1..=128).contains(&items.len()) || steps.len() > 4096 {
             return None;
         }
         // Duplicate IDs need the original rows to preserve last-failure metadata.

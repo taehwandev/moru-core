@@ -42,9 +42,10 @@ impl FloorEvidence<'_> {
                 )
             })?;
         }
-        if evidence.has_primary_action
-            && evidence.has_secondary_controls
-            && evidence.steps.len() > 1
+        if (evidence.steps.len() > 1024
+            || (evidence.has_primary_action
+                && evidence.has_secondary_controls
+                && evidence.steps.len() > 1))
             && !valid_frames(evidence.steps)
         {
             return None;
@@ -101,8 +102,14 @@ fn valid_frames(steps: &[Row]) -> bool {
         .and_then(|row| row.get("text"))
         .is_some_and(|v| v.is_number())
     {
-        return steps.len() <= 1024
+        return steps.len() <= 4096
             && steps.iter().enumerate().all(|(index, row)| {
+                if steps.len() > 1024
+                    && row.len()
+                        != 2 + usize::from(index + 1 == steps.len() && row.contains_key("label"))
+                {
+                    return false;
+                }
                 keys.iter().all(|key| {
                     let Some(first) = row.get(*key).and_then(|value| value.as_u64()) else {
                         return false;
@@ -111,10 +118,26 @@ fn valid_frames(steps: &[Row]) -> bool {
                 })
             });
     }
-    steps.iter().all(|row| {
-        keys.iter()
-            .all(|key| row.get(*key).is_none_or(|v| v.is_null() || v.is_string()))
-    })
+    steps.len() <= 1024
+        && steps.iter().all(|row| {
+            keys.iter()
+                .all(|key| row.get(*key).is_none_or(|v| v.is_null() || v.is_string()))
+        })
+}
+
+#[test]
+fn long_histories_only_admit_bounded_frame_references() {
+    use serde_json::json;
+    let frame = json!({"text":0,"shotHash":0}).as_object().unwrap().clone();
+    let mut steps = vec![frame; 4096];
+    assert!(valid_frames(&steps));
+    steps[4095].insert("shotHash".into(), json!(4095));
+    assert!(valid_frames(&steps));
+    steps[4095].insert("shotHash".into(), json!(4096));
+    assert!(!valid_frames(&steps));
+    steps[4095].insert("shotHash".into(), json!(0));
+    steps.push(steps[0].clone());
+    assert!(!valid_frames(&steps));
 }
 
 #[test]
