@@ -53,8 +53,8 @@ impl OverheadAggregate {
         let mut other = Vec::new();
         for row in rows {
             match row["moru_core"] {
-                Value::Bool(true) => core.push(row.clone()),
-                Value::Bool(false) => other.push(row.clone()),
+                Value::Bool(true) => core.push(row),
+                Value::Bool(false) => other.push(row),
                 _ => return None,
             }
         }
@@ -70,8 +70,8 @@ impl OverheadAggregate {
         }
         let mut result = Object::new();
         result.insert("all".into(), Self::aggregate(rows)?);
-        result.insert("moru_core".into(), Self::aggregate(&core)?);
-        result.insert("other_projects".into(), Self::aggregate(&other)?);
+        result.insert("moru_core".into(), Self::group(&core)?);
+        result.insert("other_projects".into(), Self::group(&other)?);
         result.insert(
             "moru_hook_latency_ms_from_transcripts".into(),
             Value::Object(latency),
@@ -79,6 +79,10 @@ impl OverheadAggregate {
         Some(Value::Object(result))
     }
     pub(super) fn aggregate(rows: &[Value]) -> Option<Value> {
+        Self::group(&rows.iter().collect::<Vec<_>>())
+    }
+
+    fn group(rows: &[&Value]) -> Option<Value> {
         let mut result = Object::new();
         result.insert(
             "sessions".into(),
@@ -184,7 +188,7 @@ impl OverheadAggregate {
     fn exact_integer(value: i128) -> Value {
         Value::Number(Number::Integer(value.to_string()))
     }
-    fn input_share(rows: &[Value]) -> Option<Value> {
+    fn input_share(rows: &[&Value]) -> Option<Value> {
         let numerator = Self::total(rows, "moru_injected_tokens_est")?;
         let denominator = rows.iter().try_fold(0i128, |sum, row| {
             Some(sum + Self::token(&row["tok_input"])? + Self::token(&row["tok_cache_create"])?)
@@ -242,7 +246,7 @@ impl OverheadAggregate {
             quotient
         }
     }
-    fn total(rows: &[Value], field: &str) -> Option<i64> {
+    fn total(rows: &[&Value], field: &str) -> Option<i64> {
         rows.iter().try_fold(0i64, |sum, row| {
             sum.checked_add(OverheadStats::integer(row.get(field)?)?)
         })
@@ -283,6 +287,18 @@ impl OverheadAggregate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partitions_require_boolean_membership_and_accept_empty_groups() {
+        let empty = PythonJson::parse(r#"{"sessions":[],"hook_latency":{}}"#).unwrap();
+        let report = OverheadAggregate::analyze(&empty).unwrap();
+        for key in ["all", "moru_core", "other_projects"] {
+            assert_eq!(PythonJson::string(&report[key]["sessions"]), "0");
+        }
+        let invalid =
+            PythonJson::parse(r#"{"sessions":[{"moru_core":1}],"hook_latency":{}}"#).unwrap();
+        assert!(OverheadAggregate::analyze(&invalid).is_none());
+    }
 
     #[test]
     fn integer_columns_preserve_empty_and_decline_ordinary_overflow() {

@@ -202,6 +202,20 @@ class OverheadReportTests(unittest.TestCase):
         row["tools"]["Read"] = False
         self.assertIsNone(NativeOverheadReport._rows([row], core=True))
 
+    def test_partitions_keep_session_order_and_require_boolean_membership(self):
+        row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
+        row.update(tok_input=0, tok_total=0, lifecycle_calls={})
+        rows = [dict(row, moru_core=flag, tools={name: 1}) for flag, name in
+                ((True, "z"), (False, "m"), (True, "a"))]
+        with patch.object(NativeProbe, "request", return_value=None):
+            for group, keys in ((rows, ["z", "m", "a"]), (rows[::2], ["z", "a"]),
+                                (rows[1::2], ["m"]), ([], [])):
+                result = aggregate(group)
+                self.assertEqual(keys, list(result["tool_calls_by_name_total"]))
+                self.assertEqual(len(keys), result["sessions"])
+        rows[1]["moru_core"] = 1
+        self.assertIsNone(NativeOverheadReport._rows(rows, core=True))
+
     def test_session_columns_keep_empty_and_fractional_statistics(self):
         row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
         row.update(tok_input=0, tok_total=0, tools={}, lifecycle_calls={}, moru_core=True)
