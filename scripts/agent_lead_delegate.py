@@ -82,9 +82,28 @@ def delegations(project: Path, item_id: str) -> list[dict[str, Any]]:
     return found
 
 
+def _sub_run_outcome(project: Path, req_id: Any, deadline: float, poll: float) -> dict[str, Any]:
+    """The run Moru Control started for a delegation that carried `run`, within the same wait."""
+    if not sub._id_or_none(req_id):
+        return {"runId": None, "note": "This Moru Control does not start delegated sub runs; a leader has the request."}
+    folder = sub._hq(project) / "sub-requests"
+    while True:
+        done = sub._read(folder / f"{req_id}.processed.json")
+        if done and sub._id_or_none(done.get("runId")):
+            return {"reqId": req_id, "runId": done["runId"]}
+        failed = sub._read(folder / f"{req_id}.failed.json")
+        if failed:
+            raise RuntimeError(f"Moru Control refused the sub run: {str(failed.get('error') or 'unknown')[:300]}")
+        if time.monotonic() >= deadline:
+            return {"reqId": req_id, "runId": None, "note": "Check `status --req-id` for the queue state and reason."}
+        time.sleep(poll)
+
+
 def delegate_project(project: Path, item_id: str, to: str, brief: str, *,
-                     wait_seconds: float = 10.0, poll: float = 0.2) -> dict[str, Any]:
-    """Delegate a part of a lead inbox request to a member project's leader via Moru Control."""
+                     wait_seconds: float = 10.0, poll: float = 0.2,
+                     run: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Delegate a part of a lead inbox request to a member project via Moru Control. With `run` (a checked sub
+    request), Moru Control starts that sub run in the member repository at once and wakes no leader."""
     if not sub._id_or_none(item_id) or not (sub._hq(project) / "lead-inbox" / f"{item_id}.json").is_file():
         raise ValueError("no such lead inbox item")
     target = (to or "").strip()
@@ -102,18 +121,25 @@ def delegate_project(project: Path, item_id: str, to: str, brief: str, *,
         "brief": brief,
         "requestedAt": sub._now(),
     }
+    if run is not None:
+        # Moru Control sets the identity and target fields itself.
+        payload["run"] = {key: value for key, value in run.items()
+                          if key not in ("schema", "reqId", "requestingProject", "requestedAt", "inboxId", "targetRepo")}
     folder = sub._safe_dir(sub._hq(project) / "delegations")
     sub._write_atomic(folder / f"{del_id}.json", payload)
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         done = sub._read(folder / f"{del_id}.processed.json")
         if done and sub._id_or_none(done.get("childInboxId")):
-            return {
+            result = {
                 "delId": del_id,
                 "serviceId": done.get("targetServiceId"),
                 "childInboxId": done["childInboxId"],
                 "state": "accepted",
             }
+            if run is None:
+                return result
+            return {**result, **_sub_run_outcome(project, done.get("subReqId"), deadline, poll)}
         failed = sub._read(folder / f"{del_id}.failed.json")
         if failed:
             raise RuntimeError(f"Moru Control refused the delegation: {str(failed.get('error') or 'unknown')[:300]}")

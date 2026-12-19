@@ -139,12 +139,18 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   $CLI hand --for <REQUEST_ID> --session <SESSION_ID> --brief-file -
   ```
   That session reports its result back via `report`.
-- **Member project leader (workspace group base leader only):**
-  When this project is the base of a workspace group, delegate member-project
-  work to that member's leader instead of editing the other repo directly:
+- **Member project (workspace group base leader only):**
+  When this project is the base of a workspace group, hand member-project
+  work out in one command instead of editing the other repo directly:
   ```text
-  $CLI delegate --for <REQUEST_ID> --to <MEMBER_SERVICE_OR_ROLE> --brief-file -
+  $CLI delegate --for <REQUEST_ID> --to <MEMBER_SERVICE_OR_ROLE> --runtime <claude|codex|agy> \
+    [--requested-effect <EFFECT> --approved-effect <EFFECT>] [--model <MODEL>] --brief-file -
   ```
+  Moru Control starts the sub run in the member repository right away and shows
+  it under `<REQUEST_ID>`. The printed `childInboxId` is only the record: do
+  not `start` for it. When the result arrives, review and land the run, close
+  the child with `inbox-done --id <CHILD_ID>`, then close `<REQUEST_ID>`.
+  Without `--runtime`, the request goes to that member's leader instead.
   Members marked unregistered in HQ cannot receive delegated work.
 
 For multi-stage, multi-viewpoint requests (optimization, redesign, large

@@ -193,8 +193,10 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     target: Path | str | None = None, requested_effect: str | None = None,
                     approved_effect: str | None = None, command: str | None = None,
                     allow_raw_agents: bool = False, model: str | None = None,
-                    madang_ticket: bool | None = None, usage_budget: int | dict | None = None) -> dict[str, Any]:
-    """Write one sub request and wait briefly for Moru Control to accept it.
+                    madang_ticket: bool | None = None, usage_budget: int | dict | None = None,
+                    emit: Any = None) -> dict[str, Any]:
+    """Write one sub request and wait briefly for Moru Control to accept it. `emit` takes the checked request
+    instead of writing it (a delegation that starts at once carries it).
 
     `isolation` only records the choice; Moru Control creates any worktree. `inbox_id` names the lead inbox request
     this sub run works on, so closing that request shows it was handed out. `target` names the execution target repo
@@ -252,6 +254,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         if not _id_or_none(inbox_id):
             raise ValueError("invalid inbox id")
         request["inboxId"] = inbox_id
+    if emit:
+        return emit(request)
     folder = _safe_dir(_hq(project) / "sub-requests")
     _write_atomic(folder / f"{req_id}.json", request)
     deadline = time.monotonic() + wait_seconds
@@ -1290,6 +1294,10 @@ def _build_parser() -> argparse.ArgumentParser:
     deleg.add_argument("--to", required=True, help="member service id or role")
     deleg.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
     deleg.add_argument("--wait", type=float, default=10.0)
+    deleg.add_argument("--runtime", choices=RUNTIMES, help="start the member's sub run at once with this runtime")
+    deleg.add_argument("--requested-effect", choices=EFFECTS, help="with --runtime: effect ceiling of that sub run")
+    deleg.add_argument("--approved-effect", choices=EFFECTS, help="with --runtime: explicitly approved effect")
+    deleg.add_argument("--model", help="with --runtime: model id for that sub run")
     rep = sub.add_parser("report", help="from a session a part was handed to: its result for the lead")
     rep.add_argument("--for", dest="inbox_id", required=True)
     rep.add_argument("--session", help="this session's id (default MORU_SESSION_ID)")
@@ -1333,6 +1341,19 @@ def _build_parser() -> argparse.ArgumentParser:
     checkout.add_argument("--keep-checkout", action="append", default=[], metavar="RUN_ID:REASON",
                           help="record why this finished run's unmerged checkout is kept (repeatable)")
     return parser
+
+
+def _delegate_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
+    brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
+    import agent_lead_delegate as delegate
+    run = None
+    if args.runtime:
+        run = request_sub_run(project, args.runtime, brief, requested_effect=args.requested_effect,
+                              approved_effect=args.approved_effect, model=args.model, emit=dict)
+    elif args.requested_effect or args.approved_effect or args.model:
+        raise ValueError("--requested-effect, --approved-effect and --model need --runtime")
+    return delegate.delegate_project(project, args.inbox_id, args.to, brief,
+                                     wait_seconds=max(0.0, args.wait), run=run)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1394,9 +1415,7 @@ def main(argv: list[str] | None = None) -> int:
                         result["kept"] = kept
                 mark_result_read(project, result)
         elif args.action == "delegate":
-            brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
-            import agent_lead_delegate as delegate
-            result = delegate.delegate_project(project, args.inbox_id, args.to, brief, wait_seconds=max(0.0, args.wait))
+            result = _delegate_action(project, args)
         elif args.action == "wait" and args.run_id:
             result = wait_run(project, args.run_id, timeout=args.timeout)
             mark_result_read(project, result)
