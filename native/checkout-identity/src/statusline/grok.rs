@@ -42,19 +42,15 @@ impl GrokStatusline {
         });
         request["data"] = record["data"].take();
         let reply = crate::grok_offline_decisions::probe("grok-cached-windows", &request)?;
-        let mut segments = Vec::new();
+        let mut segments = String::new();
         for window in reply.get("windows")?.as_array()? {
             let label = window.get(0)?.as_str()?;
             if label.len() > 8 {
                 return None;
             }
-            segments.push(super::Quota::segment(
-                label,
-                window.get(1)?.as_f64()?,
-                color,
-            ));
+            super::Quota::append(&mut segments, label, window.get(1)?.as_f64()?, color)?;
         }
-        Some(segments.join(" · "))
+        Some(segments)
     }
 
     pub(crate) fn render(

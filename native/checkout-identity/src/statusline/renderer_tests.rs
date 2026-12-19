@@ -1,5 +1,16 @@
 use super::*;
 #[test]
+fn quota_separator_is_outside_both_colors() {
+    let payload = r#"{"rate_limits":{"primary":{"percent":85},"secondary":{"percent":60}}}"#;
+    let painted = Renderer::render(payload, "", true).unwrap();
+    assert!(painted.contains(" 15%\x1b[0m · \x1b[33m7d "));
+    assert!(painted.ends_with(" 40%\x1b[0m"));
+    let plain = Renderer::render(payload, "", false).unwrap();
+    assert!(!plain.contains('\x1b'));
+    assert_eq!(plain.matches(" · ").count(), 1);
+}
+
+#[test]
 fn model_and_location_coerce_nested_values() {
     assert_eq!(
         Renderer::render(

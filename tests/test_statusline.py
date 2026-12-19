@@ -272,6 +272,13 @@ class ColorTests(unittest.TestCase):
         self.assertEqual(painted, _strip(plain))
         self.assertNotIn("\033", painted)
 
+    def test_separator_is_outside_both_window_colors(self):
+        payload = self._windows(15, 40)
+        painted = render(json.dumps(payload), color=True)
+        self.assertIn(f" 15%{RESET} · {YELLOW}7d ", painted)
+        self.assertTrue(painted.endswith(f" 40%{RESET}"))
+        self.assertEqual(_line(payload), _strip(painted))
+
     def test_a_window_is_coloured_by_how_much_is_left(self) -> None:
         for remaining, expected in ((94, CYAN), (65, CYAN), (32, YELLOW),
                                     (16, YELLOW), (15, RED), (4, RED)):

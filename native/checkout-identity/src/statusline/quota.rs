@@ -47,29 +47,41 @@ impl Quota {
         if slots.iter().flatten().any(|used| !used.is_finite()) {
             return None;
         }
-        let segments: Vec<String> = slots
-            .iter()
-            .zip(LABELS)
-            .filter_map(|(used, label)| used.map(|used| Self::segment(label, used, color)))
-            .collect();
-        Some(segments.join(" · "))
+        let mut line = String::new();
+        for (used, label) in slots.into_iter().zip(LABELS) {
+            if let Some(used) = used {
+                Self::append(&mut line, label, used, color)?;
+            }
+        }
+        Some(line)
     }
 
-    pub(super) fn segment(label: &str, used: f64, color: bool) -> String {
+    pub(super) fn append(line: &mut String, label: &str, used: f64, color: bool) -> Option<()> {
+        use std::fmt::Write;
+        if !line.is_empty() {
+            line.push_str(" · ");
+        }
         let remaining = (100.0 - used).round_ties_even().clamp(0.0, 100.0) as u32;
         let mark = if remaining <= 15 { "!" } else { "" };
-        let text = format!("{mark}{label} {} {remaining:>3}%", Gauge::render(remaining));
-        if !color {
-            return text;
+        if color {
+            line.push_str(if remaining <= 15 {
+                "\x1b[1m\x1b[31m"
+            } else if remaining <= 40 {
+                "\x1b[33m"
+            } else {
+                "\x1b[36m"
+            });
         }
-        let open = if remaining <= 15 {
-            "\x1b[1m\x1b[31m"
-        } else if remaining <= 40 {
-            "\x1b[33m"
-        } else {
-            "\x1b[36m"
-        };
-        format!("{open}{text}\x1b[0m")
+        write!(
+            line,
+            "{mark}{label} {} {remaining:>3}%",
+            Gauge::render(remaining)
+        )
+        .ok()?;
+        if color {
+            line.push_str("\x1b[0m");
+        }
+        Some(())
     }
 
     fn slot(key: &str, entry: &Map) -> Option<Option<usize>> {
