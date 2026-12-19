@@ -191,6 +191,34 @@ class SubRunOwnerAdoptionTests(unittest.TestCase):
         self.assertEqual(evidence.resolve(), resolved_again.resolve())
         self.assertIsNone(self._resolve(self.repo, "claude", "claude-intruder", env, self.repo))
 
+    def test_detached_agy_worker_can_close_out_the_run_its_hook_adopted(self):
+        """hqrun-bff1ed87 / hqrun-253297ae: the hook adopted the dispatcher, so the agent's own shell was refused."""
+        from agent_continuation_checkpoint import _owned_run, ContinuationPacketError
+        from test_agent_run_owner import ProcessTree
+
+        dispatcher, agy, hook, shell, tool, other_agy, other_tool = 100, 200, 201, 300, 301, 400, 401
+        tree = ProcessTree(
+            parents={agy: dispatcher, hook: agy, shell: agy, tool: shell, other_agy: dispatcher, other_tool: other_agy},
+            sessions={hook: agy, tool: shell, other_tool: other_agy},
+            names={dispatcher: "node", agy: "agy-real", other_agy: "agy-real", shell: "zsh"},
+        )
+        handoff = self._prepare(self.repo, runtime="antigravity", rebind=True)
+        evidence, run_id = Path(handoff["evidencePath"]), handoff["coreRunId"]
+        env = {"MORU_SUB_RUN_EVIDENCE": str(evidence), "MORU_SUB_RUN_SESSION_ID": PLACEHOLDER}
+        self._set_owner(self.repo, {"pid": dispatcher, "start_token": f"birth-{dispatcher}"})
+
+        with tree.calling_from(hook):
+            self.assertIsNotNone(self._resolve(self.repo, "antigravity", "agy-conversation", env, self.repo))
+        with tree.calling_from(tool):
+            self.assertEqual(run_id, _owned_run(self.repo, run_id)["run_id"])
+        # Negative controls: another agy, and a second conversation, never take or write this run.
+        with tree.calling_from(other_tool):
+            with self.assertRaises(ContinuationPacketError) as refused:
+                _owned_run(self.repo, run_id)
+            self.assertIn("owner_changed", str(refused.exception))
+            self.assertIsNone(self._resolve(self.repo, "antigravity", "agy-intruder", env, self.repo))
+        self.assertEqual(agy, self._owner(self.repo)["pid"])
+
     def test_unrelated_session_cwd_or_env_never_takes_the_owner(self):
         evidence, env = self._worker()
         self.assertIsNone(self._resolve(self.repo, "claude", "thread-intruder", env, self.repo))

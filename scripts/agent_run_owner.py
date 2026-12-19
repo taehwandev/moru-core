@@ -24,6 +24,20 @@ from typing import Any
 LIVE_OWNER_GRACE_MULTIPLIER = 12
 
 
+# Executable names that are an agent runtime itself, never something above one.
+_RUNTIME_PROCESS_NAMES = {
+    "agy": "antigravity", "agy-real": "antigravity", "codex": "codex",
+    "claude": "claude", "grok": "grok", "muse": "muse",
+}
+
+
+def _runtime_of(name: str) -> str:
+    # Grok installs a platform binary (grok-macos-aarch64) behind its `grok` link.
+    runtime = _RUNTIME_PROCESS_NAMES.get(name) or (
+        "grok" if name.startswith(("grok-macos", "grok-linux")) else "")
+    return runtime or ("muse" if name.startswith("muse-bin-") else "")
+
+
 def process_owner(*, current_process: bool = False) -> dict[str, Any]:
     """Identify the runtime owner, or this hook process for a transient claim.
 
@@ -33,7 +47,9 @@ def process_owner(*, current_process: bool = False) -> dict[str, Any]:
     agent, so it looks alive after the agent is gone. Between them sits the
     launcher of the current job -- the parent of the session leader -- which
     for a real hook invocation resolves to the agent runtime itself: it spans
-    every hook of the session and disappears when that session ends.
+    every hook of the session and disappears when that session ends. A runtime
+    spawned detached leads its own session, so there it is the anchor itself
+    and whatever launched it is an orchestrator, never the owner.
 
     ``current_process`` is deliberately narrow. A preflight claim exists only
     while one start hook is executing, so that claim must die with the hook
@@ -132,6 +148,11 @@ def _owner_pid() -> int:
         leader = int(getsid(0))
     except OSError:
         return 0
+    # HQ spawns AGY detached and AGY runs hooks in that same session, while its
+    # tool shells open new ones. Looking above a runtime leader gave hooks the
+    # dispatcher and tool shells AGY, so the worker was refused its own run.
+    if leader > 1 and _runtime_of(_process_name(leader)):
+        return leader
     launcher = _parent_pid(leader)
     # A launcher of ``init`` means the job was reparented or daemonised, and
     # init never exits, so the session leader is the narrower honest anchor.
@@ -165,6 +186,16 @@ def _parent_pid(pid: int) -> int:
         return int(result.stdout.strip() or 0)
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0
+
+
+def _process_name(pid: int) -> str:
+    """Executable name of one process, empty when it cannot be read."""
+
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        return stat.partition("(")[2].rpartition(")")[0]
+    except OSError:
+        return _darwin_process_info(pid)[1]
 
 
 def _darwin_parent_pid(pid: int) -> int:
@@ -230,10 +261,6 @@ def _darwin_process_info(pid: int) -> tuple[int, str, str]:
 @functools.lru_cache(maxsize=1)
 def runtime_ancestor() -> tuple[str, str]:
     """Nearest recognized runtime executable and a hook-independent process identity."""
-    names = {
-        "agy": "antigravity", "agy-real": "antigravity", "codex": "codex",
-        "claude": "claude", "grok": "grok", "muse": "muse",
-    }
     pid = os.getppid()
     for _ in range(32):
         if pid <= 1:
@@ -248,10 +275,7 @@ def runtime_ancestor() -> tuple[str, str]:
                 parent, birth = int(fields[1]), fields[19]
             except (OSError, IndexError, ValueError):
                 break
-        # Grok installs a platform binary (grok-macos-aarch64) behind its `grok` link.
-        runtime = names.get(name) or ("grok" if name.startswith(("grok-macos", "grok-linux")) else "")
-        if not runtime and name.startswith("muse-bin-"):
-            runtime = "muse"
+        runtime = _runtime_of(name)
         if runtime:
             return runtime, f"pid-{pid}-{birth}"
         pid = parent

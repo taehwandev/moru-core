@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -42,6 +43,32 @@ def abandon_runs(project: Path, *, minutes: int) -> None:
         run["updated_at"] = old
         run["owner"] = {"pid": dead_pid(), "start_token": ""}
     registry.write_text(json.dumps(payload), encoding="utf-8")
+
+
+class ProcessTree:
+    """A fake process table, so owner anchoring is judged without launching a runtime."""
+
+    def __init__(self, *, parents: dict, sessions: dict, names: dict) -> None:
+        self.parents, self.sessions, self.names = parents, sessions, names
+
+    @contextmanager
+    def calling_from(self, pid: int):
+        agent_run_owner._owner_identity.cache_clear()
+        try:
+            with (
+                patch.object(agent_run_owner.os, "getsid", return_value=self.sessions[pid]),
+                patch.object(agent_run_owner, "_parent_pid", side_effect=lambda child: self.parents.get(child, 0)),
+                patch.object(agent_run_owner, "_process_name", side_effect=lambda child: self.names.get(child, ""),
+                             create=True),
+                patch.object(agent_run_owner, "_process_start_token", side_effect=lambda child: f"birth-{child}"),
+            ):
+                yield
+        finally:
+            agent_run_owner._owner_identity.cache_clear()
+
+    def owner_of(self, pid: int) -> int:
+        with self.calling_from(pid):
+            return agent_run_owner.process_owner()["pid"]
 
 
 class OwnerLivenessTests(unittest.TestCase):
@@ -315,11 +342,41 @@ class OwnerLivenessTests(unittest.TestCase):
         """The session leader is the job itself and dies with the tool call."""
 
         launcher = agent_run_owner._parent_pid(os.getsid(0))
+        if agent_run_owner._runtime_of(agent_run_owner._process_name(os.getsid(0))):
+            self.skipTest("this session is led by a runtime, which anchors itself")
         if launcher <= 1:
             self.skipTest("this session was started by init; no launcher above it")
 
         self.assertEqual(launcher, agent_run_owner._owner_pid())
         self.assertNotEqual(os.getsid(0), agent_run_owner._owner_pid())
+
+    def test_detached_runtime_leader_owns_hooks_and_tool_shells_alike(self) -> None:
+        """An HQ agy is spawned detached and runs its hooks in its own session.
+
+        The launcher above that session is the dispatcher, so anchoring there
+        gave the run to the orchestrator while the agent's tool shells (new
+        sessions) resolved to agy and were refused as ``owner_changed``.
+        """
+
+        dispatcher, agy, hook, shell, tool = 100, 200, 201, 300, 301
+        other_agy, other_hook = 400, 401
+        tree = ProcessTree(
+            parents={agy: dispatcher, hook: agy, shell: agy, tool: shell, other_agy: dispatcher, other_hook: other_agy},
+            sessions={hook: agy, tool: shell, other_hook: other_agy},
+            names={dispatcher: "node", agy: "agy-real", other_agy: "agy-real", shell: "zsh"},
+        )
+
+        self.assertEqual(agy, tree.owner_of(hook))
+        self.assertEqual(agy, tree.owner_of(tool))
+        # Negative control: another agy under the same dispatcher stays a different owner.
+        self.assertEqual(other_agy, tree.owner_of(other_hook))
+
+    def test_negative_control_an_ordinary_session_leader_keeps_the_launcher_anchor(self) -> None:
+        launcher, leader, hook = 100, 200, 201
+        tree = ProcessTree(parents={leader: launcher, hook: leader}, sessions={hook: leader},
+                           names={launcher: "node", leader: "bash"})
+
+        self.assertEqual(launcher, tree.owner_of(hook))
 
     def test_host_without_a_safe_pid_probe_keeps_the_timestamp_contract(self) -> None:
         """A Windows ``os.kill(pid, 0)`` terminates the target instead of asking."""
