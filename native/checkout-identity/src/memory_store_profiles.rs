@@ -56,14 +56,9 @@ fn query_binding(query: Value, unicode: &Value) -> Option<Value> {
     )
 }
 
-fn analysis(mut payload: Value) -> Option<Value> {
-    let output = match payload.as_object_mut()?.remove("output") {
-        Some(Value::Bool(true)) => true,
-        None => false,
-        _ => return None,
-    };
-    let selection = MemoryAnalysis::evaluate("analysis-recall", &payload)?;
-    let mut result = shortlist(payload, &selection)?;
+fn analysis(payload: Value) -> Option<Value> {
+    let (indices, output) = MemoryAnalysis::selection(&payload)?;
+    let mut result = shortlist(payload, &indices)?;
     if output {
         // The selection already validated Unicode. Borrow the original records
         // without moving them out of the workspace evidence response.
@@ -145,12 +140,11 @@ fn command_text(operation: &str, items: &Value) -> Option<String> {
     Some(text)
 }
 
-fn shortlist(mut payload: Value, selection: &Value) -> Option<Value> {
+fn shortlist(mut payload: Value, indices: &[usize]) -> Option<Value> {
     let records = payload.get_mut("records")?.as_array_mut()?;
-    let indices = selection.get("indices")?.as_array()?;
     let mut items = Vec::with_capacity(indices.len());
-    for index in indices {
-        let row = records.get_mut(usize::try_from(index.as_u64()?).ok()?)?;
+    for &index in indices {
+        let row = records.get_mut(index)?;
         // Each ranked position is unique, even when record ids repeat.
         row.as_object()?;
         items.push(row.take());
@@ -162,13 +156,12 @@ fn shortlist(mut payload: Value, selection: &Value) -> Option<Value> {
 
 fn recall(mut payload: Value, raw: bool) -> Option<Value> {
     let indices = MemoryRecall::rank_payload(&payload)?;
+    if raw {
+        return shortlist(payload, &indices);
+    }
     let records = payload.get_mut("records")?.as_array_mut()?;
     let mut items = Vec::with_capacity(indices.len());
-    if raw {
-        for index in indices {
-            items.push(records.get_mut(index)?.take());
-        }
-    } else {
+    {
         let targets = indices
             .iter()
             .filter_map(|&i| records.get(i)?.get("replaces")?.as_str())

@@ -2,6 +2,18 @@
 //! forbidden imports: real stores, Git, snapshots, providers; callers/tests: MemoryProcess;
 //! verification: selection and analysis output expectations from the Python memory tests.
 use super::analysis;
+
+#[test]
+fn store_selection_agrees_with_probe_positions_and_rejects_unknown_fields() {
+    let mut input = packet(json!([candidate("z"), candidate("a")]));
+    let probe = super::MemoryAnalysis::evaluate("analysis-recall", &input).unwrap();
+    let store = analysis(input.clone()).unwrap();
+    assert_eq!(probe["indices"], json!([1, 0]));
+    assert_eq!(store["items"], json!([candidate("a"), candidate("z")]));
+    assert_eq!(store["rows"], probe["rows"]);
+    input["indices"] = json!([-1]);
+    assert!(analysis(input).is_none());
+}
 use crate::memory_terms::MemoryTerms;
 use serde_json::{json, Value};
 

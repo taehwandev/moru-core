@@ -96,10 +96,10 @@ fn owned_history_moves_selected_text_after_resolving_cycles() {
 fn owned_selection_moves_each_ranked_position_once_even_for_duplicate_ids() {
     let records = json!([row("a", "first"), row("a", "second")]);
     let payload = query(records.clone(), "");
-    let result = super::shortlist(payload.clone(), &json!({"indices":[1,0]})).unwrap();
+    let result = super::shortlist(payload.clone(), &[1, 0]).unwrap();
     assert_eq!(result["items"], json!([records[1], records[0]]));
-    for invalid in [json!([0, 0]), json!([2]), json!([-1])] {
-        assert!(super::shortlist(payload.clone(), &json!({"indices":invalid})).is_none());
+    for invalid in [vec![0, 0], vec![2], vec![usize::MAX]] {
+        assert!(super::shortlist(payload.clone(), &invalid).is_none());
     }
 }
 

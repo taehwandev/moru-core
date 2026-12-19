@@ -90,7 +90,7 @@ impl MemoryAnalysis {
         Some(Value::Array(projected))
     }
 
-    fn shortlist(payload: &Value) -> Option<Value> {
+    pub(crate) fn selection(payload: &Value) -> Option<(Vec<usize>, bool)> {
         let object = payload.as_object()?;
         let output = match object.get("output") {
             None => false,
@@ -118,6 +118,12 @@ impl MemoryAnalysis {
                 result.push(index);
             }
         }
+        Some((result, output))
+    }
+
+    fn shortlist(payload: &Value) -> Option<Value> {
+        let (result, output) = Self::selection(payload)?;
+        let records = payload.get("records")?.as_array()?;
         let mut packet = json!({"indices":result});
         if output && !result.is_empty() {
             if let Some(rows) = Self::project_rows(result.iter().map(|&i| &records[i])) {
