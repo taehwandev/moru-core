@@ -123,3 +123,28 @@ fn malformed_visual_decisions_cannot_be_partially_combined() {
     input["ids"] = json!(["a", "a"]);
     assert!(probe(&input).is_none());
 }
+
+#[test]
+fn repeated_screen_ids_keep_separate_reasons_for_the_same_code_answer() {
+    let mut input = request(
+        "pass",
+        json!([
+            {"id":"a","verdict":"pass"},
+            {"id":"a","verdict":"fail","evidence":"app.js:2","reason":"missing"}
+        ]),
+    );
+    input["kind"] = json!("code-repeated");
+    assert!(probe(&input).is_none());
+    input["ids"] = json!(["a", "a"]);
+    input["screens"] = json!([["pass", "ok"], ["fail", "hidden"]]);
+    let rows = probe(&input).unwrap();
+    assert_eq!(
+        rows["rows"],
+        json!([
+            {"id":"a","verdict":"fail","reason":"code: missing [app.js:2]"},
+            {"id":"a","verdict":"fail","reason":"screens: hidden | code: missing [app.js:2]"}
+        ])
+    );
+    input["screens"] = json!([["pass", "ok"]]);
+    assert!(probe(&input).is_none());
+}

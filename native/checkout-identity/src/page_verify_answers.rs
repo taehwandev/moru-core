@@ -23,18 +23,28 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         ("checklist", 3) => checklist(ids, raw),
         ("checklist-menu", 6) => checklist_menu(payload, ids, raw),
         ("code", 3) => adjudicate(ids, &raw, None),
-        ("code-combined", 4) => combine_code(ids, &raw, payload.get("screens")?.as_array()?),
+        (kind @ ("code-combined" | "code-repeated"), 4) => combine_code(
+            ids,
+            &raw,
+            payload.get("screens")?.as_array()?,
+            kind == "code-repeated",
+        ),
         ("screen", 6) => adjudicate(ids, &raw, Some(payload)),
         _ => None,
     }
 }
 
-fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value]) -> Option<Value> {
+fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value], repeated: bool) -> Option<Value> {
     if ids.len() != screens.len() {
         return None;
     }
     let mut results = Vec::with_capacity(ids.len());
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
     for (id, screen) in ids.iter().zip(screens) {
+        if seen.insert(id.as_str()?) {
+            unique.push(id.clone());
+        }
         let [verdict, reason] = screen.as_array()?.as_slice() else {
             return None;
         };
@@ -43,7 +53,11 @@ fn combine_code(ids: &[Value], raw: &[Value], screens: &[Value]) -> Option<Value
         }
         results.push(json!({"id": id, "verdict": verdict, "reason": reason}));
     }
-    let mut grounded = adjudicate(ids, raw, None)?;
+    // Ground the final reply once per ID, retaining every screen and its own reason.
+    if repeated != (unique.len() != ids.len()) {
+        return None;
+    }
+    let mut grounded = adjudicate(&unique, raw, None)?;
     let mut code = serde_json::Map::new();
     for row in grounded.get_mut("rows")?.as_array_mut()? {
         let key = row.get("id")?.as_str()?.to_owned();

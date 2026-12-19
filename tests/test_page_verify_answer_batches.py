@@ -79,13 +79,33 @@ class AnswerBatchTests(unittest.TestCase):
         items = [self.items[0], {**self.items[0], "evidence": ["screenshots"]}]
         screens = [{**item, "verdict": "pass", "reason": "seen"} for item in items]
         ask = Mock(return_value='[{"id":"a","verdict":"fail","evidence":"file.js:7"}]')
-        with patch.object(verify.NativeProbe, "request") as probe:
+        with patch.object(verify.NativeProbe, "request", return_value=None) as probe:
             merged = verify_judging._judge_code_into(screens, items, "x", ask=ask)
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[-1]["kind"], "code-repeated")
+            probe.reset_mock()
             self.assertEqual([row["verdict"] for row in merged], ["fail", "fail"])
             self.assertEqual(verify_judging._judge_code_into(screens[1:], items[1:], "x", ask=ask), screens[1:])
             self.assertEqual(verify_judging._judge_code_into(screens, items, "  ", ask=ask), screens)
             ask.assert_called_once()
             probe.assert_not_called()
+
+    def test_repeated_ids_validate_each_screen_and_fall_back_as_one_batch(self):
+        items = [self.items[0], {**self.items[0], "evidence": ["screenshots"]}]
+        screens = [{**items[0], "verdict": "pass", "reason": "ok"},
+                   {**items[1], "verdict": "fail", "reason": "hidden"}]
+        reply = '[{"id":"a","verdict":"fail","reason":"missing","evidence":"app.js:2"}]'
+        code = "code: missing [app.js:2]"
+        rows = [{"id": "a", "verdict": "fail", "reason": reason}
+                for reason in (code, "screens: hidden | " + code)]
+        for output in (rows, rows[:1], rows[::-1], None):
+            with patch.object(verify.NativeProbe, "request", return_value={"rows": output}) as probe:
+                result = verify_judging._judge_code_into(screens, items, "private", ask=Mock(return_value=reply))
+                self.assertEqual(result, [{**screen, **row} for screen, row in zip(screens, rows)])
+                probe.assert_called_once_with("--completion-probe", "page-verify-answers", {
+                    "kind": "code-repeated", "ids": ["a", "a"], "answer": reply,
+                    "screens": [["pass", "ok"], ["fail", "hidden"]],
+                })
 
     def test_native_merge_allows_empty_pass_evidence_and_citations_after_the_limit(self):
         screens = [{**item, "verdict": "unobserved", "reason": "missing"} for item in self.items]

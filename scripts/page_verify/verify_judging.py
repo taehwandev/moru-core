@@ -229,7 +229,7 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
         if kind == "code":
             if len(row["reason"]) > 300 or len(row["evidence"]) > 300:
                 return None
-        elif kind == "code-combined":
+        elif kind in ("code-combined", "code-repeated"):
             if not _valid_merge(context["screens"][index], row):
                 return None
         elif context["observer_error"]:
@@ -422,11 +422,13 @@ def _judge_code_into(screens, items, source, *, ask):
         ids = [item["id"] for item in chosen]
         wanted = {key for key in ids if type(key) is str}
         selected = [(i, row) for i, row in enumerate(screens) if row["id"] in wanted]
-        # A duplicated id may also apply to a screen-only item. Keep Python's map semantics.
-        if len(wanted) == len(ids) and [row["id"] for _, row in selected] == ids:
+        # A code verdict applies to every screen with the same ID, including screen-only copies.
+        targets = [row for _, row in selected]
+        if all(type(key) is str for key in ids) and {row["id"] for row in targets} == wanted:
             facts = [[row["verdict"], row["reason"]] for _, row in selected]
             if all(v in VERDICTS and type(r) is str and len(r) <= 4096 for v, r in facts):
-                rows = _answer_rows("code-combined", chosen, reply, screens=facts)
+                kind = "code-repeated" if len(targets) > len(wanted) else "code-combined"
+                rows = _answer_rows(kind, targets, reply, screens=facts)
     if rows is None:
         return _combine_reference(screens, _code_reference(chosen, reply, probe_citations=False))
     merged = list(screens)
