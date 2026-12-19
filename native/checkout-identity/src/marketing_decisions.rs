@@ -14,6 +14,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         ("marketing-copy-claims", Some(version)) if version == 3 || version == 4 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
+        ("marketing-profile-ledger", Some(version)) if version == 6 => 5,
         _ => 2,
     };
     if payload.as_object()?.len() != expected_keys {
@@ -123,10 +124,13 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 .unwrap_or(3);
             Some(json!({"kind": kind}))
         }
-        "marketing-profile-ledger" if matches!(payload["version"].as_u64(), Some(3..=5)) => {
+        "marketing-profile-ledger" if matches!(payload["version"].as_u64(), Some(3..=6)) => {
             let masks = payload.get("url_masks")?.as_array()?;
-            let layout = payload["version"] == 5;
-            let minimum = if layout { 1 } else { 2 };
+            let minimum = match payload["version"].as_u64()? {
+                6 => 0,
+                5 => 1,
+                _ => 2,
+            };
             if !(minimum..=512).contains(&masks.len()) {
                 return None;
             }
@@ -150,7 +154,13 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 sitemap || github,
             ];
             let mut result = json!({"primary": primary, "signals":signals});
-            if layout {
+            if payload["version"] == 6 {
+                let evidence: [bool; 12] =
+                    serde_json::from_value(payload.get("evidence")?.clone()).ok()?;
+                let (boundaries, tests) = evidence.split_at(9);
+                result["evidence"] = json!([boundaries.contains(&true), tests.contains(&true)]);
+            }
+            if minimum < 2 {
                 let prefixes = payload.get("prefixes")?.as_str()?;
                 if !(1..=4096).contains(&prefixes.len())
                     || !prefixes.bytes().all(|b| b"#-|`>[!.".contains(&b))
@@ -753,6 +763,22 @@ mod tests {
         for bad in [",123", "1,23", "1,000.", "1.0.0", "1,000,"] {
             assert_eq!(copy_claims(&json!({"claims":[[bad]],"verified":[]})), None);
         }
+    }
+
+    #[test]
+    fn evidence_without_urls_keeps_boundary_and_test_positions_separate() {
+        let mut data = json!({"version":6,"url_masks":[],"prefixes":"#.",
+                              "markers":vec![false;11],"evidence":vec![false;12]});
+        for i in 0..12usize {
+            data["evidence"][i] = json!(true);
+            assert_eq!(
+                probe("marketing-profile-ledger", &data).unwrap(),
+                json!({"primary":0,"signals":[false,false,false,false],"intro":1,"evidence":[i < 9,i >= 9]})
+            );
+            data["evidence"][i] = json!(false);
+        }
+        data["evidence"] = json!(vec![false; 11]);
+        assert!(probe("marketing-profile-ledger", &data).is_none());
     }
 
     #[test]

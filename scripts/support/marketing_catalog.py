@@ -222,22 +222,20 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     lines = [line for raw in readme_text.splitlines() if (line := raw.strip())]
     markup = "#-|`>[!"
     intro = None
-    has_not_for = any(
+    boundaries = [
         k in lower for k in (
             "what it is not", "not for", "do not use", "do not recommend when",
             "when another option fits better", "notfit", "비목표", "아닌 것", "비추천",
         )
-    )
+    ]
     llms = (
         (root / "public" / "llms.txt").is_file()
         or (root / "dist" / "llms.txt").is_file()
         or (root / "src" / "app" / "llms.txt" / "route.ts").is_file()
     )
-    has_test_suite = (
-        (root / "tests").is_dir()
-        or (root / "test").is_dir()
-        or "test" in pkg_json.get("scripts", {})
-    )
+    tests = [(root / "tests").is_dir(), (root / "test").is_dir()]
+    tests.append(not any(tests) and "test" in pkg_json.get("scripts", {}))
+    evidence = None
     sitemap = (
         (root / "public" / "sitemap.xml").is_file()
         or (root / "src" / "app" / "sitemap.ts").is_file()
@@ -245,7 +243,9 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     )
     selected = None
     use_layout = 0 < len(lines) <= 4096 and (len(candidates) == 1 or lines[0][0] in markup)
-    if (2 <= len(candidates) <= 512 or (len(candidates) == 1 and use_layout)) and NativeProbe.available():
+    # Avoid a second projection for standalone number inventories.
+    use_layout = use_layout and bool(candidates or any(boundaries) or any(tests))
+    if len(candidates) <= 512 and (len(candidates) >= 2 or use_layout) and NativeProbe.available():
         # Send only exclusion bits and structural markers. Keep project text local.
         masks = [sum(1 << i for i, term in enumerate(exclusions) if term in url)
                  for url in candidates]
@@ -253,13 +253,14 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         layout = {}
         if use_layout:
             layout["prefixes"] = "".join(line[0] if line[0] in markup else "." for line in lines)
+            layout["evidence"] = boundaries + tests
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
-            "version": 5 if layout else 4, "url_masks": masks, **layout,
+            "version": 6 if layout else 4, "url_masks": masks, **layout,
             "markers": ["|" in lower, "---" in lower, "<table" in lower, "<dl" in lower,
                         len(nums) >= 3, llms, "application/ld+json" in lower, "json-ld" in lower,
                         "```" in lower, sitemap, "github.com/" in lower],
         })
-        keys = {"primary", "signals", "intro"} if layout else {"primary", "signals"}
+        keys = {"primary", "signals", "intro", "evidence"} if layout else {"primary", "signals"}
         if type(reply) is dict and set(reply) == keys:
             index, signals = reply["primary"], reply["signals"]
             if layout:
@@ -268,11 +269,15 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
                 if (type(pos) is int and 0 <= pos <= len(lines) and "." not in prefixes[:pos]
                         and (pos == len(lines) or prefixes[pos] == ".")):
                     intro = pos
+                pair = reply["evidence"]
+                if type(pair) is list and len(pair) == 2 and all(type(v) is bool for v in pair):
+                    evidence = pair
             if (type(index) is int and 0 <= index <= len(masks)
                     and all(masks[:index]) and (index == len(masks) or not masks[index])
                     and type(signals) is list and len(signals) == 4 and all(type(v) is bool for v in signals)):
                 selected = index
                 numeric_table, has_llms_or_jsonld, has_quickstart, has_canonical_graph = signals
+    has_not_for, has_test_suite = evidence if evidence is not None else (any(boundaries), any(tests))
     if intro is None:
         intro = next((i for i, line in enumerate(lines) if line[0] not in markup), len(lines))
     if selected is None:

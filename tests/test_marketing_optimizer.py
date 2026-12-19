@@ -106,13 +106,33 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     expected = self.mod.resolve_profile(project=tmp)
                 self.assertEqual(expected["signals"]["entity_definition"], bool(body))
                 for pos in (7, 0, True, -1, 8, 999):
-                    reply = {"primary": 0, "signals": [False, False, True, False], "intro": pos}
+                    reply = {"primary": 0, "signals": [False, False, True, False], "intro": pos,
+                             "evidence": [False, False]}
                     with (patch.object(self.mod.NativeProbe, "available", return_value=True),
                           patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe):
                         self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
                     payload = probe.call_args.args[-1]
                     self.assertEqual(payload["prefixes"], "#-|`>[!" + (".." if body else ""))
                     self.assertNotIn("Private", str(payload))
+
+    def test_seo_markdown_without_url_keeps_private_boundary_and_test_evidence_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "README.md").write_text("# Private\n비추천", encoding="utf-8")
+            (root / "package.json").write_text('{"scripts":{"test":"private"}}')
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.resolve_profile(project=tmp)
+            self.assertTrue(expected["signals"]["decision_boundaries"])
+            self.assertTrue(expected["signals"]["reproducible_benchmark_or_test_suite"])
+            for evidence in ([True, True], [False], [0, False], None):
+                reply = {"primary": 0, "signals": [False] * 4, "intro": 1, "evidence": evidence}
+                with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", return_value=reply) as send):
+                    self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                payload = send.call_args.args[-1]
+                self.assertEqual(payload["version"], 6)
+                self.assertEqual(payload["evidence"], [False] * 8 + [True, False, False, True])
+                self.assertNotIn("private", str(payload).lower())
 
     def test_seo_mixed_signals_keep_cli_exception_and_private_text_local(self):
         with tempfile.TemporaryDirectory() as tmp:
