@@ -21,6 +21,16 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_session_windows_exclude_equal_starts_and_settlement(self):
+        from agent_observability import _trend_window_reference
+
+        events = [("10", "m", 2.5, 3, 1), ("12", "later", 1.0, 4, 0)]
+        self.assertEqual(0, _trend_window_reference(events, "10", "10")["turns"])
+        self.assertEqual({
+            "event_model": "m", "turns": 1, "weighted_tokens": 2.5,
+            "raw_tokens": 3, "reasoning_tokens": 1,
+        }, _trend_window_reference(events, "10", "12"))
+
     def test_route_candidates_ignore_non_strings_in_priority_order(self):
         from agent_observability import _extract_route_name
 

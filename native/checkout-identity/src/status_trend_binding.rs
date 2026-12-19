@@ -100,16 +100,15 @@ impl TrendBinding {
                     (model.as_str()?, effort.as_str()?)
                 }
             };
-            let stamps: Vec<_> = runs.iter().map(|r| [r.start, r.settled]).collect();
-            let empty = json!([]);
-            let selected = events.get(first.spill).unwrap_or(&empty);
-            let mut result = TrendWindows::bind(&json!({"month": month,
-                "sessions": [{"runs": stamps, "events": selected}]
-            }))?;
-            let windows = result.get_mut("windows")?.as_array_mut()?.pop()?;
-            let Value::Array(windows) = windows else {
-                return None;
+            let selected = match events.get(first.spill) {
+                Some(value) => value.as_array()?.as_slice(),
+                None => &[],
             };
+            let windows = TrendWindows::bind_session(
+                runs.iter().map(|r| (r.start, r.settled)),
+                selected,
+                month,
+            )?;
             for (run, mut metrics) in runs.iter().zip(windows) {
                 if metrics.is_null() {
                     continue;

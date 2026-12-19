@@ -80,12 +80,22 @@ impl TrendWindows {
             .iter()
             .map(Run::read)
             .collect::<Option<Vec<_>>>()?;
-        let events = session
-            .get("events")?
-            .as_array()?
-            .iter()
-            .map(Event::read)
-            .collect::<Option<Vec<_>>>()?;
+        Self::measure(&runs, session.get("events")?.as_array()?, month)
+    }
+
+    pub(super) fn bind_session<'a>(
+        stamps: impl Iterator<Item = (&'a str, &'a str)>,
+        events: &[Value],
+        month: &str,
+    ) -> Option<Vec<Value>> {
+        let runs: Vec<_> = stamps
+            .map(|(start, settled)| Run { start, settled })
+            .collect();
+        Self::measure(&runs, events, month)
+    }
+
+    fn measure(runs: &[Run<'_>], events: &[Value], month: &str) -> Option<Vec<Value>> {
+        let events = events.iter().map(Event::read).collect::<Option<Vec<_>>>()?;
         if !runs.windows(2).all(|pair| pair[0].start <= pair[1].start)
             || !events.windows(2).all(|pair| pair[0].stamp <= pair[1].stamp)
         {
@@ -137,5 +147,32 @@ impl TrendWindows {
             "turns": window.len(), "event_model": model, "weighted_tokens": weight,
             "raw_tokens": raw, "reasoning_tokens": reasoning,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_windows_match_probe_and_reject_reversed_inputs() {
+        let runs = [("10", ""), ("10", "12"), ("20", "")];
+        let events = [
+            json!(["10", "m", 2.5, 3, 1]),
+            json!(["12", "later", 1.0, 4, 0]),
+        ];
+        let direct = TrendWindows::bind_session(runs.into_iter(), &events, "1").unwrap();
+        let probe = TrendWindows::bind(&json!({
+            "month": "1", "sessions": [{"runs": runs, "events": events}]
+        }))
+        .unwrap();
+        assert_eq!(probe["windows"][0], json!(direct));
+        assert_eq!(direct[0]["turns"], 0);
+        assert_eq!(direct[1]["turns"], 1);
+        assert!(direct[2].is_null());
+        assert!(TrendWindows::bind_session(runs.into_iter().rev(), &events, "").is_none());
+        let mut reversed = events;
+        reversed.reverse();
+        assert!(TrendWindows::bind_session(runs.into_iter(), &reversed, "").is_none());
     }
 }
