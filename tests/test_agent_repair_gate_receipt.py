@@ -47,6 +47,26 @@ class AgentRepairGateReceiptTests(unittest.TestCase):
             verification_kind="py_compile",
         )
 
+    def test_native_plan_cannot_create_or_suppress_a_local_failure(self):
+        from unittest.mock import patch
+        from agent_repair_verification import _record_structural_preflight_failure
+
+        with patch("agent_repair_verification.NativeProbe") as probe:
+            probe.request.return_value = {"action": "record_gate", "signature_input": "fabricated"}
+            self.assertEqual(self.receipt()["reason"], "checkpoint_not_failed")
+            probe.request.return_value = {"action": "record_preflight", "failed_checks": ["git_status"]}
+            _record_structural_preflight_failure(
+                preflight=self.preflight, evidence_path=self.evidence, checkpoint="preflight")
+            self.assertFalse(checkpoint_failure_signature(
+                route=self.preflight["route"], evidence_path=self.evidence, checkpoint="preflight"))
+            self.record("FAIL")
+            probe.request.return_value = {"action": "skip"}
+            self.assertTrue(self.receipt()["created"])
+            plans = [call.args[2] for call in probe.request.call_args_list
+                     if call.args[2].get("kind") == "failure_checkpoint_plan"]
+            self.assertEqual(plans[-1]["failed_gate_names"], ["tests"])
+            self.assertNotIn("failed_gates", plans[-1])
+
     def test_latest_failed_gate_can_produce_a_valid_receipt(self):
         self.record("FAIL")
         receipt = self.receipt()

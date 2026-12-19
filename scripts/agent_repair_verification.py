@@ -308,29 +308,25 @@ def _record_structural_preflight_failure(
         _record_failed_gate_checkpoint(preflight, evidence_path, checkpoint)
         return
 
-    failed_checks: list[str] | None = None
+    checks = {
+        name: {"returncode": int((preflight.get(name) or {}).get("returncode", 0))}
+        for name in ("route_command", "git_status", "vibeguard")
+    }
+    failed_checks = None
     if NativeProbe.available():
         reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
             "kind": "failure_checkpoint_plan",
             "checkpoint": "preflight",
-            "preflight": {
-                name: {"returncode": int((preflight.get(name) or {}).get("returncode", 0))}
-                for name in ("route_command", "git_status", "vibeguard")
-            },
+            "preflight": checks,
         })
-        if isinstance(reply, dict):
-            if reply == {"action": "skip"}:
-                return
-            if (reply.get("action") == "record_preflight"
-                    and isinstance(reply.get("failed_checks"), list)
-                    and all(type(c) is str for c in reply["failed_checks"])):
-                failed_checks = reply["failed_checks"]
+        if isinstance(reply, dict) and reply.get("action") == "record_preflight":
+            names = reply.get("failed_checks")
+            if (isinstance(names, list) and all(type(name) is str for name in names)
+                    and len(names) == len(set(names))
+                    and set(names) == {k for k, v in checks.items() if v["returncode"]}):
+                failed_checks = names
     if failed_checks is None:
-        failed_checks = [
-            name
-            for name in ("route_command", "git_status", "vibeguard")
-            if int((preflight.get(name) or {}).get("returncode", 0)) != 0
-        ]
+        failed_checks = [k for k, v in checks.items() if v["returncode"]]
     if not failed_checks:
         return
 
@@ -350,38 +346,30 @@ def _record_failed_gate_checkpoint(
     """External test runners record FAIL through gate, without failing a hook."""
     route = preflight.get("route") or {}
     _, diagnostics = merge_gate_evidence_from_ledger(route=route, evidence_path=evidence_path)
+    failed_gates = diagnostics["failed_gates"]
+    if diagnostics["warnings"] or not failed_gates:
+        return
     prior = read_json_object(repair_checkpoint_path_for_preflight(evidence_path)) or {}
-    current_sha = preflight_evidence_sha256(evidence_path)
-    sig_input: str | None = None
+    # A resumed preflight must never reset an already consumed retry.
+    if prior.get("repair_attempts") and prior.get("preflight_evidence_sha256") != preflight_evidence_sha256(evidence_path):
+        return
+    gate = "review hook" if checkpoint == "review" else checkpoint
+    failed = None
     if NativeProbe.available():
+        names = list(failed_gates)
         reply = NativeProbe.request("--completion-probe", "repair-verification-plan", {
             "kind": "failure_checkpoint_plan",
             "checkpoint": checkpoint,
-            "has_warnings": bool(diagnostics["warnings"]),
-            "failed_gates": {
-                k: {"source": str(v.get("source") or ""), "evidence": str(v.get("evidence") or "")}
-                for k, v in (diagnostics.get("failed_gates") or {}).items()
-                if type(k) is str and isinstance(v, dict)
-            },
-            "prior_has_attempts": bool(prior.get("repair_attempts")),
-            "prior_preflight_sha256": str(prior.get("preflight_evidence_sha256") or ""),
-            "current_preflight_sha256": current_sha,
+            "failed_gate_names": names,
         })
-        if isinstance(reply, dict):
-            if reply == {"action": "skip"}:
-                return
-            if reply.get("action") == "record_gate" and type(reply.get("signature_input")) is str:
-                sig_input = reply["signature_input"]
-    if sig_input is None:
-        gate = "review hook" if checkpoint == "review" else checkpoint
-        failed = diagnostics["failed_gates"].get(gate)
-        if diagnostics["warnings"] or not failed:
-            return
-        # A resumed preflight may have a fresh gate ledger but stale repair binding.
-        # Never import it as a fresh failure when doing so would reset a used retry.
-        if prior.get("repair_attempts") and prior.get("preflight_evidence_sha256") != current_sha:
-            return
-        sig_input = f"{checkpoint}:{failed['source']}:{failed['evidence']}"
+        slot = reply.get("slot") if isinstance(reply, dict) else None
+        if type(slot) is int and 0 <= slot < len(names) and names[slot] == gate:
+            failed = failed_gates[names[slot]]
+    if failed is None:
+        failed = failed_gates.get(gate)
+    if not failed:
+        return
+    sig_input = f"{checkpoint}:{failed['source']}:{failed['evidence']}"
     signature = failure_signature([sig_input])
     signatures = {
         name: checkpoint_failure_signature(route=route, evidence_path=evidence_path, checkpoint=name)

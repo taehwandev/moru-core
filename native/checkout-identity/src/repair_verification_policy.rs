@@ -212,14 +212,21 @@ impl RepairVerificationPolicy {
                 Some(json!({ "action": "record_preflight", "failed_checks": failed_checks }))
             };
         }
-        if obj.get("has_warnings")?.as_bool()? {
-            return Some(json!({ "action": "skip" }));
-        }
         let gate = if checkpoint == "review" {
             "review hook"
         } else {
             checkpoint
         };
+        if let Some(names) = obj.get("failed_gate_names") {
+            let slot = names
+                .as_array()?
+                .iter()
+                .position(|name| name.as_str() == Some(gate));
+            return Some(json!({ "slot": slot }));
+        }
+        if obj.get("has_warnings")?.as_bool()? {
+            return Some(json!({ "action": "skip" }));
+        }
         let failed_gates = obj.get("failed_gates")?.as_object()?;
         let Some(failed) = failed_gates.get(gate).and_then(Value::as_object) else {
             return Some(json!({ "action": "skip" }));
