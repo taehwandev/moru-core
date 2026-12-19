@@ -434,6 +434,24 @@ class DocValidationTransportTests(unittest.TestCase):
                 self.assertEqual(expected, stream.getvalue())
                 self.assertEqual([("--workflow-query-probe", {"links": [links]})], calls)
 
+    def test_short_documents_split_only_when_surrogate_pairs_exceed_budget(self):
+        paths = [ROOT / "docs" / f"row-{i}.md" for i in range(32)]
+        texts = ["🌱" * 8192] * 16 + ["문" * 8192] * 16
+        sizes = []
+
+        def request(protocol, operation, payload):
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            self.assertEqual("markdown-validation-batch", operation)
+            sizes.append(len(payload["texts"]))
+            return {"rows": [[[1, 0, False], None, [], []] for _ in payload["texts"]]}
+
+        with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                workflow_validate.NativeProbe, "request", side_effect=request):
+            result = list(workflow_validate._markdown_documents(paths, {}))
+        self.assertEqual([10, 6, 16], sizes)
+        self.assertEqual(paths, [row[0] for row in result])
+        self.assertTrue(all(row[-1] == [] for row in result))
+
     def test_long_document_graph_reuses_only_matching_non_node_text(self):
         from workflow_doc_node_rules import _probe_raw_document_refs
 

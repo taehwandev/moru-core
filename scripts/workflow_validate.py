@@ -864,51 +864,49 @@ def _markdown_row(text, row):
     return _valid_removed_lines(text, removed)
 
 
-def _long_markdown_groups(texts):
-    # ensure_ascii transport can spend 12 bytes per non-BMP character.
+def _markdown_groups(texts, *, long):
+    # ensure_ascii uses at most six bytes per BMP character, twelve for a
+    # surrogate pair. Reserve space for the envelope and sixteen row delimiters.
     group = {}
     size = 0
     for i, text in enumerate(texts):
-        if text is None or not 8192 < len(text) <= 65536:
+        if text is None or len(text) > 65536 or (len(text) > 8192) != long:
             continue
-        if size + len(text) > 81920:
+        cost = len(text)
+        if not long:
+            cost *= 2 if not text.isascii() and re.search(r"[\U00010000-\U0010ffff]", text) else 1
+        if size + cost > (81920 if long else 163840):
             yield group
             group, size = {}, 0
         group[i] = text
-        size += len(text)
+        size += cost
     if group:
         yield group
 
 
 def _markdown_documents(paths, references):
     pending = iter(paths)
-    try_batch = try_long = True
+    unsupported = set()
     while batch := list(islice(pending, 16)):
         errors = [[] for _ in batch]
         texts = [_read_markdown(path, path.relative_to(ROOT), error) for path, error in zip(batch, errors)]
         prepared = {}
-        if try_batch:
-            admitted = {i: text for i, text in enumerate(texts) if text is not None and len(text) <= 8192}
-            if len(admitted) >= 2:
-                payload = {"texts": list(admitted.values())}
-                if any(text.count("](") > 256 for text in admitted.values()):
+        for long, field in ((False, "texts"), (True, "long_texts")):
+            if field in unsupported:
+                continue
+            for group in _markdown_groups(texts, long=long):
+                if not long and len(group) < 2:
+                    continue
+                payload = {field: list(group.values())}
+                if not long and any(text.count("](") > 256 for text in group.values()):
                     payload["partial"] = True
                 reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", payload)
                 rows = (reply["rows"] if type(reply) is dict
                         and set(reply) in ({"rows"}, {"rows", "references"}) else None)
-                if isinstance(rows, list) and len(rows) == len(admitted):
-                    prepared = {i: row for (i, text), row in zip(admitted.items(), rows)
-                                if _markdown_row(text, row)}
-                    _remember_references(references, batch, admitted, reply.get("references"))
-                elif "partial" not in payload:
-                    try_batch = False  # Avoid retrying unsupported launchers for every batch.
-        if try_long:
-            for group in _long_markdown_groups(texts):
-                reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch",
-                                            {"long_texts": list(group.values())})
-                rows = reply.get("rows") if isinstance(reply, dict) else None
                 if not isinstance(rows, list) or len(rows) != len(group):
-                    try_long = False
+                    if "partial" in payload:
+                        continue
+                    unsupported.add(field)
                     break
                 prepared.update((i, row) for (i, text), row in zip(group.items(), rows)
                                 if _markdown_row(text, row))
