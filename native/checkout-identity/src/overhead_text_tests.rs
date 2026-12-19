@@ -14,7 +14,16 @@ fn normalization_redacts_paths_ids_tools_and_counts_unicode_characters() {
             .count(),
         120
     );
-    assert!(OverheadText::normalize("toolu_한글").is_none());
+    assert_eq!(
+        OverheadText::normalize("toolu_한글９🙂").as_deref(),
+        Some("<toolu>🙂")
+    );
+    assert_eq!(
+        OverheadText::denial("PreToolUse:읽기 hook error: 차단"),
+        Some("차단")
+    );
+    assert_eq!(OverheadText::mark("한Moru글"), Some(false));
+    assert_eq!(OverheadText::mark("🙂Moru！"), Some(true));
     assert_eq!(
         OverheadText::text(
             &Py::parse(r#"[{"text":"one","content":"ignored"},{"content":[null,false]},3]"#)
@@ -37,7 +46,10 @@ fn launcher_known_unknown_workflow_and_search_boundaries() {
         OverheadText::launcher("moru-hook unknown", false),
         Some(Some("unknown".into()))
     );
-    assert!(OverheadText::launcher("moru-hook start한", true).is_none());
+    assert_eq!(
+        OverheadText::launcher("moru-hook start한", true),
+        Some(Some("other".into()))
+    );
     assert_eq!(
         OverheadText::search(" \u{85}git\tlog 'moru-hook start'"),
         Some(true)

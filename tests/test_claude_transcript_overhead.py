@@ -40,6 +40,18 @@ class TranscriptOverheadTests(unittest.TestCase):
         shared = new_shared_counters()
         return measure_session(str(self.path), [ROOT], shared), shared
 
+    def test_unicode_denial_boundaries_and_redaction(self):
+        from claude_transcript_overhead import launcher_subcommand
+
+        self.assertEqual(launcher_subcommand("moru-hook start한"), "other")
+        self.assertEqual(normalize_message("toolu_한글９🙂"), "<toolu>🙂")
+        results = [{"type": "tool_result", "is_error": True,
+                    "content": f"PreToolUse:읽기 hook error: {label} toolu_한글９"}
+                   for label in ("한Moru글", "🙂Moru！")]
+        row, shared = self._measure([{"type": "user", "message": {"content": results}}])
+        self.assertEqual(row["moru_hook_denials"], 1)
+        self.assertEqual(dict(shared["denials"]), {"한Moru글 <toolu>": 1, "🙂Moru！ <toolu>": 1})
+
     def test_iso_clock_terminators_preserve_offsets(self):
         for clock in ("12", "12:15", "12:15:23"):
             for zone in ("", "+09:00", "-04:30", "Z", "+01:02:03", "-04:30:01.000123"):

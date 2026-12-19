@@ -1,6 +1,6 @@
-//! owner: Patterns; allowed imports: Python whitespace and parent helpers;
+//! owner: Patterns; allowed imports: Python text tables and parent helpers;
 //! forbidden imports: regex dependencies, command execution; callers/tests: OverheadText;
-//! verification: ASCII word boundaries with conservative Unicode-word deferral.
+//! verification: Python Unicode word boundaries and identifier redaction.
 use crate::python_text::PythonText;
 const KNOWN: &[&str] = &[
     "start",
@@ -31,28 +31,15 @@ const KNOWN: &[&str] = &[
 ];
 pub(super) struct Patterns;
 impl Patterns {
-    pub(super) fn word(c: char) -> Option<bool> {
-        if c.is_ascii() {
-            Some(c.is_ascii_alphanumeric() || c == '_')
-        } else if PythonText::whitespace(c) {
-            Some(false)
-        } else {
-            None
-        }
-    }
     pub(super) fn word_before(chars: &[char], at: usize) -> Option<bool> {
         if at == 0 {
             Some(false)
         } else {
-            Self::word(chars[at - 1])
+            Some(PythonText::word(chars[at - 1]))
         }
     }
     pub(super) fn word_after(chars: &[char], at: usize) -> Option<bool> {
-        chars
-            .get(at)
-            .copied()
-            .map(Self::word)
-            .unwrap_or(Some(false))
+        Some(chars.get(at).copied().is_some_and(PythonText::word))
     }
     fn starts(chars: &[char], at: usize, text: &str) -> bool {
         chars[at..]
@@ -72,7 +59,7 @@ impl Patterns {
         }
         let begin = *at;
         *at += 1;
-        while *at < chars.len() && (chars[*at] == '-' || Self::word(chars[*at])?) {
+        while *at < chars.len() && (chars[*at] == '-' || PythonText::word(chars[*at])) {
             *at += 1;
         }
         Some(Some(chars[begin..*at].iter().collect()))
@@ -210,7 +197,7 @@ impl Patterns {
         };
         let mut length = 0;
         for c in tail.chars() {
-            if !Self::word(c)? {
+            if !PythonText::word(c) {
                 break;
             }
             length += c.len_utf8();

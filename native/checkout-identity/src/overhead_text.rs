@@ -98,7 +98,7 @@ impl OverheadText {
         while i < chars.len() {
             if chars[i..].iter().copied().take(6).eq("toolu_".chars()) {
                 let mut end = i + 6;
-                while end < chars.len() && patterns::Patterns::word(chars[end])? {
+                while end < chars.len() && PythonText::word(chars[end]) {
                     end += 1;
                 }
                 if end > i + 6 {
