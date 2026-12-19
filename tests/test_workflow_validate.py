@@ -534,6 +534,12 @@ class DocValidationTransportTests(unittest.TestCase):
         probe.assert_called_once_with("--workflow-query-probe", "markdown-validation-batch",
                                       {"long_texts": texts, "nodes": [2]})
         self.assertEqual(saved, {("area/nodes/node2.md", "short"): (refs, facts)})
+        without_nodes = {}
+        with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                workflow_validate.NativeProbe, "request", return_value={"rows": reply["rows"], "references": reply["references"]}):
+            documents = list(workflow_validate._markdown_documents(paths, without_nodes))
+        self.assertEqual(len(documents), 3)
+        self.assertEqual({}, without_nodes)
 
     def test_node_graph_reuses_only_exact_verified_body_projection(self):
         from workflow_doc_node_rules import _probe_raw_document_refs

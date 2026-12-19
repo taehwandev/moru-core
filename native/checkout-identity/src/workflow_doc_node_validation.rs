@@ -32,7 +32,7 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
         next = index + 1;
     }
     let anatomy = node_anatomy_batch::validate(&json!({"nodes":selected}))?;
-    let refs = super::extract(&json!({(field):texts}))?;
+    let mut refs = super::extract(&json!({(field):texts}))?;
     let mut nodes = Vec::new();
     for (text, facts) in selected.iter().zip(anatomy["rows"].as_array()?) {
         // Anatomy admits only ASCII nodes, so the Python body offset is a byte offset too.
@@ -43,7 +43,10 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
             .collect();
         nodes.push(json!([start, facts[1], literals]));
     }
-    Some(json!({"rows":refs["rows"], "nodes":nodes}))
+    let mut result = json!({});
+    result["rows"] = refs["rows"].take();
+    result["nodes"] = Value::Array(nodes);
+    Some(result)
 }
 
 #[cfg(test)]

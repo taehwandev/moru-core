@@ -12,10 +12,10 @@ use serde_json::{json, Value};
 pub(super) fn validate(input: &Value) -> Option<Value> {
     let long = input.get("long_texts").is_some();
     let partial = long || input.get("partial") == Some(&Value::Bool(true));
-    let nodes = input.get("nodes");
+    let node_request = input.get("nodes").map(|_| input);
     let field = if long { "long_texts" } else { "texts" };
     let normalized;
-    let input = if ((!long && partial) || nodes.is_some()) && input.as_object()?.len() == 2 {
+    let input = if ((!long && partial) || node_request.is_some()) && input.as_object()?.len() == 2 {
         normalized = json!({(field):input.get(field)?});
         &normalized
     } else {
@@ -30,12 +30,12 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
     {
         return None;
     }
-    let envelopes = markdown_frontmatter::validate(input)?;
+    let mut envelopes = markdown_frontmatter::validate(input)?;
     if texts.is_empty() {
         return None;
     }
     let mut rows = Vec::with_capacity(texts.len());
-    for (text, envelope) in texts.iter().zip(envelopes["rows"].as_array()?) {
+    for (text, envelope) in texts.iter().zip(envelopes["rows"].as_array_mut()?) {
         let text = text.as_str()?;
         let headings = if envelope[2].as_bool()? {
             strict_card_headings::validate(&json!({(field):[text]}))?["rows"][0].take()
@@ -62,14 +62,18 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
                 .map(|mut reply| reply["lines"].take())
                 .unwrap_or(Value::Null)
         };
-        rows.push(json!([envelope, headings, links, removed]));
+        rows.push(Value::Array(vec![
+            envelope.take(),
+            headings,
+            Value::Array(links),
+            removed,
+        ]));
     }
-    let mut result = json!({"rows":rows});
+    let mut result = json!({});
+    result["rows"] = Value::Array(rows);
     // The graph recognizes references even where local Markdown checks skip
     // a link. Reuse its text-only parser after the envelope rejected path DTOs.
-    let combined = nodes.and_then(|indices| {
-        raw_document_refs::node_validation::validate(&json!({(field): texts, "nodes": indices}))
-    });
+    let combined = node_request.and_then(raw_document_refs::node_validation::validate);
     if let Some(mut refs) = combined.or_else(|| raw_document_refs::extract(input)) {
         if let Some(facts) = refs.get_mut("nodes") {
             result["nodes"] = facts.take();

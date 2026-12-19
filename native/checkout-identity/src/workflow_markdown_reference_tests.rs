@@ -12,6 +12,21 @@ fn batch(texts: Value) -> Value {
 }
 
 #[test]
+fn invalid_node_selection_preserves_markdown_and_reference_rows() {
+    let texts = json!(["plain", "`guide.md`"]);
+    let expected = batch(texts.clone());
+    for indices in [json!([1]), json!([1, 1]), json!([2])] {
+        let reply = WorkflowQueryProcess::dispatch("markdown-validation-batch", || {
+            Some(json!({"texts":texts,"nodes":indices}))
+        })
+        .unwrap();
+        assert_eq!(reply["rows"], expected["rows"]);
+        assert_eq!(reply["references"], expected["references"]);
+        assert_eq!(reply.get("nodes").is_some(), indices == json!([1]));
+    }
+}
+
+#[test]
 fn mixed_documents_match_the_text_only_reference_protocol() {
     let texts = json!([
         "---\nrelated_docs: [guide.md]\n---\n[go](target.md#ref)",
