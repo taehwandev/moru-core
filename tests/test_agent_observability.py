@@ -93,6 +93,10 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
         self.assertEqual(["a", "z"], [r["model"] for r in report["cohorts"]])
         self.assertEqual(["z", "a"], [r["model"] for r in report["period_trends"]])
         self.assertEqual(4, report["route_cohorts"][0]["run_count"])
+        rows[-1].update(required_docs_count=4, state="paused")
+        mixed = _trend_groups_reference(rows)["route_cohorts"][0]
+        self.assertEqual(3, mixed["completed_runs"])
+        self.assertEqual(1.75, mixed["avg_required_docs"])
         del rows[-1]["route"]
         with self.assertRaises(KeyError):
             _trend_groups_reference(rows)

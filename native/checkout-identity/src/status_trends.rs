@@ -65,11 +65,20 @@ impl StatusTrends {
     }
 
     fn groups(metrics: &[Metric<'_>]) -> Option<Value> {
-        Some(json!({
-            "cohorts": Self::group(metrics, COHORT, false)?,
-            "route_cohorts": Self::group(metrics, ROUTE, false)?,
-            "period_trends": Self::group(metrics, PERIOD, true)?,
-        }))
+        let mut result = Map::new();
+        result.insert(
+            "cohorts".into(),
+            Value::Array(Self::group(metrics, COHORT, false)?),
+        );
+        result.insert(
+            "route_cohorts".into(),
+            Value::Array(Self::group(metrics, ROUTE, false)?),
+        );
+        result.insert(
+            "period_trends".into(),
+            Value::Array(Self::group(metrics, PERIOD, true)?),
+        );
+        Some(Value::Object(result))
     }
 
     fn group<const N: usize>(
@@ -116,18 +125,25 @@ impl StatusTrends {
     }
 
     fn summary(rows: &[&Metric<'_>]) -> Option<Map<String, Value>> {
-        let total_turns = Self::total(rows.iter().map(|row| row.turns))?;
-        let reasoning = Self::total(rows.iter().map(|row| row.reasoning))?;
+        let (mut total_turns, mut reasoning, mut docs, mut reused) = (0i128, 0i128, 0i128, 0i128);
+        let mut completed = 0usize;
+        for row in rows {
+            total_turns = total_turns.checked_add(i128::from(row.turns))?;
+            reasoning = reasoning.checked_add(i128::from(row.reasoning))?;
+            docs = docs.checked_add(i128::from(row.docs))?;
+            reused = reused.checked_add(i128::from(row.reused))?;
+            completed += usize::from(row.completed);
+        }
         let turns = Self::measure(rows.iter().map(|row| row.turns as f64), 1)?;
         let weighted = Self::measure(rows.iter().map(|row| row.weighted_m), 3)?;
         let value = json!({
             "run_count": rows.len(),
-            "completed_runs": rows.iter().filter(|row| row.completed).count(),
+            "completed_runs": completed,
             "turns_p50": turns[0], "turns_p90": turns[1], "turns_mean": turns[2],
             "weighted_tokens_m_p50": weighted[0], "weighted_tokens_m_p90": weighted[1],
             "weighted_tokens_m_mean": weighted[2],
-            "avg_required_docs": Self::integer_mean(rows.iter().map(|row| row.docs), rows.len())?,
-            "avg_reused_gates": Self::integer_mean(rows.iter().map(|row| row.reused), rows.len())?,
+            "avg_required_docs": Self::integer_mean(docs, rows.len())?,
+            "avg_reused_gates": Self::integer_mean(reused, rows.len())?,
             "reasoning_tokens_per_turn": Self::rounded(Self::ratio(reasoning, total_turns), 1)?,
         });
         match value {
@@ -154,8 +170,7 @@ impl StatusTrends {
         ])
     }
 
-    fn integer_mean(values: impl Iterator<Item = i64>, length: usize) -> Option<Value> {
-        let total = Self::total(values)?;
+    fn integer_mean(total: i128, length: usize) -> Option<Value> {
         let length = i128::try_from(length).ok()?;
         if length == 0 {
             return None;
@@ -164,10 +179,6 @@ impl StatusTrends {
             return Some(json!(i64::try_from(total / length).ok()?));
         }
         Some(json!(Self::rounded(Self::ratio(total, length), 2)?))
-    }
-
-    fn total(values: impl Iterator<Item = i64>) -> Option<i128> {
-        values.map(i128::from).try_fold(0i128, i128::checked_add)
     }
 
     fn ratio(total: i128, divisor: i128) -> f64 {
@@ -203,6 +214,11 @@ mod tests {
         assert_eq!(result["cohorts"][0]["model"], "a");
         assert_eq!(result["period_trends"][0]["model"], "z");
         assert_eq!(result["route_cohorts"][0]["run_count"], 4);
+        request["matched"][3]["required_docs_count"] = json!(4);
+        request["matched"][3]["state"] = json!("paused");
+        let mixed = StatusTrends::summarize(&request).unwrap();
+        assert_eq!(mixed["route_cohorts"][0]["completed_runs"], 3);
+        assert_eq!(mixed["route_cohorts"][0]["avg_required_docs"], 1.75);
         request["matched"][3]["route"] = json!(false);
         assert!(StatusTrends::summarize(&request).is_none());
     }
@@ -213,9 +229,9 @@ mod tests {
         assert_eq!(StatusTrends::ratio(n, 3), 3002399751580331.0);
         assert_ne!(StatusTrends::ratio(n, 3), n as f64 / 3.0);
         assert_eq!(
-            StatusTrends::integer_mean([i64::MAX; 2].into_iter(), 2),
+            StatusTrends::integer_mean(i128::from(i64::MAX) * 2, 2),
             Some(json!(i64::MAX))
         );
-        assert!(StatusTrends::integer_mean(std::iter::empty(), 0).is_none());
+        assert!(StatusTrends::integer_mean(0, 0).is_none());
     }
 }
