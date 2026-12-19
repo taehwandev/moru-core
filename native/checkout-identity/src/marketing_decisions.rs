@@ -169,13 +169,13 @@ fn copy_claims(payload: &Value) -> Option<Value> {
     if claims.len() > 64 || verified.len() > 4351 {
         return None;
     }
+    // Charge every wire entry before deduplicating for membership checks.
+    let mut remaining = 4096usize.min(4352 - verified.len());
     let verified = verified
         .iter()
         .map(number_token)
         .collect::<Option<HashSet<_>>>()?;
     let mut rejected = Vec::with_capacity(claims.len());
-    // Large ledgers can borrow unused claim slots from the 4096 + 256 frame.
-    let mut remaining = 4096usize.min(4352 - verified.len());
     for row in claims {
         let row = row.as_array()?;
         remaining = remaining.checked_sub(row.len())?;
