@@ -1,8 +1,9 @@
-//! owner: offline marketing decisions; allowed imports: serde_json and standard collections;
+//! owner: offline marketing decisions; allowed imports: PythonText, serde_json and standard collections;
 //! forbidden imports: filesystem, providers, subprocesses, and campaign text;
 //! callers/tests: completion probe and test_marketing_optimizer;
 //! verification: bounded numeric and categorical DTOs, decision precedence, and Python fallback.
 
+use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
@@ -93,10 +94,10 @@ fn funnel_stage(counts: &Value, thresholds: &Value) -> Option<usize> {
 fn number_token(value: &Value) -> Option<&str> {
     let token = value.as_str()?;
     (!token.is_empty()
-        && token.len() <= 32
+        && token.chars().count() <= 32
         && token
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'.'))
+            .chars()
+            .all(|byte| PythonText::decimal(byte) || byte == '.'))
     .then_some(token)
 }
 
@@ -117,10 +118,10 @@ fn profile_ledger(payload: &Value) -> Option<Value> {
     for (index, value) in tokens.iter().enumerate() {
         let raw = value.as_str()?;
         if raw.is_empty()
-            || raw.len() > 32
+            || raw.chars().count() > 32
             || !raw
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'.'))
+                .chars()
+                .all(|b| PythonText::decimal(b) || matches!(b, ',' | '.'))
         {
             return None;
         }
@@ -136,17 +137,17 @@ fn profile_ledger(payload: &Value) -> Option<Value> {
 
 fn grouped_claim(value: &Value) -> Option<String> {
     let token = value.as_str()?;
-    if token.len() > 32 {
+    if token.chars().count() > 32 {
         return None;
     }
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let digits = |s: &str| !s.is_empty() && s.chars().all(PythonText::decimal);
     let integer = match token.split_once('.') {
         Some((whole, fraction)) if digits(fraction) => whole,
         Some(_) => return None,
         None => token,
     };
     let mut groups = integer.split(',');
-    if !digits(groups.next()?) || !groups.all(|g| g.len() == 3 && digits(g)) {
+    if !digits(groups.next()?) || !groups.all(|g| g.chars().count() == 3 && digits(g)) {
         return None;
     }
     Some(token.replace(',', ""))
@@ -303,7 +304,7 @@ mod tests {
             profile_ledger(&json!({"defaults": ["999"], "tokens": tokens})),
             Some(json!({"selected": expected}))
         );
-        for tokens in [json!(["٤٢"]), json!(["text"]), json!(vec!["1"; 4097])] {
+        for tokens in [json!(["²"]), json!(["text"]), json!(vec!["1"; 4097])] {
             assert_eq!(
                 profile_ledger(&json!({"defaults": ["5"], "tokens": tokens})),
                 None
@@ -313,6 +314,14 @@ mod tests {
 
     #[test]
     fn grouped_claims_keep_decimal_spelling_and_validate_groups() {
+        assert_eq!(
+            copy_claims(&json!({"claims":[["٤٢","١,٢٣٤","42"]],"verified":["١٢٣٤","42"]})),
+            Some(json!({"rejected":[[0]]}))
+        );
+        assert_eq!(
+            profile_ledger(&json!({"defaults":["42"],"tokens":["٤٢","42"]})),
+            Some(json!({"selected":[0,1]}))
+        );
         let batch =
             json!({"claims":[["1,000.50","1000.5","1,000.50","1234,000"]],"verified":["1000.50"]});
         assert_eq!(copy_claims(&batch), Some(json!({"rejected":[[1,3]]})));
@@ -330,7 +339,7 @@ mod tests {
             Some(json!({"rejected": [[1, 2], [], [0]]}))
         );
         assert_eq!(
-            copy_claims(&json!({"claims": [["٤٢"]], "verified": []})),
+            copy_claims(&json!({"claims": [["²"]], "verified": []})),
             None
         );
         assert_eq!(
