@@ -269,10 +269,49 @@ def floor_results(items: list[dict], evidence: dict) -> list[dict]:
     blockers = None
     if isinstance(steps, list) and isinstance(errors, list) and NativeProbe.available():
         blockers = invisible_blockers(evidence)
-        native = native_rows("page-verify-floor-results", _floor_payload(items, evidence, steps, errors, blockers))
+        native = _floor_decisions(items, evidence, steps, errors, blockers)
         if native is not None:
             return native
     return _floor_reference(items, evidence, steps, errors, blockers)
+
+
+def _floor_decisions(items, evidence, steps, errors, blockers):
+    if type(items) is not list or any(type(item) is not dict or type(item.get("id")) is not str for item in items):
+        return None
+    # Ask once per check. Preserve checklist order within the console group,
+    # including interleaved duplicates carrying different claims or basis.
+    console = ("loads-clean", "no-console-errors")
+    pointer, action = "input-reaches-controls", "action-responds"
+    groups = (console, (pointer,), (action,))
+    keys = dict.fromkeys(item["id"] for item in items if item["id"] in (*console, pointer, action))
+    if not keys:
+        return []
+    payload = _floor_payload([{"id": key} for key in keys], evidence, steps, errors, blockers)
+    rows = native_rows("page-verify-floor-results", payload)
+    if rows is None:
+        return None
+    decisions = {}
+    for row in rows:
+        key = row.get("id")
+        if (row.keys() != {"id", "verdict", "reason"} or type(key) is not str or key not in keys
+                or key in decisions or row["verdict"] != "fail" or type(row["reason"]) is not str):
+            return None
+        decisions[key] = row
+    for key in keys:
+        if key in console and (key in decisions) != bool(errors and steps):
+            return None
+        if key == pointer and (key in decisions) != bool(blockers):
+            return None
+    if action in keys:
+        frames = payload["steps"]
+        if len(steps) > 1 and frames is steps:
+            return None
+        unchanged = (payload["has_primary_action"] and payload["has_secondary_controls"] and len(steps) > 1
+                     and all(frame["text"] == frame["shotHash"] == 0 for frame in frames))
+        if (action in decisions) != unchanged:
+            return None
+    return [{**item, **decisions[item["id"]]} for group in groups for item in items
+            if item["id"] in group and item["id"] in decisions]
 
 
 def _floor_reference(items, evidence, steps, errors, blockers):

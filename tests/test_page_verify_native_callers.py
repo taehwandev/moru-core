@@ -570,16 +570,25 @@ class OfflineProbeCallerTests(unittest.TestCase):
                     ])
 
     def test_floor_results_forward_console_and_observation_flags(self):
-        items = [{"id": "loads-clean"}]
+        items = [{"id": "loads-clean", "claim": "private"}, {"id": "no-console-errors"},
+                 {"id": "unrelated"}, {"id": "loads-clean", "basis": "custom"}]
         steps = [{"label": "first"}]
         evidence = {"steps": steps, "consoleErrors": ["broken"], "secondaryControls": []}
-        self.assert_probe(
-            "page-verify-floor-results",
-            {"items": items, "steps": steps, "first_console_error": "broken",
-             "invisible_blockers": [], "has_primary_action": False, "has_secondary_controls": True},
-            lambda: verify_evidence.floor_results(items, evidence),
-            [{"id": "loads-clean", "verdict": "fail", "reason": "first: console error broken"}],
-        )
+        keys = [{"id": "loads-clean"}, {"id": "no-console-errors"}]
+        rows = [{**key, "verdict": "fail", "reason": "first: console error broken"} for key in keys]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify_evidence.floor_results(items, evidence)
+        with (patch.object(verify.NativeProbe, "available", return_value=True),
+              patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as probe):
+            with patch.object(verify_evidence, "_floor_reference", side_effect=AssertionError):
+                self.assertEqual(verify_evidence.floor_results(items, evidence), expected)
+            probe.assert_any_call("--completion-probe", "page-verify-floor-results", {
+                "items": keys, "steps": steps, "first_console_error": "broken",
+                "invisible_blockers": [], "has_primary_action": False, "has_secondary_controls": True})
+            for bad in ([], rows[:1], rows * 2, [*rows, {"id": "foreign"}],
+                        [{**rows[0], "claim": "replacement"}, rows[1]], [{**rows[0], "verdict": "pass"}, rows[1]]):
+                probe.return_value = {"rows": bad}
+                self.assertEqual(verify_evidence.floor_results(items, evidence), expected)
 
     def test_normalization_receives_already_settled_input(self):
         original = [{"id": "input-reaches-controls", "verdict": "pass", "reason": "judge answer"}]

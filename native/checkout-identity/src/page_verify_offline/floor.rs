@@ -31,8 +31,12 @@ impl FloorEvidence<'_> {
                 Some(
                     evidence
                         .invisible_blockers
-                        .join("; ")
-                        .chars()
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(i, text)| {
+                            let separator = if i == 0 { "" } else { "; " };
+                            separator.chars().chain(text.chars())
+                        })
                         .take(400)
                         .collect(),
                 )
