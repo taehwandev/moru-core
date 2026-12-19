@@ -210,56 +210,46 @@ def _validate_copy_batch(variants, allowed_numbers):
     ):
         return [_local_copy_variant(variant, allowed_numbers) for variant in variants]
 
-    # For number-free copy, send only trimmed lengths and catalog match offsets.
     fields = [[v.get(k, "") for k in ("headline", "subhead", "cta")] for v in variants]
-    if not any(re.search(r"\d", field) for row in fields for field in row):
-        signals = []
-        for headline, subhead, cta in fields:
-            lowered = " ".join((headline, subhead, cta)).lower()
-            signals.append([len(headline.strip()), len(cta.strip()),
-                            *(lowered.find(term) for term in DEFAULT_FORBIDDEN_JARGON)])
-        reply = NativeProbe.request("--completion-probe", "marketing-copy-claims",
-                                    {"version": 2, "fields": signals})
-        labels = ["missing_headline", "missing_cta",
-                  *(f"forbidden_internal_jargon:{term}" for term in DEFAULT_FORBIDDEN_JARGON)]
-        masks = reply.get("issues") if type(reply) is dict and set(reply) == {"issues"} else None
-        if type(masks) is list and len(masks) == len(variants) and all(
-            type(mask) is int and 0 <= mask < 1 << len(labels) for mask in masks
-        ):
-            return [{"valid": mask == 0, "variant": variant,
-                     "issues": [label for i, label in enumerate(labels) if mask & (1 << i)]}
-                    for variant, mask in zip(variants, masks)]
-
-    evidence = [_copy_variant_evidence(variant) for variant in variants]
-    claims = [numbers for _, numbers in evidence]
-    rejected = None
-    # Only numeric tokens from the extraction regex cross the boundary.
+    signals = []
+    for headline, subhead, cta in fields:
+        lowered = " ".join((headline, subhead, cta)).lower()
+        signals.append([len(headline.strip()), len(cta.strip()),
+                        *(lowered.find(term) for term in DEFAULT_FORBIDDEN_JARGON)])
+    labels = ["missing_headline", "missing_cta",
+              *(f"forbidden_internal_jargon:{term}" for term in DEFAULT_FORBIDDEN_JARGON)]
+    claims = [re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", " ".join(row)) for row in fields]
+    payload = {"version": 2, "fields": signals}
+    # Only numeric tokens and field signals cross the boundary.
     # Share unused claim space with larger ledgers without growing the frame.
     count = sum(map(len, claims))
     if 0 < count <= 4096 and count + len(allowed_numbers) <= 4352 and all(
         len(n) <= 32 for row in claims for n in row
     ):
-        reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", {
-            "claims": claims, "verified": list(allowed_numbers),
-        })
-        if type(reply) is dict and set(reply) == {"rejected"}:
-            rows = reply["rejected"]
+        payload.update(version=3, claims=claims, verified=list(allowed_numbers))
+    elif count:
+        return [_local_copy_variant(v, allowed_numbers) for v in variants]
+    reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
+    keys = {"issues", "rejected"} if count else {"issues"}
+    if type(reply) is dict and set(reply) == keys:
+        masks = reply["issues"]
+        if type(masks) is list and len(masks) == len(variants) and all(
+            type(mask) is int and 0 <= mask < 1 << len(labels) for mask in masks
+        ):
+            rows = reply["rejected"] if count else [[] for _ in variants]
             if type(rows) is list and len(rows) == len(claims) and all(
                 type(row) is list
                 and all(type(index) is int and 0 <= index < len(numbers) for index in row)
                 and row == sorted(set(row))
                 for row, numbers in zip(rows, claims)
             ):
-                rejected = rows
-    if rejected is None:
-        allowed = set(allowed_numbers)
-        rejected = [[i for i, number in enumerate(row) if number.replace(",", "") not in allowed] for row in claims]
-
-    results = []
-    for variant, (issues, numbers), indices in zip(variants, evidence, rejected):
-        issues.extend(f"unverified_number:{numbers[i]}" for i in indices)
-        results.append({"valid": not issues, "issues": issues, "variant": variant})
-    return results
+                results = []
+                for variant, mask, numbers, indices in zip(variants, masks, claims, rows):
+                    issues = [label for i, label in enumerate(labels) if mask & (1 << i)]
+                    issues.extend(f"unverified_number:{numbers[i]}" for i in indices)
+                    results.append({"valid": not issues, "issues": issues, "variant": variant})
+                return results
+    return [_local_copy_variant(v, allowed_numbers) for v in variants]
 
 
 def generate_candidate_variants(

@@ -248,7 +248,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
 
         for rejected in ([[1, 2], [1, 2]], [[True], []], [[2, 1], []], [[3], []], [[]]):
             with self.subTest(rejected=rejected):
-                result = {"schema_version": 1, "result": {"rejected": rejected}}
+                result = {"schema_version": 1, "result": {"issues": [4, 4], "rejected": rejected}}
                 receipt = subprocess.CompletedProcess([], 0, json.dumps(result).encode(), b"")
                 with patch.dict("os.environ", {"OPENROUTER_API_KEY": "synthetic-key"}, clear=True), \
                      patch.object(self.mod.NativeProbe, "available", return_value=True), \
@@ -261,6 +261,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(command[-2:], ["--completion-probe", "marketing-copy-claims"])
                 self.assertNotIn("OPENROUTER_API_KEY", run.call_args.kwargs["env"])
                 self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
+                    "version": 3, "fields": [[54, 21, 43] + [-1]*5, [46, 18, 57] + [-1]*5],
                     "claims": [["5", "1,234.50", "1,234.50"]] * 2,
                     "verified": ["5"],
                 })
@@ -322,14 +323,17 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
     def test_single_copy_reuses_claim_probe_and_keeps_iterators_local(self):
         variant = {"headline": "Private ١,٢٣٤ 7 7", "cta": "Try"}
         check = self.mod.validate_copy_variant
-        with patch.object(self.mod.NativeProbe, "request", return_value={"rejected": [[1, 2]]}) as probe:
+        with patch.object(self.mod.NativeProbe, "request", return_value={"issues": [0], "rejected": [[1, 2]]}) as probe:
             expected = check(variant, iter(["١٢٣٤"]))
             probe.assert_not_called()
             self.assertEqual(check(variant, ["١٢٣٤"]), expected)
             probe.assert_called_once_with("--completion-probe", "marketing-copy-claims", {
+                "version": 3, "fields": [[len(variant["headline"]), 3] + [-1]*6],
                 "claims": [["١,٢٣٤", "7", "7"]], "verified": ["١٢٣٤"],
             })
-            probe.return_value = {"rejected": [[True]]}
+            probe.return_value = {"issues": [True], "rejected": [[]]}
+            self.assertEqual(check(variant, ["١٢٣٤"]), expected)
+            probe.return_value = {"issues": [0], "rejected": [[True]]}
             self.assertEqual(check(variant, ["١٢٣٤"]), expected)
 
     def test_copy_shared_budget_preserves_positions_and_fallback(self):

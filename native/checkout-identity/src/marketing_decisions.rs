@@ -47,7 +47,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores": [on_score, off_score]}))
         }
-        "marketing-copy-claims" if payload.get("version") == Some(&json!(2)) => {
+        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2 | 3)) => {
             let rows = payload.get("fields")?.as_array()?;
             if !(1..=64).contains(&rows.len()) {
                 return None;
@@ -67,6 +67,14 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                     }
                 }
                 issues.push(mask);
+            }
+            if payload["version"] == 3 {
+                if payload.get("claims")?.as_array()?.len() != rows.len() {
+                    return None;
+                }
+                let mut result = copy_claims(payload)?;
+                result["issues"] = json!(issues);
+                return Some(result);
             }
             Some(json!({"issues": issues}))
         }
@@ -271,6 +279,16 @@ mod tests {
             probe("marketing-copy-claims", &input),
             Some(json!({"issues":[135,0]}))
         );
+        input["version"] = json!(3);
+        input["verified"] = json!(["5"]);
+        input["claims"] = json!([["5", "7"], []]);
+        assert_eq!(
+            probe("marketing-copy-claims", &input),
+            Some(json!({"issues":[135,0],"rejected":[[1],[]]}))
+        );
+        input["claims"] = json!([[]]);
+        assert_eq!(probe("marketing-copy-claims", &input), None);
+        input["version"] = json!(2);
         input["fields"][0][0] = json!(-1);
         assert_eq!(probe("marketing-copy-claims", &input), None);
     }
