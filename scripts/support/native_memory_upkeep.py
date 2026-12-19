@@ -68,7 +68,9 @@ class NativeMemoryUpkeep:
                 return None
             index, members = item["index"], item["replacements"]
             if (type(index) is not int or not previous < index < len(records)
-                    or not NativeMemoryUpkeep._ordered(members, records) or not members):
+                    or not NativeMemoryUpkeep._ordered(members, records) or not members
+                    or not records[index]["id"]
+                    or any(records[i].get("replaces") != records[index]["id"] for i in members)):
                 return None
             previous = index
             findings.append((records[index], [records[i]["id"] for i in members]))

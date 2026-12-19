@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn replacement_order_is_stable_for_ties_and_unsorted_input() {
+    for (ids, expected) in [(["a", "a", "z"], [1, 2, 3]), (["z", "a", "a"], [2, 3, 1])] {
+        let mut rows = vec![json!({"id":"old"})];
+        rows.extend(ids.into_iter().map(|id| json!({"id":id,"replaces":"old"})));
+        assert_eq!(
+            MemoryUpkeep::linked_rows(rows.iter()),
+            Some(json!([{"index":0,"replacements":expected}]))
+        );
+        rows[2]["replaces"] = json!(false);
+        assert!(MemoryUpkeep::linked_rows(rows.iter()).is_none());
+    }
+}
+
+#[test]
 fn duplicate_scope_counts_match_frequency_reference_for_every_prefix() {
     for mut code in 0..4096 {
         let mut state = None;

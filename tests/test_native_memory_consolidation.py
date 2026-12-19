@@ -124,6 +124,9 @@ class ConsolidationReportGroupsTests(unittest.TestCase):
                     "shared_source_groups":source._shared_source_groups_reference(records),
                     "unfinished_replacements":source._unfinished_replacements_reference(records)}
         for findings in (None,[{"index":True,"replacements":[0]}],
+                         [{"index":0,"replacements":[0]}],
+                         [{"index":1,"replacements":[1]}],
+                         [{"index":1,"replacements":[1,0]}],
                          [{"index":1,"replacements":[2]}],
                          [{"index":1,"replacements":[0,0]}],
                          [{"index":1,"replacements":[0],"extra":1}]):
