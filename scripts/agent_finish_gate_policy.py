@@ -18,6 +18,7 @@ from agent_finish_gate_collaboration_validators import (
     validate_workspace_scope_checkpoint,
 )
 from agent_finish_gate_core_validators import (
+    phrase_checks,
     validate_alignment_brief,
     validate_ambiguity,
 )
@@ -150,7 +151,7 @@ def _probe_policy_batch(
     gate_evidence: dict[str, str], required_gates: list[str], *,
     route: dict[str, object] | None, project: Path | None,
     allowed_skill_ids: set[str] | None, loaded: set[str] | None,
-) -> tuple[list[str], list[str] | None] | None:
+) -> tuple[list[str], list[str] | None, dict] | None:
     if not NativeProbe.available() or not required_gates:
         return None
     contract = (route or {}).get("retrospective_contract", "legacy")
@@ -167,7 +168,9 @@ def _probe_policy_batch(
     required_docs = required_docs_for_route(route) if route is not None else None
     if loaded is None and RETROSPECTIVE_CHECK_GATE in req_list:
         loaded = skill_ids_from_doc_paths(required_docs_for_route(route)) if route is not None else set()
+    phrases = phrase_checks(ev_map)
     reply = NativeProbe.request("--completion-probe", "finish-gate-policy-batch", {
+        **({"phrase_checks": phrases} if phrases else {}),
         "gate_evidence": ev_map,
         "required_gates": req_list,
         "skip_allowed_gates": sorted(SKIP_ALLOWED_GATES),
@@ -179,6 +182,12 @@ def _probe_policy_batch(
         "has_project": project is not None,
         **({"include_documentation": True} if DOCUMENTATION_GATE in req_list else {}),
     })
+    checks = {}
+    if phrases and isinstance(reply, dict) and "phrase_checks" in reply:
+        reply = reply.copy()
+        checks = reply.pop("phrase_checks")
+        if type(checks) is not dict or set(checks) != set(phrases):
+            return None
     keys = {"failures", "memory_store_check"}
     documentation = None
     if (DOCUMENTATION_GATE in req_list and isinstance(reply, dict)
@@ -197,7 +206,7 @@ def _probe_policy_batch(
     failures = list(reply["failures"])
     if store_ref is not None and project is not None:
         failures.extend(_verify_stored_memory_record(project, str((route or {}).get("command") or "all"), store_ref))
-    return failures, documentation
+    return failures, documentation, checks
 
 
 def _validate(
@@ -213,8 +222,9 @@ def _validate(
         allowed_skill_ids=allowed_skill_ids, loaded=loaded,
     )
     documentation = None
+    checks = {}
     if native_batch is not None:
-        policy_failures, documentation = native_batch
+        policy_failures, documentation, checks = native_batch
         failures.extend(policy_failures)
     else:
         for gate in required:
@@ -226,9 +236,9 @@ def _validate(
                 )
             )
     if AMBIGUITY_GATE in required:
-        failures.extend(validate_ambiguity(gate_evidence.get(AMBIGUITY_GATE, "")))
+        failures.extend(validate_ambiguity(gate_evidence.get(AMBIGUITY_GATE, ""), receipt=checks.get(AMBIGUITY_GATE)))
     if ALIGNMENT_BRIEF_GATE in required:
-        failures.extend(validate_alignment_brief(gate_evidence.get(ALIGNMENT_BRIEF_GATE, "")))
+        failures.extend(validate_alignment_brief(gate_evidence.get(ALIGNMENT_BRIEF_GATE, ""), receipt=checks.get(ALIGNMENT_BRIEF_GATE)))
     if native_batch is None:
         if DOCUMENTATION_IMPACT_GATE in required:
             failures.extend(

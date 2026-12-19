@@ -38,3 +38,25 @@ class FinishEvidenceNativeCallersTest(unittest.TestCase):
                 self.assertTrue(failure.endswith(
                     "Missing: possible differences; unsupported assumptions/unknowns or minimal blocker questions; "
                     "user-visible checkpoint"))
+
+    def test_batch_uses_both_phrase_tables_and_preserves_rejection_order(self):
+        evidence = {"ambiguity check": "Still OPEN", "alignment brief": "같은 이해"}
+        gates = list(evidence)
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(
+            NativeProbe, "request", return_value=None
+        ):
+            expected = validate_gate_evidence(evidence, gates)
+        self.assertEqual(2, len(expected))
+        reply = {"failures": [], "memory_store_check": None, "phrase_checks": {
+            gates[0]: {"missing": [0]}, gates[1]: {"missing": [1, 2, 3]},
+        }}
+        with patch.object(NativeProbe, "available", return_value=True), patch.object(
+            NativeProbe, "request", return_value=reply
+        ) as probe:
+            self.assertEqual(expected, validate_gate_evidence(evidence, gates))
+            self.assertEqual(1, probe.call_count)
+            checks = probe.call_args.args[2]["phrase_checks"]
+            self.assertEqual("still open", checks[gates[0]]["text"])
+            self.assertEqual(4, len(checks[gates[1]]["groups"]))
+            reply["phrase_checks"][gates[1]] = {"missing": [False]}
+            self.assertEqual(expected, validate_gate_evidence(evidence, gates))

@@ -35,9 +35,16 @@ _ALIGNMENT_GROUPS = {
 }
 
 
-def _missing_groups(operation: str, text: str, groups: tuple[tuple[str, ...], ...]) -> list[int]:
-    result = NativeProbe.request("--completion-probe", operation, {"text": text, "groups": groups})
-    if result is not None and set(result) == {"missing"}:
+def phrase_checks(evidence: dict[str, str]) -> dict:
+    tables = {"ambiguity check": _AMBIGUITY_GROUPS, "alignment brief": tuple(_ALIGNMENT_GROUPS.values())}
+    return {gate: {"text": evidence[gate].lower(), "groups": groups}
+            for gate, groups in tables.items() if evidence.get(gate)}
+
+
+def _missing_groups(operation: str, text: str, groups: tuple[tuple[str, ...], ...], result=None) -> list[int]:
+    if result is None:
+        result = NativeProbe.request("--completion-probe", operation, {"text": text, "groups": groups})
+    if isinstance(result, dict) and set(result) == {"missing"}:
         missing = result["missing"]
         if (isinstance(missing, list)
                 and all(type(index) is int and 0 <= index < len(groups) for index in missing)
@@ -46,9 +53,9 @@ def _missing_groups(operation: str, text: str, groups: tuple[tuple[str, ...], ..
     return [index for index, phrases in enumerate(groups) if not any(phrase in text for phrase in phrases)]
 
 
-def validate_ambiguity(evidence: str) -> list[str]:
+def validate_ambiguity(evidence: str, *, receipt=None) -> list[str]:
     text = evidence.lower()
-    if not text or not _missing_groups("finish-ambiguity-evidence", text, _AMBIGUITY_GROUPS):
+    if not text or not _missing_groups("finish-ambiguity-evidence", text, _AMBIGUITY_GROUPS, receipt):
         return []
     return [
         "ambiguity check evidence must state no blockers, blockers resolved, "
@@ -56,11 +63,11 @@ def validate_ambiguity(evidence: str) -> list[str]:
     ]
 
 
-def validate_alignment_brief(evidence: str) -> list[str]:
+def validate_alignment_brief(evidence: str, *, receipt=None) -> list[str]:
     text = evidence.lower()
     if not text:
         return []
-    missing = _missing_groups("finish-alignment-evidence", text, tuple(_ALIGNMENT_GROUPS.values()))
+    missing = _missing_groups("finish-alignment-evidence", text, tuple(_ALIGNMENT_GROUPS.values()), receipt)
     if not missing:
         return []
     labels = tuple(_ALIGNMENT_GROUPS)

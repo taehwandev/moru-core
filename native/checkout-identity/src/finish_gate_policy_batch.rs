@@ -1,4 +1,4 @@
-//! owner: FinishGatePolicyBatch; allowed imports: FinishGateGuardRules, FinishGateDocRules, FinishGateLearningRules, finish_doc_gate_validator, serde_json;
+//! owner: FinishGatePolicyBatch; allowed imports: FinishGateGuardRules, FinishGateDocRules, FinishGateLearningRules, finish_doc_gate_validator, finish_evidence_phrases, serde_json;
 //! forbidden imports: filesystem writes, shells, providers, lifecycle authority;
 //! callers/tests: agent_finish_gate_policy, test_finish_evidence_native_callers, test_agent_finish_gate_policy;
 //! verification: single-pass finish-gate policy batch combining skip, doc, surface, and retrospective validators.
@@ -46,6 +46,21 @@ impl FinishGatePolicyBatch {
                 &json!({"evidence": ev_for("documentation")}),
             )?;
             out["documentation_failures"] = doc.get("failures")?.clone();
+        }
+        if let Some(phrases) = obj.get("phrase_checks") {
+            let mut groups = Map::new();
+            for (gate, check) in phrases.as_object()? {
+                let count = match gate.as_str() {
+                    "ambiguity check" => 1,
+                    "alignment brief" => 4,
+                    _ => return None,
+                };
+                groups.insert(
+                    gate.clone(),
+                    super::finish_evidence_phrases::missing(check, count)?,
+                );
+            }
+            out["phrase_checks"] = Value::Object(groups);
         }
         if include_by_gate {
             let mut by_gate = Map::new();
