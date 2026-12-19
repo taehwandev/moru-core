@@ -200,6 +200,11 @@ fn combined_report_keeps_checked_in_limitations_and_rooted_provenance() {
     evaluation["cases"] = fixture["cases"].clone();
     let mut request = json!({"fixture": path, "evaluation": evaluation});
     let response = ExperienceCli::complete(&root, request.clone()).unwrap();
+    for key in ["records", "cases"] {
+        let mut stale = request.clone();
+        stale["evaluation"][key].as_array_mut().unwrap().reverse();
+        assert!(ExperienceCli::complete(&root, stale).is_none());
+    }
     let mut direct = json!({
         "fixture":path, "engine":root.join("scripts/agent_project_memory.py"),
         "today":"2024-02-29", "unicode":MemoryTerms::version(), "digit_limit":640

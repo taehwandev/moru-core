@@ -309,12 +309,7 @@ def _native_report(engine, fixture, path: Path) -> str | None:
         "evaluation": _recall_input(engine, fixture["cases"], fixture["records"], today),
         "fixture": str(path),
     })
-    if (date.today() == today and type(result) is dict and set(result) == {"text", "case_count", "evaluation_date"}
-            and result["evaluation_date"] == today.isoformat()
-            and type(result["case_count"]) is int and result["case_count"] == len(fixture["cases"])
-            and type(result["text"]) is str and result["text"]):
-        return result["text"]
-    return None
+    return _checked_report(result, today, path, fixture["cases"])
 
 
 def _default_report():
@@ -326,6 +321,10 @@ def _default_report():
         "today": today.isoformat(), "unicode": unicodedata.unidata_version,
         "digit_limit": getattr(sys, "get_int_max_str_digits", lambda: 0)(),
     })
+    return _checked_report(result, today, DEFAULT_FIXTURE)
+
+
+def _checked_report(result, today, path, cases=None):
     if (type(result) is not dict or set(result) != {"text", "case_count", "evaluation_date"}
             or result["evaluation_date"] != today.isoformat() or date.today() != today
             or type(result["case_count"]) is not int or result["case_count"] <= 0
@@ -335,13 +334,22 @@ def _default_report():
         report = json.loads(result["text"])
     except (ValueError, RecursionError):
         return None
-    if (type(report) is dict and report.get("synthetic") is True
-            and report.get("evaluation_date") == today.isoformat()
-            and report.get("case_count") == result["case_count"]
-            and type(report.get("cases")) is list and len(report["cases"]) == result["case_count"]
-            and type(report.get("inputs")) is dict and set(report["inputs"]) == {"engine", "fixture"}):
-        return result["text"]
-    return None
+    if (type(report) is not dict or report.get("synthetic") is not True
+            or report.get("evaluation_date") != today.isoformat()
+            or type(report.get("case_count")) is not int or report["case_count"] != result["case_count"]
+            or type(report.get("cases")) is not list or len(report["cases"]) != result["case_count"]
+            or any(type(row) is not dict or type(row.get("id")) is not str for row in report["cases"])
+            or type(report.get("inputs")) is not dict or set(report["inputs"]) != {"engine", "fixture"}):
+        return None
+    if cases is not None and [row["id"] for row in report["cases"]] != [case["id"] for case in cases]:
+        return None
+    for key, source in (("fixture", path), ("engine", SCRIPTS / "agent_project_memory.py")):
+        entry = report["inputs"][key]
+        if (type(entry) is not dict or set(entry) != {"path", "sha256"}
+                or entry["path"] != str(source.resolve()) or type(entry["sha256"]) is not str
+                or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
+            return None
+    return result["text"]
 
 
 def main(argv: list[str] | None = None) -> int:

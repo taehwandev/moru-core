@@ -191,6 +191,26 @@ class ExperienceEvaluationTests(unittest.TestCase):
             self.assertIsNone(_process_environment("--memory-probe", "experience-evaluate"))
 
     @patch.object(sys, "path", [str(evaluator.SCRIPTS), *sys.path])
+    def test_default_report_checks_custom_fixture_identity_and_order(self):
+        from support.native_probe_transport import NativeProbe
+        fixture = self.load()
+        output = io.StringIO()
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}), redirect_stdout(output):
+            self.assertEqual(evaluator.main(["--fixture", str(self.path)]), 0)
+        report = json.loads(output.getvalue())
+        packet = {"text": output.getvalue().rstrip("\n"), "case_count": 1,
+                  "evaluation_date": report["evaluation_date"]}
+        engine = evaluator.load_engine(evaluator.SCRIPTS)
+        with patch.object(NativeProbe, "request", return_value=packet):
+            self.assertEqual(evaluator._native_report(engine, fixture, self.path), packet["text"])
+            self.assertIsNone(evaluator._native_report(engine, fixture, evaluator.DEFAULT_FIXTURE))
+            packet["text"] = json.dumps(dict(report, cases=[{"id": "other"}]))
+            self.assertIsNone(evaluator._native_report(engine, fixture, self.path))
+            report["inputs"]["fixture"]["sha256"] = "short"
+            packet["text"] = json.dumps(report)
+            self.assertIsNone(evaluator._native_report(engine, fixture, self.path))
+
+    @patch.object(sys, "path", [str(evaluator.SCRIPTS), *sys.path])
     def test_default_report_avoids_fixture_roundtrip_and_declines_stale_replies(self):
         from support.native_probe_transport import NativeProbe
 

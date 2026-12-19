@@ -138,14 +138,25 @@ impl ExperienceCli {
         let evaluation = payload.get_mut("evaluation")?.take();
         let today = evaluation.get("today")?.as_str()?.to_owned();
         let fixture = Path::new(payload.get("fixture")?.as_str()?);
+        // A caller-supplied evaluation may have been loaded before a file
+        // replacement. Bind the digest to the exact rows and cases we score.
+        let source = match source {
+            Some(source) => source,
+            None => {
+                let (data, bytes) =
+                    ExperienceFixture::decode(fixture.as_os_str(), 640, false)?.ok()?;
+                ExperienceFixture::validate(&data).ok()?;
+                for key in ["records", "cases"] {
+                    if evaluation.get(key)? != data.get(key)? {
+                        return None;
+                    }
+                }
+                snapshot(fixture, &bytes)?
+            }
+        };
         let report = Self::evaluate(evaluation)?;
         let count = report.get("case_count")?.as_u64()?;
-        let text = Self::assemble(
-            root,
-            source.or_else(|| provenance(fixture))?,
-            &today,
-            report,
-        )?;
+        let text = Self::assemble(root, source, &today, report)?;
         Some(json!({"text": text, "case_count": count, "evaluation_date": today}))
     }
 
