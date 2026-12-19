@@ -58,6 +58,15 @@ class GoalUsageTests(unittest.TestCase):
         }, report["coverage"])
         self.assertNotIn("private", json.dumps(report))
 
+    def test_large_top_decile_share_rounds_after_integer_division(self):
+        high = 2**53 + 1
+        rows = [start(1, "first", "goal"), usage(2, high, high, 0, 0),
+                start(3, "second", "goal"), usage(4, high + 1, 0, 0, 1)]
+        share = goal_usage(rows)["goal"]["topDecileTokenShare"]
+        self.assertEqual(0.9999999999999999, share)
+        self.assertNotEqual(float(high) / float(high + 1), share)
+        self.assertIsNone(goal_usage([start(1, "empty", "goal")])["goal"]["topDecileTokenShare"])
+
     def test_exact_ordinal_keys_and_float_exclusion(self):
         zero = usage(0, 12).replace('"ordinal": 0', '"ordinal": -0')
         rows = [start(1, "a", "goal"), zero, usage(0, 24), usage(-0.0, 36),

@@ -202,7 +202,9 @@ impl OverheadAggregate {
             if denominator == 0 { 1 } else { denominator },
         ))
     }
-    fn integer_ratio(numerator: i128, denominator: i128) -> f64 {
+    /// Exact integer ratio for report inputs. The denominator must be nonzero.
+    pub(super) fn integer_ratio(numerator: i128, denominator: i128) -> f64 {
+        assert_ne!(denominator, 0);
         // Python's integer true division rounds the exact ratio to binary64
         // before decimal rounding. Casting both operands can round twice.
         let negative = (numerator < 0) != (denominator < 0);

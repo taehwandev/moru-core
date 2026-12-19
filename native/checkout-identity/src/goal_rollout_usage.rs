@@ -1,8 +1,9 @@
-//! Owner: Goal rollout usage; allowed imports: std, serde_json and Python JSON numbers.
+//! Owner: Goal rollout usage; allowed imports: std, libc, serde_json, Python JSON numbers and report ratios.
 //! Forbidden imports: providers, Spill, lifecycle writes.
 //! Callers/tests: agent-os-status.py and test_agent_goal_usage.py.
 //! Verification: local JSONL fixtures and rustfmt.
 
+use crate::overhead_aggregate::OverheadAggregate;
 use crate::python_json::{Number, PythonJson, Value as PythonValue};
 use serde_json::{json, Value};
 use std::{
@@ -313,7 +314,9 @@ fn summarize(turns: &[&Counts]) -> Value {
         "usageRecordsMedian": median(&calls),
         "usageRecordsP90": p90(&calls),
         "topDecileTokenShare": (total != 0).then(|| {
-            cost.iter().rev().take(top).sum::<u128>() as f64 / total as f64
+            // Rollout::report bounds the sum of all counters by u64::MAX.
+            let largest = cost.iter().rev().take(top).sum::<u128>();
+            OverheadAggregate::integer_ratio(largest as i128, total as i128)
         }),
     })
 }
@@ -334,6 +337,24 @@ fn p90(sorted: &[u128]) -> Option<u128> {
 #[cfg(test)]
 mod ordinal_tests {
     use super::*;
+
+    #[test]
+    fn token_share_rounds_once_and_omits_empty_costs() {
+        let high = Counts {
+            fresh: (1 << 53) + 1,
+            ..Counts::default()
+        };
+        let low = Counts {
+            output: 1,
+            ..Counts::default()
+        };
+        let report = summarize(&[&high, &low]);
+        assert_eq!(
+            report["topDecileTokenShare"].as_f64(),
+            Some(0.9999999999999999)
+        );
+        assert!(summarize(&[&Counts::default()])["topDecileTokenShare"].is_null());
+    }
 
     #[test]
     fn distinguishes_integer_keys_from_json_floats() {
