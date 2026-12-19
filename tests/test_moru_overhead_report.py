@@ -190,6 +190,18 @@ class OverheadReportTests(unittest.TestCase):
         row["tools"]["Read"] = True
         self.assertIsNone(NativeOverheadReport._rows([row], core=True))
 
+    def test_top_tools_keep_ties_and_use_reads_outside_top_25(self):
+        row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
+        names = ["z\n한", "a"] + [str(i) for i in range(24)]
+        row.update(tools={**dict.fromkeys(names, 3), "Read": 2},
+                   lifecycle_calls={}, guidance_reads=1, tok_input=0, tok_total=0, moru_core=True)
+        with patch.object(NativeProbe, "request", return_value=None):
+            result = aggregate([row])
+        self.assertEqual(names[:25], list(result["tool_calls_by_name_total"]))
+        self.assertEqual(50, result["guidance_read_share_of_reads_pct"])
+        row["tools"]["Read"] = False
+        self.assertIsNone(NativeOverheadReport._rows([row], core=True))
+
     def test_wide_token_aggregates_require_exact_integer_sums(self):
         wide = 2**53 + 1
         row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)

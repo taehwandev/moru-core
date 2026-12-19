@@ -105,13 +105,11 @@ impl OverheadAggregate {
             Self::update(&mut tools, &row["tools"])?;
             Self::update(&mut lifecycle, &row["lifecycle_calls"])?;
         }
-        result.insert(
-            "tool_calls_by_name_total".into(),
-            PythonJson::parse(&Self::common(&tools, 25).to_string())?,
-        );
+        let reads = tools.get("Read").map_or(Some(0), Json::as_i64)?;
+        result.insert("tool_calls_by_name_total".into(), Self::common(tools, 25)?);
         result.insert(
             "lifecycle_calls_by_subcommand_total".into(),
-            PythonJson::parse(&Self::common(&lifecycle, usize::MAX).to_string())?,
+            Self::common(lifecycle, usize::MAX)?,
         );
         let sessions_with_lifecycle_calls = rows
             .iter()
@@ -131,10 +129,7 @@ impl OverheadAggregate {
             );
             result.insert(
                 "guidance_read_share_of_reads_pct".into(),
-                Self::share(
-                    Self::total(rows, "guidance_reads")?,
-                    tools.get("Read").map_or(Some(0), Json::as_i64)?,
-                )?,
+                Self::share(Self::total(rows, "guidance_reads")?, reads)?,
             );
             result.insert(
                 "injected_tokens_vs_new_input_pct".into(),
@@ -272,22 +267,39 @@ impl OverheadAggregate {
         }
         Some(())
     }
-    fn common(counter: &Map<String, Json>, limit: usize) -> Json {
-        let mut values: Vec<_> = counter.iter().collect();
+    fn common(counter: Map<String, Json>, limit: usize) -> Option<Value> {
+        let mut values: Vec<_> = counter.into_iter().collect();
         values.sort_by(|a, b| b.1.as_i64().cmp(&a.1.as_i64()));
-        Json::Object(
-            values
-                .into_iter()
-                .take(limit)
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
-        )
+        let mut result = Object::new();
+        for (key, count) in values.into_iter().take(limit) {
+            result.insert(key, Self::exact_integer(i128::from(count.as_i64()?)));
+        }
+        Some(Value::Object(result))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counter_ties_keep_first_seen_keys_and_reject_nonintegers() {
+        let mut values = Map::new();
+        values.insert("z\n한".into(), json!(1));
+        values.insert("a".into(), json!(1));
+        values.insert("b".into(), json!(2));
+        let ordered = OverheadAggregate::common(values, 2).unwrap();
+        let keys: Vec<_> = ordered
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .collect();
+        assert_eq!(keys, ["b", "z\n한"]);
+        let mut invalid = Map::new();
+        invalid.insert("bad".into(), Json::Bool(true));
+        assert!(OverheadAggregate::common(invalid, 1).is_none());
+    }
 
     #[test]
     fn session_projection_keeps_exact_counts_and_excludes_paths() {
