@@ -85,6 +85,14 @@ def _hq(project: Path) -> Path:
     return project / ".moru" / "hq"
 
 
+def _history_path(project: Path, relative: str) -> Path:
+    live = _hq(project) / relative
+    if live.exists() or not (_hq(project) / "archive/index.json").exists():
+        return live
+    from agent_hq_archive import HQArchive
+    return HQArchive(_hq(project)).resolve(relative)
+
+
 def _safe_dir(path: Path) -> Path:
     """Create a 0700 directory chain under .moru/hq, refusing symlinks."""
     parts = path.parts
@@ -351,9 +359,8 @@ MAX_CHAIN = 20
 
 def _read_run_chain(project: Path, run_id: str) -> tuple[list[str], dict[str, Any] | None]:
     chain = [run_id]
-    folder = _hq(project) / "runs"
     while True:
-        status = _read(folder / chain[-1] / "status.json")
+        status = _read(_history_path(project, f"runs/{chain[-1]}/status.json"))
         following = _id_or_none((status or {}).get("continuedBy"))
         if not following or following in chain or len(chain) == MAX_CHAIN:
             return chain, status
@@ -481,7 +488,7 @@ def request_status(project: Path, req_id: str) -> dict[str, Any]:
     if not _id_or_none(req_id):
         raise ValueError("invalid request id")
     folder = _hq(project) / "sub-requests"
-    done = _read(folder / f"{req_id}.processed.json")
+    done = _read(_history_path(project, f"sub-requests/{req_id}.processed.json"))
     run_id = _id_or_none((done or {}).get("runId"))
     if run_id:
         try:
@@ -1360,6 +1367,14 @@ def _delegate_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
                                      wait_seconds=max(0.0, args.wait), run=run)
 
 
+def _inbox_history_item(project: Path, payload: Any, item_id: str) -> Any:
+    relative = f"lead-inbox/{item_id}.json"
+    archived = _history_path(project, relative)
+    if archived != _hq(project) / relative and archived.is_file():
+        return _read(archived)
+    return inbox_item(payload, item_id)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
@@ -1402,7 +1417,8 @@ def main(argv: list[str] | None = None) -> int:
             result = unstick_request(project, args.req_id)
         elif args.action == "status":
             kind, key = ("run", args.run_id) if args.run_id else ("request", args.req_id)
-            result = _native_read(project, "hq-sub-run-status", dict, kind=kind, key=key)
+            result = None if (_hq(project) / "archive/index.json").exists() else _native_read(
+                project, "hq-sub-run-status", dict, kind=kind, key=key)
             if result is None:
                 result = run_status(project, key) if kind == "run" else request_status(project, key)
             elif kind == "request" and result.get("state") == "pending":
@@ -1410,7 +1426,7 @@ def main(argv: list[str] | None = None) -> int:
             if isinstance(result, dict):
                 run = _id_or_none(result.get("runId"))
                 if run:
-                    status = _read(_hq(project) / "runs" / run / "status.json") or {}
+                    status = _read(_history_path(project, f"runs/{run}/status.json")) or {}
                     result.update({key: status[key] for key in ("usage", "usageSummary", "budget", "contextUsage", "usageBudget", "budgetState") if key in status})
                     retirement = status.get("checkoutRetirement")
                     if isinstance(retirement, dict):
@@ -1458,7 +1474,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.view == "show":
                 if not _id_or_none(args.item_id):
                     raise ValueError("inbox show needs --id <REQUEST_ID>")
-                result = inbox_item(result, args.item_id.strip())
+                result = _inbox_history_item(project, result, args.item_id.strip())
             elif not args.full:
                 result = inbox_rows(result)
         else:
