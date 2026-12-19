@@ -12,6 +12,7 @@ pub(super) fn compute(text: &str) -> Option<String> {
         return None;
     };
     let rows = match kind.as_str()? {
+        "summary-index" => summary_index(data)?,
         "unique-nodes" => node_indices(data, false)?,
         "visible-nodes" => node_indices(data, true)?,
         "screen-rows" => screens(data)?,
@@ -35,6 +36,36 @@ fn index(value: usize) -> Value {
 
 fn string_set(value: &Value) -> Option<HashSet<&str>> {
     value.as_array()?.iter().map(Value::as_str).collect()
+}
+
+fn summary_index(data: &Value) -> Option<Vec<Value>> {
+    let [ids, rendered] = data.as_array()?.as_slice() else {
+        return None;
+    };
+    let rendered = string_set(rendered)?;
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    for (position, id) in ids.as_array()?.iter().enumerate() {
+        let key = Target::normalize(id.as_str()?)?;
+        if !key.is_empty() && seen.insert(key.clone()) {
+            let visible = Value::Bool(rendered.contains(key.as_str()));
+            rows.push(Value::Array(vec![
+                index(position),
+                Value::String(key),
+                visible,
+            ]));
+        }
+    }
+    Some(rows)
+}
+
+#[test]
+fn summary_index_preserves_first_id() {
+    assert_eq!(
+        compute(r#"["summary-index",[["1-2","","1:2","3:4"],["1:2"]]]"#).as_deref(),
+        Some(r#"[[0,"1:2",true],[3,"3:4",false]]"#)
+    );
+    assert!(compute(r#"["summary-index",[[null],[]]]"#).is_none());
 }
 
 fn node_indices(data: &Value, filter_visible: bool) -> Option<Vec<Value>> {
