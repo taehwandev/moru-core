@@ -641,18 +641,31 @@ def _at_position(rows, cursor, group, index, item):
 
 def _local_link_failures(root, links):
     targets = list(dict.fromkeys(target for _, _, target in links))
+    present = _target_presence(root, targets, resolve=True)
+    return [f"{source}: {raw}" for source, raw, target in links if not present[target]]
+
+
+def _target_presence(root, targets, *, resolve):
     present = {}
     for start in range(0, len(targets), 4096):
         batch = targets[start:start + 4096]
         reply = NativeProbe.request("--workflow-query-probe", "raw-document-refs", {
-            "root": str(root), "local_targets": [target.as_posix() for target in batch],
+            "root": str(root), "local_targets": [Path(target).as_posix() for target in batch],
         }) if NativeProbe.available() else None
         flags = reply.get("presence") if type(reply) is dict and set(reply) == {"presence"} else None
         if type(flags) is not list or len(flags) != len(batch):
             flags = [None] * len(batch)
         for target, flag in zip(batch, flags):
-            present[target] = flag if type(flag) is bool else (root / target).resolve().exists()
-    return [f"{source}: {raw}" for source, raw, target in links if not present[target]]
+            if type(flag) is not bool:
+                path = root / target
+                flag = (path.resolve() if resolve else path).exists()
+            present[target] = flag
+    return present
+
+
+def _missing_required_docs(root, refs):
+    present = _target_presence(root, sorted(refs), resolve=False)
+    return [doc for doc, found in present.items() if not found]
 
 
 def validate() -> int:
@@ -671,7 +684,7 @@ def validate() -> int:
         projected = _surface_inventory(surface_rules, inventory)
         surface_docs, bad_surface_refs = projected or surface_rule_doc_refs(surface_rules)
         refs.update(surface_docs)
-        missing = sorted(doc for doc in refs if not (ROOT / doc).exists())
+        missing = _missing_required_docs(ROOT, refs)
         bad_route_contracts = validate_route_contracts()
     markdown_files = markdown_files_to_validate(ROOT)
     bad_frontmatter: list[str] = []

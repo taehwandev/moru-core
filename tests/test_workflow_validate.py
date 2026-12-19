@@ -202,6 +202,23 @@ class DocValidationTransportTests(unittest.TestCase):
                 {"missing_route": ["unknown"], "extra_route": [], "missing_action": []},
             )
 
+    def test_required_refs_use_native_flags_and_direct_exists_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "actual.md").touch()
+            targets = ["actual.md", "missing.md"]
+            check = workflow_validate._missing_required_docs
+            with patch.object(workflow_validate.NativeProbe, "available", return_value=True), patch.object(
+                workflow_validate.NativeProbe, "request"
+            ) as probe, patch.object(Path, "resolve", side_effect=AssertionError("must use direct existence")):
+                for flags in ([None, 0], [False], None):
+                    probe.return_value = {"presence": flags}
+                    self.assertEqual(["missing.md"], check(root, targets[::-1]))
+                probe.return_value = {"presence": [True, False]}
+                with patch.object(Path, "exists", side_effect=AssertionError("redundant lookup")):
+                    self.assertEqual(["missing.md"], check(root, targets[::-1]))
+                self.assertEqual(targets, probe.call_args.args[2]["local_targets"])
+
     def test_local_presence_deduplicates_only_reads_and_preserves_diagnostic_order(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
