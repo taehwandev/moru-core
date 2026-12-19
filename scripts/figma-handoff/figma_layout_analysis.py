@@ -71,9 +71,15 @@ def _summarize_layout_nodes(documents: list[dict[str, Any]]) -> list[dict[str, A
     return _summarize_layout_nodes_reference(documents)
 
 
-def _layout_inventory(documents: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    receipt = _probe("figma-layout-nodes", {"documents": documents}, __file__) if documents else None
-    if (type(receipt) is dict and set(receipt) == {"layout_nodes_json", "inventory_json"}
+def _layout_inventory(documents: list[dict[str, Any]], *, source_paths=None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    request = {"documents": documents}
+    keys = {"layout_nodes_json", "inventory_json"}
+    if source_paths is not None:
+        request["sourcePaths"] = True
+    receipt = _probe("figma-layout-nodes", request, __file__) if documents else None
+    if source_paths is not None and type(receipt) is dict and "source_paths_json" in receipt:
+        keys.add("source_paths_json")
+    if (type(receipt) is dict and set(receipt) == keys
             and all(type(value) is str for value in receipt.values())):
         try:
             rows = json.loads(receipt["layout_nodes_json"])
@@ -87,6 +93,13 @@ def _layout_inventory(documents: list[dict[str, Any]]) -> tuple[list[dict[str, A
                     and all(type(key) is str for key in inventory["renderedNodeIds"])
                     and all(type(row) is dict for row in inventory["excludedNodes"])
                     and len(rows) == len(inventory["renderedNodeIds"]) + len(inventory["excludedNodes"])):
+                if "source_paths_json" in keys:
+                    try:
+                        paths = json.loads(receipt["source_paths_json"])
+                    except (ValueError, RecursionError):
+                        paths = None
+                    if type(paths) is list and len(paths) == len(rows):
+                        source_paths.extend(paths)
                 return rows, inventory
     rows = _summarize_layout_nodes(documents)
     return rows, VisibilityAnalysis.build_inventory(rows)

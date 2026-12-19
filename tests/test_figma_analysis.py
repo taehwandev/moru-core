@@ -81,6 +81,47 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         self.section = {"id": "1:1", "name": "Flow", "type": "SECTION", "children": [self.frame]}
         self.documents = {"1:1": self.section, "2:1": self.frame}
 
+    def test_layout_source_paths_reuse_original_nodes_and_skip_summary_index(self):
+        import figma_layout_analysis as layout
+        from figma_summary import _layout_sources, _summary_index
+        from figma_visibility_analysis import _build_inventory_reference
+
+        self.section["children"].append({"id": "3:1", "visible": False, "name": "Hidden"})
+        docs = list(self.documents.values())
+        rows = layout._summarize_layout_nodes_reference(docs)
+        inventory = _build_inventory_reference(rows)
+        rendered = set(inventory["renderedNodeIds"])
+        paths = [[0], [0, 0], [0, 0, 0], [0, 0, 0, 0], [0, 1]]
+        expected = _summary_index(self.documents, rendered)
+        indexed = _layout_sources(docs, paths, rows, rendered)
+        self.assertEqual(indexed, expected)
+        self.assertIs(indexed[0][2], self.instance)
+        self.assertEqual(indexed[1]["3:1"], "Hidden")
+        for bad in ([], paths[:-1], [[True], *paths[1:]], [[-1], *paths[1:]],
+                    [[1], *paths[1:]], [*paths[:-1], [0, 3]], [*paths[:-1], [0, 0]]):
+            self.assertIsNone(_layout_sources(docs, bad, rows, rendered))
+        reply = {"layout_nodes_json": json.dumps(rows), "inventory_json": json.dumps(inventory),
+                 "source_paths_json": json.dumps(paths)}
+        inputs = dict(file_key="FILE", start_node_id="1:1", source_url=None, node_documents=self.documents,
+                      flow_edges=[], image_paths={}, named_styles={}, style_node_details={}, variables={},
+                      file_styles={}, warnings=[])
+        def probe(operation, payload, source):
+            if operation == "figma-layout-nodes":
+                self.assertIs(payload["sourcePaths"], True)
+                return reply
+            return None
+        with patch.object(layout, "_probe", side_effect=probe), patch(
+                "figma_summary._summary_index", wraps=_summary_index) as fallback:
+            result = build_summary(**inputs)
+            fallback.assert_not_called()
+            self.assertEqual(result["components"][0]["componentId"], "10:1")
+            for invalid in ("{", "[]", json.dumps([[False], *paths[1:]])):
+                reply["source_paths_json"] = invalid
+                fallback.reset_mock()
+                recovered = build_summary(**inputs)
+                fallback.assert_called_once()
+                self.assertEqual(recovered["components"], result["components"])
+
     def test_combined_layout_inventory_and_invalid_receipts(self) -> None:
         import figma_layout_analysis as layout
         from figma_visibility_analysis import _build_inventory_reference

@@ -131,6 +131,9 @@ struct Layout {
     rows: Vec<Object>,
     by_id: HashMap<String, usize>,
     budget: usize,
+    path: Vec<usize>,
+    source_paths: Option<Vec<Vec<usize>>>,
+    remaining_indices: usize,
 }
 impl Layout {
     fn merge(&mut self, index: usize, extra: &[String]) -> Option<()> {
@@ -195,6 +198,15 @@ impl Layout {
             if !id.is_empty() {
                 self.by_id.insert(id.clone(), self.rows.len());
             }
+            if self.source_paths.is_some() {
+                if self.path.len() > self.remaining_indices {
+                    // A deep tree may still fit the ordinary layout receipt.
+                    self.source_paths = None;
+                } else if let Some(paths) = &mut self.source_paths {
+                    self.remaining_indices -= self.path.len();
+                    paths.push(self.path.clone());
+                }
+            }
             self.rows.push(row);
         }
         ancestors.truncate(len);
@@ -223,8 +235,12 @@ impl Layout {
                     ancestors.push(format!("ancestor:{label}.opacity=0"));
                 }
             }
-            for child in children {
+            for (index, child) in children.iter().enumerate() {
+                if self.source_paths.is_some() {
+                    self.path.push(index);
+                }
                 self.walk(child, current, depth + 1, ancestors)?;
+                self.path.truncate(depth + 1);
             }
             ancestors.truncate(len);
         }
@@ -240,6 +256,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         rows: Vec::new(),
         by_id: HashMap::new(),
         budget: 2 * 1024 * 1024,
+        path: Vec::new(),
+        source_paths: matches!(input.get("sourcePaths"), Some(Value::Bool(true))).then(Vec::new),
+        remaining_indices: 65536,
     };
     let combined = input.is_object();
     let documents = if combined {
@@ -247,7 +266,11 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     } else {
         &input
     };
-    for document in documents.as_array()? {
+    for (index, document) in documents.as_array()?.iter().enumerate() {
+        if layout.source_paths.is_some() {
+            layout.path.clear();
+            layout.path.push(index);
+        }
         layout.walk(document, None, 0, &mut Vec::new())?;
     }
     let rows = Value::Array(layout.rows.into_iter().map(Value::Object).collect());
@@ -257,6 +280,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     } else {
         serde_json::json!({})
     };
+    if let Some(paths) = layout.source_paths {
+        response["source_paths_json"] = serde_json::to_string(&paths).ok()?.into();
+    }
     response["layout_nodes_json"] = encoded.into();
     Some(response)
 }
@@ -277,4 +303,23 @@ fn layout_ignores_non_node_iterables_without_leaking_ancestor_visibility() {
     assert_ne!(summarize(&docs.to_string()).unwrap(), baseline);
     docs[0]["children"] = json!(1);
     assert!(summarize(&docs.to_string()).is_none());
+}
+
+#[test]
+fn source_paths_keep_first_occurrence_and_original_child_indices() {
+    use serde_json::json;
+    let mut request = json!({"documents":[
+        {"id":"1:1","children":[null,{"id":"2:2","children":[{"id":"3:3"}]},{"id":"4:4"}]},
+        {"id":"2:2","children":[{"id":"5:5"}]}
+    ]});
+    assert!(summarize(&request.to_string())
+        .unwrap()
+        .get("source_paths_json")
+        .is_none());
+    request["sourcePaths"] = json!(true);
+    let result = summarize(&request.to_string()).unwrap();
+    assert_eq!(
+        result["source_paths_json"],
+        "[[0],[0,1],[0,1,0],[0,2],[1,0]]"
+    );
 }

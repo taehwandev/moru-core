@@ -35,9 +35,12 @@ def build_summary(
     screens = _screen_rows(node_documents, dimensions, image_paths)
 
     parsed_variables = parse_variables(variables)
-    layout_nodes, implementation_inventory = LayoutAnalysis.layout_inventory(list(node_documents.values()))
+    documents = list(node_documents.values())
+    source_paths = []
+    layout_nodes, implementation_inventory = LayoutAnalysis.layout_inventory(documents, source_paths=source_paths)
     rendered_node_ids = set(implementation_inventory["renderedNodeIds"])
-    implementation_nodes, node_names = _summary_index(node_documents, rendered_node_ids)
+    indexed = _layout_sources(documents, source_paths, layout_nodes, rendered_node_ids)
+    implementation_nodes, node_names = indexed if indexed is not None else _summary_index(node_documents, rendered_node_ids)
     interactions = _interaction_destinations(summarize_flow_interactions(implementation_nodes), node_names)
     components = ComponentAnalysis.summarize_components(
         node_documents,
@@ -125,6 +128,32 @@ def _named_style_groups(named_styles, documents):
         "textStyles": StyleParser.parse_named_text_styles(named_styles, documents),
         "effectStyles": StyleParser.parse_named_effect_styles(named_styles, documents),
     }
+
+
+def _layout_sources(documents, paths, rows, rendered):
+    if not paths or len(paths) != len(rows):
+        return None
+    selected, names = [], {}
+    previous = []
+    for path, row in zip(paths, rows):
+        if (type(path) is not list or not 1 <= len(path) <= 129
+                or any(type(index) is not int or index < 0 for index in path)
+                or path <= previous or type(row.get("depth")) is not int or len(path) != row["depth"] + 1):
+            return None
+        previous = path
+        children = documents
+        for index in path:
+            if type(children) is not list or index >= len(children) or type(children[index]) is not dict:
+                return None
+            node = children[index]
+            children = node.get("children")
+        key = row.get("id")
+        if type(key) is not str or not key or key in names or node.get("id") != key:
+            return None
+        names[key] = str(node.get("name", ""))
+        if key in rendered:
+            selected.append(node)
+    return (selected, names) if rendered <= names.keys() else None
 
 
 def _summary_index(documents, rendered):
