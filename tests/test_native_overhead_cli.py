@@ -117,6 +117,15 @@ class NativeOverheadCliTests(unittest.TestCase):
                 os.utime(path,ns=(epoch*10**9+delta,epoch*10**9+delta))
             self.parity(self.args("--since",stamp))
 
+    def test_clock_terminators_filter_session_turns_without_python(self):
+        self.write(self.projects / "p/clock.jsonl", [
+            message("old", stamp="2026-10-07T12\0Z"),
+            message("in", stamp="2026-10-10T12:15\0+09:00"),
+            message("late", stamp="2026-11-09T12:15:23\0-04:30"),
+        ])
+        actual, _ = self.parity(self.args())
+        self.assertEqual(1, actual["all"]["assistant_turns"]["sum"])
+
     def test_calendar_clock_and_offset_formats_match_python_without_fallback(self):
         for until in ("2026-10-10T010203,123456789+013059.25",
                       "2026-10-10☁00:00:00.000001-00:00:00.5",
