@@ -233,20 +233,24 @@ def _is_bounded_number(value: Any) -> bool:
 
 
 def _validate_copy_batch(variants, allowed_numbers):
-    # Keep variant coercion and arbitrary iterable behavior on the scalar compatibility path.
+    # Only built-in scalars have side-effect-free, repeatable spelling.
+    scalars = (str, int, float, bool, type(None))
     if not (
         0 < len(variants) <= 128
         and type(allowed_numbers) in (list, tuple)
         and len(allowed_numbers) <= 4351
-        and all(type(number) in (str, int, float, bool, type(None)) for number in allowed_numbers)
+        and all(type(number) in scalars for number in allowed_numbers)
         and all(type(variant) is dict and all(
-            type(variant.get(key, "")) is str and len(variant.get(key, "")) <= 4096
+            type(variant.get(key, "")) in scalars
             for key in ("headline", "subhead", "cta")
         ) for variant in variants)
     ):
         return [_local_copy_variant(variant, allowed_numbers) for variant in variants]
 
-    fields = [[v.get(k, "") for k in ("headline", "subhead", "cta")] for v in variants]
+    fields = [[str(v.get(k, "")) for k in ("headline", "subhead", "cta")] for v in variants]
+    # Share the existing three-field character budget within each variant.
+    if any(sum(map(len, row)) > 3 * 4096 for row in fields):
+        return [_local_copy_variant(variant, allowed_numbers) for variant in variants]
     signals = []
     for headline, subhead, cta in fields:
         lowered = " ".join((headline, subhead, cta)).lower()
