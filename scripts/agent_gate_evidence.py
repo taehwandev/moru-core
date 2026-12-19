@@ -495,8 +495,12 @@ def _admitted_fold_entries(entries: Any, required_gates: set[str]):
     if not isinstance(result, dict):
         return fallback
     indexes, missing = result.get("indexes"), result.get("missing")
+    unresolved = {gate for gate, last in latest.items() if projected[last]["status"] != "SUCCESS"}
+    retained = set(latest.values()).union(attempts)
+    if unresolved:
+        retained.update(i for i, row in enumerate(projected) if row["gate"] in unresolved)
     if (type(indexes) is not list or not all(type(i) is int for i in indexes)
-            or indexes != sorted(set(latest.values()).union(attempts))
+            or indexes != sorted(retained)
             or not isinstance(missing, list) or len(missing) != len(indexes)):
         return fallback
     return ((entries[i], names) for i, names in zip(indexes, missing))

@@ -38,7 +38,18 @@ pub(super) fn fold(payload: &Value) -> Option<Value> {
         }
         latest.insert(gate, index);
     }
-    let mut indexes: Vec<_> = latest.into_values().chain(first_attempt).collect();
+    let mut indexes: Vec<_> = latest.values().copied().chain(first_attempt).collect();
+    // Replacing an existing failure keeps its insertion order. Replay transitions
+    // for unresolved gates, including snapshots that may have failed locally.
+    if payload.get("requirements").is_some() {
+        for (index, entry) in entries.iter().enumerate() {
+            if let Some(&last) = latest.get(entry["gate"].as_str()?) {
+                if entries[last]["status"] != "SUCCESS" {
+                    indexes.push(index);
+                }
+            }
+        }
+    }
     indexes.sort_unstable();
     indexes.dedup();
     if payload.get("requirements").is_none() {
@@ -91,6 +102,20 @@ fn missing_fields<'a>(policy: &'a Value, entry: &Value) -> Option<Vec<&'a str>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unresolved_gates_keep_failure_transitions() {
+        let result = fold(&json!({
+            "gates":["a","b"],"requirements":{},
+            "entries":[
+                {"gate":"a","status":"FAIL","fields":{}},
+                {"gate":"b","status":"FAIL","fields":{}},
+                {"gate":"a","status":"FAIL","fields":{}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(result["indexes"], json!([0, 1, 2]));
+    }
 
     #[test]
     fn compact_fields_apply_conditional_requirements() {

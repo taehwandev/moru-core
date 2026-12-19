@@ -249,6 +249,22 @@ class GateEvidenceLedgerTests(unittest.TestCase):
         self.assertNotIn("tests", missed_gates)
         self.assertIn("tests", policy_failed_gates)
 
+    def test_fold_preserves_repeated_failure_order_and_last_value(self):
+        for status, key in (("FAIL", "failed_gates"), ("INVALID", "invalid_statuses")):
+            entries = [{"gate": gate, "status": status, "fields": {}, "evidence": str(i)}
+                       for i, gate in enumerate(("a", "b", "a"))]
+            with patch.object(agent_gate_evidence, "read_gate_evidence_ledger", return_value={"entries": entries}), \
+                    patch.object(agent_gate_evidence, "_ledger_matches_route", return_value=True), \
+                    patch.object(agent_gate_evidence.NativeProbe, "available", return_value=True), \
+                    patch.object(agent_gate_evidence.NativeProbe, "request") as probe:
+                for indexes in ([0, 1, 2], [1, 2]):
+                    probe.return_value = {"indexes": indexes, "missing": [[] for _ in indexes]}
+                    _, diagnostics = merge_gate_evidence_from_ledger(
+                        route={"gates": ["a", "b"]}, evidence_path=Path("preflight.json"))
+                    self.assertEqual(["a", "b"], list(diagnostics[key]))
+                    if status == "FAIL":
+                        self.assertEqual("2", diagnostics[key]["a"]["evidence"])
+
     def test_fold_cannot_drop_failure_attempt_or_partial_test_counts(self):
         entries = [
             {"gate": "tests", "status": "FAIL", "source": "execution",
@@ -264,7 +280,7 @@ class GateEvidenceLedgerTests(unittest.TestCase):
                 patch.object(agent_gate_evidence, "_ledger_matches_route", return_value=True), \
                 patch.object(agent_gate_evidence.NativeProbe, "available", return_value=True), \
                 patch.object(agent_gate_evidence.NativeProbe, "request") as probe:
-            for indexes in ([0, 2], [0, 1], [2], [False, 2], []):
+            for indexes in ([0, 1, 2], [0, 2], [0, 1], [2], [False, 2], []):
                 probe.return_value = {"indexes": indexes, "missing": [[] for _ in indexes]}
                 merged, diagnostics = merge()
                 self.assertEqual({}, merged)
