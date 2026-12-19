@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 
 #[path = "workflow_doc_node_validation.rs"]
 pub(super) mod node_validation;
+#[path = "workflow_text_projection.rs"]
+pub(super) mod projection;
 #[path = "workflow_doc_graph_targets.rs"]
 mod targets;
 #[path = "workflow_doc_graph_walk.rs"]
@@ -24,7 +26,7 @@ pub(crate) fn extract(input: &Value) -> Option<Value> {
     Some(result)
 }
 
-// Both callers check the envelope before borrowing the text array.
+// Callers check the envelope before borrowing the text array.
 fn text_rows(input: &Value) -> Option<Value> {
     let (texts, limit) = if let Some(values) = input.get("long_texts") {
         (values.as_array()?, 65_536)

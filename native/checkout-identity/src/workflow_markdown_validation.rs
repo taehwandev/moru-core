@@ -15,29 +15,10 @@ pub(super) mod response_budget;
 pub(super) fn validate(input: &Value) -> Option<Value> {
     let long = input.get("long_texts").is_some();
     let partial = long || input.get("partial") == Some(&Value::Bool(true));
-    let partial_nodes = !long && partial && input.get("nodes").is_some();
-    let node_input;
-    let node_request = if partial_nodes {
-        if input.as_object()?.len() != 3 {
-            return None;
-        }
-        node_input = json!({"texts":input.get("texts")?, "nodes":input.get("nodes")?});
-        Some(&node_input)
-    } else {
-        input.get("nodes").map(|_| input)
-    };
+    let expected = 1 + usize::from(!long && partial) + usize::from(input.get("nodes").is_some());
     let field = if long { "long_texts" } else { "texts" };
-    let normalized;
-    let input = if partial_nodes
-        || (((!long && partial) || node_request.is_some()) && input.as_object()?.len() == 2)
-    {
-        normalized = json!({(field):input.get(field)?});
-        &normalized
-    } else {
-        input
-    };
     let texts = input.get(field)?.as_array()?;
-    if input.as_object()?.len() != 1 || texts.is_empty() || texts.len() > 16 {
+    if input.as_object()?.len() != expected || texts.is_empty() || texts.len() > 16 {
         return None;
     }
     let mut rows = Vec::with_capacity(texts.len());
@@ -84,8 +65,7 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
     result["rows"] = Value::Array(rows);
     // The graph recognizes references even where local Markdown checks skip
     // a link. Reuse its text-only parser after the envelope rejected path DTOs.
-    let combined = node_request.and_then(raw_document_refs::node_validation::validate);
-    if let Some(mut refs) = combined.or_else(|| raw_document_refs::extract(input)) {
+    if let Some(mut refs) = raw_document_refs::projection::project(input, false) {
         if let Some(facts) = refs.get_mut("nodes") {
             result["nodes"] = facts.take();
         }
@@ -254,6 +234,16 @@ mod tests {
         let result = super::validate(&json!({"texts":[text, "plain"], "partial":true})).unwrap();
         assert_eq!(result["rows"], json!([null, [[1, 0, false], null, [], []]]));
         assert!(super::validate(&json!({"texts":["plain"], "partial":true,"extra":1})).is_none());
+    }
+
+    #[test]
+    fn invalid_node_indices_leave_text_references_available_without_path_access() {
+        let mut payload = json!({"texts":["`a.md`"],"nodes":[2],"partial":true});
+        let reply = super::validate(&payload).unwrap();
+        assert!(reply.get("nodes").is_none());
+        assert_eq!(reply["references"][0]["inline"], json!(["a.md"]));
+        payload["paths"] = json!(["guide.md"]);
+        assert!(super::validate(&payload).is_none());
     }
 
     #[test]
