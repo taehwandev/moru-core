@@ -15,7 +15,9 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         ("marketing-copy-claims", Some(version)) if version == 3 || version == 4 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
-        ("marketing-profile-ledger", Some(version)) if version == 6 => 5,
+        ("marketing-profile-ledger", Some(version)) if version == 6 => {
+            5 + usize::from(payload.get("ledger").is_some())
+        }
         _ => 2,
     };
     if payload.as_object()?.len() != expected_keys {
@@ -148,7 +150,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             let [pipe, rule, table, list, numeric, llms, schema, json_ld, fence, sitemap, github]:
                 [bool; 11] = serde_json::from_value(payload.get("markers")?.clone()).ok()?;
-            let signals = [
+            let mut signals = [
                 numeric && ((pipe && rule) || table || list),
                 llms || schema || json_ld,
                 fence || primary < masks.len(),
@@ -156,6 +158,17 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             ];
             let mut result = json!({"primary": primary, "signals":signals});
             if payload["version"] == 6 {
+                if let Some(ledger) = payload.get("ledger") {
+                    if ledger.as_object()?.len() != 2 || numeric {
+                        return None;
+                    }
+                    let mut ranked = profile_ledger(ledger)?;
+                    let selected = ranked.get_mut("selected")?.take();
+                    signals[0] =
+                        selected.as_array()?.len() >= 3 && ((pipe && rule) || table || list);
+                    result["signals"] = json!(signals);
+                    result["selected"] = selected;
+                }
                 let evidence: [bool; 12] =
                     serde_json::from_value(payload.get("evidence")?.clone()).ok()?;
                 let (boundaries, tests) = evidence.split_at(9);
@@ -791,6 +804,20 @@ mod tests {
         for bad in [",123", "1,23", "1,000.", "1.0.0", "1,000,"] {
             assert_eq!(copy_claims(&json!({"claims":[[bad]],"verified":[]})), None);
         }
+    }
+
+    #[test]
+    fn numeric_table_counts_distinct_verified_spellings_only() {
+        let mut data = json!({"version":6,"url_masks":[0],"prefixes":"#.",
+            "markers":[true,true,false,false,false,false,false,false,false,false,false],
+            "evidence":vec![false;12],"ledger":{"defaults":["1"],"tokens":["1,234","1234"]}});
+        let project = |input: &Value| probe("marketing-profile-ledger", input).unwrap();
+        assert_eq!(project(&data)["signals"][0], false);
+        data["ledger"]["tokens"][1] = json!("١٢٣٤");
+        assert_eq!(project(&data)["selected"], json!([0, 1, 2]));
+        assert_eq!(project(&data)["signals"][0], true);
+        data["markers"][4] = json!(true);
+        assert!(probe("marketing-profile-ledger", &data).is_none());
     }
 
     #[test]

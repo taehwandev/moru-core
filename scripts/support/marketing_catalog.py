@@ -138,34 +138,51 @@ def build_demo_funnel_variants(archetype: str = "saas") -> List[Dict[str, Any]]:
     ]
 
 
-def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
-    tokens = re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text)
-    # Short inventories can still need grouping normalization or Unicode ordering.
-    if (type(defaults) is list and 0 < len(defaults) <= 60 and len(tokens) <= 4096
-            and (len(defaults) + len(tokens) > 60 or any("," in n or not n.isascii() for n in tokens))
-            and NativeProbe.available()
+def _ledger_tokens(text):
+    return re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text)
+
+
+def _ledger_fits(defaults, tokens):
+    return (type(defaults) is list and 0 < len(defaults) <= 60 and len(tokens) <= 4096
             and all(type(v) is str and re.fullmatch(r"[0-9.]{1,32}", v) for v in defaults)
             and len(tokens) + sum(len(n) > 32 for n in tokens) <= 4096
-            and all(len(n) <= 32 or len(n) - n.count(",") <= 32 for n in tokens)):
-        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
-            "defaults": defaults, "tokens": tokens,
-        })
-        selected = reply["selected"] if type(reply) is dict and set(reply) == {"selected"} else None
-        boundary = len(defaults)
-        if (type(selected) is list and 0 < len(selected) <= 60
-                and all(type(i) is int and 0 <= i < boundary + len(tokens) for i in selected)):
-            # Keep the verified values tied to actual input, even on a malformed reply.
-            values = [defaults[i] if i < boundary else tokens[i - boundary].replace(",", "") for i in selected]
-            admitted = set(values)
-            ceiling = values[-1] if len(values) == 60 else None
-            if (all(a < b for a, b in zip(values, values[1:]))
-                    and all(v in admitted or (ceiling and v > ceiling) for v in defaults)
-                    and all(v in admitted or (ceiling and v > ceiling)
-                            for v in (n.replace(",", "") for n in tokens))):
-                return values
+            and all(len(n) <= 32 or len(n) - n.count(",") <= 32 for n in tokens))
+
+
+def _ledger_values(defaults, tokens, selected):
+    boundary = len(defaults)
+    if (type(selected) is list and 0 < len(selected) <= 60
+            and all(type(i) is int and 0 <= i < boundary + len(tokens) for i in selected)):
+        # Keep the verified values tied to actual input, even on a malformed reply.
+        values = [defaults[i] if i < boundary else tokens[i - boundary].replace(",", "") for i in selected]
+        admitted = set(values)
+        ceiling = values[-1] if len(values) == 60 else None
+        if (all(a < b for a, b in zip(values, values[1:]))
+                and all(v in admitted or (ceiling and v > ceiling) for v in defaults)
+                and all(v in admitted or (ceiling and v > ceiling)
+                        for v in (n.replace(",", "") for n in tokens))):
+            return values
+    return None
+
+
+def _local_ledger(defaults, tokens):
     numbers = set(defaults)
     numbers.update(raw.replace(",", "") for raw in tokens)
     return sorted(numbers)[:60]
+
+
+def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
+    tokens = _ledger_tokens(text)
+    if (_ledger_fits(defaults, tokens) and NativeProbe.available()
+            and (len(defaults) + len(tokens) > 60 or any("," in n or not n.isascii() for n in tokens))):
+        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
+            "defaults": defaults, "tokens": tokens,
+        })
+        if type(reply) is dict and set(reply) == {"selected"}:
+            values = _ledger_values(defaults, tokens, reply["selected"])
+            if values is not None:
+                return values
+    return _local_ledger(defaults, tokens)
 
 
 def _content_archetype(lower: str) -> str:
@@ -216,9 +233,20 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     defaults = dict(ARCHETYPES[archetype]["defaults"])
     heading_match = re.search(r"^#\s+(.+)$", readme_text, flags=re.MULTILINE)
     name = heading_match.group(1).strip() if heading_match else str(pkg_json.get("name") or root.name)
+    return {
+        "project_path": str(root), "name": name, "archetype": archetype,
+        "archetype_label": ARCHETYPES[archetype]["label"],
+        "schema_type": ARCHETYPES[archetype]["schema_type"],
+        "category": str(pkg_json.get("description") or defaults["category"])[:120],
+        "pain": defaults["pain"],
+        **_profile_evidence(root, pkg_json, readme_text, lower, defaults),
+    }
+
+
+def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
     candidates = re.findall(r"https?://[^\s)>\"'`]+", readme_text)
     exclusions = ("127.0.0.1", "localhost", "schema.org", "nodejs.org")
-    nums = _profile_ledger(readme_text, defaults["verified_numbers"])
+    base = defaults["verified_numbers"]
     lines = [line for raw in readme_text.splitlines() if (line := raw.strip())]
     markup = "#-|`>[!"
     intro = None
@@ -245,8 +273,16 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     use_layout = 0 < len(lines) <= 4096 and (len(candidates) == 1 or lines[0][0] in markup)
     # Avoid a second projection for standalone number inventories.
     use_layout = use_layout and bool(candidates or any(boundaries) or any(tests))
-    if len(candidates) <= 512 and (len(candidates) >= 2 or use_layout) and NativeProbe.available():
-        # Send only exclusion bits and structural markers. Keep project text local.
+    project_layout = len(candidates) <= 512 and (len(candidates) >= 2 or use_layout) and NativeProbe.available()
+    batch = False
+    if use_layout and project_layout:
+        tokens = _ledger_tokens(readme_text)
+        batch = bool(tokens) and _ledger_fits(base, tokens)
+        nums = None if batch else _local_ledger(base, tokens)
+    else:
+        nums = _profile_ledger(readme_text, base)
+    if project_layout:
+        # Keep project text local. Only numeric tokens and structural signals leave it.
         masks = [sum(1 << i for i, term in enumerate(exclusions) if term in url)
                  for url in candidates]
         # Only punctuation from the fixed markup set may leave the document.
@@ -254,13 +290,21 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         if use_layout:
             layout["prefixes"] = "".join(line[0] if line[0] in markup else "." for line in lines)
             layout["evidence"] = boundaries + tests
+            if batch:
+                layout["ledger"] = {"defaults": base, "tokens": tokens}
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
             "version": 6 if layout else 4, "url_masks": masks, **layout,
             "markers": ["|" in lower, "---" in lower, "<table" in lower, "<dl" in lower,
-                        len(nums) >= 3, llms, "application/ld+json" in lower, "json-ld" in lower,
+                        nums is not None and len(nums) >= 3, llms, "application/ld+json" in lower, "json-ld" in lower,
                         "```" in lower, sitemap, "github.com/" in lower],
         })
         keys = {"primary", "signals", "intro", "evidence"} if layout else {"primary", "signals"}
+        if batch:
+            keys.add("selected")
+            if type(reply) is dict and set(reply) == keys:
+                nums = _ledger_values(base, tokens, reply["selected"])
+                if nums is None:
+                    reply = None
         if type(reply) is dict and set(reply) == keys:
             index, signals = reply["primary"], reply["signals"]
             if layout:
@@ -277,6 +321,8 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
                     and type(signals) is list and len(signals) == 4 and all(type(v) is bool for v in signals)):
                 selected = index
                 numeric_table, has_llms_or_jsonld, has_quickstart, has_canonical_graph = signals
+    if nums is None:
+        nums = _local_ledger(base, tokens)
     has_not_for, has_test_suite = evidence if evidence is not None else (any(boundaries), any(tests))
     if intro is None:
         intro = next((i for i, line in enumerate(lines) if line[0] not in markup), len(lines))
@@ -290,11 +336,7 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         has_canonical_graph = sitemap or "github.com/" in lower
     primary_url = candidates[selected].rstrip(".,;)") if selected < len(candidates) else defaults["url"]
     return {
-        "project_path": str(root), "name": name, "archetype": archetype,
-        "archetype_label": ARCHETYPES[archetype]["label"],
-        "schema_type": ARCHETYPES[archetype]["schema_type"],
-        "category": str(pkg_json.get("description") or defaults["category"])[:120],
-        "pain": defaults["pain"], "benefit": lines[intro][:180] if intro < len(lines) else defaults["benefit"],
+        "benefit": lines[intro][:180] if intro < len(lines) else defaults["benefit"],
         "competitor": defaults["competitor"], "not_for": defaults["not_for"],
         "url": primary_url,
         "verified_numbers": nums,

@@ -134,6 +134,27 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(payload["evidence"], [False] * 8 + [True, False, False, True])
                 self.assertNotIn("private", str(payload).lower())
 
+    def test_markdown_numeric_table_uses_single_ranked_projection_or_local_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "README.md").write_text(
+                "# Private\n|---| 1,234 1234 ٣ 7\nhttps://example.org", encoding="utf-8")
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.resolve_profile(project=tmp)
+            base = self.mod.ARCHETYPES[expected["archetype"]]["defaults"]["verified_numbers"]
+            tokens = ["1,234", "1234", "٣", "7"]
+            values = base + ["1234", "1234", "٣", "7"]
+            selected = [values.index(n) for n in expected["verified_numbers"]]
+            reply = dict(primary=0, intro=2, evidence=[False, False], signals=[True, False, True, False],
+                         selected=selected)
+            for response in (reply, dict(reply, selected=[0], signals=[False] * 4), None):
+                with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", return_value=response) as send):
+                    self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                    send.assert_called_once()
+                    payload = send.call_args.args[-1]
+                    self.assertEqual(payload["ledger"], {"defaults": base, "tokens": tokens})
+                    self.assertNotIn("Private", str(payload))
+
     def test_seo_mixed_signals_keep_cli_exception_and_private_text_local(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "src/seo/sitePages.ts"
