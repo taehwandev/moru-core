@@ -97,7 +97,7 @@ class NativeMemory:
             return None
         payload = {"unicode":unicodedata.unidata_version, "scope":scope,
                    "today":today.isoformat(), "records":records,
-                   "context":" ".join((request,summary,*map(str,paths)))}
+                   "context":[request,summary,*map(str,paths)]}
         try:
             result = NativeProbe.request("--memory-probe", "recall", payload)
         except (OSError, ValueError, RuntimeError):

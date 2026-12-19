@@ -15,6 +15,20 @@ from native_pretool_support import environment, prepare, result
 from support.native_memory import NativeMemory
 
 
+class RecallPartsTests(unittest.TestCase):
+    def test_parts_and_legacy_decline(self):
+        rows = [{"id":"a"}, {"id":"b"}]
+        args = ("task", date.today(), rows, "", "요약 ", [Path("a b"), ""])
+        with patch("support.native_memory.NativeProbe.request", return_value={"indices":[1]}) as probe:
+            self.assertIs(NativeMemory.recall(*args)[0], rows[1])
+            parts = probe.call_args.args[2]["context"]
+            self.assertEqual(["", "요약 ", "a b", ""], parts)
+            self.assertEqual(" 요약  a b ", " ".join(parts))
+            for invalid in (None, {"indices":[False]}, {"indices":[2]}):
+                probe.return_value = invalid
+                self.assertIsNone(NativeMemory.recall(*args))
+
+
 class NativeMemoryTests(unittest.TestCase):
     def setUp(self):
         temporary=tempfile.TemporaryDirectory(prefix="native-memory-")

@@ -3,6 +3,7 @@
 //! recall process; verification: source eligibility/rank/negative-input oracles.
 use crate::{memory_record::MemoryRecord, memory_terms::MemoryTerms};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct MemoryRecall;
 
@@ -24,6 +25,23 @@ impl MemoryRecall {
         }
     }
 
+    // Legacy callers provide one string. Keep empty parts and separators
+    // exactly as Python's " ".join((request, summary, *paths)).
+    pub(super) fn query_text(value: &Value, allow_parts: bool) -> Option<Cow<'_, str>> {
+        match value {
+            Value::String(text) => Some(Cow::Borrowed(text.as_str())),
+            Value::Array(parts) if allow_parts && parts.len() >= 2 => {
+                let mut text = parts[0].as_str()?.to_owned();
+                for part in &parts[1..] {
+                    text.push(' ');
+                    text.push_str(part.as_str()?);
+                }
+                Some(Cow::Owned(text))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn rank_payload(payload: &Value) -> Option<Vec<usize>> {
         let object = payload.as_object()?;
         if object.len() != 5 || object.get("unicode")?.as_str()? != MemoryTerms::version() {
@@ -32,7 +50,7 @@ impl MemoryRecall {
         Self::rank(
             object.get("scope")?.as_str()?,
             object.get("today")?.as_str()?,
-            object.get("context")?.as_str()?,
+            &Self::query_text(object.get("context")?, true)?,
             object.get("records")?.as_array()?,
         )
     }
@@ -184,4 +202,20 @@ fn only_last_eligible_duplicate_is_scored_but_all_paths_are_checked() {
     for context in ["", "retry"] {
         assert!(MemoryRecall::rank("task", "2026-01-01", context, &records).is_none());
     }
+}
+
+#[test]
+fn query_parts_keep_empty_segments_and_decline_malformed_input() {
+    let parts = json!(["", "요약 ", "a b", ""]);
+    assert_eq!(
+        MemoryRecall::query_text(&parts, true).unwrap(),
+        " 요약  a b "
+    );
+    assert!(MemoryRecall::query_text(&parts, false).is_none());
+    assert!(MemoryRecall::query_text(&json!(["", "", false]), true).is_none());
+    assert!(MemoryRecall::query_text(&json!(["only"]), true).is_none());
+    assert_eq!(
+        MemoryRecall::query_text(&json!("legacy"), false).unwrap(),
+        "legacy"
+    );
 }
