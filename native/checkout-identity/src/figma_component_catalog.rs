@@ -35,9 +35,6 @@ fn add_instance<'a>(
     node: &Value,
     id: String,
 ) -> Option<()> {
-    if node["type"].as_str() != Some("INSTANCE") {
-        return Some(());
-    }
     let Some(component) = node["componentId"].as_str().filter(|id| !id.is_empty()) else {
         return Some(());
     };
@@ -154,14 +151,20 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
                 other if !PythonJson::truthy(other) => {}
                 _ => return None,
             }
+            // Non-instances can still claim an ID before a later overlapping root.
+            let instance = node["type"].as_str() == Some("INSTANCE");
+            if !instance && node.get("id").is_none() {
+                continue;
+            }
             let raw_id = node.get("id").map(PythonJson::string).unwrap_or_default();
             let id = Target::offline_id(&raw_id)?;
             if !id.is_empty() && !seen.insert(id.clone()) {
                 continue;
             }
-            if included
-                .as_ref()
-                .is_none_or(|ids| ids.contains(id.as_str()))
+            if instance
+                && included
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(id.as_str()))
             {
                 add_instance(&mut usage, screen, node, id)?;
             }

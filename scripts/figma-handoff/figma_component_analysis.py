@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -215,6 +216,35 @@ def _summarize_component_blueprints(
     return blueprints
 
 
+def _catalog_documents(documents):
+    if os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(documents) is not dict:
+        return documents
+    remaining = 32000
+
+    def project(node, depth):
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0 or depth > 24:
+            raise ValueError
+        if type(node) is not dict:
+            return node
+        row = {"id": node["id"]} if "id" in node else {}
+        if node.get("type") == "INSTANCE":
+            for key in ("type", "name", "componentId", "componentProperties"):
+                if key in node:
+                    row[key] = node[key]
+        if "children" in node:
+            children = node["children"]
+            row["children"] = ([project(child, depth + 1) for child in children]
+                               if type(children) is list else children)
+        return row
+
+    try:
+        return {key: project(node, 0) for key, node in documents.items()}
+    except (ValueError, RecursionError):
+        return documents
+
+
 class ComponentAnalysis:
     """Component catalog and blueprint analysis family."""
 
@@ -285,7 +315,7 @@ class ComponentAnalysis:
                 or (type(included_node_ids) is set and len(included_node_ids) <= 32000
                     and all(type(node_id) is str for node_id in included_node_ids)))):
             payload = {
-                "documents": node_documents,
+                "documents": _catalog_documents(node_documents),
                 "index": component_index,
                 "included": None if included_node_ids is None else list(included_node_ids),
             }

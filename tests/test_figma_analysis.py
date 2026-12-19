@@ -427,6 +427,25 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
             self.assertIs(linked, expected[0])
             self.assertEqual(visible, expected[1])
 
+    def test_catalog_projection_keeps_non_instance_overlap_and_order(self):
+        import figma_component_analysis as catalog
+
+        child = {"id": "1:2", "type": "INSTANCE", "name": "Card", "componentId": "3:4",
+                 "componentProperties": {"Size": {"type": "VARIANT", "value": "S"}}}
+        docs = {"A": {"id": "1-1", "characters": "한" * 200000, "children": [None, child]},
+                "B": dict(child, id="1:1", componentId="3:5")}
+        with patch.dict("os.environ", MORU_LAUNCHER_BACKEND="auto"):
+            projected = catalog._catalog_documents(docs)
+            cycle = {"children": []}
+            cycle["children"].append(cycle)
+            nested = {"A": cycle}
+            self.assertIs(catalog._catalog_documents(nested), nested)
+        self.assertLess(len(json.dumps(projected)), 512)
+        expected = catalog._summarize_components(docs, None)
+        self.assertEqual([row["componentId"] for row in expected], ["3:4"])
+        self.assertEqual(catalog._summarize_components(projected, None), expected)
+        self.assertEqual(catalog._summarize_components(projected, None, set()), [])
+
     def test_catalog_labels_keep_set_priority_and_isolate_invalid_receipts(self):
         import figma_component_analysis as catalog
 
