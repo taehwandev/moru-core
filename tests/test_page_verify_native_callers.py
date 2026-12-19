@@ -388,6 +388,18 @@ class OfflineProbeCallerTests(unittest.TestCase):
             with patch.object(verify.NativeProbe, "request", return_value={"rows": reply}):
                 self.assertEqual(clean_items(raw), expected)
 
+    def test_large_observer_errors_keep_details_local_and_reject_later_matches(self):
+        detail = "private" * 30000 + "observer failed: first"
+        rows = [{"verdict": "fail", "basis": basis, "reason": reason}
+                for basis, reason in [("contradicted", detail), ("unverified", detail),
+                                      ("unverified", "observer failed: later")]]
+        for index in (1, True, 0, 2, 3, -1, None):
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value={"index": index}) as request):
+                self.assertEqual(verify.observer_error_reason(rows), detail)
+                request.assert_called_once_with("--completion-probe", "page-verify-observer-error", {
+                    "signals": [[True, False, True], [True, True, True], [True, True, True]]})
+
     def test_observer_error_recognition_retains_first_unverified_observer_failure(self):
         expected = "observer failed: no captured frames"
         rows = [{"verdict": "fail", "basis": "contradicted", "reason": "observer failed: not unverified"},

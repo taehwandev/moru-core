@@ -76,9 +76,7 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             checklist::clean(input.get("items")?.as_array()?)?
         }
         "page-verify-observer-error" if input.len() == 1 => {
-            return Some(
-                json!({"reason": observer_error::reason(input.get("results")?.as_array()?)?}),
-            );
+            return observer_error::probe(input);
         }
         "page-verify-basic-results" if input.len() == 4 => basic::basic_results(
             &read_rows(input.get("items")?)?,

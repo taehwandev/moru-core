@@ -124,7 +124,20 @@ def unverified_items(results: list[dict]) -> list[dict]:
 def observer_error_reason(results: list[dict]) -> str:
     """Return the observer failure detail if items were unverified due to an observer error."""
 
-    if results and NativeProbe.available():
+    available = 0 < len(results) <= 4096 and NativeProbe.available()
+    if (available
+            and all(type(row.get("reason")) in (str, type(None)) for row in results)
+            and sum(len(row.get("reason") or "") for row in results) > 16_384):
+        signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified",
+                    "observer failed:" in (row.get("reason") or "")] for row in results]
+        native = NativeProbe.request("--completion-probe", "page-verify-observer-error", {"signals": signals})
+        if type(native) is dict and set(native) == {"index"}:
+            index = native["index"]
+            if (type(index) is int and 0 <= index <= len(results)
+                    and not any(map(all, signals[:index]))
+                    and (index == len(results) or all(signals[index]))):
+                return "" if index == len(results) else results[index]["reason"]
+    elif available:
         native = NativeProbe.request("--completion-probe", "page-verify-observer-error", {
             "results": [{key: row.get(key) for key in ("verdict", "basis", "reason")} for row in results],
         })
