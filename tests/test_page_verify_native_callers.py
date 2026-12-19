@@ -1005,6 +1005,25 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 probe.return_value = {"rows": bad}
                 self.assertEqual(verify_evidence.floor_results(items, evidence), expected)
 
+    def test_distinct_retry_reasons_keep_private_metadata_and_explicit_basis(self):
+        items = [dict(id=f"private-{i}", verdict="unobserved", reason=str(i) + "💡" * 400,
+                      source="local") for i in range(129)]
+        items.append(dict(id="error", verdict="fail", basis="custom", reason="private"))
+        with patch.object(verify.NativeProbe, "request", return_value=None):
+            expected = verify.finalize(items, {})
+        reply = [dict(id=str(i), verdict="fail", basis="unverified", reason=row["reason"])
+                 for i, row in enumerate(expected[:-1])]
+        reply.append(dict(id="129", verdict="fail", basis="contradicted"))
+        with patch.object(verify, "native_rows", return_value=reply) as probe:
+            self.assertEqual(verify._normalize_retry(items), expected)
+            wire = probe.call_args.args[1]["settled"]
+            self.assertEqual(wire[0], dict(id="0", verdict="unobserved", reason=items[0]["reason"][:388]))
+            self.assertEqual(wire[-1], dict(id="129", verdict="fail"))
+            for bad in (dict(reply[0], reason="changed"), dict(reply[0], source="changed"),
+                        dict(id="0", verdict="fail", reason=reply[0]["reason"])):
+                probe.return_value = [bad, *reply[1:]]
+                self.assertIsNone(verify._normalize_retry(items))
+
     def test_normalization_receives_already_settled_input(self):
         original = [{"id": "input-reaches-controls", "verdict": "pass", "reason": "judge answer"}]
         settled = [{"id": "input-reaches-controls", "verdict": "unobserved", "reason": "input was not probed"}]
