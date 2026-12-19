@@ -20,8 +20,10 @@ pub(super) fn sample(input: &Row) -> Option<Value> {
     let mut controls = Vec::new();
     let mut late = Vec::new();
     let mut previous_late_text = "";
+    let mut labels = std::collections::HashSet::new();
     for (index, step) in steps.iter().enumerate() {
         let label = step.get("label")?.as_str()?;
+        labels.insert(label);
         if label == "initial"
             || ["default-view", "pointer-", "mobile-"]
                 .iter()
@@ -51,6 +53,11 @@ pub(super) fn sample(input: &Row) -> Option<Value> {
         keep.extend(
             (0..late_limit).map(|slot| late[round_half_even(slot * (late.len() - 1), denominator)]),
         );
+    }
+    keep.sort_unstable();
+    // Duplicate labels need whole-row equality against the original Python rows.
+    if labels.len() == steps.len() {
+        keep.truncate(limit as usize);
     }
     Some(json!({"indices": keep}))
 }

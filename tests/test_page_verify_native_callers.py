@@ -298,6 +298,17 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertEqual("fail", verify.judge_code(
                 items[:1], "fixture source", ask=lambda *a, **k: json.dumps([unicode_answer]))["line"]["verdict"])
 
+    def test_sample_preserves_old_probe_order_and_equal_frame_expansion(self):
+        late = {"label": "late-a", "text": "same"}
+        initial = {"label": "initial"}
+        for steps, indices, expected in [
+            ([late, initial, {"label": "mobile-a"}], [1, 2, 0], [late, initial]),
+            ([late, late.copy(), initial], [0, 2], [late, late]),
+        ]:
+            with (patch.object(verify_evidence.NativeProbe, "available", return_value=True),
+                  patch.object(verify_evidence.NativeProbe, "request", return_value={"indices": indices})):
+                self.assertEqual(verify.select_steps(steps, 2), expected)
+
     def test_sample_indices_select_original_frames_and_preserve_late_sampling_fallback(self):
         steps = [{"label": "initial"}, {"label": "control-menu"}]
         steps += [{"label": f"late-{index}", "text": str(index)} for index in range(7)]

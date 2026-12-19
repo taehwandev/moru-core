@@ -78,7 +78,11 @@ def select_steps(steps: list[dict], limit: int = MAX_IMAGES) -> list[dict]:
     indices = _native_sample_indices(steps, limit)
     if indices is not None:
         chosen = [steps[index] for index in indices]
-        # Keep the reference's original order and whole-row equality.
+        # Older probes return priority order. Repeated labels need whole-row equality.
+        labels = [step["label"] for step in steps]
+        if (len(indices) <= limit and indices == sorted(indices)
+                and all(type(label) is str for label in labels) and len(set(labels)) == len(labels)):
+            return chosen
         return [step for step in steps if step in chosen][:limit]
     keep = [s for s in steps
             if s["label"] == "initial" or s["label"].startswith(("default-view", "pointer-", "mobile-"))]

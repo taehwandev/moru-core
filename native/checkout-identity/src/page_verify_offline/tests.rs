@@ -167,6 +167,16 @@ fn code_citation_requires_both_file_and_line() {
 }
 
 #[test]
+fn sample_limits_unique_frames_in_capture_order_and_keeps_duplicate_candidates() {
+    let mut input = json!({"steps":[{"label":"late-0"},{"label":"initial"},
+        {"label":"mobile-a"}],"limit":2,"late_limit":2});
+    let sample = |v: &serde_json::Value| probe("page-verify-screenshot-sample", v).unwrap();
+    assert_eq!(sample(&input)["indices"], json!([0, 1]));
+    input["steps"][2]["label"] = json!("initial");
+    assert_eq!(sample(&input)["indices"], json!([0, 1, 2]));
+}
+
+#[test]
 fn identical_late_frames_do_not_consume_picture_slots() {
     let mut steps = vec![json!({"label":"initial"})];
     for time in [14, 20, 28, 38, 50, 62, 107, 152] {
