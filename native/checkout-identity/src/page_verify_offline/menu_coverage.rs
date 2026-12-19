@@ -26,7 +26,7 @@ pub(super) fn flags(input: &Row) -> Option<Value> {
     let request = input.get("request")?.as_str()?;
     let observed = input.get("observed")?.as_str()?;
     let rules = input.get("rules")?.as_array()?;
-    if request.len() > 65_536
+    if (request.len() > 65_536 && request.chars().nth(65_536).is_some())
         || rules.len() != 2
         || !matches_rule(&rules[0], LEVEL_RULE)
         || !matches_rule(&rules[1], POINTER_RULE)
@@ -137,4 +137,17 @@ fn optional_gap(text: &str, prefix: &str, suffix: &str) -> bool {
             || (tail.as_bytes().first().is_some_and(|byte| *byte != b'\n')
                 && tail.get(1..).is_some_and(|rest| rest.starts_with(suffix)))
     })
+}
+
+#[test]
+fn last_unicode_request_word_is_still_eligible() {
+    let prefix = "한".repeat(65_532);
+    let mut input = json!({"rules":[LEVEL_RULE,POINTER_RULE],"observed":"",
+        "request":format!("{prefix} fly")});
+    assert_eq!(
+        flags(input.as_object().unwrap()),
+        Some(json!({"flags":[true,false]}))
+    );
+    input["request"] = json!(format!("{prefix} fly!"));
+    assert!(flags(input.as_object().unwrap()).is_none());
 }

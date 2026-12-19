@@ -153,6 +153,22 @@ class AnswerBatchTests(unittest.TestCase):
         with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
             verify.derive_checklist("page", ask=Mock(return_value='[{"id":"a","claim":"x","evidence":[[]]}]'))
 
+    def test_unicode_answer_and_menu_limits_count_characters(self):
+        request = "한" * 65532 + " fly"
+        answer = "🚀" * 65534 + "[]"
+        with patch.object(verify.NativeProbe, "request", return_value=None):
+            expected = verify.derive_checklist(request, ask=Mock(return_value=answer))
+        self.assertEqual(len(expected), len(verify.GENERIC_ITEMS) + 1)
+        plan = {"generic": [0, 1, 2], "derived": [], "flags": [True, False]}
+        with patch.object(verify.NativeProbe, "request", return_value=plan) as send:
+            self.assertEqual(verify.derive_checklist(request, ask=Mock(return_value=answer)), expected)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[-1]["kind"], "checklist-menu")
+        with patch.object(verify.NativeProbe, "request", return_value=None) as send:
+            self.assertEqual(verify.derive_checklist(request + "!", ask=Mock(return_value=answer + "!")), expected)
+            self.assertFalse(any(c.args[1] in ("page-verify-answers", "page-verify-menu-coverage")
+                                 for c in send.call_args_list))
+
     def test_checklist_batch_keeps_remaining_generic_objects_in_order(self):
         answer = 'Here is the list.\n[{"id":"Loads Clean","claim":"Chosen"}]\nDone.'
         derived = {"id": "loads-clean", "claim": "Chosen", "phase": "any",

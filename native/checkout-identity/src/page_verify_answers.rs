@@ -11,7 +11,11 @@ use std::collections::{HashMap, HashSet};
 pub(super) fn probe(payload: &Value) -> Option<Value> {
     let answer = payload.get("answer")?.as_str()?;
     let ids = payload.get("ids")?.as_array()?;
-    if answer.len() > 65_536 || ids.is_empty() || ids.len() > 128 {
+    // Python limits Unicode code points. Transport has its own byte budget.
+    if (answer.len() > 65_536 && answer.chars().nth(65_536).is_some())
+        || ids.is_empty()
+        || ids.len() > 128
+    {
         return None;
     }
     // As in parse_array, consume the first '[' through the last ']' even inside prose.
@@ -114,7 +118,8 @@ fn checklist(ids: &[Value], mut raw: Vec<Value>) -> Option<Value> {
 fn checklist_menu(payload: &Value, ids: &[Value], raw: Vec<Value>) -> Option<Value> {
     let request = payload.get("request")?.as_str()?;
     let claims = payload.get("claims")?.as_array()?;
-    if request.len() > 65_536 || claims.len() != ids.len() || !claims.iter().all(Value::is_string) {
+    // The shared menu matcher checks the request limit for both entry points.
+    if claims.len() != ids.len() || !claims.iter().all(Value::is_string) {
         return None;
     }
     let mut plan = checklist(ids, raw)?;
@@ -281,6 +286,18 @@ mod code_merge_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answer_budget_counts_unicode_prose_around_the_array() {
+        let mut input = json!({"kind":"checklist","ids":["loads-clean"],"answer":""});
+        for symbol in ["한", "🚀", "a"] {
+            let prefix = symbol.repeat(65_534);
+            input["answer"] = json!(format!("{prefix}[]"));
+            assert_eq!(probe(&input).unwrap()["generic"], json!([0]));
+            input["answer"] = json!(format!("{prefix}[]!"));
+            assert!(probe(&input).is_none());
+        }
+    }
 
     #[test]
     fn checklist_merges_after_normalization_and_declines_invalid_arrays() {
