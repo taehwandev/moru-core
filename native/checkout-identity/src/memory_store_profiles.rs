@@ -75,9 +75,7 @@ fn analysis(mut payload: Value) -> Option<Value> {
             result["rows"] = projected.get_mut("rows")?.take();
             // Leave room for the private envelope. A large combined response
             // can still reuse this selection via the separate output probe.
-            if serde_json::to_vec(&result).ok()?.len() + 64 > 1024 * 1024 {
-                result.as_object_mut()?.remove("rows");
-            }
+            MemoryAnalysis::bound_projection(&mut result)?;
         }
     }
     Some(result)
