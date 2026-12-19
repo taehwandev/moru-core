@@ -102,8 +102,12 @@ pub(super) fn collect(text: &str) -> Option<serde_json::Value> {
         let Some(obj) = node.as_object() else {
             continue;
         };
-        if PythonJson::truthy(&node["children"]) {
-            stack.extend(node["children"].as_array()?.iter().rev());
+        match &node["children"] {
+            Value::Array(children) => stack.extend(children.iter().rev()),
+            // Python iter_nodes skips characters and mapping keys.
+            Value::String(_) | Value::Object(_) => {}
+            other if !PythonJson::truthy(other) => {}
+            _ => return None,
         }
         let raw_id = obj.get("id").map(PythonJson::string).unwrap_or_default();
         let node_id = Target::normalize(&raw_id)?;
