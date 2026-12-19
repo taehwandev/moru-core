@@ -420,6 +420,33 @@ mod tests {
     }
 
     #[test]
+    fn exact_boundary_survives_scaled_shares_without_admitting_inexact_counters() {
+        let limit = 1i128 << 53;
+        let mut row = Object::new();
+        for field in OverheadAggregate::NUMERIC.into_iter().chain(["tok_input"]) {
+            row.insert(field.into(), OverheadAggregate::exact_integer(limit));
+        }
+        let mut tools = Object::new();
+        tools.insert("Read".into(), OverheadAggregate::exact_integer(limit));
+        row.insert("tools".into(), Value::Object(tools));
+        row.insert("lifecycle_calls".into(), Value::Object(Object::new()));
+        let result = OverheadAggregate::aggregate(&[Value::Object(row.clone())]).unwrap();
+        assert_eq!(
+            OverheadStats::float(&result["guidance_read_share_of_reads_pct"]),
+            Some(100.0)
+        );
+        assert_eq!(
+            OverheadStats::float(&result["injected_tokens_vs_new_input_pct"]),
+            Some(50.0)
+        );
+        row.insert(
+            "guidance_reads".into(),
+            OverheadAggregate::exact_integer(limit + 1),
+        );
+        assert!(OverheadAggregate::aggregate(&[Value::Object(row)]).is_none());
+    }
+
+    #[test]
     fn exact_wide_token_fields_do_not_widen_ordinary_counters() {
         let wide = (1i128 << 53) + 1;
         let mut row = Object::new();

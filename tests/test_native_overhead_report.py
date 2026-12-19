@@ -73,6 +73,15 @@ class NativeOverheadReportTests(unittest.TestCase):
             self.equivalent(expected, actual)
             self.assertEqual(before, (rows, hooks))
 
+    def test_exact_share_boundary_and_wide_scaled_numerator(self):
+        for row in (self.row(1 << 53), self.row(0, True, lifecycle_total=382355608363755,
+                                                 tool_calls=9007199254740991)):
+            expected = self.expected([row], {})
+            with patch.dict(os.environ, self.env, clear=True):
+                actual = NativeOverheadReport.analyze([row], {})
+            self.assertIsNotNone(actual)
+            self.equivalent(expected, actual)
+
     def test_random_integer_aggregates_and_finite_float_statistics(self):
         rng = random.Random(7321)
         rows = [self.row(rng.randrange(1000000), bool(i % 2)) for i in range(37)]
@@ -173,7 +182,7 @@ class NativeOverheadReportTests(unittest.TestCase):
 
     def test_unsupported_numeric_inputs_and_environment_decline_atomically(self):
         for rows,hooks in (([self.row(10**30)],{}),([self.row(True)],{}),
-                ([self.row(1<<53)],{}),([],{"x":[math.inf]}),([],{"x":[10**100]})):
+                ([self.row((1 << 53) + 1)],{}),([],{"x":[math.inf]}),([],{"x":[10**100]})):
             before = copy.deepcopy(rows)
             with patch.dict(os.environ,self.env,clear=True):
                 self.assertIsNone(NativeOverheadReport.analyze(rows,hooks))
