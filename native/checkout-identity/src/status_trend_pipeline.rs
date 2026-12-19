@@ -31,9 +31,7 @@ fn database_rows(dataset: &str, path: &Path, ids: HashSet<&str>) -> Option<Vec<V
         }
         Err(_) => return None,
     }
-    let mut result =
-        TrendSqlite::read(&json!({"dataset": dataset, "path": path.to_str()?, "ids": ids}))?;
-    Some(std::mem::take(result.get_mut("rows")?.as_array_mut()?))
+    TrendSqlite::rows(dataset, path.to_str()?, &ids)
 }
 
 fn keyed_row(row: Value, width: usize) -> Option<(String, Vec<Value>)> {

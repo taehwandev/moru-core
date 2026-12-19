@@ -14,19 +14,23 @@ pub(super) struct TrendSqlite;
 
 impl TrendSqlite {
     pub(super) fn read(request: &Value) -> Option<Value> {
-        let query = match request.get("dataset")?.as_str()? {
-            "codex" => codex::read,
-            "spill" => Self::spill,
-            _ => return None,
-        };
+        let dataset = request.get("dataset")?.as_str()?;
         let wanted = request
             .get("ids")?
             .as_array()?
             .iter()
             .map(Value::as_str)
             .collect::<Option<HashSet<_>>>()?;
-        let connection = Self::open(request.get("path")?.as_str()?)?;
-        query(&connection, &wanted)
+        Self::rows(dataset, request.get("path")?.as_str()?, &wanted).map(response)
+    }
+
+    pub(super) fn rows(dataset: &str, path: &str, wanted: &HashSet<&str>) -> Option<Vec<Value>> {
+        let query = match dataset {
+            "codex" => codex::read,
+            "spill" => Self::spill,
+            _ => return None,
+        };
+        query(&Self::open(path)?, wanted)
     }
 
     fn open(raw: &str) -> Option<Connection> {
@@ -55,7 +59,7 @@ impl TrendSqlite {
         Some(connection)
     }
 
-    fn spill(connection: &Connection, wanted: &HashSet<&str>) -> Option<Value> {
+    fn spill(connection: &Connection, wanted: &HashSet<&str>) -> Option<Vec<Value>> {
         // Keep exactly the reference query and row order. Equal event timestamps
         // are stable-sorted by the caller, so scan order affects the final model.
         let mut statement = match connection.prepare(
@@ -97,11 +101,11 @@ impl TrendSqlite {
                 json!([id, stamp, model, weighted, total, reasoning]),
             )?;
         }
-        Some(response(rows))
+        Some(rows)
     }
 }
 
-fn missing_schema(error: rusqlite::Error) -> Option<Value> {
+fn missing_schema(error: rusqlite::Error) -> Option<Vec<Value>> {
     // Older optional stores may predate these tables or columns. Python's
     // SQLite reader reports an empty dataset for that SQL error.
     match error {
@@ -110,7 +114,7 @@ fn missing_schema(error: rusqlite::Error) -> Option<Value> {
             if message.starts_with("no such table: ")
                 || message.starts_with("no such column: ") =>
         {
-            Some(json!({"rows": []}))
+            Some(Vec::new())
         }
         _ => None,
     }
@@ -141,6 +145,16 @@ fn push_row(rows: &mut Vec<Value>, budget: &mut ProjectionBudget, row: Value) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_dataset_and_unsafe_paths_decline_for_both_entrypoints() {
+        let wanted = HashSet::from(["a", "b"]);
+        for (dataset, path) in [("other", "unused"), ("spill", "a?b"), ("codex", "c#d")] {
+            assert!(TrendSqlite::rows(dataset, path, &wanted).is_none());
+            let request = json!({"dataset":dataset, "path":path, "ids":["a","b","a"]});
+            assert!(TrendSqlite::read(&request).is_none());
+        }
+    }
 
     #[test]
     fn escaped_columns_count_before_publication() {
