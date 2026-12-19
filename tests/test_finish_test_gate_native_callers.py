@@ -21,6 +21,25 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class FinishTestGateNativeCallersTest(unittest.TestCase):
+    def test_policy_batch_reuses_test_verdict_and_preserves_order(self):
+        from agent_finish_gate_policy import validate_gate_evidence
+
+        base = {"failures": ["policy"], "memory_store_check": None}
+        evidence = {"tests": "0 tests passed", "documentation": "docs"}
+        fields = {"tests": {"executed": 0, "ignored": None}}
+        with patch.object(NativeProbe, "available", return_value=True):
+            reply = dict(base, documentation_failures=["docs"], test_failures=[TESTS_FAILING_OR_ZERO_EVIDENCE])
+            with patch.object(NativeProbe, "request", return_value=reply) as request:
+                self.assertEqual(["policy", "docs", TESTS_FAILING_OR_ZERO_EVIDENCE],
+                                 validate_gate_evidence(evidence, list(evidence), gate_fields=fields))
+                self.assertEqual(1, request.call_count)
+                self.assertEqual({"executed": "0"}, request.call_args.args[2]["test_fields"])
+            for legacy in (base, dict(base, test_failures=[False])):
+                with patch.object(NativeProbe, "request", side_effect=lambda *args: (
+                    legacy if args[1] == "finish-gate-policy-batch" else None
+                )):
+                    self.assertIn(TESTS_FAILING_OR_ZERO_EVIDENCE, validate_gate_evidence(evidence, ["tests"]))
+
     def test_transport_isolates_test_gate_probe(self) -> None:
         with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
             env = _process_environment("--completion-probe", "finish-test-gate-validate")

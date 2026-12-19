@@ -367,16 +367,19 @@ def _validate_structured_test_fields(
     return []
 
 
-def validate_tests(evidence: str, *, fields: dict[str, object] | None = None) -> list[str]:
-    native_fields = (
+def _native_test_fields(fields):
+    return (
         {str(key): str(value) for key, value in fields.items() if value is not None}
         if isinstance(fields, dict)
         else None
     )
+
+
+def validate_tests(evidence: str, *, fields: dict[str, object] | None = None) -> list[str]:
     result = NativeProbe.request(
         "--completion-probe",
         "finish-test-gate-validate",
-        {"evidence": evidence, "fields": native_fields},
+        {"evidence": evidence, "fields": _native_test_fields(fields)},
     )
     if result is not None and set(result) == {"failures"}:
         failures = result["failures"]

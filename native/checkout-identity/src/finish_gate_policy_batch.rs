@@ -47,6 +47,15 @@ impl FinishGatePolicyBatch {
             )?;
             out["documentation_failures"] = doc.get("failures")?.clone();
         }
+        if let Some(fields) = obj.get("test_fields") {
+            if !required.contains(&"tests") {
+                return None;
+            }
+            let tests = super::finish_test_gate_validator::validate(
+                &json!({"evidence": ev_for("tests"), "fields": fields}),
+            )?;
+            out["test_failures"] = tests.get("failures")?.clone();
+        }
         if let Some(phrases) = obj.get("phrase_checks") {
             let mut groups = Map::new();
             for (gate, check) in phrases.as_object()? {

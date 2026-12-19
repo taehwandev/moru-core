@@ -22,7 +22,7 @@ from agent_finish_gate_core_validators import (
     validate_alignment_brief,
     validate_ambiguity,
 )
-from agent_finish_gate_doc_test_validators import validate_documentation, validate_tests
+from agent_finish_gate_doc_test_validators import _native_test_fields, validate_documentation, validate_tests
 from agent_finish_gate_cycle_validators import (
     validate_cycle_contract,
 )
@@ -151,7 +151,8 @@ def _probe_policy_batch(
     gate_evidence: dict[str, str], required_gates: list[str], *,
     route: dict[str, object] | None, project: Path | None,
     allowed_skill_ids: set[str] | None, loaded: set[str] | None,
-) -> tuple[list[str], list[str] | None, dict] | None:
+    test_fields: dict[str, object] | None,
+) -> tuple[list[str], list[str] | None, dict, list[str] | None] | None:
     if not NativeProbe.available() or not required_gates:
         return None
     contract = (route or {}).get("retrospective_contract", "legacy")
@@ -180,6 +181,7 @@ def _probe_policy_batch(
         "retrospective_contract": contract,
         "project_memory_contract": memory_contract,
         "has_project": project is not None,
+        **({"test_fields": _native_test_fields(test_fields)} if TEST_GATE in req_list else {}),
         **({"include_documentation": True} if DOCUMENTATION_GATE in req_list else {}),
     })
     checks = {}
@@ -187,6 +189,12 @@ def _probe_policy_batch(
         reply = reply.copy()
         checks = reply.pop("phrase_checks")
         if type(checks) is not dict or set(checks) != set(phrases):
+            return None
+    tests = None
+    if TEST_GATE in req_list and isinstance(reply, dict) and "test_failures" in reply:
+        reply = reply.copy()
+        tests = reply.pop("test_failures")
+        if type(tests) is not list or not all(type(item) is str and item for item in tests):
             return None
     keys = {"failures", "memory_store_check"}
     documentation = None
@@ -206,7 +214,7 @@ def _probe_policy_batch(
     failures = list(reply["failures"])
     if store_ref is not None and project is not None:
         failures.extend(_verify_stored_memory_record(project, str((route or {}).get("command") or "all"), store_ref))
-    return failures, documentation, checks
+    return failures, documentation, checks, tests
 
 
 def _validate(
@@ -220,11 +228,13 @@ def _validate(
     native_batch = _probe_policy_batch(
         gate_evidence, required_gates, route=route, project=project,
         allowed_skill_ids=allowed_skill_ids, loaded=loaded,
+        test_fields=(gate_fields or {}).get(TEST_GATE),
     )
+    tests = None
     documentation = None
     checks = {}
     if native_batch is not None:
-        policy_failures, documentation, checks = native_batch
+        policy_failures, documentation, checks, tests = native_batch
         failures.extend(policy_failures)
     else:
         for gate in required:
@@ -296,7 +306,7 @@ def _validate(
             failures.extend(validate_review_readiness_evidence(gate_evidence.get(REVIEW_READINESS_GATE, "")))
     if TEST_GATE in required:
         failures.extend(
-            validate_tests(
+            tests if tests is not None else validate_tests(
                 gate_evidence.get(TEST_GATE, ""),
                 fields=(gate_fields or {}).get(TEST_GATE),
             )
