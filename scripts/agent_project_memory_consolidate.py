@@ -392,6 +392,47 @@ def consolidate(project: Path, *, today: date | None = None,
     return _read_report(project, today, within_days, render=False)
 
 
+def _report_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate report key")
+    return obj
+
+
+def _store_entry(row, *, reason=True, replacement=False):
+    if type(row) is not dict:
+        return False
+    fields = set(_NATIVE_DECISION_FIELDS[:5])
+    fields.update(k for k in _NATIVE_DECISION_FIELDS[5:] if k in row)
+    if reason:
+        fields.add("reason")
+        if not row.get("reason"):
+            return False
+    if any(type(row.get(key)) is not str for key in fields):
+        return False
+    if replacement:
+        links = row.get("replaced_by")
+        if type(links) is not list or not links or any(type(link) is not str for link in links):
+            return False
+        fields.add("replaced_by")
+    return fields == row.keys()
+
+
+def _store_buckets(report):
+    for key in ("expired", "expiring", "unfinished_replacements"):
+        if any(not _store_entry(row, replacement=key == "unfinished_replacements") for row in report[key]):
+            return False
+    for key in ("duplicate_groups", "shared_source_groups"):
+        for group in report[key]:
+            if (type(group) is not dict or set(group) != {"ids", "reason", "records"}
+                    or type(group["reason"]) is not str or not group["reason"]
+                    or type(group["records"]) is not list or len(group["records"]) < 2
+                    or any(not _store_entry(row, reason=False) for row in group["records"])
+                    or group["ids"] != [row["id"] for row in group["records"]]):
+                return False
+    return True
+
+
 def _read_report(project, today, within_days, *, render):
     if ((today is None or type(today) is _NATIVE_DATE) and type(within_days) is int and 0 <= within_days
             and date is _NATIVE_DATE and timedelta is _NATIVE_DELTA
@@ -414,7 +455,7 @@ def _read_report(project, today, within_days, *, render):
                 candidate = result["text"]
                 if type(candidate) is str and "\n" not in candidate and "\r" not in candidate:
                     try:
-                        result = {"report": json.loads(candidate)}
+                        result = {"report": json.loads(candidate, object_pairs_hook=_report_object)}
                         text = candidate
                     except (ValueError, RecursionError):
                         pass
@@ -425,7 +466,8 @@ def _read_report(project, today, within_days, *, render):
                 if (report.get("today") == current.isoformat()
                         and type(report.get("within_days")) is int and report["within_days"] == within_days
                         and type(report.get("unreadable")) is int and report["unreadable"] >= 0
-                        and len(report) == 8 and all(type(report.get(k)) is list for k in buckets)):
+                        and len(report) == 8 and all(type(report.get(k)) is list for k in buckets)
+                        and _store_buckets(report)):
                     return text if text is not None else report
     records, unreadable = scan_records(project)
     return findings(records, unreadable, today=today or date.today(), within_days=within_days)

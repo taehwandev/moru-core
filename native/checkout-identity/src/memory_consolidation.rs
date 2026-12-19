@@ -70,16 +70,20 @@ impl MemoryConsolidation {
         let records = payload.get("records")?.as_array()?;
         let mut plan = Self::plan_rows(records, review, "review_on", false)?;
         let mut report = Self::assemble(&mut plan, review)?;
-        report["unreadable"] = unreadable.clone();
+        report["unreadable"] = Value::from(unreadable.as_u64()?);
         if render {
             if let Some(text) = MemoryJson::command_output(&report) {
                 let escapes = text.bytes().filter(|&b| matches!(b, b'"' | b'\\')).count();
                 if text.len() + escapes + 64 <= 1024 * 1024 {
-                    return Some(json!({"text":text}));
+                    let mut packet = json!({});
+                    packet["text"] = Value::String(text);
+                    return Some(packet);
                 }
             }
         }
-        Some(json!({"report":report}))
+        let mut packet = json!({});
+        packet["report"] = report;
+        Some(packet)
     }
 
     fn assemble(plan: &mut Value, review: &Value) -> Option<Value> {

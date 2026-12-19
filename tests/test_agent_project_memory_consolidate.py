@@ -65,6 +65,21 @@ class ConsolidateTests(unittest.TestCase):
             self.assertIs(findings([row], 3, today=TODAY)["expired"][0]["applies_when"], marker)
             self.assertNotIn("assemble", probe.call_args.args[2])
 
+    def test_store_report_rejects_nested_extras_and_crossed_ids(self):
+        from agent_project_memory_consolidate import findings
+        empty = findings([], 0, today=TODAY, within_days=1)
+        row = dict(id="a", scope="task", body="one", source="docs", review_on=TODAY.isoformat())
+        group = dict(ids=["a", "b"], reason="review", records=[row, dict(row, id="b")])
+        good = dict(empty, duplicate_groups=[group], expired=[dict(row, reason="expired")])
+        with mock.patch("support.native_memory.store_profile") as probe:
+            probe.return_value = {"report": good}
+            self.assertEqual(consolidate(self.project, today=TODAY, within_days=1), good)
+            for bad in (dict(good, duplicate_groups=[dict(group, ids=["b", "a"])]),
+                        dict(good, expired=[dict(row, reason="expired", analysis={})]),
+                        dict(good, unfinished_replacements=[dict(row, reason="link", replaced_by=[1])])):
+                probe.return_value = {"report": bad}
+                self.assertEqual(consolidate(self.project, today=TODAY, within_days=1), empty)
+
     def test_cli_report_text_and_invalid_transport_fallback(self):
         from agent_project_memory import _main
         from agent_project_memory_consolidate import findings
@@ -72,6 +87,7 @@ class ConsolidateTests(unittest.TestCase):
         report = dict(empty, unreadable=2)
         text = json.dumps(report, ensure_ascii=False, sort_keys=True)
         for packet, expected in (({"text": text}, report), ({"report": report}, report),
+                                 ({"text": '{"unreadable": 0, ' + text[1:]}, empty),
                                  ({"text": text + "\n"}, empty), ({"text": "{"}, empty)):
             with mock.patch("support.native_memory.store_profile", return_value=packet) as probe, \
                     mock.patch("sys.stdout", new_callable=io.StringIO) as output:

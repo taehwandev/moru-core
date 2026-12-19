@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn store_unreadable_count_is_unsigned_in_both_response_modes() {
+    let mut packet = store_packet(json!([]));
+    for render in [false, true] {
+        if render {
+            packet["render"] = json!(true);
+        }
+        for bad in [json!(-1), json!(true), json!("2"), json!(2.5)] {
+            assert!(MemoryConsolidation::store_report(&packet, &bad).is_none());
+        }
+        let result = MemoryConsolidation::store_report(&packet, &json!(2)).unwrap();
+        let report: Value = if render {
+            serde_json::from_str(result["text"].as_str().unwrap()).unwrap()
+        } else {
+            result["report"].clone()
+        };
+        assert_eq!(report["unreadable"], json!(2));
+    }
+}
+
 fn plan_payload(records: Value) -> Value {
     json!({"unicode":MemoryTerms::version(),"records":records,
         "review":{"today":"2026-11-16","horizon":"2026-11-30",
