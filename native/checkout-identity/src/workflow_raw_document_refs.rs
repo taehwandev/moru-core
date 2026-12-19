@@ -16,7 +16,11 @@ pub(crate) fn extract(input: &Value) -> Option<Value> {
     if input.get("paths").is_some() || input.get("local_targets").is_some() {
         return targets::graph_rows(input);
     }
-    let texts = input.get("texts")?.as_array()?;
+    let (texts, limit) = if let Some(values) = input.get("long_texts") {
+        (values.as_array()?, 65_536)
+    } else {
+        (input.get("texts")?.as_array()?, 8192)
+    };
     if input.as_object()?.len() != 1 || texts.len() > 16 {
         return None;
     }
@@ -24,7 +28,7 @@ pub(crate) fn extract(input: &Value) -> Option<Value> {
         .iter()
         .map(|text| {
             let text = text.as_str()?;
-            if text.chars().take(8193).count() > 8192 {
+            if text.chars().take(limit + 1).count() > limit {
                 return None;
             }
             Some(row(text, false))

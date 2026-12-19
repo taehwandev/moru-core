@@ -434,6 +434,23 @@ class DocValidationTransportTests(unittest.TestCase):
                 self.assertEqual(expected, stream.getvalue())
                 self.assertEqual([("--workflow-query-probe", {"links": [links]})], calls)
 
+    def test_long_document_graph_reuses_only_matching_non_node_text(self):
+        from workflow_doc_node_rules import _probe_raw_document_refs
+
+        doc = "docs/long.md"
+        text = "문" * 8193 + " `guide.md` [go](next.md#end)"
+        refs = {"inline": ["guide.md"], "links": ["next.md"], "relations": []}
+        reply = {"rows": [[[1, 0, False], None, [], []]], "references": [refs]}
+        saved = {}
+        with patch.object(workflow_validate, "_read_markdown", return_value=text), patch.object(
+                workflow_validate.NativeProbe, "request", return_value=reply) as probe:
+            list(workflow_validate._markdown_documents([ROOT / doc], saved))
+            for source, nodes, expected in ((text, set(), {doc: refs}), (text + "!", set(), {}),
+                                             (text, {doc}, {})):
+                found, _ = _probe_raw_document_refs({doc: source}, nodes, saved)
+                self.assertEqual(expected, found)
+            self.assertEqual(1, probe.call_count)
+
     def test_long_markdown_groups_keep_character_limits_and_final_heading(self):
         header = "---\nmoru_card_contract: strict\n---\n"
         tail = "\n## Verification"

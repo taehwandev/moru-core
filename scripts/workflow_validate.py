@@ -912,6 +912,7 @@ def _markdown_documents(paths, references):
                     break
                 prepared.update((i, row) for (i, text), row in zip(group.items(), rows)
                                 if _markdown_row(text, row))
+                _remember_references(references, batch, group, reply.get("references"))
         fallback = _legacy_markdown_rows([text for i, text in enumerate(texts) if i not in prepared])
         for i, path in enumerate(batch):
             row = prepared[i] if i in prepared else next(fallback)

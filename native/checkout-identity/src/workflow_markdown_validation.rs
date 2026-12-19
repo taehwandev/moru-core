@@ -66,9 +66,6 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
     let mut result = json!({"rows":rows});
     // The graph recognizes references even where local Markdown checks skip
     // a link. Reuse its text-only parser after the envelope rejected path DTOs.
-    if long {
-        return Some(result);
-    }
     if let Some(mut refs) = raw_document_refs::extract(input) {
         result["references"] = refs["rows"].take();
         // An optional projection must not crowd out the original 1 MiB reply.
@@ -237,6 +234,14 @@ mod tests {
         let result = super::validate(&json!({"texts":[text, "plain"], "partial":true})).unwrap();
         assert_eq!(result["rows"], json!([null, [[1, 0, false], null, [], []]]));
         assert!(super::validate(&json!({"texts":["plain"], "partial":true,"extra":1})).is_none());
+    }
+
+    #[test]
+    fn long_document_references_include_the_tail() {
+        let text = format!("{} `guide.md` [go](next.md#end)", "문".repeat(8193));
+        let reply = super::validate(&json!({"long_texts":[text]})).unwrap();
+        assert_eq!(reply["references"][0]["inline"], json!(["guide.md"]));
+        assert_eq!(reply["references"][0]["links"], json!(["next.md"]));
     }
 
     #[test]

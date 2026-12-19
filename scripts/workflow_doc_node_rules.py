@@ -178,6 +178,11 @@ def _graph_batch(batch, indices):
 def _probe_raw_document_refs(texts, nodes, markdown_refs):
     admitted = iter((doc, text) for doc, text in texts.items() if 0 < len(text) <= 8192)
     found, anatomy = {}, {}
+    # Long text already scanned by Markdown validation never enters the short
+    # reference probe. Reuse only this validation pass's exact document bytes.
+    if markdown_refs:
+        found.update((doc, markdown_refs[(doc, text)]) for doc, text in texts.items()
+                     if 8192 < len(text) <= 65536 and doc not in nodes and (doc, text) in markdown_refs)
     try_batch = True
     while batch := list(islice(admitted, 16)):
         # Full batches amortize the combined probe. Keep small inputs on the legacy protocol.
