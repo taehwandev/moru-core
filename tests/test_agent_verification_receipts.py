@@ -206,6 +206,12 @@ class ExecutionReceiptTests(unittest.TestCase):
         self.assertEqual(1, execution['skip_events'])
         self.assertNotIn(skip_reason, json.dumps(execution))
         self.assertNotIn('test_skip', json.dumps(execution))
+        # The recorded pass must satisfy the tests gate validator that review runs on the merged evidence.
+        from agent_finish_gate_doc_test_validators import validate_tests
+        from agent_gate_evidence import synthesize_gate_evidence
+        entry = f.ledger()['entries'][-1]
+        evidence, missing = synthesize_gate_evidence('tests', entry['evidence'], entry['fields'])
+        self.assertEqual(([], []), (list(missing), validate_tests(evidence, fields=entry['fields'])))
         self.assertEqual(1, f.run(['test_sample.Case.test_skip']))
         self.assertEqual('FAIL', f.ledger()['entries'][-1]['status'])
         self.assertIn('exit=0; tests=1; passed=0; skip_events=1;', f.output.getvalue())

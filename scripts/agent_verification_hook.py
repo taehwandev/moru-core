@@ -88,6 +88,14 @@ def _verify_selection(args, path, preflight, command):
     )
     after["fields"]["result"] = result
     after["fields"]["execution"] = execution_json
+    if success:
+        # `result` carries `passed=N`, which the tests gate validator reads as a partial structured record.
+        # Give it the whole record so it judges these fields.
+        skipped = observed.get("skip_events", 0)
+        after["fields"].update(
+            executed=str(count), passed=str(observed.get("passed_count", count - skipped)),
+            failed="0", skipped=str(skipped), exit_code=str(code),
+        )
     after["status"] = "SUCCESS" if success else "FAIL"
     if not success:
         after.pop("reuse_snapshot", None)
