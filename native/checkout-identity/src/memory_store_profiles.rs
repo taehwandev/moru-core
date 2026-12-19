@@ -45,10 +45,11 @@ fn analysis(mut payload: Value) -> Option<Value> {
         _ => return None,
     };
     let selection = MemoryAnalysis::evaluate("analysis-recall", &payload)?;
-    let mut result = shortlist(&payload, selection)?;
+    let unicode = payload.get_mut("unicode")?.take();
+    let mut result = shortlist(payload, &selection)?;
     if output {
         // Keep the original records for Python's workspace and source checks.
-        let mut selected = json!({"unicode":payload.get("unicode")?});
+        let mut selected = json!({"unicode":unicode});
         selected["records"] = result.get_mut("items")?.take();
         let projected = MemoryAnalysis::evaluate("analysis-output", &selected);
         result["items"] = selected.get_mut("records")?.take();
@@ -80,10 +81,11 @@ fn listing(operation: &str, mut payload: Value) -> Option<Value> {
         if operation != "store-recall" || render || !raw.as_bool()? {
             return None;
         }
-        return shortlist(&payload, MemoryRecall::evaluate("recall", &payload)?);
+        let selection = MemoryRecall::evaluate("recall", &payload)?;
+        return shortlist(payload, &selection);
     }
     let result = match operation {
-        "store-recall" => recall(&payload)?,
+        "store-recall" => recall(payload)?,
         "store-history" => MemoryHistory::store_items(&payload)?,
         _ => return None,
     };
@@ -121,40 +123,49 @@ fn command_text(operation: &str, items: &Value) -> Option<String> {
     (text.len() + escapes + 64 <= 1024 * 1024).then_some(text)
 }
 
-fn shortlist(payload: &Value, selection: Value) -> Option<Value> {
-    let records = payload.get("records")?.as_array()?;
-    let selected = selection
-        .get("indices")?
-        .as_array()?
-        .iter()
-        .map(|index| records.get(usize::try_from(index.as_u64()?).ok()?))
-        .collect::<Option<Vec<_>>>()?;
-    Some(json!({"items":selected}))
+fn shortlist(mut payload: Value, selection: &Value) -> Option<Value> {
+    let records = payload.get_mut("records")?.as_array_mut()?;
+    let indices = selection.get("indices")?.as_array()?;
+    let mut items = Vec::with_capacity(indices.len());
+    for index in indices {
+        let row = records.get_mut(usize::try_from(index.as_u64()?).ok()?)?;
+        // Each ranked position is unique, even when record ids repeat.
+        row.as_object()?;
+        items.push(row.take());
+    }
+    let mut result = json!({});
+    result["items"] = Value::Array(items);
+    Some(result)
 }
 
-fn recall(payload: &Value) -> Option<Value> {
-    let selection = MemoryRecall::evaluate("recall", payload)?;
+fn recall(payload: Value) -> Option<Value> {
+    let selection = MemoryRecall::evaluate("recall", &payload)?;
     let records = payload.get("records")?.as_array()?;
     let by_id: HashMap<_, _> = records
         .iter()
         .map(|row| (row["id"].as_str(), row))
         .collect();
-    let items = selection
-        .get("indices")?
-        .as_array()?
-        .iter()
-        .map(|index| {
-            let row = records.get(usize::try_from(index.as_u64()?).ok()?)?;
-            let previous = if let Some(old) = by_id.get(&row["replaces"].as_str()) {
-                let text = MemoryContext::previous_body(old, 160)?;
-                json!({"previously":text})
-            } else {
-                json!({})
-            };
-            Some(json!([row, previous]))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(json!({"items":items}))
+    // Resolve links before moving rows so every lookup sees the full store.
+    let mut annotations = Vec::new();
+    for index in selection.get("indices")?.as_array()? {
+        let row = records.get(usize::try_from(index.as_u64()?).ok()?)?;
+        let previous = if let Some(old) = by_id.get(&row["replaces"].as_str()) {
+            json!({"previously":MemoryContext::previous_body(old, 160)?})
+        } else {
+            json!({})
+        };
+        annotations.push(previous);
+    }
+    let mut result = shortlist(payload, &selection)?;
+    for (row, previous) in result
+        .get_mut("items")?
+        .as_array_mut()?
+        .iter_mut()
+        .zip(annotations)
+    {
+        *row = Value::Array(vec![row.take(), previous]);
+    }
+    Some(result)
 }
 
 #[cfg(test)]

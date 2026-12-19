@@ -47,6 +47,17 @@ fn history_projects_only_selected_rows_and_checks_all_links() {
 }
 
 #[test]
+fn owned_selection_moves_each_ranked_position_once_even_for_duplicate_ids() {
+    let records = json!([row("a", "first"), row("a", "second")]);
+    let payload = query(records.clone(), "");
+    let result = super::shortlist(payload.clone(), &json!({"indices":[1,0]})).unwrap();
+    assert_eq!(result["items"], json!([records[1], records[0]]));
+    for invalid in [json!([0, 0]), json!([2]), json!([-1])] {
+        assert!(super::shortlist(payload.clone(), &json!({"indices":invalid})).is_none());
+    }
+}
+
+#[test]
 fn recall_emits_sorted_python_json_with_unicode_and_nested_metadata() {
     let mut record = row("a", "한글 \"quote\" \\ 🚀");
     record["extra"] = json!({"z": false, "a":[null, 1]});
