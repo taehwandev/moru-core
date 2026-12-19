@@ -393,7 +393,7 @@ def _selection_verdict(facts, selectors, directory):
 
 
 def _bound_coverage(pairs, facts, selectors, directory):
-    """Check only claimed proofs, stopping at the oldest referenced success."""
+    """Confirm both claimed and omitted proofs at each selector’s latest decision."""
     if not isinstance(pairs, list):
         return None
     covered = {}
@@ -403,22 +403,24 @@ def _bound_coverage(pairs, facts, selectors, directory):
                 or not _ID.fullmatch(pair[1])):
             return None
         covered[pair[0]] = pair[1]
-    pending = set(covered)
+    pending = set(selectors)
     for fact in facts:
         if not pending or fact is None:
             break
         if fact['test_directory'] != directory:
             continue
         if not fact['successful']:
-            if ExecutionReceipts.failure_overlaps(fact, pending):
+            failed = {label for label in pending if ExecutionReceipts.failure_overlaps(fact, [label])}
+            if not failed.isdisjoint(covered):
                 return None
+            pending.difference_update(failed)
             continue
         ids = fact['passed_ids'] + fact['passed_selectors']
         matched = {label for label in pending if _selection_covers(fact, label, ids)}
-        if any(covered[label] != fact['id'] for label in matched):
+        if any(covered.get(label) != fact['id'] for label in matched):
             return None
         pending.difference_update(matched)
-    return None if pending else covered
+    return covered if pending.isdisjoint(covered) else None
 
 
 def _review_fact(reader, evidence, file_path):

@@ -5,7 +5,7 @@
 //! verification: ordered coverage, interrupted runs and later failure overlap.
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct VerificationCoverage;
 
@@ -113,9 +113,11 @@ impl VerificationCoverage {
         let selectors = strings(&payload["selectors"])?;
         let directory = payload["test_directory"].as_str()?;
         let mut covered: Vec<(&str, &str)> = Vec::new();
+        let mut positions: HashMap<&str, usize> = HashMap::new();
         for fact in facts {
             if fact.is_null() {
                 covered.clear();
+                positions.clear();
             } else if fact["test_directory"].as_str()? == directory {
                 let requested = strings(&fact["selectors"])?;
                 if fact["successful"].as_bool()? {
@@ -130,9 +132,10 @@ impl VerificationCoverage {
                                 .chain(&labels)
                                 .any(|item| covers(item, selector))
                     }) {
-                        if let Some(entry) = covered.iter_mut().find(|entry| entry.0 == selector) {
-                            entry.1 = id;
+                        if let Some(&index) = positions.get(selector) {
+                            covered[index].1 = id;
                         } else {
+                            positions.insert(selector, covered.len());
                             covered.push((selector, id));
                         }
                     }
@@ -144,15 +147,23 @@ impl VerificationCoverage {
                                 .iter()
                                 .any(|item| covers(item, selector) || descendant(selector, item))
                     });
+                    if covered.len() != positions.len() {
+                        positions.clear();
+                        positions.extend(
+                            covered
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &(label, _))| (label, i)),
+                        );
+                    }
                 }
             }
         }
         let mut result = json!({"coverage": covered});
         if payload.get("include_verdict") == Some(&Value::Bool(true)) {
-            let proven: HashSet<_> = covered.iter().map(|&(label, _)| label).collect();
             let missing: Vec<_> = selectors
                 .into_iter()
-                .filter(|label| !proven.contains(label))
+                .filter(|label| !positions.contains_key(*label))
                 .collect();
             result["verdict"] = if missing.is_empty() {
                 let mut seen = HashSet::new();

@@ -209,6 +209,20 @@ class ExecutionReceiptTests(unittest.TestCase):
                 self.assertEqual([False, True], [row['pending'] for row in payload['facts']])
                 self.assertTrue(all('snapshot' not in row for row in payload['facts']))
 
+    def test_omitted_coverage_cannot_hide_a_live_success(self):
+        from agent_verification_receipts import _selection_verdict, covered_executions
+
+        fact = dict(id='a' * 32, inputs_sha256='b' * 64, pattern='test*.py', pending=False,
+                    successful=True, passed_ids=['a', 'b'], passed_selectors=[], selectors=[],
+                    test_directory='tests')
+        failed = dict(fact, id='c' * 32, successful=False, ids_complete=True, failed_ids=['a'])
+        with patch('agent_verification_receipts.NativeProbe') as native:
+            for coverage in ([], [['a', fact['id']]]):
+                native.request.return_value = {'coverage': coverage}
+                self.assertTrue(_selection_verdict([(0, fact)], ['a', 'b'], 'tests')['ok'])
+                self.assertEqual({'b': fact['id']}, covered_executions([fact, failed], ['a', 'b'], 'tests'))
+                self.assertEqual({}, covered_executions([fact, None], ['a', 'b'], 'tests'))
+
     def test_selection_verdict_binds_missing_order_and_repeated_execution_ids(self):
         from agent_verification_receipts import _selection_verdict
 
