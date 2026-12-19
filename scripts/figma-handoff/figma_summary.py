@@ -39,7 +39,9 @@ def build_summary(
     rendered_node_ids = set(implementation_inventory["renderedNodeIds"])
     indexed = _layout_sources(documents, source_paths, layout_nodes, rendered_node_ids)
     implementation_nodes, node_names = indexed if indexed is not None else _summary_index(node_documents, rendered_node_ids)
-    interactions = _interaction_destinations(summarize_flow_interactions(implementation_nodes), node_names)
+    interactions, visible_edges = _flow_links(
+        summarize_flow_interactions(implementation_nodes), flow_edges, node_names, rendered_node_ids,
+    )
     components = ComponentAnalysis.summarize_components(
         node_documents,
         component_index,
@@ -61,7 +63,7 @@ def build_summary(
             "sourceUrl": source_url,
         },
         "screens": screens,
-        "flowEdges": _visible_flow_edges(flow_edges, node_names, rendered_node_ids),
+        "flowEdges": visible_edges,
         "flowInteractions": interactions,
         "designTokens": {
             **_named_style_groups(named_styles, style_node_details),
@@ -233,24 +235,22 @@ def _screen_rows(documents, image_paths):
     ]
 
 
-def _interaction_destinations(interactions, names):
-    native = bundle_projection("interaction-destinations", [interactions, names, []], __file__)
-    if (native is not None and len(native) == len(interactions)
-            and all(type(row) is dict and type(row.get("toName")) is str for row in native)):
-        return native
-    return [{**row, "toName": names.get(row.get("toNodeId", ""), "")} for row in interactions]
+def _flow_links(interactions, edges, names, rendered):
+    native = bundle_projection("flow-links", [interactions, edges, names, list(rendered)], __file__)
+    linked, visible = native if type(native) is list and len(native) == 2 else (None, None)
 
+    def valid(rows):
+        return type(rows) is list and all(type(row) is dict and type(row.get("toName")) is str for row in rows)
 
-def _visible_flow_edges(edges, names, rendered):
-    native = bundle_projection("visible-flow-edges", [edges, names, list(rendered)], __file__)
-    if (native is not None and len(native) <= len(edges)
-            and all(type(row) is dict and type(row.get("toName")) is str for row in native)):
-        return native
-    return [
-        {**edge, "toName": names.get(edge["toNodeId"], "")}
-        for edge in edges
-        if normalize_node_id(str(edge.get("fromNodeId", ""))) in rendered
-    ]
+    if not valid(linked) or len(linked) != len(interactions):
+        linked = [{**row, "toName": names.get(row.get("toNodeId", ""), "")} for row in interactions]
+    if not valid(visible) or len(visible) > len(edges):
+        visible = [
+            {**edge, "toName": names.get(edge["toNodeId"], "")}
+            for edge in edges
+            if normalize_node_id(str(edge.get("fromNodeId", ""))) in rendered
+        ]
+    return linked, visible
 
 
 def _component_labels(components):

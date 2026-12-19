@@ -32,6 +32,20 @@ pub(super) fn compute(text: &str) -> Option<String> {
         "unique-nodes" => node_indices(data, false)?,
         "visible-nodes" => node_indices(data, true)?,
         "screen-rows" => screens(data)?,
+        "flow-links" => {
+            let [interactions, edges, names, rendered] = data.as_array()?.as_slice() else {
+                return None;
+            };
+            let names = names.as_object()?;
+            vec![
+                link_rows(interactions, names, None)
+                    .map(Value::Array)
+                    .unwrap_or(Value::Null),
+                link_rows(edges, names, Some(rendered))
+                    .map(Value::Array)
+                    .unwrap_or(Value::Null),
+            ]
+        }
         "interaction-destinations" => destinations(data, false)?,
         "visible-flow-edges" => destinations(data, true)?,
         "component-labels" => component_labels(data)?,
@@ -236,19 +250,25 @@ fn destinations(data: &Value, filter_visible: bool) -> Option<Vec<Value>> {
     let [rows, names, visible] = data.as_array()?.as_slice() else {
         return None;
     };
-    let names = names.as_object()?;
-    let visible = string_set(visible)?;
+    link_rows(rows, names.as_object()?, filter_visible.then_some(visible))
+}
+
+fn link_rows(rows: &Value, names: &Object, rendered: Option<&Value>) -> Option<Vec<Value>> {
+    let visible = match rendered {
+        Some(ids) => Some(string_set(ids)?),
+        None => None,
+    };
     let mut selected = Vec::new();
     for row in rows.as_array()? {
         let row = row.as_object()?;
-        if filter_visible {
+        if let Some(visible) = &visible {
             let source = row.get("fromNodeId").map_or(Some(""), Value::as_str)?;
             if !visible.contains(Target::normalize(source)?.as_str()) {
                 continue;
             }
         }
         let label = match row.get("toNodeId") {
-            None if filter_visible => return None,
+            None if visible.is_some() => return None,
             None => names.get(""),
             Some(Value::Null) => None,
             Some(target) => names.get(target.as_str()?),
@@ -531,4 +551,18 @@ fn screen_rows_round_raw_geometry_once_and_keep_legacy_sizes() {
     assert!(
         compute(r#"["screen-rows",[{"x":{"absoluteBoundingBox":{"width":1e30}}},{}]]"#).is_none()
     );
+}
+
+#[test]
+fn flow_links_keep_sections_independent_and_skip_hidden_edges() {
+    let raw = r#"["flow-links",[[{"toNodeId":"2:1"}],[{"fromNodeId":"1-1","toNodeId":"2:1"},{"fromNodeId":"3:1"}],{"2:1":"Screen"},["1:1"]]]"#;
+    let rows: serde_json::Value = serde_json::from_str(&compute(raw).unwrap()).unwrap();
+    assert_eq!(rows[0][0]["toName"], "Screen");
+    assert_eq!(rows[1].as_array().unwrap().len(), 1);
+    assert_eq!(rows[1][0]["toName"], "Screen");
+    let partial = compute(r#"["flow-links",[[{}],[null],{},[]]]"#).unwrap();
+    let rows: serde_json::Value = serde_json::from_str(&partial).unwrap();
+    assert_eq!(rows[0][0]["toName"], "");
+    assert!(rows[1].is_null());
+    assert!(compute(r#"["flow-links",[[],[],{}]]"#).is_none());
 }

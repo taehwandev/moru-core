@@ -308,11 +308,12 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
                     {"id": "2:1", "name": "Screen", "type": "FRAME",
                      "width": 375, "height": 812, "imagePath": "frames/screen.png"},
                 ]
-            if kind == "interaction-destinations":
+            if kind == "flow-links":
                 self.assertEqual(len(payload[0]), 1)
-                return [{**payload[0][0], "toName": "Screen"}]
-            if kind == "visible-flow-edges":
-                return [{"fromNodeId": "2-2", "toNodeId": "2:1", "toName": "Screen"}]
+                self.assertEqual(payload[2]["2:1"], "Screen")
+                self.assertIn("2:2", payload[3])
+                return [[{**payload[0][0], "toName": "Screen"}],
+                        [{"fromNodeId": "2-2", "toNodeId": "2:1", "toName": "Screen"}]]
             if kind == "component-labels":
                 return [["10:1", "Card"]]
             if kind == "blueprint-asset-keys":
@@ -329,9 +330,25 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         del reference["meta"]["generatedAt"], projected["meta"]["generatedAt"]
         self.assertEqual(projected, reference)
         self.assertEqual(seen, [
-            "screen-rows", "summary-index", "interaction-destinations",
-            "component-labels", "blueprint-asset-keys", "visible-flow-edges", "referenced-style-order",
+            "screen-rows", "summary-index", "flow-links",
+            "component-labels", "blueprint-asset-keys", "referenced-style-order",
         ])
+
+    def test_flow_links_recover_invalid_sections_independently(self):
+        from figma_summary import _flow_links
+
+        interactions = [{"toNodeId": "2:1"}]
+        edges = [{"fromNodeId": "1-1", "toNodeId": "2:1"}, {"fromNodeId": "3:1"}]
+        args = interactions, edges, {"2:1": "Screen"}, {"1:1"}
+        expected = ([dict(interactions[0], toName="Screen")], [dict(edges[0], toName="Screen")])
+        for invalid in (None, [], [None, None], [[], [{"toName": False}]]):
+            with patch("figma_summary.bundle_projection", return_value=invalid) as probe:
+                self.assertEqual(_flow_links(*args), expected)
+                probe.assert_called_once()
+        with patch("figma_summary.bundle_projection", return_value=[expected[0], None]):
+            linked, visible = _flow_links(*args)
+            self.assertIs(linked, expected[0])
+            self.assertEqual(visible, expected[1])
 
     def test_offline_summary_routes_blueprints_and_referenced_styles_through_transport(self) -> None:
         seen = set()
