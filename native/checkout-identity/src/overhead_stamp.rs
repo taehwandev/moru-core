@@ -18,6 +18,11 @@ impl OverheadStamp {
     /// Outer None is unproven grammar; inner None is a proven invalid datetime.
     pub(crate) fn parse(raw: &str) -> Option<Option<Self>> {
         let text = raw.replace('Z', "+00:00");
+        if OverheadStampTime::LEGACY
+            && (text.as_bytes().get(4) != Some(&b'-') || text.as_bytes().get(5) == Some(&b'W'))
+        {
+            return Some(None);
+        }
         let Some((mut date, rest)) = OverheadStampDate::parse_prefix(&text) else {
             return Some(None);
         };

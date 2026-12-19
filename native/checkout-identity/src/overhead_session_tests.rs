@@ -55,7 +55,16 @@ fn timestamp_invalid_and_unknown_grammar_are_distinct() {
         OverheadStamp::parse("2026-02-29T01:00:00"),
         Some(None)
     ));
-    let fractional = OverheadStamp::parse("2026-11-06T01:02:03.1")
+    let expanded = env!("MORU_ISO_GRAMMAR") == "expanded";
+    for clock in ["01:02:03.1", "010203", "01:02:03,123", "01:02:03+01"] {
+        let raw = format!("2026-11-06T{clock}");
+        assert_eq!(OverheadStamp::parse(&raw).unwrap().is_some(), expanded);
+    }
+    for clock in ["01.123", "01:02.123", "01:02:03:123456"] {
+        let raw = format!("2026-11-06T{clock}");
+        assert_eq!(OverheadStamp::parse(&raw).unwrap().is_some(), !expanded);
+    }
+    let fractional = OverheadStamp::parse("2026-11-06T01:02:03.100")
         .unwrap()
         .unwrap();
     assert_eq!(fractional.iso, "2026-11-06T01:02:03.100000");

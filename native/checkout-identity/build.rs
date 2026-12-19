@@ -59,6 +59,13 @@ fn emit_iso_midnight_profile() {
 from datetime import datetime
 
 try:
+    datetime.fromisoformat('20000229T123456.1')
+except ValueError:
+    print('legacy')
+else:
+    print('expanded')
+
+try:
     value = datetime.fromisoformat('2000-02-29T24:00:00')
 except ValueError:
     print('reject')
@@ -74,10 +81,12 @@ else:
         output.status.success(),
         "ISO midnight behavior probe failed"
     );
-    let profile = match output.stdout.as_slice() {
-        b"reject\n" => "reject",
-        b"rollover\n" => "rollover",
+    let (grammar, profile) = match output.stdout.as_slice() {
+        b"legacy\nreject\n" => ("legacy", "reject"),
+        b"expanded\nreject\n" => ("expanded", "reject"),
+        b"expanded\nrollover\n" => ("expanded", "rollover"),
         _ => panic!("unexpected ISO midnight behavior probe result"),
     };
+    println!("cargo:rustc-env=MORU_ISO_GRAMMAR={grammar}");
     println!("cargo:rustc-env=MORU_ISO_MIDNIGHT={profile}");
 }

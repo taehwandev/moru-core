@@ -9,15 +9,32 @@ pub(super) struct OverheadStampTime {
 }
 
 impl OverheadStampTime {
+    pub(super) const LEGACY: bool = matches!(env!("MORU_ISO_GRAMMAR").as_bytes(), b"legacy");
+
     pub(super) fn parse(raw: &str) -> Option<Self> {
-        let (clock, fraction) = raw
-            .split_once(['.', ','])
-            .map_or((raw, None), |(clock, fraction)| (clock, Some(fraction)));
+        let (clock, fraction) = if Self::LEGACY {
+            // Before the expanded ISO parser, a fractional part had exactly
+            // three or six digits and could follow hours or minutes directly.
+            let split = if raw.as_bytes().get(8) == Some(&b':') {
+                Some((raw.get(..8)?, raw.get(9..)?))
+            } else {
+                raw.split_once('.')
+            };
+            match split {
+                Some((whole, digits)) if matches!(digits.len(), 3 | 6) => (whole, Some(digits)),
+                Some(_) => return None,
+                None => (raw, None),
+            }
+        } else {
+            raw.split_once(['.', ','])
+                .map_or((raw, None), |(clock, fraction)| (clock, Some(fraction)))
+        };
         if clock.len() > 8 || !clock.is_ascii() {
             return None;
         }
         let (fields, stride) = match clock.len() {
-            2 | 4 | 6 => (clock.len() / 2, 2),
+            2 => (1, 2),
+            4 | 6 if !Self::LEGACY => (clock.len() / 2, 2),
             5 if clock.as_bytes()[2] == b':' => (2, 3),
             8 if clock.as_bytes()[2] == b':' && clock.as_bytes()[5] == b':' => (3, 3),
             _ => return None,
@@ -28,7 +45,7 @@ impl OverheadStampTime {
             *value = Self::digits(&clock[start..start + 2])?;
         }
         let micros = if let Some(fraction) = fraction {
-            if fields != 3 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            if (!Self::LEGACY && fields != 3) || !fraction.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let width = fraction.len().min(6);
@@ -49,6 +66,9 @@ impl OverheadStampTime {
     }
 
     pub(super) fn suffix(zone: &str) -> Option<(i64, String)> {
+        if Self::LEGACY && !matches!(zone.len(), 6 | 9 | 16) {
+            return None;
+        }
         let time = Self::parse(&zone[1..])?;
         let seconds = time.second_count();
         if seconds == 0 {

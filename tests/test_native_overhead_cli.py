@@ -126,6 +126,23 @@ class NativeOverheadCliTests(unittest.TestCase):
         actual, _ = self.parity(self.args())
         self.assertEqual(1, actual["all"]["assistant_turns"]["sum"])
 
+    def assert_window_profile(self, until):
+        args = self.args("--until", until, "--days", "0")
+        native = self.invoke(args)
+        python = self.invoke(args, backend="python", empty=False)
+        self.assertEqual((python.returncode, python.stderr), (native.returncode, native.stderr))
+        if python.returncode:
+            self.assertEqual(b"", native.stdout)
+            return False
+        self.assertEqual(json.loads(python.stdout)["window"], json.loads(native.stdout)["window"])
+        return True
+
+    def test_fraction_grammar_matches_reference(self):
+        for clock in ("12.123", "12:34.123", "12:34:56:123456", "12:34:56.12",
+                      "12:34:56.123", "12:34:56,123", "12:34:56+01:02:03.123"):
+            with self.subTest(clock=clock):
+                self.assert_window_profile("2026-10-10T" + clock)
+
     def test_calendar_clock_and_offset_formats_match_python_without_fallback(self):
         for until in ("2026-10-10T010203,123456789+013059.25",
                       "2026-10-10☁00:00:00.000001-00:00:00.5",
@@ -133,13 +150,16 @@ class NativeOverheadCliTests(unittest.TestCase):
                       "2026-10-10T01:02:03.1-00:00:01.5",
                       "2026-10-10Z"):
             with self.subTest(until=until):
-                self.parity([*self.args(),"--until",until,"--days","1"])
+                if self.assert_window_profile(until):
+                    self.parity([*self.args(),"--until",until,"--days","1"])
 
         self.write(self.projects/"p/a.jsonl",[
             message("inside",stamp="2026-10-10☁01:00:01.123456789+01:00:01.123456"),
             message("early",stamp="2026-10-10T010001,123455+010001.123456"),
         ])
         boundary="2026-10-10T000000+00"
+        if not self.assert_window_profile(boundary):
+            return
         actual,_=self.parity(self.args("--since",boundary,"--until",boundary))
         self.assertEqual(1,actual["all"]["assistant_turns"]["sum"])
 
@@ -150,7 +170,11 @@ class NativeOverheadCliTests(unittest.TestCase):
                       "2020W0111234","2020W01112345","2020W011112:34",
                       "9999-W52-5","0001-W01-1"):
             with self.subTest(until=until):
-                self.parity(self.args("--until",until,"--days","0"))
+                if self.assert_window_profile(until):
+                    self.parity(self.args("--until",until,"--days","0"))
+
+        if not self.assert_window_profile("20210103T000000Z"):
+            return
 
         self.write(self.projects/"p/a.jsonl",[
             message("inside",stamp="2020-W53-7T0100+01"),
