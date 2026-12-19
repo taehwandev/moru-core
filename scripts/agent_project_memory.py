@@ -716,8 +716,6 @@ def recall_lines(project: Path, scope: str, *,
                  records: list[dict[str, Any]] | None = None, request: str = "",
                  target_summary: str = "", target_paths: tuple[str, ...] = ()) -> list[str]:
     """Recall bounded reference context in one native selection/projection pass."""
-    if records is None:
-        records = scan_records(project)[0]
     trusted = (date is _CONTEXT_DATE and SCOPE_RE is _CONTEXT_SCOPE
                and _default_context_encoder()
                and APPLICABILITY_FIELDS is _CONTEXT_APPLICABILITY
@@ -727,9 +725,16 @@ def recall_lines(project: Path, scope: str, *,
     if trusted and type(scope) is str and SCOPE_RE.fullmatch(scope):
         from support.native_memory_context import NativeMemoryContext
         today = date.today()
+        limits = {"items":MAX_RECALL_ITEMS, "chars":MAX_RECALL_CHARS, "previous":MAX_PREVIOUS_CHARS}
+        if records is None:
+            if _context_bound(scan_records, _STORE_SCAN_BINDING):
+                lines = NativeMemoryContext.store_lines(store_dir(project), scope, today, request,
+                                                        target_summary, target_paths, limits)
+                if lines is not None:
+                    return [_RECALL_HEADER, *lines] if lines else []
+            records = scan_records(project)[0]
         lines, attempted = NativeMemoryContext.render(scope, today, records, request,
-            target_summary, target_paths, {"items":MAX_RECALL_ITEMS,
-                "chars":MAX_RECALL_CHARS, "previous":MAX_PREVIOUS_CHARS})
+            target_summary, target_paths, limits)
         if lines is not None:
             return [_RECALL_HEADER, *lines] if lines else []
         if attempted:

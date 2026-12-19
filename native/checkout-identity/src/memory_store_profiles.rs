@@ -3,8 +3,8 @@
 //! callers/tests: MemoryProcess and project-memory CLI/library; verification: native/reference parity.
 use crate::{
     memory_analysis::MemoryAnalysis, memory_consolidation::MemoryConsolidation,
-    memory_files::MemoryFiles, memory_history::MemoryHistory, memory_json::MemoryJson,
-    memory_recall::MemoryRecall,
+    memory_context::MemoryContext, memory_files::MemoryFiles, memory_history::MemoryHistory,
+    memory_json::MemoryJson, memory_recall::MemoryRecall,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -31,7 +31,7 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
     }
     fields.insert("records".into(), records);
     match operation {
-        "store-recall" | "store-history" => listing(operation, payload),
+        "store-recall" | "store-history" | "store-context" => listing(operation, payload),
         "store-analysis" => analysis(payload),
         "store-consolidate" => MemoryConsolidation::store_report(&payload, scan.get("unreadable")?),
         _ => None,
@@ -65,6 +65,12 @@ fn analysis(mut payload: Value) -> Option<Value> {
 }
 
 fn listing(operation: &str, mut payload: Value) -> Option<Value> {
+    if operation == "store-context" {
+        if !payload.get("render")?.as_bool()? {
+            return None;
+        }
+        return MemoryContext::evaluate(&payload);
+    }
     let render = match payload.as_object_mut()?.remove("render") {
         Some(Value::Bool(true)) => true,
         None => false,
