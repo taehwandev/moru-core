@@ -522,19 +522,26 @@ class DocValidationTransportTests(unittest.TestCase):
         self.assertEqual(paths, [row[0] for row in result])
         self.assertTrue(all(row[-1] == [] for row in result))
 
-    def test_mixed_lengths_project_only_short_ascii_nodes(self):
+    def test_mixed_lengths_project_short_unicode_and_ascii_nodes(self):
         paths = [ROOT / "area/nodes" / f"node{i}.md" for i in range(3)]
         texts = ["a" * 8193, "한글", "short"]
         saved = {}
         facts = [0, {"use_when": False, "skip_when": False, "verification": False, "body_lines": 1}, []]
         refs = {"inline": [], "links": [], "relations": []}
-        reply = {"rows": [[[1, 0, False], None, [], []]] * 3, "nodes": [facts], "references": [refs] * 3}
+        reply = {"rows": [[[1, 0, False], None, [], []]] * 3, "nodes": [facts, facts], "references": [refs] * 3}
         with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
                 workflow_validate.NativeProbe, "request", return_value=reply) as probe:
             list(workflow_validate._markdown_documents(paths, saved))
         probe.assert_called_once_with("--workflow-query-probe", "markdown-validation-batch",
-                                      {"long_texts": texts, "nodes": [2]})
-        self.assertEqual(saved, {("area/nodes/node2.md", "short"): (refs, facts)})
+                                      {"long_texts": texts, "nodes": [1, 2]})
+        self.assertEqual(saved, {("area/nodes/node1.md", "한글"): (refs, facts),
+                                 ("area/nodes/node2.md", "short"): (refs, facts)})
+        legacy = {}
+        with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                workflow_validate.NativeProbe, "request", side_effect=[None, {"rows": reply["rows"]}]) as probe:
+            self.assertEqual(len(list(workflow_validate._markdown_documents(paths, legacy))), 3)
+        self.assertEqual(probe.call_args.args[2], {"long_texts": texts})
+        self.assertEqual(legacy, {})
         without_nodes = {}
         with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
                 workflow_validate.NativeProbe, "request", return_value={"rows": reply["rows"], "references": reply["references"]}):

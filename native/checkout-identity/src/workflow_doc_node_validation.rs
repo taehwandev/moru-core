@@ -76,7 +76,7 @@ mod tests {
     fn mixed_lengths_only_project_short_selected_nodes() {
         let probe = |slot| {
             WorkflowQueryProcess::dispatch("markdown-validation-batch", || {
-                Some(json!({"long_texts":["x".repeat(8193), "`guide.md`"], "nodes":[slot]}))
+                Some(json!({"long_texts":["x".repeat(8193), "한글🙂 `guide.md`"], "nodes":[slot]}))
             })
             .unwrap()
         };

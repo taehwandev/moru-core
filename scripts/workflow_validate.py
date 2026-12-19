@@ -933,7 +933,7 @@ def _markdown_documents(paths, references):
                 node_mode = (field, "nodes", "partial" in payload)
                 if (not long or mixed) and node_mode not in unsupported:
                     nodes = [slot for slot, (i, text) in enumerate(group.items())
-                             if text and len(text) <= 8192 and text.isascii()
+                             if text and len(text) <= 8192
                              and is_node_doc(batch[i].relative_to(ROOT).as_posix())]
                     if nodes:
                         payload["nodes"] = nodes
