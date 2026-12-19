@@ -39,7 +39,8 @@ impl MemoryContext {
             // Only the caller can check workspace state. Reuse this ranking
             // and send the predecessor bodies needed for the bounded renderer.
             let limits = object.get("limits")?.as_object()?;
-            if limits.len() != 3 || Self::limit(limits.get("previous")?, 1_000_000)? == 0 {
+            let previous_limit = Self::limit(limits.get("previous")?, 1_000_000)?;
+            if limits.len() != 3 || previous_limit == 0 {
                 return None;
             }
             Self::limit(limits.get("items")?, 256)?;
@@ -54,7 +55,7 @@ impl MemoryContext {
                 let row = records.get(index)?;
                 if let Some(id) = row.get("replaces").and_then(Value::as_str) {
                     if let Some(old) = by_id.get(id) {
-                        previous.insert(id.to_owned(), old.get("body")?.clone());
+                        previous.insert(id.to_owned(), Self::previous_body(old, previous_limit)?);
                     }
                 }
                 let mut fields = Map::new();
@@ -136,13 +137,7 @@ impl MemoryContext {
             }
             let target = row.get("replaces").and_then(Value::as_str).unwrap_or("");
             if let Some(old) = by_id.get(target) {
-                let body = old.get("body")?.as_str()?;
-                let body = if body.chars().count() > previous {
-                    body.chars().take(previous - 1).chain(['…']).collect()
-                } else {
-                    body.to_owned()
-                };
-                fields.insert("previously".to_owned(), json!(body));
+                fields.insert("previously".to_owned(), Self::previous_body(old, previous)?);
             }
             let payload = Self::python_payload(&fields)?;
             let size = payload.chars().count();
@@ -152,6 +147,15 @@ impl MemoryContext {
             }
         }
         Some(result)
+    }
+
+    pub(crate) fn previous_body(record: &Value, limit: usize) -> Option<Value> {
+        let mut chars = record.get("body")?.as_str()?.chars();
+        let mut prefix: String = chars.by_ref().take(limit.checked_sub(1)?).collect();
+        if let Some(last) = chars.next() {
+            prefix.push(if chars.next().is_some() { '…' } else { last });
+        }
+        Some(Value::String(prefix))
     }
 
     fn limit(value: &Value, max: usize) -> Option<usize> {

@@ -146,12 +146,7 @@ fn recall(payload: &Value) -> Option<Value> {
         .map(|index| {
             let row = records.get(usize::try_from(index.as_u64()?).ok()?)?;
             let previous = if let Some(old) = by_id.get(&row["replaces"].as_str()) {
-                let body = old["body"].as_str()?;
-                let text = if body.chars().count() > 160 {
-                    body.chars().take(159).chain(['…']).collect::<String>()
-                } else {
-                    body.to_owned()
-                };
+                let text = MemoryContext::previous_body(old, 160)?;
                 json!({"previously":text})
             } else {
                 json!({})
