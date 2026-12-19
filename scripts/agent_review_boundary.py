@@ -68,8 +68,8 @@ def boundary_note_requirements(
             for parent in sorted({path.parent for path in added_all})
         ]
     requirements: list[dict[str, str]] = []
-    for parent, added in grouped:
-        reasons = boundary_reasons(project, parent, added, run_command)
+    groups = _package_reasons(project, grouped, run_command)
+    for (parent, added), reasons in zip(grouped, groups):
         if reasons:
             requirements.append({"package": str(parent), "reason": "; ".join(reasons), "added": ", ".join(str(path) for path in added)})
     return requirements
@@ -178,6 +178,38 @@ def boundary_reasons(
                 and all(isinstance(reason, str) for reason in reasons)):
             return reasons
 
+    return _local_reasons(missing_in_head, added_names, sibling_names)
+
+
+def _package_reasons(project, grouped, run_command):
+    if len(grouped) < 2:
+        return [boundary_reasons(project, parent, added, run_command) for parent, added in grouped]
+    head = run_command(["git", "rev-parse", "--verify", "HEAD"], project)
+    packages = []
+    for parent, added in grouped:
+        missing = head["returncode"] != 0 or run_command(
+            ["git", "cat-file", "-e", f"HEAD:{parent.as_posix()}"], project
+        )["returncode"] != 0
+        packages.append({
+            "missing_in_head": missing, "added": [path.stem for path in added],
+            "siblings": [path.stem for path in regular_files(project / parent)],
+        })
+    if len(packages) <= 2048:
+        reply = NativeProbe.request("--completion-probe", "structure-boundary-reasons", {
+            "packages": packages, "rules": ROLE_PATTERNS,
+        })
+        if type(reply) is dict and set(reply) == {"packages"}:
+            rows = reply["packages"]
+            if (type(rows) is list and len(rows) == len(packages)
+                    and all(type(row) is list and len(row) <= 3
+                            and all(type(item) is str and item for item in row)
+                            and ("new runtime package/folder" in row) == package["missing_in_head"]
+                            for row, package in zip(rows, packages))):
+                return rows
+    return [_local_reasons(item["missing_in_head"], item["added"], item["siblings"]) for item in packages]
+
+
+def _local_reasons(missing_in_head, added_names, sibling_names):
     reasons: list[str] = []
     if missing_in_head:
         reasons.append("new runtime package/folder")

@@ -124,3 +124,40 @@ class StructureEvidenceTemplateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PackageReasonBatchTest(unittest.TestCase):
+    def test_mixed_packages_share_head_and_role_probe(self):
+        import agent_review_boundary as boundary
+
+        paths = [Path("existing/state.py"), Path("existing/view.py"), Path("new/client.py")]
+        metadata = {str(path): {"status": "A"} for path in paths}
+        calls = []
+
+        def git(args, project):
+            calls.append(args)
+            return {"returncode": int(args[-1] == "HEAD:new")}
+
+        def check():
+            calls.clear()
+            return boundary.boundary_note_requirements(
+                ROOT, paths, metadata, git, lambda *_: True, lambda _: False,
+            )
+
+        rows = [["new files introduce multiple roles: state, ui",
+                 "package now contains multiple roles: state, ui"], ["new runtime package/folder"]]
+        with (patch.object(boundary, "_native_boundary_policy", return_value=None),
+              patch.object(boundary, "regular_files", side_effect=lambda folder: [
+                  path for path in paths if path.parent.name == folder.name]),
+              patch.object(boundary.NativeProbe, "request", return_value=None) as probe):
+            expected = check()
+            self.assertEqual(["; ".join(row) for row in rows], [item["reason"] for item in expected])
+            probe.reset_mock()
+            probe.return_value = {"packages": rows}
+            with patch.object(boundary, "_local_reasons", side_effect=AssertionError("fallback")):
+                self.assertEqual(expected, check())
+            self.assertEqual(1, probe.call_count)
+            self.assertEqual(["rev-parse", "cat-file", "cat-file"], [args[1] for args in calls])
+            for malformed in (rows[:1], rows[::-1], [[], [False]]):
+                probe.return_value = {"packages": malformed}
+                self.assertEqual(expected, check())

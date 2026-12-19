@@ -45,6 +45,21 @@ impl StructureDeclarationRoles {
 
     pub(super) fn boundary_reasons(input: &Value) -> Option<Value> {
         let rules = Self::rules(input)?;
+        if let Some(batch) = input.get("packages") {
+            let packages = batch.as_array()?;
+            if !(2..=2048).contains(&packages.len()) {
+                return None;
+            }
+            let reasons = packages
+                .iter()
+                .map(|package| Self::package_reasons(package, &rules))
+                .collect::<Option<Vec<_>>>()?;
+            return Some(json!({"packages": reasons}));
+        }
+        Some(json!({"reasons": Self::package_reasons(input, &rules)?}))
+    }
+
+    fn package_reasons(input: &Value, rules: &[RoleRule<'_>]) -> Option<Vec<String>> {
         let mut reasons = Vec::new();
         if input.get("missing_in_head")?.as_bool()? {
             reasons.push("new runtime package/folder".to_owned());
@@ -59,7 +74,7 @@ impl StructureDeclarationRoles {
                 if !name.is_ascii() {
                     return None;
                 }
-                roles.extend(Self::role(name, &rules, &[]));
+                roles.extend(Self::role(name, rules, &[]));
             }
             if roles.len() > 1 {
                 reasons.push(format!(
@@ -68,7 +83,7 @@ impl StructureDeclarationRoles {
                 ));
             }
         }
-        Some(json!({"reasons": reasons}))
+        Some(reasons)
     }
 
     fn rules(input: &Value) -> Option<Vec<RoleRule<'_>>> {
