@@ -4,6 +4,7 @@
 use crate::atomic_sibling::AtomicSibling;
 use crate::statusline::{GrokStatusline, Renderer};
 use crate::statusline_chain::Chain;
+use std::borrow::Cow;
 use std::env;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -31,8 +32,9 @@ impl StatuslineProcess {
         };
         // A different root can supply a different Python implementation.
         // Select compatibility before consuming stdin; never override it.
+        let encoding = env::var_os("PYTHONIOENCODING");
         if !Self::same_root(launcher, &home)
-            || !Self::encoding_supported(&chain, env::var_os("PYTHONIOENCODING").as_deref())
+            || !Self::encoding_supported(&chain, encoding.as_deref())
             || env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
         {
             crate::exec_python(launcher, args)
@@ -46,13 +48,13 @@ impl StatuslineProcess {
         if io::stdin().read_to_end(&mut raw).is_err() {
             raw.clear(); // The Python reader treats read errors as empty input.
         }
-        let Ok(text) = std::str::from_utf8(&raw) else {
+        let Some(text) = Self::decode_input(&raw, encoding.as_deref()) else {
             return Self::python_input(launcher, args, &raw);
         };
         let text = if text.contains('\r') {
-            std::borrow::Cow::Owned(Self::newlines(text))
+            Cow::Owned(Self::newlines(&text))
         } else {
-            std::borrow::Cow::Borrowed(text)
+            text
         };
         let mine = if grok {
             GrokStatusline::render(&text, &home, color, Self::grok_usage)
@@ -273,8 +275,7 @@ impl StatuslineProcess {
             Some(value) => {
                 Renderer::strip(chain).is_empty()
                     && value.to_str().is_some_and(|value| {
-                        // Valid UTF-8 never invokes the error handler. Invalid
-                        // input is replayed byte-for-byte before rendering.
+                        // Invalid bytes are handled separately by decode_input.
                         let codec = match value.split_once(':') {
                             None => value,
                             Some((
@@ -289,6 +290,23 @@ impl StatuslineProcess {
                             .any(|name| codec.eq_ignore_ascii_case(name))
                     })
             }
+        }
+    }
+
+    // Called after checking the codec and chain. Keep the original input
+    // intact for Python if later rendering needs a compatibility fallback.
+    fn decode_input<'a>(raw: &'a [u8], encoding: Option<&std::ffi::OsStr>) -> Option<Cow<'a, str>> {
+        if let Ok(text) = std::str::from_utf8(raw) {
+            return Some(Cow::Borrowed(text));
+        }
+        match encoding?.to_str()?.split_once(':')?.1 {
+            // All three Python entry points catch UnicodeDecodeError as ValueError.
+            "strict" => Some(Cow::Borrowed("")),
+            "replace" => Some(String::from_utf8_lossy(raw)),
+            "ignore" => Some(Cow::Owned(
+                raw.utf8_chunks().map(|chunk| chunk.valid()).collect(),
+            )),
+            _ => None,
         }
     }
 
@@ -346,6 +364,17 @@ impl StatuslineProcess {
 mod encoding_tests {
     use super::StatuslineProcess;
     use std::ffi::OsStr;
+
+    #[test]
+    fn explicit_decoding_keeps_valid_replacement_characters_and_defers_unknown_modes() {
+        let raw = b"a\xef\xbf\xbd\xe2\x82b\xff";
+        let decode = |mode: &str| StatuslineProcess::decode_input(raw, Some(OsStr::new(mode)));
+        assert_eq!(decode("utf8:ignore").as_deref(), Some("a�b"));
+        assert_eq!(decode("utf8:replace").as_deref(), Some("a��b�"));
+        assert_eq!(decode("utf8:strict").as_deref(), Some(""));
+        assert!(decode("utf8:surrogateescape").is_none());
+        assert!(StatuslineProcess::decode_input(raw, None).is_none());
+    }
 
     #[test]
     fn normalizes_ordinary_home_aliases_only() {

@@ -29,9 +29,9 @@ class ExplicitEncodingTests(unittest.TestCase):
 
     def test_invalid_bytes_depend_on_the_python_error_policy(self):
         for script in ("agy_statusline.py", "claude_statusline.py"):
-            for policy, expected in (("ignore", b"ab"), ("replace", "a�b".encode())):
+            for policy, expected in (("ignore", "a�b".encode()), ("replace", "a��b�".encode()), ("strict", b"")):
                 result = subprocess.run(
-                    [sys.executable, str(ROOT / "scripts" / script)], input=b'{"model": "a\xffb"}',
+                    [sys.executable, str(ROOT / "scripts" / script)], input=b'{"model":"a\xef\xbf\xbd\xe2\x82b\xff"}',
                     env={"NO_COLOR": "1", "PYTHONIOENCODING": "utf8:" + policy},
                     capture_output=True, timeout=10, check=True,
                 )

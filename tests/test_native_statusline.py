@@ -49,6 +49,14 @@ class NativeStatuslineTests(unittest.TestCase):
         self.assertEqual((0, self.expected(text, color), b""),
                          (actual.returncode, actual.stdout, actual.stderr), text)
 
+    def test_local_invalid_utf8_profiles_without_python(self):
+        raw = b'{"model":"a\xef\xbf\xbd\xe2\x82b\xff"}'
+        for alias in ("claude-statusline", "agy-statusline"):
+            for mode in ("ignore", "replace", "strict"):
+                actual = self.cli(raw, alias=alias, path=self.empty, PYTHONIOENCODING="utf8:" + mode)
+                expected = b"" if mode == "strict" else self.expected(raw.decode(errors=mode))
+                self.assertEqual((0, expected, b""), (actual.returncode, actual.stdout, actual.stderr))
+
     def test_both_aliases_run_without_python_and_share_output(self):
         payload = b'{"model":"Example","rate_limits":{"session":{"percent":65}}}'
         for alias in ("claude-statusline", "agy-statusline"):
