@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 import json
+import os
 from typing import Any
 
 from figma_native_probe import request as _probe, request_text_rows
@@ -57,9 +58,54 @@ def _summarize_layout_metrics_reference(nodes: list[dict[str, Any]]) -> dict[str
     return result
 
 
+_LAYOUT_FIELDS = (
+    "layoutMode", "layoutWrap", "primaryAxisAlignItems", "counterAxisAlignItems", "counterAxisAlignContent",
+    "primaryAxisSizingMode", "counterAxisSizingMode", "layoutPositioning", "layoutAlign", "layoutGrow",
+    "layoutSizingHorizontal", "layoutSizingVertical", "itemSpacing", "counterAxisSpacing", "paddingTop",
+    "paddingRight", "paddingBottom", "paddingLeft", "cornerRadius", "rectangleCornerRadii", "minWidth",
+    "maxWidth", "minHeight", "maxHeight", "constraints", "clipsContent", "overflowDirection", "opacity",
+    "blendMode", "isMask", "maskType", "rotation", "relativeTransform", "size", "strokeWeight",
+    "strokeAlign", "individualStrokeWeights", "strokeDashes", "visible",
+)
+_LAYOUT_INPUT = frozenset((*_LAYOUT_FIELDS, "id", "name", "type", "absoluteBoundingBox",
+                           "absoluteRenderBounds", "componentId", "componentProperties",
+                           "background", "backgroundColor", "fills", "strokes"))
+
+
+def _layout_documents(documents):
+    if os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(documents) is not list:
+        return documents
+    remaining = 32000
+
+    def project(nodes, depth):
+        nonlocal remaining
+        remaining -= len(nodes)
+        if depth > 24 or remaining < 0:
+            raise ValueError
+        rows = []
+        for node in nodes:
+            if type(node) is not dict:
+                rows.append(node)
+                continue
+            remaining -= len(node)
+            if remaining < 0:
+                raise ValueError
+            row = {k: v for k, v in node.items() if k in _LAYOUT_INPUT}
+            if "children" in node:
+                children = node["children"]
+                row["children"] = project(children, depth + 1) if type(children) is list else children
+            rows.append(row)
+        return rows
+
+    try:
+        return project(documents, 0)
+    except (ValueError, RecursionError):
+        return documents
+
+
 def _summarize_layout_nodes(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if type(documents) is list and documents:
-        receipt = _probe("figma-layout-nodes", documents, __file__)
+        receipt = _probe("figma-layout-nodes", _layout_documents(documents), __file__)
         if type(receipt) is dict and set(receipt) == {"layout_nodes_json"} and type(receipt["layout_nodes_json"]) is str:
             try:
                 entries = json.loads(receipt["layout_nodes_json"])
@@ -105,7 +151,7 @@ def _metric_rows(encoded, rendered_count):
 
 
 def _layout_snapshot(documents, with_paths=True, with_metrics=True):
-    request = {"documents": documents}
+    request = {"documents": _layout_documents(documents)}
     keys = {"layout_nodes_json", "inventory_json"}
     if with_paths:
         request["sourcePaths"] = True
@@ -224,16 +270,7 @@ def _layout_node_entry(
     render_bounds = _rounded_mapping(node.get("absoluteRenderBounds"))
     if render_bounds:
         entry["absoluteRenderBounds"] = render_bounds
-    fields = (
-        "layoutMode", "layoutWrap", "primaryAxisAlignItems", "counterAxisAlignItems", "counterAxisAlignContent",
-        "primaryAxisSizingMode", "counterAxisSizingMode", "layoutPositioning", "layoutAlign", "layoutGrow",
-        "layoutSizingHorizontal", "layoutSizingVertical", "itemSpacing", "counterAxisSpacing", "paddingTop",
-        "paddingRight", "paddingBottom", "paddingLeft", "cornerRadius", "rectangleCornerRadii", "minWidth",
-        "maxWidth", "minHeight", "maxHeight", "constraints", "clipsContent", "overflowDirection", "opacity",
-        "blendMode", "isMask", "maskType", "rotation", "relativeTransform", "size", "strokeWeight",
-        "strokeAlign", "individualStrokeWeights", "strokeDashes", "visible",
-    )
-    for field in fields:
+    for field in _LAYOUT_FIELDS:
         if field in node:
             entry[field] = _round_layout_value(node[field])
     component_id = node.get("componentId")
