@@ -496,6 +496,27 @@ def render(results: list[dict]) -> str:
 
 
 def _cli_output(results: list[dict]) -> tuple[str, str, int]:
+    if (1024 < len(results) <= 4096 and NativeProbe.available()
+            and all(type(row.get("reason")) is str for row in results)):
+        # Large reports keep the table and disclosure text local.
+        signals = [[row.get("verdict") == "fail", row.get("basis") == "unverified",
+                    row.get("basis") == "unchecked", "observer failed:" in row["reason"]]
+                   for row in results]
+        plan = NativeProbe.request("--completion-probe", "page-verify-output", {
+            "mode": "cli_plan", "rows": signals,
+        })
+        if type(plan) is dict and set(plan) == {"indices", "failed"}:
+            indices = plan["indices"]
+            if (type(plan["failed"]) is bool and type(indices) is list
+                    and len(indices) == sum(fail and unknown for fail, unknown, _, _ in signals)
+                    and all(type(i) is int and 0 <= i < len(results)
+                            and signals[i][0] and signals[i][1] for i in indices)
+                    and all(a < b for a, b in zip(indices, indices[1:]))
+                    and (plan["failed"] or (len(indices) < len(results) and not any(
+                        fail and not skipped and (not unknown or observer)
+                        for fail, unknown, skipped, observer in signals)))):
+                summary = _format_unverified_items([results[i] for i in indices])
+                return render(results), summary, int(plan["failed"])
     if 0 < len(results) <= 1024 and NativeProbe.available():
         rows = [{k: row[k] for k in ("id", "claim", "verdict", "basis", "reason") if k in row}
                 for row in results]

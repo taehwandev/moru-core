@@ -13,6 +13,29 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         ("floor", 3) => floor_round(payload),
         ("skipped", 5) => skipped(payload),
         ("finalized", 4) => finalized(payload),
+        ("cli_plan", 2) => {
+            let rows = payload.get("rows")?.as_array()?;
+            if !(1..=4096).contains(&rows.len()) {
+                return None;
+            }
+            let mut indices = Vec::new();
+            let mut blocked = false;
+            for (index, row) in rows.iter().enumerate() {
+                let [fail, unverified, unchecked, observer]: [bool; 4] =
+                    serde_json::from_value(row.clone()).ok()?;
+                if unverified && unchecked {
+                    return None;
+                }
+                if fail && unverified {
+                    indices.push(index);
+                    blocked |= observer;
+                } else if fail && !unchecked {
+                    blocked = true;
+                }
+            }
+            let failed = blocked || indices.len() == rows.len();
+            Some(json!({"indices":indices, "failed":failed}))
+        }
         ("round" | "cli" | "retry" | "final", 2) => {
             let rows = payload.get("rows")?.as_array()?;
             if rows.is_empty() || rows.len() > 1024 {
@@ -222,6 +245,31 @@ mod finalized_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_cli_preserves_observer_and_unchecked_precedence() {
+        let plan = |rows: Value| probe(&json!({"mode":"cli_plan","rows":rows}));
+        let unknown = json!([true, true, false, false]);
+        let skipped = json!([true, false, true, true]);
+        assert_eq!(
+            plan(json!([skipped, unknown])),
+            Some(json!({"indices":[1],"failed":false}))
+        );
+        assert_eq!(plan(json!([unknown])).unwrap()["failed"], true);
+        for row in [
+            json!([true, true, false, true]),
+            json!([true, false, false, false]),
+        ] {
+            assert_eq!(plan(json!([skipped, row])).unwrap()["failed"], true);
+        }
+        for row in [
+            json!([true, true, true, false]),
+            json!([0, false, false, false]),
+        ] {
+            assert!(plan(json!([row])).is_none());
+        }
+        assert!(plan(json!(vec![unknown; 4097])).is_none());
+    }
 
     fn round(rows: Value) -> Option<Value> {
         probe(&json!({"mode":"round", "rows":rows}))

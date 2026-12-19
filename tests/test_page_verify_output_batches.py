@@ -143,6 +143,26 @@ class PageOutputBatchTests(unittest.TestCase):
                         "invisible_blockers": [], "probed": False,
                     })
 
+    def test_large_cli_keeps_private_text_local_and_recovers_from_bad_indices(self):
+        passing = {"id": "ok", "verdict": "pass", "reason": "private"}
+        for reason, failed in (("missing", False), ("observer failed: timeout", True)):
+            rows = [passing] * 1024 + [dict(self.rows[0], reason=reason)]
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify._cli_output(rows)
+            self.assertEqual(expected[2], int(failed))
+            valid = {"indices": [1024], "failed": failed}
+            with patch.object(verify.NativeProbe, "request", return_value=valid) as send:
+                self.assertEqual(verify._cli_output(rows), expected)
+                send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                    "mode": "cli_plan", "rows": [[False] * 4] * 1024 + [[True, True, False, failed]],
+                })
+            for bad in (None, dict(valid, indices=[]), dict(valid, indices=[0]), dict(valid, failed=False),
+                        dict(valid, indices=[True]), dict(valid, indices=[1025]),
+                        dict(valid, indices=[1024, 1024]), dict(valid, failed=int(failed))):
+                with patch.object(verify.NativeProbe, "request",
+                                  side_effect=lambda _, op, data: bad if data.get("mode") == "cli_plan" else None):
+                    self.assertEqual(verify._cli_output(rows), expected)
+
     def test_cli_table_disclosure_and_exit_share_one_probe(self):
         with patch.object(verify.NativeProbe, "available", return_value=False):
             expected = (verify.render(self.rows), verify.reported_unverified_text(self.rows), 1)
