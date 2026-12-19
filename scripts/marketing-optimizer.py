@@ -206,9 +206,12 @@ def _validate_copy_batch(variants, allowed_numbers):
         return [validate_copy_variant(variant, allowed_numbers) for variant in variants]
 
     evidence = [_copy_variant_evidence(variant) for variant in variants]
-    claims = [[number.replace(",", "") for number in numbers] for _, numbers in evidence]
+    claims = [numbers for _, numbers in evidence]
     rejected = None
-    if any(claims) and all(len(row) <= 64 and all(map(_is_bounded_number, row)) for row in claims):
+    # Only ASCII numeric tokens from the extraction regex cross the boundary.
+    if any(claims) and all(
+        len(row) <= 64 and all(n.isascii() and len(n) <= 32 for n in row) for row in claims
+    ):
         reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", {
             "claims": claims, "verified": list(allowed_numbers),
         })
@@ -223,7 +226,7 @@ def _validate_copy_batch(variants, allowed_numbers):
                 rejected = rows
     if rejected is None:
         allowed = set(allowed_numbers)
-        rejected = [[i for i, number in enumerate(row) if number not in allowed] for row in claims]
+        rejected = [[i for i, number in enumerate(row) if number.replace(",", "") not in allowed] for row in claims]
 
     results = []
     for variant, (issues, numbers), indices in zip(variants, evidence, rejected):
