@@ -38,7 +38,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from claude_transcript_overhead import measure_session, new_shared_counters, parse_timestamp  # noqa: E402
-from support.native_overhead_report import NativeOverheadReport, native_report_leaders  # noqa: E402
+from support.native_overhead_report import NativeOverheadReport, native_report_leaders, render_report_pair  # noqa: E402
 
 NUMERIC = (
     "assistant_turns", "user_prompts", "tool_calls", "lifecycle_total", "policy_notes",
@@ -264,7 +264,8 @@ def _native_stdout(argv: list[str]) -> int | None:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     report = build_report(args, dt.datetime.now(dt.timezone.utc))
-    text = NativeOverheadReport.render(report, "json")
+    pair = render_report_pair(report) if args.md else None
+    text = pair[0] if pair else NativeOverheadReport.render(report, "json")
     if text is None:
         text = json.dumps(report, indent=2, ensure_ascii=False)
     if args.out:
@@ -272,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(text)
     if args.md:
-        Path(args.md).write_text(render_markdown(report), encoding="utf-8")
+        Path(args.md).write_text(pair[1] if pair else render_markdown(report), encoding="utf-8")
     return 0
 
 

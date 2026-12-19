@@ -52,6 +52,24 @@ class OverheadReportTests(unittest.TestCase):
         ])
         return build_report(args, NOW)
 
+    def test_dual_output_uses_one_request_and_rejects_partial_pairs(self):
+        from moru_overhead_report import main
+
+        report = self._report()
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = {"json": json.dumps(report, indent=2, ensure_ascii=False),
+                        "markdown": render_markdown(report)}
+        out, md = self.base / "report.json", self.base / "report.md"
+        for reply in (expected, {"json": "wrong", "markdown": False}, None):
+            with (patch("moru_overhead_report.build_report", return_value=report),
+                  patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=[reply, None, None]) as probe):
+                self.assertEqual(0, main(["--out", str(out), "--md", str(md)]))
+                self.assertEqual(1 if reply is expected else 3, probe.call_count)
+                self.assertEqual("json-markdown", probe.call_args_list[0].args[2]["format"])
+                self.assertEqual(expected["json"] + "\n", out.read_text(encoding="utf-8"))
+                self.assertEqual(expected["markdown"], md.read_text(encoding="utf-8"))
+
     def test_batched_leaders_preserve_ties_and_decline_invalid_counts(self):
         with patch.object(NativeProbe, "request", return_value=None):
             empty = aggregate([])

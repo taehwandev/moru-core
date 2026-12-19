@@ -164,3 +164,26 @@ fn evidence_handoff_keeps_ranked_fields_and_only_linked_bodies() {
     input["limits"]["previous"] = json!(0);
     assert!(MemoryContext::evaluate(&input).is_none());
 }
+
+#[test]
+fn predecessor_transport_counts_scalars_and_keeps_exact_boundary() {
+    let old = row("old", "한😀e\u{301}");
+    let mut current = row("new", "current");
+    current["source_files"] = json!([{"path":"a","blob":"b"}]);
+    current["replaces"] = json!("old");
+    let mut input = payload(json!([old, current]));
+    input["render"] = json!(true);
+    input["evidence"] = json!(true);
+    for (limit, expected) in [
+        (1, "…"),
+        (3, "한😀…"),
+        (4, "한😀e\u{301}"),
+        (5, "한😀e\u{301}"),
+    ] {
+        input["limits"]["previous"] = json!(limit);
+        let packet = MemoryContext::evaluate(&input).unwrap();
+        assert_eq!(packet["previous"]["old"], expected);
+    }
+    assert!(MemoryContext::previous_body(&old, 0).is_none());
+    assert!(MemoryContext::previous_body(&json!({"body":false}), 2).is_none());
+}

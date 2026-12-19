@@ -25,8 +25,8 @@ def _json_tree(value, depth=0):
     return False
 
 
-def _format_report(report, style):
-    if style not in ("json", "markdown") or not NativeProbe.available() or not _json_tree(report):
+def _format_response(report, style):
+    if not NativeProbe.available() or not _json_tree(report):
         return None
     try:
         # Keep the strict transport envelope unchanged. The lossless native
@@ -34,7 +34,21 @@ def _format_report(report, style):
         raw = json.dumps(report, ensure_ascii=True, allow_nan=True)
     except (ValueError, TypeError, OverflowError):
         return None
-    value = NativeProbe.request("--overhead-probe", "format", {"report_json": raw, "format": style})
+    return NativeProbe.request("--overhead-probe", "format", {"report_json": raw, "format": style})
+
+
+def render_report_pair(report):
+    value = _format_response(report, "json-markdown")
+    if (type(value) is dict and set(value) == {"json", "markdown"}
+            and all(type(text) is str for text in value.values())):
+        return value["json"], value["markdown"]
+    return None
+
+
+def _format_report(report, style):
+    if style not in ("json", "markdown"):
+        return None
+    value = _format_response(report, style)
     return (value["text"] if type(value) is dict and set(value) == {"text"}
             and type(value["text"]) is str else None)
 
