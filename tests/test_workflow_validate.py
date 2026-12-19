@@ -140,7 +140,8 @@ class DocValidationTransportTests(unittest.TestCase):
         for doc in list(docs)[:-1]:
             workflow_validate._remember_references(saved, [ROOT / doc], {0: text}, [row])
         self.assertEqual(len(saved), 15)
-        for invalid in (dict(row, inline=["guide.md"]), dict(row, links=[]), dict(row, links=["n.md"])):
+        for invalid in (dict(row, inline=["guide.md"]), dict(row, links=[]), dict(row, links=["n.md"]),
+                        dict(row, inline=["guide.md", "other.md"])):
             self.assertFalse(workflow_validate._references_match(text, invalid))
         with patch.object(workflow_validate.NativeProbe, "request", return_value=None) as probe:
             found, _ = _probe_raw_document_refs(docs, {"area/nodes/short.md"}, saved)

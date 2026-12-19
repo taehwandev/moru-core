@@ -16,12 +16,22 @@ pub(crate) fn extract(input: &Value) -> Option<Value> {
     if input.get("paths").is_some() || input.get("local_targets").is_some() {
         return targets::graph_rows(input);
     }
+    if input.as_object()?.len() != 1 {
+        return None;
+    }
+    let mut result = json!({});
+    result["rows"] = text_rows(input)?;
+    Some(result)
+}
+
+// Both callers check the envelope before borrowing the text array.
+fn text_rows(input: &Value) -> Option<Value> {
     let (texts, limit) = if let Some(values) = input.get("long_texts") {
         (values.as_array()?, 65_536)
     } else {
         (input.get("texts")?.as_array()?, 8192)
     };
-    if input.as_object()?.len() != 1 || texts.len() > 16 {
+    if texts.len() > 16 {
         return None;
     }
     let rows = texts
@@ -34,7 +44,7 @@ pub(crate) fn extract(input: &Value) -> Option<Value> {
             Some(row(text, false))
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(json!({"rows": rows}))
+    Some(Value::Array(rows))
 }
 
 fn row(text: &str, graph: bool) -> Value {

@@ -32,7 +32,7 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
         next = index + 1;
     }
     let anatomy = node_anatomy_batch::validate(&json!({"nodes":selected}))?;
-    let mut refs = super::extract(&json!({(field):texts}))?;
+    let refs = super::text_rows(input)?;
     let mut nodes = Vec::new();
     for (text, facts) in selected.iter().zip(anatomy["rows"].as_array()?) {
         // Anatomy admits only ASCII nodes, so the Python body offset is a byte offset too.
@@ -44,7 +44,7 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
         nodes.push(json!([start, facts[1], literals]));
     }
     let mut result = json!({});
-    result["rows"] = refs["rows"].take();
+    result["rows"] = refs;
     result["nodes"] = Value::Array(nodes);
     Some(result)
 }
@@ -76,6 +76,14 @@ mod tests {
         let declined = probe(0);
         assert!(declined.get("nodes").is_none());
         assert_eq!(declined["references"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn unselected_text_still_obeys_the_reference_limits() {
+        let valid = batch(json!(["node", "한".repeat(8192)]), json!([0])).unwrap();
+        assert_eq!(valid["rows"].as_array().unwrap().len(), 2);
+        assert!(batch(json!(["node", "한".repeat(8193)]), json!([0])).is_none());
+        assert!(batch(json!(["node", false]), json!([0])).is_none());
     }
 
     #[test]
