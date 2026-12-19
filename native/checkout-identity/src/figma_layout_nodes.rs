@@ -108,7 +108,7 @@ fn entry(
         }
     }
     if let Some(c) = node["componentId"].as_str().filter(|s| !s.is_empty()) {
-        out.insert("componentId".into(), Value::String(Target::normalize(c)?));
+        out.insert("componentId".into(), Value::String(Target::offline_id(c)?));
     }
     if let Some(props) = node["componentProperties"].as_object() {
         let mut flat = Object::new();
@@ -175,7 +175,7 @@ impl Layout {
             return None;
         }
         let raw = node.get("id").map(PythonJson::string).unwrap_or_default();
-        let id = Target::normalize(&raw)?;
+        let id = Target::offline_id(&raw)?;
         let hidden = matches!(node["visible"], Value::Bool(false));
         let transparent = match &node["opacity"] {
             Value::Number(n) => n.as_float()? <= 0.0,

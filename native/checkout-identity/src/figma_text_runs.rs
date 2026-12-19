@@ -60,7 +60,10 @@ impl Runs<'_> {
             .map(PythonJson::string)
             .unwrap_or_default();
         let mut row = Object::new();
-        row.insert("nodeId".into(), Value::String(Target::normalize(&node_id)?));
+        row.insert(
+            "nodeId".into(),
+            Value::String(Target::offline_id(&node_id)?),
+        );
         row.insert(
             "nodeName".into(),
             self.node

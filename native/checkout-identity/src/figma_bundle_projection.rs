@@ -174,7 +174,7 @@ fn summary_index(data: &Value) -> Option<Vec<Value>> {
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
     for (position, id) in ids.as_array()?.iter().enumerate() {
-        let key = Target::normalize(id.as_str()?)?;
+        let key = Target::offline_id(id.as_str()?)?;
         if !key.is_empty() && seen.insert(key.clone()) {
             let visible = Value::Bool(rendered.contains(key.as_str()));
             rows.push(Value::Array(vec![
@@ -193,6 +193,9 @@ fn summary_index_preserves_first_id() {
         compute(r#"["summary-index",[["1-2","","1:2","3:4"],["1:2"]]]"#).as_deref(),
         Some(r#"[[0,"1:2",true],[3,"3:4",false]]"#)
     );
+    let ids = r#"["summary-index",[["I١-２","I١:２"],["I١:２"]]]"#;
+    let rows: serde_json::Value = serde_json::from_str(&compute(ids).unwrap()).unwrap();
+    assert_eq!(rows, serde_json::json!([[0, "I١:２", true]]));
     assert!(compute(r#"["summary-index",[[null],[]]]"#).is_none());
 }
 
@@ -204,7 +207,7 @@ fn node_indices(data: &Value, filter_visible: bool) -> Option<Vec<Value>> {
     let mut seen = HashSet::new();
     let mut selected = Vec::new();
     for (position, id) in ids.as_array()?.iter().enumerate() {
-        let node = Target::normalize(id.as_str()?)?;
+        let node = Target::offline_id(id.as_str()?)?;
         let include = if filter_visible {
             visible.contains(node.as_str())
         } else {

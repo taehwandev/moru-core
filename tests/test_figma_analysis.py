@@ -140,6 +140,24 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         self.section = {"id": "1:1", "name": "Flow", "type": "SECTION", "children": [self.frame]}
         self.documents = {"1:1": self.section, "2:1": self.frame}
 
+    def test_unicode_layout_overlap_and_text_run_ids(self):
+        import figma_layout_analysis as layout
+        from figma_summary import _layout_sources
+        from figma_visibility_analysis import _build_inventory_reference
+
+        child = {"id": "I١-２", "name": "본문", "type": "TEXT", "characters": "가",
+                 "characterStyleOverrides": [1], "styleOverrideTable": {"1": {}}}
+        docs = [{"id": "３-４", "children": [child]}, {"id": "I١:２", "visible": False}]
+        rows = layout._summarize_layout_nodes_reference(docs)
+        self.assertEqual([row["id"] for row in rows], ["３:４", "I١:２"])
+        self.assertFalse(rows[1]["effectiveVisible"])
+        self.assertEqual(rows[1]["parentId"], "３:４")
+        rendered = set(_build_inventory_reference(rows)["renderedNodeIds"])
+        selected, names = _layout_sources(docs, [[0], [0, 0]], rows, rendered)
+        self.assertEqual(selected, [docs[0]])
+        run = layout._summarize_text_runs_reference([child])[0]
+        self.assertEqual(names[run["nodeId"]], "본문")
+
     def test_layout_source_paths_reuse_original_nodes_and_skip_summary_index(self):
         import figma_layout_analysis as layout
         from figma_summary import _layout_sources, _summary_index
