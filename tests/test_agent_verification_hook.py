@@ -52,6 +52,27 @@ def tearDownModule():
     _FIXTURE.cleanup()
 
 
+class UnittestEventProjectionTests(unittest.TestCase):
+    def test_counts_and_selector_labels_bind_to_events_before_id_truncation(self):
+        import agent_unittest_result as runner
+        expected = dict(successful=True, passed_count=1, skip_events=3, ids_complete=False,
+                        passed_ids=[], failed_ids=[], passed_selectors=["case"], failed_selectors=[])
+        for changes in ({}, {"successful": False}, {"passed_count": True}, {"skip_events": 0},
+                        {"passed_ids": ["case.wrong"]}, {"passed_selectors": []},
+                        {"failed_selectors": ["elsewhere"]}, {"ids_complete": True}):
+            with patch.object(runner, "_report_command", return_value=["local"]):
+                result = runner._ProofResult(io.StringIO(), False, 0, selected_names=["case"])
+            result.testsRun = result.passed_count = 1
+            result.skipped = [("subtest", "reason")] * 3
+            result.events = [(True, "case." + "문" * 200)]
+            reply = subprocess.CompletedProcess([], 0, json.dumps({**expected, **changes}), "")
+            with patch.object(runner.subprocess, "run", return_value=reply) as invoke:
+                self.assertEqual(expected, runner._receipt_evidence(result))
+                invoke.assert_called_once()
+                self.assertEqual(3, json.loads(invoke.call_args.kwargs["input"])["skip_events"])
+                self.assertEqual(bool(changes), result.events is None)
+
+
 class VerificationHookTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

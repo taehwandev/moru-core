@@ -46,6 +46,7 @@ fn report(input: &[u8]) -> Option<Value> {
         .collect::<Option<Vec<_>>>()?;
     let mut ids = [Vec::new(), Vec::new()];
     let mut observed = [BTreeSet::new(), BTreeSet::new()];
+    let mut passed_count = 0usize;
     let mut bytes = 0;
     let mut complete = true;
     for event in data["events"].as_array()? {
@@ -53,6 +54,9 @@ fn report(input: &[u8]) -> Option<Value> {
             return None;
         };
         let index = usize::from(!passed.as_bool()?);
+        if index == 0 {
+            passed_count += 1;
+        }
         let id = id.as_str()?;
         for &selector in &selectors {
             if id == selector
@@ -70,12 +74,34 @@ fn report(input: &[u8]) -> Option<Value> {
             ids[index].push(id);
         }
     }
-    Some(json!({
+    let mut output = json!({
         "successful": successful,
         "passed_ids": ids[0],
         "failed_ids": ids[1],
         "passed_selectors": observed[0],
         "failed_selectors": observed[1],
         "ids_complete": complete,
-    }))
+    });
+    if let Some(skips) = data.get("skip_events") {
+        output["passed_count"] = json!(passed_count);
+        output["skip_events"] = json!(skips.as_u64()?);
+    }
+    Some(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_precede_id_limits_and_include_subtest_skips() {
+        let data = json!({"tests_run":1,"successful":true,"skipped_methods":0,
+            "expected_failures":0,"skip_events":3,"selectors":["case"],
+            "events":[[true,format!("case.{}", "문".repeat(200))]]});
+        let output = report(&serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(output["passed_count"], 1);
+        assert_eq!(output["skip_events"], 3);
+        assert_eq!(output["passed_ids"], json!([]));
+        assert_eq!(output["passed_selectors"], json!(["case"]));
+    }
 }

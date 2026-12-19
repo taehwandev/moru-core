@@ -110,11 +110,44 @@ def _without_moru_scripts(entries: list[str]) -> list[str]:
     return [entry for entry in entries if Path(entry or ".").resolve() not in own]
 
 
+def _bound_report(report, result):
+    if type(report) is not dict or set(report) != {
+        "successful", "passed_ids", "failed_ids", "passed_selectors",
+        "failed_selectors", "ids_complete", "passed_count", "skip_events",
+    }:
+        return False
+    executed = result.testsRun - result.skipped_methods - len(result.expectedFailures)
+    if (report["successful"] is not (result.wasSuccessful() and executed > 0)
+            or type(report["passed_count"]) is not int or report["passed_count"] != result.passed_count
+            or type(report["skip_events"]) is not int or report["skip_events"] != len(result.skipped)):
+        return False
+    selected = set(result.selected_names)
+    ids, labels = ([], []), (set(), set())
+    size, complete = 0, True
+    for passed, value in result.events:
+        index = 0 if passed else 1
+        if selected:
+            if value in selected:
+                labels[index].add(value)
+            labels[index].update(value[:i] for i, char in enumerate(value)
+                                 if char == "." and value[:i] in selected)
+        length = len(value.encode("utf-8"))
+        if length > 512 or size + length > 65536 or len(ids[index]) >= 1024:
+            complete = False
+        else:
+            ids[index].append(value)
+            size += length
+    return (report["ids_complete"] is complete
+            and all(report[prefix + "_ids"] == ids[i]
+                    and report[prefix + "_selectors"] == sorted(labels[i])
+                    for i, prefix in enumerate(("passed", "failed"))))
+
+
 def _receipt_evidence(result):
     if result.events is not None:
         request = json.dumps({
             "tests_run": result.testsRun, "successful": result.wasSuccessful(),
-            "skipped_methods": result.skipped_methods,
+            "skipped_methods": result.skipped_methods, "skip_events": len(result.skipped),
             "expected_failures": len(result.expectedFailures),
             "selectors": result.selected_names, "events": result.events,
         }).encode("ascii")
@@ -126,10 +159,7 @@ def _receipt_evidence(result):
                 )
                 if run.returncode == 0 and not run.stderr:
                     report = json.loads(run.stdout)
-                    if isinstance(report, dict) and set(report) == {
-                        "successful", "passed_ids", "failed_ids", "passed_selectors",
-                        "failed_selectors", "ids_complete",
-                    }:
+                    if _bound_report(report, result):
                         return report
             except (OSError, ValueError, RecursionError, subprocess.TimeoutExpired):
                 pass
@@ -139,7 +169,8 @@ def _receipt_evidence(result):
             "passed_ids": result.passed_ids, "failed_ids": result.failed_ids,
             "passed_selectors": sorted(result.passed_selectors),
             "failed_selectors": sorted(result.failed_selectors),
-            "ids_complete": result.ids_complete}
+            "ids_complete": result.ids_complete, "passed_count": result.passed_count,
+            "skip_events": len(result.skipped)}
 
 
 def main() -> int:
@@ -162,8 +193,7 @@ def main() -> int:
         _ProofResult(*a, selected_names=selected, **kw)).run(suite)
     report = _receipt_evidence(result)
     Path(receipt).write_text(
-        json.dumps({"tests_run": result.testsRun, **report,
-                    "passed_count": result.passed_count, "skip_events": len(result.skipped)}),
+        json.dumps({"tests_run": result.testsRun, **report}),
         encoding="utf-8",
     )
     return 0 if result.wasSuccessful() else 1
