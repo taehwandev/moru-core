@@ -525,6 +525,21 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod.validate_copy_variant(v, []), self.mod._local_copy_variant(v, []))
             send.assert_not_called()
 
+    def test_set_ledger_and_incomplete_native_reports(self):
+        variant = {"headline": "1,234 ٤٢ 42 42", "cta": ""}
+        for ledger in ({"1234", "٤٢", 42, "private"}, frozenset({"1234", "٤٢"})):
+            expected = self.mod._local_copy_variant(variant, ledger)
+            with patch.object(self.mod.NativeProbe, "request") as probe:
+                for mask, positions in ((2, [2, 3]), (0, [2, 3]), (2, []), (2, [2]), (2, [0, 2, 3])):
+                    probe.return_value = {"issues": [mask], "rejected": [positions]}
+                    self.assertEqual(self.mod.validate_copy_variant(variant, ledger), expected)
+                self.assertEqual(probe.call_count, 5)
+                payload = probe.call_args.args[-1]
+                self.assertEqual(set(payload["verified"]) - {None}, {"1234", "٤٢"})
+                self.assertNotIn("private", str(payload))
+        with patch.object(self.mod.NativeProbe, "request", return_value={"issues": [0]}):
+            self.assertEqual(self.mod.validate_copy_variant({}, [])["issues"], ["missing_headline", "missing_cta"])
+
     def test_mixed_copy_ledger_only_verifies_exact_strings(self):
         variant = {"headline": "42 ٤٢ 1,234 1", "cta": "Try"}
         ledger = [42, "٤٢", "1,234", True, None, 1.0, "private", "5" * 33]

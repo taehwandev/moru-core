@@ -254,7 +254,7 @@ def _validate_copy_batch(variants, allowed_numbers):
     scalars = (str, int, float, bool, type(None))
     if not (
         0 < len(variants) <= 128
-        and type(allowed_numbers) in (list, tuple)
+        and type(allowed_numbers) in (list, tuple, set, frozenset)
         and len(allowed_numbers) <= 4351
         and all(type(number) in scalars for number in allowed_numbers)
         and all(type(variant) is dict and all(
@@ -295,15 +295,20 @@ def _validate_copy_batch(variants, allowed_numbers):
     reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
     keys = {"issues", "rejected"} if count else {"issues"}
     if type(reply) is dict and set(reply) == keys:
+        # An in-range mask or ordered subset alone cannot certify a valid claim.
+        verified = set(ledger) if count else set()
         masks = reply["issues"]
         if type(masks) is list and len(masks) == len(variants) and all(
-            type(mask) is int and 0 <= mask < 1 << len(labels) for mask in masks
+            type(mask) is int and 0 <= mask < 1 << len(labels)
+            and all(bool(mask & (1 << i)) == (value == 0 if i < 2 else value >= 0)
+                    for i, value in enumerate(signal))
+            for mask, signal in zip(masks, signals)
         ):
             rows = reply["rejected"] if count else [[] for _ in variants]
             if type(rows) is list and len(rows) == len(claims) and all(
                 type(row) is list
                 and all(type(index) is int and 0 <= index < len(numbers) for index in row)
-                and row == sorted(set(row))
+                and row == [i for i, token in enumerate(numbers) if token.replace(",", "") not in verified]
                 for row, numbers in zip(rows, claims)
             ):
                 results = []
