@@ -37,8 +37,8 @@ class WorkflowOfflineFileTests(unittest.TestCase):
         import workflow_search as search
 
         root = Path("/fixture")
-        paths = [root / name for name in ("한.md", "skip.md", "a.md")]
-        for order in ([2, 0], [0, 2], [2, False], [2, 2, 0], [1], [9], None):
+        paths = [root / name for name in ("한.md", "skip.md", "a.md", "scripts/a.md", "x/.wikimap/b.md", "../escape.md")]
+        for order in ([2, 0], [0, 2], [2, False], [2, 2, 0], [1], [9], [2, 3, 0], [4], [5], None):
             with patch.object(search, "iter_project_files", return_value=paths), \
                     patch.object(search, "git_ignored", return_value={"skip.md"}), \
                     patch.object(search.NativeProbe, "available", return_value=True), \
@@ -46,6 +46,10 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 self.assertEqual(search._searchable_markdown_paths(root),
                                  [("a.md", paths[2]), ("한.md", paths[0])])
                 self.assertEqual(probe.call_args.args[1], "offline-candidates")
+                payload = probe.call_args.args[2]
+                self.assertNotIn("paths", payload)
+                self.assertIn("scripts/a.md", payload["raw_paths"])
+                self.assertIn("..", payload["pruned"])
 
     def test_ascii_score_transport_and_declined_batch(self):
         import workflow_search as search

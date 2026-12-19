@@ -191,19 +191,24 @@ def _searchable_markdown_paths(root: Path) -> List[tuple[str, Path]]:
         (path.relative_to(root).as_posix(), path)
         for path in iter_project_files(root, "*.md", pruned=_SEARCH_PRUNED_DIRECTORIES)
     ]
-    kept = [(rel, path) for rel, path in candidates if not _is_excluded_search_doc(rel)]
-    ignored = git_ignored(root, [rel for rel, _ in kept])
-    if kept and NativeProbe.available():
+    ignored = git_ignored(root, [rel for rel, _ in candidates])
+    if candidates and NativeProbe.available():
+        # Older probes require "paths" and must decline unfiltered input.
+        pruned = PRUNED_DIRECTORIES | {".wikimap", ".."}
         reply = NativeProbe.request("--workflow-query-probe", "offline-candidates", {
-            "paths": [rel for rel, _ in kept], "ignored": list(ignored),
+            "raw_paths": [rel for rel, _ in candidates], "ignored": list(ignored),
+            "pruned": sorted(pruned),
         })
         order = reply.get("order") if reply is not None else None
         if type(order) is list and all(type(i) is int for i in order):
-            eligible = {i for i, (rel, _) in enumerate(kept) if rel not in ignored}
+            eligible = {i for i, (rel, _) in enumerate(candidates)
+                        if rel and not rel.startswith("scripts/") and rel not in ignored
+                        and pruned.isdisjoint(rel.split("/"))}
             if (len(order) == len(eligible) and set(order) == eligible
-                    and all(kept[a][0] <= kept[b][0] for a, b in zip(order, order[1:]))):
-                return [kept[i] for i in order]
-    return sorted((rel, path) for rel, path in kept if rel not in ignored)
+                    and all(candidates[a][0] <= candidates[b][0] for a, b in zip(order, order[1:]))):
+                return [candidates[i] for i in order]
+    return sorted((rel, path) for rel, path in candidates
+                  if not _is_excluded_search_doc(rel) and rel not in ignored)
 
 
 def _legacy_search_docs(
