@@ -15,75 +15,19 @@ pub(super) fn utc(raw: &str) -> Option<String> {
     if text.is_empty() {
         return Some(String::new());
     }
-    // Expand only the unambiguous short forms accepted by datetime.fromisoformat.
-    // Keep the existing calendar and offset checks for the expanded value.
-    let expanded;
-    let text = match text.as_bytes() {
-        [..] if text.len() == 10 && text.is_ascii() => {
-            expanded = format!("{text}T00:00:00");
-            expanded.as_str()
+    // The shared parser knows the build interpreter's ISO grammar. Reject
+    // noncanonical offset components here as before, without expanding
+    // reduced precision clocks or re-parsing fractional digits.
+    if let Some(time) = text.get(11..) {
+        if let Some(index) = time.find(['+', '-']) {
+            let offset = &time[index + 1..];
+            let whole = offset.split(['.', ',']).next()?;
+            if whole.split(':').skip(1).any(|part| {
+                part.len() != 2 || !part.as_bytes()[0].is_ascii_digit() || part.as_bytes()[0] > b'5'
+            }) {
+                return None;
+            }
         }
-        bytes
-            if bytes.len() >= 13
-                && bytes[..13].is_ascii()
-                && matches!(bytes.get(13), None | Some(b'Z' | b'+' | b'-')) =>
-        {
-            expanded = format!("{}:00:00{}", &text[..13], &text[13..]);
-            expanded.as_str()
-        }
-        bytes
-            if bytes.len() >= 16
-                && bytes[..16].is_ascii()
-                && matches!(bytes.get(16), None | Some(b'Z' | b'+' | b'-')) =>
-        {
-            expanded = format!("{}:00{}", &text[..16], &text[16..]);
-            expanded.as_str()
-        }
-        _ => text,
-    };
-    // Admit only the telemetry clock profile shared by supported Python hosts.
-    // Legacy values outside this grammar retain the reference behavior.
-    let (head, tail) = text.as_bytes().split_at_checked(19)?;
-    if !head
-        .iter()
-        .copied()
-        .enumerate()
-        .all(|(index, byte)| match index {
-            4 | 7 => byte == b'-',
-            10 => matches!(byte, b'T' | b' '),
-            13 | 16 => byte == b':',
-            _ => byte.is_ascii_digit(),
-        })
-        || &head[11..13] >= b"24"
-    {
-        return None;
-    }
-    let suffix = if let Some(fraction) = tail.strip_prefix(b".") {
-        let digits = fraction
-            .iter()
-            .take_while(|byte| byte.is_ascii_digit())
-            .count();
-        // Python 3.9 accepts exactly three or six fractional digits.
-        if !matches!(digits, 3 | 6) {
-            return None;
-        }
-        &fraction[digits..]
-    } else {
-        tail
-    };
-    let suffix = match suffix {
-        [zone @ .., b':', b'0'..=b'5', b'0'..=b'9'] if zone.len() == 6 => zone,
-        _ => suffix,
-    };
-    match suffix {
-        b"" | b"Z" => {}
-        [b'+' | b'-', hour1, hour2, b':', minute1, minute2]
-            if [hour1, hour2, minute1, minute2]
-                .into_iter()
-                .all(u8::is_ascii_digit)
-                && (*hour1 - b'0') * 10 + (*hour2 - b'0') < 24
-                && *minute1 <= b'5' => {}
-        _ => return None,
     }
     let ticks = OverheadStamp::parse(text)??.ticks();
     let date = OverheadStampDate::from_ordinal(ticks.div_euclid(MICROS_PER_DAY))?;
@@ -111,6 +55,23 @@ mod tests {
     use super::utc;
 
     #[test]
+    fn fractional_offsets_and_profile_specific_forms() {
+        assert_eq!(
+            utc("2024-03-01T00:00:00.000001+00:00:01.000002").as_deref(),
+            Some("2024-02-29T23:59:58.999999+00:00")
+        );
+        assert_eq!(
+            utc("2024-03-01T00:00:00.123456789+01:30").as_deref(),
+            (env!("MORU_ISO_GRAMMAR") == "expanded").then_some("2024-02-29T22:30:00.123456+00:00")
+        );
+        assert_eq!(
+            utc("2024-03-01T24:00").as_deref(),
+            (env!("MORU_ISO_MIDNIGHT") == "rollover").then_some("2024-03-02T00:00:00+00:00")
+        );
+        assert!(utc("0001-01-01T00:00:00+01:00").is_none());
+    }
+
+    #[test]
     fn reduced_precision_preserves_calendar_boundaries() {
         for (raw, expected) in [
             ("2024-02-29", "2024-02-29T00:00:00+00:00"),
@@ -124,7 +85,6 @@ mod tests {
         }
         for invalid in [
             "2025-02-29",
-            "2024-03-01T24:00",
             "2024-01-01T12:00+08:60",
             "2024-01-01T25",
             "2024-01-01T12+00:00:60",

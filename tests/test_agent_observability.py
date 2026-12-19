@@ -138,9 +138,26 @@ class EfficiencySnapshotBatchTests(unittest.TestCase):
             ("2024-03-01T00:15+01:00", "2024-02-29T23:15:00+00:00"),
             (" 2024-12-31 23:59Z ", "2024-12-31T23:59:00+00:00"),
             ("2025-02-29", "2025-02-29"),
-            ("2024-03-01T24:00", "2024-03-01T24:00"),
+            ("2024-03-01T00:00:00.000001+00:00:01.000002", "2024-02-29T23:59:58.999999+00:00"),
         ):
             self.assertEqual(expected, _utc_iso(raw))
+
+    def test_timestamp_profile_acceptance_and_overflow(self):
+        from datetime import datetime, timezone
+        from agent_observability import _utc_iso
+
+        for raw in ("2024-03-01T24:00", "2024-03-01T00:00:00.123456789+01:30",
+                    "20240301T000000+0100", "2024-03-01T00.123"):
+            try:
+                stamp = datetime.fromisoformat(raw)
+            except ValueError:
+                expected = raw
+            else:
+                expected = (stamp.astimezone(timezone.utc) if stamp.tzinfo
+                            else stamp.replace(tzinfo=timezone.utc)).isoformat()
+            self.assertEqual(expected, _utc_iso(raw))
+        with self.assertRaises(OverflowError):
+            _utc_iso("0001-01-01T00:00:00+01:00")
 
     def test_unmatched_rows_contribute_only_to_coverage(self):
         from agent_observability import _trend_report_reference
