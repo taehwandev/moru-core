@@ -35,6 +35,10 @@ class StructureRuleConfigTests(unittest.TestCase):
                        for row, denied in zip(rule["rows"], [True, False, True])]
             with patch("agent_structure_rules.matches_one", side_effect=AssertionError):
                 self.assertEqual(expected, failures({"import_results": replies}))
+            for override in ({"blocked": []}, {"blocked": [0]}, {"denied": False},
+                             {"blocked": [], "denied": False}):
+                corrupted = [{**replies[0], **override}, *replies[1:]]
+                self.assertEqual(expected, failures({"import_results": corrupted}))
             self.assertEqual(expected, failures({"import_results": replies[::-1]}))
             self.assertEqual(expected, failures({"import_results": replies[:1]}))
             probe.request.reset_mock()
@@ -66,7 +70,10 @@ class StructureRuleConfigTests(unittest.TestCase):
             with patch("agent_structure_rules.matches_one", side_effect=AssertionError):
                 self.assertEqual(expected, failures({"import_results": rows}))
             self.assertIn("Bad", probe.request.call_args.args[2]["import_rule"]["rows"][0]["candidates"])
-            for ids in ([True], [-1], [2], [1, 0], [1, 1]):
+            rows[0]["denied"] = False
+            self.assertEqual(expected, failures({"import_results": rows}))
+            rows[0]["denied"] = True
+            for ids in ([], [0], [True], [-1], [2], [1, 0], [1, 1]):
                 rows[0]["blocked"] = ids
                 self.assertEqual(expected, failures({"import_results": rows}))
             self.assertEqual(expected, failures({"import_results": []}))

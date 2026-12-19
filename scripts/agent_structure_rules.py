@@ -157,6 +157,26 @@ def check_import_rule(
             )
 
 
+def _bound_rule_matches(row, item, rule):
+    """Check duplicate bans and allowlist decisions against the submitted candidates."""
+    values = row["candidates"]
+    prefixes = set()
+    for candidate in values:
+        value = candidate.strip("/")
+        prefixes.add(value)
+        prefixes.update(value[:i] for i, char in enumerate(value) if char == "/")
+
+    def hit(pattern):
+        if any(token in pattern for token in "*?["):
+            return any(matches_any(value, [pattern]) for value in values)
+        return pattern.strip("/") in prefixes
+
+    if item["blocked"] != [i for i, pattern in enumerate(rule["forbidden"]) if hit(pattern)]:
+        return False
+    local = not rule["external"] or row["spec"].startswith(".") or any(map(hit, rule["prefixes"]))
+    return item["denied"] == (bool(rule["allowed"]) and local and not any(map(hit, rule["allowed"])))
+
+
 def _import_decisions(rows, forbidden, allowed, prefixes, external):
     if rows and NativeProbe.available():
         rule = {
@@ -170,7 +190,7 @@ def _import_decisions(rows, forbidden, allowed, prefixes, external):
             and item.get("candidates") == row["candidates"] and type(item.get("denied")) is bool
             and isinstance(ids := item.get("blocked"), list)
             and all(type(i) is int and 0 <= i < len(forbidden) for i in ids)
-            and ids == sorted(set(ids))
+            and _bound_rule_matches(row, item, rule)
             for row, item in zip(rule["rows"], results)
         ):
             return [(item["blocked"], item["denied"]) for item in results]
