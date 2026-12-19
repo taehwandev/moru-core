@@ -130,7 +130,9 @@ impl OverheadProcess {
                 remaining = remaining.checked_sub(serde_json::to_vec(&row).ok()?.len())?;
                 results.push(row);
             }
-            return Some(json!({"sessions": results}));
+            let mut result = json!({});
+            result["sessions"] = Value::Array(results);
+            return Some(result);
         }
         Self::measure_file(payload.get("path")?.as_str()?, &roots, window)
     }

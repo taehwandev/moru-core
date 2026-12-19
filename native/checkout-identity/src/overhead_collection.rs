@@ -67,8 +67,8 @@ impl OverheadCollection {
             }
             let bytes = OverheadProcess::read_explicit(&path, &metadata)?;
             let text = OverheadProcess::decoded_text(&bytes);
-            let measured = OverheadSession::measure(path.to_str()?, &text, roots, &window)?;
-            result.merge(&measured["shared"])?;
+            let mut measured = OverheadSession::measure(path.to_str()?, &text, roots, &window)?;
+            result.merge(&mut measured["shared"])?;
             if measured["row"]["assistant_turns"].as_i64()? >= args.min_turns {
                 result
                     .sessions
@@ -95,7 +95,7 @@ impl OverheadCollection {
         }
         Some(result)
     }
-    fn merge(&mut self, delta: &Value) -> Option<()> {
+    fn merge(&mut self, delta: &mut Value) -> Option<()> {
         for name in ["notes", "denials"] {
             for (key, value) in delta[name].as_object()? {
                 let count = self.shared[name][key]
@@ -105,14 +105,32 @@ impl OverheadCollection {
                 self.shared[name][key] = json!(count);
             }
         }
-        for (key, values) in delta["hook_latency"].as_object()? {
-            if self.shared["hook_latency"].get(key).is_none() {
-                self.shared["hook_latency"][key] = json!([]);
+        let latency = self.shared["hook_latency"].as_object_mut()?;
+        for (key, values) in delta["hook_latency"].as_object_mut()? {
+            let samples = values.as_array_mut()?;
+            if let Some(previous) = latency.get_mut(key) {
+                previous.as_array_mut()?.append(samples);
+            } else {
+                latency.insert(key.clone(), Value::Array(std::mem::take(samples)));
             }
-            self.shared["hook_latency"][key]
-                .as_array_mut()?
-                .extend_from_slice(values.as_array()?);
         }
         Some(())
     }
+}
+
+#[test]
+fn latency_transfer_preserves_order_and_rejects_malformed_samples() {
+    let mut report = OverheadCollection {
+        sessions: vec![],
+        shared: json!({"notes":{},"denials":{},"hook_latency":{}}),
+    };
+    let mut first = json!({"notes":{"a":1},"denials":{},"hook_latency":{"hook":[2,1]}});
+    report.merge(&mut first).unwrap();
+    assert_eq!(first["hook_latency"]["hook"], json!([]));
+    let mut next = json!({"notes":{"a":2},"denials":{},"hook_latency":{"hook":[3]}});
+    report.merge(&mut next).unwrap();
+    assert_eq!(report.shared["hook_latency"]["hook"], json!([2, 1, 3]));
+    assert_eq!(report.shared["notes"]["a"], 3);
+    next["hook_latency"]["hook"] = Value::Null;
+    assert!(report.merge(&mut next).is_none());
 }

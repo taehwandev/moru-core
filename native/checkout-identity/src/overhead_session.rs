@@ -76,7 +76,10 @@ impl OverheadSession {
         tally.row["moru_core"] = json!(tally.row["cwd"]
             .as_str()
             .is_some_and(|cwd| !cwd.is_empty() && roots.iter().any(|root| cwd.starts_with(root))));
-        Some(json!({"row":tally.row,"shared":tally.shared}))
+        let mut result = json!({});
+        result["row"] = tally.row;
+        result["shared"] = tally.shared;
+        Some(result)
     }
     fn window(value: &Json) -> Option<Option<OverheadStamp>> {
         if value.is_null() {
