@@ -117,19 +117,20 @@ fn read_object(path: &Path, remaining: &mut u64) -> Option<Option<Object>> {
     };
     *remaining = remaining.checked_sub(bytes.len().try_into().ok()?)?;
     let source = std::str::from_utf8(&bytes).ok()?;
-    let source = Text::universal_newlines(source);
+    // CR and LF are both JSON whitespace. No source positions escape this
+    // reader, so parsing the borrowed text preserves syntax classification.
     let invalid = || {
         Some(Some(Map::from_iter([(
             "invalid_json".into(),
             Value::Bool(true),
         )])))
     };
-    match serde_json::from_str::<Value>(&source) {
+    match serde_json::from_str::<Value>(source) {
         Ok(Value::Object(object)) => Some(Some(object)),
         Ok(_) => invalid(),
         Err(_)
             if matches!(
-                PythonJson::parse_with_diagnostic(&source, None, None),
+                PythonJson::parse_with_diagnostic(source, None, None),
                 Err(InputDiagnostic::Syntax(_))
             ) =>
         {
@@ -151,13 +152,19 @@ fn project(source: &Object, keys: &[&str]) -> Option<Object> {
         {
             continue;
         }
-        // Keep Python-specific conversions of compound and floating inputs
-        // on the reference path. Strings and exact integer scalars are safe.
+        // Only resume_generation has Python int() semantics. Preserve the
+        // original float until after registry/session truthiness selection.
+        let numeric_generation = key == "resume_generation"
+            && value.is_f64()
+            && value
+                .as_f64()
+                .is_some_and(|n| n >= i64::MIN as f64 && n < -(i64::MIN as f64));
         if !value.is_null()
             && !value.is_boolean()
             && !value.is_string()
             && value.as_i64().is_none()
             && value.as_u64().is_none()
+            && !numeric_generation
         {
             return None;
         }
@@ -257,6 +264,22 @@ mod tests {
         assert!(exact.reserve_row(&row).is_some());
         assert!(exact.reserve_row(&json!(null)).is_none());
         assert!(ProjectionBudget::new(size - 1).reserve_row(&row).is_none());
+    }
+
+    #[test]
+    fn generation_is_not_truncated_before_source_selection() {
+        let raw = json!({"resume_generation":0.5, "state":0.5,
+            "runtime_session":{"resume_generation":-0.0}});
+        let source = raw.as_object().unwrap();
+        assert_eq!(
+            project(source, &["resume_generation"]).unwrap()["resume_generation"],
+            json!(0.5)
+        );
+        assert!(project(source, &["state"]).is_none());
+        let (fields, _) = project_preflight(source).unwrap();
+        assert_eq!(fields["runtime_session"]["resume_generation"], json!(-0.0));
+        let large = json!({"resume_generation":1e30});
+        assert!(project(large.as_object().unwrap(), &["resume_generation"]).is_none());
     }
 
     #[test]
