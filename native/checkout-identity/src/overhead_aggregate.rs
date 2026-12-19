@@ -148,7 +148,6 @@ impl OverheadAggregate {
         if numbers.is_empty() {
             return Some(Value::Object(summary));
         }
-        numbers.sort_unstable();
         let sum = numbers.iter().sum::<i128>();
         let exact = sum.unsigned_abs() <= (1u128 << 53);
         if !wide && !exact {
@@ -163,12 +162,18 @@ impl OverheadAggregate {
                 Self::integer_ratio(sum, count)
             })?
         };
-        let percentile = |quantile| {
+        let mut percentile = |quantile: f64| {
             let position = (numbers.len() - 1) as f64 * quantile;
             let low = position as usize;
-            let high = (low + 1).min(numbers.len() - 1);
-            let delta = (numbers[high] - numbers[low]) as f64;
-            OverheadStats::rounded(numbers[low] as f64 + delta * (position - low as f64))
+            let fraction = position - low as f64;
+            let (_, pivot, right) = numbers.select_nth_unstable(low);
+            if fraction == 0.0 {
+                return OverheadStats::rounded(*pivot as f64);
+            }
+            // The least value in the upper partition is the next sorted rank.
+            // Subtract in integer space before converting wide token counts.
+            let delta = (*right.iter().min()? - *pivot) as f64;
+            OverheadStats::rounded(*pivot as f64 + delta * fraction)
         };
         summary.insert("median".into(), percentile(0.5)?);
         summary.insert("p90".into(), percentile(0.9)?);
@@ -318,6 +323,31 @@ mod tests {
         let invalid =
             PythonJson::parse(r#"{"sessions":[{"moru_core":1}],"hook_latency":{}}"#).unwrap();
         assert!(OverheadAggregate::analyze(&invalid).is_none());
+    }
+
+    #[test]
+    fn selected_integer_percentiles_match_sorted_interpolation() {
+        for n in 1..=129 {
+            let mut values: Vec<i128> = (0..n).map(|i| (i * 37 % 19) as i128 - 9).collect();
+            if n % 3 == 0 {
+                values[0] = i128::from(i64::MAX);
+                values[1] = i128::from(i64::MIN);
+            }
+            let summary = OverheadAggregate::integer_summary(values.clone(), true).unwrap();
+            values.sort_unstable();
+            for (key, q) in [("median", 0.5), ("p90", 0.9)] {
+                let rank = (n - 1) as f64 * q;
+                let i = rank as usize;
+                let delta = values[(i + 1).min(n - 1)] - values[i];
+                let expected =
+                    OverheadStats::rounded(values[i] as f64 + delta as f64 * (rank - i as f64))
+                        .unwrap();
+                assert_eq!(
+                    PythonJson::string(&summary[key]),
+                    PythonJson::string(&expected)
+                );
+            }
+        }
     }
 
     #[test]
