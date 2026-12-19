@@ -14,7 +14,10 @@ from support.native_probe_transport import NativeProbe
 def _source_groups(pairs, blobs):
     groups, pending, probes = [], set(), 0
     for record, _ in pairs:
-        files = record.get("source_files")
+        files = record.get("source_files", [])
+        if type(files) is list and not files:
+            groups.append(files)
+            continue
         if not NativeMemoryStatus._files(files):
             break
         fresh = {f["path"] for f in files if f["path"] not in blobs} - pending
@@ -32,20 +35,24 @@ def _source_groups(pairs, blobs):
 class NativeMemoryStatus:
     @staticmethod
     def attach_sources(project, pairs, status, trusted):
-        """Batch adjacent CLI results only when two or more probes can be fused."""
+        """Batch up to four CLI rows, retaining the positions of plain records."""
         output, blobs = [], {}
         while len(output) < len(pairs):
             start = len(output)
             groups = _source_groups(pairs[start:start + 4], blobs) if trusted else []
             batch = None
             if len(groups) > 1:
-                batch = NativeMemoryStatus._request(project, groups, blobs)
+                batch = NativeMemoryStatus._request(project, [files for files in groups if files], blobs)
                 # A legacy probe can still handle individual rows.
                 if batch is None:
                     trusted = False
+            evidence_rows = iter(batch) if batch is not None else None
             for offset in range(len(groups) or 1):
                 record, previous = pairs[start + offset]
-                evidence = status(project, record, blobs) if batch is None else batch[offset]
+                if evidence_rows is None:
+                    evidence = status(project, record, blobs)
+                else:
+                    evidence = next(evidence_rows) if groups[offset] else {}
                 output.append({**record, **previous, **evidence})
         return output
 

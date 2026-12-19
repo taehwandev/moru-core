@@ -60,6 +60,20 @@ class RecallSourceBatchTests(unittest.TestCase):
         self.assertEqual({}, packet["blobs"])
         self.assertNotIn("prior", str(packet))
 
+    def test_plain_rows_keep_their_position_without_entering_source_packets(self):
+        self.groups = [[], [self.a], [], [self.b, self.a]]
+        expected = self.run_cli(None, admitted=False)
+        result = self.run_cli({"blobs":self.hashes, "result":[self.unchanged, self.warning]})
+        self.assertEqual(result, expected)
+        self.assertEqual([None,"unchanged",None,"unavailable"], [row.get("source_status") for row in result])
+        self.assertEqual([[1,2]], [packet["sizes"] for packet in self.calls])
+        self.assertEqual([], self.reads)
+        self.assertEqual(expected, self.run_cli({"blobs":self.hashes, "result":[self.warning]}))
+        self.assertEqual(["a","b"], self.reads)
+        self.groups = [[], [self.a], [], [self.a]]
+        self.run_cli(None)
+        self.assertFalse(any("sizes" in packet for packet in self.calls))
+
     def test_decline_and_malformed_replies_retain_reference_path(self):
         expected = self.run_cli(None, admitted=False)
         for bad in (None, {}, {"blobs": self.hashes, "result": [self.unchanged]},
