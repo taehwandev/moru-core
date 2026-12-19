@@ -2,6 +2,7 @@
 //! Allowed: read-only filesystem metadata, DiscoveryFs and JSON.
 //! Forbidden: recursive scans, state reads, Git, and writes.
 //! Callers/tests: completion_process and status trend discovery parity.
+use super::status_trend_run_files::projection_budget::ProjectionBudget;
 use crate::discovery_fs::DiscoveryFs;
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -29,7 +30,7 @@ pub(crate) fn discover(request: &Value) -> Option<Value> {
     children.sort_unstable();
 
     let mut projects = Vec::new();
-    let mut bytes = 0usize;
+    let mut budget = ProjectionBudget::new(MAX_RESULT_BYTES);
     for name in children {
         let child = root.join(name);
         if !metadata(&child)?.is_some_and(|entry| entry.is_dir()) {
@@ -43,14 +44,29 @@ pub(crate) fn discover(request: &Value) -> Option<Value> {
         }
         // Resolve after sorting, preserving distinct aliases of one checkout.
         let resolved = DiscoveryFs::resolve(&child)?;
-        let path = resolved.to_str()?;
-        bytes = bytes.checked_add(serde_json::to_vec(path).ok()?.len() + 1)?;
-        if bytes > MAX_RESULT_BYTES {
-            return None;
-        }
-        projects.push(path.to_owned());
+        let path = Value::String(resolved.into_os_string().into_string().ok()?);
+        budget.reserve_row(&path)?;
+        projects.push(path);
     }
-    Some(json!({"projects": projects}))
+    let mut result = json!({});
+    result["projects"] = Value::Array(projects);
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_aliases_each_consume_the_escaped_path_and_separator() {
+        let path = Value::String("/한글/a\n\"b\\c".into());
+        let cost = serde_json::to_vec(&path).unwrap().len() + 1;
+        let mut budget = ProjectionBudget::new(cost * 2);
+        assert!(budget.reserve_row(&path).is_some());
+        assert!(budget.reserve_row(&path).is_some());
+        assert!(budget.reserve_row(&path).is_none());
+        assert!(ProjectionBudget::new(cost - 1).reserve_row(&path).is_none());
+    }
 }
 
 fn metadata(path: &Path) -> Option<Option<fs::Metadata>> {
