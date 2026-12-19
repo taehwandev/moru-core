@@ -87,6 +87,17 @@ class NamedStyleSummaryTests(unittest.TestCase):
 
 
 class OverlappingDocumentAnalysisTests(unittest.TestCase):
+    def test_integral_geometry_reference_at_signed_limits(self):
+        from figma_util import round_number
+
+        for value, expected in ((2.0**53, 2**53), (-2.0**63, -2**63),
+                                (9.223372036854775e18, 2**63 - 1024),
+                                (2.0**63, 2**63), (-0.0, 0)):
+            self.assertEqual(round_number(value), expected)
+            self.assertIs(type(round_number(value)), int)
+        with self.assertRaises(ValueError):
+            round_number(float("nan"))
+
     def test_screen_projection_rounds_dimensions_without_second_request(self):
         import figma_summary as summary
 

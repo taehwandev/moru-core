@@ -5,7 +5,9 @@ pub(super) fn round_number(value: &Number) -> Option<Number> {
     let Number::Float(value) = value else {
         return Some(value.clone());
     };
-    if !value.is_finite() || value.abs() >= 9_007_199_254_740_992.0 {
+    // Integral binary64 values remain exact as integers within the signed range.
+    // The upper endpoint is exclusive because i64::MAX rounds up to 2^63.
+    if !(i64::MIN as f64..-(i64::MIN as f64)).contains(value) {
         return None;
     }
     let integer = value.round_ties_even();
