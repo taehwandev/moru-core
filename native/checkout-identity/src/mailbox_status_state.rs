@@ -105,7 +105,18 @@ impl MailboxStatusState {
         let fields = packet.as_object()?;
         let id = path.file_stem()?.to_str()?;
         let body = fields.get("body")?.as_str()?;
-        if fields.len() != 9
+        let mut expected = 9;
+        for (key, limit, colon) in [("moru_session_id", 128, false), ("dedupe_key", 160, true)] {
+            if let Some(value) = fields.get(key) {
+                // Only canonical writer output. Whitespace and malformed
+                // metadata defer to Python without consuming the packet.
+                if !Self::identifier(value.as_str()?, limit, colon) {
+                    return None;
+                }
+                expected += 1;
+            }
+        }
+        if fields.len() != expected
             || fields.get("schema_version")?.as_u64()? != 2
             || fields.get("message_id")?.as_str()? != id
             || id.len() != 32
@@ -118,7 +129,10 @@ impl MailboxStatusState {
                 fields.get("sender")?.as_str()?,
                 "antigravity" | "claude" | "codex" | "grok"
             )
-            || !matches!(fields.get("kind")?.as_str()?, "opinion" | "review" | "task")
+            || !matches!(
+                fields.get("kind")?.as_str()?,
+                "opinion" | "review" | "task" | "result"
+            )
             || body
                 .trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
                 .is_empty()
@@ -131,6 +145,13 @@ impl MailboxStatusState {
         (1..=604_800_000_000)
             .contains(&(expires - created))
             .then_some(expires)
+    }
+
+    fn identifier(value: &str, limit: usize, colon: bool) -> bool {
+        (1..=limit).contains(&value.len())
+            && value.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') || (colon && b == b':')
+            })
     }
 
     fn utc_micros(value: &str) -> Option<i64> {
@@ -218,5 +239,21 @@ impl MailboxStatusState {
         }
         paths.sort_unstable();
         Some(paths)
+    }
+}
+
+#[test]
+fn status_metadata_preserves_distinct_identifier_profiles() {
+    assert!(MailboxStatusState::identifier(&"a".repeat(128), 128, false));
+    assert!(!MailboxStatusState::identifier(
+        &"a".repeat(129),
+        128,
+        false
+    ));
+    assert!(MailboxStatusState::identifier(&":".repeat(160), 160, true));
+    assert!(!MailboxStatusState::identifier(&":".repeat(161), 160, true));
+    assert!(!MailboxStatusState::identifier("a:b", 128, false));
+    for invalid in ["", " ", "a/b", "한글"] {
+        assert!(!MailboxStatusState::identifier(invalid, 160, true));
     }
 }

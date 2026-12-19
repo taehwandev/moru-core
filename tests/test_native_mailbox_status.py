@@ -15,7 +15,29 @@ from native_mailbox_support import snapshot
 from native_pretool_support import PROJECT, environment, prepare, result
 
 
+def result_packet(repository):
+    return dict(schema_version=2, message_id="a"*32, repository_id=repository,
+                recipient="claude", sender="codex", kind="result", body="Synthetic fixture",
+                created_at="2000-01-01T00:00:00+00:00", expires_at="2000-01-02T00:00:00+00:00",
+                moru_session_id="session.A-1", dedupe_key="result:1")
+
+
 class MailboxStatusOracleTests(unittest.TestCase):
+    def test_reference_result_metadata_validation(self):
+        from agent_mailbox_reference import _read_reference_packet
+        with tempfile.TemporaryDirectory() as temp:
+            packet = result_packet("synthetic")
+            path = Path(temp) / (packet["message_id"] + ".json")
+            for session, key in [("s"*128, "k"*160), ("a-b.c_1", "result:1")]:
+                valid = dict(packet, moru_session_id=session, dedupe_key=key)
+                path.write_text(json.dumps(valid))
+                self.assertEqual(valid, _read_reference_packet(path, "synthetic", "claude"))
+            for invalid in (dict(moru_session_id="bad:id"), dict(dedupe_key="a"*161),
+                            dict(moru_session_id="a"*129), dict(dedupe_key=False), dict(extra="x")):
+                path.write_text(json.dumps({**packet, **invalid}))
+                with self.assertRaises(ValueError):
+                    _read_reference_packet(path, "synthetic", "claude")
+
     def test_explicit_grok_and_inline_options_are_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp).resolve()
@@ -191,6 +213,16 @@ class NativeMailboxStatusTests(unittest.TestCase):
                 self.assertEqual(1, self.parity()[mode])
                 self.parity(self.args(json_output=False))
             path.unlink()
+
+    def test_result_status_with_optional_metadata(self):
+        packet = result_packet(self.store.repository_id)
+        path = self.store.root / "inbox/claude" / (packet["message_id"] + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for omitted in (None, "dedupe_key", "moru_session_id"):
+            path.write_text(json.dumps({k:v for k,v in packet.items() if k != omitted}))
+            self.assertEqual(1, self.parity()["expired"])
+        path.write_text(json.dumps(dict(packet, moru_session_id="bad:id")))
+        self.assertEqual(1, json.loads(self.fallback().stdout)["rejected"])
 
     def test_legacy_inbox_any_json_replays_canonical_rejection(self):
         inbox = self.local / "runs" / ("a" * 32) / "inbox/claude"
