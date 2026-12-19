@@ -78,10 +78,9 @@ def observe_with_mobile(url: str, out: Path, viewport: str, seconds: int) -> dic
 def project_fingerprint(project: Path) -> str:
     """A hash of the built page and the source it came from, to tell whether anything changed."""
 
-    dist = find_dist(project)
-    if dist is not None and dist != project and project.is_absolute() and NativeProbe.available():
+    if project.is_absolute() and NativeProbe.available():
         result = NativeProbe.request("--completion-probe", "page-verify-project-fingerprint", {
-            "project": str(project), "build_root": dist.name,
+            "project": str(project), "build_root": "auto",
         })
         if isinstance(result, dict) and set(result) == {"fingerprint"}:
             fingerprint = result["fingerprint"]
@@ -93,6 +92,7 @@ def project_fingerprint(project: Path) -> str:
     import hashlib
 
     digest = hashlib.sha256()
+    dist = find_dist(project)
     roots = [dist] if dist else []
     roots.append(project / "src")
     for root in roots:

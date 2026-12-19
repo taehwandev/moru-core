@@ -55,8 +55,29 @@ class OfflineProbeCallerTests(unittest.TestCase):
                       patch.object(verify.NativeProbe, "request", return_value=reply) as request):
                     self.assertEqual(digest, verify.project_fingerprint(root))
                     request.assert_called_once_with("--completion-probe", "page-verify-project-fingerprint", {
-                        "project": str(root), "build_root": "dist",
+                        "project": str(root), "build_root": "auto",
                     })
+
+    def test_fingerprint_selects_build_in_probe_and_defers_to_python_on_decline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("build", "out"):
+                (root / name).mkdir()
+                (root / name / "index.html").write_text(name)
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                fallback = verify.project_fingerprint(root)
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value={"fingerprint": fallback}) as request,
+                  patch.object(verify_evidence, "find_dist", side_effect=AssertionError("duplicate lookup"))):
+                self.assertEqual(verify.project_fingerprint(root), fallback)
+                request.assert_called_once()
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=None)):
+                self.assertEqual(verify.project_fingerprint(root), fallback)
+                (root / "out/index.html").write_text("ignored")
+                self.assertEqual(verify.project_fingerprint(root), fallback)
+                (root / "build/index.html").write_text("changed")
+                self.assertNotEqual(verify.project_fingerprint(root), fallback)
 
     def test_source_prefix_retains_later_files_and_checks_body_cost(self):
         with tempfile.TemporaryDirectory() as tmp:
