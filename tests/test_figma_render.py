@@ -16,6 +16,20 @@ from figma_render import FigmaRenderer
 
 
 class RenderNodeAdmissionTests(unittest.TestCase):
+    def test_candidate_admission_survives_group_fallback_without_reprobe(self):
+        from figma_render import _dedupe_candidates
+
+        candidates = [{"id": key, "dedupKey": "same"} for key in ("1:2", "3:4", "5:6", "1:2")]
+        with patch("figma_render.extraction_rows", side_effect=[[True, False, True, True], None]) as probe:
+            unique, representatives, members, names, formats = _dedupe_candidates(candidates)
+        self.assertEqual([("1:2", candidates[0])], unique)
+        self.assertEqual({"same": ["1:2", "5:6"]}, members)
+        self.assertEqual({"same": "1:2"}, representatives)
+        self.assertEqual({"1:2": "svg"}, formats)
+        self.assertEqual({"1:2": "1:2"}, names)
+        self.assertEqual(["figma-render-node-id", "figma-render-group"],
+                         [call.args[0] for call in probe.call_args_list])
+
     def test_request_checks_all_ids_before_api(self):
         from figma_render import _render_image_ids, _valid_render_request
         from unittest.mock import Mock

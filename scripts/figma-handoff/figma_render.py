@@ -92,17 +92,18 @@ class FigmaRenderer:
 
         fallback_names: dict[tuple[str, str], str] = {}
         fallback_ids: dict[str, list[str]] = {"svg": [], "png": []}
-        for node_id, candidate in unique:
-            if node_id in result:
+        ancestors = [
+            (normalize_node_id(str(ancestor.get("id", ""))), formats[node_id], ancestor)
+            for node_id, candidate in unique if node_id not in result
+            for ancestor in candidate.get("renderFallbackIds", []) or []
+        ]
+        admitted = _render_id_flags([row[0] for row in ancestors])
+        for (ancestor_id, image_format, ancestor), valid in zip(ancestors, admitted):
+            key = (ancestor_id, image_format)
+            if not valid or key in fallback_names:
                 continue
-            image_format = formats[node_id]
-            for ancestor in candidate.get("renderFallbackIds", []) or []:
-                ancestor_id = normalize_node_id(str(ancestor.get("id", "")))
-                key = (ancestor_id, image_format)
-                if not _valid_node_id(ancestor_id) or key in fallback_names:
-                    continue
-                fallback_names[key] = str(ancestor.get("name", ancestor_id))
-                fallback_ids[image_format].append(ancestor_id)
+            fallback_names[key] = str(ancestor.get("name", ancestor_id))
+            fallback_ids[image_format].append(ancestor_id)
 
         fallback_result: dict[tuple[str, str], str] = {}
         for image_format in ("svg", "png"):
@@ -232,12 +233,12 @@ def _dedupe_candidates(
     dict[str, str],
 ]:
     rows = []
-    for candidate in candidates:
-        node_id = normalize_node_id(str(candidate.get("id", "")))
+    ids = [normalize_node_id(str(candidate.get("id", ""))) for candidate in candidates]
+    for candidate, node_id, valid in zip(candidates, ids, _render_id_flags(ids)):
         rows.append([node_id, str(candidate.get("dedupKey") or node_id),
                      str(candidate.get("name", node_id)),
                      "png" if candidate.get("imageRefs") else "svg"]
-                    if _valid_node_id(node_id) else None)
+                    if valid else None)
     native = extraction_rows("figma-render-group", rows, __file__)
     if native is not None and all(
         type(group) is list and len(group) == 2 and type(group[0]) is int
@@ -258,19 +259,17 @@ def _dedupe_candidates(
     members: dict[str, list[str]] = {}
     names: dict[str, str] = {}
     formats: dict[str, str] = {}
-    for candidate in candidates:
-        node_id = normalize_node_id(str(candidate.get("id", "")))
-        if not _valid_node_id(node_id) or node_id in seen_nodes:
+    for candidate, row in zip(candidates, rows):
+        if row is None or row[0] in seen_nodes:
             continue
+        node_id, key, name, image_format = row
         seen_nodes.add(node_id)
-        key = str(candidate.get("dedupKey") or node_id)
         members.setdefault(key, []).append(node_id)
         if key in representatives:
             continue
         representatives[key] = node_id
         unique.append((node_id, candidate))
-        names[node_id] = str(candidate.get("name", node_id))
-        formats[node_id] = "png" if candidate.get("imageRefs") else "svg"
+        names[node_id], formats[node_id] = name, image_format
     return unique, representatives, members, names, formats
 
 
@@ -328,11 +327,15 @@ def _valid_node_id(node_id: str) -> bool:
 
 
 def _valid_render_request(ids: list[str]) -> bool:
+    return all(_render_id_flags(ids))
+
+
+def _render_id_flags(ids: list[str]) -> list[bool]:
     if ids and all(node_id.isascii() for node_id in ids):
         native = extraction_rows("figma-render-node-id", ids, __file__)
         if type(native) is list and len(native) == len(ids) and all(type(item) is bool for item in native):
-            return all(native)
-    return all(_SAFE_NODE_ID.fullmatch(node_id) for node_id in ids)
+            return native
+    return [bool(_SAFE_NODE_ID.fullmatch(node_id)) for node_id in ids]
 
 
 def _output_path(output_dir: Path, name: str, node_id: str, image_format: str) -> Path:
