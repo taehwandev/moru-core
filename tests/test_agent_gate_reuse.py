@@ -175,6 +175,42 @@ class GateEvidenceReuseTests(unittest.TestCase):
                 }])
             self.assertFalse(gate_evidence_path_for_preflight(self.target.evidence).exists())
 
+    def test_scoped_snapshot_skips_legacy_git_and_shares_only_identical_roots(self):
+        import agent_gate_reuse as reuse
+
+        with (patch.object(reuse, "git_state", side_effect=AssertionError),
+              patch.object(reuse.EvidenceInputs, "capture", return_value="full") as capture):
+            snapshot = reuse._capture_snapshot(self.project, self.project, {}, [])
+            capture.assert_called_once_with(self.project, [])
+            self.assertEqual(snapshot["states"], {"project": "full", "rules": "full"})
+            capture.reset_mock()
+            reuse._capture_snapshot(self.project, self.rules, {}, [])
+            self.assertEqual(capture.call_count, 2)
+
+    def test_scoped_snapshot_rechecks_stat_keys_and_uses_full_rules_capture(self):
+        import agent_gate_reuse as reuse
+
+        target = self.project / "README.md"
+        paths = ["README.md"] * 2
+        expected = reuse.EvidenceInputs.capture(self.project, paths)
+        meta = target.lstat()
+        identity = [meta.st_dev, meta.st_ino, meta.st_mode, meta.st_size,
+                    *divmod(meta.st_mtime_ns, 10**9), *divmod(meta.st_ctime_ns, 10**9)]
+        reply = {"inputs": [[paths[0], identity]], "digest": expected}
+        with (patch.object(reuse, "git_state", side_effect=AssertionError),
+              patch.object(reuse.NativeProbe, "available", return_value=True),
+              patch.object(reuse.NativeProbe, "request", return_value=reply) as probe,
+              patch.object(reuse.EvidenceInputs, "capture", wraps=reuse.EvidenceInputs.capture) as capture):
+            state = reuse._capture_snapshot(self.project, self.project, {}, paths)
+            self.assertEqual(expected, state["states"]["project"])
+            capture.assert_called_once_with(self.project, [])
+            self.assertEqual(probe.call_args.args[2]["file_inputs"], ["README.md"])
+            target.write_text("changed")
+            self.assertNotEqual(expected, reuse._scoped_digest(self.project, paths))
+            capture.assert_called_with(self.project, paths)
+            with self.assertRaises(ValueError):
+                reuse._scoped_digest(self.project, ["../outside"])
+
     def test_explicit_capture_failure_is_bounded_and_does_not_leak_error(self):
         with patch("agent_gate_reuse.EvidenceInputs.capture", side_effect=OSError("private payload")):
             with self.assertRaisesRegex(ValueError, "input_paths snapshot capture failed") as raised:

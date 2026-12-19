@@ -93,7 +93,7 @@ class EvidenceInputsTests(unittest.TestCase):
             source.write_text("stable contents")
             expected = EvidenceInputs.capture(root, ["input"])
             baseline = source.stat()
-            original_open, original_stat = Path.open, Path.stat
+            original_open, original_stat = Path.open, Path.lstat
             read_started = False
 
             def open_file(path, *args, **kwargs):
@@ -111,7 +111,9 @@ class EvidenceInputsTests(unittest.TestCase):
                     return SimpleNamespace(**values)
                 return original_stat(path, *args, **kwargs)
 
-            with patch.object(Path, "open", open_file), patch.object(Path, "stat", stat_file):
+            # The baseline digest warmed the cache. Exercise a real second read.
+            with (patch.dict("agent_evidence_inputs._STAT_HASH_CACHE", clear=True),
+                  patch.object(Path, "open", open_file), patch.object(Path, "lstat", stat_file)):
                 if succeeds:
                     self.assertEqual(expected, EvidenceInputs.capture(root, ["input"]))
                 else:

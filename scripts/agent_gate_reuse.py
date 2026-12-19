@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from agent_execution_capsule_state import git_state
 from agent_evidence_inputs import EvidenceInputs
 from agent_gate_evidence import gate_evidence_path_for_preflight, merge_gate_evidence_from_ledger
 from support.global_state import project_state_dir_target
+from support.native_probe_transport import NativeProbe
 
 
 _LOCAL_GATES = frozenset({"source docs", "documentation", "documentation impact", "tests", "package", "smoke"})
@@ -158,18 +160,52 @@ def _read(path: Path) -> dict[str, Any]:
     return value
 
 
+def _scoped_digest(root: Path, paths: list[str]) -> str:
+    if (type(paths) is list and 0 < len(paths) <= 5000 and NativeProbe.available()
+            and all(type(p) is str and p and not Path(p).is_absolute()
+                    and not {"..", ".git"}.intersection(Path(p).parts) for p in paths)):
+        files = sorted(set(paths))
+        reply = NativeProbe.request("--completion-probe", "review-scope-binding", {
+            "project": str(root), "file_inputs": files,
+        })
+        if (type(reply) is dict and set(reply) == {"inputs", "digest"}
+                and type(reply["digest"]) is str and re.fullmatch("[0-9a-f]{64}", reply["digest"])
+                and type(reply["inputs"]) is list and len(reply["inputs"]) == len(files)):
+            total = 0
+            for name, row in zip(files, reply["inputs"]):
+                path = root / name
+                try:
+                    meta = path.lstat()
+                    if not stat.S_ISREG(meta.st_mode) or path.parent.resolve() != path.parent:
+                        break
+                except OSError:
+                    break
+                total += meta.st_size
+                identity = [meta.st_dev, meta.st_ino, meta.st_mode, meta.st_size,
+                            *divmod(meta.st_mtime_ns, 10**9), *divmod(meta.st_ctime_ns, 10**9)]
+                if (total > 256 * 1024 * 1024 or row != [name, identity]
+                        or any(type(n) is not int for n in row[1])):
+                    break
+            else:
+                return reply["digest"]
+    return EvidenceInputs.capture(root, paths)
+
+
 def _capture_snapshot(project: Path, rules: Path, session: dict, paths: list[str] | None) -> dict:
     """Capture input identity independently from reuse admission and ledger validation."""
     states = {}
-    for name, root in (("project", project), ("rules", rules)):
-        state = git_state(root)
-        states[name] = {key: state[key] for key in ("head", "worktree_fingerprint")}
     snapshot = {"schema_version": 1, "project": str(project),
                 "rules": str(rules), "session": session, "states": states}
     if paths is not None:
         snapshot.update(schema_version=2, input_paths=paths)
-        snapshot["states"] = {
-            "project": EvidenceInputs.capture(project, paths),
-            "rules": EvidenceInputs.capture(rules, []),
-        }
+        states["project"] = _scoped_digest(project, paths)
+        states["rules"] = (states["project"] if not paths and project == rules
+                           else EvidenceInputs.capture(rules, []))
+    else:
+        for name, root in (("project", project), ("rules", rules)):
+            if name == "rules" and project == rules:
+                states[name] = states["project"].copy()
+                continue
+            state = git_state(root)
+            states[name] = {key: state[key] for key in ("head", "worktree_fingerprint")}
     return snapshot

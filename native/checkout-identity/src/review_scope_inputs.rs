@@ -24,6 +24,15 @@ pub(super) struct ReviewScopeInputs;
 impl ReviewScopeInputs {
     pub(super) fn binding(payload: &Value) -> Option<Value> {
         let root = Self::canonical_root(payload.get("project")?.as_str()?)?;
+        if let Some(files) = payload.get("file_inputs") {
+            let paths = Self::paths(files)?;
+            let mut identities = Vec::with_capacity(paths.len());
+            let digest = Self::capture_files(&root, &paths, Some(&mut identities))?;
+            if identities.len() != paths.len() {
+                return None;
+            }
+            return Some(json!({"inputs":identities,"digest":digest}));
+        }
         let paths = Self::paths(payload.get("paths")?)?;
         let include_index = payload.get("include_index").and_then(Value::as_bool).unwrap_or(false);
         let (binding, digest) = Self::compute_binding(&root, &paths, include_index)?;
@@ -64,7 +73,7 @@ impl ReviewScopeInputs {
             return None;
         }
         let refs: Vec<&str> = recorded_inputs.iter().map(String::as_str).collect();
-        if recorded.get("files_sha256")?.as_str()? != Self::capture_files(&root, &refs)? {
+        if recorded.get("files_sha256")?.as_str()? != Self::capture_files(&root, &refs, None)? {
             return Some(json!({"matched": false}));
         }
         let (_, parent_rc) =
@@ -120,7 +129,7 @@ impl ReviewScopeInputs {
         let files: Vec<String> = changed.iter().chain(&listed).cloned().collect::<BTreeSet<_>>().into_iter().collect();
         let changed_paths: Vec<String> = changed.iter().chain(&untracked).cloned().collect::<BTreeSet<_>>().into_iter().collect();
         let refs: Vec<&str> = files.iter().map(String::as_str).collect();
-        let files_sha = if refs.is_empty() { format!("{:x}", Sha256::digest(b"")) } else { Self::capture_files(root, &refs)? };
+        let files_sha = if refs.is_empty() { format!("{:x}", Sha256::digest(b"")) } else { Self::capture_files(root, &refs, None)? };
         let mut binding = Map::new();
         binding.insert("branch".into(), json!(branch));
         binding.insert("changed_paths".into(), json!(changed_paths));
@@ -139,7 +148,11 @@ impl ReviewScopeInputs {
         Some((value, digest))
     }
 
-    fn capture_files(root: &Path, paths: &[&str]) -> Option<String> {
+    fn capture_files(
+        root: &Path,
+        paths: &[&str],
+        mut identities: Option<&mut Vec<Value>>,
+    ) -> Option<String> {
         if paths.len() > MAX_FILES {
             return None;
         }
@@ -188,6 +201,9 @@ impl ReviewScopeInputs {
             let after = fs::symlink_metadata(&path).ok()?;
             if Self::stat_key(&before) != Self::stat_key(&after) {
                 return None;
+            }
+            if let Some(rows) = identities.as_deref_mut() {
+                rows.push(json!([relative, Self::stat_key(&before)]));
             }
             let file_hex = format!("{:x}", Sha256::digest(&bytes));
             digest.update(format!("[{}, {}, {}]", Self::py_ascii(relative), before.mode() & 0o7777, Self::py_ascii(&file_hex)).as_bytes());
@@ -267,7 +283,7 @@ impl ReviewScopeInputs {
                 '\x08' => out.push_str("\\b"), '\x0c' => out.push_str("\\f"),
                 '\n' => out.push_str("\\n"), '\r' => out.push_str("\\r"), '\t' => out.push_str("\\t"),
                 c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-                c if c.is_ascii() => out.push(c),
+                c if c.is_ascii() && c != '\x7f' => out.push(c),
                 c => {
                     let mut buf = [0u16; 2];
                     for unit in c.encode_utf16(&mut buf) {
@@ -287,6 +303,7 @@ mod tests {
 
     #[test]
     fn encodes_python_ascii_strings_and_sorted_canonical_json() {
+        assert_eq!(ReviewScopeInputs::py_ascii("\x7f"), r#""\u007f""#);
         assert_eq!(ReviewScopeInputs::py_ascii("café.jsx"), "\"caf\\u00e9.jsx\"");
         assert_eq!(
             ReviewScopeInputs::canonical_ascii(&json!({"b": "é", "a": [1, true]})),
