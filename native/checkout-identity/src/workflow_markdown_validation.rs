@@ -4,8 +4,8 @@
 //! callers/tests: workflow_validate.py and workflow query dispatch tests below.
 //! verification: Python link delimiters, conditional checks, order and fallback.
 use super::{
-    doc_removed_option, markdown_frontmatter, markdown_local_targets, raw_document_refs,
-    strict_card_headings,
+    doc_removed_option, markdown_frontmatter::document::Document, markdown_local_targets,
+    raw_document_refs,
 };
 use serde_json::{json, Value};
 
@@ -37,27 +37,25 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
         input
     };
     let texts = input.get(field)?.as_array()?;
-    if long
-        && (texts.len() > 16
-            || texts.iter().try_fold(0usize, |total, value| {
-                Some(total + value.as_str()?.chars().count())
-            })? > 81_920)
-    {
-        return None;
-    }
-    let mut envelopes = markdown_frontmatter::validate(input)?;
-    if texts.is_empty() {
+    if input.as_object()?.len() != 1 || texts.is_empty() || texts.len() > 16 {
         return None;
     }
     let mut rows = Vec::with_capacity(texts.len());
-    for (text, envelope) in texts.iter().zip(envelopes["rows"].as_array_mut()?) {
+    let mut total = 0;
+    for text in texts {
         let text = text.as_str()?;
-        let headings = if envelope[2].as_bool()? {
-            strict_card_headings::validate(&json!({(field):[text]}))?["rows"][0].take()
+        let doc = Document::new(text, long)?;
+        total += doc.size;
+        if long && total > 81_920 {
+            return None;
+        }
+        let envelope = doc.frontmatter();
+        let headings = if envelope.2 {
+            Value::from(doc.missing_headings())
         } else {
             Value::Null
         };
-        let links = if envelope[0].as_u64()? == 0 {
+        let links = if envelope.0 == 0 {
             match links(text) {
                 Some(pairs) => pairs,
                 None if partial => {
@@ -76,7 +74,7 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
             doc_removed_option::option_lines::scan(text).unwrap_or(Value::Null)
         };
         rows.push(Value::Array(vec![
-            envelope.take(),
+            json!(envelope),
             headings,
             Value::Array(links),
             removed,
