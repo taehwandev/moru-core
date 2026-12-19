@@ -165,11 +165,18 @@ def _native_freshness(refs: list[dict]) -> list[str] | None:
         if errors:
             return None
         rows.append((record["path"], record["sha256"]))
-    reply = NativeProbe.request("--completion-probe", "evidence-reference-freshness", {"rows": rows})
+    payload = {"rows": rows}
+    if any(not path.isascii() for path, _ in rows):
+        payload["partial"] = True
+    reply = NativeProbe.request("--completion-probe", "evidence-reference-freshness", payload)
     statuses = reply.get("statuses") if type(reply) is dict and reply.keys() == {"statuses"} else None
-    if (type(statuses) is not list or len(statuses) != len(refs)
-            or any(type(status) is not str or status not in (
-                "unsafe", "oversized", "match", "changed", "missing", "unreadable",
-            ) for status in statuses)):
+    if type(statuses) is not list or len(statuses) != len(refs):
         return None
-    return statuses
+    allowed = ("unsafe", "oversized", "match", "changed", "missing", "unreadable")
+    for (path, _), status in zip(rows, statuses):
+        if path.isascii():
+            if type(status) is not str or status not in allowed:
+                return None
+        elif status is not None:
+            return None
+    return [_freshness(record) if status is None else status for record, status in zip(refs, statuses)]

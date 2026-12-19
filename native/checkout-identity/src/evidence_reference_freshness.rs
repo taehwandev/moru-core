@@ -21,6 +21,7 @@ pub(super) fn check(payload: &Value) -> Option<Value> {
     if rows.is_empty() || rows.len() > 4 {
         return None;
     }
+    let partial = payload.get("partial") == Some(&Value::Bool(true));
     let requests = rows
         .iter()
         .map(|row| {
@@ -30,11 +31,13 @@ pub(super) fn check(payload: &Value) -> Option<Value> {
             let path = path.as_str()?.strip_prefix('/')?;
             let digest = digest.as_str()?;
             if path.is_empty()
-                || path.len() >= 512
+                || path.chars().count() >= 512
                 || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-                || !path
-                    .bytes()
-                    .all(|byte| (32..=126).contains(&byte) && byte != b':' && byte != b'\\')
+                || !path.bytes().all(|byte| {
+                    (partial && !byte.is_ascii() || (32..=126).contains(&byte))
+                        && byte != b':'
+                        && byte != b'\\'
+                })
                 || digest.len() != 64
                 || !digest
                     .bytes()
@@ -47,13 +50,19 @@ pub(super) fn check(payload: &Value) -> Option<Value> {
         .collect::<Option<Vec<_>>>()?;
     let statuses: Vec<_> = requests
         .into_iter()
-        .map(|(path, digest)| match inspect(path, digest) {
-            Ok(status) => status,
-            Err(error) => match error.raw_os_error() {
-                Some(libc::ENOENT) => "missing",
-                Some(libc::ELOOP) | Some(libc::ENOTDIR) => "unsafe",
-                _ => "unreadable",
-            },
+        .map(|(path, digest)| {
+            // Unicode admission belongs to Python. Never open such paths here.
+            if !path.as_os_str().as_encoded_bytes().is_ascii() {
+                return None;
+            }
+            Some(match inspect(path, digest) {
+                Ok(status) => status,
+                Err(error) => match error.raw_os_error() {
+                    Some(libc::ENOENT) => "missing",
+                    Some(libc::ELOOP) | Some(libc::ENOTDIR) => "unsafe",
+                    _ => "unreadable",
+                },
+            })
         })
         .collect();
     Some(json!({"statuses": statuses}))
@@ -120,4 +129,19 @@ fn signature(meta: &Metadata) -> (u64, u64, u32, u64, i64, i64, i64, i64) {
         meta.ctime(),
         meta.ctime_nsec(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_rows_require_opt_in_and_stay_unopened() {
+        let mut input = json!({"rows":[["/증빙", "a".repeat(64)]]});
+        assert!(check(&input).is_none());
+        input["partial"] = json!(true);
+        assert_eq!(check(&input), Some(json!({"statuses":[null]})));
+        input["rows"][0][0] = json!("/증빙/../escape");
+        assert!(check(&input).is_none());
+    }
 }

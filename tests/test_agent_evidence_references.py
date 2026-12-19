@@ -142,6 +142,25 @@ class EvidenceInspectionTests(unittest.TestCase):
             self.assertEqual("unsafe", self.inspect(self.directory / ".." / "invalid"))
         request.assert_called_once()
 
+    def test_mixed_freshness_reads_only_deferred_rows_after_full_validation(self):
+        alias = self.directory / "증빙"
+        alias.symlink_to(self.path)
+        rows = [reference(self.path), reference(alias), reference(self.directory / "gone")]
+        with patch.object(subject.NativeProbe, "available", return_value=True), patch.object(
+            subject.NativeProbe, "request", return_value={"statuses": ["match", None, "missing"]}
+        ) as request, patch.object(subject, "_freshness", wraps=subject._freshness) as reader:
+            expected = ["match", "unsafe", "missing"]
+            def inspect():
+                return [r["freshness"] for r in subject.inspect_evidence_refs(rows, check_files=True)]
+            self.assertEqual(expected, inspect())
+            reader.assert_called_once_with(rows[1])
+            self.assertIs(True, request.call_args.args[2]["partial"])
+            for bad in (["changed", None, False], ["changed", "match", "missing"], [None, None, None]):
+                reader.reset_mock()
+                request.return_value = {"statuses": bad}
+                self.assertEqual(expected, inspect())
+                self.assertEqual(3, reader.call_count)
+
     def test_symlinked_final_and_parent_and_directory_refused(self):
         alias = self.directory / "alias"
         alias.symlink_to(self.path)
