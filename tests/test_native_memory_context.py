@@ -64,6 +64,19 @@ class ContextReplyTests(unittest.TestCase):
             self.assertEqual([records[2]], render.call_args.kwargs["records"])
             self.assertEqual("last", json.loads(lines[1][2:])["previously"])
 
+    def test_mixed_prefix_only_checks_workspace_at_exact_fit(self):
+        records = [row("a", body="😀"), row("b", body="x"*80, source_files=[{"path":"a"}]),
+                   row("c", body="end")]
+        size = sum(len(json.dumps({k:r[k] for k in ("id","body","source","review_on")},
+                                  ensure_ascii=False)) for r in records[:2])
+        for budget, expected in ((size, ["a","b"]), (size-1, ["a","c"])):
+            with patch.object(source, "MAX_RECALL_CHARS", budget), patch.object(
+                    source, "_source_status", return_value={}) as status:
+                lines = source._recall_lines_reference(Path("."), "task", records=records,
+                                                       _selected=records)
+                self.assertEqual(expected, [json.loads(line[2:])["id"] for line in lines[1:]])
+                self.assertEqual(expected, [call.args[1]["id"] for call in status.call_args_list])
+
     def test_filtered_suffix_keeps_the_original_predecessor(self):
         records = [row("a", source_files=[{"path":"a","blob":"a"*40}]),
                    row("b", body="x"*1500), row("c", replaces="b")]

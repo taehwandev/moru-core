@@ -38,22 +38,37 @@ impl MemoryContext {
             records,
         )?;
         let limits = object.get("limits")?;
-        let mut first_source = None;
+        let mut has_source = false;
         if evidence {
-            let budget = Self::limit(limits.get("chars")?, 1_000_000)?;
-            let mut kept = 0;
-            indices.retain(|&index| {
-                let row = &records[index];
-                let sourced = row
+            let mut budget = Self::limit(limits.get("chars")?, 1_000_000)?;
+            let items = Self::limit(limits.get("items")?, 256)?;
+            let sourced = |index: usize| {
+                records[index]
                     .get("source_files")
                     .and_then(Value::as_array)
-                    .is_some_and(|files| !files.is_empty());
+                    .is_some_and(|files| !files.is_empty())
+            };
+            // The plain prefix is deterministic. Charge only emitted JSON,
+            // excluding the "- " display marker and any oversized skips.
+            let prefix_end = indices.iter().position(|&i| sourced(i));
+            if let Some(end) = prefix_end.filter(|&end| end > 0 || items == 0) {
+                if let Some(lines) = Self::project(records, &indices[..end], limits, true) {
+                    if lines.len() == items {
+                        return Some(Self::packet("lines", lines));
+                    }
+                    for line in lines {
+                        budget = budget
+                            .checked_sub(line.as_str()?.strip_prefix("- ")?.chars().count())?;
+                    }
+                }
+            }
+            indices.retain(|&index| {
+                let row = &records[index];
+                let sourced = sourced(index);
                 // After the first source the caller renders every remaining
                 // candidate. Skip impossible rows but retain their originals
                 // for predecessor lookup. Ranking already validated links.
-                if (sourced || first_source.is_some())
-                    && REQUIRED.iter().all(|key| row.get(*key).is_some())
-                {
+                if (sourced || has_source) && REQUIRED.iter().all(|key| row.get(*key).is_some()) {
                     let fields = REQUIRED
                         .into_iter()
                         .chain(OPTIONAL)
@@ -62,28 +77,16 @@ impl MemoryContext {
                         return false;
                     }
                 }
-                if sourced && first_source.is_none() {
-                    first_source = Some(kept);
-                }
-                kept += 1;
+                has_source |= sourced;
                 true
             });
         }
-        if let Some(position) = first_source {
+        if has_source {
             // Only the caller can check workspace state. Reuse this ranking
             // and send the predecessor bodies needed for the bounded renderer.
             let previous_limit = Self::limit(limits.get("previous")?, 1_000_000)?;
             if limits.as_object()?.len() != 3 || previous_limit == 0 {
                 return None;
-            }
-            let items = Self::limit(limits.get("items")?, 256)?;
-            // A long prefix may still fall short when oversized rows are skipped.
-            if position >= items {
-                if let Some(prefix) = Self::project(records, &indices[..position], limits, true) {
-                    if prefix.len() == items {
-                        return Some(Self::packet("lines", prefix));
-                    }
-                }
             }
             // Preloaded callers already own every row and predecessor.
             // Return positions so duplicate ids retain their original evidence.

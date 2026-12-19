@@ -414,3 +414,35 @@ fn indexed_parent_positions_choose_last_duplicate_and_defer_missing_links() {
     packet.as_object_mut().unwrap().remove("indexed");
     assert!(MemoryContext::evaluate(&packet).is_none());
 }
+
+#[test]
+fn mixed_prefix_charges_json_scalars_and_keeps_exact_fit_for_status() {
+    let first = row("a", "😀");
+    let mut source = row("b", &"x".repeat(80));
+    source["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
+    let mut input = payload(json!([first, source, row("c", "end")]));
+    input["render"] = json!(true);
+    input["evidence"] = json!(true);
+    input["indexed"] = json!(true);
+    let size: usize = input["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(2)
+        .map(|row| {
+            MemoryContext::measure(REQUIRED.into_iter().map(|key| (key, &row[key])))
+                .unwrap()
+                .1
+        })
+        .sum();
+    input["limits"]["chars"] = json!(size);
+    assert_eq!(
+        MemoryContext::evaluate(&input),
+        Some(json!({"indices":[0,1,2]}))
+    );
+    input["limits"]["chars"] = json!(size - 1);
+    let output = MemoryContext::evaluate(&input).unwrap();
+    let lines = output["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[1].as_str().unwrap().contains("end"));
+}
