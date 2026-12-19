@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn borrowed_projection_matches_the_output_packet_without_consuming_evidence() {
+    let mut records = vec![fused_row("a"), fused_row("b"), fused_row("c")];
+    records[0]["body"] = json!("한글😀\n");
+    let packet = json!({"unicode":MemoryTerms::version(), "records":records});
+    let output = MemoryAnalysis::evaluate("analysis-output", &packet).unwrap();
+    let rows = MemoryAnalysis::project_rows(records.iter()).unwrap();
+    assert_eq!(rows, output["rows"]);
+    assert_eq!(rows[0]["item"]["body"], "한글😀\n");
+    assert_eq!(records[0]["analysis"]["question"], "Q");
+    records[1]["body"] = json!(false);
+    assert!(MemoryAnalysis::project_rows(records.iter()).is_none());
+}
+
+#[test]
 fn projected_bytes_include_utf8_and_escapes_at_the_envelope_boundary() {
     let mut packet = json!({"indices":[7],"rows":["한😀\n\u{0}\\\"", ""]});
     let overhead = serde_json::to_vec(&packet).unwrap().len();

@@ -63,16 +63,12 @@ fn analysis(mut payload: Value) -> Option<Value> {
         _ => return None,
     };
     let selection = MemoryAnalysis::evaluate("analysis-recall", &payload)?;
-    let unicode = payload.get_mut("unicode")?.take();
     let mut result = shortlist(payload, &selection)?;
     if output {
-        // Keep the original records for Python's workspace and source checks.
-        let mut selected = json!({"unicode":unicode});
-        selected["records"] = result.get_mut("items")?.take();
-        let projected = MemoryAnalysis::evaluate("analysis-output", &selected);
-        result["items"] = selected.get_mut("records")?.take();
-        if let Some(mut projected) = projected {
-            result["rows"] = projected.get_mut("rows")?.take();
+        // The selection already validated Unicode. Borrow the original records
+        // without moving them out of the workspace evidence response.
+        if let Some(rows) = MemoryAnalysis::project_rows(result.get("items")?.as_array()?.iter()) {
+            result["rows"] = rows;
             // Leave room for the private envelope. A large combined response
             // can still reuse this selection via the separate output probe.
             MemoryAnalysis::bound_projection(&mut result)?;

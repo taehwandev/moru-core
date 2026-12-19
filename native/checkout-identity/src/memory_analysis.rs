@@ -53,11 +53,13 @@ impl MemoryAnalysis {
         if object.len() != 2 || object.get("unicode")?.as_str()? != MemoryTerms::version() {
             return None;
         }
-        Self::project(object.get("records")?.as_array()?.iter())
+        let mut packet = json!({});
+        packet["rows"] = Self::project_rows(object.get("records")?.as_array()?.iter())?;
+        Some(packet)
     }
 
-    fn project<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Value> {
-        let mut projected = Vec::new();
+    pub(crate) fn project_rows<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Value> {
+        let mut projected = Vec::with_capacity(records.size_hint().0);
         for row in records {
             let row = row.as_object()?;
             let mut item = Map::new();
@@ -85,9 +87,7 @@ impl MemoryAnalysis {
             entry["item"] = Value::Object(item);
             projected.push(entry);
         }
-        let mut result = json!({});
-        result["rows"] = Value::Array(projected);
-        Some(result)
+        Some(Value::Array(projected))
     }
 
     fn shortlist(payload: &Value) -> Option<Value> {
@@ -120,8 +120,8 @@ impl MemoryAnalysis {
         }
         let mut packet = json!({"indices":result});
         if output && !result.is_empty() {
-            if let Some(mut projection) = Self::project(result.iter().map(|&i| &records[i])) {
-                packet["rows"] = projection.get_mut("rows")?.take();
+            if let Some(rows) = Self::project_rows(result.iter().map(|&i| &records[i])) {
+                packet["rows"] = rows;
                 Self::bound_projection(&mut packet)?;
             }
         }
