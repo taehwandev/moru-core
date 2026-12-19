@@ -34,7 +34,6 @@ impl StatuslineProcess {
         if !Self::same_root(launcher, &home)
             || !Self::encoding_supported(!grok, &chain, env::var_os("PYTHONIOENCODING").as_deref())
             || env::var("PYTHONUTF8").is_ok_and(|s| s == "0")
-            || (grok && !Self::grok_marker_absent(&home))
         {
             crate::exec_python(launcher, args)
         }
@@ -53,7 +52,7 @@ impl StatuslineProcess {
         let text = Self::newlines(text);
         let mine = if grok {
             GrokStatusline::render(&text, &home, color, Self::grok_usage)
-                .and_then(|line| Self::with_grok_plan(line, &home, color))
+                .and_then(|line| Self::with_grok_overlays(line, &home, color))
         } else {
             Renderer::render(&text, &home, color)
         };
@@ -106,25 +105,61 @@ impl StatuslineProcess {
         (text.len() as u64 <= LIMIT).then_some(text)
     }
 
-    fn grok_marker_absent(home: &str) -> bool {
-        std::fs::symlink_metadata(Path::new(home).join(".moru/grok-hook/rate-limit.json"))
-            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    fn grok_limit(raw: &str, now: f64, color: bool) -> Option<String> {
+        let marker: serde_json::Value = serde_json::from_str(raw).ok()?;
+        let at = marker.get("at")?.as_f64()?;
+        if now - at > 86400.0 {
+            return Some(String::new());
+        }
+        // Python rounds to microseconds before local time conversion. Defer
+        // timestamps close enough to carry into the next second.
+        if !(0.0..253402300800.0).contains(&at) || at.fract() >= 0.999999 {
+            return None;
+        }
+        let seconds = at as libc::time_t;
+        let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();
+        // SAFETY: both pointers are valid for the call and a successful
+        // localtime_r initializes the supplied tm, including local DST.
+        let local = unsafe {
+            if libc::localtime_r(&seconds, local.as_mut_ptr()).is_null() {
+                return None;
+            }
+            local.assume_init()
+        };
+        let text = format!("limit hit {:02}:{:02}", local.tm_hour, local.tm_min);
+        Some(if color {
+            format!("\x1b[33m{text}\x1b[0m")
+        } else {
+            text
+        })
     }
 
-    fn with_grok_plan(line: String, home: &str, color: bool) -> Option<String> {
-        let parent = Path::new(home).join(".moru/grok-statusline");
-        if std::fs::symlink_metadata(parent.join("plan-usage.json"))
-            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
-        {
-            return Some(line);
-        }
-        let raw = Self::local_snapshot(&parent, c"plan-usage.json")?;
+    fn with_grok_overlays(line: String, home: &str, color: bool) -> Option<String> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .ok()?;
-        let plan = GrokStatusline::plan(&raw, now.as_secs_f64(), color)?;
+            .ok()?
+            .as_secs_f64();
+        let root = Path::new(home).join(".moru");
+        let mut segments = vec![line];
+        for (dir, name) in [
+            ("grok-hook", c"rate-limit.json"),
+            ("grok-statusline", c"plan-usage.json"),
+        ] {
+            let parent = root.join(dir);
+            if std::fs::symlink_metadata(parent.join(name.to_str().ok()?))
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                continue;
+            }
+            let raw = Self::local_snapshot(&parent, name)?;
+            segments.push(if dir == "grok-hook" {
+                Self::grok_limit(&raw, now, color)?
+            } else {
+                GrokStatusline::plan(&raw, now, color)?
+            });
+        }
         Some(
-            [line, plan]
+            segments
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()

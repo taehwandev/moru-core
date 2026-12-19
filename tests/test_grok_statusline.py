@@ -128,10 +128,38 @@ class GrokStatuslineTests(unittest.TestCase):
                                   PATH=str(empty), NO_COLOR=color)
                 self.assertEqual(0, observed.returncode)
                 self.assertEqual(result(expected), result(observed))
+        marker = base / "home" / ".moru/grok-hook/rate-limit.json"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        for at in (1, 2000000000.125):
+            marker.write_text(json.dumps({"at": at, "sessionId": "private"}))
+            for color in ("1", ""):
+                expected = invoke(launcher, base, project, "grok-statusline", self.payload().encode(),
+                                  backend="python", NO_COLOR=color)
+                observed = invoke(launcher, base, project, "grok-statusline", self.payload().encode(),
+                                  PATH=str(empty), NO_COLOR=color)
+                self.assertEqual(0, observed.returncode)
+                self.assertEqual(result(expected), result(observed))
+                self.assertNotIn(b"private", observed.stdout)
         overlay.write_text("{}")
         observed = invoke(launcher, base, project, "grok-statusline", self.payload().encode(), PATH=str(empty))
         self.assertEqual(127, observed.returncode)
         self.assertEqual(b"", observed.stdout)
+
+    def test_marker_expiry_and_local_plan_order(self):
+        import grok_hook_state as state
+
+        now = 2000000000.125
+        state.record_rate_limit("private", "rate_limit", now - 86400)
+        cache = grok_plan_usage.cache_path()
+        cache.parent.mkdir(parents=True)
+        cache.write_text(json.dumps({"fetched_at": now, "data": {"week": {"percent": 90}}}))
+        with patch("time.time", return_value=now):
+            line = grok_statusline.render(self.payload())
+            self.assertIn("tok · limit hit ", line)
+            self.assertIn(" · !7d ", line)
+            self.assertNotIn("private", line)
+        with patch("time.time", return_value=now + 1):
+            self.assertNotIn("limit hit", grok_statusline.render(self.payload()))
 
     def test_local_plan_expiry_and_low_remaining_display(self):
         cache = grok_plan_usage.cache_path()
