@@ -359,6 +359,18 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 request.assert_any_call(
                     "--completion-probe", "page-verify-checklist-items", {"items": raw})
 
+    def test_multilingual_ids_keep_lowercase_order_and_reject_unfiltered_replies(self):
+        from verify_checklist import clean_items
+        raw = [{"id": name, "claim": "표시"} for name in
+               ("한글 Loads🌎Clean!", "İK--한글 2", "화면", "A" * 47 + "界x")]
+        with patch.object(verify.NativeProbe, "request", return_value=None):
+            expected = clean_items(raw)
+        self.assertEqual([row["id"] for row in expected], ["loads-clean", "i-k---2", "", "a" * 47 + "-"])
+        for reply in (expected, [dict(expected[0], id="한글")], [dict(expected[0], id="a" * 49)],
+                      [dict(expected[0], claim="x" * 301)], [dict(expected[0], phase="")]):
+            with patch.object(verify.NativeProbe, "request", return_value={"rows": reply}):
+                self.assertEqual(clean_items(raw), expected)
+
     def test_observer_error_recognition_retains_first_unverified_observer_failure(self):
         expected = "observer failed: no captured frames"
         rows = [{"verdict": "fail", "basis": "contradicted", "reason": "observer failed: not unverified"},
