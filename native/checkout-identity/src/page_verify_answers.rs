@@ -1,9 +1,10 @@
-//! owner: offline checklist and judgement answer batches; allowed imports: JSON, collections and page verdict helpers;
+//! owner: offline checklist and judgement answer batches; allowed imports: JSON, collections, PythonText and page verdict helpers;
 //! forbidden imports: prompts, browser, filesystem, providers and network;
 //! callers/tests: derive_checklist, judge_loaded, judge_code, judge_any and test_page_verify_answer_batches;
 //! verification: ordered coverage, duplicate IDs, grounded failures and Python fallback.
 
 use crate::page_verify_offline;
+use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -153,8 +154,8 @@ fn clipped(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
-// Python spells these fields with str(value or ""). Nonempty containers
-// and nonzero floats need Python repr, so leave the whole batch to it.
+// Python spells these fields with str(value or ""). Only flat lists of
+// strings have a supported nonempty container representation here.
 fn answer_text<'a>(answer: &'a Value, key: &str) -> Option<Cow<'a, str>> {
     let empty = Cow::Borrowed("");
     match answer.get(key) {
@@ -164,6 +165,17 @@ fn answer_text<'a>(answer: &'a Value, key: &str) -> Option<Cow<'a, str>> {
         Some(Value::Number(n)) if n.as_f64() == Some(0.0) => Some(empty),
         Some(Value::Number(n)) if !n.is_f64() => Some(Cow::Owned(n.to_string())),
         Some(Value::Array(values)) if values.is_empty() => Some(empty),
+        Some(Value::Array(values)) if values.len() <= 128 => {
+            let mut rendered = String::from("[");
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    rendered.push_str(", ");
+                }
+                rendered.push_str(&PythonText::repr(value.as_str()?));
+            }
+            rendered.push(']');
+            Some(Cow::Owned(rendered))
+        }
         Some(Value::Object(values)) if values.is_empty() => Some(empty),
         _ => None,
     }
@@ -385,6 +397,23 @@ mod tests {
         for bad in [json!([{"id":[]}]), json!([{"id":"a","verdict":{}}])] {
             input["answer"] = json!(bad.to_string());
             assert!(probe(&input).is_none());
+        }
+    }
+
+    #[test]
+    fn list_citations_use_python_quoting_before_grounding_and_clipping() {
+        let answers = json!([{"id":"a","verdict":"fail","reason":["can't","한\n글"],
+            "evidence":["x".repeat(320),"화면.ts:٢"]}]);
+        let request = json!({"kind":"code","ids":["a"],"answer":answers.to_string()});
+        let rows = probe(&request).unwrap();
+        assert_eq!(rows["rows"][0]["verdict"], "fail");
+        assert_eq!(rows["rows"][0]["reason"], r#"["can't", '한\n글']"#);
+        assert_eq!(
+            rows["rows"][0]["evidence"],
+            format!("['{}", "x".repeat(298))
+        );
+        for invalid in [json!([["a"]]), json!(["a", 1]), json!(vec![""; 129])] {
+            assert!(answer_text(&json!({"evidence":invalid}), "evidence").is_none());
         }
     }
 
