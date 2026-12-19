@@ -44,6 +44,7 @@ from workflow_spill import validate_spill_label_contracts
 
 
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+_UNICODE_GATE_SUFFIX = re.compile(r"--gate[^\x00-\x7f\x85\u2028\u2029]")
 REMOVED_GATE_OPTION_RE = re.compile(r"--gate(?![-\w])")
 FRONTMATTER_REQUIRED_KEYS = ("keyflow_id:", "status:", "type:")
 STRICT_CARD_MARKER = "moru_card_contract: strict"
@@ -95,7 +96,7 @@ def removed_cli_option_failures(relative: Path, text: str) -> list[str]:
     if "--gate" not in text:
         return []
     line_numbers = None
-    if text.isascii() and len(text) <= 65536:
+    if len(text) <= 65536 and not _UNICODE_GATE_SUFFIX.search(text):
         reply = NativeProbe.request(
             "--workflow-query-probe", "removed-doc-cli-option", {"text": text}
         )
@@ -854,7 +855,10 @@ def _markdown_row(text, row):
             return False
         offset = start + len(raw) + 3
     if not text.isascii() and "--gate" in text:
-        return removed is None
+        if removed is None:  # Legacy batch or ambiguous suffix.
+            return True
+        if _UNICODE_GATE_SUFFIX.search(text):
+            return False
     return _valid_removed_lines(text, removed)
 
 

@@ -32,10 +32,10 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
         // Removed options are checked even for documents without a valid header.
         let removed = if !text.contains("--gate") {
             json!([])
-        } else if text.is_ascii() {
-            doc_removed_option::removed_cli_option(&json!({"text":text}))?["lines"].take()
         } else {
-            Value::Null // Python owns Unicode word boundaries.
+            doc_removed_option::removed_cli_option(&json!({"text":text}))
+                .map(|mut reply| reply["lines"].take())
+                .unwrap_or(Value::Null)
         };
         rows.push(json!([envelope, headings, links, removed]));
     }
@@ -181,12 +181,14 @@ mod tests {
         let rows = batch(json!([
             "--gate-batch\r\n--gate_name\r--gate.\x0b--gate9\x1c--gate",
             "--gateé\n--gate",
-            "문서"
+            "문서",
+            "안내\u{85}--gate\u{2028}--gate-batch\u{2029}--gate."
         ]))
         .unwrap();
         assert_eq!(rows[0][3], json!([3, 5]));
         assert_eq!(rows[1][3], Value::Null);
         assert_eq!(rows[2][3], json!([]));
+        assert_eq!(rows[3][3], json!([2, 4]));
     }
 
     #[test]

@@ -479,6 +479,17 @@ class DocValidationTransportTests(unittest.TestCase):
                 else {"total": True, "order": []},
             )
 
+    def test_multilingual_removed_option_line_breaks(self):
+        text = "안내\x85--gate\u2028--gate-batch\u2029--gate."
+        self.check_probe(
+            lambda: workflow_validate.removed_cli_option_failures(Path("guide.md"), text),
+            "removed-doc-cli-option", {"text": text}, {"lines": [2, 4]}, {"lines": [5]},
+        )
+        row = [[1, 0, False], None, [], [2, 4]]
+        self.assertTrue(workflow_validate._markdown_row(text, row))
+        self.assertTrue(workflow_validate._markdown_row(text, [*row[:3], None]))
+        self.assertFalse(workflow_validate._markdown_row(text + "--gate명", row))
+
     def test_removed_cli_option_transport_preserves_splitlines_and_boundaries(self):
         text = "--gate-batch\r\n--gate_name\r--gate.\v--gate9\x1c--gate"
         self.check_probe(
