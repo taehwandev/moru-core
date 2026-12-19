@@ -96,6 +96,26 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                           patch.object(self.mod.NativeProbe, "request", return_value=bad)):
                         self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
 
+    def test_dense_guide_preserves_first_eligible_url_and_intro_with_stale_signals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "README.md").write_text("#\n" * 4096 + "Private intro", encoding="utf-8")
+            (Path(tmp) / "README.ko.md").write_text("https://localhost\n" * 512 + "https://example.org",
+                                                    encoding="utf-8")
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.resolve_profile(project=tmp)
+            self.assertEqual(expected["benefit"], "Private intro")
+            self.assertEqual(expected["url"], "https://example.org")
+            reply = dict(primary=512, intro=4096, signals=[False, False, True, False], evidence=[False, False])
+            for result in (reply, dict(reply, signals=[False] * 4), dict(reply, primary=0, intro=1), None):
+                with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", return_value=result) as probe):
+                    self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                    packet = probe.call_args.args[-1]
+                    self.assertEqual(packet["version"], 7)
+                    self.assertEqual(packet["url_masks"], "2" * 512 + "0")
+                    self.assertEqual(packet["prefixes"], "#" * 4096 + "." * 514)
+                    self.assertNotIn("Private", str(packet))
+
     def test_seo_intro_skips_markup_without_sending_copy(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "README.md"

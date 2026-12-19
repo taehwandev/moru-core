@@ -154,24 +154,34 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 .unwrap_or(3);
             Some(json!({"kind": kind}))
         }
-        "marketing-profile-ledger" if matches!(payload["version"].as_u64(), Some(3..=6)) => {
-            let masks = payload.get("url_masks")?.as_array()?;
+        "marketing-profile-ledger" if matches!(payload["version"].as_u64(), Some(3..=7)) => {
+            let dense = payload["version"] == 7;
             let minimum = match payload["version"].as_u64()? {
-                6 => 0,
+                6 | 7 => 0,
                 5 => 1,
                 _ => 2,
             };
-            if !(minimum..=512).contains(&masks.len()) {
-                return None;
-            }
-            let mut primary = masks.len();
-            for (index, mask) in masks.iter().enumerate() {
-                match mask.as_u64()? {
-                    0 => primary = primary.min(index),
-                    1..=15 => (),
-                    _ => return None,
+            let (primary, count) = if dense {
+                let packed = payload.get("url_masks")?.as_str()?;
+                if packed.len() > 16_384 || !packed.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
                 }
-            }
+                (packed.find('0').unwrap_or(packed.len()), packed.len())
+            } else {
+                let masks = payload.get("url_masks")?.as_array()?;
+                if !(minimum..=512).contains(&masks.len()) {
+                    return None;
+                }
+                let mut first = masks.len();
+                for (index, mask) in masks.iter().enumerate() {
+                    match mask.as_u64()? {
+                        0 => first = first.min(index),
+                        1..=15 => (),
+                        _ => return None,
+                    }
+                }
+                (first, masks.len())
+            };
             if payload["version"] == 3 {
                 return Some(json!({"primary": primary}));
             }
@@ -180,11 +190,11 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             let mut signals = [
                 numeric && ((pipe && rule) || table || list),
                 llms || schema || json_ld,
-                fence || primary < masks.len(),
+                fence || primary < count,
                 sitemap || github,
             ];
             let mut result = json!({"primary": primary, "signals":signals});
-            if payload["version"] == 6 {
+            if payload["version"] == 6 || dense {
                 if let Some(ledger) = payload.get("ledger") {
                     if ledger.as_object()?.len() != 2 || numeric {
                         return None;
@@ -203,7 +213,8 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             if minimum < 2 {
                 let prefixes = payload.get("prefixes")?.as_str()?;
-                if !(1..=4096).contains(&prefixes.len())
+                let limit = if dense { 72_000 } else { 4096 };
+                if !(1..=limit).contains(&prefixes.len())
                     || !prefixes.bytes().all(|b| b"#-|`>[!.".contains(&b))
                 {
                     return None;
@@ -783,6 +794,22 @@ mod tests {
         assert_eq!(project(&input).unwrap()["signals"][0], false);
         input["markers"][4] = json!(1);
         assert!(project(&input).is_none());
+    }
+
+    #[test]
+    fn dense_layout_checks_the_tail_after_the_first_match() {
+        let mut data = json!({"version":7,"url_masks":format!("{}0a", "f".repeat(512)),
+            "markers":vec![false; 11], "evidence":vec![false; 12],
+            "prefixes":format!("{}.", "#".repeat(4096))});
+        let project = |p: &Value| probe("marketing-profile-ledger", p);
+        let result = project(&data).unwrap();
+        assert_eq!(result["intro"], 4096);
+        assert_eq!(result["primary"], 512);
+        assert_eq!(result["signals"], json!([false, false, true, false]));
+        for invalid in ["0x".to_string(), "0".repeat(16385)] {
+            data["url_masks"] = json!(invalid);
+            assert!(project(&data).is_none());
+        }
     }
 
     #[test]

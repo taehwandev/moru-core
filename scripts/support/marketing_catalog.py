@@ -246,6 +246,18 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
     }
 
 
+def _valid_profile_selection(index, masks, signals, nums, markers):
+    if (type(index) is not int or not 0 <= index <= len(masks) or not all(masks[:index])
+            or (index < len(masks) and masks[index]) or nums is None
+            or type(signals) is not list or not all(type(v) is bool for v in signals)):
+        return False
+    pipe, rule, table, listing, _, llms, schema, json_ld, fence, sitemap, github = markers
+    return signals == [
+        len(nums) >= 3 and ((pipe and rule) or table or listing),
+        llms or schema or json_ld, fence or index < len(masks), sitemap or github,
+    ]
+
+
 def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
     candidates = re.findall(r"https?://[^\s)>\"'`]+", readme_text)
     exclusions = ("127.0.0.1", "localhost", "schema.org", "nodejs.org")
@@ -281,9 +293,11 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
     )
     offline = not candidates and (llms or sitemap or schema or json_ld or fence or github
                                   or any(boundaries) or any(tests))
-    use_layout = 0 < len(lines) <= 4096 and (
-        offline or len(candidates) == 1 or (bool(candidates) and lines[0][0] in markup))
-    project_layout = len(candidates) <= 512 and (len(candidates) >= 2 or use_layout) and NativeProbe.available()
+    dense = len(lines) > 4096 or len(candidates) > 512
+    use_layout = 0 < len(lines) <= 72_000 and (
+        offline or len(candidates) == 1 or (bool(candidates) and (dense or lines[0][0] in markup)))
+    project_layout = (len(candidates) <= 16_384 and (use_layout or (not dense and len(candidates) >= 2))
+                      and NativeProbe.available())
     batch = False
     if use_layout and project_layout:
         tokens = _ledger_tokens(readme_text)
@@ -302,10 +316,12 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
             layout["evidence"] = boundaries + tests
             if batch:
                 layout["ledger"] = {"defaults": base, "tokens": tokens}
+        markers = [pipe, rule, table, listing, nums is not None and len(nums) >= 3,
+                   llms, schema, json_ld, fence, sitemap, github]
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
-            "version": 6 if layout else 4, "url_masks": masks, **layout,
-            "markers": [pipe, rule, table, listing, nums is not None and len(nums) >= 3,
-                        llms, schema, json_ld, fence, sitemap, github],
+            "version": 7 if dense else 6 if layout else 4,
+            "url_masks": "".join(format(mask, "x") for mask in masks) if dense else masks, **layout,
+            "markers": markers,
         })
         keys = {"primary", "signals", "intro", "evidence"} if layout else {"primary", "signals"}
         if batch:
@@ -326,9 +342,7 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
                 if (type(pair) is list and pair == [any(boundaries), any(tests)]
                         and all(type(v) is bool for v in pair)):
                     evidence = pair
-            if (type(index) is int and 0 <= index <= len(masks)
-                    and all(masks[:index]) and (index == len(masks) or not masks[index])
-                    and type(signals) is list and len(signals) == 4 and all(type(v) is bool for v in signals)):
+            if _valid_profile_selection(index, masks, signals, nums, markers):
                 selected = index
                 numeric_table, has_llms_or_jsonld, has_quickstart, has_canonical_graph = signals
     if nums is None:
