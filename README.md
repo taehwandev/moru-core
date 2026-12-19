@@ -6,7 +6,7 @@ type: ai-generated
 
 # Moru Core
 
-Source available under [FSL-1.1-Apache-2.0](LICENSE): competing commercial products and services are excluded; each version becomes available under Apache-2.0 after two years.
+Licensed under [Apache-2.0](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES).
 
 [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
