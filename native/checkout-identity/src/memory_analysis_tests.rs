@@ -501,6 +501,17 @@ fn wrong_operation_unicode_schema_and_types_decline_before_filtering() {
 }
 
 #[test]
+fn analysis_budget_counts_control_escapes_and_raw_unicode() {
+    let body = (0u8..32).map(char::from).collect::<String>() + "\"\\한😀";
+    let mut input = json!({"unicode":MemoryTerms::version(),"records":[{"body":body},{}]});
+    let output = MemoryAnalysis::evaluate("analysis-output", &input).unwrap();
+    assert_eq!(output["rows"][0]["size"], 227);
+    assert_eq!(output["rows"][1]["size"], 37);
+    input["records"][1]["body"] = json!(false);
+    assert!(MemoryAnalysis::evaluate("analysis-output", &input).is_none());
+}
+
+#[test]
 fn shortlisted_output_uses_ranked_order_and_keeps_inputs_private() {
     let mut request = fused_request(json!([fused_row("z"), fused_row("a")]));
     request["output"] = json!(true);

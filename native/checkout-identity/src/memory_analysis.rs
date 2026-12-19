@@ -40,12 +40,26 @@ impl MemoryAnalysis {
                 }
             }
             item.insert("analysis_status".to_owned(), json!("candidate_only"));
-            // Compact JSON omits one space after each colon and each comma.
-            let compact = serde_json::to_string(&item).ok()?;
-            let size = compact.chars().count() + item.len() * 2 - 1;
-            projected.push(json!({"item":item,"size":size}));
+            // All keys are ASCII literals. Per field count four quotes, ": "
+            // and ", ". The braces replace the final separator.
+            let mut size = 0usize;
+            for (key, value) in &item {
+                size += key.len() + 8;
+                for c in value.as_str()?.chars() {
+                    size += match c {
+                        '"' | '\\' | '\u{08}' | '\t' | '\n' | '\u{0c}' | '\r' => 2,
+                        '\0'..='\u{1f}' => 6,
+                        _ => 1,
+                    };
+                }
+            }
+            let mut entry = json!({"item":null,"size":size});
+            entry["item"] = Value::Object(item);
+            projected.push(entry);
         }
-        Some(json!({"rows":projected}))
+        let mut result = json!({});
+        result["rows"] = Value::Array(projected);
+        Some(result)
     }
 
     fn shortlist(payload: &Value) -> Option<Value> {
