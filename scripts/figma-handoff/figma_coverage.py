@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from figma_native_probe import bundle_projection
@@ -35,6 +36,19 @@ def _coverage_sections(sections):
             return {}
         results[row[0]] = row[1] if type(row[1]) is list else None
     return results
+
+
+def _component_counts(components, counts):
+    if (counts and len(counts) == 2 and type(counts[1]) is int and 0 <= counts[1] <= len(components)
+            and (type(counts[0]) is int or (type(counts[0]) is float and math.isfinite(counts[0])
+                 and any(type(row.get("usageCount")) is float for row in components)))
+            and counts[0] >= 0):
+        instances, variants = counts
+    else:
+        instances = sum(item.get("usageCount", 0) for item in components
+                        if _is_number(item.get("usageCount", 0)))
+        variants = sum(1 for item in components if item.get("variantProperties"))
+    return instances, variants
 
 
 def coverage_report(summary: Any) -> dict[str, Any]:
@@ -120,14 +134,7 @@ def coverage_report(summary: Any) -> dict[str, Any]:
             layout_counts[key] = sum(node.get(field) is not None for node in layout_nodes)
         asset_warning_count = sum("not renderable standalone" in warning for warning in warnings)
         variable_warning_count = sum("Variables" in warning or "variables" in warning for warning in warnings)
-    counts = results.get("component-coverage")
-    if (counts and len(counts) == 2 and all(type(n) is int for n in counts)
-            and counts[0] >= 0 and 0 <= counts[1] <= len(components)):
-        instances, variants = counts
-    else:
-        instances = sum(item.get("usageCount", 0) for item in components
-                        if _is_number(item.get("usageCount", 0)))
-        variants = sum(1 for item in components if item.get("variantProperties"))
+    instances, variants = _component_counts(components, results.get("component-coverage"))
     return {
         "screens": len(_sequence(root.get("screens"))),
         "components": {

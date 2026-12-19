@@ -140,6 +140,21 @@ class FigmaValidatorShapeTests(unittest.TestCase):
             rows[0]["usageCount"] = -0.5
             self.assertEqual(coverage_report(summary)["components"]["instances"], -0.5)
 
+    def test_fractional_component_totals_keep_python_sum_and_reject_bad_receipts(self):
+        from unittest.mock import patch
+
+        summary = {"components": [{"usageCount": -0.5}, {"usageCount": 1}, {"usageCount": True}]}
+        with patch("figma_coverage.bundle_projection", return_value=None) as probe:
+            expected = coverage_report(summary)
+            self.assertEqual(expected["components"]["instances"], 0.5)
+            for invalid in ([float("inf"), 0], [float("nan"), 0], [-1.5, 0], [1.5, True]):
+                probe.return_value = invalid
+                self.assertEqual(coverage_report(summary), expected)
+            probe.return_value = [0.5, 0]
+            with patch("figma_coverage._is_number", side_effect=AssertionError("unexpected fallback")):
+                self.assertEqual(coverage_report(summary), expected)
+            self.assertEqual(coverage_report({"components": [{"usageCount": 3}]})["components"]["instances"], 3)
+
     def test_wide_component_totals_keep_exact_integer_corrections(self):
         from unittest.mock import patch
 

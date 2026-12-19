@@ -77,29 +77,24 @@ fn coverage_section(kind: &str, data: &Value) -> Option<Vec<Value>> {
                         instances =
                             instances.and_then(|sum| sum.checked_add(n.parse::<i128>().ok()?));
                     }
-                    Some(Value::Number(_)) => return None,
+                    Some(Value::Number(_)) => instances = None,
                     _ => {}
                 }
                 variants += usize::from(row.get("variantProperties").is_some_and(Py::truthy));
             }
-            // Replay only when a term or an intermediate sum exceeded i128.
-            // A later correction can still bring the total back into range.
+            // Replay mixed floats and overflowing integers with the bound Python sum profile.
             let total = match instances {
-                Some(n) => n.to_string(),
-                None => {
-                    let Value::Number(Number::Integer(n)) = crate::python_sum::PythonSum::sum(
-                        data.as_array()?.iter().map(|item| &item["usageCount"]),
-                    )?
-                    else {
-                        return None;
-                    };
-                    n
-                }
+                Some(n) => Value::Number(Number::Integer(n.to_string())),
+                None => crate::python_sum::PythonSum::sum(
+                    data.as_array()?.iter().map(|item| &item["usageCount"]),
+                )?,
             };
-            if total.starts_with('-') {
-                return None;
+            match &total {
+                Value::Number(Number::Integer(n)) if !n.starts_with('-') => {}
+                Value::Number(Number::Float(n)) if n.is_finite() && *n >= 0.0 => {}
+                _ => return None,
             }
-            vec![Value::Number(Number::Integer(total)), index(variants)]
+            vec![total, index(variants)]
         }
         "implementation-coverage" => {
             let [ids, excluded] = data.as_array()?.as_slice() else {
@@ -537,9 +532,12 @@ fn asset_coverage_keeps_first_valid_id() {
 fn component_coverage_sums_signed_terms_before_validating_the_total() {
     let input = r#"["component-coverage",[{"usageCount":-3},{"usageCount":5,"variantProperties":{"x":1}},{"usageCount":true}]]"#;
     assert_eq!(compute(input).unwrap().replace(" ", ""), "[2,1]");
+    let mixed =
+        r#"["component-coverage",[{"usageCount":-0.5},{"usageCount":1},{"usageCount":true}]]"#;
+    assert_eq!(compute(mixed).unwrap().replace(" ", ""), "[0.5,0]");
     for invalid in [
         r#"["component-coverage",[{"usageCount":-1}]]"#,
-        r#"["component-coverage",[{"usageCount":0.5}]]"#,
+        r#"["component-coverage",[{"usageCount":-0.5}]]"#,
         r#"["component-coverage",[{"usageCount":-170141183460469231731687303715884105729}]]"#,
     ] {
         assert!(compute(invalid).is_none());
@@ -548,7 +546,7 @@ fn component_coverage_sums_signed_terms_before_validating_the_total() {
 
 #[test]
 fn coverage_batch_keeps_valid_siblings_when_a_section_declines() {
-    let input = r#"["coverage-batch",{"icon-coverage":[{}],"component-coverage":[{"usageCount":0.5}],"implementation-coverage":[["a","a"],[{}]]}]"#;
+    let input = r#"["coverage-batch",{"icon-coverage":[{}],"component-coverage":[{"usageCount":-0.5}],"implementation-coverage":[["a","a"],[{}]]}]"#;
     let rows = compute(input).unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&rows).unwrap(),
