@@ -36,17 +36,20 @@ impl Renderer {
         let Value::Object(root) = root else {
             return Some(String::new());
         };
-        let parts = [
-            ModelName::resolve(&root)?,
+        let mut line = ModelName::resolve(&root)?;
+        for segment in [
             Location::resolve(&root, home, color)?,
             Quota::render(&root, color)?,
-        ];
-        let shown: Vec<&str> = parts
-            .iter()
-            .filter(|part| !part.is_empty())
-            .map(String::as_str)
-            .collect();
-        Some(shown.join(" · "))
+        ] {
+            if line.is_empty() {
+                line = segment;
+            } else if !segment.is_empty() {
+                line.reserve(" · ".len() + segment.len());
+                line.push_str(" · ");
+                line.push_str(&segment);
+            }
+        }
+        Some(line)
     }
 
     pub(crate) fn strip(text: &str) -> &str {

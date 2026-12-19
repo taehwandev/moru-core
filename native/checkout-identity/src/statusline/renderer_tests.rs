@@ -1,4 +1,25 @@
 use super::*;
+
+#[test]
+fn empty_segments_do_not_emit_separators() {
+    for (payload, expected) in [
+        (r#"{"model":{"display_name":"  한글  "}}"#, "한글"),
+        (r#"{"model":{"id":"  "},"cwd":"here"}"#, "here"),
+        (r#"{"model":" M ","cwd":"here"}"#, "M · here"),
+        (r#"{"model":false,"workspace":{}}"#, ""),
+    ] {
+        assert_eq!(
+            Renderer::render(payload, "", false).as_deref(),
+            Some(expected)
+        );
+    }
+    assert!(Renderer::render(
+        r#"{"model":"M","rate_limits":{"primary":{"percent":NaN}}}"#,
+        "",
+        false
+    )
+    .is_none());
+}
 #[test]
 fn quota_separator_is_outside_both_colors() {
     let payload = r#"{"rate_limits":{"primary":{"percent":85},"secondary":{"percent":60}}}"#;
