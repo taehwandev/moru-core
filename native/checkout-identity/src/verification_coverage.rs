@@ -174,8 +174,18 @@ impl VerificationCoverage {
                     }
                 } else {
                     let affected = affected_selectors(fact, requested)?;
-                    let failed = failure_labels(&wanted, &affected);
-                    covered.retain(|(selector, _)| !failed.contains(*selector));
+                    // Even with no live witness, malformed evidence must still decline above.
+                    if covered.is_empty() {
+                        continue;
+                    }
+                    if affected.is_empty() {
+                        covered.clear();
+                    } else if covered.len() <= 4 || affected.len() <= 4 {
+                        covered.retain(|(selector, _)| !direct_overlap(&[*selector], &affected));
+                    } else {
+                        let failed = failure_labels(&wanted, &affected);
+                        covered.retain(|(selector, _)| !failed.contains(*selector));
+                    }
                     if covered.len() != positions.len() {
                         positions.clear();
                         positions.extend(
@@ -456,6 +466,20 @@ mod tests {
         assert_eq!(check(&input), json!({"positions": [0]}));
         input["facts"][0] = Value::Null;
         assert_eq!(check(&input), json!({"invalidated_by": 0}));
+    }
+
+    #[test]
+    fn empty_coverage_still_validates_failures_and_broad_failures_clear_positions() {
+        let mut failure = observation("bad", "a", true);
+        failure["selectors"] = json!([]);
+        let mut payload = json!({"selectors":["a","b"], "test_directory":"tests",
+            "facts":[failure, observation("1","a",false), failure, observation("2","b",false)]});
+        assert_eq!(
+            VerificationCoverage::collect(&payload).unwrap()["coverage"],
+            json!([["b", "2"]])
+        );
+        payload["facts"][0]["failed_ids"] = json!([false]);
+        assert!(VerificationCoverage::collect(&payload).is_none());
     }
 
     #[test]
