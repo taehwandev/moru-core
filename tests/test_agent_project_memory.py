@@ -129,6 +129,24 @@ class ProjectMemoryTests(unittest.TestCase):
                 mock.patch("agent_project_memory.scan_records", return_value=([loop, other], 0)):
             self.assertEqual(2, len(agent_project_memory._history(self.project, "a" * 16)))
 
+    def test_library_history_uses_store_once_and_falls_back_on_private_fields(self):
+        first = self.candidate("original")
+        expected = agent_project_memory._history_fields(first)
+        with mock.patch("support.native_memory.store_profile") as probe:
+            probe.return_value = {"items": [expected]}
+            with mock.patch.object(agent_project_memory, "_history_reference",
+                                   side_effect=AssertionError("unexpected reference traversal")):
+                result = agent_project_memory._history(self.project, first["id"])
+            self.assertIs(result[0], expected)
+            probe.assert_called_once()
+            probe.return_value = {"items": [dict(expected, digest="private")]}
+            self.assertEqual(agent_project_memory._history(self.project, first["id"]), [expected])
+            probe.reset_mock()
+            probe.return_value = None
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["--project", str(self.project), "history", first["id"]]), 0)
+            probe.assert_called_once()
+
     def test_history_follows_a_replacement_after_its_predecessor_retire_fails(self) -> None:
         first = self.candidate("First advice")
         with mock.patch("agent_project_memory._retire", side_effect=OSError("interrupted retire")):

@@ -178,3 +178,17 @@ fn raw_recall_preserves_selected_rows_without_cli_projection() {
     input["raw"] = json!(false);
     assert!(listing("store-recall", input).is_none());
 }
+
+#[test]
+fn library_history_projects_only_public_fields_and_declines_absent_start() {
+    let mut record = row("a", "first");
+    record["digest"] = json!("internal");
+    let mut input = chain(json!([record]), "a");
+    input.as_object_mut().unwrap().remove("render");
+    assert_eq!(
+        listing("store-history", input.clone()),
+        Some(json!({"items":[{"id":"a","status":"active","body":"first","source":"note"}]}))
+    );
+    input["record_id"] = json!("missing");
+    assert!(listing("store-history", input).is_none());
+}

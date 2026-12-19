@@ -622,7 +622,7 @@ def _previously(record: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> dic
     return {"previously": body}
 
 
-def _history(project: Path, record_id: str) -> list[dict[str, Any]]:
+def _history(project: Path, record_id: str, *, store_attempted: bool = False) -> list[dict[str, Any]]:
     """The replacement chain through `record_id`, newest first; read-only.
 
     Any id in the chain names the whole chain. A missing or unreadable link,
@@ -630,11 +630,18 @@ def _history(project: Path, record_id: str) -> list[dict[str, Any]]:
     """
 
     _existing(project, record_id)
-    records = scan_records(project)[0]
     from support.native_memory_history import NativeMemoryHistory, _SELECT_BINDING
     projected = (APPLICABILITY_FIELDS is _HISTORY_APPLICABILITY
                  and _context_bound(_history_fields, _HISTORY_PROJECTION_BINDING)
                  and _context_bound(NativeMemoryHistory.select, _SELECT_BINDING))
+    if (not store_attempted and projected and type(record_id) is str
+            and _context_bound(scan_records, _STORE_SCAN_BINDING)):
+        from support.native_memory import store_items
+        rows = store_items("history", store_dir(project), record_id=record_id, fields=_HISTORY_FIELDS)
+        if (rows and len(rows) <= MAX_HISTORY_ITEMS
+                and all(row.keys() <= set(_HISTORY_FIELDS) for row in rows)):
+            return rows
+    records = scan_records(project)[0]
     selected = (NativeMemoryHistory.select(record_id, records, fields=_HISTORY_FIELDS) if projected
                 else NativeMemoryHistory.select(record_id, records))
     if selected is not None:
@@ -868,7 +875,7 @@ def _main(argv: list[str] | None = None) -> int:
                 record_id=args.id, fields=_HISTORY_FIELDS,
                 **({"render": True} if _default_context_encoder() else {}))
             if result is None:
-                result = _history(project, args.id)
+                result = _history(project, args.id, store_attempted=True)
         elif args.command == "consolidate":
             # Imported here: the rules module imports this one.
             from agent_project_memory_consolidate import consolidate
