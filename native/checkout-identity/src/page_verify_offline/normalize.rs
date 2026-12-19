@@ -9,8 +9,12 @@ pub(crate) fn normalize_verdicts(settled: &[Row]) -> Option<Vec<Row>> {
             let mut result = row.clone();
             match row.get("verdict")?.as_str() {
                 Some("unobserved") => {
-                    let reason = format!("unverified: {}", row.get("reason")?.as_str()?);
-                    result = verdict(row, "fail", reason.chars().take(400).collect());
+                    let reason = "unverified: "
+                        .chars()
+                        .chain(row.get("reason")?.as_str()?.chars())
+                        .take(400)
+                        .collect();
+                    result = verdict(row, "fail", reason);
                     result.insert("basis".into(), "unverified".into());
                 }
                 Some("fail") => {

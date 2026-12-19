@@ -15,6 +15,23 @@ class PageOutputBatchTests(unittest.TestCase):
         self.rows = [{"id": "item", "claim": "Visible", "verdict": "fail", "reason": "missing",
                       "basis": "unverified"}]
 
+    def test_basic_round_reuses_decisions_with_last_failure_metadata_only(self):
+        items = [{"id": key, "claim": claim} for claim in ("first", "last")
+                 for key in ("loads-clean", "other", "action-responds")]
+        for error in (None, "界" * 500):
+            evidence = {"steps": [{"label": "start"}], "consoleErrors": ["bad"], "observerError": error}
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                failures = verify.floor_results(items, evidence)
+                expected = verify.finalize(verify.basic_results(items, evidence, failures), evidence)
+            self.assertEqual(expected[0]["claim"], "first" if error else "last")
+            rows = [{key: value for key, value in row.items() if key != "claim"} for row in expected[:3]]
+            with patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as probe:
+                self.assertEqual(verify.native_basic_round(items, evidence), expected)
+                self.assertEqual(probe.call_args.args[-1]["items"], [{"id": item["id"]} for item in items[:3]])
+                for bad in (rows[:2], rows[::-1], rows * 2, [{**rows[0], "claim": "wrong"}, *rows[1:]]):
+                    probe.return_value = {"rows": bad}
+                    self.assertIsNone(verify.native_basic_round(items, evidence))
+
     def test_floor_settles_once_and_declines_incomplete_rows(self):
         items = [{"id": "loads-clean"}, {"id": "other"}]
         evidence = {"steps": [{"label": "first"}], "consoleErrors": ["broken"]}
