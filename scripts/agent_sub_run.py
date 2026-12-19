@@ -1216,6 +1216,8 @@ def _build_parser() -> argparse.ArgumentParser:
     inbox.add_argument("--full", action="store_true", help="print every request's whole text instead of one row each")
     inbox.add_argument("view", nargs="?", choices=("show",), help="show: print one request's whole text (with --id)")
     inbox.add_argument("--id", dest="item_id", help="the request to show")
+    import agent_owner_wait
+    agent_owner_wait.add_parser(sub)
     done = sub.add_parser("inbox-done", help="mark a lead inbox request handled")
     done.add_argument("--id", required=True)
     summary = done.add_mutually_exclusive_group()
@@ -1318,6 +1320,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "intake":
             text = sys.stdin.read() if args.request_file == "-" else Path(args.request_file).read_text(encoding="utf-8")
             result = intake(project, text, title=args.title)
+        elif args.action == "inbox-wait":
+            import agent_owner_wait as owner_wait
+            result = (owner_wait.cancel(project, args.id) if args.cancel else owner_wait.wait(
+                project, args.id, args.question, options=args.option, kind=args.kind, why=args.why, issue=args.issue))
         elif args.action == "inbox":
             session = _id_or_none(args.session)
             result = _native_read(project, "hq-sub-run-inbox", list, session=session)

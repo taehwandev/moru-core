@@ -216,6 +216,26 @@ its sub run sessions stay open until they have been idle for an extended period.
     `--accept-unfinished "<why it is acceptable>"`, which the CEO Room shows.
     Never report such a request to the owner as finished.
 
+## Waiting For The Owner
+
+When a request cannot move until the owner decides or does something, record it
+instead of only saying so in this session. The CEO Room lists it with a number,
+reminders for that request stop, and the answer comes back once:
+
+```text
+$CLI inbox-wait --id <REQUEST_ID> --question "<one sentence>" [--option "<choice>"]... [--why "<one line>"] [--kind decision|action] [--issue <MADANG_ISSUE>]
+$CLI inbox-wait --id <REQUEST_ID> --cancel
+```
+
+- One question per item. Put the option you recommend first: Moru may take it
+  for an everyday, reversible choice (the owner can still overturn it).
+  Money, secrets, publishing, deploys, builds or installs, deletion, naming and
+  licenses always stay with the owner.
+- It also works for a request that is already closed.
+- The answer arrives on the open request (`[대표님 답]` in `inbox show`), or as a
+  new request when the original one is closed. Act on it; do not ask again.
+- Never use it for work a sub run or another session is still doing.
+
 ## Reporting To The Owner
 
 The owner reads this session's transcript as-is in the CEO Room and on the
