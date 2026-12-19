@@ -14,6 +14,18 @@ from figma_report import build_summary
 
 
 class OverlappingDocumentAnalysisTests(unittest.TestCase):
+    def test_summary_index_fallback_and_order(self):
+        from figma_summary import _summary_index
+        docs = {"a": {"id": "1-2", "name": "first"}, "b": {"id": "1:2"}, "c": {"id": "3:4"}}
+        expected = ([docs["a"]], {"1:2": "first", "3:4": ""})
+        with patch("figma_summary.bundle_projection", return_value=[[0, "1:2", True], [2, "3:4", False]]) as probe:
+            self.assertEqual(_summary_index(docs, {"1:2"}), expected)
+            self.assertEqual(probe.call_count, 1)
+        for invalid in (None, [[True, "x", True]], [[3, "x", True]], [[0, "x", 1]],
+                        [[2, "x", True], [1, "y", False]], [[0, "x", True], [1, "x", True]]):
+            with patch("figma_summary.bundle_projection", return_value=invalid):
+                self.assertEqual(_summary_index(docs, {"1:2"}), expected)
+
     def setUp(self) -> None:
         self.instance = {
             "id": "2:2",
@@ -117,12 +129,10 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
             self.assertEqual(operation, "figma-bundle-projection")
             kind, payload = request
             seen.append(kind)
-            if kind == "unique-nodes":
+            if kind == "summary-index":
                 self.assertEqual(payload[0], ["1:1", "2:1", "2:2", "2:3", "2:4", "3:1", "2:1", "2:2", "2:3", "2:4"])
-                return [0, 1, 2, 3, 4, 5]
-            if kind == "visible-nodes":
                 self.assertNotIn("3:1", payload[1])
-                return [0, 1, 2, 3, 4]
+                return [[i, key, key in payload[1]] for i, key in enumerate(payload[0][:6])]
             if kind == "screen-rows":
                 return [
                     {"id": "1:1", "name": "Flow", "type": "SECTION",
@@ -151,7 +161,7 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         del reference["meta"]["generatedAt"], projected["meta"]["generatedAt"]
         self.assertEqual(projected, reference)
         self.assertEqual(seen, [
-            "unique-nodes", "screen-rows", "visible-nodes", "interaction-destinations",
+            "screen-rows", "summary-index", "interaction-destinations",
             "component-labels", "blueprint-asset-keys", "visible-flow-edges", "referenced-style-order",
         ])
 

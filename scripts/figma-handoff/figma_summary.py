@@ -31,19 +31,13 @@ def build_summary(
     warnings: list[str],
     component_index: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    all_nodes = _unique_nodes(node_documents)
-    node_names = {
-        normalize_node_id(str(node.get("id", ""))): str(node.get("name", ""))
-        for node in all_nodes
-        if node.get("id")
-    }
     dimensions = _screen_dimensions(node_documents)
     screens = _screen_rows(node_documents, dimensions, image_paths)
 
     parsed_variables = parse_variables(variables)
     layout_nodes, implementation_inventory = LayoutAnalysis.layout_inventory(list(node_documents.values()))
     rendered_node_ids = set(implementation_inventory["renderedNodeIds"])
-    implementation_nodes = _visible_nodes(all_nodes, rendered_node_ids)
+    implementation_nodes, node_names = _summary_index(node_documents, rendered_node_ids)
     interactions = _interaction_destinations(summarize_flow_interactions(implementation_nodes), node_names)
     components = ComponentAnalysis.summarize_components(
         node_documents,
@@ -100,19 +94,31 @@ def build_summary(
     return summary
 
 
-def _unique_nodes(node_documents):
-    nodes = [node for document in node_documents.values() for node in iter_nodes(document)]
-    indices = bundle_projection(
-        "unique-nodes", [[node.get("id", "") for node in nodes], []], __file__, indices=len(nodes),
-    )
-    if indices is not None:
-        return [nodes[i] for i in indices]
+def _summary_index(documents, rendered):
+    nodes = [node for document in documents.values() for node in iter_nodes(document)]
+    rows = bundle_projection("summary-index", [[node.get("id", "") for node in nodes], list(rendered)], __file__)
+    if rows:
+        selected, names = [], {}
+        previous = -1
+        for row in rows:
+            if (type(row) is not list or len(row) != 3 or type(row[2]) is not bool or type(row[0]) is not int
+                    or not previous < row[0] < len(nodes) or type(row[1]) is not str
+                    or not row[1] or row[1] in names):
+                break
+            previous, key, visible = row
+            if visible:
+                selected.append(nodes[previous])
+            names[key] = str(nodes[previous].get("name", ""))
+        else:
+            return selected, names
     unique = {}
     for node in nodes:
         node_id = normalize_node_id(str(node.get("id", "")))
         if node_id:
             unique.setdefault(node_id, node)
-    return list(unique.values())
+    visible = [node for key, node in unique.items() if key in rendered]
+    names = {key: str(node.get("name", "")) for key, node in unique.items() if node.get("id")}
+    return visible, names
 
 
 def _screen_rows(documents, dimensions, image_paths):
@@ -133,15 +139,6 @@ def _screen_rows(documents, dimensions, image_paths):
                           *dimensions[node_id], image_paths.get(node_id))))
         for node_id, document in documents.items()
     ]
-
-
-def _visible_nodes(nodes, rendered):
-    indices = bundle_projection(
-        "visible-nodes", [[node.get("id", "") for node in nodes], list(rendered)], __file__, indices=len(nodes),
-    )
-    if indices is not None:
-        return [nodes[i] for i in indices]
-    return [node for node in nodes if normalize_node_id(str(node.get("id", ""))) in rendered]
 
 
 def _interaction_destinations(interactions, names):
