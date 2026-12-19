@@ -142,45 +142,46 @@ impl MemoryConsolidation {
                 return None;
             }
         }
-        let selected = MemoryReview::findings(records, date_key, review)?;
-        let live = selected
-            .get("live")?
-            .as_array()?
+        let (indices, expired, expiring) = MemoryReview::findings(records, date_key, review)?;
+        let live = indices
             .iter()
-            .map(|index| records.get(usize::try_from(index.as_u64()?).ok()?))
+            .map(|&index| records.get(index))
             .collect::<Option<Vec<_>>>()?;
         let ids = live
             .iter()
             .map(|row| row.get("id")?.as_str())
             .collect::<Option<Vec<_>>>()?;
         let relations = Self::relations(live.iter().copied(), &ids)?;
-        let mut result = json!({"review":null,"relations":null});
+        let mut result = json!({});
         if let Some(Some(days)) = render_days {
-            result["date_entries"] = Self::review_entries(records, &selected, days)?;
+            result["date_entries"] = Self::review_entries(records, &expired, &expiring, days)?;
             result["replacement_entries"] = Self::replacement_entries(&live, &relations)?;
             result["group_entries"] = Self::group_entries(&live, &relations)?;
         }
-        result["review"] = selected;
-        result["relations"] = relations;
+        if date_key == "review" {
+            result["review"] = json!({"live": indices, "expired": expired, "expiring": expiring});
+            result["relations"] = relations;
+        }
         Some(result)
     }
 
-    fn review_entries(records: &[Value], selected: &Value, days: u64) -> Option<Value> {
-        let entries = |bucket: &str, reason: &str| {
-            selected
-                .get(bucket)?
-                .as_array()?
+    fn review_entries(
+        records: &[Value],
+        expired: &[usize],
+        expiring: &[usize],
+        days: u64,
+    ) -> Option<Value> {
+        let entries = |bucket: &[usize], reason: &str| {
+            bucket
                 .iter()
-                .map(|index| {
-                    Self::report_entry(records.get(usize::try_from(index.as_u64()?).ok()?)?, reason)
-                })
+                .map(|&index| Self::report_entry(records.get(index)?, reason))
                 .collect::<Option<Vec<_>>>()
         };
         let mut result = json!({});
-        result["expired"] = Value::Array(entries("expired",
+        result["expired"] = Value::Array(entries(expired,
             "review date reached; recheck the source, then renew with `capture --replaces` and a new date, or `retire`")?);
         result["expiring"] = Value::Array(entries(
-            "expiring",
+            expiring,
             &format!("review date within {days} days; renew or retire ahead of time"),
         )?);
         Some(result)

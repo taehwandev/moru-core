@@ -39,21 +39,22 @@ impl MemoryReview {
             }
             _ => return None,
         };
-        Self::classify(
+        let (live, expired, expiring) = Self::classify(
             records,
             live,
             "review",
             today,
             horizon,
             operation == "review-findings",
-        )
+        )?;
+        Some(json!({"live":live,"expired":expired,"expiring":expiring}))
     }
 
     pub(crate) fn findings(
         records: &[Value],
         date_key: &str,
         review: &serde_json::Map<String, Value>,
-    ) -> Option<Value> {
+    ) -> Option<(Vec<usize>, Vec<usize>, Vec<usize>)> {
         let live = MemoryUpkeep::live_indices(records, review.get("statuses")?)?;
         Self::classify(
             records,
@@ -72,7 +73,7 @@ impl MemoryReview {
         today: &str,
         horizon: &str,
         sorted: bool,
-    ) -> Option<Value> {
+    ) -> Option<(Vec<usize>, Vec<usize>, Vec<usize>)> {
         if !MemoryRecord::date(today) || !MemoryRecord::date(horizon) {
             return None;
         }
@@ -116,7 +117,7 @@ impl MemoryReview {
                 );
             }
         }
-        Some(json!({"live":live,"expired":expired,"expiring":expiring}))
+        Some((live, expired, expiring))
     }
 }
 

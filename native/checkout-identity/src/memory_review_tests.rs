@@ -20,7 +20,7 @@ fn borrowed_store_dates_match_review_rows_without_relaxing_wire_validation() {
     let review = request.as_object().unwrap();
     assert_eq!(
         MemoryReview::findings(rows.as_array().unwrap(), "review_on", review),
-        Some(json!({"live":[1,0],"expired":[0],"expiring":[1]}))
+        Some((vec![1, 0], vec![0], vec![1]))
     );
     assert!(MemoryReview::evaluate("review-findings", &request).is_none());
     rows[0]["review_on"] = json!("2026-02-29");

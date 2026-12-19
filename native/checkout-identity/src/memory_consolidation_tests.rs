@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn date_entries_follow_original_positions_and_decline_missing_rows() {
+    let row =
+        |id: &str| json!({"id":id,"body":"note","scope":"task","source":"s","review_on":null});
+    let rows = [row("b"), row("a")];
+    let output = MemoryConsolidation::review_entries(&rows, &[1, 0], &[], 7).unwrap();
+    assert_eq!(output["expired"][0]["id"], "a");
+    assert_eq!(output["expired"][1]["id"], "b");
+    assert_eq!(output["expiring"], json!([]));
+    assert!(MemoryConsolidation::review_entries(&rows, &[], &[2], 7).is_none());
+}
+
+#[test]
 fn exact_copies_keep_cross_scope_bridges_and_exclude_small_subsets() {
     let base = ["a", "b", "c", "d", "e"];
     let mut input = payload(json!([
