@@ -57,6 +57,42 @@ class RetirementTests(unittest.TestCase):
         self.assertFalse(self.git("branch", "--list", self.branch))
         self.assertTrue(self.git("ls-remote", "origin", self.branch))
 
+    def test_perf_requires_integration_then_retires_only_the_local_pair(self):
+        self.branch = "tester/perf/page-source-size"
+        self.git("-C", str(self.work), "branch", "-m", self.branch)
+        self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "perf")
+        self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
+        self.git("push", "origin", self.branch)
+        with self.assertRaisesRegex(ValueError, "expected owner/type/task"):
+            self.cleanup(delete_remote=True)
+        with self.assertRaisesRegex(ValueError, "not integrated"):
+            self.cleanup(local_only=True)
+        self.assertTrue(self.work.exists())
+        self.git("merge", "--ff-only", self.tip)
+        self.cleanup(local_only=True)
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.git("branch", "--list", self.branch))
+        self.assertIn(self.tip, self.git("ls-remote", "origin", self.branch))
+
+    def test_other_documented_work_units_support_local_integration(self):
+        for unit in ("build", "ci", "security", "release", "spike"):
+            with self.subTest(unit=unit):
+                branch = f"tester/{unit}/topic"
+                path = self.repo.parent / unit
+                self.git("worktree", "add", "-b", branch, str(path))
+                with patch.object(delivery, "_forge"):
+                    delivery.retire(self.repo, path, branch, self.tip, integrate=True)
+                self.assertFalse(path.exists())
+                self.assertFalse(self.git("branch", "--list", branch))
+
+    def test_invalid_and_protected_branches_stop_before_forge_access(self):
+        with patch.object(delivery, "_forge") as forge:
+            for name in ("main", "release/fix/topic", "perf/topic", "tester/unknown/topic"):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    delivery.retire(self.repo, self.work, name, self.tip, local_only=True)
+            forge.assert_not_called()
+        self.assertTrue(self.work.exists())
+
     def test_resolve_registered_branch_requires_exact_tip_and_linked_checkout(self):
         resolve = delivery.registered_checkout
         self.assertEqual(self.work, resolve(self.repo, self.branch, self.tip))

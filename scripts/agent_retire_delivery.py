@@ -18,6 +18,11 @@ from agent_checkout_retirement import inspect_checkout
 from agent_checkout_judgment import retirement_allowed
 from agent_repository_checkouts import checkout_removal_hazard
 
+# Local delivery follows the branch-strategy work units. Keep the narrower
+# remote deletion policy independent of additions to the local vocabulary.
+_REMOTE_UNITS = {"fix", "feat", "chore", "refactor", "test", "docs"}
+_LOCAL_UNITS = _REMOTE_UNITS | {"build", "ci", "perf", "security", "release", "spike"}
+
 
 def _run(root, *cmd):
     result = subprocess.run(cmd, cwd=root, capture_output=True, timeout=60,
@@ -98,7 +103,8 @@ def _delete_remote(root, url, remote, ref, base, tip):
 def retire(root, work, branch, tip, delete_remote=False, local_only=False, integrate=False):
     if branch.startswith("release/") or (delete_remote and (local_only or integrate)):
         raise ValueError("protected branch or conflicting mode")
-    if not re.fullmatch(r"[A-Za-z0-9-]+/(?:fix|feat|chore|refactor|test|docs)/[\w./-]+", branch):
+    match = re.fullmatch(r"[A-Za-z0-9-]+/([a-z]+)/[\w./-]+", branch)
+    if not match or match[1] not in (_REMOTE_UNITS if delete_remote else _LOCAL_UNITS):
         raise ValueError("expected owner/type/task branch")
     if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", tip):
         raise ValueError("full reviewed tip required")
