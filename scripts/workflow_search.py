@@ -208,7 +208,7 @@ def _legacy_search_docs(
 
     rows = _legacy_search_rows(root, doc_boosts)
     scored = _scored_offline_rows(rows, raw_terms, expanded_terms)
-    facets = [(name, facet_docs(name).union(CONCERNS.get(name, ()))) for name in matched_facets]
+    facets = [(name, facet_docs(name)) for name in matched_facets]
     if NativeProbe.available():
         scored = list(scored)
         selected = _native_offline_selection(scored, facets, max_results)
@@ -217,6 +217,7 @@ def _legacy_search_docs(
                 {**scored[index], "matched_facets": names}
                 for index, names in selected
             ]
+    facets = [(name, paths.union(CONCERNS.get(name, ()))) for name, paths in facets]
     results = [item for item in scored if item["score"] > 0]
     results.sort(key=lambda item: (-int(item["score"]), str(item["path"])))
     return [
@@ -228,7 +229,8 @@ def _legacy_search_docs(
 def _native_offline_selection(scored, facets, limit):
     response = NativeProbe.request("--workflow-query-probe", "select-offline", {
         "rows": [(item["path"], item["score"]) for item in scored],
-        "facets": [(name, sorted(paths)) for name, paths in facets],
+        "facet_groups": [(name, sorted(paths), sorted(CONCERNS.get(name, ())))
+                         for name, paths in facets],
         "limit": limit,
     })
     selected = response.get("selected") if response is not None else None

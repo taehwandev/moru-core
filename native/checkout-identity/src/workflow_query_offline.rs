@@ -12,7 +12,21 @@ pub(super) fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
     };
     let rows: Vec<(String, i64)> = serde_json::from_value(payload.remove("rows")?).ok()?;
     let facets: Vec<(String, HashSet<String>)> =
-        serde_json::from_value(payload.remove("facets")?).ok()?;
+        match (payload.remove("facet_groups"), payload.remove("facets")) {
+            (Some(groups), None) => {
+                let groups: Vec<(String, HashSet<String>, Vec<String>)> =
+                    serde_json::from_value(groups).ok()?;
+                groups
+                    .into_iter()
+                    .map(|(name, mut paths, concerns)| {
+                        paths.extend(concerns);
+                        (name, paths)
+                    })
+                    .collect()
+            }
+            (None, Some(legacy)) => serde_json::from_value(legacy).ok()?,
+            _ => return None,
+        };
     let limit = payload.get("limit")?.as_i64()?;
     let mut ranked: Vec<_> = rows
         .iter()
@@ -57,6 +71,21 @@ pub(super) fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
 mod tests {
     use super::select;
     use serde_json::json;
+
+    #[test]
+    fn merges_per_facet_and_rejects_ambiguous_payloads() {
+        let mut data = json!({"rows":[["a",1],["b",1]],"limit":2,
+            "facet_groups":[["tag",["a"],["a","b"]]]});
+        assert_eq!(
+            select(data.clone()).unwrap(),
+            vec![
+                (0, vec![String::from("tag")]),
+                (1, vec![String::from("tag")])
+            ]
+        );
+        data["facets"] = json!([]);
+        assert!(select(data).is_none());
+    }
 
     #[test]
     fn signed_prefix_keeps_duplicate_order_and_repeated_facets() {
