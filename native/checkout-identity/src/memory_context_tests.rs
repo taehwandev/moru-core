@@ -147,6 +147,24 @@ fn mixed_store_checks_sources_only_for_selected_rows() {
 }
 
 #[test]
+fn filled_prefix_skips_evidence_handoff_only_when_rows_fit() {
+    let mut later = row("z", "source");
+    later["source_files"] = json!([{"path":"file","blob":"a".repeat(40)}]);
+    let mut input = payload(json!([row("a", "plain"), later]));
+    input["limits"]["items"] = json!(1);
+    input["render"] = json!(true);
+    let expected = MemoryContext::evaluate(&input).unwrap();
+    input["evidence"] = json!(true);
+    assert_eq!(MemoryContext::evaluate(&input), Some(expected));
+    input["records"][0]["body"] = json!("한".repeat(1201));
+    let packet = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(packet["selected"][1]["id"], "z");
+    assert!(packet.get("lines").is_none());
+    input["limits"]["items"] = json!(0);
+    assert_eq!(MemoryContext::evaluate(&input), Some(json!({"lines":[]})));
+}
+
+#[test]
 fn evidence_handoff_keeps_ranked_fields_and_only_linked_bodies() {
     let mut current = row("new", "check");
     current["source_files"] = json!([{"path":"target.py","blob":"a".repeat(40)}]);

@@ -28,23 +28,34 @@ impl MemoryContext {
             object.get("context")?.as_str()?,
             records,
         )?;
-        if evidence
-            && indices.iter().any(|&i| {
-                records[i]
-                    .get("source_files")
-                    .and_then(Value::as_array)
-                    .is_some_and(|files| !files.is_empty())
+        let limits = object.get("limits")?;
+        let first_source = evidence
+            .then(|| {
+                indices.iter().position(|&i| {
+                    records[i]
+                        .get("source_files")
+                        .and_then(Value::as_array)
+                        .is_some_and(|files| !files.is_empty())
+                })
             })
-        {
+            .flatten();
+        if let Some(position) = first_source {
             // Only the caller can check workspace state. Reuse this ranking
             // and send the predecessor bodies needed for the bounded renderer.
-            let limits = object.get("limits")?.as_object()?;
             let previous_limit = Self::limit(limits.get("previous")?, 1_000_000)?;
-            if limits.len() != 3 || previous_limit == 0 {
+            if limits.as_object()?.len() != 3 || previous_limit == 0 {
                 return None;
             }
-            Self::limit(limits.get("items")?, 256)?;
+            let items = Self::limit(limits.get("items")?, 256)?;
             Self::limit(limits.get("chars")?, 1_000_000)?;
+            // A long prefix may still fall short when oversized rows are skipped.
+            if position >= items {
+                if let Some(prefix) = Self::project(records, &indices[..position], limits) {
+                    if prefix.len() == items {
+                        return Some(Self::lines(prefix));
+                    }
+                }
+            }
             let by_id = records
                 .iter()
                 .map(|row| Some((row["id"].as_str()?, row)))
@@ -72,16 +83,20 @@ impl MemoryContext {
             }
             return Some(json!({"selected":selected,"previous":previous}));
         }
-        let projected = Self::project(records, &indices, object.get("limits")?)?;
+        let projected = Self::project(records, &indices, limits)?;
         if render {
-            let lines: Vec<_> = projected
-                .into_iter()
-                .map(|(_, text)| format!("- {text}"))
-                .collect();
-            return Some(json!({"lines":lines}));
+            return Some(Self::lines(projected));
         }
         let items: Vec<_> = projected.into_iter().map(|(fields, _)| fields).collect();
         Some(json!({"items": items}))
+    }
+
+    fn lines(projected: Vec<(Value, String)>) -> Value {
+        let lines: Vec<_> = projected
+            .into_iter()
+            .map(|(_, text)| format!("- {text}"))
+            .collect();
+        json!({"lines":lines})
     }
 
     pub(crate) fn project(
