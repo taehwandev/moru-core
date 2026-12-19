@@ -15,6 +15,23 @@ class PageOutputBatchTests(unittest.TestCase):
         self.rows = [{"id": "item", "claim": "Visible", "verdict": "fail", "reason": "missing",
                       "basis": "unverified"}]
 
+    def test_repeated_report_reasons_use_prior_literals_and_preserve_last_row(self):
+        reason = "observer failed: " + "x" * 330
+        results = [dict(self.rows[0], reason=reason)] * 1025
+        table = verify._local_table(results)
+        summary = {"counts": [0, 0, 1025, 0], "failing": ["item"] * 1025}
+        with patch.object(verify.NativeProbe, "request", return_value={"table": table, "summary": summary}) as send:
+            self.assertEqual(verify._native_round_report(results)[0], table)
+            rows = send.call_args.args[-1]["rows"]
+            self.assertEqual(rows[0]["reason"], reason)
+            self.assertEqual(rows[-1]["reason"], {"reason_ref": 0})
+            send.return_value = {"text": table}
+            self.assertEqual(verify.render(results), table)
+            self.assertEqual(send.call_args.args[-1]["rows"][1]["reason"], {"reason_ref": 0})
+            send.return_value = None
+            self.assertEqual(verify.render(results), table)
+            self.assertEqual(results[-1]["reason"], reason)
+
     def test_large_round_keeps_duplicate_failure_ids_and_declines_partial_output(self):
         results = [dict(id="x", verdict="pass", reason="ok", claim="private")] * 1024
         results[1] = dict(self.rows[0])

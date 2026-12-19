@@ -480,6 +480,19 @@ def _round_summary_fields(reply: object, count: int) -> tuple[dict, list] | None
     return None
 
 
+def _table_reasons(rows):
+    """Share repeated long reasons in projected rows only. Keep source verdicts intact."""
+    if sum(len(row["reason"]) for row in rows) > 16384:
+        first = {}
+        for index, row in enumerate(rows):
+            reason = row["reason"]
+            if len(reason) >= 64:
+                origin = first.setdefault(reason, index)
+                if origin != index:
+                    row["reason"] = {"reason_ref": origin}
+    return rows
+
+
 def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
     rows = native_verdict_fields(results, 4096)
     if rows is None:
@@ -489,6 +502,7 @@ def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] |
         if sum(len(value) for row in rows for value in row.values()) > 400_000:
             return None
         mode = "large_round"
+    _table_reasons(rows)
     reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": mode, "rows": rows})
     if type(reply) is not dict or set(reply) != {"table", "summary"}:
         return None
@@ -498,7 +512,7 @@ def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] |
             or summary[1] != [row["id"] for row in rows if row["verdict"] == "fail"]):
         return None
     if mode == "large_round":
-        last = rows[-1]
+        last = results[-1]
         if (table.count("\n| ") < len(rows) + 1
                 or not table.endswith(f"\n| {last['id']} | {last['verdict']} | {last['reason']} |")):
             return None
@@ -569,9 +583,9 @@ def render(results: list[dict]) -> str:
     if type(results) is list and 0 < len(results) <= 4096 and NativeProbe.available():
         keys = ("id", "verdict", "reason")
         if all(type(row) is dict and all(type(row.get(key)) is str for key in keys) for row in results):
-            native = native_projection("page-verify-result-table", [
+            native = native_projection("page-verify-result-table", _table_reasons([
                 {key: row[key] for key in keys} for row in results
-            ])
+            ]))
             if native is not None:
                 return native
     return _local_table(results)

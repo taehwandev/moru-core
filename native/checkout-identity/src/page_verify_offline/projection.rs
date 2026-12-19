@@ -25,7 +25,7 @@ struct Step {
 struct ResultRow {
     id: String,
     verdict: String,
-    reason: String,
+    reason: Value,
 }
 
 pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
@@ -57,7 +57,7 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
             step_text(serde_json::from_value(payload["rows"].clone()).ok()?)?
         }
         "page-verify-result-table" => {
-            result_table(serde_json::from_value(payload["rows"].clone()).ok()?)
+            result_table(serde_json::from_value(payload["rows"].clone()).ok()?)?
         }
         _ => return None,
     };
@@ -206,15 +206,23 @@ fn repeated_step_excerpts_only_refer_to_preceding_literals() {
     }
 }
 
-fn result_table(rows: Vec<ResultRow>) -> String {
+fn result_table(rows: Vec<ResultRow>) -> Option<String> {
     let mut table = "| item | verdict | reason |\n| --- | --- | --- |".to_owned();
-    for row in rows {
-        table.push_str(&format!(
-            "\n| {} | {} | {} |",
-            row.id, row.verdict, row.reason
-        ));
+    for (index, row) in rows.iter().enumerate() {
+        let reason = match &row.reason {
+            Value::String(s) => s.as_str(),
+            Value::Object(reference) if reference.len() == 1 => {
+                let origin = usize::try_from(reference.get("reason_ref")?.as_u64()?).ok()?;
+                rows[..index].get(origin)?.reason.as_str()?
+            }
+            _ => return None,
+        };
+        if table.len() + row.id.len() + row.verdict.len() + reason.len() + 11 > MAX_INPUT {
+            return None;
+        }
+        write!(table, "\n| {} | {} | {} |", row.id, row.verdict, reason).ok()?;
     }
-    table
+    Some(table)
 }
 
 #[cfg(test)]
@@ -224,6 +232,25 @@ mod source_line_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_references_require_prior_literals_and_bound_expansion() {
+        let mut input = json!({"rows":[
+            {"id":"a","verdict":"pass","reason":"확인"},
+            {"id":"b","verdict":"fail","reason":{"reason_ref":0}},
+            {"id":"c","verdict":"pass","reason":{"reason_ref":0}}
+        ]});
+        let op = "page-verify-result-table";
+        let view = render(op, &input).unwrap();
+        assert_eq!(view["text"].as_str().unwrap().matches("확인").count(), 3);
+        for invalid in [json!(1), json!(2), json!(true), json!(-1)] {
+            input["rows"][2]["reason"]["reason_ref"] = invalid;
+            assert!(render(op, &input).is_none());
+        }
+        input["rows"][2]["reason"]["reason_ref"] = json!(0);
+        input["rows"][0]["reason"] = json!("x".repeat(140_000));
+        assert!(render(op, &input).is_none());
+    }
 
     #[test]
     fn source_keeps_later_small_files_and_numbers_blank_lines() {
