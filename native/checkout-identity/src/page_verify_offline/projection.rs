@@ -38,7 +38,12 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
         None => 0,
     };
     if payload.as_object()?.len() != 1 + usize::from(prefix) + usize::from(prior > 0)
-        || rows.len() > MAX_ROWS
+        || rows.len()
+            > if operation == "page-verify-result-table" {
+                4096
+            } else {
+                MAX_ROWS
+            }
         || serde_json::to_vec(rows).ok()?.len() > MAX_INPUT
     {
         return None;

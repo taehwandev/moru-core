@@ -60,6 +60,13 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
             let failed = blocked || indices.len() == rows.len();
             Some(json!({"indices":indices, "failed":failed}))
         }
+        ("large_round", 2) => {
+            let rows = payload.get("rows")?.as_array()?;
+            if !(1025..=4096).contains(&rows.len()) {
+                return None;
+            }
+            round_report(rows)
+        }
         ("round" | "cli" | "retry" | "final", 2) => {
             let rows = payload.get("rows")?.as_array()?;
             if rows.is_empty() || rows.len() > 1024 {
@@ -84,12 +91,20 @@ fn round_report(rows: &[Value]) -> Option<Value> {
             _ => return None,
         };
         effects.push(match row.get("verdict")?.as_str()? {
+            "pass" if rows.len() > 1024 => Value::Null,
+            "fail" if rows.len() > 1024 => json!(basis),
             "pass" => json!([null, null]),
             "fail" => json!([basis, row.get("id")?.as_str()?]),
             _ => return None,
         });
     }
-    let summary = offline("page-verify-effect-summary", &json!({"rows": effects}))?;
+    let mut summary = offline("page-verify-effect-summary", &json!({"rows": effects}))?;
+    if rows.len() > 1024 {
+        for position in summary.get_mut("failing")?.as_array_mut()? {
+            let index = usize::try_from(position.as_u64()?).ok()?;
+            *position = json!(rows.get(index)?.get("id")?.as_str()?);
+        }
+    }
     Some(json!({"table": table_text(rows)?, "summary": summary}))
 }
 
@@ -400,6 +415,25 @@ mod tests {
         ] {
             assert!(round(json!([row])).is_none());
         }
+    }
+
+    #[test]
+    fn large_round_rehydrates_duplicate_failures_by_position() {
+        let mut rows = vec![json!({"id":"x","verdict":"pass","reason":"ok"}); 4096];
+        rows[1] = json!({"id":"y","verdict":"fail","reason":"error"});
+        rows[4095] = json!({"id":"y","verdict":"fail","basis":"unchecked","reason":"later"});
+        let input = json!({"mode":"large_round","rows":rows});
+        let report = probe(&input).unwrap();
+        assert_eq!(
+            report["summary"],
+            json!({"counts":[4094,1,0,1],"failing":["y","y"]})
+        );
+        assert!(report["table"]
+            .as_str()
+            .unwrap()
+            .ends_with("| y | fail | later |"));
+        rows.push(Value::Null);
+        assert!(probe(&json!({"mode":"large_round","rows":rows})).is_none());
     }
 
     #[test]

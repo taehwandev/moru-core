@@ -478,10 +478,15 @@ def _round_summary_fields(reply: object, count: int) -> tuple[dict, list] | None
 
 
 def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] | None:
-    rows = native_verdict_fields(results, 1024)
+    rows = native_verdict_fields(results, 4096)
     if rows is None:
         return None
-    reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": "round", "rows": rows})
+    mode = "round"
+    if len(rows) > 1024:
+        if sum(len(value) for row in rows for value in row.values()) > 400_000:
+            return None
+        mode = "large_round"
+    reply = NativeProbe.request("--completion-probe", "page-verify-output", {"mode": mode, "rows": rows})
     if type(reply) is not dict or set(reply) != {"table", "summary"}:
         return None
     table = reply["table"]
@@ -489,6 +494,11 @@ def _native_round_report(results: list[dict]) -> tuple[str, tuple[dict, list]] |
     if (summary is None or type(table) is not str or not table.startswith(_TABLE_HEADER + "\n| ")
             or summary[1] != [row["id"] for row in rows if row["verdict"] == "fail"]):
         return None
+    if mode == "large_round":
+        last = rows[-1]
+        if (table.count("\n| ") < len(rows) + 1
+                or not table.endswith(f"\n| {last['id']} | {last['verdict']} | {last['reason']} |")):
+            return None
     return table, summary
 
 

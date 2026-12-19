@@ -15,6 +15,23 @@ class PageOutputBatchTests(unittest.TestCase):
         self.rows = [{"id": "item", "claim": "Visible", "verdict": "fail", "reason": "missing",
                       "basis": "unverified"}]
 
+    def test_large_round_keeps_duplicate_failure_ids_and_declines_partial_output(self):
+        results = [dict(id="x", verdict="pass", reason="ok", claim="private")] * 1024
+        results[1] = dict(self.rows[0])
+        results.append(dict(self.rows[0], basis="unchecked", reason="later"))
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            table = verify.render(results)
+        ids = ["item", "item"]
+        counts = [1023, 0, 1, 1]
+        reply = {"table": table, "summary": {"counts": counts, "failing": ids}}
+        for value in (reply, dict(reply, table=table.rsplit("\n", 1)[0]),
+                      dict(reply, summary={"counts": counts, "failing": ["item", "x"]}), None):
+            with patch.object(verify.NativeProbe, "request", return_value=value) as send:
+                expected = (table, (dict(zip(verify._ROUND_BUCKETS, counts)), ids)) if value is reply else None
+                self.assertEqual(verify._native_round_report(results), expected)
+                self.assertEqual(send.call_args.args[-1]["mode"], "large_round")
+                self.assertNotIn("private", str(send.call_args.args[-1]))
+
     def test_large_checklists_share_verdict_classes_and_restore_local_identity(self):
         pointer = "input-reaches-controls"
         results = [{"id": f"local-{i}", "verdict": "fail", "reason": str(i), "claim": [i]}
