@@ -586,7 +586,7 @@ def _local_table(results: list[dict]) -> str:
 def _cli_output(results: list[dict]) -> tuple[str, str, int]:
     available = 0 < len(results) <= 4096 and NativeProbe.available()
     compact = available and all(type(row.get("reason")) is str for row in results) and (
-        len(results) > 1024 or sum(len(value) for row in results
+        len(results) > 1024 or sum(len(value[:65537].encode("utf-8", "surrogatepass")) for row in results
                                    for key in ("id", "claim", "reason")
                                    if type(value := row.get(key)) is str) > 65536)
     if compact:
@@ -616,7 +616,11 @@ def _cli_output(results: list[dict]) -> tuple[str, str, int]:
         if (type(reply) is dict and set(reply) == {"table", "summary", "failed"}
                 and type(reply["table"]) is str and reply["table"]
                 and type(reply["summary"]) is str and type(reply["failed"]) is bool):
-            return reply["table"], reply["summary"], int(reply["failed"])
+            unknown = [row for row in rows if row.get("verdict") == "fail" and row.get("basis") == "unverified"]
+            failed = (len(unknown) == len(rows) or any(map(_blocks_feedback, rows))
+                      or any("observer failed:" in str(row.get("reason", "")) for row in unknown))
+            if reply["failed"] == failed and reply["summary"] == _format_unverified_items(unknown):
+                return reply["table"], reply["summary"], int(reply["failed"])
     table = _local_table(results) if compact else render(results)
     indices, all_unverified = _unverified_plan(results)
     summary = _format_unverified_items([results[index] for index in indices])

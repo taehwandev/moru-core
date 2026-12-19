@@ -317,6 +317,23 @@ class PageOutputBatchTests(unittest.TestCase):
         with patch.object(verify.NativeProbe, "request", return_value={"indices": [], "all_unverified": False}):
             self.assertEqual(verify.unverified_items(rows), rows[1:])
 
+    def test_cli_uses_byte_budget_and_checks_short_report_disclosures(self):
+        passed = dict(id="ok", verdict="pass", reason="한" * 21846)
+        with patch.object(verify.NativeProbe, "request", return_value={"indices": [], "failed": False}) as send:
+            self.assertEqual(verify._cli_output([passed]), (verify._local_table([passed]), "", 0))
+            send.assert_called_once_with("--completion-probe", "page-verify-output", {
+                "mode": "cli_plan", "rows": [[False] * 4],
+            })
+        for reason in ("missing", "observer failed: timeout"):
+            rows = [dict(passed, reason="ok"), dict(self.rows[0], reason=reason)]
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                table, summary, status = verify._cli_output(rows)
+            for text, failed in (("", bool(status)), (summary, not status), ("incomplete", bool(status))):
+                reply = {"table": table, "summary": text, "failed": failed}
+                with patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                                  reply if op == "page-verify-output" else None):
+                    self.assertEqual(verify._cli_output(rows), (table, summary, status))
+
     def test_cli_table_disclosure_and_exit_share_one_probe(self):
         with patch.object(verify.NativeProbe, "available", return_value=False):
             expected = (verify.render(self.rows), verify.reported_unverified_text(self.rows), 1)
