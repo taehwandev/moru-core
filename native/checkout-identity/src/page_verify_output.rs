@@ -58,15 +58,24 @@ fn floor_round(payload: &Value) -> Option<Value> {
     if failures.is_empty() {
         return Some(result);
     }
-    skipped(&json!({
-        "items": items, "failures": failures, "probed": probed,
-        "invisible_blockers": floor.get("invisible_blockers")?,
-    }))
+    let rows = skipped_rows(items, failures)?;
+    settle_and_normalize(
+        &rows,
+        &json!({
+            "probed": probed, "invisible_blockers": floor.get("invisible_blockers")?,
+        }),
+    )
 }
 
 fn skipped(payload: &Value) -> Option<Value> {
-    let items = payload.get("items")?.as_array()?;
-    let failures = payload.get("failures")?.as_array()?;
+    let rows = skipped_rows(
+        payload.get("items")?.as_array()?,
+        payload.get("failures")?.as_array()?,
+    )?;
+    settle_and_normalize(&rows, payload)
+}
+
+fn skipped_rows(items: &[Value], failures: &[Value]) -> Option<Vec<Value>> {
     if items.is_empty() || items.len() > 128 || failures.is_empty() || failures.len() > 512 {
         return None;
     }
@@ -93,7 +102,7 @@ fn skipped(payload: &Value) -> Option<Value> {
         }
         rows.push(row);
     }
-    settle_and_normalize(&rows, payload)
+    Some(rows)
 }
 
 fn finalized(payload: &Value) -> Option<Value> {
