@@ -39,7 +39,10 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
     };
     if payload.as_object()?.len() != 1 + usize::from(prefix) + usize::from(prior > 0)
         || rows.len()
-            > if operation == "page-verify-result-table" {
+            > if matches!(
+                operation,
+                "page-verify-result-table" | "page-verify-step-text"
+            ) {
                 4096
             } else {
                 MAX_ROWS

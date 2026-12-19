@@ -256,7 +256,7 @@ def observation_step_text(steps: list[dict]) -> str:
 def _native_evidence_view(steps: list[dict], evidence: dict, include_images: bool) -> tuple[str, list[dict]] | None:
     """Batch step text with timeline or frame selection. All image bytes stay in Python."""
     samples = evidence.get("timeline") or []
-    if (type(steps) is not list or not 0 < len(steps) <= 1024
+    if (type(steps) is not list or not 0 < len(steps) <= 4096
             or type(samples) is not list or len(samples) > 4096
             or not (samples or (include_images and len(steps) > MAX_IMAGES))
             or not NativeProbe.available()):
@@ -274,12 +274,16 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
         if refs is None:
             return None
         extra["row_refs"] = refs
-    if any(len(row["text"]) > 400 for row in rows):
+    if len(rows) > 1024 or any(len(row["text"]) > 400 for row in rows):
         # Older probes decline the additional field rather than sampling clipped text.
         identities = {"": 0}
         extra["text_ids"] = [identities.setdefault(row["text"], len(identities)) for row in rows]
-        for row in rows:
-            row["text"] = row["text"][:400]
+        first = {}
+        for index, row in enumerate(rows):
+            excerpt = row["text"][:400]
+            origin = first.setdefault(excerpt, index)
+            row["text"] = ({"excerpt": origin} if len(rows) > 1024 and len(excerpt) >= 32
+                           and origin != index else excerpt)
     result = NativeProbe.request("--completion-probe", "page-verify-evidence-view", {
         **extra,
         "steps": rows, "samples": samples, "include_images": include_images,

@@ -6,7 +6,7 @@
 
 use super::{projection, screenshot_sample, timeline, Row};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn prepare(input: &Row) -> Option<Value> {
     let steps = input.get("steps")?.as_array()?;
@@ -15,7 +15,7 @@ pub(super) fn prepare(input: &Row) -> Option<Value> {
         != 5 + usize::from(input.contains_key("text_ids"))
             + usize::from(input.contains_key("row_refs"))
         || steps.is_empty()
-        || steps.len() > 1024
+        || steps.len() > 4096
         || samples.len() > 4096
     {
         return None;
@@ -43,7 +43,14 @@ fn sampling_rows(steps: &[Value], ids: &[Value]) -> Option<Vec<Value>> {
     let mut prefixes = vec![""];
     let mut rows = Vec::with_capacity(steps.len());
     for (step, id) in steps.iter().zip(ids) {
-        let text = step.get("text")?.as_str()?;
+        let text = match step.get("text")? {
+            Value::String(s) => s.as_str(),
+            Value::Object(reference) if reference.len() == 1 => {
+                let source = usize::try_from(reference.get("excerpt")?.as_u64()?).ok()?;
+                steps[..rows.len()].get(source)?.get("text")?.as_str()?
+            }
+            _ => return None,
+        };
         let index = usize::try_from(id.as_u64()?).ok()?;
         if text.is_empty() != (index == 0) || text.chars().count() > 400 {
             return None;
@@ -81,44 +88,49 @@ fn frames(input: &Row, steps: &[Value]) -> Option<Vec<usize>> {
     }
     // Distinct text proves same-label rows unequal. Matching pairs still need
     // the full Python rows, since image paths and other fields are omitted.
-    let references = if let Some(raw) = input.get("row_refs") {
-        let refs: Vec<usize> = serde_json::from_value(raw.clone()).ok()?;
-        if refs.len() != steps.len() {
+    let refs = input.get("row_refs");
+    let mut identities = HashSet::new();
+    let mut texts = HashMap::from([("", 0usize)]);
+    let mut frames = Vec::with_capacity(steps.len());
+    for step in steps {
+        let label = step.get("label")?.as_str()?;
+        let text = step.get("text")?.as_str()?;
+        let next = texts.len();
+        let id = *texts.entry(text).or_insert(next);
+        if refs.is_none() && !identities.insert((label, id)) {
             return None;
         }
-        for (i, &first) in refs.iter().enumerate() {
-            if first > i
-                || refs[first] != first
-                || steps[first]["label"] != steps[i]["label"]
-                || steps[first]["text"] != steps[i]["text"]
-            {
-                return None;
-            }
-        }
-        Some(refs)
-    } else {
-        let mut identities = HashSet::new();
-        for step in steps {
-            if !identities.insert((step.get("label")?.as_str()?, step.get("text")?.as_str()?)) {
-                return None;
-            }
-        }
-        None
-    };
-    let request = json!({"steps": steps, "limit": limit, "late_limit": late_limit});
-    let mut selected = screenshot_sample::sample(request.as_object()?)?;
-    let mut indices: Vec<usize> =
-        serde_json::from_value(selected.get_mut("indices")?.take()).ok()?;
-    if let Some(refs) = references {
-        let chosen: HashSet<_> = indices.iter().map(|&i| refs[i]).collect();
-        return Some(
-            (0..steps.len())
-                .filter(|&i| chosen.contains(&refs[i]))
-                .take(limit as usize)
-                .collect(),
-        );
+        frames.push(json!([label, id]));
     }
-    indices.sort_unstable();
+    let mut request = json!({"frames": frames, "limit": limit, "late_limit": late_limit});
+    if let Some(raw) = refs {
+        request["row_refs"] = raw.clone();
+    }
+    let mut selected = screenshot_sample::sample(request.as_object()?)?;
+    let key = if refs.is_some() {
+        "selected"
+    } else {
+        "indices"
+    };
+    let mut indices: Vec<usize> = serde_json::from_value(selected.get_mut(key)?.take()).ok()?;
     indices.truncate(limit as usize);
     Some(indices)
+}
+
+#[test]
+fn long_view_shares_excerpts_without_merging_distinct_late_steps() {
+    let mut steps = vec![json!({"label":"late-x","seconds":1,"text":{"excerpt":0}}); 1025];
+    steps[0]["text"] = json!("x".repeat(64));
+    let mut ids = vec![1; 1025];
+    ids[1024] = 2;
+    let mut data = json!({"steps":steps,"samples":[],"include_images":true,"limit":16,
+        "late_limit":5,"text_ids":ids,"row_refs":(0..1025).collect::<Vec<_>>()});
+    let answer = prepare(data.as_object().unwrap()).unwrap();
+    assert_eq!(answer["indices"], json!([0, 1024]));
+    assert_eq!(
+        answer["text"].as_str().unwrap().matches("- late-x").count(),
+        1025
+    );
+    data["steps"][1]["text"] = json!({"excerpt":2});
+    assert!(prepare(data.as_object().unwrap()).is_none());
 }

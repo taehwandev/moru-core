@@ -567,6 +567,23 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertEqual([row["text"] for row in payload["steps"]], [prefix] * 3 + [""])
             self.assertEqual(steps[0]["text"], prefix + "private")
 
+    def test_long_view_keeps_hidden_suffix_identity_and_shares_rendered_excerpts(self):
+        steps = [dict(label="late-view", seconds=i, text="x" * 400 + "private") for i in range(1025)]
+        for step in steps[900:-1]:
+            step.update(label="idle", text="")
+        steps[-1]["text"] += "changed"
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            text = verify_judging.observation_step_text(steps) + "\nTIMELINE:\n(none)"
+            selected = verify.select_steps(steps)
+        with (patch.object(verify.NativeProbe, "available", return_value=True),
+              patch.object(verify.NativeProbe, "request",
+                           return_value={"text": text, "indices": [0, 1024]}) as send):
+            self.assertEqual(verify_judging._native_evidence_view(steps, {}, True), (text, selected))
+            payload = send.call_args.args[-1]
+            self.assertEqual(payload["text_ids"][-2:], [0, 2])
+            self.assertEqual(payload["steps"][-1]["text"], {"excerpt": 0})
+            self.assertNotIn("private", str(payload))
+
     def test_repeated_control_identity_expands_only_equal_frames(self):
         for same in (True, False):
             steps = [{"label": "initial", "seconds": 0}]
