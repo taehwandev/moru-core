@@ -222,6 +222,12 @@ class GrokStatuslineTests(unittest.TestCase):
             with patch("time.time", return_value=time + 0.1):
                 self.assertNotIn("!7d ", grok_statusline.render(self.payload()))
 
+    def test_local_plan_unicode_labels(self):
+        rows = [{"name": "가나다라마바사아자", "percent": 10}, {"name": "가나다라마바사아!", "percent": 20},
+                {"name": "남은_WEEK", "percent": 90}]
+        self.assertEqual([("가나다라마바사아", 10.0), ("7d", 90.0)], grok_plan_usage.plan_windows(rows))
+        self.assertEqual([], grok_plan_usage.plan_windows({"가나다라마바사아!": {"percent": 50}, "___": {"percent": 1}}))
+
     def test_local_plan_numeric_strings(self):
         data = [{"window_minutes": "３_００", "used_percent": "\x1c４_０ %%", "percent": 80},
                 {"name": "week", "remainingPercent": "١٠%"},

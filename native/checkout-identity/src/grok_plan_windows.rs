@@ -161,7 +161,12 @@ fn label(key: &str, entry: &Value) -> Option<String> {
     }
     names.push(key);
     for name in names.iter().copied() {
-        if !name.is_ascii() {
+        // Only ASCII aliases are searched. Defer non-ASCII case changes
+        // (including the Kelvin sign) to the interpreter's Unicode profile.
+        if name
+            .chars()
+            .any(|ch| !ch.is_ascii() && !ch.to_lowercase().eq([ch]))
+        {
             return None;
         }
         let name = name.to_ascii_lowercase();
@@ -181,11 +186,7 @@ fn label(key: &str, entry: &Value) -> Option<String> {
         .into_iter()
         .find(|name| !name.is_empty())
         .unwrap_or("");
-    if name.bytes().any(|byte| byte.is_ascii_alphanumeric())
-        && name
-            .bytes()
-            .all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
-    {
+    if name.chars().any(|ch| ch != '_') && name.chars().all(PythonText::word) {
         return Some(name.chars().take(8).collect());
     }
     Some(String::new())

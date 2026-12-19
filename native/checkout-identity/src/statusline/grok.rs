@@ -43,7 +43,7 @@ impl GrokStatusline {
         let mut segments = String::new();
         for (label, used) in crate::grok_offline_decisions::windows::plan_windows(&record["data"])?
         {
-            if label.len() > 8 {
+            if label.chars().nth(8).is_some() {
                 return None;
             }
             super::Quota::append(&mut segments, &label, used, color)?;
@@ -180,6 +180,20 @@ mod tests {
         );
         assert_eq!(GrokStatusline::rounded(-0.5).as_deref(), Some("0"));
         assert!(GrokStatusline::rounded(f64::INFINITY).is_none());
+    }
+
+    #[test]
+    fn plan_labels_use_character_limits_and_validate_the_whole_name() {
+        let raw = r#"{"data":[{"name":"가나다라마바사아자","percent":10},{"name":"가나다라마바사아!","percent":20},{"name":"남은_WEEK","percent":90}]}"#;
+        let line = GrokStatusline::plan(raw, 0.0, false).unwrap();
+        assert!(line.starts_with("가나다라마바사아 "));
+        assert!(line.contains(" · !7d "));
+        assert_eq!(line.matches(" · ").count(), 1);
+        let invalid = r#"{"data":{"가나다라마바사아!":{"percent":50},"___":{"percent":1}}}"#;
+        assert_eq!(
+            GrokStatusline::plan(invalid, 0.0, false).as_deref(),
+            Some("")
+        );
     }
 
     #[test]
