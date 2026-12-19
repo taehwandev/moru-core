@@ -413,7 +413,7 @@ class DocReferenceCheckTests(unittest.TestCase):
             self.assertLess(expected[-1].index("no frontmatter"), expected[-1].index("missing or empty"))
             with (
                 patch("agent_review_doc_references.NativeProbe.request", return_value={
-                    "rows": [ok, wrong, missing, ok],
+                    "rows": [ok, wrong, None, missing, ok], "total": 5,
                 }) as request,
                 patch("agent_review_doc_references._python_frontmatter_issues",
                       side_effect=AssertionError("discarded valid native result")),
@@ -423,8 +423,8 @@ class DocReferenceCheckTests(unittest.TestCase):
             request.assert_called_once_with("--completion-probe", "review-doc-frontmatter-batch", {
                 "rows": [
                     complete, {"status": "planning", "kind": None, "identifier": False},
-                    {"status": None, "kind": "", "identifier": None}, complete,
-                ],
+                    None, {"status": None, "kind": "", "identifier": None}, complete,
+                ], "report_limit": 8,
             })
             malformed = (
                 [ok, ok], [ok, ok, ok, ok], [ok, ok, missing, False],
@@ -438,6 +438,25 @@ class DocReferenceCheckTests(unittest.TestCase):
                     "agent_review_doc_references.NativeProbe.request", return_value=reply,
                 ):
                     self.assertEqual(expected, check())
+
+    def test_report_limit_splits_invalid_fields_and_keeps_total(self):
+        from agent_review_doc_references import _frontmatter_failures
+
+        bad = {"status": "x", "type": "x", "keyflow_id": "X"}
+        records = [("missing", None)] + [(str(i), bad) for i in range(4)]
+        invalid = {"invalid": ["status", "type", "keyflow_id"]}
+        rows = [None, invalid, invalid, {"invalid": ["status"]}, {"invalid": []}]
+        with patch("agent_review_doc_references.NativeProbe.request") as probe:
+            probe.return_value = None
+            expected = _frontmatter_failures(records, [])
+            self.assertIn("(+5 more)", expected[0])
+            probe.return_value = {"rows": rows, "total": 13}
+            with patch("agent_review_doc_references._python_frontmatter_issues",
+                       side_effect=AssertionError("unexpected fallback")):
+                self.assertEqual(expected, _frontmatter_failures(records, []))
+            for total in (True, 7, 16):
+                probe.return_value = {"rows": rows, "total": total}
+                self.assertEqual(expected, _frontmatter_failures(records, []))
 
     def test_oversize_frontmatter_uses_python_without_per_file_calls(self) -> None:
         with (

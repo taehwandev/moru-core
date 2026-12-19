@@ -104,13 +104,19 @@ def _valid_frontmatter_result(values: dict[str, str], result: object) -> bool:
     )
 
 
-def _frontmatter_issues(cards: list[dict[str, str]]) -> list[dict[str, list[str]]]:
-    """Send only vocabulary tokens and identifier validity, never arbitrary field values."""
+def _frontmatter_issues(cards):
+    """Only vocabulary tokens and validity bits leave this process."""
+    def fallback():
+        return [None if card is None else _python_frontmatter_issues(card) for card in cards], None
+
     if len(cards) > 4096 or not cards:
-        return [_python_frontmatter_issues(values) for values in cards]
+        return fallback()
     vocabulary = FRONTMATTER_VALUES["status"] | FRONTMATTER_VALUES["type"] | {""}
     rows = []
     for values in cards:
+        if values is None:
+            rows.append(None)
+            continue
         status, kind = values.get("status", ""), values.get("type", "")
         identifier = values.get("keyflow_id")
         rows.append({
@@ -119,16 +125,31 @@ def _frontmatter_issues(cards: list[dict[str, str]]) -> list[dict[str, list[str]
             "identifier": bool(KEYFLOW_ID.match(identifier)) if identifier else None,
         })
     if len(rows) == 1:
-        if not all(cards[0].get(key) for key in REQUIRED_FRONTMATTER_KEYS):
-            return [_python_frontmatter_issues(cards[0])]
-        results = [NativeProbe.request("--completion-probe", "review-doc-frontmatter", rows[0])]
-    else:
-        reply = NativeProbe.request("--completion-probe", "review-doc-frontmatter-batch", {"rows": rows})
-        results = reply["rows"] if isinstance(reply, dict) and set(reply) == {"rows"} else None
-    if (isinstance(results, list) and len(results) == len(cards)
-            and all(_valid_frontmatter_result(card, result) for card, result in zip(cards, results))):
-        return results
-    return [_python_frontmatter_issues(values) for values in cards]
+        if cards[0] is None or not all(cards[0].get(key) for key in REQUIRED_FRONTMATTER_KEYS):
+            return fallback()
+        result = NativeProbe.request("--completion-probe", "review-doc-frontmatter", rows[0])
+        return ([result], None) if _valid_frontmatter_result(cards[0], result) else fallback()
+    reply = NativeProbe.request("--completion-probe", "review-doc-frontmatter-batch", {
+        "rows": rows, "report_limit": MAX_REPORTED,
+    })
+    if type(reply) is not dict or set(reply) != {"rows", "total"}:
+        return fallback()
+    results, total = reply["rows"], reply["total"]
+    if type(results) is not list or len(results) != len(cards) or type(total) is not int:
+        return fallback()
+    visible = 0
+    for card, result in zip(cards, results):
+        if card is None:
+            if result is not None:
+                return fallback()
+            visible += 1
+        elif not _valid_frontmatter_result(card, result):
+            return fallback()
+        else:
+            visible += 1 if "absent" in result else len(result["invalid"])
+    if not visible <= total <= 3 * len(cards) or (visible < MAX_REPORTED and total != visible):
+        return fallback()
+    return results, total
 
 
 def doc_reference_failures(
@@ -305,12 +326,13 @@ def _header_values(text: str, spans: object) -> dict[str, str] | None:
 
 def _frontmatter_failures(records, unreadable: list[str]) -> list[str]:
     missing: list[str] = []
-    issues = iter(_frontmatter_issues([values for _, values in records if values is not None]))
-    for relative, values in records:
+    issues, total = _frontmatter_issues([values for _, values in records])
+    for (relative, values), result in zip(records, issues):
+        if total is not None and len(missing) >= MAX_REPORTED:
+            break
         if values is None:
             missing.append(f"{relative} (no frontmatter block)")
             continue
-        result = next(issues)
         if "absent" in result:
             missing.append(f"{relative} (missing or empty {', '.join(result['absent'])})")
             continue
@@ -324,9 +346,12 @@ def _frontmatter_failures(records, unreadable: list[str]) -> list[str]:
                 )
     failures = _unreadable_failure(unreadable)
     if missing:
+        summary = _summarize(missing)
+        if total is not None and total > MAX_REPORTED:
+            summary = "; ".join(missing[:MAX_REPORTED]) + f"; ... (+{total - MAX_REPORTED} more)"
         failures.append(
             "changed documentation is missing required frontmatter: "
-            + _summarize(missing)
+            + summary
             + f". Every card carries {', '.join(REQUIRED_FRONTMATTER_KEYS)}."
         )
     return failures

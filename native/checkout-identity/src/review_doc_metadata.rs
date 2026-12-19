@@ -51,7 +51,8 @@ fn frontmatter(payload: &Value) -> Option<Value> {
 }
 
 fn frontmatter_batch(payload: &Value) -> Option<Value> {
-    if payload.as_object()?.len() != 1 {
+    let report = payload.get("report_limit").is_some();
+    if payload.as_object()?.len() != (if report { 2 } else { 1 }) {
         return None;
     }
     let cards = payload.get("rows")?.as_array()?;
@@ -59,7 +60,18 @@ fn frontmatter_batch(payload: &Value) -> Option<Value> {
         return None;
     }
     let mut results = Vec::with_capacity(cards.len());
+    let mut total = 0usize;
+    let limit = if report {
+        usize::try_from(payload.get("report_limit")?.as_u64()?).ok()?
+    } else {
+        usize::MAX
+    };
     for card in cards {
+        if report && card.is_null() {
+            results.push(Value::Null);
+            total += 1;
+            continue;
+        }
         if card.as_object()?.len() != 3 {
             return None;
         }
@@ -77,13 +89,23 @@ fn frontmatter_batch(payload: &Value) -> Option<Value> {
                 _ => return None,
             }
         }
-        results.push(if absent.is_empty() {
-            frontmatter(card)?
+        if absent.is_empty() {
+            let mut row = frontmatter(card)?;
+            let invalid = row["invalid"].as_array_mut()?;
+            let count = invalid.len();
+            invalid.truncate(limit.saturating_sub(total));
+            total += count;
+            results.push(row);
         } else {
-            json!({"absent": absent})
-        });
+            total += 1;
+            results.push(json!({"absent": absent}));
+        }
     }
-    Some(json!({"rows": results}))
+    let mut result = json!({"rows": results});
+    if report {
+        result["total"] = json!(total);
+    }
+    Some(result)
 }
 
 #[cfg(test)]
@@ -104,6 +126,11 @@ mod tests {
                 {"invalid": ["status", "type", "keyflow_id"]},
                 {"invalid": []},
             ]}))
+        );
+        let limited = json!({"rows": [null, cards["rows"][1]], "report_limit": 2});
+        assert_eq!(
+            frontmatter_batch(&limited),
+            Some(json!({"rows": [null, {"invalid": ["status"]}], "total": 4}))
         );
         let mut malformed = cards;
         malformed["rows"][2]["kind"] = json!(false);
