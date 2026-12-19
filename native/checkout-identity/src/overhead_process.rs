@@ -107,7 +107,8 @@ impl OverheadProcess {
             let mut results = Vec::with_capacity(paths.len());
             let mut remaining = 1024 * 1024usize;
             for path in paths {
-                let row = Self::measure_file(path.as_str()?, &roots, window)?;
+                let row = Self::measure_file(path.as_str()?, &roots, window)
+                    .unwrap_or_else(|| json!({"fallback": results.len()}));
                 remaining = remaining.checked_sub(serde_json::to_vec(&row).ok()?.len())?;
                 results.push(row);
             }

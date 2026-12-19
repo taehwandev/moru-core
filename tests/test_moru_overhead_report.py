@@ -63,7 +63,8 @@ class OverheadReportTests(unittest.TestCase):
             delta = {"notes": {"note": 1}, "denials": {}, "hook_latency": {"hook": [index]}}
             items.append(json.loads(json.dumps({"row": row, "shared": delta})))
         shared = new_shared_counters()
-        for invalid in (items[:1], items[::-1], [items[0], {}]):
+        for invalid in (items[:1], items[::-1], [items[0], {}], [items[0], {"fallback": True}],
+                        [items[0], {"fallback": 0}], [{"fallback": 0}, {}]):
             with patch.object(NativeProbe, "request", return_value={"sessions": invalid}):
                 self.assertIsNone(NativeOverhead.measure_many(paths, [], shared, (None, NOW)))
                 self.assertEqual(new_shared_counters(), shared)
@@ -74,6 +75,21 @@ class OverheadReportTests(unittest.TestCase):
         self.assertEqual(["a.jsonl", "b.jsonl"], [row["file"] for row in rows])
         self.assertEqual(2, shared["notes"]["note"])
         self.assertEqual([0, 1], shared["hook_latency"]["hook"])
+
+        shared = new_shared_counters()
+        def fallback(path, roots, counters, window):
+            counters["hook_latency"]["hook"].append(10)
+            return {"file": "other.jsonl"}
+
+        mixed = [items[0], {"fallback": 1}, items[1]]
+        with patch.object(NativeProbe, "request", return_value={"sessions": mixed}), patch(
+            "claude_transcript_overhead.measure_session", side_effect=fallback,
+        ) as replay:
+            rows = NativeOverhead.measure_many([paths[0], "/p/other.jsonl", paths[1]], [], shared, (None, NOW))
+        replay.assert_called_once_with("/p/other.jsonl", [], shared, (None, NOW))
+        self.assertEqual(["a.jsonl", "other.jsonl", "b.jsonl"], [row["file"] for row in rows])
+        self.assertEqual([0, 10, 1], shared["hook_latency"]["hook"])
+        self.assertEqual(2, shared["notes"]["note"])
 
     def test_dual_output_uses_one_request_and_rejects_partial_pairs(self):
         from moru_overhead_report import main

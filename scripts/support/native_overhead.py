@@ -53,6 +53,10 @@ class NativeOverhead:
             return None
         validated = []
         for path, item in zip(paths, values):
+            if (not single and type(item) is dict and set(item) == {"fallback"}
+                    and type(item["fallback"]) is int and item["fallback"] == len(validated)):
+                validated.append(None)
+                continue
             result = NativeOverhead._validate(item)
             if result is None:
                 return None
@@ -61,14 +65,21 @@ class NativeOverhead:
                                or row["project_dir"] != os.path.basename(os.path.dirname(path))):
                 return None
             validated.append((row, delta))
-        # Validation precedes every mutation. Declined results are replayed by
-        # the caller against the original counters, never a partly merged state.
-        for _, delta in validated:
+        # Validate the entire response before touching counters. Replay only
+        # explicit declines in position so tied leaders keep encounter order.
+        rows = []
+        for path, result in zip(paths, validated):
+            if result is None:
+                from claude_transcript_overhead import measure_session
+                rows.append(measure_session(path, roots, shared, window))
+                continue
+            row, delta = result
+            rows.append(row)
             for name in ("notes", "denials"):
                 shared[name].update(delta[name])
             for key, values in delta["hook_latency"].items():
                 shared["hook_latency"][key].extend(values)
-        return [row for row, _ in validated]
+        return rows
 
     @staticmethod
     def _validate(value):
