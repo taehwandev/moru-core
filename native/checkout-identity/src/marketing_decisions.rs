@@ -8,7 +8,11 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
-    if payload.as_object()?.len() != 2 {
+    let expected_keys = match (operation, payload.get("version")) {
+        ("marketing-copy-claims", Some(version)) if version == 3 => 4,
+        _ => 2,
+    };
+    if payload.as_object()?.len() != expected_keys {
         return None;
     }
     match operation {
@@ -286,9 +290,15 @@ mod tests {
             probe("marketing-copy-claims", &input),
             Some(json!({"issues":[135,0],"rejected":[[1],[]]}))
         );
+        input["extra"] = json!(true);
+        assert_eq!(probe("marketing-copy-claims", &input), None);
+        input.as_object_mut().unwrap().remove("extra");
         input["claims"] = json!([[]]);
         assert_eq!(probe("marketing-copy-claims", &input), None);
         input["version"] = json!(2);
+        assert_eq!(probe("marketing-copy-claims", &input), None);
+        input.as_object_mut().unwrap().remove("claims");
+        input.as_object_mut().unwrap().remove("verified");
         input["fields"][0][0] = json!(-1);
         assert_eq!(probe("marketing-copy-claims", &input), None);
     }
