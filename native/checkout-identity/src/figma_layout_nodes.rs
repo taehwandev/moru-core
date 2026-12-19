@@ -127,7 +127,8 @@ fn entry(
     }
     Some(out)
 }
-struct Layout {
+struct Layout<'a> {
+    sources: Option<Vec<&'a Value>>,
     rows: Vec<Object>,
     by_id: HashMap<String, usize>,
     budget: usize,
@@ -135,7 +136,7 @@ struct Layout {
     source_paths: Option<Vec<Vec<usize>>>,
     remaining_indices: usize,
 }
-impl Layout {
+impl<'a> Layout<'a> {
     fn merge(&mut self, index: usize, extra: &[String]) -> Option<()> {
         if extra.is_empty() {
             return Some(());
@@ -163,7 +164,7 @@ impl Layout {
     }
     fn walk(
         &mut self,
-        node: &Value,
+        node: &'a Value,
         parent: Option<&str>,
         depth: usize,
         ancestors: &mut Vec<String>,
@@ -207,6 +208,9 @@ impl Layout {
                     paths.push(self.path.clone());
                 }
             }
+            if let Some(sources) = &mut self.sources {
+                sources.push(node);
+            }
             self.rows.push(row);
         }
         ancestors.truncate(len);
@@ -247,20 +251,15 @@ impl Layout {
         Some(())
     }
 }
-fn visible_metrics(documents: &Value, paths: &[Vec<usize>], rows: &[Object]) -> Option<String> {
+fn visible_metrics(sources: &[&Value], rows: &[Object]) -> Option<String> {
     let mut visible = Vec::new();
-    for (path, row) in paths.iter().zip(rows) {
+    for (&node, row) in sources.iter().zip(rows) {
         if !matches!(row.get("effectiveVisible"), Some(Value::Bool(true)))
             || row.get("id")?.as_str()?.is_empty()
         {
             continue;
         }
         // Read original values: rounding the flattened rows again changes 0.0 to 0.
-        let (first, rest) = path.split_first()?;
-        let mut node = documents.as_array()?.get(*first)?;
-        for &index in rest {
-            node = node["children"].as_array()?.get(index)?;
-        }
         visible.push(node);
     }
     let metrics = super::layout_metrics::distribution::metrics(&visible)?;
@@ -273,6 +272,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     }
     let input = PythonJson::parse(text)?;
     let mut layout = Layout {
+        sources: matches!(input.get("includeMetrics"), Some(Value::Bool(true))).then(Vec::new),
         rows: Vec::new(),
         by_id: HashMap::new(),
         budget: 2 * 1024 * 1024,
@@ -293,14 +293,10 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         }
         layout.walk(document, None, 0, &mut Vec::new())?;
     }
-    let metrics = if matches!(input.get("includeMetrics"), Some(Value::Bool(true))) {
-        layout
-            .source_paths
-            .as_ref()
-            .and_then(|paths| visible_metrics(documents, paths, &layout.rows))
-    } else {
-        None
-    };
+    let metrics = layout
+        .sources
+        .as_deref()
+        .and_then(|sources| visible_metrics(sources, &layout.rows));
     let rows = Value::Array(layout.rows.into_iter().map(Value::Object).collect());
     let encoded = PythonJson::render(&rows, false, false)?;
     let mut response = if combined {
@@ -368,7 +364,7 @@ fn source_paths_keep_first_occurrence_and_original_child_indices() {
 
 #[test]
 fn layout_metrics_use_original_sources_after_visibility_merges() {
-    let request = serde_json::json!({"sourcePaths":true,"includeMetrics":true,"documents":[
+    let request = serde_json::json!({"includeMetrics":true,"documents":[
         {"id":"1:1","itemSpacing":0.002,"rectangleCornerRadii":[4,4,6,6]},
         {"id":"2:1","itemSpacing":12},
         {"id":"3:1","visible":false,"children":[{"id":"2:1"}]}

@@ -140,6 +140,27 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
         self.section = {"id": "1:1", "name": "Flow", "type": "SECTION", "children": [self.frame]}
         self.documents = {"1:1": self.section, "2:1": self.frame}
 
+    def test_layout_transport_omits_unrelated_data_and_keeps_child_positions(self):
+        import figma_layout_analysis as layout
+        from figma_native_probe import _summary_text
+
+        leaf = {"id": "2:1", "type": "TEXT", "characters": "가" * 200000,
+                "itemSpacing": 0.002, "fills": [{"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}]}
+        docs = [{"id": "1:1", "fillGeometry": [{"path": "ignored"}], "children": [None, leaf]}]
+        expected = layout._summarize_layout_nodes_reference(docs)
+        self.assertIsNone(_summary_text(docs))
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}), patch.object(
+                layout, "_probe", return_value={"layout_nodes_json": json.dumps(expected)}) as probe:
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_nodes(docs), expected)
+            projected = probe.call_args.args[1]
+            self.assertLess(len(_summary_text(projected)), 512)
+            self.assertEqual(layout._summarize_layout_nodes_reference(projected), expected)
+            self.assertIsNone(projected[0]["children"][0])
+            self.assertNotIn("characters", projected[0]["children"][1])
+            self.assertIs(docs[0]["children"][1], leaf)
+            oversized = [leaf] * 32001
+            self.assertIs(layout._layout_documents(oversized), oversized)
+
     def test_unicode_layout_overlap_and_text_run_ids(self):
         import figma_layout_analysis as layout
         from figma_summary import _layout_sources
