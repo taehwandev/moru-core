@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 
 pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
     let expected_keys = match (operation, payload.get("version")) {
+        ("marketing-bot-score", None) if payload.get("cohorts").is_some() => 3,
         ("marketing-funnel-stage", None) if payload.get("allocation").is_some() => 3,
         ("marketing-copy-claims", Some(version)) if version == 3 || version == 4 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
@@ -28,7 +29,26 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             let stages =
                 [0.68, 0.24, 0.012].map(|rate| (bots as f64 * rate).round_ties_even() as u64);
-            Some(json!({"humans": (raw - bots).max(1), "stages": stages}))
+            let mut result = json!({"humans": (raw - bots).max(1), "stages": stages});
+            if let Some(cohorts) = payload.get("cohorts") {
+                let rows = cohorts.as_array()?;
+                if !(1..=512).contains(&rows.len()) {
+                    return None;
+                }
+                let mut activations = 0u64;
+                let mut visits = raw;
+                for row in rows {
+                    let [views, clicks]: [u64; 2] = serde_json::from_value(row.clone()).ok()?;
+                    visits = visits.checked_add(views)?;
+                    activations = activations.checked_add(clicks)?;
+                }
+                if visits.max(activations) > 1 << 53 {
+                    return None;
+                }
+                // The apparent rate intentionally includes the original bot traffic.
+                result["apparent"] = json!([activations, visits.max(1)]);
+            }
+            Some(result)
         }
         "marketing-bot-score" if payload.get("version") == Some(&json!(2)) => {
             let flags: [bool; 8] = serde_json::from_value(payload.get("signals")?.clone()).ok()?;
@@ -43,7 +63,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores":scores,"missing":missing}))
         }
-        "marketing-bot-score" => {
+        "marketing-bot-score" if payload.get("cohorts").is_none() => {
             let on_page: [u8; 5] = serde_json::from_value(payload.get("on_page")?.clone()).ok()?;
             let off_page: [u8; 3] =
                 serde_json::from_value(payload.get("off_page")?.clone()).ok()?;
@@ -470,6 +490,37 @@ mod tests {
         input.as_object_mut().unwrap().remove("verified");
         input["fields"][0][0] = json!(-1);
         assert_eq!(probe("marketing-copy-claims", &input), None);
+    }
+
+    #[test]
+    fn apparent_rate_includes_raw_visits_and_guards_empty_totals() {
+        let project = |rows: Value| {
+            probe(
+                "marketing-bot-score",
+                &json!({"traffic":10,"bots":9,"cohorts":rows}),
+            )
+        };
+        assert_eq!(
+            project(json!([[2, 1], [3, 2]])).unwrap()["apparent"],
+            json!([3, 15])
+        );
+        assert_eq!(
+            probe(
+                "marketing-bot-score",
+                &json!({"traffic":0,"bots":0,"cohorts":[[0,0]]})
+            )
+            .unwrap()["apparent"],
+            json!([0, 1])
+        );
+        for bad in [
+            json!([]),
+            json!([[true, 1]]),
+            json!([[-1, 1]]),
+            json!([[u64::MAX, 0]]),
+            json!([[1, 9007199254740993u64]]),
+        ] {
+            assert_eq!(project(bad), None);
+        }
     }
 
     #[test]

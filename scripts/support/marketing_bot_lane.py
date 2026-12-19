@@ -17,10 +17,22 @@ def split_dual_lane_traffic(
     clamped_share = min(0.9999, max(0.0, bot_share))
     bot_visits = int(round(raw_visits * clamped_share))
     projection = None
+    apparent = None
     if type(raw_visits) is int and 0 <= bot_visits <= raw_visits <= 2**53:
-        projection = NativeProbe.request("--completion-probe", "marketing-bot-score", {
-            "traffic": raw_visits, "bots": bot_visits,
-        })
+        payload = {"traffic": raw_visits, "bots": bot_visits}
+        if (type(human_variants) in (list, tuple) and 0 < len(human_variants) <= 512
+                and all(type(v) is dict for v in human_variants)):
+            cohorts = [[v.get("landing_view", 0), v.get("activation_click", 0)] for v in human_variants]
+            if all(type(n) is int and 0 <= n <= 2**53 for row in cohorts for n in row):
+                payload["cohorts"] = cohorts
+        projection = NativeProbe.request("--completion-probe", "marketing-bot-score", payload)
+        if "cohorts" in payload and type(projection) is dict and set(projection) == {"humans", "stages", "apparent"}:
+            projection = projection.copy()
+            pair = projection.pop("apparent")
+            if (type(pair) is list and len(pair) == 2
+                    and all(type(n) is int and 0 <= n <= 2**53 for n in pair)
+                    and pair[1] >= max(1, raw_visits)):
+                apparent = pair
     stages = projection.get("stages") if type(projection) is dict else None
     if (type(stages) is list and len(stages) == 3 and set(projection) == {"humans", "stages"}
             and type(projection["humans"]) is int and projection["humans"] == max(1, raw_visits - bot_visits)
@@ -31,8 +43,11 @@ def split_dual_lane_traffic(
     else:
         human_visits = max(1, raw_visits - bot_visits)
         ingest, verify, referrals = (int(round(bot_visits * rate)) for rate in (0.68, 0.24, 0.012))
-    total_activations = sum(int(v.get("activation_click", 0)) for v in human_variants)
-    denom = max(1, raw_visits + sum(int(v.get("landing_view", 0)) for v in human_variants))
+    if apparent is None:
+        total_activations = sum(int(v.get("activation_click", 0)) for v in human_variants)
+        denom = max(1, raw_visits + sum(int(v.get("landing_view", 0)) for v in human_variants))
+    else:
+        total_activations, denom = apparent
     return {
         "raw_total_visits": raw_visits,
         "bot_share": clamped_share,
