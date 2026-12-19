@@ -18,22 +18,7 @@ pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
             continue;
         }
         let phase = text(row, "phase")?;
-        let mut evidence = Vec::new();
-        if let Some(value) = row.get("evidence") {
-            for kind in value.as_array()? {
-                let kind = match kind {
-                    Value::String(name) => name.as_str(),
-                    Value::Array(_) | Value::Object(_) => return None,
-                    _ => continue,
-                };
-                if matches!(kind, "screenshots" | "text" | "console" | "code") {
-                    evidence.push(kind);
-                }
-            }
-        }
-        if evidence.is_empty() {
-            evidence.push("screenshots");
-        }
+        let evidence = evidence_kinds(row.get("evidence"))?;
         if items.len() < 10 {
             items.push(Row::from_iter([
                 ("id".into(), json!(slug(id))),
@@ -51,6 +36,64 @@ pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
         }
     }
     Some(items)
+}
+
+fn evidence_kinds(value: Option<&Value>) -> Option<Vec<&str>> {
+    let known = |name: &str| matches!(name, "screenshots" | "text" | "console" | "code");
+    let mut evidence = Vec::new();
+    match value {
+        // Python iterates a string one character at a time. No single
+        // character can name a supported source, even for the string "code".
+        None | Some(Value::String(_)) => {}
+        Some(Value::Array(kinds)) => {
+            for kind in kinds {
+                match kind {
+                    Value::String(name) if known(name) => evidence.push(name.as_str()),
+                    Value::Array(_) | Value::Object(_) => return None,
+                    _ => {}
+                }
+            }
+        }
+        Some(Value::Object(fields)) => {
+            // Iterating a dict yields keys. Multiple surviving keys need
+            // insertion order, which the JSON map does not guarantee.
+            for name in fields.keys().filter(|key| known(key)) {
+                if !evidence.is_empty() {
+                    return None;
+                }
+                evidence.push(name.as_str());
+            }
+        }
+        _ => return None,
+    }
+    if evidence.is_empty() {
+        evidence.push("screenshots");
+    }
+    Some(evidence)
+}
+
+#[test]
+fn iterable_evidence_preserves_python_iteration_and_declines_lost_order() {
+    assert_eq!(
+        evidence_kinds(Some(&json!("code"))),
+        Some(vec!["screenshots"])
+    );
+    assert_eq!(
+        evidence_kinds(Some(&json!({"other":1,"code":false}))),
+        Some(vec!["code"])
+    );
+    assert_eq!(
+        evidence_kinds(Some(&json!(["code", "text", "code"]))),
+        Some(vec!["code", "text", "code"])
+    );
+    for bad in [
+        json!({"text":1,"code":2}),
+        json!(null),
+        json!(1),
+        json!([{}]),
+    ] {
+        assert!(evidence_kinds(Some(&bad)).is_none());
+    }
 }
 
 fn text<'a>(row: &'a Row, key: &str) -> Option<&'a str> {

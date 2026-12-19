@@ -228,6 +228,23 @@ class AnswerBatchTests(unittest.TestCase):
         with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
             verify.derive_checklist("page", ask=Mock(return_value='[{"id":"a","claim":"x","evidence":[[]]}]'))
 
+    def test_iterable_evidence_defaults_and_retains_order_on_decline(self):
+        for value, kinds in (("code", ["screenshots"]), ({"skip": 1, "code": False}, ["code"]),
+                             ({"text": 0, "code": 1}, ["text", "code"])):
+            answer = json.dumps([dict(id="extra", claim="extra", evidence=value)])
+            with patch.object(verify.NativeProbe, "request", return_value=None):
+                expected = verify.derive_checklist("page", ask=Mock(return_value=answer))
+            self.assertEqual(expected[-1]["evidence"], kinds)
+            if len(kinds) == 1:
+                plan = {"generic": [0, 1, 2], "derived": [expected[-1]], "flags": [False, False]}
+                with patch.object(verify.NativeProbe, "request", return_value=plan) as send:
+                    self.assertEqual(verify.derive_checklist("page", ask=Mock(return_value=answer)), expected)
+                    send.assert_called_once()
+        for value in (None, 1, [{}]):
+            answer = json.dumps([dict(id="extra", claim="extra", evidence=value)])
+            with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
+                verify.derive_checklist("page", ask=Mock(return_value=answer))
+
     def test_list_citation_uses_full_evidence_before_display_clipping(self):
         reasons = ["can't", "한\n글", "'quoted\""]
         evidence = ["x" * 320, "화면.ts:٢"]
