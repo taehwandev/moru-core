@@ -9,6 +9,15 @@ import agent_sub_run as sub
 
 
 class ContextBudgetTests(unittest.TestCase):
+    def test_sub_run_budget_needs_a_token_count(self):
+        import argparse
+        from agent_context_budget import parse_usage_budget
+        for invalid in ("120", "99999", "120:50"):
+            with self.assertRaisesRegex(argparse.ArgumentTypeError, r"TOKENS\[:CALLS\].*5000000:200"):
+                parse_usage_budget(invalid)
+        self.assertEqual(100000, parse_usage_budget("100000")["totalTokens"])
+        self.assertEqual(200, parse_usage_budget("5000000:200")["modelCalls"])
+
     def test_short_context_unchanged(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder) / "context"

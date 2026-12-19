@@ -401,6 +401,14 @@ def main() -> int:
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             return allow()
+        if payload.get("hook_event_name") == "StopFailure":
+            from agent_leader_quota import rejected_until
+
+            runtime = _stop_runtime()
+            if rejected_until(payload, runtime):
+                from agent_mailbox_hook import retry_rejected_turn
+                retry_rejected_turn(payload, runtime)
+            return allow()
         _acknowledge_mailbox(payload)
         return decide(payload)
     except Exception:

@@ -140,6 +140,13 @@ def _deliver(payload: dict, runtime: str) -> int:
         TaskContinuation(delivery.project, {"runtime": runtime, "session_id": delivery.session_id}).new_prompt()
     except (ImportError, OSError, ValueError, RuntimeError):
         pass  # Optional continuation must not suppress ordinary prompt delivery.
+    rejected = 0
+    if runtime == "claude":
+        import time
+        from agent_leader_quota import rejected_until
+        rejected = rejected_until(payload, runtime)
+        if rejected > time.time():
+            return 0
     guidance, guidance_path, digest = _continuity_context(delivery)
     lead_text = ""
     if runtime == "codex":
@@ -150,9 +157,12 @@ def _deliver(payload: dict, runtime: str) -> int:
             lead_text = deliver_lead_guidance(delivery.project, delivery.session_id, prompt)
         except Exception:  # noqa: BLE001 - lead guidance must never suppress mailbox delivery
             lead_text = ""
-    # The previous turn has ended, so whatever it was shown has been read.
+    # Only accepted turns consumed the injected context.
     try:
-        delivery.acknowledge()
+        if rejected:
+            delivery.retry_rejected()
+        else:
+            delivery.acknowledge()
         packets = delivery.claim()
     except (OSError, ValueError, RuntimeError):
         packets = []  # A mailbox failure must not suppress changed guidance.
@@ -163,7 +173,10 @@ def _deliver(payload: dict, runtime: str) -> int:
         _, siblings = resolve_group_and_siblings(delivery.project)
         for sib in siblings:
             sib_delivery = SessionDelivery(sib, runtime, delivery.session_id)
-            sib_delivery.acknowledge()
+            if rejected:
+                sib_delivery.retry_rejected()
+            else:
+                sib_delivery.acknowledge()
             sib_packets = sib_delivery.claim()
             if sib_packets:
                 sibling_deliveries.append((sib_delivery, sib_packets))
@@ -242,6 +255,10 @@ def deliver_targeted_for_stop(payload: dict, runtime: str) -> str:
         delivery = _delivery(payload, runtime)
         if delivery is None:
             return ""
+        if runtime == "claude":
+            from agent_leader_quota import rejected_until
+            if rejected_until(payload, runtime):
+                return ""
         packets = delivery.claim(targeted_only=True)
         sibling_deliveries: list[tuple[object, list[dict]]] = []
         try:
@@ -273,9 +290,27 @@ def deliver_targeted_for_stop(payload: dict, runtime: str) -> str:
         return ""
 
 
+def retry_rejected_turn(payload: dict, runtime: str) -> None:
+    """Release this prompt's leases even if the transcript is unavailable on the next turn."""
+    from agent_mailbox_delivery import SessionDelivery
+    from agent_shared_memory_bridge import resolve_group_and_siblings
+
+    delivery = _delivery(payload, runtime)
+    if delivery:
+        delivery.retry_rejected()
+        _, siblings = resolve_group_and_siblings(delivery.project)
+        for sibling in siblings:
+            SessionDelivery(sibling, runtime, delivery.session_id).retry_rejected()
+
+
 def acknowledge(payload: dict, runtime: str) -> int:
     delivery = _delivery(payload, runtime)
     if delivery is not None:
+        if runtime == "claude":
+            from agent_leader_quota import rejected_until
+            if rejected_until(payload, runtime):
+                delivery.retry_rejected()
+                return 0
         delivery.acknowledge()
     return 0
 

@@ -22,7 +22,9 @@ DEFAULT_USAGE_BUDGET = {"totalTokens": 25_000_000, "modelCalls": 500}
 def parse_usage_budget(value: str) -> dict:
     parts = value.split(":")
     if len(parts) not in (1, 2) or any(not part.isdecimal() or int(part) <= 0 for part in parts):
-        raise argparse.ArgumentTypeError("budget must be TOKENS[:MODEL_CALLS], both positive integers")
+        raise argparse.ArgumentTypeError("budget must be TOKENS[:CALLS], both positive integers")
+    if int(parts[0]) < 100_000:
+        raise argparse.ArgumentTypeError("minimum 100,000 tokens. Use TOKENS[:CALLS], for example 5000000:200")
     return {**DEFAULT_USAGE_BUDGET, **dict(zip(("totalTokens", "modelCalls"), map(int, parts)))}
 
 

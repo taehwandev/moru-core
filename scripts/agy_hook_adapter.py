@@ -380,6 +380,13 @@ def pre_tool(payload: dict) -> dict:
 
 
 def stop(payload: dict) -> dict:
+    if payload.get("error") == "rate_limit":
+        from agent_leader_quota import rejected_until
+        signal = {**payload, "cwd": workspace(payload), "session_id": session_id(payload)}
+        if rejected_until(signal, "agy"):
+            from agent_mailbox_hook import retry_rejected_turn
+            retry_rejected_turn(signal, RUNTIME)
+        return {}
     if has_inflight_background_task(payload):
         return {}
     cwd = workspace(payload)

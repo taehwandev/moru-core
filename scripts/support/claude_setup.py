@@ -316,11 +316,19 @@ def _merge_claude_stop_gate(target: Path, command: str, dry_run: bool) -> str:
             if _is_managed_claude_stop_gate_command(hook_command):
                 has_stale_managed_command = True
 
-    if current_count == 1 and not has_stale_managed_command:
+    failures = hooks.get("StopFailure", [])
+    failures = failures if isinstance(failures, list) else []
+    observed = _remove_managed_hook_objects(failures, _is_managed_claude_stop_gate_command)
+    # The native Stop fast path can skip a silent gate. StopFailure must always observe the rejection.
+    observed.append({"matcher": "rate_limit", "hooks": [{
+        "type": "command", "command": f"MORU_LAUNCHER_BACKEND=python {command}", "timeout": 10,
+    }]})
+    if current_count == 1 and not has_stale_managed_command and observed == failures:
         return "ok"
     if dry_run:
         return "would_update" if current_count or has_stale_managed_command else "missing"
 
+    hooks["StopFailure"] = observed
     cleaned = _remove_managed_hook_objects(groups, _is_managed_claude_stop_gate_command)
     cleaned.append({
         "matcher": "",

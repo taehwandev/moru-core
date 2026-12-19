@@ -625,6 +625,18 @@ class FailOpenTests(unittest.TestCase):
 
 
 class HooksFileMergeTests(unittest.TestCase):
+    def test_quota_stop_records_only_a_leader_pause_without_an_extra_turn(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"MORU_SESSION_ID": "desktop"}):
+            hq = Path(tmp) / ".moru" / "hq"
+            hq.mkdir(parents=True)
+            (hq / "owner.json").write_text(json.dumps({
+                "schema": 1, "kind": "leader", "state": "running", "sessionId": "desktop", "runtime": "agy",
+            }))
+            self.assertEqual({}, adapter.stop({"workspacePaths": [tmp], "conversationId": "native",
+                                               "error": "rate_limit"}))
+            marker = json.loads((hq / "leader-limit.json").read_text())
+            self.assertEqual(("agy", "desktop"), (marker["runtime"], marker["sessionId"]))
+
     def test_installs_by_name_and_keeps_other_hooks(self):
         spec = _agy_hooks_spec(Path("/home/u/.moru/bin/moru-hook"))
         with tempfile.TemporaryDirectory() as tmp:

@@ -389,6 +389,10 @@ def _run_summary(chain: list[str], status: dict[str, Any]) -> dict[str, Any]:
         result["firstRunId"] = chain[0]
     if status.get("state") == "permission_needed":
         result["waitingFor"] = "the CEO's answer in the CEO Room; the run goes on by itself once answered"
+    elif status.get("state") == "paused" and status.get("usagePause"):
+        result["waitingFor"] = "automatic continuation in the same session with a fresh usage budget"
+    elif status.get("usagePause") == "leader":
+        result["waitingFor"] = "the leader to decide whether to continue this session"
     return result
 
 
@@ -957,7 +961,7 @@ def _continuation_error(run: str) -> ValueError:
 
 
 UNFINISHED_CLOSEOUTS = ("not_finished", "unverified")
-OPEN_RUN_STATES = ("starting", "running", "permission_needed", "decision_needed")
+OPEN_RUN_STATES = ("starting", "running", "paused", "permission_needed", "decision_needed")
 
 
 def _unfinished_runs(project: Path, runs: dict[str, tuple[list[str], dict[str, Any] | None]]) -> list[str]:

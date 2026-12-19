@@ -49,6 +49,97 @@ class SessionDeliveryTests(unittest.TestCase):
     def ids(self, packets):
         return [packet["message_id"] for packet in packets]
 
+    def test_rejected_claude_turn_retains_mail_until_recovery(self):
+        import time
+        config = self.root / "claude"
+        transcript = config / "projects" / "key" / "native.jsonl"
+        transcript.parent.mkdir(parents=True)
+        payload = {"session_id": "native", "cwd": str(self.project), "transcript_path": str(transcript)}
+        hq = self.project / ".moru" / "hq"
+        hq.mkdir(parents=True)
+        (hq / "owner.json").write_text(json.dumps({"schema": 1, "state": "running", "kind": "leader",
+                                                   "sessionId": "desktop", "runtime": "claude"}))
+
+        def submit():
+            with redirect_stdout(io.StringIO()) as out:
+                hook.deliver(payload, "claude")
+            return out.getvalue()
+
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "desktop", "CLAUDE_CONFIG_DIR": str(config)}):
+            self.send("unread")
+            self.assertIn("unread", submit())
+            reset = int(time.time()) + 3600
+            row = {"type": "assistant", "sessionId": "native", "error": "rate_limit", "isApiErrorMessage": True,
+                   "quotaLimits": {"status": "rejected", "resetsAt": reset}, "timestamp": self.now.isoformat()}
+            transcript.write_text(json.dumps(row) + '\n{"type":"user"}\n')
+            hook.acknowledge(payload, "claude")
+            self.send("queued")
+            for _ in range(2):
+                self.assertEqual("", submit())
+                self.assertEqual("", hook.deliver_targeted_for_stop(payload, "claude"))
+            self.assertEqual(2, self.store.status("claude")["pending"])
+            self.assertEqual({"schema": 1, "runtime": "claude", "sessionId": "desktop", "resumeAt": reset * 1000},
+                             json.loads((hq / "leader-limit.json").read_text()))
+            with patch("time.time", return_value=reset + 1):
+                resumed = submit()
+                self.assertIn("unread", resumed)
+                self.assertIn("queued", resumed)
+            transcript.write_text(json.dumps({"sessionId": "native", "type": "assistant"}))
+            hook.acknowledge({**payload, "hook_event_name": "Stop"}, "claude")
+            self.assertEqual(0, self.store.status("claude")["pending"])
+            self.assertEqual(0, json.loads((hq / "leader-limit.json").read_text())["resumeAt"])
+
+    def test_quota_marker_requires_a_live_leader_and_provider_evidence(self):
+        from agent_leader_quota import rejected_until
+        hq = self.project / ".moru" / "hq"
+        hq.mkdir(parents=True)
+        (hq / "owner.json").write_text(json.dumps({"schema": 1, "state": "running", "kind": "leader",
+                                                   "sessionId": "owner", "runtime": "claude"}))
+        payload = {"session_id": "native", "cwd": str(self.project), "prompt": "You've hit your 5-hour limit"}
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "other"}):
+            self.assertEqual(0, rejected_until(payload, "claude"))
+            self.assertGreater(rejected_until({**payload, "error": "rate_limit"}, "claude"), 0)
+            self.assertFalse((hq / "leader-limit.json").exists())
+
+    def test_stop_failure_cannot_ack_or_enter_the_continuation_gate(self):
+        import claude_stop_gate as gate
+        payload = {"hook_event_name": "StopFailure", "session_id": "n", "cwd": str(self.project),
+                   "error": "rate_limit"}
+        self.send("rejected context")
+        with redirect_stdout(io.StringIO()):
+            hook.deliver(payload, "claude")
+        with patch("sys.stdin", io.StringIO(json.dumps(payload))), patch.object(gate, "decide") as decide, \
+                patch.object(gate, "_acknowledge_mailbox") as ack:
+            self.assertEqual(0, gate.main())
+            decide.assert_not_called()
+            ack.assert_not_called()
+        with redirect_stdout(io.StringIO()) as output:
+            hook.deliver({**payload, "hook_event_name": "UserPromptSubmit", "error": None}, "claude")
+        self.assertIn("rejected context", output.getvalue())
+
+    def test_ordinary_prompt_text_and_other_sessions_never_publish_a_limit(self):
+        from agent_leader_quota import rejected_until
+        config = self.root / "claude"
+        transcript = config / "projects" / "key" / "one.jsonl"
+        transcript.parent.mkdir(parents=True)
+        other = {"type": "assistant", "sessionId": "two", "isApiErrorMessage": True, "error": "rate_limit"}
+        transcript.write_text(json.dumps(other) + "\n" + json.dumps({**other, "sessionId": "one", "isSidechain": True}))
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(config)}):
+            self.assertEqual(0, rejected_until({"session_id": "one", "transcript_path": str(transcript)}, "claude"))
+
+    def test_stop_failure_registration_is_idempotent(self):
+        from support.claude_setup import _merge_claude_stop_gate
+        target = self.root / "settings.json"
+        original = {"hooks": [{"type": "command", "command": "existing"}]}
+        target.write_text(json.dumps({"hooks": {"StopFailure": [original]}}))
+        for expected in ["installed", "ok"]:
+            self.assertEqual(expected, _merge_claude_stop_gate(target, "moru-hook claude-stop-gate", False))
+        hooks = json.loads(target.read_text())["hooks"]
+        self.assertEqual(original, hooks["StopFailure"][0])
+        self.assertEqual(2, len(hooks["StopFailure"]))
+        self.assertIn("MORU_LAUNCHER_BACKEND=python", hooks["StopFailure"][-1]["hooks"][0]["command"])
+        self.assertEqual(1, len(hooks["Stop"]))
+
     def test_a_shown_message_is_committed_only_at_acknowledgement(self):
         packet = self.send()
         delivery = self.delivery("s1")

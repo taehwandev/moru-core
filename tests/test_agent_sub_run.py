@@ -327,6 +327,14 @@ class SubRunTests(unittest.TestCase):
             sub.intake(self.project, "   ")
         self.assertEqual(80, len(sub.intake(self.project, "가" * 200)["title"]))
 
+    def test_usage_pause_blocks_inbox_completion_while_continuation_is_pending(self):
+        status = {"runId": "hqrun-4", "state": "paused", "usagePause": True}
+        runs = {"hqrun-4": (["hqrun-4"], status)}
+        self.assertEqual(["hqrun-4 (paused)"], sub._unfinished_runs(self.project, runs))
+        self.assertIn("same session", sub._run_summary(["hqrun-4"], status)["waitingFor"])
+        status.update(state="stopped", usagePause="leader")
+        self.assertIn("leader", sub._run_summary(["hqrun-4"], status)["waitingFor"])
+
     def test_inbox_done_records_summary_and_state(self):
         inbox = self.hq / "lead-inbox"
         inbox.mkdir(parents=True)

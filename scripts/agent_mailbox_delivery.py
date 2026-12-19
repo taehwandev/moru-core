@@ -243,6 +243,18 @@ class SessionDelivery:
                         atomic_write_json(lease_path, {**lease, "state": DELIVERED})
                         wanted.discard(message_id)
 
+    def retry_rejected(self) -> None:
+        """A provider rejection left this session's context unread. Keep other leases intact."""
+        for store in _stores(self.project, self._clock):
+            directory = store.lease_dir(self.runtime)
+            if not directory.exists():
+                continue
+            with state_lock(store.lock_path):
+                for path in ordered_paths(directory, "*.json"):
+                    lease = _read_lease(path)
+                    if lease.get("session_id") == self.session_id and lease.get("state") == DELIVERED:
+                        atomic_write_json(path, {**lease, "state": CLAIMED})
+
     def acknowledge(self) -> list[str]:
         """Commit every message this session was shown; safe to repeat."""
 
