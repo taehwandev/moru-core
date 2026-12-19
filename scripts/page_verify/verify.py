@@ -305,15 +305,24 @@ def _judged_floor(items, evidence):
     if (0 < len(items) <= 128 and type(steps) is list and len(steps) <= 1024
             and type(errors) is list and NativeProbe.available()):
         blockers = invisible_blockers(evidence)
+        if not all(type(item) is dict and type(item.get("id")) is str and "basis" not in item for item in items):
+            failing = _floor_reference(items, evidence, steps, errors, blockers)
+            return _skipped_round(items, failing, evidence) if failing else []
+        keys = [{"id": key} for key in dict.fromkeys(item["id"] for item in items)]
         rows = native_rows("page-verify-output", {
             "mode": "floor", "probed": bool(evidence.get("inputProbes")),
-            "floor": _floor_payload(items, evidence, steps, errors, blockers),
+            "floor": _floor_payload(keys, evidence, steps, errors, blockers),
         })
         if rows == [] and not blockers and not errors and not evidence.get("primaryAction"):
             return []
         failing = _floor_reference(items, evidence, steps, errors, blockers)
-        if _valid_skipped_rows(items, rows, failing):
-            return rows
+        if (_valid_skipped_rows(keys, rows, failing)
+                and all(row.keys() == {"id", "reason", "verdict", "basis"} for row in rows)):
+            # The last failure replaces all duplicates. Unchecked items keep
+            # their own claims, including controls settled by pointer probes.
+            decisions = {row["id"]: row for row in rows}
+            last = {row["id"]: row for row in failing}
+            return [{**last.get(item["id"], item), **decisions[item["id"]]} for item in items]
     else:
         failing = floor_results(items, evidence)
     return _skipped_round(items, failing, evidence) if failing else []
