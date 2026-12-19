@@ -40,6 +40,27 @@ class TranscriptOverheadTests(unittest.TestCase):
         shared = new_shared_counters()
         return measure_session(str(self.path), [ROOT], shared), shared
 
+    def test_bad_tool_input_stops_at_first_field_access_after_counting(self):
+        for kind in ("Read", "Bash", "Other"):
+            entries = [_assistant("m1", [("a", kind, ["bad"]), ("b", "Write", {})]),
+                       _assistant("m2", [("a", "Read", {}), ("c", "Edit", {})])]
+            row, _ = self._measure(entries)
+            self.assertEqual(row["tool_calls"], 3 if kind == "Other" else 2)
+            self.assertEqual(row["tools"].get("Write", 0), int(kind == "Other"))
+            self.assertEqual(row["tools"]["Edit"], 1)
+            self.assertEqual(row["tools"][kind], 1)
+
+    def test_noniterable_stop_skips_only_that_entry(self):
+        entries = [{"type": "user", "message": {"content": "first"}},
+                   {"type": "user", "message": [1]}, {"type": "attachment", "attachment": True}]
+        entries.extend({"type": "system", "subtype": "stop_hook_summary", "hookInfos": infos,
+                        "preventedContinuation": True} for infos in (1, True, False, 0, {}, "ignored"))
+        entries.append({"type": "user", "message": {"content": "last"}})
+        row, shared = self._measure(entries)
+        self.assertEqual(row["user_prompts"], 2)
+        self.assertEqual(row["stop_hook_blocks"], 4)
+        self.assertEqual(dict(shared["hook_latency"]), {})
+
     def test_unhashable_ids_stop_only_the_current_entry(self):
         def tool(key, name):
             return {"type": "tool_use", "id": key, "name": name}

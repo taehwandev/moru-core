@@ -6,7 +6,7 @@ pub(super) struct EventTally;
 impl EventTally {
     pub(super) fn attachment(entry: &Value, row: &mut Json, shared: &mut Json) -> Option<()> {
         if !entry.is_object() {
-            return None;
+            return Some(());
         }
         let kind = entry["type"].as_str();
         if kind == Some("hook_additional_context") {
@@ -69,7 +69,8 @@ impl EventTally {
     pub(super) fn stop(entry: &Value, row: &mut Json, shared: &mut Json) -> Option<()> {
         let infos = &entry["hookInfos"];
         if Py::truthy(infos) && matches!(infos, Value::Bool(_) | Value::Number(_)) {
-            return None;
+            // A non-iterable raises before preventedContinuation is counted.
+            return Some(());
         }
         if let Some(infos) = infos.as_array() {
             for info in infos {

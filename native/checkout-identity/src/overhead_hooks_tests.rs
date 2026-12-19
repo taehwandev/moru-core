@@ -94,3 +94,21 @@ fn invalid_and_missing_duration_materialize_keys_without_losing_prior_samples() 
     .unwrap();
     assert_eq!(shared["hook_latency"]["?:status"], json!([]));
 }
+
+#[test]
+fn malformed_events_leave_previous_counts_and_allow_later_rows() {
+    let mut row = row();
+    let mut shared = shared();
+    let mut user = Py::parse(r#"{"message":{"content":"ok"}}"#).unwrap();
+    OverheadHooks::user(&user, &mut row, &mut shared).unwrap();
+    user = Py::parse(r#"{"message":[1]}"#).unwrap();
+    OverheadHooks::user(&user, &mut row, &mut shared).unwrap();
+    OverheadHooks::attachment(&user["message"], &mut row, &mut shared).unwrap();
+    for infos in ["1", "true", "false", "0", "{}"] {
+        let input = format!(r#"{{"hookInfos":{infos},"preventedContinuation":true}}"#);
+        OverheadHooks::stop(&Py::parse(&input).unwrap(), &mut row, &mut shared).unwrap();
+    }
+    assert_eq!(row["user_prompts"], 1);
+    assert_eq!(row["stop_hook_blocks"], 3);
+    assert_eq!(shared["hook_latency"], json!({}));
+}

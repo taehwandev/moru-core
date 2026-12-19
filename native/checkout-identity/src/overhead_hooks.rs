@@ -20,8 +20,9 @@ impl OverheadHooks {
     }
     pub(crate) fn user(entry: &Value, row: &mut Json, shared: &mut Json) -> Option<()> {
         let message = &entry["message"];
-        if Py::truthy(message) && !message.is_object() {
-            return None;
+        if !message.is_object() {
+            // The transcript reader skips a malformed message before counting it.
+            return Some(());
         }
         let content = &message["content"];
         if content.as_str().is_some() && !Py::truthy(&entry["isMeta"]) {

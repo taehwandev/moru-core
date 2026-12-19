@@ -265,6 +265,11 @@ impl Tally<'_> {
             } else {
                 &empty
             };
+            if matches!(name, "Read" | "Bash") && !input.is_object() {
+                // Python counts the tool before input.get raises AttributeError.
+                // No subsequent block is visited until the next message.
+                return OverheadHooks::tool(name, &empty, self.roots, &mut self.row);
+            }
             OverheadHooks::tool(name, input, self.roots, &mut self.row)?;
         }
         Some(())
