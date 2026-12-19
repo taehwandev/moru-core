@@ -65,9 +65,7 @@ impl MemoryContext {
                 }
             }
             if let Some(files) = fields.get("source_files") {
-                if !files.as_array()?.is_empty() {
-                    return None;
-                }
+                files.as_array()?;
             }
             by_id.insert(fields.get("id")?.as_str()?, row);
         }
@@ -78,6 +76,13 @@ impl MemoryContext {
                 break;
             }
             let row = records.get(index)?;
+            // Only emitted candidates require a workspace status check. A
+            // predecessor contributes its body alone, even in a mixed store.
+            if let Some(files) = row.get("source_files") {
+                if !files.as_array()?.is_empty() {
+                    return None;
+                }
+            }
             let mut fields = Map::new();
             for key in REQUIRED.into_iter().chain(OPTIONAL) {
                 if let Some(value) = row.get(key) {

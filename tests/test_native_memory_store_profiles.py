@@ -44,6 +44,14 @@ class MemoryStoreProfilesTests(unittest.TestCase):
             store = memory.store_dir(project)
         (store / "broken.json").write_text("{")
         before = {path.name: path.read_bytes() for path in store.iterdir()}
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected_lines = memory.recall_lines(project, "task")
+            expected_analysis = memory.recall_lines(project, "analysis")
+        with patch.object(NativeProbe, "request", wraps=NativeProbe.request) as requested:
+            self.assertEqual(expected_lines, memory.recall_lines(project, "task"))
+        self.assertEqual(["store-context"], [call.args[1] for call in requested.call_args_list])
+        self.assertEqual(expected_analysis, memory.recall_lines(project, "analysis"))
+        self.assertIn("source_status", "".join(expected_analysis))
         profiles = [
             ("store-approve", ["approve", new["id"]]),
             ("store-history", ["history", old["id"]]),

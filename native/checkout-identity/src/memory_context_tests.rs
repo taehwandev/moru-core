@@ -127,3 +127,21 @@ fn empty_predecessor_ids_and_optional_empty_strings_are_preserved() {
     assert_eq!(result["items"][0]["previously"], "empty id");
     assert_eq!(result["items"][0]["applies_when"], "");
 }
+
+#[test]
+fn mixed_store_checks_sources_only_for_selected_rows() {
+    let mut evidence = row("e", "private analysis");
+    evidence["scope"] = json!("analysis");
+    evidence["source_files"] = json!([{"path":"target.py","blob":"old"}]);
+    let mut input = payload(json!([evidence, row("a", "task note")]));
+    input["render"] = json!(true);
+    let mut plain = payload(json!([row("a", "task note")]));
+    plain["render"] = json!(true);
+    let expected = MemoryContext::evaluate(&plain).unwrap();
+    assert_eq!(MemoryContext::evaluate(&input), Some(expected));
+    input["scope"] = json!("analysis");
+    assert!(MemoryContext::evaluate(&input).is_none());
+    input["scope"] = json!("task");
+    input["records"][0]["source_files"] = Value::Null;
+    assert!(MemoryContext::evaluate(&input).is_none());
+}
