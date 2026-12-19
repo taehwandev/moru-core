@@ -384,19 +384,28 @@ _TABLE_HEADER = "| item | verdict | reason |\n| --- | --- | --- |"
 
 
 def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
-    if not 0 < len(results) <= 1024 or not NativeProbe.available():
+    if not 0 < len(results) <= 4096 or not NativeProbe.available():
         return None
+    compact = len(results) > 1024
     rows = []
     for result in results:
         if result.get("verdict") == "pass":
-            rows.append([None, None])
+            rows.append(None if compact else [None, None])
         else:
             basis = result.get("basis", "contradicted")
             item_id = result.get("id")
             if result.get("verdict") != "fail" or type(basis) is not str or type(item_id) is not str:
                 return None
-            rows.append([basis, item_id])
+            rows.append(basis if compact else [basis, item_id])
     reply = NativeProbe.request("--completion-probe", "page-verify-effect-summary", {"rows": rows})
+    if compact:
+        if type(reply) is not dict or set(reply) != {"counts", "failing"}:
+            return None
+        indices = reply["failing"]
+        if (type(indices) is not list or any(type(i) is not int for i in indices)
+                or indices != [i for i, basis in enumerate(rows) if basis is not None]):
+            return None
+        reply = {"counts": reply["counts"], "failing": [results[i]["id"] for i in indices]}
     return _round_summary_fields(reply, len(results))
 
 

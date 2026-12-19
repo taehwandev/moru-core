@@ -13,6 +13,23 @@ from verify_checklist import MENU_ITEMS, ensure_menu_items
 
 
 class OfflineProbeCallerTests(unittest.TestCase):
+    def test_large_round_summary_keeps_ids_local_and_rejects_misordered_indices(self):
+        results = [{"verdict": "pass"}] * 1025
+        results[1] = {"verdict": "fail", "id": "private"}
+        results[-1] = {"verdict": "fail", "basis": "unchecked", "id": "private"}
+        for indices in ([1, 1024], [True, 1024], [1024, 1], [1, 1], [], [1, 1025]):
+            reply = {"counts": [1023, 1, 0, 1], "failing": indices}
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as request):
+                summary = verify._native_round_summary(results)
+                if indices == [1, 1024] and type(indices[0]) is int:
+                    self.assertEqual(summary[1], ["private", "private"])
+                    self.assertEqual(summary[0]["unchecked"], 1)
+                else:
+                    self.assertIsNone(summary)
+                rows = request.call_args.args[-1]["rows"]
+                self.assertEqual(rows, [None, "contradicted"] + [None] * 1022 + ["unchecked"])
+
     def test_effect_log_uses_native_counts_and_recovers_from_invalid_reply(self):
         results = [
             {"id": "pass", "verdict": "pass", "claim": "unused"},
