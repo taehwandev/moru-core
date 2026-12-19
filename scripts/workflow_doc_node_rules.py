@@ -317,12 +317,13 @@ def _valid_anatomy(text, row):
 
 
 def _probe_node_anatomy(nodes, texts):
-    admitted = ((doc, texts[doc]) for doc in nodes if texts[doc].isascii() and len(texts[doc]) <= 8192)
+    admitted = ((doc, texts[doc]) for doc in nodes if len(texts[doc]) <= 8192)
     found = {}
     while batch := list(islice(admitted, 16)):
-        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-anatomy-batch", {
-            "nodes": [text for _, text in batch],
-        })
+        payload = {"nodes": [text for _, text in batch]}
+        if any(not text.isascii() for _, text in batch):
+            payload["unicode"] = True
+        reply = NativeProbe.request("--workflow-query-probe", "guidance-node-anatomy-batch", payload)
         if type(reply) is not dict or set(reply) != {"rows"}:
             break
         rows = reply["rows"]
@@ -330,6 +331,8 @@ def _probe_node_anatomy(nodes, texts):
             break
         for (doc, text), row in zip(batch, rows):
             if _valid_anatomy(text, row):
+                if not text.isascii() and row[0] != len(text) - len(_split_frontmatter(text)[1]):
+                    continue
                 found[doc] = (*row, None)
     return found
 

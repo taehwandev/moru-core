@@ -242,6 +242,20 @@ class NodeValidationTest(unittest.TestCase):
                 self.assertEqual(expected, self._failures(files))
             self.assertEqual(malformed, "guidance-node-cycles" in calls)
 
+    def test_unicode_batch_uses_character_offsets_and_rejects_byte_offsets(self):
+        import workflow_doc_node_rules as rules
+
+        header = "---\nuse_when: 한글🙂\nskip_when:\u3000\n---\n\n"
+        text = header + "첫째\u2028둘째\r\n## Verification\u00a0\n"
+        body, expected, _ = rules._node_contract(text, None)
+        self.assertEqual(expected, dict(use_when=True, skip_when=False, body_lines=3, verification=True))
+        for offset in (len(header), len(header.encode())):
+            with patch.object(rules.NativeProbe, "request", return_value={"rows": [[offset, expected]]}) as probe:
+                found = rules._probe_node_anatomy(["doc"], {"doc": text})
+            self.assertEqual(probe.call_args.args[2], {"nodes": [text], "unicode": True})
+            self.assertEqual("doc" in found, offset == len(header))
+            self.assertEqual(rules._node_contract(text, found.get("doc")), (body, expected, None))
+
     def test_node_validator_uses_guarded_probe_contracts_with_fallback(self):
         a, b = "kmp/nodes/a.md", "kmp/nodes/b.md"
         files = {

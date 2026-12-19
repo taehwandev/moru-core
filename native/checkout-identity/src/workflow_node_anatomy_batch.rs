@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 pub(super) fn validate(payload: &Value) -> Option<Value> {
     let input = payload.get("nodes")?.as_array()?;
+    let unicode = payload.get("unicode") == Some(&Value::Bool(true));
     if input.len() > 16 {
         return None;
     }
@@ -15,7 +16,7 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
         .iter()
         .map(|row| {
             let text = row.as_str()?;
-            if !text.is_ascii() || text.len() > 8192 {
+            if (!unicode && !text.is_ascii()) || text.chars().take(8193).count() > 8192 {
                 return None;
             }
             let (header, body) = text
@@ -26,8 +27,31 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
                 });
             let facts =
                 super::doc_node_anatomy::validate(&json!({"header": header, "body": body}))?;
-            Some(json!([text.len() - body.len(), facts]))
+            let start = text[..text.len() - body.len()].chars().count();
+            Some(Value::Array(vec![json!(start), facts]))
         })
         .collect::<Option<Vec<_>>>()?;
-    Some(json!({"rows": rows}))
+    let mut result = json!({});
+    result["rows"] = Value::Array(rows);
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_offsets_count_scalars_and_keep_python_line_breaks() {
+        let header = "---\nuse_when: 한글🙂\nskip_when:\u{3000}\n---\n\n";
+        let text = format!("{header}첫째\u{2028}둘째\r\n## Verification\u{a0}\n");
+        assert!(validate(&json!({"nodes":[text]})).is_none());
+        let value = validate(&json!({"nodes":[text], "unicode":true})).unwrap();
+        assert_eq!(
+            value["rows"][0],
+            json!([header.chars().count(), {
+                "use_when":true,"skip_when":false,"body_lines":3,"verification":true
+            }])
+        );
+        assert!(validate(&json!({"nodes":["한".repeat(8193)],"unicode":true})).is_none());
+    }
 }

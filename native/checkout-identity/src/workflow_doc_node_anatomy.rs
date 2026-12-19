@@ -2,21 +2,19 @@
 //! allowed imports: bounded JSON and in-memory text.
 //! forbidden imports: filesystem, Git, network.
 //! callers/tests: workflow_doc_node_rules and guidance node validation tests.
-//! verification: Python ASCII whitespace, headings and body line counts.
+//! verification: Python whitespace, headings and body line counts.
 use serde_json::{json, Value};
 
 pub(crate) fn validate(input: &Value) -> Option<Value> {
     let header = input.get("header")?.as_str()?;
     let body = input.get("body")?.as_str()?;
-    if input.as_object()?.len() != 2
-        || header.len().checked_add(body.len())? > 65536
-        || !header.is_ascii()
-        || !body.is_ascii()
-    {
+    if input.as_object()?.len() != 2 || header.len().checked_add(body.len())? > 65536 {
         return None;
     }
     let normalized = body.replace("\r\n", "\n");
-    let line_breaks = ['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e'];
+    let line_breaks = [
+        '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
     Some(json!({
         "use_when": has_trigger(header, "use_when:"),
         "skip_when": has_trigger(header, "skip_when:"),
@@ -26,7 +24,7 @@ pub(crate) fn validate(input: &Value) -> Option<Value> {
 }
 
 fn whitespace(ch: char) -> bool {
-    matches!(ch, '\t'..='\r' | '\x1c'..='\x1f' | ' ')
+    ch.is_whitespace() || matches!(ch, '\x1c'..='\x1f')
 }
 
 fn has_trigger(header: &str, token: &str) -> bool {
