@@ -153,20 +153,28 @@ impl MemoryContext {
                         return None;
                     }
                 }
-                let mut fields = Map::new();
-                for key in REQUIRED.into_iter().chain(OPTIONAL) {
-                    if let Some(value) = row.get(key) {
-                        fields.insert(key.to_owned(), value.clone());
-                    }
+                // A Unicode scalar occupies at most four UTF-8 bytes, and JSON
+                // escaping cannot shorten it. Keep source admission above this.
+                if row.get("body")?.as_str()?.len() > (budget - used) * 4 {
+                    continue;
                 }
                 let target = row.get("replaces").and_then(Value::as_str).unwrap_or("");
-                if let Some(old) = by_id.get(target) {
-                    fields.insert("previously".to_owned(), Self::previous_body(old, previous)?);
-                }
-                let payload = Self::python_payload(&fields)?;
+                let prior = match by_id.get(target) {
+                    Some(old) => Some(Self::previous_body(old, previous)?),
+                    None => None,
+                };
+                let fields = REQUIRED
+                    .into_iter()
+                    .chain(OPTIONAL)
+                    .filter_map(|key| row.get(key).map(|value| (key, value)))
+                    .chain(prior.as_ref().map(|value| ("previously", value)));
+                let payload = Self::python_payload(fields.clone())?;
                 let size = payload.chars().count();
                 if used + size <= budget {
                     used += size;
+                    let fields = fields
+                        .map(|(key, value)| (key.to_owned(), value.clone()))
+                        .collect();
                     result.push((Value::Object(fields), payload));
                 }
             }
@@ -188,20 +196,23 @@ impl MemoryContext {
         (n <= max).then_some(n)
     }
 
-    fn python_payload(fields: &Map<String, Value>) -> Option<String> {
-        // Python's default JSON separators are ", " and ": "; only strings
-        // enter this profile, so no float/encoder compatibility is assumed.
-        let mut text = String::from("{");
-        for (index, (key, value)) in fields.iter().enumerate() {
+    fn python_payload<'a>(
+        fields: impl Iterator<Item = (&'static str, &'a Value)>,
+    ) -> Option<String> {
+        // Keys are fixed ASCII literals. Only string values enter this profile.
+        let mut bytes = Vec::new();
+        bytes.push(b'{');
+        for (index, (key, value)) in fields.enumerate() {
             if index != 0 {
-                text.push_str(", ");
+                bytes.extend_from_slice(b", ");
             }
-            text.push_str(&serde_json::to_string(key).ok()?);
-            text.push_str(": ");
-            text.push_str(&serde_json::to_string(value.as_str()?).ok()?);
+            bytes.push(b'"');
+            bytes.extend_from_slice(key.as_bytes());
+            bytes.extend_from_slice(b"\": ");
+            serde_json::to_writer(&mut bytes, value.as_str()?).ok()?;
         }
-        text.push('}');
-        Some(text)
+        bytes.push(b'}');
+        String::from_utf8(bytes).ok()
     }
 }
 

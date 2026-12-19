@@ -45,6 +45,25 @@ fn projected_key_order_and_last_duplicate_predecessor_match_python() {
 }
 
 #[test]
+fn oversized_utf8_skips_without_hiding_source_checks_or_charging_later_rows() {
+    let mut small = row("b", "😀");
+    small["not_when"] = json!("한글\n\u{0}");
+    let mut input = payload(json!([small]));
+    input["render"] = json!(true);
+    let expected = MemoryContext::evaluate(&input).unwrap();
+    let text = expected["lines"][0].as_str().unwrap();
+    assert!(text.ends_with(r#""not_when": "한글\n\u0000"}"#));
+    input["limits"]["chars"] = json!(text.chars().count() - 2);
+    input["records"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, row("a", &"😀".repeat(4000)));
+    assert_eq!(MemoryContext::evaluate(&input), Some(expected));
+    input["records"][0]["source_files"] = json!([{"path":"a"}]);
+    assert!(MemoryContext::evaluate(&input).is_none());
+}
+
+#[test]
 fn python_spacing_and_scalar_length_control_exact_budget_boundaries() {
     let body = "한글😀\n\t\\\"";
     let golden =
