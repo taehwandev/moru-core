@@ -24,6 +24,9 @@ fn normalized(field: &Value) -> Option<Cow<'_, str>> {
             .all(|c| {
                 matches!(c,
                     '\0'..='\u{024f}' | 'А'..='я' | 'Ё' | 'ё' | '가'..='힣' |
+                    '\u{0300}'..='\u{036f}' | '\u{0590}'..='\u{06ff}' |
+                    '\u{0900}'..='\u{097f}' | '\u{0e00}'..='\u{0e7f}' |
+                    '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}' |
                     '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' |
                     '\u{a960}'..='\u{a97f}' | '\u{d7b0}'..='\u{d7ff}' |
                     '぀'..='ヿ' | '一'..='鿿' | '\u{2000}'..='\u{206f}' |
@@ -132,6 +135,9 @@ fn ascii_fields_and_prepared_unicode() {
     );
     input["rows"][0][1][0] = serde_json::json!({"raw":"한ㄱABCꥠퟰ"});
     assert_eq!(OfflineScore::batch(&input), Some(vec![15]));
+    input["rows"][0][1][0] = serde_json::json!({"raw":"ABC Cafe\u{301} שלום عربي हिन्दी ไทย 㐀豈"});
+    input["expanded"] = serde_json::json!([["cafe\u{301}", "café"], 1]);
+    assert_eq!(OfflineScore::batch(&input), Some(vec![17]));
     input["rows"][0][1][0] = serde_json::json!({"raw":"ㄱΣ"});
     assert_eq!(OfflineScore::batch(&input), None);
     assert_eq!(normalized(&serde_json::json!({"raw":"ΟΣ"})), None);
