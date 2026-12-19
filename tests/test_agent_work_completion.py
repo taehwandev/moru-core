@@ -190,10 +190,9 @@ class WorkCompletionTests(unittest.TestCase):
         self.publication(remaining_work=[{"checkpoint": "implementation", "action": "Complete implementation"}])
         result = self.hook_cli("finish")
         self.assertEqual(3, result.returncode, result.stdout + result.stderr)
-        self.assertIn("checkpoint --checkpoint-kind decision --work-json", result.stdout)
-        self.assertIn("publication.push/<remote>/<branch>", result.stdout)
-        self.assertIn("review → finish → commit → vibeguard audit . --strict → git push", result.stdout)
-        self.assertIn("pending-publication settle --checkpoint", result.stdout)
+        self.assertIn('--command commit --continue-from "<FEATURE_RUN_ID>"', result.stdout)
+        self.assertIn('"checkpoint":"publication.push/<REMOTE>/<BRANCH>"', result.stdout)
+        self.assertIn('--checkpoint "publication.push/<REMOTE>/<BRANCH>"', result.stdout)
         self.assertEqual("running", self.run.state())
 
     def test_changed_binding_requires_reconciliation_instead_of_old_completion(self):
