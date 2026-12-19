@@ -474,6 +474,15 @@ def _recall(project: Path, scope: str, *, today: date | None = None,
         raise ValueError("invalid recall scope")
     today = today or date.today()
     if records is None:
+        if (type(scope) is str and type(today) is date and type(request) is str
+                and type(target_summary) is str and type(target_paths) in (tuple, list)
+                and all(type(path) is str for path in target_paths)
+                and _context_bound(scan_records, _STORE_SCAN_BINDING)):
+            from support.native_memory import store_items
+            selected = store_items("recall", store_dir(project), raw=True, scope=scope,
+                today=today.isoformat(), context=" ".join((request, target_summary, *target_paths)))
+            if selected is not None:
+                return selected
         records = scan_records(project)[0]
     from support.native_memory import NativeMemory
     selected = NativeMemory.recall(scope, today, records, request, target_summary, target_paths)
