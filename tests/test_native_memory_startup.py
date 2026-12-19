@@ -25,6 +25,20 @@ def record(name="a", **values):
 
 
 class StartupSelectionContractTests(unittest.TestCase):
+    def test_notice_binds_each_count_and_rejects_unrelated_text(self):
+        counts = {"expired": 1, "exact_duplicates": 0, "shared_source": 0, "unfinished": 0}
+        line = "Project memory upkeep: expired=1 exact_duplicates=0 shared_source=0 unfinished=0"
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeMemoryUpkeep, "_request") as request:
+            for text in (line, line + " extra", line.replace("=1", "=0"),
+                         line.replace("=1", "=01"), line.replace("expired", "unfinished"), ""):
+                request.return_value = {"counts": counts, "text": text}
+                actual = NativeMemoryStartup.hints([record()], TODAY, source.RECALLABLE_STATUSES, render=True)
+                self.assertEqual((counts, line) if text == line else None, actual, text)
+            request.return_value = {"counts": counts}
+            self.assertEqual((counts, None), NativeMemoryStartup.hints(
+                [record()], TODAY, source.RECALLABLE_STATUSES, render=True))
+
     def test_full_status_packet_omits_inactive_values_and_preserves_input(self):
         marker = object()
         rows = [record("a"), {"status":"retired","body":marker,"replaces":marker},

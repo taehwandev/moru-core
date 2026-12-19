@@ -59,35 +59,14 @@ impl MemoryUpkeep {
         match operation {
             "upkeep-live" if object.len() == 3 => Self::live(records, object.get("statuses")?),
             "upkeep-replacements" if object.len() == 2 => Self::replacements(records),
-            "upkeep-startup-text" if object.len() == 4 + usize::from(render) => {
-                let mut result = Self::startup(
-                    records,
-                    object.get("today")?,
-                    true,
-                    true,
-                    Some(object.get("statuses")?),
-                )?;
-                if render {
-                    let counts = result.get("counts")?;
-                    let names = ["expired", "exact_duplicates", "shared_source", "unfinished"];
-                    let values = names
-                        .iter()
-                        .map(|name| counts.get(name)?.as_u64())
-                        .collect::<Option<Vec<_>>>()?;
-                    result["text"] = json!(if values.iter().all(|&n| n == 0) {
-                        String::new()
-                    } else {
-                        let fields = names
-                            .iter()
-                            .zip(values)
-                            .map(|(name, n)| format!("{name}={n}"))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        format!("Project memory upkeep: {fields}")
-                    });
-                }
-                Some(result)
-            }
+            "upkeep-startup-text" if object.len() == 4 + usize::from(render) => Self::startup(
+                records,
+                object.get("today")?,
+                true,
+                true,
+                Some(object.get("statuses")?),
+                render,
+            ),
             "upkeep-startup" | "upkeep-startup-dates" | "upkeep-startup-text"
                 if object.len() == 3 =>
             {
@@ -97,6 +76,7 @@ impl MemoryUpkeep {
                     operation != "upkeep-startup",
                     operation == "upkeep-startup-text",
                     None,
+                    false,
                 )
             }
             _ => None,
@@ -173,6 +153,7 @@ impl MemoryUpkeep {
         iso: bool,
         normalize: bool,
         statuses: Option<&Value>,
+        render: bool,
     ) -> Option<Value> {
         let today = Self::date_key(today, iso)?;
         let statuses = match statuses {
@@ -226,11 +207,22 @@ impl MemoryUpkeep {
             expired += usize::from(review <= today);
         }
         let exact_duplicates: usize = bodies.values().map(BodyScopes::count).sum();
-        Some(json!({"counts": {
-            "expired":expired,"exact_duplicates":exact_duplicates,
-            "shared_source":sources.values().filter(|&&count| count > 1).count(),
-            "unfinished":ids.iter().filter(|id| replaced.contains(**id)).count()
-        }}))
+        let shared_source = sources.values().filter(|&&count| count > 1).count();
+        let unfinished = ids.iter().filter(|id| replaced.contains(**id)).count();
+        let mut result = json!({"counts": {
+            "expired":expired, "exact_duplicates":exact_duplicates,
+            "shared_source":shared_source, "unfinished":unfinished
+        }});
+        if render {
+            result["text"] = Value::String(
+                if (expired, exact_duplicates, shared_source, unfinished) == (0, 0, 0, 0) {
+                    String::new()
+                } else {
+                    format!("Project memory upkeep: expired={expired} exact_duplicates={exact_duplicates} shared_source={shared_source} unfinished={unfinished}")
+                },
+            );
+        }
+        Some(result)
     }
 
     fn text_key(text: &str, normalize: bool) -> Cow<'_, str> {

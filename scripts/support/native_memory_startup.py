@@ -49,8 +49,10 @@ class NativeMemoryStartup:
             text = result.get("text")
             if "text" in result and (type(text) is not str or len(text) > 200
                     or bool(text) != any(counts.values())
-                    or text and (not text.isascii() or not text.isprintable()
-                                 or not text.startswith("Project memory upkeep: "))):
+                    or text and text.split(" ") != [
+                        "Project", "memory", "upkeep:",
+                        *(f"{key}={value}" for key, value in counts.items())
+                    ]):
                 return None
             return counts, text
         return None
