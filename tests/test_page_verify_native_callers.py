@@ -40,6 +40,19 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertIsNone(verify_evidence.native_projection("page-verify-result-table", [{"reason": "한" * 40}] * 4096))
             probe.assert_not_called()
 
+    def test_short_effect_summary_uses_positions_for_large_duplicate_identifiers(self):
+        key = "한" * 8193
+        rows = [dict(id=key, verdict="fail"), dict(verdict="pass"),
+                dict(id=key, verdict="fail", basis="unverified")]
+        reply = {"counts": [1, 1, 1, 0], "failing": [0, 2]}
+        with (patch.object(verify.NativeProbe, "available", return_value=True),
+              patch.object(verify.NativeProbe, "request", return_value=reply) as send):
+            self.assertEqual(verify._native_round_summary(rows)[1], [key, key])
+            self.assertEqual(send.call_args.args[-1], {"rows": ["contradicted", None, "unverified"]})
+            for stale in (dict(reply, counts=[1, 2, 0, 0]), dict(reply, failing=[key, key]), None):
+                send.return_value = stale
+                self.assertIsNone(verify._native_round_summary(rows))
+
     def test_large_round_summary_keeps_ids_local_and_rejects_misordered_indices(self):
         results = [{"verdict": "pass"}] * 1025
         results[1] = {"verdict": "fail", "id": "private"}

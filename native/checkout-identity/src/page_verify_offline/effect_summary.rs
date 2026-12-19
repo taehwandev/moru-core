@@ -9,11 +9,11 @@ pub(super) fn summarize(rows: &[Value]) -> Option<Value> {
     if rows.len() > 4096 {
         return None;
     }
-    let compact = rows.len() > 1024;
+    let compact = rows.len() > 1024 || rows.first().is_some_and(|row| !row.is_array());
     let mut counts = [0; 4];
     let mut failing = Vec::new();
     for (position, row) in rows.iter().enumerate() {
-        // Large rounds keep the original identifiers local, including duplicates.
+        // Positional rounds keep the original identifiers local, including duplicates.
         let (basis, id) = if compact {
             (row, None)
         } else {
@@ -42,6 +42,27 @@ pub(super) fn summarize(rows: &[Value]) -> Option<Value> {
         counts[index] += 1;
     }
     Some(json!({"counts": counts, "failing": failing}))
+}
+
+#[test]
+fn positional_summaries_accept_small_rounds_but_never_mixed_shapes() {
+    for rows in [json!([null, "unchecked"]), json!(["unverified", null])] {
+        let result = summarize(rows.as_array().unwrap()).unwrap();
+        assert_eq!(
+            result["failing"],
+            if rows[0].is_null() {
+                json!([1])
+            } else {
+                json!([0])
+            }
+        );
+    }
+    for rows in [
+        json!([null, ["unchecked", "x"]]),
+        json!([[null, null], "unchecked"]),
+    ] {
+        assert!(summarize(rows.as_array().unwrap()).is_none());
+    }
 }
 
 #[test]

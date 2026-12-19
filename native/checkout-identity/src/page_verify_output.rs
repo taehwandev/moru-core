@@ -120,19 +120,15 @@ fn round_report(rows: &[Value]) -> Option<Value> {
             _ => return None,
         };
         effects.push(match row.get("verdict")?.as_str()? {
-            "pass" if rows.len() > 1024 => Value::Null,
-            "fail" if rows.len() > 1024 => json!(basis),
-            "pass" => json!([null, null]),
-            "fail" => json!([basis, row.get("id")?.as_str()?]),
+            "pass" => Value::Null,
+            "fail" => json!(basis),
             _ => return None,
         });
     }
     let mut summary = offline("page-verify-effect-summary", &json!({"rows": effects}))?;
-    if rows.len() > 1024 {
-        for position in summary.get_mut("failing")?.as_array_mut()? {
-            let index = usize::try_from(position.as_u64()?).ok()?;
-            *position = json!(rows.get(index)?.get("id")?.as_str()?);
-        }
+    for position in summary.get_mut("failing")?.as_array_mut()? {
+        let index = usize::try_from(position.as_u64()?).ok()?;
+        *position = json!(rows.get(index)?.get("id")?.as_str()?);
     }
     Some(json!({"table": table_text(rows)?, "summary": summary}))
 }

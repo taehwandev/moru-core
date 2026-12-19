@@ -496,7 +496,9 @@ _TABLE_HEADER = "| item | verdict | reason |\n| --- | --- | --- |"
 def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
     if not 0 < len(results) <= 4096 or not NativeProbe.available():
         return None
-    compact = len(results) > 1024
+    compact = len(results) > 1024 or sum(
+        len(row["id"]) for row in results if row.get("verdict") == "fail" and type(row.get("id")) is str
+    ) > 16_384
     rows = []
     for result in results:
         if result.get("verdict") == "pass":
@@ -513,6 +515,7 @@ def _native_round_summary(results: list[dict]) -> tuple[dict, list] | None:
             return None
         indices = reply["failing"]
         if (type(indices) is not list or any(type(i) is not int for i in indices)
+                or reply["counts"] != [rows.count(key) for key in (None, *_ROUND_BUCKETS[1:])]
                 or indices != [i for i, basis in enumerate(rows) if basis is not None]):
             return None
         reply = {"counts": reply["counts"], "failing": [results[i]["id"] for i in indices]}
