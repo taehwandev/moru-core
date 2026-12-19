@@ -1,7 +1,8 @@
 //! owner: VerificationSelectors; allowed imports: std metadata/path;
 //! forbidden imports: git, writes, subprocess; callers/tests: Verification, NextAdvice, NextProcess;
 //! verification: directory-relative selector eligibility and POSIX quoting parity.
-use std::path::Path;
+use std::cell::OnceCell;
+use std::path::{Path, PathBuf};
 
 const MAX_SELECTOR_LENGTH: usize = 240;
 
@@ -68,6 +69,7 @@ impl VerificationSelectors {
         tests_dir: &Path,
         rel_under_tests: &[&str],
         reference_is_file: fn(&Path) -> Option<bool>,
+        root: &OnceCell<Option<PathBuf>>,
     ) -> Option<Result<String, &'static str>> {
         let last = rel_under_tests.last()?;
         let stem = last.strip_suffix(".py")?;
@@ -88,26 +90,27 @@ impl VerificationSelectors {
         if uncertain {
             return None;
         }
-        let Ok(resolved_tests) = std::fs::canonicalize(tests_dir) else {
+        let Some(resolved_tests) = root.get_or_init(|| {
+            let path = std::fs::canonicalize(tests_dir).ok()?;
+            path.is_dir().then_some(path)
+        }) else {
             return Some(Err("missing_or_deleted"));
         };
-        if !tests_dir.is_dir() {
-            return Some(Err("missing_or_deleted"));
-        }
         let mut candidate = tests_dir.to_path_buf();
         for part in rel_under_tests {
             candidate.push(part);
         }
-        if !Self::path_exists_lstat(&candidate)? {
-            return Some(Err("missing_or_deleted"));
-        }
         if !reference_is_file(&candidate)? {
-            return Some(Err("escapes_test_directory"));
+            return Some(Err(if candidate.exists() {
+                "escapes_test_directory"
+            } else {
+                "missing_or_deleted"
+            }));
         }
         let Ok(resolved_cand) = std::fs::canonicalize(&candidate) else {
             return Some(Err("escapes_test_directory"));
         };
-        if !resolved_cand.starts_with(&resolved_tests) {
+        if !resolved_cand.starts_with(resolved_tests) {
             return Some(Err("escapes_test_directory"));
         }
         for end in 1..parts.len() {
@@ -119,13 +122,13 @@ impl VerificationSelectors {
                 let Ok(resolved_prefix) = std::fs::canonicalize(&prefix) else {
                     return Some(Err("escapes_test_directory"));
                 };
-                if !resolved_prefix.starts_with(&resolved_tests) {
+                if !resolved_prefix.starts_with(resolved_tests) {
                     return Some(Err("escapes_test_directory"));
                 }
             }
             let mut mod_py = prefix;
             mod_py.set_extension("py");
-            if Self::path_exists_lstat(&mod_py)? {
+            if mod_py.try_exists().ok()? {
                 return Some(Err("ambiguous_module_package"));
             }
         }

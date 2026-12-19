@@ -17,8 +17,9 @@ use render::VerificationRender;
 pub(crate) use selectors::VerificationSelectors;
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
-    path::{Component, Path},
+    cell::OnceCell,
+    collections::{BTreeSet, HashMap},
+    path::{Component, Path, PathBuf},
 };
 
 pub(super) const RUNNER_SELECTOR_LIMIT: usize = 64;
@@ -47,6 +48,7 @@ pub(crate) struct Verification {
 
 #[derive(Default)]
 struct TargetCollector {
+    resolved_tests: OnceCell<Option<PathBuf>>,
     compile: BTreeSet<String>,
     modules: BTreeSet<String>,
     selectors: BTreeSet<String>,
@@ -65,6 +67,7 @@ impl TargetCollector {
             tests_dir,
             rel_under_tests,
             reference_is_file,
+            &self.resolved_tests,
         )? {
             Ok(sel) => {
                 self.modules.insert(format!("tests.{sel}"));
@@ -149,6 +152,7 @@ impl Verification {
     fn collect_targets(project: &Path, paths: &[String]) -> Option<TargetCollector> {
         let mut collected = TargetCollector::default();
         let tests_dir = project.join("tests");
+        let mut inferred = HashMap::new();
         for raw in paths {
             let normalized = Text::norm_path(raw);
             let path = Path::new(&normalized);
@@ -177,12 +181,14 @@ impl Verification {
                 format!("test_{}.py", stem.replace('-', "_")),
                 format!("test_support_{}.py", stem.replace('-', "_")),
             ] {
-                let candidate = tests_dir.join(&name);
-                if VerificationSelectors::path_exists_lstat(&candidate)?
-                    && collected.record_selector(&tests_dir, &[&name], &format!("tests/{name}"))?
-                {
-                    matched = true;
+                if let Some(&found) = inferred.get(&name) {
+                    matched |= found;
+                    continue;
                 }
+                let found = VerificationSelectors::path_exists_lstat(&tests_dir.join(&name))?
+                    && collected.record_selector(&tests_dir, &[&name], &format!("tests/{name}"))?;
+                inferred.insert(name, found);
+                matched |= found;
             }
             if !matched && is_file && file_name != "__init__.py" {
                 VerificationRender::push_omission(

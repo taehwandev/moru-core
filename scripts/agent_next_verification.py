@@ -82,6 +82,7 @@ def discover_verification_targets(project: Path, paths: list[str], *, porcelain:
             seen_omissions.add(key)
             omissions.append({"kind": kind, "path": path, "reason": reason, **extra})
 
+    inferred = {}
     for rel_str in paths:
         rel = Path(rel_str)
         if rel.suffix != ".py":
@@ -100,13 +101,17 @@ def discover_verification_targets(project: Path, paths: list[str], *, porcelain:
         stem = rel.stem.replace("-", "_")
         matched_for_file = False
         for cand_name in (f"test_{stem}.py", f"test_support_{stem}.py"):
+            if cand_name in inferred:
+                matched_for_file |= inferred[cand_name]
+                continue
+            inferred[cand_name] = False
             cand = tests_dir / cand_name
             if cand.exists() or cand.is_symlink():
                 selector, reason = _check_selector_eligibility(tests_dir, (cand_name,))
                 if selector:
                     selectors.append(selector)
                     matched_modules.append(f"tests.{selector}")
-                    matched_for_file = True
+                    inferred[cand_name] = matched_for_file = True
                 else:
                     add_omission("unsupported_test_file", f"tests/{cand_name}", reason or "unsupported_test_target")
         if not matched_for_file and is_file and rel.name != "__init__.py":

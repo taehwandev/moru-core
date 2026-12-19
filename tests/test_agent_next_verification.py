@@ -23,6 +23,22 @@ class AgentNextVerificationTests(unittest.TestCase):
         self.project.mkdir()
         (self.project / "tests").mkdir()
 
+    def test_inferred_matches_are_shared_per_call_and_dangling_targets_stay_missing(self):
+        test = self.project / "tests/test_same.py"
+        test.write_text("")
+        paths = ["one/same.py", "two/same.py", "three/same.py"]
+        with (patch.object(next_ver.NativeProbe, "available", return_value=False),
+              patch.object(next_ver, "_check_selector_eligibility", wraps=next_ver._check_selector_eligibility) as check):
+            found = next_ver.discover_verification_targets(self.project, paths)
+            self.assertEqual(found["test_selectors"], ["test_same"])
+            check.assert_called_once()
+            test.rename(test.with_suffix(".old"))
+            test.symlink_to("absent.py")
+            missing = next_ver.discover_verification_targets(self.project, paths)
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(missing["test_selectors"], [])
+            self.assertEqual([row["reason"] for row in missing["omissions"]], ["missing_or_deleted"])
+
     def test_directory_relative_and_nested_selectors_are_unqualified(self) -> None:
         pkg = self.project / "tests" / "pkg"
         pkg.mkdir()
