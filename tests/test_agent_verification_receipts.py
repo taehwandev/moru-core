@@ -187,6 +187,28 @@ class ExecutionReceiptTests(unittest.TestCase):
                 self.assertEqual([False, True], [row['pending'] for row in payload['facts']])
                 self.assertTrue(all('snapshot' not in row for row in payload['facts']))
 
+    def test_selection_verdict_binds_missing_order_and_repeated_execution_ids(self):
+        from agent_verification_receipts import _selection_verdict
+
+        execution = 'a' * 32
+        fact = {'id': execution, 'inputs_sha256': 'a' * 64, 'pattern': 'test*.py',
+                'pending': False, 'successful': True, 'passed_ids': ['case.a', 'case.b'],
+                'passed_selectors': [], 'selectors': [], 'test_directory': 'tests'}
+        success = {'ok': True, 'reason': 'observed_verification_verified', 'execution_ids': [execution]}
+        missing = {'ok': False, 'reason': 'missing_required_selector', 'missing_selectors': ['x', 'y', 'x']}
+        with patch('agent_verification_receipts.NativeProbe') as native:
+            for selectors, expected in ((['case.a', 'case.b'], success), (['x', 'case.a', 'y', 'x', 'case.b'], missing)):
+                for verdict in (expected, dict(success, ok=1), dict(success, execution_ids=['b' * 32]),
+                                dict(missing, missing_selectors=[])):
+                    native.request.return_value = {'coverage': [['case.a', execution], ['case.b', execution]],
+                                                   'verdict': verdict}
+                    result = _selection_verdict([(0, fact)], selectors, 'tests')
+                    self.assertEqual(expected, result)
+                    self.assertIs(result['ok'], expected['ok'])
+                    self.assertTrue(native.request.call_args.args[2]['include_verdict'])
+                    if verdict is expected:
+                        self.assertIs(result, verdict)
+
     def test_selection_decline_keeps_interruption_and_invalid_ledger_rows(self):
         from agent_verification_receipts import NativeProbe
         f = self.fixture()

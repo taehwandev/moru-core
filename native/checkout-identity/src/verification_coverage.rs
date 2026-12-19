@@ -127,7 +127,26 @@ impl VerificationCoverage {
                 }
             }
         }
-        Some(json!({"coverage": covered}))
+        let mut result = json!({"coverage": covered});
+        if payload.get("include_verdict") == Some(&Value::Bool(true)) {
+            let proven: HashSet<_> = covered.iter().map(|&(label, _)| label).collect();
+            let missing: Vec<_> = selectors
+                .into_iter()
+                .filter(|label| !proven.contains(label))
+                .collect();
+            result["verdict"] = if missing.is_empty() {
+                let mut seen = HashSet::new();
+                let ids: Vec<_> = covered
+                    .into_iter()
+                    .map(|(_, id)| id)
+                    .filter(|id| seen.insert(*id))
+                    .collect();
+                json!({"ok":true,"reason":"observed_verification_verified","execution_ids":ids})
+            } else {
+                json!({"ok":false,"reason":"missing_required_selector","missing_selectors":missing})
+            };
+        }
+        Some(result)
     }
 }
 
@@ -213,7 +232,16 @@ mod tests {
         });
         let select = |p: &Value| VerificationCoverage::selection(p).unwrap()["coverage"].clone();
         assert_eq!(select(&payload), json!([["a", "1"], ["b", "2"]]));
+        payload["include_verdict"] = json!(true);
+        let verdict = |p: &Value| VerificationCoverage::selection(p).unwrap()["verdict"].clone();
+        assert_eq!(verdict(&payload)["execution_ids"], json!(["1", "2"]));
+        payload["selectors"] = json!(["c", "b", "a", "c"]);
+        assert_eq!(verdict(&payload)["missing_selectors"], json!(["c", "c"]));
         payload["facts"][1] = observation("3", "a", true);
+        assert_eq!(
+            verdict(&payload)["missing_selectors"],
+            json!(["c", "a", "c"])
+        );
         assert_eq!(select(&payload), json!([["b", "2"]]));
         payload["facts"][1] = Value::Null;
         assert_eq!(select(&payload), json!([["b", "2"]]));

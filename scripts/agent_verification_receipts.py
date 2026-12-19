@@ -353,19 +353,31 @@ def _newest_first(facts):
         yield index, fact
 
 
-def _selection_coverage(facts, selectors, directory):
+def _coverage_verdict(covered, selectors):
+    missing = [selector for selector in selectors if selector not in covered]
+    if missing:
+        return {'ok': False, 'reason': 'missing_required_selector', 'missing_selectors': missing}
+    return {'ok': True, 'reason': 'observed_verification_verified',
+            'execution_ids': list(dict.fromkeys(covered.values()))}
+
+
+def _selection_verdict(facts, selectors, directory):
     """Pair and fold the admitted ledger in one request, without rereading live inputs."""
     if facts and NativeProbe.available():
         result = NativeProbe.request('--completion-probe', 'verification-receipt-selection', {
-            'facts': [fact for _, fact in facts], 'selectors': selectors, 'test_directory': directory,
+            'include_verdict': True, 'facts': [fact for _, fact in facts], 'selectors': selectors, 'test_directory': directory,
         })
-        if isinstance(result, dict) and set(result) == {'coverage'}:
+        if isinstance(result, dict) and set(result) in ({'coverage'}, {'coverage', 'verdict'}):
             paired = (fact for _, fact in _newest_first(facts))
             covered = _bound_coverage(result['coverage'], paired, selectors, directory)
             if covered is not None:
-                return covered
+                expected = _coverage_verdict(covered, selectors)
+                verdict = result.get('verdict')
+                if type(verdict) is dict and type(verdict.get('ok')) is bool and verdict == expected:
+                    return verdict
+                return expected
     paired = (fact for _, fact in _pair_timeline(facts))
-    return _local_coverage(paired, selectors, directory)
+    return _coverage_verdict(_local_coverage(paired, selectors, directory), selectors)
 
 
 def _bound_coverage(pairs, facts, selectors, directory):
@@ -494,17 +506,11 @@ class ExecutionReceipts:
                 raise _ReceiptError('mismatched_test_directory')
             tests = [row for row in rows if row.get('gate') == 'tests']
             facts = _admitted_facts(tests, preflight, reuse, live=True)
-            covered = _selection_coverage(facts, selectors, str(directory))
+            return _selection_verdict(facts, selectors, str(directory))
         except _ReceiptError as error:
             return {'ok': False, 'reason': str(error), 'missing_selectors': list(selectors)}
         except (OSError, ValueError, TypeError, KeyError, RuntimeError):
             return {'ok': False, 'reason': 'invalid_execution_evidence', 'missing_selectors': list(selectors)}
-        missing = [selector for selector in selectors if selector not in covered]
-        if missing:
-            return {'ok': False, 'reason': 'missing_required_selector', 'missing_selectors': missing}
-        return {'ok': True, 'reason': 'observed_verification_verified',
-                'execution_ids': list(dict.fromkeys(covered.values()))}
-
     @staticmethod
     def failure_overlaps(fact, selectors):
         failed = [item.removeprefix('unittest.loader._FailedTest.') for item in fact['failed_ids']]
