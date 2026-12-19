@@ -359,6 +359,10 @@ def findings(records: list[dict[str, Any]], unreadable: int, *, today: date,
         raise ValueError("--within-days must not be negative")
     selected, relations, reference, rendered = _report_inputs(records,today,within_days)
     entries = rendered if rendered is not None else {}
+    if ("assembled" in entries and _context_bound(_relation_entries, _RELATION_ENTRY_BINDING)
+            and _context_bound(_replacement_entries, _REPLACEMENT_ENTRY_BINDING)
+            and _native_relation_profile()):
+        return {**entries["assembled"], "unreadable": unreadable}
     live, expired, expiring = selected
     report = {
         "today": today.isoformat(),
