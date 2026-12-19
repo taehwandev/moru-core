@@ -39,6 +39,15 @@ def build(base: Path, *relatives: str) -> None:
 
 
 class PrunedWalkTests(unittest.TestCase):
+    def test_native_paths_preserve_unicode_and_literal_json_escapes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            paths = ['한글/가"나.md', "line\nbreak.md"]
+            with patch("support.project_tree.NativeProbe.available", return_value=True), patch(
+                "support.project_tree.NativeProbe.request", return_value={"paths": paths},
+            ):
+                self.assertEqual([base / name for name in paths], list(iter_project_files(base, "*.md")))
+
     def test_guarded_native_walk_returns_paths_in_reported_order(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
@@ -56,7 +65,7 @@ class PrunedWalkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             build(base, "guide.md", ".moru/debug/ignored.md")
-            for paths in (["../escape.md"], ["/absolute.md"], ["ok.md", None]):
+            for paths in (["../escape.md"], ["/absolute.md"], ["ok.md", None], ["한글.md", "가/../escape.md"]):
                 with self.subTest(paths=paths), patch(
                     "support.project_tree.NativeProbe.available", return_value=True
                 ), patch("support.project_tree.NativeProbe.request", return_value={"paths": paths}):

@@ -37,7 +37,7 @@ impl<'a> ProjectWalk<'a> {
         })
     }
 
-    fn collect(mut self, mut accept: impl FnMut(&Path, &str) -> Option<()>) -> Option<()> {
+    fn collect(mut self, mut accept: impl FnMut(PathBuf, &str) -> Option<()>) -> Option<()> {
         let mut pending = vec![(PathBuf::new(), 0)];
         while let Some((relative, depth)) = pending.pop() {
             if depth > MAX_DEPTH {
@@ -65,7 +65,7 @@ impl<'a> ProjectWalk<'a> {
                 } else if !(name.starts_with("._")
                     || (ty.is_symlink() && fs::metadata(entry.path()).ok()?.is_dir()))
                 {
-                    accept(&path, name)?;
+                    accept(path, name)?;
                 }
             }
             // os.walk yields files in the directory before walking its children.
@@ -102,19 +102,20 @@ fn paths(payload: &Value) -> Option<Value> {
     let name = payload.get("name")?.as_str()?;
     let suffix = name.strip_prefix('*').filter(|part| !part.is_empty());
     let mut paths = Vec::new();
-    let mut bytes = 0;
+    let mut budget = super::markdown_validation::response_budget::Budget::new(MAX_RESULT_BYTES);
     ProjectWalk::from_payload(payload)?.collect(|path, file| {
         if name.is_empty() || suffix.map_or(file == name, |suffix| file.ends_with(suffix)) {
-            let relative = path.to_str()?;
-            bytes += serde_json::to_vec(relative).ok()?.len() + 1;
-            if bytes > MAX_RESULT_BYTES {
+            let relative = Value::String(path.into_os_string().into_string().ok()?);
+            if !budget.accepts(&relative, 1) {
                 return None;
             }
-            paths.push(relative.to_owned());
+            paths.push(relative);
         }
         Some(())
     })?;
-    Some(json!({"paths": paths}))
+    let mut result = json!({});
+    result["paths"] = Value::Array(paths);
+    Some(result)
 }
 
 fn graph_key(payload: &Value) -> Option<Value> {
@@ -198,7 +199,7 @@ fn index_signature(payload: &Value) -> Option<Value> {
                     })
                 })
         {
-            candidates.push(path.to_owned());
+            candidates.push(path);
         }
         Some(())
     })?;
