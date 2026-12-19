@@ -1,5 +1,37 @@
 use super::*;
 
+#[test]
+fn duplicate_scope_counts_match_frequency_reference_for_every_prefix() {
+    for mut code in 0..4096 {
+        let mut state = None;
+        let mut counts = HashMap::new();
+        for length in 1..=6 {
+            let scope = ["all", "task", "analysis", "other"][code % 4];
+            code /= 4;
+            *counts.entry(scope).or_insert(0) += 1;
+            let expected = if counts.contains_key("all") {
+                usize::from(length > 1)
+            } else {
+                counts.values().filter(|&&n| n > 1).count()
+            };
+            let entry = state.get_or_insert(BodyScopes::Single(scope, false));
+            if length > 1 {
+                entry.observe(scope);
+            }
+            assert_eq!(entry.count(), expected);
+        }
+    }
+}
+
+#[test]
+fn global_scope_does_not_hide_invalid_later_rows() {
+    let mut packet = startup_selection();
+    let mut bad = packet["records"][0].clone();
+    bad["scope"] = Value::Null;
+    packet["records"].as_array_mut().unwrap().push(bad);
+    assert!(MemoryUpkeep::evaluate("upkeep-startup-text", &packet).is_none());
+}
+
 fn startup_selection() -> Value {
     json!({"unicode":MemoryTerms::version(),"today":"2026-11-13",
     "statuses":["active","pending","approved"],"records":[

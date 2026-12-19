@@ -8,6 +8,41 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
+// Most normalized bodies occur once. Only distinct local scopes need a map.
+enum BodyScopes<'a> {
+    Single(&'a str, bool),
+    Local(HashMap<&'a str, bool>),
+    GlobalDuplicate,
+}
+
+impl<'a> BodyScopes<'a> {
+    fn observe(&mut self, scope: &'a str) {
+        match self {
+            Self::GlobalDuplicate => {}
+            Self::Single("all", _) => *self = Self::GlobalDuplicate,
+            _ if scope == "all" => *self = Self::GlobalDuplicate,
+            Self::Single(first, duplicate) if *first == scope => *duplicate = true,
+            Self::Single(first, duplicate) => {
+                *self = Self::Local(HashMap::from([(*first, *duplicate), (scope, false)]));
+            }
+            Self::Local(scopes) => {
+                scopes
+                    .entry(scope)
+                    .and_modify(|seen| *seen = true)
+                    .or_insert(false);
+            }
+        }
+    }
+
+    fn count(&self) -> usize {
+        match self {
+            Self::Single(_, duplicate) => usize::from(*duplicate),
+            Self::Local(scopes) => scopes.values().filter(|&&duplicate| duplicate).count(),
+            Self::GlobalDuplicate => 1,
+        }
+    }
+}
+
 pub(crate) struct MemoryUpkeep;
 impl MemoryUpkeep {
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
@@ -142,7 +177,7 @@ impl MemoryUpkeep {
             ),
             None => None,
         };
-        let mut bodies: HashMap<Cow<'_, str>, HashMap<&str, usize>> = HashMap::new();
+        let mut bodies: HashMap<Cow<'_, str>, BodyScopes<'_>> = HashMap::new();
         let mut sources: HashMap<Cow<'_, str>, usize> = HashMap::new();
         let mut replaced = HashSet::new();
         let mut ids = Vec::with_capacity(records.len());
@@ -168,7 +203,10 @@ impl MemoryUpkeep {
             let body = Self::text_key(row.get("body")?.as_str()?, normalize);
             let scope = row.get("scope")?.as_str()?;
             if !body.is_empty() {
-                *bodies.entry(body).or_default().entry(scope).or_default() += 1;
+                bodies
+                    .entry(body)
+                    .and_modify(|entry| entry.observe(scope))
+                    .or_insert(BodyScopes::Single(scope, false));
             }
             *sources
                 .entry(Self::text_key(row.get("source")?.as_str()?, normalize))
@@ -179,16 +217,7 @@ impl MemoryUpkeep {
             let review = Self::date_key(row.get("review")?, iso)?;
             expired += usize::from(review <= today);
         }
-        let exact_duplicates: usize = bodies
-            .values()
-            .map(|counts| {
-                if counts.contains_key("all") {
-                    usize::from(counts.values().sum::<usize>() > 1)
-                } else {
-                    counts.values().filter(|&&count| count > 1).count()
-                }
-            })
-            .sum();
+        let exact_duplicates: usize = bodies.values().map(BodyScopes::count).sum();
         Some(json!({"counts": {
             "expired":expired,"exact_duplicates":exact_duplicates,
             "shared_source":sources.values().filter(|&&count| count > 1).count(),
