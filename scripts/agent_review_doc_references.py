@@ -92,16 +92,20 @@ def _python_frontmatter_issues(values: dict[str, str]) -> dict[str, list[str]]:
     return {"invalid": invalid}
 
 
-def _valid_frontmatter_result(values: dict[str, str], result: object) -> bool:
-    if not isinstance(result, dict):
-        return False
-    if not all(values.get(key) for key in REQUIRED_FRONTMATTER_KEYS):
-        return result == {"absent": [key for key in REQUIRED_FRONTMATTER_KEYS if not values.get(key)]}
-    invalid = result.get("invalid")
-    return (
-        set(result) == {"invalid"} and isinstance(invalid, list)
-        and invalid == [key for key in ("status", "type", "keyflow_id") if key in invalid]
-    )
+def _frontmatter_issue_count(values, row, result, available):
+    if values is None:
+        return 1 if result is None else None
+    absent = [key for key in REQUIRED_FRONTMATTER_KEYS if not values.get(key)]
+    if absent:
+        return 1 if result == {"absent": absent} else None
+    invalid = []
+    if row["status"] not in FRONTMATTER_VALUES["status"]:
+        invalid.append("status")
+    if row["kind"] not in FRONTMATTER_VALUES["type"]:
+        invalid.append("type")
+    if not row["identifier"]:
+        invalid.append("keyflow_id")
+    return len(invalid) if result == {"invalid": invalid[:available]} else None
 
 
 def _frontmatter_issues(cards):
@@ -128,7 +132,8 @@ def _frontmatter_issues(cards):
         if cards[0] is None or not all(cards[0].get(key) for key in REQUIRED_FRONTMATTER_KEYS):
             return fallback()
         result = NativeProbe.request("--completion-probe", "review-doc-frontmatter", rows[0])
-        return ([result], None) if _valid_frontmatter_result(cards[0], result) else fallback()
+        count = _frontmatter_issue_count(cards[0], rows[0], result, MAX_REPORTED)
+        return ([result], None) if count is not None else fallback()
     reply = NativeProbe.request("--completion-probe", "review-doc-frontmatter-batch", {
         "rows": rows, "report_limit": MAX_REPORTED,
     })
@@ -137,17 +142,13 @@ def _frontmatter_issues(cards):
     results, total = reply["rows"], reply["total"]
     if type(results) is not list or len(results) != len(cards) or type(total) is not int:
         return fallback()
-    visible = 0
-    for card, result in zip(cards, results):
-        if card is None:
-            if result is not None:
-                return fallback()
-            visible += 1
-        elif not _valid_frontmatter_result(card, result):
+    expected = 0
+    for card, row, result in zip(cards, rows, results):
+        count = _frontmatter_issue_count(card, row, result, max(0, MAX_REPORTED - expected))
+        if count is None:
             return fallback()
-        else:
-            visible += 1 if "absent" in result else len(result["invalid"])
-    if not visible <= total <= 3 * len(cards) or (visible < MAX_REPORTED and total != visible):
+        expected += count
+    if total != expected:
         return fallback()
     return results, total
 

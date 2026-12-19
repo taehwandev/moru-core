@@ -454,9 +454,14 @@ class DocReferenceCheckTests(unittest.TestCase):
             with patch("agent_review_doc_references._python_frontmatter_issues",
                        side_effect=AssertionError("unexpected fallback")):
                 self.assertEqual(expected, _frontmatter_failures(records, []))
-            for total in (True, 7, 16):
+            for total in (True, 7, 8, 12, 14, 16):
                 probe.return_value = {"rows": rows, "total": total}
                 self.assertEqual(expected, _frontmatter_failures(records, []))
+
+            probe.return_value = {"rows": [None] + [{"invalid": []}] * 4, "total": 1}
+            self.assertEqual(expected, _frontmatter_failures(records, []))
+            probe.return_value = {"rows": [None] * 8, "total": 24}
+            self.assertNotIn("more)", _frontmatter_failures([("missing", None)] * 8, [])[0])
 
     def test_oversize_frontmatter_uses_python_without_per_file_calls(self) -> None:
         with (
