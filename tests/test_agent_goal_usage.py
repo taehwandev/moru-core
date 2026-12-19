@@ -64,6 +64,20 @@ class GoalUsageTests(unittest.TestCase):
         self.assertEqual(1, report["coverage"]["orphanUsageRecords"])
         self.assertEqual(0, report["goal"]["usageRecords"])
 
+    def test_mixed_newlines_keep_blank_record_attribution_boundary(self):
+        rows = [start(1, "goal", "goal"), usage(2, 12), "", usage(3, 24)]
+        expected = goal_usage(rows, work_type="validation")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "rollout.jsonl"
+            for endings in (("\r",) * 4, ("\r\n", "\r", "\r\n", ""), ("\n",) * 4):
+                path.write_bytes("".join(row + end for row, end in zip(rows, endings)).encode())
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "agent-os-status.py"), "--goal-usage",
+                     str(path), "--work-type", "validation"], capture_output=True, check=True,
+                )
+                self.assertEqual(expected, json.loads(result.stdout))
+        self.assertEqual(1, expected["coverage"]["orphanUsageRecords"])
+
     def test_status_cli_reads_rollout_without_emitting_content(self):
         with tempfile.TemporaryDirectory() as folder:
             rollout = Path(folder) / "private-rollout.jsonl"

@@ -42,15 +42,58 @@ struct Rollout {
 }
 
 pub(crate) fn read(path: &Path, work_type: &str) -> io::Result<Option<Value>> {
+    read_stream(BufReader::new(File::open(path)?), work_type)
+}
+
+fn read_stream(mut input: impl BufRead, work_type: &str) -> io::Result<Option<Value>> {
     let mut rollout = Rollout::default();
-    for line in BufReader::new(File::open(path)?).split(b'\n') {
-        let line = line?;
-        let line = line.strip_suffix(b"\r").unwrap_or(&line);
-        if line.contains(&b'\r') || !rollout.record(&String::from_utf8_lossy(line)) {
-            return Ok(None);
+    let mut line = Vec::new();
+    let mut after_cr = false;
+    loop {
+        let bytes = input.fill_buf()?;
+        if bytes.is_empty() {
+            break;
         }
+        // Match Python's universal newlines even across buffer boundaries.
+        let mut start = 0;
+        for (index, &byte) in bytes.iter().enumerate() {
+            let paired = after_cr && byte == b'\n';
+            after_cr = byte == b'\r';
+            if after_cr || byte == b'\n' {
+                if !paired {
+                    line.extend_from_slice(&bytes[start..index]);
+                    if !rollout.record(&String::from_utf8_lossy(&line)) {
+                        return Ok(None);
+                    }
+                    line.clear();
+                }
+                start = index + 1;
+            }
+        }
+        line.extend_from_slice(&bytes[start..]);
+        let consumed = bytes.len();
+        input.consume(consumed);
+    }
+    if !line.is_empty() && !rollout.record(&String::from_utf8_lossy(&line)) {
+        return Ok(None);
     }
     Ok(rollout.report(work_type))
+}
+
+#[cfg(test)]
+mod newline_tests {
+    use super::*;
+
+    #[test]
+    fn split_crlf_and_empty_records_match_lf() {
+        let stream = "{}\r\n{}\r\r{}\n한글";
+        for size in 1..=stream.len() {
+            let input = BufReader::with_capacity(size, stream.as_bytes());
+            let report = read_stream(input, "test").unwrap().unwrap();
+            assert_eq!(report["coverage"]["invalidLines"], 2);
+        }
+        assert!(read_stream(&b"{}\rNaN\r"[..], "test").unwrap().is_none());
+    }
 }
 
 impl Rollout {
