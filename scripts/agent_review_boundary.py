@@ -201,12 +201,25 @@ def _package_reasons(project, grouped, run_command):
         if type(reply) is dict and set(reply) == {"packages"}:
             rows = reply["packages"]
             if (type(rows) is list and len(rows) == len(packages)
-                    and all(type(row) is list and len(row) <= 3
-                            and all(type(item) is str and item for item in row)
-                            and ("new runtime package/folder" in row) == package["missing_in_head"]
-                            for row, package in zip(rows, packages))):
-                return rows
+                    and all(_bound_package(index, package, row)
+                            for index, (package, row) in enumerate(zip(packages, rows)))):
+                return [row["reasons"] for row in rows]
     return [_local_reasons(item["missing_in_head"], item["added"], item["siblings"]) for item in packages]
+
+
+def _bound_package(index, package, row):
+    if (type(row) is not dict or set(row) != {"index", "required", "reasons"}
+            or type(row["index"]) is not int or row["index"] != index):
+        return False
+    reasons = row["reasons"]
+    if (type(reasons) is not list or len(reasons) > 3 or row["required"] is not bool(reasons)
+            or not all(type(item) is str and item for item in reasons)
+            or ("new runtime package/folder" in reasons) != package["missing_in_head"]):
+        return False
+    if not reasons:
+        # Do not let an empty reply suppress a required ownership note.
+        return not _local_reasons(False, package["added"], package["siblings"])
+    return True
 
 
 def _local_reasons(missing_in_head, added_names, sibling_names):

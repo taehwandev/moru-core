@@ -52,7 +52,11 @@ impl StructureDeclarationRoles {
             }
             let reasons = packages
                 .iter()
-                .map(|package| Self::package_reasons(package, &rules))
+                .enumerate()
+                .map(|(index, package)| {
+                    let notes = Self::package_reasons(package, &rules)?;
+                    Some(json!({"index": index, "required": !notes.is_empty(), "reasons": notes}))
+                })
                 .collect::<Option<Vec<_>>>()?;
             return Some(json!({"packages": reasons}));
         }

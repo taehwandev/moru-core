@@ -122,10 +122,6 @@ class StructureEvidenceTemplateTests(unittest.TestCase):
         self.assertEqual([], structure_evidence_failures(structure, "scripts/big.py: no; reason"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PackageReasonBatchTest(unittest.TestCase):
     def test_mixed_packages_share_head_and_role_probe(self):
         import agent_review_boundary as boundary
@@ -153,11 +149,18 @@ class PackageReasonBatchTest(unittest.TestCase):
             expected = check()
             self.assertEqual(["; ".join(row) for row in rows], [item["reason"] for item in expected])
             probe.reset_mock()
-            probe.return_value = {"packages": rows}
+            bound = [dict(index=i, required=True, reasons=row) for i, row in enumerate(rows)]
+            probe.return_value = {"packages": bound}
             with patch.object(boundary, "_local_reasons", side_effect=AssertionError("fallback")):
                 self.assertEqual(expected, check())
             self.assertEqual(1, probe.call_count)
             self.assertEqual(["rev-parse", "cat-file", "cat-file"], [args[1] for args in calls])
-            for malformed in (rows[:1], rows[::-1], [[], [False]]):
+            empty = dict(index=0, required=False, reasons=[])
+            for malformed in (rows, bound[:1], bound[::-1], [empty, bound[1]],
+                              [dict(bound[0], index=False), bound[1]]):
                 probe.return_value = {"packages": malformed}
                 self.assertEqual(expected, check())
+
+
+if __name__ == "__main__":
+    unittest.main()
