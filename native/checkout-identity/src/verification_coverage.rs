@@ -68,7 +68,7 @@ impl VerificationCoverage {
         if let Some(target) = payload.get("target") {
             let selectors = strings(&target["selectors"])?;
             let directory = target["test_directory"].as_str()?;
-            let wanted = selectors.iter().copied().collect();
+            let mut index = None;
             for &pos in &positions {
                 let fact = &facts[pos];
                 if fact.is_null() {
@@ -78,7 +78,14 @@ impl VerificationCoverage {
                     continue;
                 }
                 let affected = affected_selectors(fact, strings(&fact["selectors"])?)?;
-                if selectors.is_empty() || !failure_labels(&wanted, &affected).is_empty() {
+                // Single tests and narrow batches only need one witness, not a set of hits.
+                let overlaps = if selectors.len() <= 4 || affected.len() <= 4 {
+                    direct_overlap(&selectors, &affected)
+                } else {
+                    let wanted = index.get_or_insert_with(|| selectors.iter().copied().collect());
+                    !failure_labels(wanted, &affected).is_empty()
+                };
+                if overlaps {
                     return Some(json!({"invalidated_by": pos}));
                 }
             }
@@ -262,6 +269,16 @@ fn successful_labels<'a>(
     hits
 }
 
+fn direct_overlap(selectors: &[&str], affected: &[&str]) -> bool {
+    selectors.is_empty()
+        || affected.is_empty()
+        || selectors.iter().any(|selector| {
+            affected
+                .iter()
+                .any(|item| covers(item, selector) || descendant(selector, item))
+        })
+}
+
 fn failure_labels<'a>(wanted: &HashSet<&'a str>, affected: &[&'a str]) -> HashSet<&'a str> {
     if affected.is_empty() {
         return wanted.clone();
@@ -344,6 +361,21 @@ mod tests {
         }
         payload["passed_selectors"] = json!(["b", false]);
         assert!(VerificationCoverage::project_fact(&payload).is_none());
+    }
+
+    #[test]
+    fn timeline_overlap_matches_indexed_failures_in_both_directions() {
+        let affected = ["a.b", "loader._FailedTest.c.d", "y", "한.글", "x"];
+        for selector in ["a", "a.b.case", "a.bc", "c.d", "c", "한", "z"] {
+            let wanted = HashSet::from([selector]);
+            assert_eq!(
+                direct_overlap(&[selector], &affected),
+                !failure_labels(&wanted, &affected).is_empty()
+            );
+        }
+        assert!(!direct_overlap(&["a.bc", "c.d.case"], &affected));
+        assert!(direct_overlap(&[], &affected));
+        assert!(direct_overlap(&["a"], &[]));
     }
 
     #[test]
