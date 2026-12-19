@@ -203,6 +203,14 @@ def observation_step_text(steps: list[dict]) -> str:
     if type(steps) is list and 0 < len(steps) <= 1024 and NativeProbe.available():
         rows = _step_rows(steps)
         if rows is not None:
+            # This standalone projection only renders the displayed prefix.
+            # The separate screenshot selector still compares the complete text.
+            if sum(len(row["text"]) for row in rows) > 16_384:
+                first = {}
+                for i, row in enumerate(rows):
+                    excerpt = row["text"][:400]
+                    origin = first.setdefault(excerpt, i)
+                    row["text"] = excerpt if origin == i or len(excerpt) < 32 else {"excerpt": origin}
             native = native_projection("page-verify-step-text", rows)
             if native is not None:
                 return native

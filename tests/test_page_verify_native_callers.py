@@ -429,6 +429,20 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 request.assert_called_once_with(
                     "--completion-probe", "page-verify-observer-error", {"results": rows})
 
+    def test_standalone_render_reuses_only_visible_step_prefixes(self):
+        prefix = "界" * 400
+        steps = [{"label": "first", "seconds": 0, "text": prefix + "private" * 60000},
+                 {"label": "mobile-a", "seconds": 1, "overflowX": 2, "text": prefix + "different"},
+                 {"label": "last", "seconds": 2, "text": prefix}]
+        expected = f"- first (0s): {prefix}\n- mobile-a (1s): {prefix} [overflowX=2]\n- last (2s): {prefix}"
+        for reply in ({"text": expected}, {"text": False}, None):
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as send):
+                self.assertEqual(verify_judging.observation_step_text(steps), expected)
+                rows = send.call_args.args[-1]["rows"]
+                self.assertEqual([r["text"] for r in rows], [prefix, {"excerpt": 0}, {"excerpt": 0}])
+                self.assertTrue(steps[1]["text"].endswith("different"))
+
     def test_observer_numbers_keep_signed_zero_and_unusual_python_spellings(self):
         steps = [{"label": "initial", "seconds": -0.0},
                  {"label": "mobile-menu", "seconds": 2.0, "overflowX": -12},

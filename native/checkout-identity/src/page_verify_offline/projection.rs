@@ -16,7 +16,7 @@ const SOURCE_LIMIT: usize = 150_000;
 struct Step {
     label: String,
     seconds: Value,
-    text: String,
+    text: Value,
     overflow: Option<Value>,
 }
 
@@ -136,8 +136,28 @@ fn observation_number(value: Value) -> Option<String> {
 
 fn step_text(rows: Vec<Step>) -> Option<String> {
     let mut lines = Vec::new();
+    let mut excerpts: Vec<Option<String>> = Vec::with_capacity(rows.len());
+    let mut repeated_bytes = 0usize;
     for row in rows {
-        let text: String = row.text.chars().take(400).collect();
+        // A reference must point directly to an earlier literal. Keep total
+        // expansion bounded even when a single excerpt is reused many times.
+        let text = match row.text {
+            Value::String(value) => {
+                excerpts.push(Some(value.chars().take(400).collect()));
+                excerpts.last()?.as_deref()?
+            }
+            Value::Object(reference) if reference.len() == 1 => {
+                let index = usize::try_from(reference.get("excerpt")?.as_u64()?).ok()?;
+                excerpts.push(None);
+                let text = excerpts.get(index)?.as_deref()?;
+                repeated_bytes = repeated_bytes.checked_add(text.len())?;
+                if repeated_bytes > MAX_INPUT {
+                    return None;
+                }
+                text
+            }
+            _ => return None,
+        };
         let mut line = format!(
             "- {} ({}s): {text}",
             row.label,
@@ -154,6 +174,28 @@ fn step_text(rows: Vec<Step>) -> Option<String> {
         lines.push(line);
     }
     Some(lines.join("\n"))
+}
+
+#[test]
+fn repeated_step_excerpts_only_refer_to_preceding_literals() {
+    let mut data = json!({"rows":[
+        {"label":"first","seconds":0,"text":"한".repeat(401)},
+        {"label":"mobile-a","seconds":1,"overflow":2,"text":{"excerpt":0}},
+        {"label":"last","seconds":2,"text":{"excerpt":0}}
+    ]});
+    let op = "page-verify-step-text";
+    let excerpt = "한".repeat(400);
+    assert_eq!(render(op,&data).unwrap()["text"],
+        format!("- first (0s): {excerpt}\n- mobile-a (1s): {excerpt} [overflowX=2]\n- last (2s): {excerpt}"));
+    for bad in [
+        json!({"excerpt":1}),
+        json!({"excerpt":2}),
+        json!({"excerpt":false}),
+        json!(0),
+    ] {
+        data["rows"][2]["text"] = bad;
+        assert!(render(op, &data).is_none());
+    }
 }
 
 fn result_table(rows: Vec<ResultRow>) -> String {
