@@ -12,6 +12,22 @@ pub(super) fn compute(text: &str) -> Option<String> {
         return None;
     };
     let rows = match kind.as_str()? {
+        "component-coverage" => {
+            let mut instances = 0usize;
+            let mut variants = 0usize;
+            for item in data.as_array()? {
+                let row = item.as_object()?;
+                match row.get("usageCount") {
+                    Some(Value::Number(Number::Integer(n))) => {
+                        instances = instances.checked_add(n.parse::<usize>().ok()?)?;
+                    }
+                    Some(Value::Number(_)) => return None,
+                    _ => {}
+                }
+                variants += usize::from(row.get("variantProperties").is_some_and(Py::truthy));
+            }
+            vec![index(instances), index(variants)]
+        }
         "implementation-coverage" => {
             let [ids, excluded] = data.as_array()?.as_slice() else {
                 return None;

@@ -109,6 +109,25 @@ class FigmaValidatorShapeTests(unittest.TestCase):
                                      figma_summary._asset_candidates_with_fallback([icon], {"1:1": icon}))
                     self.assertEqual(1 if inventory == groups else 2, probe.call_count)
 
+    def test_component_coverage_projection(self) -> None:
+        from unittest.mock import ANY, patch
+
+        rows = [{"usageCount": 3, "variantProperties": {"a": 0}}, {"usageCount": True}]
+        summary = {"components": [None, *rows]}
+        with patch("figma_coverage.bundle_projection", return_value=None) as probe:
+            baseline = coverage_report(summary)
+            probe.assert_called_once_with("component-coverage", rows, ANY)
+            self.assertEqual(baseline["components"]["instances"], 3)
+            self.assertEqual(baseline["components"]["withVariant"], 1)
+            for counts in ([3, 1], [True, 0], [-1, 0], [0, 3], [1]):
+                probe.return_value = counts
+                self.assertEqual(coverage_report(summary), baseline)
+            probe.return_value = [2, 0]
+            self.assertEqual(coverage_report(summary)["components"]["instances"], 2)
+            probe.return_value = None
+            rows[0]["usageCount"] = -0.5
+            self.assertEqual(coverage_report(summary)["components"]["instances"], -0.5)
+
     def test_implementation_coverage_projection(self) -> None:
         from unittest.mock import ANY, patch
 
