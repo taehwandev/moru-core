@@ -241,6 +241,9 @@ class ExecutionReceiptTests(unittest.TestCase):
         for ids, complete, affected in (
             (["a.b", "loader._FailedTest.c.d", "한"], True, ["a.b", "loader._FailedTest.c.d", "한"]),
             (["unittest.loader._FailedTest.c.d"], True, ["c.d"]),
+            (["unittest.loader._FailedTest.한.글", "test_かな.漢字"], True, ["한.글", "test_かな.漢字"]),
+            (["한.글", "한.3글"], True, ["other"]),
+            (["한.글", "한.é"], True, ["한.글", "한.é"]),
             (["a.b", "bad-id"], True, ["other"]),
             (["a.b"], False, ["other"]),
             ([], True, ["other"]),

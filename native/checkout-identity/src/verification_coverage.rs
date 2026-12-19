@@ -1,8 +1,9 @@
 //! owner: projection, pairing and selector coverage of admitted verification evidence.
-//! allowed imports: JSON, SHA-256, standard collections and active verification batch planning.
+//! allowed imports: JSON, SHA-256, standard collections, selector letters and active verification batch planning.
 //! forbidden imports: filesystem, authority checks and process execution.
 //! callers/tests: completion probe and verification receipt selection fixtures.
 //! verification: ordered coverage, interrupted runs and later failure overlap.
+use crate::next_verification::VerificationSelectors;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -343,13 +344,14 @@ fn affected_selectors<'a>(fact: &'a Value, requested: Vec<&'a str>) -> Option<Ve
         })
         .collect();
     if fact["ids_complete"].as_bool()? && !failed.is_empty() {
-        // Python remains the reference for Unicode identifiers.
-        if failed.iter().any(|item| !item.is_ascii()) {
-            return None;
+        for part in failed.iter().flat_map(|item| item.split('.')) {
+            // Uncertain letters need Python. A known invalid component
+            // makes the entire list imprecise, as in the reference.
+            if !VerificationSelectors::supported_identifier(part)? {
+                return Some(requested);
+            }
         }
-        if failed.iter().all(|item| item.split('.').all(identifier)) {
-            return Some(failed);
-        }
+        return Some(failed);
     }
     Some(requested)
 }
@@ -372,14 +374,6 @@ fn covers(value: &str, selector: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with("_FailedTest."))
 }
 
-fn identifier(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    bytes
-        .next()
-        .is_some_and(|byte| byte == b'_' || byte.is_ascii_alphabetic())
-        && bytes.all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +390,21 @@ mod tests {
         }
         payload["passed_selectors"] = json!(["b", false]);
         assert!(VerificationCoverage::project_fact(&payload).is_none());
+    }
+
+    #[test]
+    fn precise_unicode_failures_follow_loader_and_component_rules() {
+        let mut fact = json!({"ids_complete":true,"failed_ids":["unittest.loader._FailedTest.한.글","test_かな.漢字"]});
+        assert_eq!(
+            affected_selectors(&fact, vec!["all"]).unwrap(),
+            vec!["한.글", "test_かな.漢字"]
+        );
+        fact["failed_ids"][1] = json!("한.3글");
+        assert_eq!(affected_selectors(&fact, vec!["all"]).unwrap(), vec!["all"]);
+        fact["failed_ids"][1] = json!("한.é");
+        assert!(affected_selectors(&fact, vec!["all"]).is_none());
+        fact["ids_complete"] = json!(false);
+        assert_eq!(affected_selectors(&fact, vec!["all"]).unwrap(), vec!["all"]);
     }
 
     #[test]

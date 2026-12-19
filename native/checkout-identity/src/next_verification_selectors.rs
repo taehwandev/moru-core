@@ -34,7 +34,7 @@ impl VerificationSelectors {
         }
     }
 
-    fn supported_identifier(part: &str) -> Option<bool> {
+    pub(crate) fn supported_identifier(part: &str) -> Option<bool> {
         if part.is_empty() {
             return Some(false);
         }
