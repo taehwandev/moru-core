@@ -275,12 +275,21 @@ mod tests {
         assert_eq!(files.unwrap()["stacks"], json!(["gradle"]));
         assert!(permissions.is_none());
         fs::write(root.join("setup.py"), "").unwrap();
+        let files_only = DoctorProject::root_markers(&root, false).unwrap();
+        assert!(files_only.entries.is_empty());
         let markers = DoctorProject::root_markers(&root, true).unwrap();
-        assert!(markers.entries.is_empty());
-        assert!(
-            DoctorProject::permissions(&root, &markers)
-                .unwrap()
-                .python_packaged
+        let permissions = DoctorProject::permissions(&root, markers).unwrap();
+        assert!(permissions.python_packaged && !permissions.python_scripts);
+        // Nested markers are settled, but Node still needs the complete root listing.
+        let mut names: Vec<_> = permissions
+            .entries
+            .iter()
+            .map(|entry| entry.file_name())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["build.gradle", "link", "setup.py"].map(std::ffi::OsString::from)
         );
         fs::remove_dir_all(root).unwrap();
     }
