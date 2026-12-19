@@ -40,7 +40,8 @@ class GrokStatuslineTests(unittest.TestCase):
 
     def test_local_utf8_state_output_preserves_newline(self):
         payload = {"trigger": "state", "model": {"display_name": "한글"}}
-        for encoding in ("UTF8", "utf_8:strict", "utf-8"):
+        for encoding in ("UTF8", "utf_8:strict", "utf-8", "utf8:ignore", "utf8:replace",
+                         "utf8:surrogateescape", "utf8:backslashreplace"):
             env = {**os.environ, "NO_COLOR": "1", "MORU_LAUNCHER_BACKEND": "python",
                    "PYTHONIOENCODING": encoding}
             result = subprocess.run(

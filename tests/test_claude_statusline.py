@@ -16,7 +16,8 @@ from pathlib import Path
 class ExplicitEncodingTests(unittest.TestCase):
     def test_local_stream_profiles(self):
         for script in ("agy_statusline.py", "claude_statusline.py"):
-            for encoding in ("UTF8", "UTF_8:strict", "UTF-8", "utf-8:strict", "ascii:ignore"):
+            for encoding in ("UTF8", "UTF_8:strict", "UTF-8", "utf-8:strict", "ascii:ignore",
+                             "utf8:ignore", "UTF-8:replace", "utf_8:surrogateescape", "utf8:backslashreplace"):
                 with self.subTest(script=script, encoding=encoding):
                     result = subprocess.run(
                         [sys.executable, str(ROOT / "scripts" / script)],
@@ -25,6 +26,16 @@ class ExplicitEncodingTests(unittest.TestCase):
                         capture_output=True, timeout=10, check=True,
                     )
                     self.assertEqual(b"" if encoding == "ascii:ignore" else "한글".encode(), result.stdout)
+
+    def test_invalid_bytes_depend_on_the_python_error_policy(self):
+        for script in ("agy_statusline.py", "claude_statusline.py"):
+            for policy, expected in (("ignore", b"ab"), ("replace", "a�b".encode())):
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts" / script)], input=b'{"model": "a\xffb"}',
+                    env={"NO_COLOR": "1", "PYTHONIOENCODING": "utf8:" + policy},
+                    capture_output=True, timeout=10, check=True,
+                )
+                self.assertEqual(expected, result.stdout)
 
 
 ROOT = Path(__file__).resolve().parents[1]

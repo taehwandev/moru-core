@@ -49,25 +49,32 @@ impl StatuslineProcess {
         let Ok(text) = std::str::from_utf8(&raw) else {
             return Self::python_input(launcher, args, &raw);
         };
-        let text = Self::newlines(text);
+        let text = if text.contains('\r') {
+            std::borrow::Cow::Owned(Self::newlines(text))
+        } else {
+            std::borrow::Cow::Borrowed(text)
+        };
         let mine = if grok {
             GrokStatusline::render(&text, &home, color, Self::grok_usage)
                 .and_then(|line| Self::with_grok_overlays(line, &home, color))
         } else {
             Renderer::render(&text, &home, color)
         };
-        let Some(mine) = mine else {
+        let Some(mut line) = mine else {
             return Self::python_input(launcher, args, &raw);
         };
-        let chained = match Chain::run(&chain, text) {
-            Ok(value) => value,
-            Err(()) => return 1, // Do not replay a chain after a decode failure.
-        };
-        let mut line = [mine.as_str(), Renderer::strip(&chained)]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ");
+        if !Renderer::strip(&chain).is_empty() {
+            let Ok(chained) = Chain::run(&chain, text.into_owned()) else {
+                return 1; // Do not replay a chain after a decode failure.
+            };
+            let suffix = Renderer::strip(&chained);
+            if !suffix.is_empty() {
+                if !line.is_empty() {
+                    line.push_str("  ");
+                }
+                line.push_str(suffix);
+            }
+        }
         if grok && !line.is_empty() {
             line.push('\n');
         }
@@ -257,7 +264,17 @@ impl StatuslineProcess {
             Some(value) => {
                 Renderer::strip(chain).is_empty()
                     && value.to_str().is_some_and(|value| {
-                        let codec = value.strip_suffix(":strict").unwrap_or(value);
+                        // Valid UTF-8 never invokes the error handler. Invalid
+                        // input is replayed byte-for-byte before rendering.
+                        let codec = match value.split_once(':') {
+                            None => value,
+                            Some((
+                                name,
+                                "strict" | "replace" | "ignore" | "surrogateescape"
+                                | "backslashreplace",
+                            )) => name,
+                            _ => return false,
+                        };
                         ["utf-8", "utf8", "utf_8"]
                             .iter()
                             .any(|name| codec.eq_ignore_ascii_case(name))
@@ -323,13 +340,19 @@ mod encoding_tests {
 
     #[test]
     fn explicit_encoding_keeps_unsupported_streams_on_python() {
-        for encoding in ["ascii", "utf-8-sig", "utf8:ignore", "utf-8:strict:strict"] {
+        for encoding in ["ascii", "utf-8-sig", "utf8:custom", "utf-8:strict:strict"] {
             assert!(!StatuslineProcess::encoding_supported(
                 "",
                 Some(OsStr::new(encoding))
             ));
         }
         let utf8 = Some(OsStr::new("UTF8"));
+        for policy in ["ignore", "replace", "surrogateescape", "backslashreplace"] {
+            let value = format!("utf8:{policy}");
+            let encoding = Some(OsStr::new(&value));
+            assert!(StatuslineProcess::encoding_supported("", encoding));
+            assert!(!StatuslineProcess::encoding_supported("printf x", encoding));
+        }
         assert!(!StatuslineProcess::encoding_supported("printf x", utf8));
         assert!(StatuslineProcess::encoding_supported("", utf8));
     }
