@@ -21,6 +21,18 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_short_timestamp_reference_preserves_month_rollover(self):
+        from agent_observability import _utc_iso
+
+        for raw, expected in (
+            ("2024-02-29", "2024-02-29T00:00:00+00:00"),
+            ("2024-03-01T00:15+01:00", "2024-02-29T23:15:00+00:00"),
+            (" 2024-12-31 23:59Z ", "2024-12-31T23:59:00+00:00"),
+            ("2025-02-29", "2025-02-29"),
+            ("2024-03-01T24:00", "2024-03-01T24:00"),
+        ):
+            self.assertEqual(expected, _utc_iso(raw))
+
     def test_one_request_for_normal_and_multi_project_reports(self) -> None:
         from agent_observability import _trend_report_reference
 

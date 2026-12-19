@@ -15,6 +15,24 @@ pub(super) fn utc(raw: &str) -> Option<String> {
     if text.is_empty() {
         return Some(String::new());
     }
+    // Expand only the unambiguous short forms accepted by datetime.fromisoformat.
+    // Keep the existing calendar and offset checks for the expanded value.
+    let expanded;
+    let text = match text.as_bytes() {
+        [..] if text.len() == 10 && text.is_ascii() => {
+            expanded = format!("{text}T00:00:00");
+            expanded.as_str()
+        }
+        bytes
+            if bytes.len() >= 16
+                && bytes[..16].is_ascii()
+                && matches!(bytes.get(16), None | Some(b'Z' | b'+' | b'-')) =>
+        {
+            expanded = format!("{}:00{}", &text[..16], &text[16..]);
+            expanded.as_str()
+        }
+        _ => text,
+    };
     // Admit only the telemetry clock profile shared by supported Python hosts.
     // Legacy values outside this grammar retain the reference behavior.
     let (head, tail) = text.as_bytes().split_at_checked(19)?;
@@ -74,4 +92,23 @@ pub(super) fn utc(raw: &str) -> Option<String> {
         (seconds / 60) % 60,
         seconds % 60,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc;
+
+    #[test]
+    fn reduced_precision_preserves_calendar_boundaries() {
+        for (raw, expected) in [
+            ("2024-02-29", "2024-02-29T00:00:00+00:00"),
+            ("2024-03-01T00:15+01:00", "2024-02-29T23:15:00+00:00"),
+            (" 2024-12-31 23:59Z ", "2024-12-31T23:59:00+00:00"),
+        ] {
+            assert_eq!(utc(raw).as_deref(), Some(expected));
+        }
+        for invalid in ["2025-02-29", "2024-03-01T24:00", "2024-01-01T12:00+08:60"] {
+            assert_eq!(utc(invalid), None);
+        }
+    }
 }
