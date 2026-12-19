@@ -19,7 +19,7 @@ impl GrokStatusline {
     }
 
     pub(crate) fn plan(raw: &str, now: f64, color: bool) -> Option<String> {
-        let mut record = Self::overlay(raw)?;
+        let record = Self::overlay(raw)?;
         if record.get("data").is_none_or(serde_json::Value::is_null) {
             return Some(String::new());
         }
@@ -34,21 +34,19 @@ impl GrokStatusline {
             Some(Json::Object(items)) if items.is_empty() => 0.0,
             _ => return Some(String::new()),
         };
-        if !fetched.is_finite() {
+        if !fetched.is_finite() || !now.is_finite() {
             return None;
         }
-        let mut request = serde_json::json!({
-            "now": now, "fetched": fetched, "max_age": 3600,
-        });
-        request["data"] = record["data"].take();
-        let reply = crate::grok_offline_decisions::probe("grok-cached-windows", &request)?;
+        if now - fetched > 3600.0 {
+            return Some(String::new());
+        }
         let mut segments = String::new();
-        for window in reply.get("windows")?.as_array()? {
-            let label = window.get(0)?.as_str()?;
+        for (label, used) in crate::grok_offline_decisions::windows::plan_windows(&record["data"])?
+        {
             if label.len() > 8 {
                 return None;
             }
-            super::Quota::append(&mut segments, label, window.get(1)?.as_f64()?, color)?;
+            super::Quota::append(&mut segments, &label, used, color)?;
         }
         Some(segments)
     }
@@ -182,6 +180,21 @@ mod tests {
         );
         assert_eq!(GrokStatusline::rounded(-0.5).as_deref(), Some("0"));
         assert!(GrokStatusline::rounded(f64::INFINITY).is_none());
+    }
+
+    #[test]
+    fn cached_windows_keep_first_label_and_ignore_stale_unsupported_data() {
+        let raw = r#"{"fetched_at":10,"data":{"week":{"percent":90},"five_hour":{"percent":10},"seven_day":{"percent":0}}}"#;
+        let line = GrokStatusline::plan(raw, 3610.0, false).unwrap();
+        assert!(line.starts_with("!7d "));
+        assert_eq!(line.matches("7d ").count(), 1);
+        assert!(line.contains(" · 5h "));
+        let bad = r#"{"fetched_at":10,"data":{"week":{"percent":"bad"}}}"#;
+        assert!(GrokStatusline::plan(bad, 3610.0, false).is_none());
+        assert_eq!(
+            GrokStatusline::plan(bad, 3611.0, false).as_deref(),
+            Some("")
+        );
     }
 
     #[test]
