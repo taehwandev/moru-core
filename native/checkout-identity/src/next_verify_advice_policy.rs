@@ -29,22 +29,28 @@ impl NextVerifyAdvicePolicy {
         }
     }
 
-    fn shell_quote(value: &str) -> String {
-        if value.is_empty() {
-            return "''".into();
-        }
-        let safe = value.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(
-                    b,
-                    b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
-                )
-        });
+    fn push_quoted(out: &mut String, value: &str) {
+        let safe = !value.is_empty()
+            && value.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
+                    )
+            });
         if safe {
-            value.to_owned()
-        } else {
-            format!("'{}'", value.replace('\'', "'\"'\"'"))
+            out.push_str(value);
+            return;
         }
+        out.push('\'');
+        let mut rest = value;
+        while let Some((prefix, suffix)) = rest.split_once('\'') {
+            out.push_str(prefix);
+            out.push_str("'\"'\"'");
+            rest = suffix;
+        }
+        out.push_str(rest);
+        out.push('\'');
     }
 
     fn build_command(
@@ -55,25 +61,25 @@ impl NextVerifyAdvicePolicy {
         selectors: &[&str],
         test_directory: Option<&str>,
     ) -> String {
-        let mut parts = vec![
-            Self::shell_quote(launcher),
-            "verify".into(),
-            "--project".into(),
-            Self::shell_quote(project),
-            "--rules".into(),
-            Self::shell_quote(rules),
-            "--evidence".into(),
-            Self::shell_quote(evidence_path),
-        ];
+        let mut command = String::new();
+        Self::push_quoted(&mut command, launcher);
+        for (flag, value) in [
+            (" verify --project ", project),
+            (" --rules ", rules),
+            (" --evidence ", evidence_path),
+        ] {
+            command.push_str(flag);
+            Self::push_quoted(&mut command, value);
+        }
         if let Some(dir) = test_directory {
-            parts.push("--test-directory".into());
-            parts.push(Self::shell_quote(dir));
+            command.push_str(" --test-directory ");
+            Self::push_quoted(&mut command, dir);
         }
         for selector in selectors.iter().take(RUNNER_SELECTOR_LIMIT) {
-            parts.push("--test-selector".into());
-            parts.push(Self::shell_quote(selector));
+            command.push_str(" --test-selector ");
+            Self::push_quoted(&mut command, selector);
         }
-        parts.join(" ")
+        command
     }
 
     fn str_list(value: &Value) -> Option<Vec<&str>> {
@@ -205,4 +211,20 @@ fn pending_gates_preserve_route_order_and_unknown_state() {
         run(&payload),
         json!({"remaining_gates":null,"ledger_complete":false,"pending_test_targets":2})
     );
+}
+
+#[test]
+fn command_keeps_literal_boundaries_and_drops_only_overflow_selectors() {
+    let mut selectors = vec!["a.b"; 64];
+    selectors.push("overflow");
+    let result = NextVerifyAdvicePolicy::build_command(
+        "tool",
+        "한 글",
+        "",
+        "a''b",
+        &selectors,
+        Some("$(literal)"),
+    );
+    assert_eq!(result, format!("tool verify --project '한 글' --rules '' --evidence 'a'\"'\"''\"'\"'b' --test-directory '$(literal)'{}", " --test-selector a.b".repeat(64)));
+    assert!(!result.contains("overflow"));
 }
