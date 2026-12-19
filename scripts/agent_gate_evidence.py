@@ -466,20 +466,40 @@ def _ledger_mutation_transaction(
         yield path
 
 
-def _admitted_fold_entries(entries: Any, required_gates: set[str]) -> Any:
-    if type(entries) is not list or not 2 <= len(entries) <= 512:
-        return entries
+def _admitted_fold_entries(entries: Any, required_gates: set[str]):
+    fallback = ((entry, None) for entry in entries)
+    if type(entries) is not list or not 2 <= len(entries) <= 512 or not NativeProbe.available():
+        return fallback
+    projected, latest, attempts = [], {}, []
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not isinstance(entry.get("fields", {}), dict):
+            return fallback
+        gate = str(entry.get("gate") or "")
+        fields = _string_fields(entry.get("fields", {}))
+        attempt = (gate == "tests" and entry.get("source") == "execution"
+                   and any(name in entry.get("fields", {}) for name in ("execution", "execution_started")))
+        if gate in required_gates:
+            latest[gate] = i
+            if attempt and not attempts:
+                attempts.append(i)
+        projected.append({"gate": gate, "status": str(entry.get("status") or ""),
+                          "fields": {k: "1" for k, v in fields.items() if v.strip()},
+                          "attempt": attempt, "prose": bool(str(entry.get("evidence") or "").strip()),
+                          "mode": "serial" if fields.get("mode", "").strip().lower() in MULTI_AGENT_SERIAL_MODES else "parallel"})
     result = NativeProbe.request("--completion-probe", "admitted-gate-fold", {
-        "entries": entries, "gates": sorted(required_gates),
+        "entries": projected, "gates": sorted(required_gates),
+        "requirements": {gate: FIELD_REQUIREMENTS.get(gate, ()) for gate in required_gates},
+        "structured": STRUCTURED_TEST_FIELDS, "prose": sorted(PROSE_COMPATIBLE_STRUCTURED_GATES),
+        "parallel": MULTI_AGENT_PARALLEL_FIELDS, "serial": ["serial"],
     })
-    indexes = result.get("indexes") if result is not None else None
-    if (
-        type(indexes) is list
-        and all(type(i) is int and 0 <= i < len(entries) for i in indexes)
-        and indexes == sorted(set(indexes))
-    ):
-        return [entries[i] for i in indexes]
-    return entries
+    if not isinstance(result, dict):
+        return fallback
+    indexes, missing = result.get("indexes"), result.get("missing")
+    if (type(indexes) is not list or not all(type(i) is int for i in indexes)
+            or indexes != sorted(set(latest.values()).union(attempts))
+            or not isinstance(missing, list) or len(missing) != len(indexes)):
+        return fallback
+    return ((entries[i], names) for i, names in zip(indexes, missing))
 
 
 def merge_gate_evidence_from_ledger(
@@ -512,7 +532,7 @@ def merge_gate_evidence_from_ledger(
 
     merged: dict[str, str] = {}
     required_gates = {str(gate) for gate in (route.get("gates") or [])}
-    for entry in _admitted_fold_entries(ledger.get("entries", []), required_gates):
+    for entry, projected_missing in _admitted_fold_entries(ledger.get("entries", []), required_gates):
         if not isinstance(entry, dict):
             continue
         gate = str(entry.get("gate") or "")
@@ -568,18 +588,18 @@ def merge_gate_evidence_from_ledger(
                     "source": "input-validation",
                 }
                 continue
-        evidence, missing = synthesize_gate_evidence(
-            gate,
-            str(entry.get("evidence") or ""),
-            _string_fields(entry.get("fields") or {}),
-        )
+        raw = str(entry.get("evidence") or "")
+        entry_fields = _string_fields(entry.get("fields") or {})
+        if projected_missing and projected_missing == missing_structured_gate_fields(gate, raw, entry_fields):
+            diagnostics["missing_fields"][gate] = projected_missing
+            continue
+        evidence, missing = synthesize_gate_evidence(gate, raw, entry_fields)
         if missing:
             diagnostics["missing_fields"][gate] = missing
             continue
         if evidence:
             merged[gate] = evidence
             diagnostics["sources"][gate] = str(entry.get("source") or "ledger")
-            entry_fields = _string_fields(entry.get("fields") or {})
             diagnostics["entry_fields"][gate] = entry_fields
             binding = entry_fields.get(CAPSULE_BINDING_FIELD)
             if binding:

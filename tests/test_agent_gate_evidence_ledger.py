@@ -249,6 +249,37 @@ class GateEvidenceLedgerTests(unittest.TestCase):
         self.assertNotIn("tests", missed_gates)
         self.assertIn("tests", policy_failed_gates)
 
+    def test_fold_cannot_drop_failure_attempt_or_partial_test_counts(self):
+        entries = [
+            {"gate": "tests", "status": "FAIL", "source": "execution",
+             "fields": {"execution_started": "private-payload"}},
+            {"gate": "tests", "status": "SUCCESS", "fields": {"check": "run", "result": "ok"}},
+            {"gate": "tests", "status": "FAIL", "fields": {}},
+        ]
+        def merge():
+            return merge_gate_evidence_from_ledger(route={"gates": ["tests"]},
+                                                   evidence_path=Path("preflight.json"))
+
+        with patch.object(agent_gate_evidence, "read_gate_evidence_ledger", return_value={"entries": entries}), \
+                patch.object(agent_gate_evidence, "_ledger_matches_route", return_value=True), \
+                patch.object(agent_gate_evidence.NativeProbe, "available", return_value=True), \
+                patch.object(agent_gate_evidence.NativeProbe, "request") as probe:
+            for indexes in ([0, 2], [0, 1], [2], [False, 2], []):
+                probe.return_value = {"indexes": indexes, "missing": [[] for _ in indexes]}
+                merged, diagnostics = merge()
+                self.assertEqual({}, merged)
+                self.assertIn("tests", diagnostics["failed_gates"])
+                self.assertTrue(diagnostics["has_observed_test_attempt"])
+                self.assertNotIn("private-payload", repr(probe.call_args))
+            entries[-1] = {"gate": "tests", "status": "SUCCESS",
+                           "fields": {"check": "run", "passed": 1, "result": "ok"}}
+            expected = ["executed", "failed", "skipped", "exit_code"]
+            for names in (expected, [], ["result"]):
+                probe.return_value = {"indexes": [0, 2], "missing": [[], names]}
+                merged, diagnostics = merge()
+                self.assertEqual({}, merged)
+                self.assertEqual(expected, diagnostics["missing_fields"]["tests"])
+
     def test_gate_evidence_ledger_synthesizes_structured_finish_evidence(self) -> None:
         route = {
             "command": "workflow-setup",

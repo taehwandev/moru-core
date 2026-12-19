@@ -29,8 +29,10 @@ pub(super) fn fold(payload: &Value) -> Option<Value> {
             return None;
         }
         if gate == "tests"
-            && record.get("source").and_then(Value::as_str) == Some("execution")
-            && (fields.contains_key("execution") || fields.contains_key("execution_started"))
+            && (record.get("attempt") == Some(&Value::Bool(true))
+                || record.get("source").and_then(Value::as_str) == Some("execution")
+                    && (fields.contains_key("execution")
+                        || fields.contains_key("execution_started")))
         {
             first_attempt.get_or_insert(index);
         }
@@ -39,12 +41,75 @@ pub(super) fn fold(payload: &Value) -> Option<Value> {
     let mut indexes: Vec<_> = latest.into_values().chain(first_attempt).collect();
     indexes.sort_unstable();
     indexes.dedup();
-    Some(json!({"indexes": indexes}))
+    if payload.get("requirements").is_none() {
+        return Some(json!({"indexes": indexes}));
+    }
+    let missing = indexes
+        .iter()
+        .map(|&i| missing_fields(payload, &entries[i]))
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({"indexes": indexes, "missing": missing}))
+}
+
+fn missing_fields<'a>(policy: &'a Value, entry: &Value) -> Option<Vec<&'a str>> {
+    let gate = entry["gate"].as_str()?;
+    if entry["status"] != "SUCCESS"
+        || (entry["prose"].as_bool()? && policy["prose"].as_array()?.contains(&entry["gate"]))
+    {
+        return Some(Vec::new());
+    }
+    let fields = entry["fields"].as_object()?;
+    let mut required: Vec<_> = policy["requirements"][gate]
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    if gate == "tests" {
+        let counts: Vec<_> = policy["structured"]
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<_>>()?;
+        if counts.iter().any(|name| fields.contains_key(*name)) {
+            required.retain(|name| *name != "result");
+            required.extend(counts);
+        }
+    } else if gate == "multi-agent split decision"
+        && !policy["serial"].as_array()?.contains(&entry["mode"])
+    {
+        for field in policy["parallel"].as_array()? {
+            let name = field.as_str()?;
+            if !required.contains(&name) {
+                required.push(name);
+            }
+        }
+    }
+    required.retain(|name| !fields.contains_key(*name));
+    Some(required)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_fields_apply_conditional_requirements() {
+        let result = fold(&json!({
+            "gates":["tests","multi-agent split decision","alignment brief"],
+            "entries":[
+                {"gate":"tests","status":"FAIL","fields":{},"attempt":true},
+                {"gate":"tests","status":"SUCCESS","fields":{"check":"1","passed":"1","result":"1"},"prose":false},
+                {"gate":"multi-agent split decision","status":"SUCCESS","mode":"parallel","fields":{"mode":"1"},"prose":false},
+                {"gate":"alignment brief","status":"SUCCESS","fields":{},"prose":true}
+            ],
+            "requirements":{"tests":["check","result"],"multi-agent split decision":["mode"],"alignment brief":["text"]},
+            "structured":["passed","failed"],"serial":["serial"],"parallel":["scope"],"prose":["alignment brief"]
+        }));
+        assert_eq!(
+            result,
+            Some(json!({"indexes":[0,1,2,3],"missing":[[],["failed"],["scope"],[]]}))
+        );
+    }
 
     #[test]
     fn keeps_last_records_in_order_and_first_test_attempt() {
