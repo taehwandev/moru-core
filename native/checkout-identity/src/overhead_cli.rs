@@ -131,7 +131,7 @@ impl OverheadCli {
     fn assign(&mut self, name: &str, value: &str) -> Option<Result<(), String>> {
         match name {
             "--days" | "--min-turns" => {
-                let number = match Self::integer(value)? {
+                let number = match Self::integer(value, name == "--min-turns")? {
                     Ok(number) => number,
                     Err(()) => {
                         return Some(Err(format!(
@@ -233,7 +233,7 @@ impl OverheadCli {
         };
         !numeric
     }
-    fn integer(value: &str) -> Option<Result<i64, ()>> {
+    fn integer(value: &str, threshold: bool) -> Option<Result<i64, ()>> {
         let mut normalized = String::new();
         for character in value.chars() {
             if character.is_ascii() {
@@ -267,7 +267,17 @@ impl OverheadCli {
         if limit > 0 && count > limit {
             return Some(Err(()));
         }
-        value.replace('_', "").parse::<i64>().ok().map(Ok)
+        // A turn consumes at least one transcript record in a single bounded
+        // input buffer. Only the threshold comparison may saturate, never date arithmetic.
+        match value.replace('_', "").parse::<i64>() {
+            Ok(number) => Some(Ok(number)),
+            Err(error) if threshold => match error.kind() {
+                std::num::IntErrorKind::PosOverflow => Some(Ok(i64::MAX)),
+                std::num::IntErrorKind::NegOverflow => Some(Ok(i64::MIN)),
+                _ => None,
+            },
+            Err(_) => None,
+        }
     }
     fn error(mut self, message: &str) -> Option<Self> {
         eprint!(

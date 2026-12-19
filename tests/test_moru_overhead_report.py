@@ -186,6 +186,14 @@ class OverheadReportTests(unittest.TestCase):
                 self.assertEqual(["z", "a"], list(probe.call_args.args[2]["leaders"]["notes"]))
                 self.assertEqual({**base, **extra} if extra.get("leaders") == leaders else base, result)
 
+    def test_wide_minimum_turns(self):
+        self.assertEqual(0, self._report("--min-turns=+９_223372036854775808")["all"]["sessions"])
+        self.assertEqual(2, self._report("--min-turns=-9223372036854775809")["all"]["sessions"])
+        self.assertEqual(2, self._report("--min-turns=9223372036854775808", "--min-turns=1")["all"]["sessions"])
+        with patch("sys.stderr"), self.assertRaises(SystemExit) as exit_info:
+            parse_args(["--min-turns=9223372036854775808__0"])
+        self.assertEqual(2, exit_info.exception.code)
+
     def test_window_and_project_split(self) -> None:
         report = self._report("--days", "30")
         self.assertEqual(2, report["all"]["sessions"])

@@ -86,3 +86,30 @@ fn help_layout_preserves_default_usage_and_alias_wrapping() {
     assert!(help.ends_with("  --out OUT\n  --md MD\n"));
     assert!(OverheadCliHelp::help(18).contains("    such as a pre-\n    rename path\n"));
 }
+
+#[test]
+fn wide_filter_bounds_do_not_relax_day_or_syntax_checks() {
+    assert_eq!(
+        parse(&["--min-turns=+９_223372036854775808"])
+            .unwrap()
+            .min_turns,
+        i64::MAX
+    );
+    assert_eq!(
+        parse(&["--min-turns=-9223372036854775809"])
+            .unwrap()
+            .min_turns,
+        i64::MIN
+    );
+    assert_eq!(
+        parse(&["--min-turns=9223372036854775808", "--min-turns=2"])
+            .unwrap()
+            .min_turns,
+        2
+    );
+    assert!(parse(&["--days=9223372036854775808"]).is_none());
+    assert_eq!(
+        OverheadCli::integer("9223372036854775808__0", true),
+        Some(Err(()))
+    );
+}
