@@ -563,6 +563,37 @@ class ExecutionReceiptTests(unittest.TestCase):
         advice = inspect_next_action(f.project, evidence=f.path)
         self.assertEqual(selectors[:64], advice['verification']['next_verify_batch'])
 
+    def test_review_rejects_valid_native_record_for_a_different_file(self):
+        import agent_verification_receipts as subject
+        from agent_review_attestation import ReviewAttestation
+
+        record = {"attestation_id": "id", "review_scope": "pathspec: file.py",
+                  "review_paths_fingerprint": "paths", "review_paths": ["file.py"]}
+        fields = ReviewAttestation.ledger_fields(record)
+        reader = ExecutionReceipts(".")
+        rows = [{"gate": "review hook", "status": "SUCCESS", "fields": fields, "source": "review"}]
+        with (patch.object(reader, "_load", return_value=({"rules": ".", "route": {}}, rows, None)),
+              patch.object(subject.NativeProbe, "available", return_value=True),
+              patch.object(subject.NativeProbe, "request", return_value={"ok": True, "record": record}) as probe,
+              patch.object(ReviewAttestation, "failures", return_value=[]) as validate):
+            self.assertFalse(reader.review("run.json", "other.py")["ok"])
+            validate.assert_not_called()
+            self.assertEqual(probe.call_args.args[2]["ledger_binding"], ["id", "pathspec: file.py", "paths"])
+            self.assertTrue(reader.review("run.json", "file.py")["ok"])
+            rows.append({"gate": "review hook", "status": "FAIL"})
+            self.assertFalse(reader.review("run.json", "file.py")["ok"])
+            validate.assert_called_once()
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires POSIX FIFOs")
+    def test_bounded_verification_read_rejects_fifo_before_open(self):
+        import agent_verification_receipts as subject
+        with tempfile.TemporaryDirectory() as directory:
+            fifo = Path(directory).resolve() / "receipt"
+            os.mkfifo(fifo)
+            with patch.object(os, "open", side_effect=AssertionError):
+                with self.assertRaisesRegex(ValueError, "noncanonical_verification_path"):
+                    subject._bounded(fifo, 1024)
+
     def test_source_review_requires_scoped_canonical_attestation_validation(self):
         from agent_review_attestation import ReviewAttestation
         from agent_gate_evidence import record_gate_evidence

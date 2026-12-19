@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 from pathlib import Path
 
 from agent_gate_evidence import (gate_evidence_path_for_preflight,
@@ -30,9 +32,12 @@ class _ReceiptError(ValueError):
 
 
 def _bounded(path, limit):
-    if path.is_symlink() or path.absolute() != path.resolve():
+    if not stat.S_ISREG(path.lstat().st_mode) or path.absolute() != path.resolve():
         raise _ReceiptError('noncanonical_verification_path')
-    with path.open('rb') as stream:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), 'rb') as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise _ReceiptError('noncanonical_verification_path')
         data = stream.read(limit + 1)
     if len(data) > limit:
         raise _ReceiptError('oversized_verification_evidence')
@@ -461,9 +466,12 @@ def _bound_coverage(pairs, facts, selectors, directory):
 def _review_fact(reader, evidence, file_path):
     from agent_review_attestation import ReviewAttestation
     preflight, rows, _ = reader._load(evidence)
-    reviews = [r for r in rows if r.get('gate') == 'review hook']
-    if not reviews or reviews[-1].get('status') != 'SUCCESS':
+    review = next((r for r in reversed(rows) if r.get('gate') == 'review hook'), None)
+    if not review or review.get('status') != 'SUCCESS':
         raise _ReceiptError('missing_source_review')
+    fields = review.get('fields') or {}
+    if not isinstance(fields, dict):
+        raise _ReceiptError('stale_or_invalid_source_review')
     att_path = ReviewAttestation.path(Path(evidence))
     record = None
     if NativeProbe.available():
@@ -471,6 +479,8 @@ def _review_fact(reader, evidence, file_path):
             'mode': 'review_attestation_read',
             'attestation_path': str(att_path),
             'file_path': file_path,
+            'ledger_binding': [fields.get(key) for key in (
+                'review_attestation', 'review_scope', 'review_paths_fingerprint')],
         })
         if isinstance(reply, dict) and type(reply.get('ok')) is bool:
             if reply['ok'] is False and isinstance(reply.get('reason'), str) and reply['reason']:
@@ -479,13 +489,14 @@ def _review_fact(reader, evidence, file_path):
                 record = reply['record']
     if record is None:
         record = json.loads(_bounded(att_path, 4 * 1024 * 1024))
-        # A source review only closes a finding on a file it explicitly covered.
-        if (not str(record.get('review_scope', '')).startswith('pathspec:')
-                or file_path not in record.get('review_paths', [])):
-            raise _ReceiptError('missing_review_file_coverage')
+    # The canonical record can be valid for a different file.
+    if (not isinstance(record, dict) or not isinstance(record.get('review_scope'), str)
+            or not record['review_scope'].startswith('pathspec:')
+            or type(record.get('review_paths')) is not list or file_path not in record['review_paths']):
+        raise _ReceiptError('missing_review_file_coverage')
     failures = ReviewAttestation.failures(project=reader.project, rules=Path(preflight['rules']),
         evidence_path=Path(evidence), route=preflight['route'],
-        ledger_fields=reviews[-1].get('fields') or {}, ledger_source=reviews[-1].get('source', ''),
+        ledger_fields=fields, ledger_source=review.get('source', ''),
         attestation=record)
     if failures:
         raise _ReceiptError('stale_or_invalid_source_review')

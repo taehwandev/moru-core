@@ -1,5 +1,5 @@
 //! owner: bounded canonical verification preflight/ledger binding, race-check digests, and review attestation scope reads.
-//! allowed imports: serde_json, sha2, and read-only std filesystem/IO helpers.
+//! allowed imports: serde_json, sha2, libc open flags and read-only std filesystem/IO helpers.
 //! forbidden imports: test/provider execution, lifecycle writes, git mutations, and settlement.
 //! callers/tests: agent_verification_receipts, test_agent_verification_receipts, test_native_verification_receipts_and_dispatch.
 //! verification: symlink/noncanonical rejection, size caps, foreign-binding refusals, and attestation pathspec coverage.
@@ -147,19 +147,40 @@ fn review_attestation_read(obj: &Map<String, Value>) -> Option<Value> {
     if !scope.starts_with("pathspec:") || !covered {
         return Some(err("missing_review_file_coverage"));
     }
+    if let Some(binding) = obj.get("ledger_binding") {
+        let [id, ledger_scope, fingerprint] = binding.as_array()?.as_slice() else {
+            return None;
+        };
+        if map.get("attestation_id")?.as_str()? != id.as_str()?
+            || scope != ledger_scope.as_str()?
+            || map.get("review_paths_fingerprint")?.as_str()? != fingerprint.as_str()?
+        {
+            return Some(err("stale_or_invalid_source_review"));
+        }
+    }
     Some(json!({"ok": true, "record": record}))
 }
 
 fn read_bounded_canonical(path: &Path, limit: usize) -> Option<Result<Vec<u8>, &'static str>> {
     let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() {
+    if !meta.is_file() {
         return Some(Err("noncanonical_verification_path"));
     }
     let resolved = fs::canonicalize(path).ok()?;
     if resolved != path {
         return Some(Err("noncanonical_verification_path"));
     }
-    let file = fs::File::open(path).ok()?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return Some(Err("noncanonical_verification_path"));
+    }
     let mut data = Vec::new();
     file.take((limit + 1) as u64).read_to_end(&mut data).ok()?;
     if data.len() > limit {
@@ -197,7 +218,7 @@ mod tests {
         let path = dir.join(format!("moru-att-{}.json", std::process::id()));
         fs::write(
             &path,
-            r#"{"attestation_id":"a1","review_scope":"pathspec:src/a.py","review_paths":["src/a.py"]}"#,
+            r#"{"attestation_id":"a1","review_paths_fingerprint":"paths","review_scope":"pathspec:src/a.py","review_paths":["src/a.py"]}"#,
         )
         .unwrap();
         let ok = evaluate(&json!({
@@ -207,6 +228,12 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(ok["ok"], true);
+        let stale = evaluate(&json!({
+            "mode":"review_attestation_read", "attestation_path":path.to_string_lossy(),
+            "file_path":"src/a.py", "ledger_binding":["a2","pathspec:src/a.py","paths"]
+        }))
+        .unwrap();
+        assert_eq!(stale, err("stale_or_invalid_source_review"));
         let miss = evaluate(&json!({
             "mode": "review_attestation_read",
             "attestation_path": path.to_string_lossy(),
