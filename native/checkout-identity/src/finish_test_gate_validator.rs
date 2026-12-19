@@ -29,6 +29,10 @@ pub(super) fn validate(payload: &Value) -> Option<Value> {
         return None;
     }
     let evidence = obj.get("evidence")?.as_str()?;
+    // The scanner uses lowercase offsets to preserve original values in diagnostics.
+    if !evidence.is_ascii() && evidence.chars().any(|c| c.to_lowercase().count() != 1) {
+        return None;
+    }
     let fields = match obj.get("fields")? {
         Value::Null => None,
         Value::Object(map) => {
@@ -71,6 +75,7 @@ fn parse_structured(
             }
         }
     }
+    let use_inline = parsed.is_empty();
     let lower = evidence.to_lowercase();
     let chars: Vec<char> = lower.chars().collect();
     let orig: Vec<char> = evidence.chars().collect();
@@ -91,7 +96,7 @@ fn parse_structured(
                 }
                 if p > vs {
                     spans.push((i, p));
-                    if fields.is_none() || parsed.is_empty() {
+                    if use_inline && orig[i..e].iter().copied().eq(k.chars()) {
                         let val: String = orig[vs..p].iter().collect();
                         parsed.insert(k.to_owned(), val.trim().to_owned());
                     }
@@ -205,4 +210,27 @@ fn evaluate(evidence: &str, fields: Option<&HashMap<String, String>>) -> Vec<Str
         sig_hint.join(", "),
         pass_hint.join(", "),
     )]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_fields_precede_inline_and_expanding_case_declines() {
+        let evidence = "executed=2 passed=2 failed=0 skipped=0 exit_code=0";
+        for fields in [json!({}), json!({"check": "unit"}), Value::Null] {
+            assert_eq!(
+                validate(&json!({"evidence": evidence, "fields": fields})),
+                Some(json!({"failures": []}))
+            );
+        }
+        let explicit = json!({"executed": "1"});
+        let reply = validate(&json!({"evidence": evidence, "fields": explicit})).unwrap();
+        assert_eq!(reply["failures"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            validate(&json!({"evidence": "İ executed=1", "fields": null})),
+            None
+        );
+    }
 }

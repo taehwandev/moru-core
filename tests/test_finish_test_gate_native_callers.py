@@ -40,6 +40,14 @@ class FinishTestGateNativeCallersTest(unittest.TestCase):
                 )):
                     self.assertIn(TESTS_FAILING_OR_ZERO_EVIDENCE, validate_gate_evidence(evidence, ["tests"]))
 
+    def test_inline_fallback_uses_all_fields_only_without_explicit_counts(self):
+        evidence = "İ executed=2 passed=2 failed=0 skipped=0 exit_code=0"
+        with patch.object(NativeProbe, "request", return_value=None):
+            for fields in (None, {}, {"check": "unit"}, {"executed": " "}):
+                self.assertEqual([], validate_tests(evidence, fields=fields))
+            self.assertIn("missing: passed", validate_tests(evidence, fields={"executed": 1})[0])
+            self.assertEqual([TESTS_FAILING_OR_ZERO_EVIDENCE], validate_tests(evidence + " failed=1", fields={}))
+
     def test_transport_isolates_test_gate_probe(self) -> None:
         with patch.dict("os.environ", {"HOME": "/tmp", "OPENROUTER_API_KEY": "secret"}, clear=True):
             env = _process_environment("--completion-probe", "finish-test-gate-validate")
