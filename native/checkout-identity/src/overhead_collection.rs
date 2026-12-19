@@ -28,26 +28,20 @@ impl OverheadCollection {
     ) -> Option<Self> {
         let mut projects = Vec::new();
         for base in OverheadGlob::directories(&args.projects_dir)? {
-            projects.extend(Self::entries(&base, true)?);
+            Self::entries(&base, Some(&mut projects), None)?;
         }
         let mut files = Vec::new();
-        for project in &projects {
-            files.extend(
-                Self::entries(project, false)?
-                    .into_iter()
-                    .filter(|p| p.extension().is_some_and(|s| s == "jsonl")),
-            );
+        let mut sessions = Vec::new();
+        for project in projects {
+            Self::entries(
+                &project,
+                args.include_subagents.then_some(&mut sessions),
+                Some(&mut files),
+            )?;
         }
-        if args.include_subagents {
-            for project in &projects {
-                for session in Self::entries(project, true)? {
-                    files.extend(
-                        Self::entries(&session.join("subagents"), false)?
-                            .into_iter()
-                            .filter(|p| p.extension().is_some_and(|s| s == "jsonl")),
-                    );
-                }
-            }
+        // The second Python glob follows every top-level transcript.
+        for session in sessions {
+            Self::entries(&session.join("subagents"), None, Some(&mut files))?;
         }
         let mut result = Self {
             sessions: Vec::new(),
@@ -77,23 +71,33 @@ impl OverheadCollection {
         }
         Some(result)
     }
-    fn entries(path: &Path, directories: bool) -> Option<Vec<PathBuf>> {
-        let entries = match fs::read_dir(path) {
-            Ok(entries) => entries,
-            Err(_) => return Some(Vec::new()),
+    fn entries(
+        path: &Path,
+        mut directories: Option<&mut Vec<PathBuf>>,
+        mut transcripts: Option<&mut Vec<PathBuf>>,
+    ) -> Option<()> {
+        let Ok(entries) = fs::read_dir(path) else {
+            return Some(());
         };
-        let mut result = Vec::new();
         for entry in entries {
             let entry = entry.ok()?;
             let name = entry.file_name();
             if name.as_bytes().starts_with(b".") {
                 continue;
             }
-            if !directories || entry.path().is_dir() {
-                result.push(entry.path());
+            if let Some(files) = transcripts.as_mut() {
+                if name.as_bytes().ends_with(b".jsonl") {
+                    files.push(entry.path());
+                }
+            }
+            if let Some(dirs) = directories.as_mut() {
+                let child = entry.path();
+                if child.is_dir() {
+                    dirs.push(child);
+                }
             }
         }
-        Some(result)
+        Some(())
     }
     fn merge(&mut self, delta: &mut Value) -> Option<()> {
         for name in ["notes", "denials"] {
@@ -133,4 +137,20 @@ fn latency_transfer_preserves_order_and_rejects_malformed_samples() {
     assert_eq!(report.shared["notes"]["a"], 3);
     next["hook_latency"]["hook"] = Value::Null;
     assert!(report.merge(&mut next).is_none());
+}
+
+#[test]
+fn project_scan_separates_hidden_entries_and_follows_directory_names() {
+    let root = std::env::temp_dir().join(format!("moru-overhead-scan-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("session")).unwrap();
+    fs::create_dir(root.join(".hidden")).unwrap();
+    for file in ["a.jsonl", ".hidden.jsonl", "a.jsonl.bak"] {
+        fs::write(root.join(file), b"").unwrap();
+    }
+    let (mut dirs, mut files) = (Vec::new(), Vec::new());
+    OverheadCollection::entries(&root, Some(&mut dirs), Some(&mut files)).unwrap();
+    assert_eq!(dirs, vec![root.join("session")]);
+    assert_eq!(files, vec![root.join("a.jsonl")]);
+    fs::remove_dir_all(root).unwrap();
 }

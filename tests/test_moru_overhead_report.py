@@ -52,6 +52,26 @@ class OverheadReportTests(unittest.TestCase):
         ])
         return build_report(args, NOW)
 
+    def test_subagents_follow_all_direct_files_and_hidden_files_are_skipped(self):
+        from moru_overhead_report import NativeOverhead, collect_sessions
+
+        projects = self.base / "projects"
+        nested = projects / "p" / "session" / "subagents"
+        nested.mkdir(parents=True)
+        for name in ("child.jsonl", ".hidden.jsonl", "child.jsonl.bak"):
+            (nested / name).touch()
+        (projects / "q").mkdir()
+        (projects / "q" / "direct.jsonl").touch()
+        for flag in (False, True):
+            args = parse_args(["--projects-dir", str(projects)])
+            args.include_subagents = flag
+            with patch.object(NativeOverhead, "measure_many", return_value=[]) as measure:
+                collect_sessions(args, [], dt.datetime.fromtimestamp(0, dt.timezone.utc), NOW, {})
+            names = [Path(path).name for path in measure.call_args.args[0]]
+            if flag:
+                self.assertEqual(names.pop(), "child.jsonl")
+            self.assertCountEqual(names, ["inside.jsonl", "other.jsonl", "old.jsonl", "direct.jsonl"])
+
     def test_session_batch_validates_every_row_before_updating_counters(self):
         from claude_transcript_overhead import SessionTally, new_shared_counters
         from support.native_overhead import NativeOverhead
