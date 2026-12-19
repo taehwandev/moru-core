@@ -77,7 +77,8 @@ def make_handler(token: str, *, derive=None, judge=None, keep_dir: Path | None =
                     return self.reply(200, {"items": derive(str(body["request"]))})
                 if self.path == "/judge":
                     results = judge(body["items"], body["evidence"], body["images"])
-                    results = verify.combine(results, verify.judge_code(body["items"], str(body.get("source") or "")))
+                    results = verify._judge_code_into(
+                        results, body["items"], str(body.get("source") or ""), ask=verify.chat)
                     if keep_dir is not None:
                         keep_round(keep_dir, body, results)
                     return self.reply(200, {"results": results})

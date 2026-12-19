@@ -8,6 +8,38 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_service_uses_combined_verdict_without_sockets_or_a_second_answer(self):
+        from io import BytesIO
+        import judge_service
+
+        item = self.items[0]
+        screen = {**item, "verdict": "pass", "reason": "visible"}
+        decision = {"id": "a", "verdict": "fail", "reason": "code: broken [app.js:1]"}
+        answer = json.dumps([{"id": "a", "verdict": "fail", "reason": "broken", "evidence": "app.js:1"}])
+        for source, response in [("private source", {"rows": [decision]}), ("private source", None),
+                                 ("private source", {"rows": []}), ("  ", None)]:
+            judge = Mock(return_value=[screen])
+            handler_type = judge_service.make_handler("fixture", judge=judge)
+            handler = object.__new__(handler_type)
+            body = json.dumps({"items": [item], "evidence": {}, "images": {}, "source": source}).encode()
+            handler.rfile = BytesIO(body)
+            handler.headers = {"Authorization": "Bearer fixture", "Content-Length": str(len(body))}
+            handler.path = "/judge"
+            handler.reply = Mock()
+            with (patch.object(verify, "chat", return_value=answer) as ask,
+                  patch.object(verify.NativeProbe, "request", return_value=response) as send):
+                handler.do_POST()
+            judge.assert_called_once_with([item], {}, {})
+            expected = {**screen, **decision} if source.strip() else screen
+            handler.reply.assert_called_once_with(200, {"results": [expected]})
+            if source.strip():
+                ask.assert_called_once()
+                send.assert_called_once_with("--completion-probe", "page-verify-answers", {
+                    "kind": "code-combined", "answer": answer, "ids": ["a"], "screens": [["pass", "visible"]]})
+            else:
+                ask.assert_not_called()
+                send.assert_not_called()
+
     def setUp(self):
         self.items = [
             {"id": key, "claim": key, "phase": "any", "evidence": ["code"]}
