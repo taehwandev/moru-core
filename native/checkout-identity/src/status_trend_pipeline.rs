@@ -36,25 +36,40 @@ fn database_rows(dataset: &str, path: &Path, ids: HashSet<&str>) -> Option<Vec<V
     Some(std::mem::take(result.get_mut("rows")?.as_array_mut()?))
 }
 
+fn keyed_row(row: Value, width: usize) -> Option<(String, Vec<Value>)> {
+    let Value::Array(mut fields) = row else {
+        return None;
+    };
+    if fields.len() != width || fields.is_empty() {
+        return None;
+    }
+    let Value::String(id) = fields.remove(0) else {
+        return None;
+    };
+    Some((id, fields))
+}
+
+fn strip_model(model: &mut Value) -> Option<()> {
+    let raw = model.as_str()?;
+    let stripped = Text::py_strip(raw);
+    if stripped.len() != raw.len() {
+        *model = Value::String(stripped.to_owned());
+    }
+    Some(())
+}
+
 fn codex_threads(rows: Vec<Value>) -> Option<Map<String, Value>> {
     let mut threads = Map::new();
     for row in rows {
-        let [id, model, effort] = row.as_array()?.as_slice() else {
-            return None;
-        };
-        let model = Text::py_strip(model.as_str()?);
-        let effort = DiscoveryFs::lower(Text::py_strip(effort.as_str()?))?;
-        threads.insert(
-            id.as_str()?.to_owned(),
-            json!([
-                model,
-                if effort.is_empty() {
-                    "unknown"
-                } else {
-                    &effort
-                }
-            ]),
-        );
+        let (id, mut fields) = keyed_row(row, 3)?;
+        strip_model(&mut fields[0])?;
+        let effort = DiscoveryFs::lower(Text::py_strip(fields[1].as_str()?))?;
+        fields[1] = Value::String(if effort.is_empty() {
+            "unknown".into()
+        } else {
+            effort
+        });
+        threads.insert(id, Value::Array(fields));
     }
     Some(threads)
 }
@@ -62,20 +77,10 @@ fn codex_threads(rows: Vec<Value>) -> Option<Map<String, Value>> {
 fn spill_events(rows: Vec<Value>) -> Option<HashMap<String, Vec<Value>>> {
     let mut events = HashMap::<String, Vec<Value>>::new();
     for row in rows {
-        let [id, stamp, model, weighted, total, reasoning] = row.as_array()?.as_slice() else {
-            return None;
-        };
-        if !stamp.as_str()?.is_empty() {
-            events
-                .entry(id.as_str()?.to_owned())
-                .or_default()
-                .push(json!([
-                    stamp,
-                    Text::py_strip(model.as_str()?),
-                    weighted,
-                    total,
-                    reasoning
-                ]));
+        let (id, mut fields) = keyed_row(row, 6)?;
+        if !fields[0].as_str()?.is_empty() {
+            strip_model(&mut fields[1])?;
+            events.entry(id).or_default().push(Value::Array(fields));
         }
     }
     for session in events.values_mut() {
@@ -136,4 +141,37 @@ pub(crate) fn report(
     let mut request = json!({"month": month, "project_count": projects.len()});
     request["runs"] = Value::Array(rows);
     StatusTrends::report(&request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_fields_and_preserves_simultaneous_event_order() {
+        let threads = codex_threads(vec![
+            json!(["s", " model ", " HIGH "]),
+            json!(["t", "m", " "]),
+        ])
+        .unwrap();
+        assert_eq!(threads["s"], json!(["model", "high"]));
+        assert_eq!(threads["t"], json!(["m", "unknown"]));
+        let events = spill_events(vec![
+            json!(["s", "b", " x ", 1.5, 3, 1]),
+            json!(["s", "", "skip", 0, 0, 0]),
+            json!(["s", "a", "first", 1, 2, 0]),
+            json!(["s", "b", "y", 2, 4, 0]),
+        ])
+        .unwrap();
+        assert_eq!(
+            events["s"],
+            vec![
+                json!(["a", "first", 1, 2, 0]),
+                json!(["b", "x", 1.5, 3, 1]),
+                json!(["b", "y", 2, 4, 0])
+            ]
+        );
+        assert!(codex_threads(vec![json!(["s", "m"])]).is_none());
+        assert!(spill_events(vec![json!([false, "a", "x", 1, 2, 0])]).is_none());
+    }
 }

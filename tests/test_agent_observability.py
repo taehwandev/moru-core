@@ -21,6 +21,18 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_normalized_database_rows_keep_event_ties_and_skip_empty_stamps(self):
+        from agent_observability import _load_codex_threads, _load_spill_events
+
+        threads = [["s", " model ", " HIGH "], ["t", "m", " "]]
+        events = [["s", "b", " x ", 1.5, 3, 1], ["s", "", "skip", 0, 0, 0],
+                  ["s", "a", "first", 1, 2, 0], ["s", "b", "y", 2, 4, 0]]
+        with patch("agent_observability._native_trend_db_rows", side_effect=[threads, events]):
+            self.assertEqual({"s": ("model", "high"), "t": ("m", "unknown")},
+                             _load_codex_threads(Path(__file__), {"s", "t"}))
+            self.assertEqual([("a", "first", 1, 2, 0), ("b", "x", 1.5, 3, 1), ("b", "y", 2, 4, 0)],
+                             _load_spill_events(Path(__file__), {"s"})["s"])
+
     def test_projected_run_rows_are_accepted_only_as_a_complete_batch(self):
         from agent_observability import _trend_run_sources
 
