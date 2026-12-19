@@ -21,6 +21,18 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_missing_events_keep_thread_model_without_inventing_usage(self):
+        from agent_observability import _bind_run_metrics_reference
+
+        row = {"started_at": "2026-10-01", "runtime": "codex", "session_id": "s",
+               "spill_run_id": "k", "stamped_model": "", "stamped_effort": ""}
+        with patch.object(NativeProbe, "available", return_value=False):
+            result = _bind_run_metrics_reference([row], {}, {"s": ("thread", "high")}, month="")
+        self.assertEqual("thread", result[0]["model"])
+        self.assertEqual("high", result[0]["reasoning_effort"])
+        self.assertEqual(0, result[0]["turns"])
+        self.assertEqual(0, result[0]["weighted_tokens"])
+
     def test_session_windows_exclude_equal_starts_and_settlement(self):
         from agent_observability import _trend_window_reference
 

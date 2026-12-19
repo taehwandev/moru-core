@@ -118,10 +118,9 @@ pub(crate) fn report(
         run["session_bound"] =
             json!(!run["runtime"].as_str()?.is_empty() && !run["session_id"].as_str()?.is_empty());
     }
-    let mut bound = TrendBinding::bind(&json!({
-        "runs": runs, "month": month, "codex_threads": threads, "spill_events": events
-    }))?;
-    let rows = bound.get_mut("runs")?.as_array_mut()?;
+    let mut rows = TrendBinding::rows(&runs, month, &threads, |id| {
+        Some(events.get(id).map(Vec::as_slice).unwrap_or_default())
+    })?;
     for row in rows.iter_mut() {
         let fields = row.as_object_mut()?;
         for key in [
@@ -134,5 +133,7 @@ pub(crate) fn report(
             fields.remove(key);
         }
     }
-    StatusTrends::report(&json!({"runs": rows, "month": month, "project_count": projects.len()}))
+    let mut request = json!({"month": month, "project_count": projects.len()});
+    request["runs"] = Value::Array(rows);
+    StatusTrends::report(&request)
 }

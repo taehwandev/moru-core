@@ -70,10 +70,30 @@ impl TrendBinding {
         let month = request.get("month")?.as_str()?;
         let events = request.get("spill_events")?.as_object()?;
         let threads = request.get("codex_threads")?.as_object()?;
+        let rows = Self::rows(
+            request.get("runs")?.as_array()?,
+            month,
+            threads,
+            |id| match events.get(id) {
+                Some(value) => Some(value.as_array()?.as_slice()),
+                None => Some(&[]),
+            },
+        )?;
+        let mut response = json!({});
+        response["runs"] = Value::Array(rows);
+        Some(response)
+    }
+
+    pub(super) fn rows<'a>(
+        source: &[Value],
+        month: &str,
+        threads: &Map<String, Value>,
+        events: impl Fn(&str) -> Option<&'a [Value]>,
+    ) -> Option<Vec<Value>> {
         let mut indices = HashMap::new();
         let mut sessions: Vec<Vec<Run>> = Vec::new();
         let mut unbound = Vec::new();
-        for value in request.get("runs")?.as_array()? {
+        for value in source {
             let run = Run::read(value)?;
             if run.runtime.is_empty() || run.session.is_empty() {
                 unbound.push(run);
@@ -100,10 +120,7 @@ impl TrendBinding {
                     (model.as_str()?, effort.as_str()?)
                 }
             };
-            let selected = match events.get(first.spill) {
-                Some(value) => value.as_array()?.as_slice(),
-                None => &[],
-            };
+            let selected = events(first.spill)?;
             let windows = TrendWindows::bind_session(
                 runs.iter().map(|r| (r.start, r.settled)),
                 selected,
@@ -143,6 +160,25 @@ impl TrendBinding {
             };
             bound.push(run.output(model, effort, metrics, !month.is_empty())?);
         }
-        Some(json!({"runs": bound}))
+        Some(bound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absent_events_keep_the_thread_model_and_malformed_events_decline() {
+        let mut request = json!({
+            "runs": [{"started_at": "2026-10-01", "runtime": "codex", "session_id": "s",
+                "spill_run_id": "k", "stamped_model": "", "stamped_effort": ""}],
+            "month": "", "codex_threads": {"s": ["thread", "high"]}, "spill_events": {}
+        });
+        let result = TrendBinding::bind(&request).unwrap();
+        assert_eq!(result["runs"][0]["model"], "thread");
+        assert_eq!(result["runs"][0]["turns"], 0);
+        request["spill_events"]["k"] = json!(false);
+        assert!(TrendBinding::bind(&request).is_none());
     }
 }
