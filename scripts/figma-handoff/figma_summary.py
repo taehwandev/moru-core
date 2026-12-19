@@ -41,8 +41,7 @@ def build_summary(
     screens = _screen_rows(node_documents, dimensions, image_paths)
 
     parsed_variables = parse_variables(variables)
-    layout_nodes = LayoutAnalysis.summarize_layout_nodes(list(node_documents.values()))
-    implementation_inventory = LayoutAnalysis.build_implementation_inventory(layout_nodes)
+    layout_nodes, implementation_inventory = LayoutAnalysis.layout_inventory(list(node_documents.values()))
     rendered_node_ids = set(implementation_inventory["renderedNodeIds"])
     implementation_nodes = _visible_nodes(all_nodes, rendered_node_ids)
     interactions = _interaction_destinations(summarize_flow_interactions(implementation_nodes), node_names)

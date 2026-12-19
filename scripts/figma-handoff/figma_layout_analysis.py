@@ -71,6 +71,27 @@ def _summarize_layout_nodes(documents: list[dict[str, Any]]) -> list[dict[str, A
     return _summarize_layout_nodes_reference(documents)
 
 
+def _layout_inventory(documents: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    receipt = _probe("figma-layout-nodes", {"documents": documents}, __file__) if documents else None
+    if (type(receipt) is dict and set(receipt) == {"layout_nodes_json", "inventory_json"}
+            and all(type(value) is str for value in receipt.values())):
+        try:
+            rows = json.loads(receipt["layout_nodes_json"])
+            inventory = json.loads(receipt["inventory_json"])
+        except (ValueError, RecursionError):
+            pass
+        else:
+            if (type(rows) is list and all(type(row) is dict for row in rows)
+                    and type(inventory) is dict and set(inventory) == {"renderedNodeIds", "excludedNodes"}
+                    and type(inventory["renderedNodeIds"]) is list and type(inventory["excludedNodes"]) is list
+                    and all(type(key) is str for key in inventory["renderedNodeIds"])
+                    and all(type(row) is dict for row in inventory["excludedNodes"])
+                    and len(rows) == len(inventory["renderedNodeIds"]) + len(inventory["excludedNodes"])):
+                return rows, inventory
+    rows = _summarize_layout_nodes(documents)
+    return rows, VisibilityAnalysis.build_inventory(rows)
+
+
 def _summarize_layout_nodes_reference(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Flatten layout trees once even when fetched roots overlap."""
     result: list[dict[str, Any]] = []
@@ -258,5 +279,6 @@ class LayoutAnalysis:
 
     build_implementation_inventory = staticmethod(VisibilityAnalysis.build_inventory)
     summarize_layout_metrics = staticmethod(_summarize_layout_metrics)
+    layout_inventory = staticmethod(_layout_inventory)
     summarize_layout_nodes = staticmethod(_summarize_layout_nodes)
     summarize_text_runs = staticmethod(_summarize_text_runs)

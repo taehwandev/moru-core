@@ -237,9 +237,22 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         by_id: HashMap::new(),
         budget: 2 * 1024 * 1024,
     };
-    for document in input.as_array()? {
+    let combined = input.is_object();
+    let documents = if combined {
+        &input["documents"]
+    } else {
+        &input
+    };
+    for document in documents.as_array()? {
         layout.walk(document, None, 0, &mut Vec::new())?;
     }
     let rows = Value::Array(layout.rows.into_iter().map(Value::Object).collect());
-    Some(serde_json::json!({"layout_nodes_json":PythonJson::render(&rows,false,false)?}))
+    let encoded = PythonJson::render(&rows, false, false)?;
+    let mut response = if combined {
+        super::visibility_inventory::build(&encoded)?
+    } else {
+        serde_json::json!({})
+    };
+    response["layout_nodes_json"] = encoded.into();
+    Some(response)
 }
