@@ -280,9 +280,17 @@ def _floor_payload(items: list[dict], evidence: dict, steps: list, errors: list,
     }
 
 
+def _round_roles(items):
+    # Every custom check gets the same basic or skipped verdict. Keep its
+    # actual identity and metadata local when the list exceeds one batch.
+    special = {"loads-clean", "no-console-errors", "action-responds", "input-reaches-controls"}
+    return {item["id"]: item["id"] if len(items) <= 128 or item["id"] in special else "other"
+            for item in items}
+
+
 def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
     """Resolve the no-judge checks in one batch, retaining the individual probes on decline."""
-    if type(items) is not list or not 0 < len(items) <= 128 or not NativeProbe.available():
+    if type(items) is not list or not 0 < len(items) <= 4096 or not NativeProbe.available():
         return None
     steps, errors = evidence.get("steps", []), evidence.get("consoleErrors", [])
     error = evidence.get("observerError")
@@ -292,7 +300,8 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
         return None
     # Claims and checklist metadata stay local. Reattach them only to a complete, ordered result.
     last = {item["id"]: item for item in items}
-    keys = [{"id": key} for key in last]
+    roles = _round_roles(items)
+    keys = [{"id": key} for key in dict.fromkeys(roles.values())]
     blockers = invisible_blockers(evidence)
     probed = bool(evidence.get("inputProbes"))
     if error:
@@ -319,6 +328,18 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
             return None
         payload.update(observer_error=error, probed=probed)
         rows = native_rows("page-verify-basic-round", payload)
+        failures = _floor_failure_ids(payload, steps, errors, blockers)
+        if failures is None:
+            return None
+        for row in rows or []:
+            key = row.get("id")
+            if type(key) is not str:
+                return None
+            unknown = ((key == "action-responds" and not payload["has_primary_action"])
+                       or (key == "input-reaches-controls" and not probed))
+            basis = "contradicted" if key in failures else "unverified" if unknown else None
+            if row.get("basis") != basis or (row.get("verdict") == "pass") != (basis is None):
+                return None
     if rows and len(rows) == len(keys) and all(
         row.get("id") == item["id"] and type(row.get("reason")) is str
         and ((row.get("verdict") == "pass" and len(row) == 3)
@@ -328,12 +349,12 @@ def native_basic_round(items: list[dict], evidence: dict) -> list[dict] | None:
         by_id = {row["id"]: row for row in rows}
         restored = []
         for item in items:
-            row = by_id[item["id"]]
+            row = by_id[roles[item["id"]]]
             # Only a floor failure replaces the item in basic_results. Observer
             # errors bypass those failures even if input settlement later fails.
             failed = not error and row.get("basis") == "contradicted"
             original = last[item["id"]] if failed else item
-            restored.append({**original, **row})
+            restored.append({**original, **row, "id": item["id"]})
         return restored
     return None
 

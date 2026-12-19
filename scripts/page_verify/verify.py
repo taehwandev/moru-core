@@ -39,7 +39,7 @@ from verify_checklist import GENERIC_ITEMS, DERIVE_PROMPT, derive_checklist, ens
 from verify_evidence import (  # noqa: E402,F401
     _floor_failure_ids, _floor_payload, _floor_reference, can_observe, find_dist, floor_results, invisible_blockers, native_basic_round, native_flags, native_projection,
     native_finalized, native_rows, native_verdict_fields, observe, observe_mobile, observe_with_mobile,
-    project_fingerprint, settle_input_items)
+    project_fingerprint, settle_input_items, _round_roles)
 from verify_judging import (  # noqa: E402,F401
     CODE_JUDGE_PROMPT, collect_source, combine, judge, judge_code, judge_loaded, load_images, select_steps,
     timeline_text, _judge_code_into)
@@ -356,13 +356,14 @@ def _valid_skipped_rows(items, rows, failing, probed):
 def _judged_floor(items, evidence):
     """Return the settled skipped round, or no rows when judging should continue."""
     steps, errors = evidence.get("steps", []), evidence.get("consoleErrors", [])
-    if (0 < len(items) <= 128 and type(steps) is list and len(steps) <= 4096
+    if (0 < len(items) <= 4096 and type(steps) is list and len(steps) <= 4096
             and type(errors) is list and NativeProbe.available()):
         blockers = invisible_blockers(evidence)
         if not all(type(item) is dict and type(item.get("id")) is str and "basis" not in item for item in items):
             failing = _floor_reference(items, evidence, steps, errors, blockers)
             return _skipped_round(items, failing, evidence) if failing else []
-        keys = [{"id": key} for key in dict.fromkeys(item["id"] for item in items)]
+        roles = _round_roles(items)
+        keys = [{"id": key} for key in dict.fromkeys(roles.values())]
         payload = _floor_payload(keys, evidence, steps, errors, blockers)
         failures = _floor_failure_ids(payload, steps, errors, blockers)
         rows = native_rows("page-verify-output", {
@@ -377,7 +378,8 @@ def _judged_floor(items, evidence):
             # their own claims, including controls settled by pointer probes.
             decisions = {row["id"]: row for row in rows}
             last = {row["id"]: row for row in failing}
-            return [{**last.get(item["id"], item), **decisions[item["id"]]} for item in items]
+            return [{**last.get(item["id"], item), **decisions[roles[item["id"]]], "id": item["id"]}
+                    for item in items]
         failing = _floor_reference(items, evidence, steps, errors, blockers)
     else:
         failing = floor_results(items, evidence)

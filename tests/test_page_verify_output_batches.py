@@ -120,6 +120,27 @@ class PageOutputBatchTests(unittest.TestCase):
                     probe.return_value = {"rows": bad}
                     self.assertIsNone(verify.native_basic_round(items, evidence))
 
+    def test_large_floor_roles_keep_individual_claims_and_last_failure_metadata(self):
+        items = [{"id": "loads-clean", "claim": "first"}, {"id": "other", "claim": "literal"}]
+        items.extend(dict(id=f"private-{i}", claim=i) for i in range(4093))
+        items.append({"id": "loads-clean", "claim": "last"})
+        evidence = {"steps": [{"label": "start"}], "consoleErrors": ["broken"]}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            failures = verify.floor_results(items, evidence)
+            basic = verify.finalize(verify.basic_results(items, evidence, failures), evidence)
+            skipped = verify._judged_floor(items, evidence)
+        for check, expected in ((verify.native_basic_round, basic), (verify._judged_floor, skipped)):
+            rows = [{k: v for k, v in row.items() if k != "claim"} for row in expected[:2]]
+            with patch.object(verify.NativeProbe, "request", return_value={"rows": rows}) as send:
+                self.assertEqual(check(items, evidence), expected)
+                send.assert_called_once()
+                self.assertNotIn("private-", str(send.call_args))
+                self.assertEqual(expected[0]["claim"], "last")
+                self.assertEqual(expected[-2]["claim"], 4092)
+        with patch.object(verify.NativeProbe, "request", return_value={"rows": [
+                dict(id=k, verdict="pass", reason="clear") for k in ("loads-clean", "other")]}):
+            self.assertIsNone(verify.native_basic_round(items, evidence))
+
     def test_observer_failure_rejects_pointer_success_without_probes(self):
         item = {"id": "input-reaches-controls"}
         success = {**item, "verdict": "pass", "reason": "clear"}
