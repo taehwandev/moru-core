@@ -15,9 +15,26 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     // Python limits Unicode code points. Transport has its own byte budget.
     if (answer.len() > 65_536 && answer.chars().nth(65_536).is_some())
         || ids.is_empty()
-        || ids.len() > 128
+        || ids.len() > 1024
     {
         return None;
+    }
+    // Large answer sets cannot fan out one long citation across repeated IDs.
+    // Combined verdicts still need a separate screen reason per occurrence.
+    if ids.len() > 128 {
+        let mut seen = HashSet::new();
+        if !matches!(
+            payload.get("kind")?.as_str()?,
+            "screen" | "screen-error" | "code"
+        ) || !ids
+            .iter()
+            .all(|id| id.as_str().is_some_and(|key| seen.insert(key)))
+            || payload
+                .get("observer_error")
+                .is_some_and(|v| !v.is_null() && v != "")
+        {
+            return None;
+        }
     }
     // As in parse_array, consume the first '[' through the last ']' even inside prose.
     let block = answer.get(answer.find('[')?..=answer.rfind(']')?)?;
@@ -429,6 +446,23 @@ mod tests {
             input["answer"] = json!(bad.to_string());
             assert!(probe(&input).is_none());
         }
+    }
+
+    #[test]
+    fn large_unique_answer_sets_ground_only_the_last_reply() {
+        let ids: Vec<_> = (0..1024).map(|i| i.to_string()).collect();
+        let answer = json!([{"id":"0","verdict":"pass"},
+            {"id":"0","verdict":"fail","evidence":"file.js:4"},
+            {"id":"1023","verdict":"fail","evidence":"none"}]);
+        let mut request = json!({"kind":"code","ids":ids,"answer":answer.to_string()});
+        let result = probe(&request).unwrap();
+        assert_eq!(result["rows"][0]["verdict"], "fail");
+        assert_eq!(result["rows"][1023]["verdict"], "unobserved");
+        request["ids"][1] = json!("0");
+        assert!(probe(&request).is_none());
+        request["ids"][1] = json!("1");
+        request["ids"].as_array_mut().unwrap().push(json!("1024"));
+        assert!(probe(&request).is_none());
     }
 
     #[test]

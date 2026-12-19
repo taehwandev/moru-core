@@ -302,12 +302,21 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
 
 
 def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[dict] | None:
-    if (type(answer) is not str or len(answer) > 65_536 or not 0 < len(items) <= 128
+    if (type(answer) is not str or len(answer) > 65_536 or not 0 < len(items) <= 4096
             or not NativeProbe.available()):
         return None
     ids = [item["id"] for item in items]
     if not all(type(key) is str for key in ids):
         return None
+    order = None
+    if len(ids) > 128:
+        if kind not in ("screen", "code"):
+            return None
+        # The last answer for each ID applies to all copies of that item.
+        order = ids
+        ids = list(dict.fromkeys(order))
+        if len(ids) > 1024:
+            return None
     if kind == "screen" and context.get("observer_error"):
         error = context["observer_error"]
         if type(error) is not str or not all(type(label) is str for label in context["labels"]):
@@ -317,7 +326,7 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
                 or any(row != {"id": key, "verdict": "unobserved"} for row, key in zip(rows, ids))):
             return None
         reason = f"observer failed: {error}"
-        return [{**row, "reason": reason} for row in rows]
+        return [{"id": key, "verdict": "unobserved", "reason": reason} for key in order or ids]
     rows = native_rows("page-verify-answers", {"kind": kind, "answer": answer, "ids": ids, **context})
     if rows is None or len(rows) != len(ids):
         return None
@@ -334,6 +343,9 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
                 return None
         elif len(row["reason"]) > 400:
             return None
+    if order is not None:
+        by_id = dict(zip(ids, rows))
+        return [by_id[key] for key in order]
     return rows
 
 

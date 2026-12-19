@@ -51,6 +51,33 @@ class AnswerBatchTests(unittest.TestCase):
         self.rows = [{"id": "a", "verdict": "pass", "reason": "visible"},
                      {"id": "b", "verdict": "unobserved", "reason": "not shown"}]
 
+    def test_large_answer_sets_restore_repeated_claims_and_fall_back_on_incomplete_coverage(self):
+        items = [dict(self.items[0], id=str(i), claim=f"private-{i}") for i in range(129)]
+        items.append(dict(items[0], claim="last"))
+        answer = json.dumps([{"id": "0", "verdict": "pass", "reason": "yes"}])
+        for kind in ("screen", "code"):
+            def run():
+                ask = Mock(return_value=answer)
+                if kind == "screen":
+                    result = verify_judging.judge_loaded(items, {}, {}, ask=ask)
+                else:
+                    result = verify.judge_code(items, "local", ask=ask)
+                ask.assert_called_once()
+                return result
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = run()
+            if kind == "screen":
+                rows = [{k: row[k] for k in ("id", "verdict", "reason")} for row in expected[:-1]]
+            else:
+                rows = [dict(id=k, **v) for k, v in expected.items()]
+            for projected in (rows, rows[:-1], rows[::-1]):
+                with patch.object(verify.NativeProbe, "request", return_value={"rows": projected}) as send:
+                    self.assertEqual(run(), expected)
+                    send.assert_called_once()
+                    payload = send.call_args.args[-1]
+                    self.assertEqual(payload["ids"], [str(i) for i in range(129)])
+                    self.assertNotIn("private", str(payload))
+
     def test_local_judge_combines_only_code_items_and_keeps_metadata(self):
         items = [self.items[0], {"id": "image", "claim": "private", "evidence": ["screenshots"]}, self.items[1]]
         screens = [{**items[0], **self.rows[0], "extra": ["local"]},
