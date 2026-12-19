@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Iterable
 
 __all__ = ["render_markdown"]
@@ -332,7 +333,40 @@ def _markdown_layout_reference(summary: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _standalone_sections(summary):
+    if type(summary) is not dict or not Path(__file__).with_name("figma_summary_validate.py").is_file():
+        return {}
+    from figma_summary_validate import _probe
+
+    if _probe is None:
+        return {}
+    receipt = _probe("figma-bundle-prepare", {"summary": summary, "markdown_only": True}, __file__)
+    headers = {
+        "overview": ["# Figma Handoff"],
+        "tokens": ["", "## Design Tokens — Color Styles"],
+        "candidates": ["", "## Components (usage order — rendered implementation work list)"],
+        "layout": ["", "## Layout Metric Candidates"],
+    }
+    if type(receipt) is not dict or set(receipt) - {"markdown_" + name for name in headers}:
+        return {}
+    result = {}
+    for name, header in headers.items():
+        lines = receipt.get("markdown_" + name)
+        if type(lines) is list and all(type(line) is str for line in lines) and lines[:len(header)] == header:
+            result[name] = lines
+    return result
+
+
 def render_markdown(
+    summary: dict[str, Any], *, overview: list[str] | None = None, tokens: list[str] | None = None,
+    candidates: list[str] | None = None, layout: list[str] | None = None,
+) -> str:
+    if overview is tokens is candidates is layout is None:
+        return _render_sections(summary, **_standalone_sections(summary))
+    return _render_sections(summary, overview=overview, tokens=tokens, candidates=candidates, layout=layout)
+
+
+def _render_sections(
     summary: dict[str, Any], *, overview: list[str] | None = None, tokens: list[str] | None = None,
     candidates: list[str] | None = None, layout: list[str] | None = None,
 ) -> str:

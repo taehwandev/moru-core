@@ -236,6 +236,22 @@ class FigmaHandoffRegressionTests(unittest.TestCase):
 
         self.assertEqual(summary["colors"][0]["boundVariableNames"], ["Colors/Primary"])
         self.assertEqual(summary["gradients"][0]["type"], "GRADIENT_LINEAR")
+        from unittest.mock import patch
+        from figma_markdown import _render_sections
+
+        reference = _render_sections(summary)
+        receipt = {"markdown_overview": ["# Figma Handoff", "section marker"], "markdown_layout": [42]}
+        with patch("figma_summary_validate._probe", return_value=receipt) as probe:
+            partial = render_markdown(summary)
+            self.assertIn("section marker", partial)
+            self.assertIn("## Layout Metric Candidates", partial)
+            probe.assert_called_once()
+            self.assertTrue(probe.call_args.args[1]["markdown_only"])
+            self.assertNotIn("section marker", render_markdown(summary, overview=["manual"]))
+            probe.assert_called_once()
+        for malformed in (None, {"markdown_layout": ["wrong"]}, {**receipt, "unexpected": []}):
+            with patch("figma_summary_validate._probe", return_value=malformed):
+                self.assertEqual(render_markdown(summary), reference)
         markdown = render_markdown(summary)
         self.assertIn("## Gradient Candidates", markdown)
         self.assertIn("Colors/Primary", markdown)

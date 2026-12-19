@@ -100,11 +100,34 @@ fn project(input: &PythonValue) -> Option<Value> {
     }}))
 }
 
+fn markdown_sections(receipt: &mut Value, summary: &PythonValue, warnings: &[String]) {
+    if let Some(lines) = markdown_overview::render(summary) {
+        receipt["markdown_overview"] = json!(lines);
+    }
+    for (key, lines) in markdown_tokens::render(summary, warnings) {
+        if let Some(lines) = lines {
+            receipt[key] = json!(lines);
+        }
+    }
+}
+
 pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
     if text.len() > 1024 * 1024 {
         return None;
     }
     let input = PythonJson::parse(text)?;
+    if validate_summary && matches!(input.get("markdown_only"), Some(PythonValue::Bool(true))) {
+        let summary = input.get("summary")?;
+        let warnings = summary
+            .get("warnings")?
+            .as_array()?
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        let mut receipt = json!({});
+        markdown_sections(&mut receipt, summary, &warnings);
+        return Some(receipt);
+    }
     let mut receipt = project(&input)?;
     if !validate_summary {
         return Some(receipt);
@@ -129,14 +152,7 @@ pub(super) fn prepare(text: &str, validate_summary: bool) -> Option<Value> {
             false
         )?);
         receipt["manifest_json"] = json!(PythonJson::render(&manifest, true, false)?);
-        if let Some(lines) = markdown_overview::render(input.get("summary")?) {
-            receipt["markdown_overview"] = json!(lines);
-        }
-        for (key, lines) in markdown_tokens::render(input.get("summary")?, &warnings) {
-            if let Some(lines) = lines {
-                receipt[key] = json!(lines);
-            }
-        }
+        markdown_sections(&mut receipt, input.get("summary")?, &warnings);
     }
     receipt
         .as_object_mut()?

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from figma_manifest import _probe_manifest, build_manifest
-from figma_markdown import render_markdown
+from figma_markdown import _render_sections
 from figma_util import write_json
 from figma_summary_validate import validate_summary
 
@@ -53,7 +53,7 @@ class FigmaBundleOutput:
             write_json(summary_dir / "design-summary.json", summary)
         sections = {name: prepared[f"markdown_{name}"] for name in ("overview", "tokens", "candidates", "layout")
                     if prepared is not None and f"markdown_{name}" in prepared}
-        markdown = render_markdown(summary, **sections)
+        markdown = _render_sections(summary, **sections)
         (summary_dir / "design-handoff.md").write_text(markdown, encoding="utf-8")
         if native_json:
             (self.root / "manifest.json").write_text(prepared["manifest_json"], encoding="utf-8")
