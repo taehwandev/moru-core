@@ -131,12 +131,12 @@ impl OverheadAggregate {
                 "lifecycle_share_of_tool_calls_pct".into(),
                 Self::share(
                     Self::total(rows, "lifecycle_total")?,
-                    Self::total(rows, "tool_calls")?,
+                    i128::from(Self::total(rows, "tool_calls")?),
                 )?,
             );
             result.insert(
                 "guidance_read_share_of_reads_pct".into(),
-                Self::share(Self::total(rows, "guidance_reads")?, reads)?,
+                Self::share(Self::total(rows, "guidance_reads")?, i128::from(reads))?,
             );
             result.insert(
                 "injected_tokens_vs_new_input_pct".into(),
@@ -201,15 +201,7 @@ impl OverheadAggregate {
         let denominator = rows.iter().try_fold(0i128, |sum, row| {
             Some(sum + Self::token(&row["tok_input"])? + Self::token(&row["tok_cache_create"])?)
         })?;
-        if let Ok(denominator) = i64::try_from(denominator) {
-            if let Some(share) = Self::share(numerator, denominator) {
-                return Some(share);
-            }
-        }
-        OverheadStats::rounded(Self::integer_ratio(
-            i128::from(numerator) * 100,
-            if denominator == 0 { 1 } else { denominator },
-        ))
+        Self::share(numerator, denominator)
     }
     /// Exact integer ratio for report inputs. The denominator must be nonzero.
     pub(super) fn integer_ratio(numerator: i128, denominator: i128) -> f64 {
@@ -259,18 +251,18 @@ impl OverheadAggregate {
             sum.checked_add(OverheadStats::integer(row.get(field)?)?)
         })
     }
-    fn share(numerator: i64, denominator: i64) -> Option<Value> {
-        let numerator = numerator.checked_mul(100)?;
-        if numerator.unsigned_abs() > (1u64 << 53) || denominator.unsigned_abs() > (1u64 << 53) {
-            return None;
-        }
+    fn share(numerator: i64, denominator: i128) -> Option<Value> {
+        let numerator = i128::from(numerator) * 100;
+        let denominator = if denominator == 0 { 1 } else { denominator };
+        // Python divides the scaled integers before converting the result to
+        // binary64. Only cast both operands when neither loses precision.
+        let exact = 1u128 << 53;
         OverheadStats::rounded(
-            numerator as f64
-                / if denominator == 0 {
-                    1.0
-                } else {
-                    denominator as f64
-                },
+            if numerator.unsigned_abs() <= exact && denominator.unsigned_abs() <= exact {
+                numerator as f64 / denominator as f64
+            } else {
+                Self::integer_ratio(numerator, denominator)
+            },
         )
     }
     fn update<'a>(counter: &mut Counts<'a>, value: &'a Value) -> Option<()> {
@@ -336,6 +328,20 @@ mod tests {
         let invalid =
             PythonJson::parse(r#"{"sessions":[{"moru_core":1}],"hook_latency":{}}"#).unwrap();
         assert!(OverheadAggregate::analyze(&invalid).is_none());
+    }
+
+    #[test]
+    fn wide_report_shares_round_after_integer_division() {
+        for (n, d, expected) in [
+            (382355608363755, 9007199254740991, 4.24),
+            (63500754745924, 9007199254740993, 0.70),
+            (-382355608363755, 9007199254740991, -4.24),
+            (3, 0, 300.0),
+            (1, 8, 12.5),
+        ] {
+            let value = OverheadAggregate::share(n, d).unwrap();
+            assert_eq!(OverheadStats::float(&value), Some(expected));
+        }
     }
 
     #[test]

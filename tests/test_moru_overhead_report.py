@@ -255,6 +255,20 @@ class OverheadReportTests(unittest.TestCase):
         row["tool_calls"] = 1.5
         self.assertIsNone(NativeOverheadReport._rows([row], core=True))
 
+    def test_wide_report_shares_round_only_after_integer_division(self):
+        numerator, denominator = 382355608363755, 9007199254740991
+        self.assertEqual(4.25, round(float(100 * numerator) / denominator, 2))
+        row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
+        row.update(tok_input=0, lifecycle_total=numerator, tool_calls=denominator, guidance_reads=63500754745924,
+                   tools={"Read": 1 << 53}, lifecycle_calls={}, moru_core=True)
+        other = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
+        other.update(tok_input=0, tools={"Read": 1}, lifecycle_calls={}, moru_core=False)
+        with patch.object(NativeProbe, "request", return_value=None):
+            result = aggregate([row, other])
+            self.assertEqual(4.24, result["lifecycle_share_of_tool_calls_pct"])
+            self.assertEqual(0.70, result["guidance_read_share_of_reads_pct"])
+            self.assertEqual(300.0, aggregate([dict(other, lifecycle_total=3)])["lifecycle_share_of_tool_calls_pct"])
+
     def test_wide_token_aggregates_require_exact_integer_sums(self):
         wide = 2**53 + 1
         row = dict.fromkeys(NativeOverheadReport.NUMERIC, 0)
