@@ -202,6 +202,13 @@ class DocValidationTransportTests(unittest.TestCase):
                 {"missing_route": ["unknown"], "extra_route": [], "missing_action": []},
             )
 
+    def test_sparse_ledger_rejects_mismatched_lengths_and_bad_positions(self):
+        valid = workflow_validate._valid_ledger_report
+        self.assertTrue(valid({"length_mismatch": True, "issues": []}, 1, 2))
+        self.assertFalse(valid({"length_mismatch": True, "issues": [[0, 1]]}, 1, 2))
+        for issues in ([[1, 3], [0, 1]], [[0, 1], [0, 2]], [[False, 1]], [[0, 16]], [[2, 1]]):
+            self.assertFalse(valid({"length_mismatch": False, "issues": issues}, 2, 2))
+
     def test_route_contract_batch_preserves_gate_hook_and_ledger_diagnostics(self):
         original = workflow_validate.resolve_docs
 
@@ -234,7 +241,7 @@ class DocValidationTransportTests(unittest.TestCase):
         ):
             self.assertIn(message, expected)
 
-        for mode in ("accepted", "deferred", "malformed"):
+        for mode in ("accepted", "sparse", "deferred", "malformed"):
             with self.subTest(mode=mode):
                 calls = []
 
@@ -251,6 +258,10 @@ class DocValidationTransportTests(unittest.TestCase):
                         ledger = [0] * len(row["gates"])
                         if malformed:
                             ledger[-1] = 15
+                        if mode == "sparse":
+                            self.assertTrue(row["sparse_ledger"])
+                            ledger = {"length_mismatch": False, "issues": [
+                                [i, mask] for i, mask in enumerate(ledger) if mask]}
                         results.append({
                             "gates_match": not malformed,
                             "hooks": [not malformed, True, not malformed, True],

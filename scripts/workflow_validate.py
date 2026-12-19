@@ -196,17 +196,23 @@ def validate_route_contracts() -> list[str]:
         failures.extend(f"{command}: {message}" for message in policy["required"])
 
         ledger = route["gate_ledger"]
-        if len(ledger) != len(route["gates"]):
+        sparse = native["ledger"] if native is not None and isinstance(native["ledger"], dict) else None
+        if (sparse["length_mismatch"] if sparse else len(ledger) != len(route["gates"])):
             failures.append(f"{command}: gate_ledger length does not match gates")
             continue
 
-        for i, (gate, item) in enumerate(zip(route["gates"], ledger)):
-            mismatch = native["ledger"][i] if native is not None else (
-                (item["gate"] != gate)
-                | ((item["status"] != "not_started") << 1)
-                | ((item["signal"] != "") << 2)
-                | ((item["evidence"] != "") << 3)
-            )
+        if sparse:
+            issues = sparse["issues"]
+        elif native is not None:
+            issues = enumerate(native["ledger"])
+        else:
+            issues = ((i, (item["gate"] != gate)
+                       | ((item["status"] != "not_started") << 1)
+                       | ((item["signal"] != "") << 2)
+                       | ((item["evidence"] != "") << 3))
+                      for i, (gate, item) in enumerate(zip(route["gates"], ledger)))
+        for i, mismatch in issues:
+            gate, item = route["gates"][i], ledger[i]
             if mismatch & 1:
                 failures.append(f"{command}: ledger gate `{item['gate']}` does not match `{gate}`")
             if mismatch & 2:
@@ -217,6 +223,22 @@ def validate_route_contracts() -> list[str]:
                 failures.append(f"{command}: initial ledger evidence for `{gate}` must be empty")
 
     return failures + _route_budget_failures(docs, reading, budget)
+
+
+def _valid_ledger_report(report, gates, entries):
+    if type(report) is list:
+        return len(report) == min(gates, entries) and all(type(mask) is int and 0 <= mask <= 15 for mask in report)
+    if (type(report) is not dict or set(report) != {"length_mismatch", "issues"}
+            or report["length_mismatch"] is not (gates != entries)
+            or type(report["issues"]) is not list or (gates != entries and report["issues"])):
+        return False
+    previous = -1
+    for issue in report["issues"]:
+        if (type(issue) is not list or len(issue) != 2 or type(issue[0]) is not int
+                or not previous < issue[0] < gates or type(issue[1]) is not int or not 1 <= issue[1] <= 15):
+            return False
+        previous = issue[0]
+    return True
 
 
 def _route_policy_fallback(row, expected):
@@ -274,7 +296,7 @@ def _probe_route_contracts(routes, expected, reading):
             return {}, None
         expected_gates, expected_hooks, review_required = expected[command]
         rows.append({
-            "gates": gates, "expected_gates": expected_gates,
+            "gates": gates, "expected_gates": expected_gates, "sparse_ledger": True,
             "hooks": [[hook.get("hook"), hook.get("required")] for hook in hooks if isinstance(hook, dict)],
             "expected_hooks": expected_hooks, "review_required": review_required,
             "ledger": [[item.get(key) for key in ("gate", "status", "signal", "evidence")] for item in ledger],
@@ -304,9 +326,7 @@ def _probe_route_contracts(routes, expected, reading):
             or type(row["gates_match"]) is not bool
             or not isinstance(row["hooks"], list) or len(row["hooks"]) != 4
             or any(type(item) is not bool for item in row["hooks"])
-            or not isinstance(row["ledger"], list)
-            or len(row["ledger"]) != min(len(payload["gates"]), len(payload["ledger"]))
-            or any(type(item) is not int or not 0 <= item <= 15 for item in row["ledger"])
+            or not _valid_ledger_report(row["ledger"], len(payload["gates"]), len(payload["ledger"]))
         ):
             return {}, None
         groups = payload.get("retrospective", {}).get("prose")

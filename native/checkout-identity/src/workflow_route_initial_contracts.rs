@@ -24,6 +24,8 @@ struct Route {
     expected_hooks: Vec<String>,
     review_required: bool,
     ledger: Vec<(String, String, String, String)>,
+    #[serde(default)]
+    sparse_ledger: bool,
     retrospective: Option<Retrospective>,
 }
 
@@ -162,17 +164,20 @@ impl Route {
             .iter()
             .map(|hook| &hook.0)
             .eq(self.expected_hooks.iter());
-        let ledger: Vec<_> = self
-            .gates
-            .iter()
-            .zip(&self.ledger)
-            .map(|(gate, item)| {
-                u8::from(gate != &item.0)
-                    | (u8::from(item.1 != "not_started") << 1)
-                    | (u8::from(!item.2.is_empty()) << 2)
-                    | (u8::from(!item.3.is_empty()) << 3)
-            })
-            .collect();
+        let flags = self.gates.iter().zip(&self.ledger).map(|(gate, item)| {
+            u8::from(gate != &item.0)
+                | (u8::from(item.1 != "not_started") << 1)
+                | (u8::from(!item.2.is_empty()) << 2)
+                | (u8::from(!item.3.is_empty()) << 3)
+        });
+        let ledger = if !self.sparse_ledger {
+            json!(flags.collect::<Vec<_>>())
+        } else if self.gates.len() != self.ledger.len() {
+            json!({"length_mismatch": true, "issues": []})
+        } else {
+            let issues: Vec<_> = flags.enumerate().filter(|(_, mask)| *mask != 0).collect();
+            json!({"length_mismatch": false, "issues": issues})
+        };
         let mut result = json!({
             "gates_match": self.gates == self.expected_gates,
             "hooks": [hooks_match, required("start") == Some(true), required("finish") == Some(true),
@@ -340,6 +345,16 @@ mod tests {
             Some(json!({
                 "routes": [{"gates_match": false, "hooks": [false, true, false, true], "ledger": [15]}]
             }))
+        );
+        input["routes"][0]["sparse_ledger"] = json!(true);
+        assert_eq!(
+            validate(input.clone()).unwrap()["routes"][0]["ledger"],
+            json!({"length_mismatch": false, "issues": [[0, 15]]})
+        );
+        input["routes"][0]["ledger"] = json!([]);
+        assert_eq!(
+            validate(input.clone()).unwrap()["routes"][0]["ledger"],
+            json!({"length_mismatch": true, "issues": []})
         );
         input["routes"][0]["hooks"][0][1] = json!(0);
         assert!(validate(input).is_none());
