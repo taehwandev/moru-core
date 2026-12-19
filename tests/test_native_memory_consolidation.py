@@ -34,6 +34,22 @@ class ConsolidationReportGroupsTests(unittest.TestCase):
         return [{"id":name,"body":"one two","scope":"task","source":"Guide!",
                  "status":"active","review_on":"2099-01-01"} for name in ("b","a")]
 
+    def test_validated_groups_use_rust_order_without_resorting(self):
+        records = self.records()
+        records.append(dict(records[1], applies_when="second"))
+        expected = source._duplicate_groups_reference(records)
+        with patch("support.native_memory_consolidation.NativeProbe.available", return_value=True), \
+             patch("support.native_memory_consolidation.NativeProbe.request",
+                   return_value={"groups":[[1,2,0]]}) as probe:
+            with patch.object(source, "sorted", create=True, side_effect=AssertionError("resort")):
+                self.assertEqual(expected, source._duplicate_groups(records))
+            probe.return_value = {"groups":[[2,1,0]]}
+            self.assertEqual(expected, source._duplicate_groups(records))
+            probe.return_value = {"groups":[[1,2,0]]}
+            with patch.object(source, "_group", return_value="custom") as custom:
+                self.assertEqual(["custom"], source._duplicate_groups(records))
+                custom.assert_called_once()
+
     def test_complete_report_uses_one_request_for_dates_groups_and_relations(self):
         records = self.records()
         records[0].update(review_on="2026-11-16",replaces="a")

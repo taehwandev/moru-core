@@ -1002,3 +1002,16 @@ fn assembled_plan_moves_buckets_without_duplicating_report_rows() {
     packet["assemble"] = json!(false);
     assert!(MemoryConsolidation::evaluate("report-text-groups", &packet).is_none());
 }
+
+#[test]
+fn duplicate_member_order_is_stable_for_equal_ids() {
+    let input = payload(json!([
+        dup_row("b", "task", &["one", "two"]),
+        dup_row("a", "task", &["one", "two"]),
+        dup_row("a", "task", &["one", "two"]),
+    ]));
+    assert_eq!(
+        MemoryConsolidation::evaluate("duplicate-groups", &input),
+        Some(json!({"groups":[[1,2,0]]}))
+    );
+}

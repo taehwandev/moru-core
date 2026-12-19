@@ -60,12 +60,23 @@ def _entry(record: dict[str, Any], reason: str = "") -> dict[str, Any]:
 
 
 def _group(records: list[dict[str, Any]], reason: str) -> dict[str, Any]:
-    ordered = sorted(records, key=lambda item: item["id"])
+    return _ordered_group(sorted(records, key=lambda item: item["id"]), reason)
+
+
+def _ordered_group(ordered, reason):
     return {
         "ids": [record["id"] for record in ordered],
         "reason": reason,
         "records": [_entry(record) for record in ordered],
     }
+
+
+def _native_group(members, reason):
+    # Rust sorts by id, and the decoder checks stable ties before projection.
+    original, code, defaults = _REPORT_GROUP_CALLBACKS["_group"]
+    if _group is original and _group.__code__ is code and _group.__defaults__ is defaults:
+        return _ordered_group(members, reason)
+    return _group(members, reason)
 
 
 def _native_grouping_profile():
@@ -89,7 +100,7 @@ def _duplicate_groups(live: list[dict[str, Any]]) -> list[dict[str, Any]]:
         groups = NativeMemoryConsolidation.groups("duplicate-groups", live, _tokens, DUPLICATE_JACCARD)
     if groups is None:
         return _duplicate_groups_reference(live)
-    return [_group(members, _duplicate_reason()) for members in groups]
+    return [_native_group(members, _duplicate_reason()) for members in groups]
 
 
 def _duplicate_reason() -> str:
@@ -130,7 +141,7 @@ def _shared_source_groups(live: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if groups is None:
         return _shared_source_groups_reference(live)
     reason = "records cite the same source; open it and keep, merge or retire the ones that disagree"
-    return [_group(members, reason) for members in groups]
+    return [_native_group(members, reason) for members in groups]
 
 
 def _shared_source_groups_reference(live: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -166,8 +177,8 @@ def _report_groups(live):
 def _group_entries(groups):
     duplicates, shared = groups
     reason = "records cite the same source; open it and keep, merge or retire the ones that disagree"
-    return ([_group(members,_duplicate_reason()) for members in duplicates],
-            [_group(members,reason) for members in shared])
+    return ([_native_group(members,_duplicate_reason()) for members in duplicates],
+            [_native_group(members,reason) for members in shared])
 
 
 _REPORT_GROUP_CALLBACKS = {name:(globals()[name],globals()[name].__code__,globals()[name].__defaults__)
