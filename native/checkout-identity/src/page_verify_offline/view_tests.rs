@@ -18,6 +18,18 @@ fn capture(steps: Vec<Value>) -> Value {
 }
 
 #[test]
+fn timeline_positions_stay_separate_from_frame_positions() {
+    let mut input = capture(vec![step("initial"), step("later")]);
+    input["samples"] = json!([0, 0, 1, 0]);
+    let result = probe(VIEW, &input).unwrap();
+    assert_eq!(result["timeline"], json!([0, 2, 3]));
+    assert_eq!(result["indices"], json!([0, 1]));
+    assert_eq!(result["text"], "- initial (0s): \n- later (0s): ");
+    input["samples"][2] = json!(2);
+    assert!(probe(VIEW, &input).is_none());
+}
+
+#[test]
 fn short_capture_keeps_even_uncategorized_frames() {
     let input = capture(vec![step("initial"), step("t2s")]);
     let view = probe(VIEW, &input).unwrap();

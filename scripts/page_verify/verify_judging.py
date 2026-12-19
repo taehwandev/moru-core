@@ -187,22 +187,35 @@ def _view_samples(samples: list[dict]) -> list[dict] | None:
     return rows if compact is None else compact
 
 
+def _timeline_ids(samples):
+    if len(samples) <= 256 or not all(type(row) is dict and "t" in row and type(row.get("text")) is str
+                                     for row in samples):
+        return None
+    identities = {}
+    return [identities.setdefault(row["text"], len(identities)) for row in samples]
+
+
+def _selected_timeline(samples, ids, indices):
+    changes = [i for i, value in enumerate(ids) if not i or ids[i - 1] != value]
+    if (type(indices) is not list or not all(type(i) is int for i in indices)
+            or indices != spread(changes, 70)):
+        return None
+    return "\n".join(f"- {samples[i]['t']}s: {samples[i]['text'][:160]}" for i in indices)
+
+
 def timeline_text(evidence: dict) -> str:
     """The page's text samples, keeping only the ones where it changed (digits included), capped."""
 
     samples = evidence.get("timeline") or []
     if (type(samples) is list and 0 < len(samples) <= 4096 and NativeProbe.available()
             and all(type(sample) is dict and "t" in sample for sample in samples)):
-        if len(samples) > 256 and all(type(row.get("text")) is str for row in samples):
-            identities = {}
-            ids = [identities.setdefault(row["text"], len(identities)) for row in samples]
+        ids = _timeline_ids(samples)
+        if ids is not None:
             native = NativeProbe.request("--completion-probe", "page-verify-timeline-text", {"samples": ids})
             if type(native) is dict and set(native) == {"indices"}:
-                indices = native["indices"]
-                changes = [i for i, value in enumerate(ids) if not i or ids[i-1] != value]
-                if (type(indices) is list and all(type(i) is int for i in indices)
-                        and indices == spread(changes, 70)):
-                    return "\n".join(f"- {samples[i]['t']}s: {samples[i]['text'][:160]}" for i in indices)
+                text = _selected_timeline(samples, ids, native["indices"])
+                if text is not None:
+                    return text
         else:
             rows = _view_samples(samples)
             native = NativeProbe.request("--completion-probe", "page-verify-timeline-text", {
@@ -275,8 +288,9 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
     rows = _step_rows(steps)
     if rows is None:
         return None
-    samples = _view_samples(samples)
-    if samples is None:
+    ids = _timeline_ids(samples)
+    projected = ids if ids is not None else _view_samples(samples)
+    if projected is None:
         return None
     extra = {}
     if include_images and len(rows) > MAX_IMAGES and len({r["label"] for r in rows}) < len(rows):
@@ -297,12 +311,18 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
                            and origin != index else excerpt)
     result = NativeProbe.request("--completion-probe", "page-verify-evidence-view", {
         **extra,
-        "steps": rows, "samples": samples, "include_images": include_images,
+        "steps": rows, "samples": projected, "include_images": include_images,
         "limit": MAX_IMAGES, "late_limit": LATE_IMAGES,
     })
-    if type(result) is not dict or set(result) != {"text", "indices"}:
+    keys = {"text", "indices", "timeline"} if ids is not None else {"text", "indices"}
+    if type(result) is not dict or set(result) != keys:
         return None
     text, indices = result["text"], result["indices"]
+    if ids is not None:
+        timeline = _selected_timeline(samples, ids, result["timeline"])
+        if timeline is None or type(text) is not str:
+            return None
+        text += "\nTIMELINE:\n" + timeline
     if (type(text) is not str or not text.startswith("- ") or "\nTIMELINE:\n" not in text
             or type(indices) is not list or len(indices) > MAX_IMAGES
             or not all(type(i) is int and 0 <= i < len(steps) for i in indices)

@@ -589,6 +589,22 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 self.assertEqual(json.dumps([r["seconds"] for r in rows]), json.dumps([-0.0, 2.0, "1e-07", str(2**64)]))
                 self.assertEqual(rows[1]["overflow"], -12)
 
+    def test_combined_view_keeps_dense_timeline_text_and_times_local(self):
+        samples = [{"t": i / 10, "text": "private" if i < 479 else "changed"} for i in range(480)]
+        steps = [dict(label="initial", seconds=0, text="start", screenshot="private.jpg")]
+        for positions in ([0, 479], [0, 478], [False, 479], None):
+            reply = {"indices": [0], "text": "- initial (0s): start", "timeline": positions}
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value=reply) as send):
+                view = verify_judging._native_evidence_view(steps, {"timeline": samples}, True)
+                send.assert_called_once()
+                self.assertEqual(send.call_args.args[-1]["samples"], [0] * 479 + [1])
+                self.assertNotIn("private", str(send.call_args))
+                if positions and type(positions[0]) is int and positions[1] == 479:
+                    self.assertEqual(view, ("- initial (0s): start\nTIMELINE:\n- 0.0s: private\n- 47.9s: changed", steps))
+                else:
+                    self.assertIsNone(view)
+
     def test_dense_timelines_project_full_identities_before_clipping(self):
         samples = [{"t": i / 10, "text": "界" * 160 + str((i // 2) % 2)} for i in range(4096)]
         evidence = {"timeline": samples}

@@ -31,6 +31,9 @@ pub(super) fn prepare(input: &Row) -> Option<Value> {
     let rendered = projection::render("page-verify-step-text", &json!({"rows": steps}))?;
     let text = rendered.get("text")?.as_str()?;
     let timeline = timeline::render(samples)?;
+    if let Some(positions) = timeline.get("indices") {
+        return Some(json!({"text":text, "indices":indices, "timeline":positions}));
+    }
     let changes = timeline.get("text")?.as_str()?;
     Some(json!({"text":format!("{text}\nTIMELINE:\n{changes}"), "indices":indices}))
 }
