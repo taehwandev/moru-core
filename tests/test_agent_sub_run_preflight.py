@@ -171,6 +171,22 @@ class SubRunRouteDefaultTests(unittest.TestCase):
 
 
 class SubRunPreflightTests(unittest.TestCase):
+    def test_worker_header_reuses_target_only_for_same_directory(self):
+        handoff = dict(targetRepo="/repo", workDir="/repo", coreRunId="abc",
+                       evidencePath="/evidence/preflight.json", sessionId="xyz",
+                       rebind=True, approvedEffect="read")
+        brief = "Keep the complete brief.\n한글"
+        prompt = preflight.format_worker_prompt(brief, handoff)
+        self.assertEqual(prompt.count("/repo"), 1)
+        for value in ("cwd", "abc", "/evidence/preflight.json", "xyz", "placeholder",
+                      "Approved effect: read", "review", "finish"):
+            self.assertIn(value, prompt)
+        self.assertTrue(prompt.endswith("\n\n" + brief))
+        handoff["workDir"] = "/other"
+        other = preflight.format_worker_prompt(brief, handoff)
+        self.assertIn("/repo", other)
+        self.assertIn("/other", other)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
