@@ -18,6 +18,17 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_sparse_links_match_reference_and_preserve_explicit_null(self):
+        records = [{"id":"a","body":"private"}, {"id":"b","replaces":"a","replaced_by":None}]
+        with patch.object(NativeProbe, "request", return_value={"indices":[1,0]}) as probe:
+            selected = NativeMemoryHistory.select("a", records)
+        packet = probe.call_args.args[2]
+        self.assertIs(packet["sparse"], True)
+        self.assertEqual([{"id":"a"}, records[1]], packet["records"])
+        self.assertEqual(source._history_reference("a", records),
+                         [source._history_fields(row) for row in selected])
+
+
     def test_partial_field_plan_declines_without_losing_explicit_null_or_opaque_values(self):
         marker = object()
         records = [{"id":"a", "not_when":None, "body":marker}]

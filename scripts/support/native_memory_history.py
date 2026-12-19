@@ -23,11 +23,10 @@ class NativeMemoryHistory:
                     or any(record.get(key) is not None and type(record[key]) is not str
                            for key in ("replaces", "replaced_by"))):
                 return None
-            links.append({"id":record["id"], "replaces":record.get("replaces"),
-                          "replaced_by":record.get("replaced_by")})
+            links.append({key: record[key] for key in ("id", "replaces", "replaced_by") if key in record})
             if fields is not None:
                 links[-1]["keys"] = list(record)
-        packet = {"unicode":unicodedata.unidata_version,"record_id":record_id,"records":links}
+        packet = {"unicode":unicodedata.unidata_version,"record_id":record_id,"records":links,"sparse":True}
         if fields is not None:
             packet["fields"] = list(fields)
         try:

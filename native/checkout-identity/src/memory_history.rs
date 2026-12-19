@@ -25,7 +25,9 @@ impl MemoryHistory {
             Some(value) => Some(Self::field_names(value)?),
             None => None,
         };
-        if object.len() != 3 + usize::from(fields.is_some())
+        let sparse = object.contains_key("sparse");
+        if object.len() != 3 + usize::from(fields.is_some()) + usize::from(sparse)
+            || (sparse && !object.get("sparse")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
         {
             return None;
@@ -42,11 +44,18 @@ impl MemoryHistory {
         let mut keys = HashSet::new();
         for (index, item) in records.iter().enumerate() {
             let row = item.as_object()?;
-            if row.len() != 3 + usize::from(fields.is_some()) {
+            // Only explicitly sparse packets inherit store_items link defaults.
+            let links = if sparse {
+                usize::from(row.contains_key("replaces"))
+                    + usize::from(row.contains_key("replaced_by"))
+            } else {
+                row.get("replaces")?;
+                row.get("replaced_by")?;
+                2
+            };
+            if row.len() != 1 + links + usize::from(fields.is_some()) {
                 return None;
             }
-            row.get("replaces")?;
-            row.get("replaced_by")?;
             if let Some(fields) = &fields {
                 let names = row.get("keys")?.as_array()?;
                 // Reuse the validation set without keeping an unusually wide
