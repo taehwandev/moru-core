@@ -52,7 +52,7 @@ def build_summary(
         rendered_node_ids,
     )
     component_labels = _component_labels(components)
-    asset_candidates = _asset_candidates_with_fallback(
+    asset_candidates, inventory = _asset_candidates_with_fallback(
         implementation_nodes,
         node_documents,
         component_labels,
@@ -95,7 +95,7 @@ def build_summary(
         "layoutNodes": layout_nodes,
         "implementationInventory": implementation_inventory,
         "assetCandidates": asset_candidates,
-        "assetInventory": AssetAnalysis.build_asset_inventory(asset_candidates),
+        "assetInventory": inventory,
         "warnings": warnings,
     })
     return summary
@@ -214,12 +214,15 @@ def _asset_candidates_with_fallback(
     all_nodes: list[dict[str, Any]],
     node_documents: dict[str, dict[str, Any]],
     component_labels: dict[str, str] | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict], list[dict]]:
+    candidates = inventory = None
     if type(node_documents) is dict:
-        native = _native_asset_candidates(all_nodes, documents=node_documents, component_labels=component_labels)
-        if native is not None:
-            return native
-    return _asset_candidates_with_fallback_reference(all_nodes, node_documents, component_labels)
+        candidates, inventory = _native_asset_candidates(all_nodes, documents=node_documents, component_labels=component_labels)
+    if candidates is None:
+        candidates = _asset_candidates_with_fallback_reference(all_nodes, node_documents, component_labels)
+    if inventory is None:
+        inventory = AssetAnalysis.build_asset_inventory(candidates)
+    return candidates, inventory
 
 
 def _asset_candidates_with_fallback_reference(

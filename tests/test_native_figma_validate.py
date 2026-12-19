@@ -517,9 +517,10 @@ if os.environ["TEST_CHILD_STATUS"] == "compat":
         with patch.dict(os.environ, {**self.env, "PATH": str(self.empty_path)}, clear=True), patch.object(
                 figma_summary, "_asset_candidates_with_fallback_reference", side_effect=AssertionError("Python ancestry")), \
                 patch.object(subprocess, "run", wraps=subprocess.run) as child:
-            results = figma_summary._asset_candidates_with_fallback([icon, orphan], documents, labels)
+            results, inventory = figma_summary._asset_candidates_with_fallback([icon, orphan], documents, labels)
         child.assert_called_once()
         self.assertEqual("figma-asset-candidates", child.call_args.args[0][-1])
+        self.assertTrue(inventory)
         self.assertEqual(["1:8", ""], [row["id"] for row in results])
         self.assertEqual([{"id": "1:4", "name": "inner"}, {"id": "1:2", "name": "outer"}],
                          results[0]["renderFallbackIds"])

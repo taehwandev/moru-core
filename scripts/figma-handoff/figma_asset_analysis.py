@@ -23,8 +23,14 @@ def _native_assets(operation: str, payload: Any) -> list[dict[str, Any]] | None:
     receipt = _probe(operation, payload, __file__)
     if type(receipt) is not dict or set(receipt) != {"assets_json"} or type(receipt["assets_json"]) is not str:
         return None
+    return _decoded_assets(receipt["assets_json"])
+
+
+def _decoded_assets(encoded):
+    if type(encoded) is not str:
+        return None
     try:
-        assets = json.loads(receipt["assets_json"])
+        assets = json.loads(encoded)
     except (ValueError, RecursionError):
         return None
     if type(assets) is list and all(type(row) is dict for row in assets):
@@ -115,7 +121,7 @@ def _build_asset_inventory_reference(candidates: list[dict[str, Any]]) -> list[d
 
 
 def _summarize_asset_candidates(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    assets = _native_asset_candidates(nodes)
+    assets, _ = _native_asset_candidates(nodes)
     return _summarize_asset_candidates_reference(nodes) if assets is None else assets
 
 
@@ -149,23 +155,52 @@ def _native_asset_candidates(
     *,
     documents: dict[str, dict[str, Any]] | None = None,
     component_labels: dict[str, str] | None = None,
-) -> list[dict[str, Any]] | None:
+) -> tuple[list[dict] | None, list[dict] | None]:
     if (os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(nodes) is not list
             or not nodes or any(type(node) is not dict for node in nodes)):
-        return None
+        return None, None
     fields = ("id", "exportSettings", *_SIGNATURE_FIELDS)
     projected = [{key: node[key] for key in fields if key in node} for node in nodes]
     if documents is None:
-        return _candidate_batches(projected)
+        return _candidate_batches(projected), None
     if len(nodes) > 32000:
-        return None
+        return None, None
     try:
         ancestry = {key: _ancestry_document(node) for key, node in documents.items()}
     except RecursionError:
-        return None
-    return _native_assets("figma-asset-candidates", {
+        return None, None
+    receipt = _probe("figma-asset-candidates", {
         "nodes": projected, "documents": ancestry, "component_labels": component_labels or {},
-    })
+    }, __file__)
+    if type(receipt) is not dict or set(receipt) not in ({"assets_json"}, {"assets_json", "inventory_json"}):
+        return None, None
+    candidates = _decoded_assets(receipt.get("assets_json"))
+    if candidates is None:
+        return None, None
+    inventory = _decoded_assets(receipt.get("inventory_json"))
+    if inventory is not None and not _matches_inventory(candidates, inventory):
+        inventory = None
+    return candidates, inventory
+
+
+def _matches_inventory(candidates, inventory):
+    groups = {}
+    for candidate in candidates:
+        key = candidate.get("dedupKey")
+        if type(key) is not str:
+            return False
+        ids = groups.setdefault(key, [])
+        if candidate.get("id"):
+            ids.append(candidate["id"])
+    if len(groups) != len(inventory):
+        return False
+    for row in inventory:
+        key = row.get("dedupKey")
+        if type(key) is not str or key not in groups or row.get("nodeIds") != groups[key]:
+            return False
+        if type(row.get("usageCount")) is not int or row["usageCount"] != len(groups.pop(key)):
+            return False
+    return True
 
 
 def _summarize_asset_candidates_reference(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:

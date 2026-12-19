@@ -72,12 +72,13 @@ class NativeFigmaExtractionFallbackTests(unittest.TestCase):
             instance, {"id": "1-4", "type": "TEXT", "characters": "문자" * 100_000},
         ]}}
         labels = {"2:2": "Card / Dark"}
-        rows = self.assert_native_parity(
+        rows, inventory = self.assert_native_parity(
             "figma-asset-candidates",
             {"nodes": [icon], "documents": documents, "component_labels": labels},
             figma_summary, "_asset_candidates_with_fallback_reference",
             lambda: figma_summary._asset_candidates_with_fallback([icon], documents, labels),
         )
+        self.assertEqual(["1:3"], inventory[0]["nodeIds"])
         self.assertEqual([{"id": "1:2", "name": "Card Dark"}], rows[0]["renderFallbackIds"])
         self.assertEqual("Card / Dark", rows[0]["nearestComponentName"])
 

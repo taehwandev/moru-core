@@ -1,5 +1,5 @@
 //! owner: ordered Figma asset candidate extraction and vector geometry hashing;
-//! allowed imports: ordered Python JSON, Figma node IDs and SHA-1; forbidden
+//! allowed imports: ordered Python JSON, Figma inventory, node IDs and SHA-1; forbidden
 //! imports: filesystem and network; callers/tests: guarded asset candidate probe
 //! and offline extraction fixtures.
 use super::target::Target;
@@ -134,5 +134,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         ancestry::enrich(&mut output, documents, labels)?;
     }
     let encoded = PythonJson::render(&Value::Array(output), false, false)?;
-    Some(serde_json::json!({"assets_json":encoded}))
+    let mut reply = serde_json::json!({"assets_json": encoded});
+    if let Some(groups) = provenance.and_then(|_| super::asset_inventory::build(&encoded)) {
+        reply["inventory_json"] = groups["assets_json"].clone();
+    }
+    Some(reply)
 }

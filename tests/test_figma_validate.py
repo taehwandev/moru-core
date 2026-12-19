@@ -75,6 +75,26 @@ def _valid_v4_summary() -> dict:
 
 
 class FigmaValidatorShapeTests(unittest.TestCase):
+    def test_inventory_receipt_keeps_candidates_on_partial_decline(self):
+        from unittest.mock import patch
+        import figma_asset_analysis as assets
+        import figma_summary
+
+        icon = {"id": "1:1", "type": "VECTOR", "name": "Save"}
+        candidates = [{**icon, "dedupKey": "vec:1"}]
+        groups = assets._build_asset_inventory_reference(candidates)
+        base = {"assets_json": json.dumps(candidates)}
+        with patch.dict(assets.os.environ, {"MORU_LAUNCHER_BACKEND": "auto"}), patch.object(
+            figma_summary, "_asset_candidates_with_fallback_reference", side_effect=AssertionError("lost candidates")
+        ):
+            for inventory in (groups, [], [{**groups[0], "nodeIds": ["foreign"]}], None):
+                reply = dict(base, inventory_json=json.dumps(inventory)) if inventory is not None else base
+                with patch.object(assets, "_probe", side_effect=[reply, None]) as probe:
+                    self.assertEqual((candidates, groups),
+                                     figma_summary._asset_candidates_with_fallback([icon], {"1:1": icon}))
+                    self.assertEqual(1 if inventory == groups else 2, probe.call_count)
+
+
     def test_non_object_summary_returns_violation_and_safe_coverage(self) -> None:
         self.assertEqual(validate_summary([]), ["summary is not an object"])
         coverage = coverage_report([])
