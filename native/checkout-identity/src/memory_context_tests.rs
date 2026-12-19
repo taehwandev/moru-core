@@ -2,6 +2,34 @@ use super::*;
 use crate::memory_terms::MemoryTerms;
 
 #[test]
+fn evidence_handoff_skips_only_rows_that_cannot_fit_without_status() {
+    let mut large = row("a", "short");
+    large["not_when"] = json!("\u{0}".repeat(210));
+    large["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
+    let mut input = payload(json!([large, row("b", "next")]));
+    input["render"] = json!(true);
+    assert!(MemoryContext::evaluate(&input).is_none());
+    input["evidence"] = json!(true);
+    let plain = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(plain["lines"].as_array().unwrap().len(), 1);
+    assert!(plain["lines"][0].as_str().unwrap().contains("next"));
+    input["records"][1]["source_files"] = input["records"][0]["source_files"].clone();
+    let handoff = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(handoff["selected"].as_array().unwrap().len(), 1);
+    assert_eq!(handoff["selected"][0]["id"], "b");
+    input["indexed"] = json!(true);
+    assert_eq!(
+        MemoryContext::evaluate(&input),
+        Some(json!({"indices":[1]}))
+    );
+    input["limits"]["chars"] = json!(2000);
+    assert_eq!(
+        MemoryContext::evaluate(&input),
+        Some(json!({"indices":[0,1]}))
+    );
+}
+
+#[test]
 fn all_projected_fields_respect_the_remaining_character_budget() {
     let exact = json!({"id":"😀","body":"😀","source":"😀","review_on":"😀",
         "scope":"task","status":"active","not_when":"😀","applies_when":"😀"});

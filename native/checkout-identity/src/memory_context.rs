@@ -24,23 +24,41 @@ impl MemoryContext {
             return None;
         }
         let records = object.get("records")?.as_array()?;
-        let indices = MemoryRecall::rank(
+        let mut indices = MemoryRecall::rank(
             object.get("scope")?.as_str()?,
             object.get("today")?.as_str()?,
             object.get("context")?.as_str()?,
             records,
         )?;
         let limits = object.get("limits")?;
-        let first_source = evidence
-            .then(|| {
-                indices.iter().position(|&i| {
-                    records[i]
+        let mut first_source = None;
+        if evidence {
+            let budget = Self::limit(limits.get("chars")?, 1_000_000)?;
+            let mut kept = 0;
+            indices.retain(|&index| {
+                let row = &records[index];
+                if first_source.is_none()
+                    && row
                         .get("source_files")
                         .and_then(Value::as_array)
                         .is_some_and(|files| !files.is_empty())
-                })
-            })
-            .flatten();
+                {
+                    // Python skips rows that cannot fit even before adding
+                    // predecessor and workspace status fields. Keep the full
+                    // store intact for predecessor lookup by later rows.
+                    let fields = REQUIRED
+                        .into_iter()
+                        .chain(OPTIONAL)
+                        .filter_map(|key| row.get(key).map(|value| (key, value)));
+                    if Self::measure(fields).is_some_and(|(_, size)| size > budget) {
+                        return false;
+                    }
+                    first_source = Some(kept);
+                }
+                kept += 1;
+                true
+            });
+        }
         if let Some(position) = first_source {
             // Only the caller can check workspace state. Reuse this ranking
             // and send the predecessor bodies needed for the bounded renderer.
@@ -49,7 +67,6 @@ impl MemoryContext {
                 return None;
             }
             let items = Self::limit(limits.get("items")?, 256)?;
-            Self::limit(limits.get("chars")?, 1_000_000)?;
             // A long prefix may still fall short when oversized rows are skipped.
             if position >= items {
                 if let Some(prefix) = Self::project(records, &indices[..position], limits, true) {
@@ -74,7 +91,7 @@ impl MemoryContext {
                     .collect(),
             );
             let mut previous = Map::new();
-            let mut selected = Vec::new();
+            let mut selected = Vec::with_capacity(indices.len());
             for index in indices {
                 let row = records.get(index)?;
                 if let Some(id) = row.get("replaces").and_then(Value::as_str) {
@@ -92,9 +109,11 @@ impl MemoryContext {
                         fields.insert(key.to_owned(), value.clone());
                     }
                 }
-                selected.push(fields);
+                selected.push(Value::Object(fields));
             }
-            return Some(json!({"selected":selected,"previous":previous}));
+            let mut packet = Self::packet("selected", selected);
+            packet["previous"] = Value::Object(previous);
+            return Some(packet);
         }
         let projected = Self::project(records, &indices, limits, render)?;
         Some(Self::packet(
