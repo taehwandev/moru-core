@@ -87,18 +87,20 @@ def check_new_path_rules(
     config: dict[str, Any],
     result: dict[str, Any],
 ) -> None:
-    for path in paths:
-        metadata = path_metadata.get(str(path), {})
-        if metadata.get("status") not in {"A", "R", "C"}:
-            continue
-        path_text = path.as_posix()
-        for pattern in forbidden_new_paths:
-            if matches_any(path_text, [pattern]):
-                result["failures"].append(
-                    f"structure rules: {path_text} is a new source path forbidden by "
-                    f"{config['path']} pattern `{pattern}`"
-                )
-        if allowed_new_paths and not matches_any(path_text, allowed_new_paths):
+    if not forbidden_new_paths and not allowed_new_paths:
+        return
+    new_paths = [path.as_posix() for path in paths
+                 if path_metadata.get(str(path), {}).get("status") in {"A", "R", "C"}]
+    # Each path is its only candidate. External import exemptions never apply.
+    rows = [(path, path, {path}) for path in new_paths]
+    decisions = _import_decisions(rows, forbidden_new_paths, allowed_new_paths, [], False)
+    for path_text, (blocked, denied) in zip(new_paths, decisions):
+        for index in blocked:
+            result["failures"].append(
+                f"structure rules: {path_text} is a new source path forbidden by "
+                f"{config['path']} pattern `{forbidden_new_paths[index]}`"
+            )
+        if denied:
             result["failures"].append(
                 f"structure rules: {path_text} is a new source path but does not match "
                 f"{config['path']} allowed_new_paths"

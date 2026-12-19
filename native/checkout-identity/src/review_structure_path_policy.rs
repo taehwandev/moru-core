@@ -337,6 +337,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_paths_check_every_allowlist_and_preserve_duplicate_bans() {
+        let rule = json!({"forbidden":["bad","bad"], "allowed":["ok"], "prefixes":[],
+            "external":false,"rows":[{"spec":"bad/a.py","candidates":["bad/a.py"]},
+            {"spec":"ok/b.py","candidates":["ok/b.py"]}]});
+        assert_eq!(
+            import_results(&rule),
+            Some(json!([
+                {"spec":"bad/a.py","candidates":["bad/a.py"],"blocked":[0,1],"denied":true},
+                {"spec":"ok/b.py","candidates":["ok/b.py"],"blocked":[],"denied":false}
+            ]))
+        );
+    }
+
+    #[test]
     fn import_prefixes_external_and_wildcard_specs() {
         let mut rule = json!({"forbidden":["lib/*","lib"], "allowed":["ok"], "prefixes":["lib"],
             "external":true,"rows":[{"spec":"lib.*","candidates":["lib/*"]},

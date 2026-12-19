@@ -14,6 +14,33 @@ from agent_structure_rule_config import load_structure_rule_configs
 
 
 class StructureRuleConfigTests(unittest.TestCase):
+    def test_new_source_path_batch_preserves_duplicates_and_metadata_filter(self):
+        from agent_structure_rules import check_new_path_rules
+
+        paths = [Path(name) for name in ("bad/a.py", "ok/b.py", "bad/c.py", "ignored.py")]
+        metadata = {str(path): {"status": status} for path, status in zip(paths, "ARCM")}
+        with patch("agent_structure_rules.NativeProbe") as probe:
+            def failures(reply):
+                probe.request.return_value = reply
+                result = {"failures": []}
+                check_new_path_rules(paths, metadata, ["bad", "bad"], ["ok"], {"path": "rules"}, result)
+                return result["failures"]
+
+            expected = failures(None)
+            self.assertEqual(6, len(expected))
+            rule = probe.request.call_args.args[2]["import_rule"]
+            self.assertFalse(rule["external"])
+            self.assertEqual([p.as_posix() for p in paths[:3]], [r["spec"] for r in rule["rows"]])
+            replies = [{**row, "blocked": [0, 1] if denied else [], "denied": denied}
+                       for row, denied in zip(rule["rows"], [True, False, True])]
+            with patch("agent_structure_rules.matches_one", side_effect=AssertionError):
+                self.assertEqual(expected, failures({"import_results": replies}))
+            self.assertEqual(expected, failures({"import_results": replies[::-1]}))
+            self.assertEqual(expected, failures({"import_results": replies[:1]}))
+            probe.request.reset_mock()
+            check_new_path_rules(paths, metadata, [], [], {"path": "rules"}, {"failures": []})
+            probe.request.assert_not_called()
+
     def test_import_batch_matches_fallback_and_rejects_bad_indices(self) -> None:
         from agent_structure_rules import check_import_rule
 
