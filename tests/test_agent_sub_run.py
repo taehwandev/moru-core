@@ -229,7 +229,9 @@ class SubRunTests(unittest.TestCase):
             with self.subTest(reason=reason), patch.dict(os.environ, {"MORU_HQ_SUB_RUN_STALL_MINUTES": "3"}):
                 sub._write_atomic(folder / f"{req_id}.waiting.json",
                                   {"reqId": req_id, "reason": reason, "detail": "Queue detail"})
-                expected = {"reqId": req_id, "state": state, "reason": reason, "detail": "Queue detail"}
+                expected = {"reqId": req_id, "state": state, "reason": reason, "detail": "Queue detail",
+                            "contextUsage": {"originalBytes": 19, "injectedBytes": 19},
+                            "usageBudget": {"totalTokens": 25000000, "modelCalls": 500}}
                 self.assertEqual(expected, sub.request_status(self.project, req_id))
                 native_pending = {**result, "state": "pending"}
                 with patch.object(NativeProbe, "request", return_value={"value": native_pending}), \

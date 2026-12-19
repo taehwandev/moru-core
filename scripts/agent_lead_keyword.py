@@ -198,10 +198,13 @@ def render_guidance(
     body = _condense_skill(raw, project_root, root)
     header = f"[Moru project-lead guidance for `{service_id}` ({project_root})]"
     group_brief = read_group_brief(project_root, service_id)
-    parts = [header, body]
+    parts = [header]
     if group_brief:
         parts.append(group_brief)
-    return "\n\n".join(parts)
+    parts.append(body)
+    from agent_context_budget import LEAD_BYTES, bounded_context
+
+    return bounded_context("\n\n".join(parts), project_root / ".moru" / "hq" / "context", LEAD_BYTES)
 
 
 def _state_path(root: Path) -> Path | None:

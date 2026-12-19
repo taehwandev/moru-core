@@ -264,7 +264,11 @@ def prepare_sub_run_preflight(
         handoff["rawAgentsGrantPath"] = grant_info["grantPath"]
         handoff["rawAgentsGrantTokenFile"] = grant_info["tokenPath"]
         handoff["rawAgentsGrantExpiresAt"] = grant_info["expiresAt"]
-    handoff["prompt"] = format_worker_prompt(prompt, handoff)
+    from agent_context_budget import BRIEF_BYTES, bounded_context, measure
+
+    bounded = bounded_context(prompt, resolved_evidence.parent / "context", BRIEF_BYTES)
+    handoff["prompt"] = format_worker_prompt(bounded, handoff)
+    handoff["contextUsage"] = measure(format_worker_prompt(prompt, handoff), handoff["prompt"])
     return handoff
 
 

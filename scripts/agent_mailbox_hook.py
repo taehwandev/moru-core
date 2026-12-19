@@ -51,7 +51,7 @@ def _dedupe_packets(packets: list[dict]) -> list[dict]:
     return dedupe_packets(packets)
 
 
-def _context(packets: list[dict]) -> str:
+def _context(packets: list[dict], project: Path) -> str:
     blocks = [_HEADER]
     for packet in _dedupe_packets(packets):
         first_line = str(packet["body"]).lstrip().splitlines()[0].strip()
@@ -65,7 +65,9 @@ def _context(packets: list[dict]) -> str:
             f"message_id={packet['message_id']} from={packet['sender']} "
             f"kind={packet['kind']}{run_label} — {summary}"
         )
-    return "\n\n".join(blocks)
+    from agent_context_budget import bounded_context
+
+    return bounded_context("\n\n".join(blocks), project / ".moru" / "hq" / "context", 4096)
 
 
 def _delivery(payload: dict, runtime: str):
@@ -172,7 +174,7 @@ def _deliver(payload: dict, runtime: str) -> int:
     blocks = (
         ([guidance] if guidance else [])
         + ([lead_text] if lead_text else [])
-        + ([_context(packets)] if packets else [])
+        + ([_context(packets, delivery.project)] if packets else [])
     )
     if not blocks:
         return 0
@@ -224,7 +226,7 @@ def deliver_mailbox_text(project: Path | None, runtime: str, session_id: str) ->
         all_packets = _dedupe_packets(all_packets)
         if not all_packets:
             return ""
-        text = _context(all_packets)
+        text = _context(all_packets, resolved)
         for d, pkts in claimed_by_delivery:
             d.mark_delivered([str(p["message_id"]) for p in pkts])
         return text
@@ -261,7 +263,7 @@ def deliver_targeted_for_stop(payload: dict, runtime: str) -> str:
             str(p["message_id"]) for p in packets
             if not any(p in sib_pkts for _, sib_pkts in sibling_deliveries)
         ]
-        context = _context(packets)
+        context = _context(packets, delivery.project)
         if primary_ids:
             delivery.mark_delivered(primary_ids)
         for sib_delivery, sib_packets in sibling_deliveries:

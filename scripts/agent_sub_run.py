@@ -195,7 +195,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
                     target: Path | str | None = None, requested_effect: str | None = None,
                     approved_effect: str | None = None, command: str | None = None,
                     allow_raw_agents: bool = False, model: str | None = None,
-                    madang_ticket: bool | None = None) -> dict[str, Any]:
+                    madang_ticket: bool | None = None, usage_budget: int | dict | None = None) -> dict[str, Any]:
     """Write one sub request and wait briefly for Moru Control to accept it.
 
     `isolation` only records the choice; Moru Control creates any worktree. `inbox_id` names the lead inbox request
@@ -224,6 +224,15 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
+    from agent_context_budget import BRIEF_BYTES, DEFAULT_USAGE_BUDGET, bounded_context, measure
+
+    limits = {**DEFAULT_USAGE_BUDGET, **(usage_budget if isinstance(usage_budget, dict) else
+              {"totalTokens": usage_budget} if usage_budget is not None else {})}
+    if any(type(limits[key]) is not int or limits[key] <= 0 for key in DEFAULT_USAGE_BUDGET):
+        raise ValueError("budget must contain positive token and model call counts")
+    original = prompt
+    prompt = bounded_context(prompt, _hq(project) / "context", BRIEF_BYTES)
+    context_usage = measure(original, prompt)
     request = {
         "schema": 1, "reqId": req_id, "runtime": runtime, "prompt": prompt, "isolation": isolation,
         "display": "terminal" if terminal else "background",
@@ -231,7 +240,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
         "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
         "parentRunId": _id_or_none(environ.get("MORU_RUN_ID")),
         "moruTaskId": _id_or_none(environ.get("MORU_TASK_ID")) or _id_or_none(lead.get("taskId")),
-        "requestedAt": _now(),
+        "requestedAt": _now(), "contextUsage": context_usage, "usageBudget": limits,
     }
     optional = {"moruProjectId": _id_or_none(environ.get("MORU_PROJECT_ID")),
                 "parentHqRunId": _id_or_none(environ.get("MORU_HQ_ATTEMPT_RUN_ID")),
@@ -256,7 +265,8 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     while time.monotonic() < deadline:
         done = _read(folder / f"{req_id}.processed.json")
         if done and _id_or_none(done.get("runId")):
-            return {"reqId": req_id, "runId": done["runId"], "state": "accepted"}
+            return {"reqId": req_id, "runId": done["runId"], "state": "accepted",
+                    "contextUsage": context_usage, "usageBudget": limits}
         failed = _read(folder / f"{req_id}.failed.json")
         if failed:
             raise RuntimeError(f"Moru Control refused the sub run: {str(failed.get('error') or 'unknown')[:300]}")
@@ -267,7 +277,7 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
 
 def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[str, str] | None = None,
                      wait_seconds: float = 10.0, poll: float = 0.2, requested_effect: str | None = None,
-                     approved_effect: str | None = None) -> dict[str, Any]:
+                     approved_effect: str | None = None, usage_budget: dict | None = None) -> dict[str, Any]:
     """Send a follow-up to the sub run that already did the earlier part of the same request.
 
     Moru Control types the brief into that run's session (same conversation, same worktree) and records the new run as
@@ -282,6 +292,8 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     chain, status = _status_record(project, run_id)
     last = chain[-1]
     state = status.get("state")
+    if status.get("budgetState") == "exceeded" and usage_budget is None:
+        raise ValueError("the leader must explicitly set --budget before resuming an over-budget run")
     if state not in ("done", "failed", "stopped"):
         raise ValueError(f"run {last} is {state}; wait for it before sending a follow-up")
     if status.get("origin") != "lead_sub":
@@ -299,13 +311,18 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
                                                  approved_effect)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"
+    from agent_context_budget import BRIEF_BYTES, bounded_context, measure
+    original_prompt = prompt
+    prompt = bounded_context(prompt, _hq(project) / "context", BRIEF_BYTES)
     request = {
         "schema": 1, "reqId": req_id, "runtime": status.get("runtime") or original.get("runtime"), "prompt": prompt,
         "isolation": original.get("isolation") or "worktree", "previousRunId": last,
         "requestingProject": str(project),
         "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
-        "requestedAt": _now(),
+        "requestedAt": _now(), "contextUsage": measure(original_prompt, prompt),
     }
+    if usage_budget is not None:
+        request["usageBudget"] = usage_budget
     if original.get("targetRepo") and isinstance(original.get("targetRepo"), str):
         request["targetRepo"] = original["targetRepo"]
     if _id_or_none(original.get("inboxId")):
@@ -369,6 +386,7 @@ def run_status(project: Path, run_id: str) -> dict[str, Any]:
 def _run_summary(chain: list[str], status: dict[str, Any]) -> dict[str, Any]:
     result = {key: status.get(key) for key in ("runId", "runtime", "state", "lastStep", "summary", "sessionId",
                                                "origin", "parentSessionId", "permissionBypass")}
+    result.update({key: status[key] for key in ("usage", "usageSummary", "budget", "contextUsage", "usageBudget", "budgetState") if key in status})
     if len(chain) > 1:
         result["firstRunId"] = chain[0]
     if status.get("state") == "permission_needed":
@@ -411,6 +429,7 @@ def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
     request = _read(folder / f"{req_id}.json")
     if not request or request.get("reqId") != req_id:
         return result
+    result.update({key: request[key] for key in ("contextUsage", "usageBudget") if key in request})
     waiting = _read(folder / f"{req_id}.waiting.json") or {}
     if waiting.get("reqId") != req_id:
         waiting = {}
@@ -1197,15 +1216,7 @@ def discuss(project: Path, inbox_id: str, question: str, runtimes: list[str], *,
     return {"id": inbox_id, "state": result["state"], "resultFile": str(path), "synthesis": synthesis}
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Sub runs and inbox for a Moru project lead.")
-    parser.add_argument("--project", type=Path, help="requesting project that owns the lead inbox, not the ticket worktree")
-    sub = parser.add_subparsers(dest="action", required=True)
-    discussion = sub.add_parser("discuss", help="independent answers, peer reviews, then one synthesis")
-    discussion.add_argument("--for", dest="inbox_id", required=True)
-    discussion.add_argument("--question", required=True)
-    discussion.add_argument("--runtime", action="append", choices=RUNTIMES, required=True)
-    discussion.add_argument("--timeout", type=float, default=540.0)
+def _add_start_parser(sub, parse_usage_budget) -> None:
     start = sub.add_parser("start", help="start a sub run in the background by default")
     start.add_argument("--runtime", required=True, choices=RUNTIMES)
     start.add_argument("--isolation", choices=ISOLATIONS, default="worktree",
@@ -1213,6 +1224,7 @@ def _build_parser() -> argparse.ArgumentParser:
     start.add_argument("--terminal", action="store_true",
                        help="open a terminal only when the owner explicitly asked to watch this run")
     start.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
+    start.add_argument("--budget", type=parse_usage_budget, metavar="TOKENS[:CALLS]", help="token and model call warning limits for the run")
     start.add_argument("--wait", type=float, metavar="SECONDS",
                        help="acceptance timeout; with --terminal, an explicit timeout also covers completion")
     start.add_argument("--for", dest="inbox_id", help="the lead inbox request this sub run works on")
@@ -1226,6 +1238,20 @@ def _build_parser() -> argparse.ArgumentParser:
                                        "for --runtime; default: the standard model)")
     start.add_argument("--allow-raw-agents", action="store_true",
                        help="owner-approved per-request exception allowing raw agent CLIs inside this sub run")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    from agent_context_budget import parse_usage_budget
+
+    parser = argparse.ArgumentParser(description="Sub runs and inbox for a Moru project lead.")
+    parser.add_argument("--project", type=Path, help="requesting project that owns the lead inbox, not the ticket worktree")
+    sub = parser.add_subparsers(dest="action", required=True)
+    discussion = sub.add_parser("discuss", help="independent answers, peer reviews, then one synthesis")
+    discussion.add_argument("--for", dest="inbox_id", required=True)
+    discussion.add_argument("--question", required=True)
+    discussion.add_argument("--runtime", action="append", choices=RUNTIMES, required=True)
+    discussion.add_argument("--timeout", type=float, default=540.0)
+    _add_start_parser(sub, parse_usage_budget)
     pref = sub.add_parser("preflight", help="start a session-bound Moru run for an HQ sub run before the worker runs")
     pref.add_argument("--target", type=Path, required=True)
     pref.add_argument("--work-dir", type=Path, required=True)
@@ -1245,6 +1271,7 @@ def _build_parser() -> argparse.ArgumentParser:
                                              "request: its open session and worktree go on (refused when it is gone)")
     follow.add_argument("--run", "--run-id", dest="run_id", required=True)
     follow.add_argument("--brief-file", required=True, help="brief file, or - for stdin; only what is new")
+    follow.add_argument("--budget", type=parse_usage_budget, metavar="TOKENS[:CALLS]", help="new budget after a usage pause")
     follow.add_argument("--wait", type=float, default=10.0)
     follow.add_argument("--requested-effect", choices=EFFECTS,
                         help="effect ceiling for the follow-up, e.g. external_write for an owner-approved push")
@@ -1333,7 +1360,7 @@ def main(argv: list[str] | None = None) -> int:
                                           target=args.target, requested_effect=args.requested_effect,
                                           approved_effect=args.approved_effect, command=args.moru_command,
                                           allow_raw_agents=args.allow_raw_agents, model=args.model,
-                                          madang_ticket=args.madang_ticket)
+                                          madang_ticket=args.madang_ticket, usage_budget=args.budget)
             if args.terminal and args.wait is not None and result.get("runId"):
                 result.update(wait_run(project, result["runId"], timeout=deadline - time.monotonic(),
                                        pending_status=True))
@@ -1350,7 +1377,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "followup":
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait),
-                                      requested_effect=args.requested_effect, approved_effect=args.approved_effect)
+                                      requested_effect=args.requested_effect, approved_effect=args.approved_effect,
+                                      usage_budget=args.budget)
         elif args.action == "unstick":
             from agent_sub_run_recovery import unstick_request
 
@@ -1366,6 +1394,7 @@ def main(argv: list[str] | None = None) -> int:
                 run = _id_or_none(result.get("runId"))
                 if run:
                     status = _read(_hq(project) / "runs" / run / "status.json") or {}
+                    result.update({key: status[key] for key in ("usage", "usageSummary", "budget", "contextUsage", "usageBudget", "budgetState") if key in status})
                     retirement = status.get("checkoutRetirement")
                     if isinstance(retirement, dict):
                         result["checkoutRetirement"] = retirement
