@@ -100,7 +100,10 @@ fn timestamp_invalid_and_unknown_grammar_are_distinct() {
         .unwrap()
         .unwrap();
     assert!(date.compare(&aware).is_none());
-    assert!(SessionNumber::integer(&Value::String("\x1c1".into())).is_none());
+    assert_eq!(
+        SessionNumber::integer(&Value::String("\x1c1".into())),
+        Some(None)
+    );
 }
 #[test]
 fn unhashable_ids_preserve_prior_counts_but_unsupported_numbers_defer() {
@@ -112,22 +115,32 @@ fn unhashable_ids_preserve_prior_counts_but_unsupported_numbers_defer() {
     assert_eq!(result["row"]["assistant_turns"], 1);
     assert_eq!(result["row"]["tool_calls"], 3);
     assert_eq!(result["row"]["tools"], json!({"Read":1,"Write":1}));
-    let text = "{\"type\":\"assistant\",\"message\":{\"usage\":{\"input_tokens\":\"bad\"}}}\n";
+    let text =
+        r#"{"type":"assistant","message":{"usage":{"input_tokens":7,"output_tokens":"bad"}}}"#;
+    let result = OverheadSession::measure("x", text, &[], &[Json::Null, Json::Null]).unwrap();
+    assert_eq!(result["row"]["tok_total"], 7);
+    let text = r#"{"type":"assistant","message":{"usage":{"input_tokens":"9223372036854775808"}}}"#;
     assert!(OverheadSession::measure("x", text, &[], &[Json::Null, Json::Null]).is_none());
 }
 
 #[test]
 fn integer_string_limit_counts_leading_unicode_zeroes_not_signs_or_underscores() {
-    assert_eq!(SessionNumber::string_with_limit(" +٠_٠_١ ", 3), Some(1));
-    assert_eq!(SessionNumber::string_with_limit("-0001", 3), None);
-    assert_eq!(SessionNumber::string_with_limit("０_０_０_１", 3), None);
+    assert_eq!(
+        SessionNumber::string_with_limit(" +٠_٠_١ ", 3),
+        Some(Some(1))
+    );
+    assert_eq!(SessionNumber::string_with_limit("-0001", 3), Some(None));
+    assert_eq!(
+        SessionNumber::string_with_limit("０_０_０_１", 3),
+        Some(None)
+    );
     assert_eq!(
         SessionNumber::string_with_limit(&format!("{}1", "0".repeat(4300)), 4300),
-        None
+        Some(None)
     );
     assert_eq!(
         SessionNumber::string_with_limit(&format!("{}1", "0".repeat(4300)), 0),
-        Some(1)
+        Some(Some(1))
     );
 }
 

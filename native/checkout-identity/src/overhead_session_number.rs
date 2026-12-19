@@ -6,32 +6,37 @@ use crate::{
 };
 pub(super) struct SessionNumber;
 impl SessionNumber {
-    pub(super) fn integer(value: &Value) -> Option<i64> {
+    // Inner None is Python TypeError/ValueError (end this entry only).
+    // Outer None defers unsupported ranges and OverflowError to Python.
+    pub(super) fn integer(value: &Value) -> Option<Option<i64>> {
         if !PythonJson::truthy(value) {
-            return Some(0);
+            return Some(Some(0));
         }
         match value {
-            Value::Bool(v) => Some(i64::from(*v)),
-            Value::Number(Number::Integer(s)) => s.parse().ok(),
+            Value::Bool(v) => Some(Some(i64::from(*v))),
+            Value::Number(Number::Integer(s)) => s.parse().ok().map(Some),
             Value::Number(Number::Float(v)) => {
+                if v.is_nan() {
+                    return Some(None);
+                }
                 if !v.is_finite() || *v < i64::MIN as f64 || *v >= -(i64::MIN as f64) {
                     None
                 } else {
-                    Some(v.trunc() as i64)
+                    Some(Some(v.trunc() as i64))
                 }
             }
             Value::String(s) => Self::string(s),
-            _ => None,
+            _ => Some(None),
         }
     }
-    fn string(text: &str) -> Option<i64> {
+    fn string(text: &str) -> Option<Option<i64>> {
         let limit = option_env!("MORU_PYTHON_INT_MAX_STR_DIGITS")
             .unwrap_or("0")
             .parse()
             .ok()?;
         Self::string_with_limit(text, limit)
     }
-    pub(super) fn string_with_limit(text: &str, limit: usize) -> Option<i64> {
+    pub(super) fn string_with_limit(text: &str, limit: usize) -> Option<Option<i64>> {
         let chars: Vec<_> = text
             .trim_matches(|c: char| {
                 matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c')
@@ -51,18 +56,21 @@ impl SessionNumber {
                 previous = false;
                 continue;
             }
-            out.push(char::from(b'0' + PythonText::decimal_value(c)?));
+            let Some(digit) = PythonText::decimal_value(c) else {
+                return Some(None);
+            };
+            out.push(char::from(b'0' + digit));
             digits += 1;
             // Python counts every decimal digit, including Unicode leading zeroes.
             if limit > 0 && digits > limit {
-                return None;
+                return Some(None);
             }
             previous = true;
         }
         if !previous {
-            return None;
+            return Some(None);
         }
-        out.parse().ok()
+        out.parse().ok().map(Some)
     }
     pub(super) fn identity(value: &Value) -> Option<String> {
         Some(match value {

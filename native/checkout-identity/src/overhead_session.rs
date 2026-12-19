@@ -232,7 +232,10 @@ impl Tally<'_> {
                 ("cache_creation_input_tokens", "tok_cache_create"),
                 ("output_tokens", "tok_output"),
             ] {
-                self.increment(counter, SessionNumber::integer(&usage[field])?)?;
+                let Some(count) = SessionNumber::integer(&usage[field])? else {
+                    return Some(());
+                };
+                self.increment(counter, count)?;
             }
         }
         let blocks = match &message["content"] {
