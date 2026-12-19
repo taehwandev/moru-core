@@ -126,6 +126,13 @@ class NativeNextVerificationTests(unittest.TestCase):
         evidence.symlink_to(evidence.name)
         self.assertIsNotNone(self.parity(extra_args=("--evidence", str(evidence))))
 
+    def test_unicode_letters_inside_nested_selector(self):
+        directory = self.project / "tests" / "검증"
+        directory.mkdir(parents=True)
+        (directory / "test_漢字かな.py").touch()
+        actual = self.parity(self.fake_git("?? tests/검증/test_漢字かな.py\n".encode()))
+        self.assertEqual(["검증.test_漢字かな"], actual["test_selectors"])
+
     def test_mixed_unicode_selector_with_ascii_punctuation_is_rejected(self):
         tests = self.project / "tests"
         tests.mkdir()

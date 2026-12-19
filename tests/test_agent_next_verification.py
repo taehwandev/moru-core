@@ -39,6 +39,19 @@ class AgentNextVerificationTests(unittest.TestCase):
             self.assertEqual(missing["test_selectors"], [])
             self.assertEqual([row["reason"] for row in missing["omissions"]], ["missing_or_deleted"])
 
+    def test_east_asian_selector_letters_and_ascii_punctuation(self):
+        directory = self.project / "tests" / "검증"
+        directory.mkdir()
+        names = ["test_한글", "test_한", "test_漢字", "test_かなカナ2", "test_한글-bad"]
+        paths = []
+        for name in names:
+            (directory / (name + ".py")).touch()
+            paths.append(f"tests/검증/{name}.py")
+        with patch.object(next_ver.NativeProbe, "available", return_value=False):
+            result = next_ver.discover_verification_targets(self.project, paths)
+        self.assertEqual(sorted("검증." + name for name in names[:-1]), result["test_selectors"])
+        self.assertEqual(["invalid_selector_identifier"], [row["reason"] for row in result["omissions"]])
+
     def test_directory_relative_and_nested_selectors_are_unqualified(self) -> None:
         pkg = self.project / "tests" / "pkg"
         pkg.mkdir()

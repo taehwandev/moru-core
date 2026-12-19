@@ -34,17 +34,26 @@ impl VerificationSelectors {
         }
     }
 
-    fn ascii_identifier(part: &str) -> Option<bool> {
-        let mut chars = part.chars();
-        let Some(first) = chars.next() else {
-            return Some(false);
-        };
-        let invalid_start = first.is_ascii() && !(first.is_ascii_alphabetic() || first == '_');
-        let invalid_tail = chars.any(|c| c.is_ascii() && !(c.is_ascii_alphanumeric() || c == '_'));
-        if invalid_start || invalid_tail {
+    fn supported_identifier(part: &str) -> Option<bool> {
+        if part.is_empty() {
             return Some(false);
         }
-        part.is_ascii().then_some(true)
+        let mut known = true;
+        for (offset, ch) in part.char_indices() {
+            match ch {
+                'a'..='z' | 'A'..='Z' | '_' => {}
+                '0'..='9' if offset != 0 => {}
+                // Stable identifier letters, including decomposed Hangul on macOS.
+                '\u{1100}'..='\u{11ff}'
+                | '\u{3041}'..='\u{3096}'
+                | '\u{30a1}'..='\u{30fa}'
+                | '\u{4e00}'..='\u{9fa5}'
+                | '\u{ac00}'..='\u{d7a3}' => {}
+                c if c.is_ascii() => return Some(false),
+                _ => known = false,
+            }
+        }
+        known.then_some(true)
     }
 
     pub(crate) fn path_exists_lstat(path: &Path) -> Option<bool> {
@@ -81,7 +90,7 @@ impl VerificationSelectors {
         }
         let mut uncertain = false;
         for part in &parts {
-            match Self::ascii_identifier(part) {
+            match Self::supported_identifier(part) {
                 Some(false) => return Some(Err("invalid_selector_identifier")),
                 Some(true) => (),
                 None => uncertain = true,
@@ -133,5 +142,19 @@ impl VerificationSelectors {
             }
         }
         Some(Ok(selector))
+    }
+}
+
+#[test]
+fn supported_letters_do_not_admit_unknown_characters_or_ascii_punctuation() {
+    let check = VerificationSelectors::supported_identifier;
+    for name in ["검증", "한", "test_漢字", "かなカナ2"] {
+        assert_eq!(check(name), Some(true));
+    }
+    for name in ["", "0한글", "test_한글-bad", "é!"] {
+        assert_eq!(check(name), Some(false));
+    }
+    for name in ["é", "한🙂", "test_・", "a\u{0301}"] {
+        assert_eq!(check(name), None);
     }
 }
