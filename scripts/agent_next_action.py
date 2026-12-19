@@ -165,20 +165,15 @@ def inspect_next_action(project: Path, *, evidence: Path | None = None) -> dict[
     loaded_skills = sorted(skill_ids_from_doc_paths(required_docs_for_route(route) or []))
     rules_root = str(preflight.get("rules") or ROOT)
     reconciled = reconcile_verify_batches(verification, project=resolved, rules=rules_root,
-                                         evidence_path=preflight_path)
+                                         evidence_path=preflight_path,
+                                         launcher=launcher if "tests" in gates else None)
     if reconciled and not verification['observed_selection_complete'] and 'tests' in gates:
         remaining = [gate for gate in gates if gate == 'tests' or gate not in recorded]
-    verify_cmd = (
-        apply_active_verify_advice(
-            verification,
-            launcher=launcher,
-            project=resolved,
-            rules=rules_root,
-            evidence_path=preflight_path,
+    verify_cmd = None
+    if "tests" in remaining:
+        verify_cmd = verification.get("verify_command") if reconciled else apply_active_verify_advice(
+            verification, launcher=launcher, project=resolved, rules=rules_root, evidence_path=preflight_path,
         )
-        if "tests" in remaining
-        else None
-    )
 
     if not remaining:
         next_step = "finish"

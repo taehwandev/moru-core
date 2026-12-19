@@ -1,7 +1,8 @@
 //! Owner: next-batch selection over selectors and already verified coverage.
-//! Allowed: serde_json and std collections. Forbidden: reading or admitting evidence.
+//! Allowed: serde_json, std collections and NextVerifyAdvicePolicy. Forbidden: reading or admitting evidence.
 //! Callers/tests: reconcile_verify_batches and test_native_verification_owners_and_batches.
 //! Verification: original order, fixed runner limit and exclusion of covered selectors.
+use super::next_verify_advice_policy::NextVerifyAdvicePolicy;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -40,6 +41,22 @@ pub(crate) fn plan(payload: &Value) -> Option<Value> {
             json!({"kind": "batch_limit", "path": "",
                 "reason": "exceeds_runner_64_selector_limit", "count": remaining.len()})
         };
+    }
+    if let Some(context) = payload.get("advice") {
+        if !next.is_empty() {
+            let advice = NextVerifyAdvicePolicy::evaluate(&json!({
+                "kind":"apply_active_verify_advice",
+                "launcher":context.get("launcher")?,
+                "project":context.get("project")?,
+                "rules":context.get("rules")?,
+                "evidence_path":context.get("evidence_path")?,
+                "next_verify_batch":next,
+                "remaining_test_selectors":remaining,
+                "test_selectors_count":selectors.len(),
+                "suggested_commands":result.get("commands")?,
+            }))?;
+            result["advice"] = advice;
+        }
     }
     Some(result)
 }

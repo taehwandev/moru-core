@@ -137,6 +137,29 @@ class AgentNextVerificationTests(unittest.TestCase):
         res = next_ver.discover_verification_targets(self.project, ["src/lib.rs"])
         self.assertEqual(["cargo test"], res["suggested_commands"])
 
+    def test_active_planning_returns_bound_advice_in_one_call(self):
+        selectors = ["t" + str(i) for i in range(65)]
+        evidence = self.project / "evidence path"
+        context = dict(project=self.project, rules=self.project, evidence_path=evidence, launcher="local tool")
+        with patch.object(next_ver.NativeProbe, "available", return_value=False):
+            command = next_ver.build_verify_command("local tool", self.project, self.project, evidence, selectors[1:])
+        advice = dict(verify_command=command, batch_status=None, suggested_commands=["keep", command])
+        plan = dict(next=selectors[1:], remaining=[], commands=["keep"], complete=False, limit=None)
+        with patch("agent_verification_receipts.ExecutionReceipts") as reader, patch(
+            "agent_verification_receipts.covered_executions", return_value={"t0": "id"}
+        ), patch.object(next_ver.NativeProbe, "request") as probe:
+            reader.return_value.history.return_value = [{"test_directory": str(self.project / "tests")}]
+            for response in (advice, dict(advice, verify_command="wrong"), dict(advice, suggested_commands=[])):
+                probe.reset_mock()
+                probe.return_value = dict(plan, advice=response)
+                state = dict(test_selectors=selectors, omissions=[], suggested_commands=["keep"])
+                self.assertTrue(next_ver.reconcile_verify_batches(state, **context))
+                self.assertEqual(command, state["verify_command"])
+                self.assertEqual(["keep", command], state["suggested_commands"])
+                self.assertEqual(1, probe.call_count)
+                self.assertEqual("active-verify-batch", probe.call_args.args[1])
+                self.assertEqual("local tool", probe.call_args.args[2]["advice"]["launcher"])
+
     def test_verify_advice_and_command_dispatch_native_and_reject_malformed(self) -> None:
         evidence = self.project / ".moru" / "preflight.json"
         with (
@@ -144,7 +167,7 @@ class AgentNextVerificationTests(unittest.TestCase):
             patch.object(next_ver.NativeProbe, "request", return_value={"command": "native-verify-cmd"}) as probe,
         ):
             cmd = next_ver.build_verify_command("/bin/moru-hook", self.project, self.project, evidence, ["test_a"])
-            self.assertEqual("native-verify-cmd", cmd)
+            self.assertIn("--test-selector test_a", cmd)
             self.assertEqual(("--completion-probe", "next-verification-advice"), probe.call_args.args[:2])
             self.assertEqual("build_verify_command", probe.call_args.args[2]["kind"])
             probe.return_value = {"command": ""}
@@ -169,9 +192,9 @@ class AgentNextVerificationTests(unittest.TestCase):
             out = next_ver.apply_active_verify_advice(
                 verification, launcher="/bin/moru-hook", project=self.project, rules=self.project, evidence_path=evidence,
             )
-            self.assertEqual("native-cmd", out)
-            self.assertEqual("native-cmd", verification["verify_command"])
-            self.assertEqual(["native-cmd"], verification["suggested_commands"])
+            self.assertEqual(fallback, out)
+            self.assertEqual(fallback, verification["verify_command"])
+            self.assertEqual([fallback], verification["suggested_commands"])
             self.assertEqual("apply_active_verify_advice", probe.call_args.args[2]["kind"])
 
 
