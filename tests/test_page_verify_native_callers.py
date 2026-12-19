@@ -271,6 +271,28 @@ class OfflineProbeCallerTests(unittest.TestCase):
                     else:
                         request.assert_not_called()
 
+    def test_feedback_keeps_pass_metadata_local_and_reuses_earlier_failure_reasons(self):
+        reason = "공통" * 100
+        rows = [{"id": "pass", "verdict": "pass", "reason": "private" * 60000},
+                {"id": "a", "verdict": "fail", "claim": "A", "reason": reason, "private": True},
+                {"id": "b", "verdict": "fail", "claim": "B", "reason": reason, "basis": "unverified"},
+                {"id": "c", "verdict": "fail", "basis": "unchecked", "claim": "private"}]
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            lines, unchecked = verify.failing_lines(rows)
+            message = verify.feedback_text(rows)
+        for render, expected, success, empty in (
+                (verify.failing_lines, (lines, unchecked), {"lines": lines, "unchecked": unchecked},
+                 {"lines": [], "unchecked": []}),
+                (verify.feedback_text, message, {"text": message}, {"text": ""})):
+            for reply in (success, empty, None):
+                with (patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", return_value=reply) as send):
+                    self.assertEqual(render(rows), expected)
+                    wire = send.call_args.args[-1]["results"]
+                    self.assertNotIn("private", str(wire))
+                    self.assertEqual(wire[1]["reason_ref"], 0)
+                    self.assertNotIn("reason", wire[1])
+
     def test_retry_feedback_consumes_native_failure_lines_with_exact_fallback(self):
         rows = [{"id": "first", "verdict": "fail", "claim": "Works.", "reason": "broken"},
                 {"id": "maybe", "verdict": "fail", "basis": "unverified", "claim": "Moves.", "reason": "not seen"},

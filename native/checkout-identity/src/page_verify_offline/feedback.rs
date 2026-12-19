@@ -19,7 +19,8 @@ pub(super) fn lines(results: &[Value], message: Option<&str>) -> Option<Value> {
     }
     let mut lines = Vec::new();
     let mut unchecked = Vec::new();
-    for result in results {
+    let mut remaining = 400_000usize;
+    for (index, result) in results.iter().enumerate() {
         let row = result.as_object()?;
         if row.get("verdict")?.as_str()? != "fail" {
             continue;
@@ -31,7 +32,22 @@ pub(super) fn lines(results: &[Value], message: Option<&str>) -> Option<Value> {
             continue;
         }
         let claim = row.get("claim")?.as_str()?;
-        let reason = row.get("reason")?.as_str()?;
+        let reason = match (row.get("reason"), row.get("reason_ref")) {
+            (Some(value), None) => value.as_str()?,
+            (None, Some(reference)) => {
+                let position = usize::try_from(reference.as_u64()?).ok()?;
+                let origin = results.get(..index)?.get(position)?;
+                if origin.get("verdict")?.as_str()? != "fail"
+                    || origin.get("basis").is_some_and(|v| v == "unchecked")
+                {
+                    return None;
+                }
+                let value = origin.get("reason")?.as_str()?;
+                remaining = remaining.checked_sub(value.len())?;
+                value
+            }
+            _ => return None,
+        };
         lines.push(if basis == Some("unverified") {
             format!("- {id}: {claim} Could not be confirmed ({reason}); report this as unverified rather than claiming it passed.")
         } else {
@@ -69,6 +85,23 @@ fn render(lines: &[String], unchecked: &[&str], mode: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reused_reason_keeps_independent_claims_and_rejects_chains() {
+        let mut rows = vec![
+            json!({"id":"a","verdict":"fail","claim":"A","reason":"shared"}),
+            json!({"id":"b","verdict":"fail","claim":"B","reason_ref":0}),
+            json!({"id":"c","verdict":"fail","claim":"C","reason_ref":0}),
+        ];
+        assert_eq!(
+            lines(&rows, None).unwrap()["lines"][2],
+            "- c: C Observed: shared"
+        );
+        for invalid in [json!(1), json!(2), json!(-1), json!(true)] {
+            rows[2]["reason_ref"] = invalid;
+            assert!(lines(&rows, None).is_none());
+        }
+    }
 
     #[test]
     fn renders_both_modes_only_when_evidence_blocks() {

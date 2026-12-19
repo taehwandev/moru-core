@@ -184,15 +184,38 @@ def _format_unverified_items(items: list[dict]) -> str:
     )
 
 
+def _feedback_rows(results):
+    """Keep pass details and unrelated checklist metadata out of feedback."""
+    rows, first = [], {}
+    for item in results:
+        if type(item) is not dict or type(item.get("verdict")) is not str:
+            return None
+        if item["verdict"] != "fail":
+            continue
+        row = {key: item[key] for key in ("id", "verdict", "basis") if key in item}
+        if row.get("basis") != "unchecked":
+            if type(item.get("claim")) is not str or type(item.get("reason")) is not str:
+                return None
+            row["claim"] = item["claim"]
+            reason = item["reason"]
+            origin = first.setdefault(reason, len(rows))
+            if origin != len(rows) and len(reason) >= 64:
+                row["reason_ref"] = origin
+            else:
+                row["reason"] = reason
+        rows.append(row)
+    return rows
+
+
 def failing_lines(results: list[dict]) -> tuple[list[str], list[str]]:
     """Failing items as fix lines, and the ids that were never checked because a basic check failed."""
 
-    if results and NativeProbe.available():
-        native = NativeProbe.request("--completion-probe", "page-verify-failure-lines", {"results": results})
+    if results and NativeProbe.available() and (rows := _feedback_rows(results)):
+        native = NativeProbe.request("--completion-probe", "page-verify-failure-lines", {"results": rows})
         if isinstance(native, dict) and set(native) == {"lines", "unchecked"} and all(
             type(values) is list and all(type(line) is str for line in values)
             for values in native.values()
-        ):
+        ) and len(native["lines"]) + len(native["unchecked"]) == len(rows):
             return native["lines"], native["unchecked"]
     return _reference_failing_lines(results)
 
@@ -229,11 +252,12 @@ def remaining_text(results: list[dict]) -> str:
 
 
 def _verifier_message(results: list[dict], mode: str) -> str:
-    if results and NativeProbe.available():
+    if results and NativeProbe.available() and (rows := _feedback_rows(results)):
         native = NativeProbe.request("--completion-probe", "page-verify-failure-lines", {
-            "results": results, "message": mode,
+            "results": rows, "message": mode,
         })
-        if isinstance(native, dict) and set(native) == {"text"} and type(native["text"]) is str:
+        if (isinstance(native, dict) and set(native) == {"text"} and type(native["text"]) is str
+                and bool(native["text"]) == any(_blocks_feedback(row) for row in rows)):
             return native["text"]
     if not sum(_blocks_feedback(row) for row in results):
         return ""
