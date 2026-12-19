@@ -206,6 +206,40 @@ class FigmaValidatorShapeTests(unittest.TestCase):
 
 
 class OfflineReportTests(unittest.TestCase):
+    def test_coverage_batch_uses_one_probe_and_falls_back_per_section(self):
+        from unittest.mock import patch
+
+        summary = {
+            "assetCandidates": [{"id": "a", "assetPath": "icon.svg"}],
+            "assetInventory": [{"nameUnclear": True}],
+            "implementationInventory": {"renderedNodeIds": ["a", "a"], "excludedNodes": [{}]},
+            "layoutNodes": [{"opacity": 0}],
+            "warnings": ["Variables not renderable standalone"],
+            "components": [{"usageCount": 3, "variantProperties": {"size": "S"}}],
+        }
+        rows = [
+            ["component-coverage", [3, 1]],
+            ["asset-coverage", [1, 1, 0, 0, 0, 0]],
+            ["layout-coverage", [0, 1, 0, 0, 0, 0, 1, 1]],
+            ["icon-coverage", [1, 1, 0]],
+            ["implementation-coverage", [1, 1]],
+        ]
+        with patch("figma_coverage.bundle_projection", return_value=None) as probe:
+            expected = coverage_report(summary)
+            probe.assert_called_once()
+            self.assertEqual(probe.call_args.args[0], "coverage-batch")
+            self.assertEqual(set(probe.call_args.args[1]), {key for key, _ in rows})
+            for receipt in (rows, rows[:-1], rows[:1] * 5, [[[], []], *rows[1:]],
+                            [["unknown", []], *rows[1:]], [["component-coverage", True], *rows[1:]]):
+                probe.reset_mock()
+                probe.return_value = receipt
+                self.assertEqual(coverage_report(summary), expected)
+                probe.assert_called_once()
+            probe.return_value = [["component-coverage", [2, 0]], ["asset-coverage", None], *rows[2:]]
+            result = coverage_report(summary)
+            self.assertEqual(result["components"]["instances"], 2)
+            self.assertEqual(result["assets"], expected["assets"])
+
     def test_report_projection_and_invalid_receipts(self):
         from unittest.mock import patch
         import figma_validation_report as report

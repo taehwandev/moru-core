@@ -12,6 +12,37 @@ pub(super) fn compute(text: &str) -> Option<String> {
         return None;
     };
     let rows = match kind.as_str()? {
+        "coverage-batch" => {
+            let sections = data.as_object()?;
+            if sections.is_empty() || sections.iter().count() > 5 {
+                return None;
+            }
+            let mut results = Vec::new();
+            for (key, payload) in sections.iter() {
+                let result = coverage_section(key, payload)
+                    .map(Value::Array)
+                    .unwrap_or(Value::Null);
+                results.push(Value::Array(vec![string(key), result]));
+            }
+            results
+        }
+        "validation-report" => validation_report(data)?,
+        "summary-index" => summary_index(data)?,
+        "unique-nodes" => node_indices(data, false)?,
+        "visible-nodes" => node_indices(data, true)?,
+        "screen-rows" => screens(data)?,
+        "interaction-destinations" => destinations(data, false)?,
+        "visible-flow-edges" => destinations(data, true)?,
+        "component-labels" => component_labels(data)?,
+        "blueprint-asset-keys" => asset_keys(data)?,
+        "referenced-style-order" => referenced_styles(data)?,
+        key => coverage_section(key, data)?,
+    };
+    Py::render(&Value::Array(rows), false, false)
+}
+
+fn coverage_section(kind: &str, data: &Value) -> Option<Vec<Value>> {
+    Some(match kind {
         "component-coverage" => {
             let mut instances = 0i128;
             let mut variants = 0usize;
@@ -89,19 +120,8 @@ pub(super) fn compute(text: &str) -> Option<String> {
             vec![index(rows.len()), index(unclear), index(named)]
         }
         "asset-coverage" => asset_coverage(data)?,
-        "validation-report" => validation_report(data)?,
-        "summary-index" => summary_index(data)?,
-        "unique-nodes" => node_indices(data, false)?,
-        "visible-nodes" => node_indices(data, true)?,
-        "screen-rows" => screens(data)?,
-        "interaction-destinations" => destinations(data, false)?,
-        "visible-flow-edges" => destinations(data, true)?,
-        "component-labels" => component_labels(data)?,
-        "blueprint-asset-keys" => asset_keys(data)?,
-        "referenced-style-order" => referenced_styles(data)?,
         _ => return None,
-    };
-    Py::render(&Value::Array(rows), false, false)
+    })
 }
 
 fn string(value: &str) -> Value {
@@ -469,4 +489,20 @@ fn component_coverage_sums_signed_terms_before_validating_the_total() {
     ] {
         assert!(compute(invalid).is_none());
     }
+}
+
+#[test]
+fn coverage_batch_keeps_valid_siblings_when_a_section_declines() {
+    let input = r#"["coverage-batch",{"icon-coverage":[{}],"component-coverage":[{"usageCount":0.5}],"implementation-coverage":[["a","a"],[{}]]}]"#;
+    let rows = compute(input).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&rows).unwrap(),
+        serde_json::json!([
+            ["icon-coverage", [1, 0, 0]],
+            ["component-coverage", null],
+            ["implementation-coverage", [1, 1]]
+        ])
+    );
+    assert!(compute(r#"["coverage-batch",{}]"#).is_none());
+    assert!(compute(r#"["coverage-batch",[]]"#).is_none());
 }

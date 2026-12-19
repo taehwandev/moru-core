@@ -19,11 +19,48 @@ def _sequence(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
+def _coverage_sections(sections):
+    if not sections:
+        return {}
+    if len(sections) == 1:
+        key, payload = next(iter(sections.items()))
+        return {key: bundle_projection(key, payload, __file__)}
+    rows = bundle_projection("coverage-batch", sections, __file__)
+    if type(rows) is not list or len(rows) != len(sections):
+        return {}
+    results = {}
+    for row in rows:
+        if (type(row) is not list or len(row) != 2 or type(row[0]) is not str
+                or row[0] not in sections or row[0] in results):
+            return {}
+        results[row[0]] = row[1] if type(row[1]) is list else None
+    return results
+
+
 def coverage_report(summary: Any) -> dict[str, Any]:
     root = _mapping(summary)
     layout_nodes = [item for item in _sequence(root.get("layoutNodes")) if isinstance(item, dict)]
     candidates = _sequence(root.get("assetCandidates"))
-    counts = bundle_projection("asset-coverage", candidates, __file__) if candidates else None
+    warnings = [warning for warning in _sequence(root.get("warnings")) if isinstance(warning, str)]
+    variables = _sequence(_mapping(_mapping(root.get("designTokens")).get("variables")).get("variables"))
+    components = [item for item in _sequence(root.get("components")) if isinstance(item, dict)]
+    inventory = [item for item in _sequence(root.get("assetInventory")) if isinstance(item, dict)]
+    implementation_inventory = _mapping(root.get("implementationInventory"))
+    ids = _sequence(implementation_inventory.get("renderedNodeIds"))
+    excluded = _sequence(implementation_inventory.get("excludedNodes"))
+    sections = {}
+    if candidates:
+        sections["asset-coverage"] = candidates
+    if inventory:
+        sections["icon-coverage"] = inventory
+    if ids or excluded:
+        sections["implementation-coverage"] = [ids, excluded]
+    if layout_nodes or warnings:
+        sections["layout-coverage"] = [layout_nodes, warnings]
+    if components:
+        sections["component-coverage"] = components
+    results = _coverage_sections(sections)
+    counts = results.get("asset-coverage")
     keys = ("total", "withPath", "imageFillTotal", "imageFillWithPath",
             "withFallbackChain", "withNearestComponent")
     if (counts and len(counts) == len(keys)
@@ -47,11 +84,7 @@ def coverage_report(summary: Any) -> dict[str, Any]:
             "withFallbackChain": sum(bool(item.get("renderFallbackIds")) for item in asset_values),
             "withNearestComponent": sum(bool(item.get("nearestComponentName")) for item in asset_values),
         }
-    warnings = [warning for warning in _sequence(root.get("warnings")) if isinstance(warning, str)]
-    variables = _sequence(_mapping(_mapping(root.get("designTokens")).get("variables")).get("variables"))
-    components = [item for item in _sequence(root.get("components")) if isinstance(item, dict)]
-    inventory = [item for item in _sequence(root.get("assetInventory")) if isinstance(item, dict)]
-    stats = bundle_projection("icon-coverage", inventory, __file__) if inventory else None
+    stats = results.get("icon-coverage")
     if (stats and len(stats) == 3 and all(type(n) is int for n in stats)
             and 0 <= stats[2] <= stats[1] <= stats[0] == len(inventory)):
         icons = dict(zip(("unique", "nameUnclear", "namedByComponent"), stats))
@@ -64,13 +97,7 @@ def coverage_report(summary: Any) -> dict[str, Any]:
                 for item in inventory
             ),
         }
-    implementation_inventory = _mapping(root.get("implementationInventory"))
-    ids = _sequence(implementation_inventory.get("renderedNodeIds"))
-    excluded = _sequence(implementation_inventory.get("excludedNodes"))
-    totals = (
-        bundle_projection("implementation-coverage", [ids, excluded], __file__)
-        if ids or excluded else None
-    )
+    totals = results.get("implementation-coverage")
     if (totals and len(totals) == 2 and all(type(n) is int for n in totals)
             and 0 <= totals[0] <= len(ids) and 0 <= totals[1] <= len(excluded)):
         rendered_count, excluded_count = totals
@@ -80,10 +107,7 @@ def coverage_report(summary: Any) -> dict[str, Any]:
 
     layout_keys = ("withRenderedPaints", "withOpacity", "withStrokeWeight",
                    "withRotation", "withRenderBounds", "withConstraints")
-    projection = (
-        bundle_projection("layout-coverage", [layout_nodes, warnings], __file__)
-        if layout_nodes or warnings else None
-    )
+    projection = results.get("layout-coverage")
     if (projection and len(projection) == 8
             and all(type(n) is int and 0 <= n <= len(layout_nodes) for n in projection[:6])
             and all(type(n) is int and 0 <= n <= len(warnings) for n in projection[6:])):
@@ -96,7 +120,7 @@ def coverage_report(summary: Any) -> dict[str, Any]:
             layout_counts[key] = sum(node.get(field) is not None for node in layout_nodes)
         asset_warning_count = sum("not renderable standalone" in warning for warning in warnings)
         variable_warning_count = sum("Variables" in warning or "variables" in warning for warning in warnings)
-    counts = bundle_projection("component-coverage", components, __file__) if components else None
+    counts = results.get("component-coverage")
     if (counts and len(counts) == 2 and all(type(n) is int for n in counts)
             and counts[0] >= 0 and 0 <= counts[1] <= len(components)):
         instances, variants = counts
