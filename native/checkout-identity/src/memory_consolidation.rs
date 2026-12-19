@@ -143,22 +143,26 @@ impl MemoryConsolidation {
             }
         }
         let selected = MemoryReview::findings(records, date_key, review)?;
-        let mut live = Vec::new();
-        for index in selected.get("live")?.as_array()? {
-            let row = records.get(usize::try_from(index.as_u64()?).ok()?)?;
-            live.push(
-                json!({"id":row["id"], "scope":row["scope"], "body":row["body"],
-                "source":row["source"], "replaces":row["replaces"]}),
-            );
-        }
-        let relations = Self::report_relations(&live)?;
-        let mut result = json!({"review":selected,"relations":relations});
+        let live = selected
+            .get("live")?
+            .as_array()?
+            .iter()
+            .map(|index| records.get(usize::try_from(index.as_u64()?).ok()?))
+            .collect::<Option<Vec<_>>>()?;
+        let ids = live
+            .iter()
+            .map(|row| row.get("id")?.as_str())
+            .collect::<Option<Vec<_>>>()?;
+        let relations = Self::relations(live.iter().copied(), &ids)?;
+        let mut result = json!({"review":null,"relations":null});
         if let Some(Some(days)) = render_days {
             result["date_entries"] = Self::review_entries(records, &selected, days)?;
             result["replacement_entries"] =
                 Self::replacement_entries(records, &selected, &relations)?;
             result["group_entries"] = Self::group_entries(records, &selected, &relations)?;
         }
+        result["review"] = selected;
+        result["relations"] = relations;
         Some(result)
     }
 
@@ -276,25 +280,31 @@ impl MemoryConsolidation {
 
     fn report_relations(records: &[Value]) -> Option<Value> {
         let ids = Self::row_ids(records, 5)?;
-        let mut links = Vec::with_capacity(records.len());
-        for (row, id) in records.iter().zip(&ids) {
-            links.push(json!({"id":id,"replaces":row.get("replaces")?}));
+        if records.iter().any(|row| row.get("replaces").is_none()) {
+            return None;
         }
-        let mut result = Self::normalized_report(records, &ids)?;
-        let mut request = json!({"unicode":MemoryTerms::version()});
-        request["records"] = Value::Array(links);
-        let mut response = MemoryUpkeep::evaluate("upkeep-replacements", &request)?;
-        result["findings"] = response.get_mut("findings")?.take();
+        Self::relations(records.iter(), &ids)
+    }
+
+    fn relations<'a>(
+        records: impl Iterator<Item = &'a Value> + Clone,
+        ids: &[&str],
+    ) -> Option<Value> {
+        let mut result = Self::normalized_report(records.clone(), ids)?;
+        result["findings"] = MemoryUpkeep::linked_rows(records)?;
         Some(result)
     }
 
     fn report_groups(records: &[Value]) -> Option<Value> {
-        Self::normalized_report(records, &Self::row_ids(records, 4)?)
+        Self::normalized_report(records.iter(), &Self::row_ids(records, 4)?)
     }
 
-    fn normalized_report(records: &[Value], ids: &[&str]) -> Option<Value> {
+    fn normalized_report<'a>(
+        records: impl Iterator<Item = &'a Value> + Clone,
+        ids: &[&str],
+    ) -> Option<Value> {
         let mut result = json!({});
-        result["duplicates"] = Self::normalized(records, ids, true)?
+        result["duplicates"] = Self::normalized(records.clone(), ids, true)?
             .get_mut("groups")?
             .take();
         result["shared_sources"] = Self::normalized(records, ids, false)?
@@ -305,13 +315,17 @@ impl MemoryConsolidation {
 
     fn text_groups(records: &[Value], duplicate: bool) -> Option<Value> {
         let ids = Self::row_ids(records, if duplicate { 3 } else { 2 })?;
-        Self::normalized(records, &ids, duplicate)
+        Self::normalized(records.iter(), &ids, duplicate)
     }
 
-    fn normalized(records: &[Value], ids: &[&str], duplicate: bool) -> Option<Value> {
+    fn normalized<'a>(
+        records: impl Iterator<Item = &'a Value> + Clone,
+        ids: &[&str],
+        duplicate: bool,
+    ) -> Option<Value> {
         let field = if duplicate { "body" } else { "source" };
         let text = records
-            .iter()
+            .clone()
             .map(|row| Some(MemoryTerms::normalize(row.get(field)?.as_str()?)))
             .collect::<Option<Vec<_>>>()?;
         if !duplicate {
@@ -321,7 +335,6 @@ impl MemoryConsolidation {
             ));
         }
         let scopes = records
-            .iter()
             .map(|row| row.get("scope")?.as_str())
             .collect::<Option<Vec<_>>>()?;
         let tokens = text

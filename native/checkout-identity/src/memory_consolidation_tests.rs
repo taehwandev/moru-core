@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn borrowed_links_preserve_duplicate_targets_and_reject_malformed_rows() {
+    let mut live = json!([
+        {"id":"base","body":"first"}, {"id":"z","replaces":"base"},
+        {"id":"base","body":"second"}, {"id":"a","replaces":"base"}
+    ]);
+    let links = MemoryUpkeep::linked_rows(live.as_array().unwrap().iter()).unwrap();
+    assert_eq!(
+        links,
+        json!([{"index":0,"replacements":[3,1]},
+        {"index":2,"replacements":[3,1]}])
+    );
+    live[1]["replaces"] = json!(false);
+    assert!(MemoryUpkeep::linked_rows(live.as_array().unwrap().iter()).is_none());
+    let invalid = json!({"unicode":MemoryTerms::version(),"records":[{"id":"a","extra":null}]});
+    assert!(MemoryUpkeep::evaluate("upkeep-replacements", &invalid).is_none());
+}
+
+#[test]
 fn store_unreadable_count_is_unsigned_in_both_response_modes() {
     let mut packet = store_packet(json!([]));
     for render in [false, true] {

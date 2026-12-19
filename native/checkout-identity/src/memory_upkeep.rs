@@ -134,29 +134,37 @@ impl MemoryUpkeep {
     }
 
     fn replacements(records: &[Value]) -> Option<Value> {
-        let mut ids = Vec::with_capacity(records.len());
+        if records.iter().any(|row| {
+            row.as_object().map(|obj| obj.len()) != Some(2) || row.get("replaces").is_none()
+        }) {
+            return None;
+        }
+        let mut output = json!({});
+        output["findings"] = Self::linked_rows(records.iter())?;
+        Some(output)
+    }
+
+    pub(crate) fn linked_rows<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Value> {
+        let mut ids = Vec::with_capacity(records.size_hint().0);
         let mut links: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (index, item) in records.iter().enumerate() {
-            let row = item.as_object()?;
-            if row.len() != 2 {
-                return None;
-            }
+        for (index, row) in records.enumerate() {
             ids.push(row.get("id")?.as_str()?);
-            if let Some(target) = Self::link(row.get("replaces")?)? {
+            if let Some(target) = Self::link(&row["replaces"])? {
                 if !target.is_empty() {
                     links.entry(target).or_default().push(index);
                 }
             }
         }
+        for members in links.values_mut() {
+            members.sort_by_key(|&member| ids[member]);
+        }
         let mut findings = Vec::new();
         for (index, id) in ids.iter().enumerate() {
             if let Some(members) = links.get(*id) {
-                let mut ordered = members.clone();
-                ordered.sort_by_key(|&member| ids[member]);
-                findings.push(json!({"index":index,"replacements":ordered}));
+                findings.push(json!({"index":index,"replacements":members}));
             }
         }
-        Some(json!({"findings":findings}))
+        Some(Value::Array(findings))
     }
 
     fn startup(
