@@ -92,7 +92,13 @@ impl StatuslineProcess {
             return None;
         }
         let directory = AtomicSibling::open_directory(parent)?;
-        let named = std::fs::symlink_metadata(parent.join(name.to_str().ok()?)).ok()?;
+        let named = match std::fs::symlink_metadata(parent.join(name.to_str().ok()?)) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && name == c"usage.json" => {
+                return Some("{}".to_owned());
+            }
+            Err(_) => return None,
+        };
         if !named.is_file() || named.len() > LIMIT {
             return None;
         }
@@ -324,6 +330,16 @@ mod encoding_tests {
         let utf8 = Some(OsStr::new("UTF8"));
         assert!(!StatuslineProcess::encoding_supported("printf x", utf8));
         assert!(StatuslineProcess::encoding_supported("", utf8));
+    }
+
+    #[test]
+    fn absent_usage_file_preserves_payload_in_a_local_session() {
+        let dir = std::env::temp_dir().join(format!("moru-grok-empty-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.canonicalize().unwrap().join("events.jsonl");
+        let snapshot = StatuslineProcess::grok_usage(path.to_str().unwrap());
+        std::fs::remove_dir(dir).unwrap();
+        assert_eq!(snapshot.as_deref(), Some("{}"));
     }
 
     #[test]

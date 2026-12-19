@@ -55,6 +55,14 @@ class GrokStatuslineTests(unittest.TestCase):
             line = grok_statusline.render(self.payload())
         self.assertEqual("Grok 4.7 · /w/demo · ctx 16% · $0.36 461k tok", line)
 
+    def test_missing_or_malformed_usage_keeps_known_cost(self):
+        usage = self.home / "usage.json"
+        payload = {"transcript_path": str(self.home / "events.jsonl"), "cost": {"total_cost_usd": 1.25}}
+        for raw in (None, "{", "[]", '{"session":false}'):
+            if raw is not None:
+                usage.write_text(raw, encoding="utf-8")
+            self.assertEqual("$1.25", grok_statusline.render(json.dumps(payload)))
+
     def test_falls_back_to_the_session_usage_file(self):
         session = self.home / "sessions" / "s"
         session.mkdir(parents=True)

@@ -89,7 +89,11 @@ impl GrokStatusline {
             && root.get("transcript_path").is_some_and(PythonJson::truthy)
         {
             let raw = usage(root.get("transcript_path")?.as_str()?)?;
-            let data = PythonJson::parse(&raw)?;
+            let data = match PythonJson::parse_outcome(&raw) {
+                ParseOutcome::Value(data) => data,
+                ParseOutcome::Invalid => Value::Null,
+                ParseOutcome::Unsupported => return None,
+            };
             let session = data.get("session");
             if cost.is_none() {
                 cost = Self::number(session, "costUsdTicks")?.map(|ticks| ticks / 1e10);
@@ -130,5 +134,18 @@ impl GrokStatusline {
 
     fn rounded(value: f64) -> Option<i64> {
         (value.abs() <= (1_u64 << 52) as f64).then(|| value.round_ties_even() as i64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GrokStatusline;
+
+    #[test]
+    fn malformed_usage_keeps_known_cost_but_declined_read_falls_back() {
+        let input = r#"{"transcript_path":"/session/log","cost":{"total_cost_usd":1.25}}"#;
+        let line = GrokStatusline::render(input, "/home", false, |_| Some("{".into()));
+        assert_eq!(line.as_deref(), Some("$1.25"));
+        assert!(GrokStatusline::render(input, "/home", false, |_| None).is_none());
     }
 }
