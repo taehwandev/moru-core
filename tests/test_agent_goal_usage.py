@@ -129,7 +129,7 @@ class GoalUsageTests(unittest.TestCase):
         self.assertEqual(0, report["goal"]["usageRecords"])
 
     def test_mixed_newlines_keep_blank_record_attribution_boundary(self):
-        rows = [start(1, "goal", "goal"), usage(2, 12), "", usage(3, 24)]
+        rows = [start(1, "goal", "goal"), usage(2, 12) + " " * 16385, "", usage(3, 24)]
         expected = goal_usage(rows, work_type="validation")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "rollout.jsonl"

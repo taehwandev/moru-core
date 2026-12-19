@@ -83,8 +83,14 @@ fn read_stream(mut input: impl BufRead, work_type: &str) -> io::Result<Option<Va
             after_cr = byte == b'\r';
             if after_cr || byte == b'\n' {
                 if !paired {
-                    line.extend_from_slice(&bytes[start..index]);
-                    if !rollout.record(&String::from_utf8_lossy(&line)) {
+                    let fragment = &bytes[start..index];
+                    let record = if line.is_empty() {
+                        fragment
+                    } else {
+                        line.extend_from_slice(fragment);
+                        line.as_slice()
+                    };
+                    if !rollout.record(&String::from_utf8_lossy(record)) {
                         return Ok(None);
                     }
                     line.clear();
@@ -105,6 +111,17 @@ fn read_stream(mut input: impl BufRead, work_type: &str) -> io::Result<Option<Va
 #[cfg(test)]
 mod newline_tests {
     use super::*;
+
+    #[test]
+    fn complete_and_fragmented_records_have_identical_coverage() {
+        let stream = b"{}\r\n{\"name\":\"\xed\x95\x9c\"}\n\xff\r{}\r\n{}\n{}";
+        let expected = read_stream(&stream[..], "test").unwrap().unwrap();
+        assert_eq!(expected["coverage"]["invalidLines"], 1);
+        for capacity in 1..=stream.len() {
+            let input = BufReader::with_capacity(capacity, &stream[..]);
+            assert_eq!(read_stream(input, "test").unwrap().unwrap(), expected);
+        }
+    }
 
     #[test]
     fn split_crlf_and_empty_records_match_lf() {
