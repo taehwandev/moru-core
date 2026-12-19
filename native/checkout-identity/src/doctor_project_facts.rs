@@ -59,6 +59,7 @@ impl DoctorProjectFacts {
     pub(super) fn collect(payload: &Value) -> Option<Value> {
         // Standalone probes promise a complete snapshot or a decline.
         let facts = Self::available_facts(payload)?;
+        facts["files"].as_object()?;
         facts["permissions"].as_u64()?;
         facts["active_runs"].as_u64()?;
         Some(facts)
@@ -66,7 +67,7 @@ impl DoctorProjectFacts {
 
     fn available_facts(payload: &Value) -> Option<Value> {
         let project = DoctorProject::project(payload)?;
-        let files = DoctorProject::inspect_path(project)?;
+        let files = DoctorProject::inspect_path(project);
         let permissions = DoctorPermissionCount::count(project);
         let runs = StatusProcess::active_runs(payload);
         Some(json!({

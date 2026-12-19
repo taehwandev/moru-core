@@ -140,6 +140,25 @@ class DoctorChecksTests(unittest.TestCase):
                 self.assertEqual(int(runs is None), run_read.call_count)
                 self.cards.assert_not_called()
 
+    def test_only_explicit_file_decline_preserves_native_counts(self):
+        for files in (None, {}, False):
+            with self.subTest(files=files):
+                self.replies["doctor-project-checks"].update(
+                    facts={**self.facts, "files": files}, open_cards=0,
+                )
+                with (
+                    mock.patch.object(doctor, "_inspect_project_files", return_value=(["go"], True, False)) as scan,
+                    mock.patch.object(doctor, "_permission_count", return_value=3) as permissions,
+                    mock.patch.object(doctor, "_active_run_count", return_value=0) as runs,
+                ):
+                    report = self.inspect()
+                scan.assert_called_once()
+                self.assertEqual(["go"], report["stacks"])
+                self.assertEqual(8 if files is None else 3, report["detected_permission_count"])
+                self.assertEqual(2 if files is None else 0, report["state"]["active_runs"])
+                self.assertEqual(int(files is not None), permissions.call_count)
+                self.assertEqual(int(files is not None), runs.call_count)
+
     def test_declined_or_malformed_project_counts_do_not_discard_valid_memory(self):
         for facts in (None, {**self.facts, "active_runs": True}):
             self.replies["doctor-project-checks"]["facts"] = facts

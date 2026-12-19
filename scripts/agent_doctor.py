@@ -166,10 +166,13 @@ def _project_facts(
         if isinstance(native, dict) and set(native) == {"files", "permissions", "active_runs"}:
             files = _decode_project_files(native["files"])
             permissions, runs = native["permissions"], native["active_runs"]
-            if files is not None and all(
+            file_declined = checks is not None and native["files"] is None
+            if (files is not None or file_declined) and all(
                 (checks is not None and count is None) or (type(count) is int and count >= 0)
                 for count in (permissions, runs)
             ):
+                if files is None:
+                    files = _inspect_project_files(project)
                 if permissions is None:
                     permissions = _permission_count(project)
                 if runs is None:
