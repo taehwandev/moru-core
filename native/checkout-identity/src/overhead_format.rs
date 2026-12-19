@@ -19,6 +19,12 @@ impl OverheadFormat {
             payload.get("report")?
         };
         let text = match payload["format"].as_str()? {
+            "json-markdown" => {
+                return Some(json!({
+                    "json": OverheadReportText::json_value(report)?,
+                    "markdown": OverheadReportText::markdown_value(report)?,
+                }));
+            }
             "json" => OverheadReportText::json_value(report)?,
             "markdown" => OverheadReportText::markdown_value(report)?,
             _ => return None,
