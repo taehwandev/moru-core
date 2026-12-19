@@ -24,6 +24,21 @@ impl GateFields {
             }
         }
         let get = |name: &str| fields.get(name).map(String::as_str).unwrap_or("");
+        if gate == "tests" {
+            let structured = contract["structured_tests"].as_array()?;
+            let mut present = 0;
+            for name in structured {
+                if !Self::blank(get(name.as_str()?)) {
+                    present += 1;
+                }
+            }
+            let complete = if present == 0 {
+                !Self::blank(get("result"))
+            } else {
+                present == structured.len()
+            };
+            return Some(!Self::blank(get("check")) && complete);
+        }
         let required = contract["required"]
             .get(gate)
             .and_then(Value::as_array)

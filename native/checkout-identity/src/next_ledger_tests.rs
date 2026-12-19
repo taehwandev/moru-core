@@ -86,3 +86,38 @@ fn surface_trailing_whitespace_and_generic_whitespace_match_reference() {
         Some(false)
     );
 }
+
+#[test]
+fn structured_tests_require_all_counts_once_any_is_present() {
+    let (root, p, bytes, mut ledger) = fixture();
+    let evidence = root.join("preflight.json");
+    let path = root.join("gate-evidence.json");
+    for (fields, recorded) in [
+        (
+            json!({"check":"unit","executed":1,"passed":1,"failed":0,"skipped":0,"exit_code":0}),
+            true,
+        ),
+        (
+            json!({"check":"unit","result":"passed","executed":1}),
+            false,
+        ),
+        (
+            json!({"check":"unit","result":"passed","executed":"  "}),
+            true,
+        ),
+        (
+            json!({"executed":1,"passed":1,"failed":0,"skipped":0,"exit_code":0}),
+            false,
+        ),
+    ] {
+        ledger["entries"] = json!([{"gate":"tests","status":"SUCCESS","fields":fields,"reuse_snapshot":{"schema_version":1}}]);
+        fs::write(&path, ledger.to_string()).unwrap();
+        assert_eq!(
+            NextLedger::read(&evidence, &path, &p, &bytes)
+                .unwrap()
+                .contains("tests"),
+            recorded
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

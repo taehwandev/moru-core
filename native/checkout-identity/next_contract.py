@@ -37,7 +37,7 @@ def emit(output):
     from agent_finish_gate_learning_validators import CAUSAL_RETROSPECTIVE_FIELDS
     from agent_gate_evidence import (FIELD_REQUIREMENTS, gate_field_enums, SCHEMA_VERSION,
         CAPSULE_BINDING_FIELD, PROSE_COMPATIBLE_STRUCTURED_GATES, MULTI_AGENT_SERIAL_MODES,
-        MULTI_AGENT_PARALLEL_FIELDS, _GATE_RENDERERS)
+        MULTI_AGENT_PARALLEL_FIELDS, STRUCTURED_TEST_FIELDS, _GATE_RENDERERS)
     from agent_finish_gate_surface_validators import _LABELS, _EMPTY_VALUES
     from agent_gate_record_template import _placeholder, remaining_gate_template_lines
     from agent_review_hook import GATE_REQUIRED_REVIEW_EVIDENCE, required_review_evidence_flags
@@ -76,6 +76,7 @@ def emit(output):
         "required": FIELD_REQUIREMENTS, "prose": sorted(PROSE_COMPATIBLE_STRUCTURED_GATES),
         "renderers": sorted(_GATE_RENDERERS), "serial": sorted(MULTI_AGENT_SERIAL_MODES),
         "parallel_fields": MULTI_AGENT_PARALLEL_FIELDS,
+        "structured_tests": STRUCTURED_TEST_FIELDS,
         "closed_fields": {gate: gate_field_enums(gate) for gate in ("ambiguity check", "alignment brief")},
         "surface_template": [[literal, field] for literal, field, _, _ in string.Formatter().parse(surface)],
         "surface_labels": _LABELS, "surface_empty": sorted(_EMPTY_VALUES),
