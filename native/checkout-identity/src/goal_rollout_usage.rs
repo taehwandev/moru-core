@@ -1,8 +1,9 @@
-//! Owner: Goal rollout usage; allowed imports: std and serde_json.
+//! Owner: Goal rollout usage; allowed imports: std, serde_json and Python JSON numbers.
 //! Forbidden imports: providers, Spill, lifecycle writes.
 //! Callers/tests: agent-os-status.py and test_agent_goal_usage.py.
 //! Verification: local JSONL fixtures and rustfmt.
 
+use crate::python_json::{Number, PythonJson, Value as PythonValue};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -96,6 +97,25 @@ mod newline_tests {
     }
 }
 
+// Serde can represent integer -0 and integers beyond i64/u64 as floats.
+// Recover their original JSON type before using them as deduplication keys.
+fn ordinal_key(line: &str, value: &Value) -> Option<Option<i128>> {
+    if value.is_f64() {
+        let parsed = PythonJson::parse(line)?;
+        return match &parsed["ordinal"] {
+            PythonValue::Number(Number::Integer(raw)) => Some(Some(raw.parse().ok()?)),
+            PythonValue::Number(Number::Float(_)) => Some(None),
+            _ => None,
+        };
+    }
+    Some(
+        value
+            .as_i64()
+            .map(i128::from)
+            .or_else(|| value.as_u64().map(i128::from)),
+    )
+}
+
 impl Rollout {
     fn record(&mut self, line: &str) -> bool {
         let entry = match serde_json::from_str::<Value>(line) {
@@ -125,11 +145,12 @@ impl Rollout {
         }
         let event = &entry["payload"];
         let kind = event["type"].as_str().unwrap_or_default();
-        let ordinal = &entry["ordinal"];
+        let Some(ordinal) = ordinal_key(line, &entry["ordinal"]) else {
+            return false;
+        };
         let info = &event["info"];
         let last = &info["last_token_usage"];
         if [
-            ordinal,
             &last["input_tokens"],
             &last["output_tokens"],
             &last["cached_input_tokens"],
@@ -144,10 +165,6 @@ impl Rollout {
         }) {
             return false;
         }
-        let ordinal = ordinal
-            .as_i64()
-            .map(i128::from)
-            .or_else(|| ordinal.as_u64().map(i128::from));
         if ordinal.is_some_and(|key| !self.ordinals.insert(key)) {
             self.duplicate += u64::from(kind == "token_count");
             return true;
@@ -299,4 +316,29 @@ fn median(sorted: &[u128]) -> Value {
 
 fn p90(sorted: &[u128]) -> Option<u128> {
     (!sorted.is_empty()).then(|| sorted[(sorted.len() as f64 * 0.9).ceil() as usize - 1])
+}
+
+#[cfg(test)]
+mod ordinal_tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_integer_keys_from_json_floats() {
+        let key = |raw: &str| {
+            let line = format!(r#"{{"ordinal":{raw}}}"#);
+            ordinal_key(
+                &line,
+                &serde_json::from_str::<Value>(&line).unwrap()["ordinal"],
+            )
+        };
+        assert_eq!(key("-0"), Some(Some(0)));
+        assert_eq!(key("-0.0"), Some(None));
+        assert_eq!(key("1e25"), Some(None));
+        assert_eq!(
+            key("-9223372036854775809"),
+            Some(Some(-9223372036854775809))
+        );
+        assert_eq!(key("18446744073709551616"), Some(Some(1_i128 << 64)));
+        assert_eq!(key(&u128::MAX.to_string()), None);
+    }
 }

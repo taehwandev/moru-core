@@ -58,6 +58,24 @@ class GoalUsageTests(unittest.TestCase):
         }, report["coverage"])
         self.assertNotIn("private", json.dumps(report))
 
+    def test_exact_ordinal_keys_and_float_exclusion(self):
+        zero = usage(0, 12).replace('"ordinal": 0', '"ordinal": -0')
+        rows = [start(1, "a", "goal"), zero, usage(0, 24), usage(-0.0, 36),
+                usage(-(2**63)-1, 48), usage(2**64, 60), usage(2**64+1, 72),
+                usage(2**64, 84), usage(1e25, 96)]
+        expected = goal_usage(rows, work_type="validation")
+        self.assertEqual(4, expected["goal"]["usageRecords"])
+        self.assertEqual(2, expected["coverage"]["duplicateRecords"])
+        self.assertEqual(2, expected["coverage"]["unkeyedUsageRecords"])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "rollout.jsonl"
+            path.write_text("\n".join(rows), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(SCRIPTS / "agent-os-status.py"), "--goal-usage",
+                 str(path), "--work-type", "validation"], capture_output=True, check=True,
+            )
+            self.assertEqual(expected, json.loads(result.stdout))
+
     def test_corrupt_boundary_loses_attribution_until_next_start(self):
         report = goal_usage([start(1, "goal", "goal"), "{partial", usage(2, 12)])
         self.assertEqual(1, report["coverage"]["invalidLines"])
