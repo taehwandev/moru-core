@@ -930,9 +930,19 @@ def _markdown_documents(paths, references):
                 payload = {field: list(group.values())}
                 if not long and any(text.count("](") > 256 for text in group.values()):
                     payload["partial"] = True
+                nodes = []
+                if not long and "partial" not in payload and "nodes" not in unsupported:
+                    nodes = [slot for slot, (i, text) in enumerate(group.items())
+                             if text and text.isascii() and is_node_doc(batch[i].relative_to(ROOT).as_posix())]
+                    if nodes:
+                        payload["nodes"] = nodes
                 reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", payload)
+                if nodes and reply is None:
+                    unsupported.add("nodes")
+                    payload.pop("nodes")
+                    reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", payload)
                 rows = (reply["rows"] if type(reply) is dict
-                        and set(reply) in ({"rows"}, {"rows", "references"}) else None)
+                        and set(reply) in ({"rows"}, {"rows", "references"}, {"rows", "references", "nodes"}) else None)
                 if not isinstance(rows, list) or len(rows) != len(group):
                     if "partial" in payload:
                         continue
@@ -940,22 +950,26 @@ def _markdown_documents(paths, references):
                     break
                 prepared.update((i, row) for (i, text), row in zip(group.items(), rows)
                                 if _markdown_row(text, row))
-                _remember_references(references, batch, group, reply.get("references"))
+                _remember_references(references, batch, group, reply.get("references"), nodes, reply.get("nodes"))
         fallback = _legacy_markdown_rows([text for i, text in enumerate(texts) if i not in prepared])
         for i, path in enumerate(batch):
             row = prepared[i] if i in prepared else next(fallback)
             yield path, texts[i], errors[i], *row
 
 
-def _remember_references(saved, paths, admitted, rows):
+def _remember_references(saved, paths, admitted, rows, nodes=(), facts=None):
     if type(rows) is not list or len(rows) != len(admitted):
         return
-    for (i, text), row in zip(admitted.items(), rows):
+    projected = dict(zip(nodes, facts)) if type(facts) is list and len(facts) == len(nodes) else {}
+    for slot, ((i, text), row) in enumerate(zip(admitted.items(), rows)):
         if len(saved) >= 512:
             break
         doc = paths[i].relative_to(ROOT).as_posix()
-        if text and not is_node_doc(doc) and _references_match(text, row):
-            saved[(doc, text)] = row
+        if text and _references_match(text, row):
+            if not is_node_doc(doc):
+                saved[(doc, text)] = row
+            elif slot in projected:
+                saved[(doc, text)] = (row, projected[slot])
 
 
 def _references_match(text, row):

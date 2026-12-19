@@ -489,6 +489,33 @@ class DocValidationTransportTests(unittest.TestCase):
         self.assertEqual(paths, [row[0] for row in result])
         self.assertTrue(all(row[-1] == [] for row in result))
 
+    def test_node_graph_reuses_only_exact_verified_body_projection(self):
+        from workflow_doc_node_rules import _probe_raw_document_refs
+
+        doc = "area/nodes/check.md"
+        text = "`guide.md`"
+        refs = {"inline": ["guide.md"], "links": [], "relations": []}
+        anatomy = {"use_when": False, "skip_when": False, "verification": False, "body_lines": 1}
+        row = [0, anatomy, ["guide.md"]]
+        for facts in (row, [0, anatomy, []], [0, dict(anatomy, verification=True), ["guide.md"]]):
+            saved = {}
+            reply = {"rows": [[[1, 0, False], None, [], []]] * 2, "nodes": [facts],
+                     "references": [{"inline": [], "links": [], "relations": []}, refs]}
+            with patch.object(workflow_validate, "_read_markdown", side_effect=["plain", text]), patch.object(
+                    workflow_validate.NativeProbe, "request", return_value=reply) as probe:
+                list(workflow_validate._markdown_documents([ROOT / "plain.md", ROOT / doc], saved))
+                self.assertEqual(probe.call_args.args[2]["nodes"], [1])
+                probe.return_value = None
+                found, nodes = _probe_raw_document_refs({doc: text}, {doc}, saved)
+                if facts == row:
+                    self.assertEqual((found, nodes), ({doc: refs}, {doc: row}))
+                    probe.assert_called_once()
+                    omitted = {(doc, text): (dict(refs, inline=[]), row)}
+                    self.assertEqual(_probe_raw_document_refs({doc: text}, {doc}, omitted), ({}, {}))
+                else:
+                    self.assertEqual((found, nodes), ({}, {}))
+                self.assertEqual(_probe_raw_document_refs({doc: text + "!"}, {doc}, saved), ({}, {}))
+
     def test_long_document_graph_reuses_only_matching_non_node_text(self):
         from workflow_doc_node_rules import _probe_raw_document_refs
 

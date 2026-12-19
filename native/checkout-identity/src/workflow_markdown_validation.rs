@@ -12,8 +12,9 @@ use serde_json::{json, Value};
 pub(super) fn validate(input: &Value) -> Option<Value> {
     let long = input.get("long_texts").is_some();
     let partial = long || input.get("partial") == Some(&Value::Bool(true));
+    let nodes = input.get("nodes");
     let normalized;
-    let input = if !long && partial && input.as_object()?.len() == 2 {
+    let input = if !long && (partial || nodes.is_some()) && input.as_object()?.len() == 2 {
         normalized = json!({"texts":input.get("texts")?});
         &normalized
     } else {
@@ -66,11 +67,18 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
     let mut result = json!({"rows":rows});
     // The graph recognizes references even where local Markdown checks skip
     // a link. Reuse its text-only parser after the envelope rejected path DTOs.
-    if let Some(mut refs) = raw_document_refs::extract(input) {
+    let combined = nodes.and_then(|indices| {
+        raw_document_refs::node_validation::validate(&json!({"texts": texts, "nodes": indices}))
+    });
+    if let Some(mut refs) = combined.or_else(|| raw_document_refs::extract(input)) {
+        if let Some(facts) = refs.get_mut("nodes") {
+            result["nodes"] = facts.take();
+        }
         result["references"] = refs["rows"].take();
         // An optional projection must not crowd out the original 1 MiB reply.
         if serde_json::to_vec(&result).ok()?.len() > 1024 * 1024 - 128 {
             result.as_object_mut()?.remove("references");
+            result.as_object_mut()?.remove("nodes");
         }
     }
     Some(result)
@@ -234,6 +242,17 @@ mod tests {
         let result = super::validate(&json!({"texts":[text, "plain"], "partial":true})).unwrap();
         assert_eq!(result["rows"], json!([null, [[1, 0, false], null, [], []]]));
         assert!(super::validate(&json!({"texts":["plain"], "partial":true,"extra":1})).is_none());
+    }
+
+    #[test]
+    fn short_node_projection_preserves_header_and_body_scope() {
+        let node = "---\nnotes: `header.md`\n---\n`body.md`";
+        let result = super::validate(&json!({"texts":["plain",node],"nodes":[1]})).unwrap();
+        assert_eq!(result["nodes"][0][2], json!(["body.md"]));
+        assert_eq!(
+            result["references"][1]["inline"],
+            json!(["header.md", "body.md"])
+        );
     }
 
     #[test]

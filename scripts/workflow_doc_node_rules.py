@@ -223,13 +223,28 @@ def _graph_batch(batch, indices):
 
 
 def _probe_raw_document_refs(texts, nodes, markdown_refs):
-    admitted = iter((doc, text) for doc, text in texts.items() if 0 < len(text) <= 8192)
     found, anatomy = {}, {}
     # Long text already scanned by Markdown validation never enters the short
     # reference probe. Reuse only this validation pass's exact document bytes.
     if markdown_refs:
         found.update((doc, markdown_refs[(doc, text)]) for doc, text in texts.items()
                      if 8192 < len(text) <= 65536 and doc not in nodes and (doc, text) in markdown_refs)
+        for doc, text in texts.items():
+            if doc not in nodes:
+                continue
+            pair = markdown_refs.get((doc, text))
+            if type(pair) is not tuple or len(pair) != 2 or not text.isascii() or len(text) > 8192:
+                continue
+            refs, row = pair
+            if type(row) is not list or len(row) != 3 or not _valid_anatomy(text, row[:2]):
+                continue
+            body, expected, _ = _node_contract(text, None)
+            if (row[0] == len(text) - len(body) and row[1] == expected and _valid_graph_tokens(refs)
+                    and refs["inline"] == INLINE_DOC_RE.findall(text)
+                    and refs.get("links") == re.findall(r"\]\(([^)\s]+?\.md)(?:#[^)]*)?\)", text)
+                    and row[2] == [raw for raw in INLINE_DOC_RE.findall(body) if "<" not in raw and "*" not in raw]):
+                found[doc], anatomy[doc] = refs, row
+    admitted = iter((doc, text) for doc, text in texts.items() if 0 < len(text) <= 8192 and doc not in found)
     try_batch = True
     while batch := list(islice(admitted, 16)):
         # Full batches amortize the combined probe. Keep small inputs on the legacy protocol.
