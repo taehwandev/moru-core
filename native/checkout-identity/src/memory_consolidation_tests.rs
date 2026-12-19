@@ -59,6 +59,23 @@ fn store_report_date_boundaries_keep_each_rows_own_conditions() {
 }
 
 #[test]
+fn store_conditions_follow_selected_row_even_for_repeated_ids() {
+    let mut first = store_row("a", "First", "one", "2026-11-16");
+    first["applies_when"] = json!("first only");
+    first["review"] = json!("unrelated");
+    let mut last = store_row("a", "Second", "two", "2026-11-16");
+    last["not_when"] = json!("second only");
+    let report = stored(json!([first, last]));
+    let entries = report["expired"].as_array().unwrap();
+    assert_eq!(entries[0]["applies_when"], "first only");
+    assert!(entries[0].get("not_when").is_none());
+    assert_eq!(entries[0]["review_on"], "2026-11-16");
+    let mut invalid = store_packet(json!([store_row("b", "Bad", "one", "2026-11-16")]));
+    invalid["records"][0]["replaces"] = json!(false);
+    assert!(MemoryConsolidation::store_report(&invalid, &json!(0)).is_none());
+}
+
+#[test]
 fn store_report_zero_day_window_retains_due_today_only() {
     let mut packet = store_packet(json!([
         store_row("a", "Due", "one", "2026-11-16"),

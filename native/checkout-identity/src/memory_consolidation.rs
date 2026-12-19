@@ -68,30 +68,8 @@ impl MemoryConsolidation {
         }
         let review = payload.get("review")?;
         let records = payload.get("records")?.as_array()?;
-        let rows: Vec<_> = records
-            .iter()
-            .map(|row| {
-                json!({
-                    "id":row["id"], "scope":row["scope"], "status":row["status"],
-                    "body":row["body"], "source":row["source"], "review":row["review_on"],
-                    "replaces":row["replaces"]
-                })
-            })
-            .collect();
-        let mut plan = Self::report_plan(&rows, review)?;
+        let mut plan = Self::plan_rows(records, review, "review_on")?;
         let mut report = Self::assemble(&mut plan, review)?;
-        let by_id: BTreeMap<_, _> = records
-            .iter()
-            .filter_map(|row| Some((row["id"].as_str()?, row)))
-            .collect();
-        for key in ["expired", "expiring", "unfinished_replacements"] {
-            Self::restore_conditions(report.get_mut(key)?, &by_id)?;
-        }
-        for key in ["duplicate_groups", "shared_source_groups"] {
-            for group in report.get_mut(key)?.as_array_mut()? {
-                Self::restore_conditions(group.get_mut("records")?, &by_id)?;
-            }
-        }
         report["unreadable"] = unreadable.clone();
         if render {
             if let Some(text) = MemoryJson::command_output(&report) {
@@ -122,28 +100,11 @@ impl MemoryConsolidation {
         Some(report)
     }
 
-    fn restore_conditions(entries: &mut Value, records: &BTreeMap<&str, &Value>) -> Option<()> {
-        for entry in entries.as_array_mut()? {
-            let row = records.get(entry["id"].as_str()?)?;
-            // Remove trailing fields in reverse order before restoring Python's entry order.
-            let replacements = entry.as_object_mut()?.remove("replaced_by");
-            let reason = entry.as_object_mut()?.remove("reason");
-            for key in ["applies_when", "not_when"] {
-                if let Some(value) = row.get(key) {
-                    entry[key] = value.clone();
-                }
-            }
-            if let Some(value) = reason {
-                entry["reason"] = value;
-            }
-            if let Some(value) = replacements {
-                entry["replaced_by"] = value;
-            }
-        }
-        Some(())
+    fn report_plan(records: &[Value], review: &Value) -> Option<Value> {
+        Self::plan_rows(records, review, "review")
     }
 
-    fn report_plan(records: &[Value], review: &Value) -> Option<Value> {
+    fn plan_rows(records: &[Value], review: &Value, date_key: &str) -> Option<Value> {
         let review = review.as_object()?;
         let render_days = review.get("render_days").map(Value::as_u64);
         if review.len() != 3 + usize::from(render_days.is_some()) || render_days == Some(None) {
@@ -152,17 +113,17 @@ impl MemoryConsolidation {
         let mut dates = Vec::with_capacity(records.len());
         for item in records {
             let row = item.as_object()?;
-            if row.len() != 7 {
+            if date_key == "review" && (row.len() != 7 || !row.contains_key("replaces")) {
                 return None;
             }
-            for key in ["id", "status", "scope", "body", "source", "review"] {
+            for key in ["id", "status", "scope", "body", "source", date_key] {
                 row.get(key)?.as_str()?;
             }
-            if !matches!(row.get("replaces")?, Value::Null | Value::String(_)) {
+            if !matches!(&item["replaces"], Value::Null | Value::String(_)) {
                 return None;
             }
             dates.push(json!({"id":row.get("id")?,"status":row.get("status")?,
-                "review":row.get("review")?}));
+                "review":row.get(date_key)?}));
         }
         let selected = MemoryReview::evaluate(
             "review-findings",
@@ -174,13 +135,11 @@ impl MemoryConsolidation {
         )?;
         let mut live = Vec::new();
         for index in selected.get("live")?.as_array()? {
-            let mut row = records
-                .get(usize::try_from(index.as_u64()?).ok()?)?
-                .as_object()?
-                .clone();
-            row.remove("status")?;
-            row.remove("review")?;
-            live.push(Value::Object(row));
+            let row = records.get(usize::try_from(index.as_u64()?).ok()?)?;
+            live.push(
+                json!({"id":row["id"], "scope":row["scope"], "body":row["body"],
+                "source":row["source"], "replaces":row["replaces"]}),
+            );
         }
         let relations = Self::report_relations(&live)?;
         let mut result = json!({"review":selected,"relations":relations});
@@ -215,7 +174,12 @@ impl MemoryConsolidation {
     fn report_entry(row: &Value, reason: &str) -> Option<Value> {
         let mut entry = json!({"id":row.get("id")?, "scope":row.get("scope")?,
             "body":row.get("body")?, "source":row.get("source")?,
-            "review_on":row.get("review")?});
+            "review_on":row.get("review_on").or_else(|| row.get("review"))?});
+        for key in ["applies_when", "not_when"] {
+            if let Some(value) = row.get(key) {
+                entry[key] = value.clone();
+            }
+        }
         if !reason.is_empty() {
             entry["reason"] = json!(reason);
         }
