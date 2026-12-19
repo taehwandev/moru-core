@@ -159,7 +159,11 @@ impl MemoryAnalysis {
 
     fn candidates(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
-        if object.len() != 4 || object.get("unicode")?.as_str()? != MemoryTerms::version() {
+        let sparse = object.contains_key("sparse");
+        if object.len() != 4 + usize::from(sparse)
+            || (sparse && !object.get("sparse")?.as_bool()?)
+            || object.get("unicode")?.as_str()? != MemoryTerms::version()
+        {
             return None;
         }
         let scope = object.get("scope")?.as_str()?;
@@ -168,12 +172,23 @@ impl MemoryAnalysis {
         let mut indices = Vec::new();
         for (index, item) in records.iter().enumerate() {
             let row = item.as_object()?;
+            if sparse && row.len() == 1 && row.get("scope")?.is_string() {
+                continue;
+            }
             if row.len() != 2 {
                 return None;
             }
             let row_scope = row.get("scope")?.as_str()?;
             let matched = match row.get("analysis")? {
-                Value::Null => false,
+                Value::Null if !sparse => false,
+                Value::Object(fields)
+                    if sparse
+                        && fields
+                            .keys()
+                            .all(|k| matches!(k.as_str(), "question" | "context")) =>
+                {
+                    Self::matches(&row["analysis"], question, context)? && row_scope == scope
+                }
                 Value::Object(analysis) if analysis.len() == 2 => {
                     analysis.get("question")?;
                     analysis.get("context")?;

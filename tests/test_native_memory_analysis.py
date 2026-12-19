@@ -266,3 +266,19 @@ class NativeMemoryAnalysisTests(unittest.TestCase):
             target.write_text("changed\n")
             self.assertEqual([], query())
         self.assertEqual(before, path.read_bytes())
+
+
+class SparseCandidateTests(unittest.TestCase):
+    def test_missing_identity_and_invalid_selection(self):
+        binding = {"question":"q", "context":"c"}
+        rows = [{"scope":"task"}, {"scope":"task", "analysis":{"question":"q"}},
+                {"scope":"task", "analysis":binding}]
+        expected = source._analysis_candidates_reference("task", binding, rows)
+        with patch.object(NativeMemoryAnalysis, "_request", return_value={"indices":[2]}) as probe:
+            self.assertEqual(expected, NativeMemoryAnalysis.candidates("task", binding, rows))
+            packet = probe.call_args.args[1]
+            self.assertIs(packet["sparse"], True)
+            self.assertEqual(rows, packet["records"])
+            for reply in (None, {"indices":[1]}, {"indices":[False]}):
+                probe.return_value = reply
+                self.assertIsNone(NativeMemoryAnalysis.candidates("task", binding, rows))

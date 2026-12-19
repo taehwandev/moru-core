@@ -104,16 +104,17 @@ class NativeMemoryAnalysis:
             if (type(record) is not dict or any(type(key) is not str for key in record)
                     or type(record.get("scope")) is not str):
                 return None
-            analysis = None
+            row = {"scope": record["scope"]}
             if "analysis" in record:
                 value = record["analysis"]
                 if (type(value) is not dict or any(type(key) is not str for key in value)
                         or any(value.get(key) is not None and type(value[key]) is not str
                                for key in ("question","context"))):
                     return None
-                analysis = {key:value.get(key) for key in ("question","context")}
-            rows.append({"scope":record["scope"],"analysis":analysis})
-        result = NativeMemoryAnalysis._request("analysis-candidates", {"scope":scope,"binding":binding,"records":rows})
+                row["analysis"] = {key:value[key] for key in ("question","context") if key in value}
+            rows.append(row)
+        result = NativeMemoryAnalysis._request("analysis-candidates", {
+            "sparse":True, "scope":scope, "binding":binding, "records":rows})
         if type(result) is not dict or set(result) != {"indices"}:
             return None
         indices = result["indices"]

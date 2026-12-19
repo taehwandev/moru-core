@@ -577,3 +577,30 @@ fn ranked_analysis_distinguishes_missing_fields_from_malformed_values() {
     request["unicode"] = json!("unsupported");
     assert!(MemoryAnalysis::evaluate("analysis-recall", &request).is_none());
 }
+
+#[test]
+fn sparse_candidate_identity_requires_both_fields() {
+    let mut packet = candidates_request(
+        "task",
+        "q",
+        "c",
+        vec![
+            json!({"scope":"task"}),
+            json!({"scope":"task","analysis":{"question":"q"}}),
+            json!({"scope":"task","analysis":{"question":"q","context":"c"}}),
+        ],
+    );
+    packet["sparse"] = json!(true);
+    assert_eq!(
+        MemoryAnalysis::evaluate("analysis-candidates", &packet),
+        Some(json!({"indices":[2]}))
+    );
+    for bad in [
+        json!(null),
+        json!({"unknown":"q"}),
+        json!({"context":false}),
+    ] {
+        packet["records"][1]["analysis"] = bad;
+        assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
+    }
+}
