@@ -90,6 +90,18 @@ class FigmaValidatorShapeTests(unittest.TestCase):
             with patch.object(assets, "_probe", return_value={"assets_json": json.dumps(rows)}):
                 self.assertEqual(groups, assets.AssetAnalysis.build_asset_inventory(candidates))
 
+    def test_inventory_receipt_uses_id_then_empty_group_key(self):
+        from unittest.mock import patch
+        import figma_asset_analysis as assets
+
+        candidates = [{"id": "1:2"}, {"dedupKey": "", "id": "1:2"}, {}]
+        groups = assets._build_asset_inventory_reference(candidates)
+        self.assertEqual([(g["dedupKey"], g["usageCount"]) for g in groups], [("1:2", 2), ("", 0)])
+        with patch.object(assets, "_probe", return_value={"assets_json": json.dumps(groups)}), patch.object(
+                assets, "_build_asset_inventory_reference", side_effect=AssertionError("unexpected fallback")):
+            self.assertEqual(assets.AssetAnalysis.build_asset_inventory(candidates), groups)
+        self.assertFalse(assets._matches_inventory(candidates, [{**groups[0], "dedupKey": "wrong"}, groups[1]]))
+
     def test_inventory_receipt_keeps_candidates_on_partial_decline(self):
         from unittest.mock import patch
         import figma_asset_analysis as assets

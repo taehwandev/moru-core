@@ -7,7 +7,8 @@ use crate::{
     python_text::PythonText,
 };
 use serde_json::json;
-use std::collections::HashMap;
+#[path = "figma_asset_groups.rs"]
+pub(super) mod groups;
 
 const GENERIC: &[&str] = &[
     "vector",
@@ -113,25 +114,19 @@ impl Group {
 
 pub(super) fn build(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
-    let mut groups = HashMap::new();
-    for candidate in input.as_array()? {
-        candidate.as_object()?;
-        let key = match present(candidate, "dedupKey").or_else(|| present(candidate, "id")) {
-            Some(value) => value.as_str()?,
-            None => "",
-        };
-        groups
-            .entry(key)
-            .or_insert_with(|| Group::new(candidate))
-            .add(candidate)?;
-    }
-    let mut ordered: Vec<_> = groups.into_iter().collect();
-    ordered.sort_by(|(ka, a), (kb, b)| b.ids.len().cmp(&a.ids.len()).then_with(|| ka.cmp(kb)));
-    let inventory = Value::Array(
-        ordered
-            .into_iter()
-            .map(|(key, group)| group.finish(key))
-            .collect(),
+    Some(json!({"assets_json":groups::inventory(input.as_array()?)?}))
+}
+
+#[test]
+fn parsed_and_standalone_grouping_agree_with_missing_keys() {
+    let text = r#"[{"id":"1:2"},{"dedupKey":"","id":"1:2"},{}]"#;
+    let parsed = PythonJson::parse(text).unwrap();
+    let rows = groups::inventory(parsed.as_array().unwrap()).unwrap();
+    assert_eq!(
+        build(text).unwrap()["assets_json"].as_str(),
+        Some(rows.as_str())
     );
-    Some(json!({"assets_json": PythonJson::render(&inventory, false, false)?}))
+    let inventory: serde_json::Value = serde_json::from_str(&rows).unwrap();
+    assert_eq!(inventory[0]["usageCount"], 2);
+    assert_eq!(inventory[1]["dedupKey"], "");
 }

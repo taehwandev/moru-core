@@ -133,10 +133,13 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     if let Some((documents, labels)) = provenance {
         ancestry::enrich(&mut output, documents, labels)?;
     }
-    let encoded = PythonJson::render(&Value::Array(output), false, false)?;
+    let rows = Value::Array(output);
+    let encoded = PythonJson::render(&rows, false, false)?;
     let mut reply = serde_json::json!({"assets_json": encoded});
-    if let Some(groups) = provenance.and_then(|_| super::asset_inventory::build(&encoded)) {
-        reply["inventory_json"] = groups["assets_json"].clone();
+    if let Some(groups) =
+        provenance.and_then(|_| super::asset_inventory::groups::inventory(rows.as_array()?))
+    {
+        reply["inventory_json"] = serde_json::Value::String(groups);
     }
     Some(reply)
 }

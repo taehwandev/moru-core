@@ -186,7 +186,7 @@ def _native_asset_candidates(
 def _matches_inventory(candidates, inventory):
     groups = {}
     for candidate in candidates:
-        key = candidate.get("dedupKey")
+        key = candidate.get("dedupKey") or candidate.get("id") or ""
         if type(key) is not str:
             return False
         ids = groups.setdefault(key, [])
