@@ -4,7 +4,7 @@
 //! Verification: local JSONL fixtures and rustfmt.
 
 use crate::overhead_aggregate::OverheadAggregate;
-use crate::python_json::{Number, PythonJson, Value as PythonValue};
+use crate::python_json::{Number, ParseOutcome, PythonJson, Value as PythonValue};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -107,78 +107,44 @@ mod newline_tests {
             let report = read_stream(input, "test").unwrap().unwrap();
             assert_eq!(report["coverage"]["invalidLines"], 2);
         }
-        assert!(read_stream(&b"{}\rNaN\r"[..], "test").unwrap().is_none());
+        assert!(read_stream(&b"{}\rNaN\r"[..], "test").unwrap().is_some());
     }
 }
 
-// Serde can represent integer -0 and integers beyond i64/u64 as floats.
-// Recover their original JSON type before using them as deduplication keys.
-fn ordinal_key(line: &str, value: &Value) -> Option<Option<i128>> {
-    if value.is_f64() {
-        let parsed = PythonJson::parse(line)?;
-        return match &parsed["ordinal"] {
-            PythonValue::Number(Number::Integer(raw)) => Some(Some(raw.parse().ok()?)),
-            PythonValue::Number(Number::Float(_)) => Some(None),
-            _ => None,
-        };
+fn ordinal_key(value: &PythonValue) -> Option<Option<i128>> {
+    match value {
+        PythonValue::Number(Number::Integer(raw)) => Some(Some(raw.parse().ok()?)),
+        _ => Some(None),
     }
-    Some(
-        value
-            .as_i64()
-            .map(i128::from)
-            .or_else(|| value.as_u64().map(i128::from)),
-    )
+}
+
+// Python accepts only nonnegative integers here, excluding booleans and floats.
+fn tokens(value: &PythonValue) -> Option<u64> {
+    match value {
+        PythonValue::Number(Number::Integer(raw)) if !raw.starts_with('-') => raw.parse().ok(),
+        _ => Some(0),
+    }
 }
 
 impl Rollout {
     fn record(&mut self, line: &str) -> bool {
-        let entry = match serde_json::from_str::<Value>(line) {
-            Ok(value) => value,
-            Err(error) => {
-                let reason = error.to_string();
-                if [
-                    "recursion limit",
-                    "surrogate",
-                    "unicode",
-                    "number out of range",
-                ]
-                .iter()
-                .any(|part| reason.contains(part))
-                    || line.contains("NaN")
-                    || line.contains("Infinity")
-                {
-                    return false;
-                }
+        let entry = match PythonJson::parse_outcome(line) {
+            ParseOutcome::Value(value) => value,
+            ParseOutcome::Unsupported => return false,
+            ParseOutcome::Invalid => {
                 self.invalid += 1;
                 self.active = None;
                 return true;
             }
         };
-        if entry["type"] != "event_msg" {
+        if entry["type"].as_str() != Some("event_msg") {
             return true;
         }
         let event = &entry["payload"];
         let kind = event["type"].as_str().unwrap_or_default();
-        let Some(ordinal) = ordinal_key(line, &entry["ordinal"]) else {
+        let Some(ordinal) = ordinal_key(&entry["ordinal"]) else {
             return false;
         };
-        let info = &event["info"];
-        let last = &info["last_token_usage"];
-        if [
-            &last["input_tokens"],
-            &last["output_tokens"],
-            &last["cached_input_tokens"],
-            &last["cache_write_input_tokens"],
-            &info["total_token_usage"]["total_tokens"],
-        ]
-        .into_iter()
-        .any(|value| {
-            value
-                .as_f64()
-                .is_some_and(|n| value.is_f64() && n.abs() >= u64::MAX as f64)
-        }) {
-            return false;
-        }
         if ordinal.is_some_and(|key| !self.ordinals.insert(key)) {
             self.duplicate += u64::from(kind == "token_count");
             return true;
@@ -195,13 +161,13 @@ impl Rollout {
             {
                 self.active = None;
             }
-            "token_count" => self.usage(&event["info"], ordinal.is_some()),
+            "token_count" => return self.usage(&event["info"], ordinal.is_some()).is_some(),
             _ => {}
         }
         true
     }
 
-    fn start_turn(&mut self, id: &str, attribution: &Value) {
+    fn start_turn(&mut self, id: &str, attribution: &PythonValue) {
         if self.turns.contains_key(id) {
             return;
         }
@@ -219,23 +185,21 @@ impl Rollout {
             .insert(id.to_owned(), (cohort, Counts::default()));
     }
 
-    fn usage(&mut self, info: &Value, keyed: bool) {
+    fn usage(&mut self, info: &PythonValue, keyed: bool) -> Option<()> {
         let last = &info["last_token_usage"];
-        let input = last["input_tokens"].as_u64().unwrap_or_default();
-        let output = last["output_tokens"].as_u64().unwrap_or_default();
+        let input = tokens(&last["input_tokens"])?;
+        let output = tokens(&last["output_tokens"])?;
         if input == 0 && output == 0 {
-            return;
+            return Some(());
         }
         if !keyed {
             self.unkeyed += 1;
-            return;
+            return Some(());
         }
-        let total = info["total_token_usage"]["total_tokens"]
-            .as_u64()
-            .unwrap_or_default();
+        let total = tokens(&info["total_token_usage"]["total_tokens"])?;
         if total != 0 && total == self.cumulative {
             self.duplicate += 1;
-            return;
+            return Some(());
         }
         if total == 0 {
             self.without_totals += 1;
@@ -244,18 +208,15 @@ impl Rollout {
         }
         let Some((_, counts)) = self.active.as_ref().and_then(|id| self.turns.get_mut(id)) else {
             self.orphan += 1;
-            return;
+            return Some(());
         };
-        let cached = input.min(last["cached_input_tokens"].as_u64().unwrap_or_default());
+        let cached = input.min(tokens(&last["cached_input_tokens"])?);
         counts.records += 1;
         counts.fresh += u128::from(input - cached);
         counts.cached += u128::from(cached);
-        counts.cache_write += u128::from(
-            last["cache_write_input_tokens"]
-                .as_u64()
-                .unwrap_or_default(),
-        );
+        counts.cache_write += u128::from(tokens(&last["cache_write_input_tokens"])?);
         counts.output += u128::from(output);
+        Some(())
     }
 
     fn report(&self, work_type: &str) -> Option<Value> {
@@ -397,13 +358,24 @@ mod ordinal_tests {
     }
 
     #[test]
+    fn accepts_nonfinite_metadata_but_refuses_unrepresentable_token_counts() {
+        let mut rollout = Rollout::default();
+        assert!(rollout
+            .record(r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}"#));
+        assert!(rollout.record(r#"{"extra":NaN,"more":Infinity}"#));
+        assert_eq!(rollout.active.as_deref(), Some("t"));
+        assert_eq!(rollout.invalid, 0);
+        for raw in ["false", "-1", "1e400", "NaN", "Infinity", "2.0"] {
+            assert_eq!(tokens(&PythonJson::parse(raw).unwrap()), Some(0));
+        }
+        assert!(!rollout.record(r#"{"type":"event_msg","ordinal":2,"payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":18446744073709551616}}}}"#));
+    }
+
+    #[test]
     fn distinguishes_integer_keys_from_json_floats() {
         let key = |raw: &str| {
             let line = format!(r#"{{"ordinal":{raw}}}"#);
-            ordinal_key(
-                &line,
-                &serde_json::from_str::<Value>(&line).unwrap()["ordinal"],
-            )
+            ordinal_key(&PythonJson::parse(&line)?["ordinal"])
         };
         assert_eq!(key("-0"), Some(Some(0)));
         assert_eq!(key("-0.0"), Some(None));

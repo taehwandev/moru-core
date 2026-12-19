@@ -99,6 +99,17 @@ class GoalUsageTests(unittest.TestCase):
             )
             self.assertEqual(expected, json.loads(result.stdout))
 
+    def test_nonfinite_metadata_retains_turn_but_corruption_clears_it(self):
+        rows = [start(1, "a", "goal"), '{"extra":NaN,"more":Infinity}',
+                usage(2, 12, input_tokens=float("inf"), cached=True),
+                usage(3, 18, input_tokens=-1, output=2.0), '{"extra":NaN', usage(4, 24)]
+        report = goal_usage(rows, work_type="validation")
+        self.assertEqual(1, report["goal"]["usageRecords"])
+        self.assertEqual(0, report["goal"]["freshInput"])
+        self.assertEqual(2, report["goal"]["output"])
+        self.assertEqual(1, report["coverage"]["invalidLines"])
+        self.assertEqual(1, report["coverage"]["orphanUsageRecords"])
+
     def test_corrupt_boundary_loses_attribution_until_next_start(self):
         report = goal_usage([start(1, "goal", "goal"), "{partial", usage(2, 12)])
         self.assertEqual(1, report["coverage"]["invalidLines"])
