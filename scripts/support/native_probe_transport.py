@@ -117,6 +117,7 @@ _ISOLATED_COMPLETION_OPERATIONS = frozenset({
     "handoff-timing-count", "hq-decision-cli", "hq-delegation-status", "hq-finish-from-signals",
     "incremental-scope-hashes", "incremental-scope-verify", "input-normalizer-decision-source-alias",
     "input-normalizer-intent-slug", "lab-continuation-task", "lesson-repair-selection",
+    "kotlin-literal-mask", "structure-action-delta",
     "live-device-check-selection", "live-device-status-snapshot", "loop-double-scan-consistency",
     "loop-enrollment-config", "loop-frozen-verifier-selection", "loop-unittest-observation",
     "loop-verify-candidate", "loop-verify-restored", "loop-verify-scope", "maintenance-report",

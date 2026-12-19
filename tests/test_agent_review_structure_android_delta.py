@@ -25,6 +25,25 @@ class AndroidActionDeltaTests(unittest.TestCase):
         )
         return result, commands
 
+    def test_compose_batches_fit_escaped_transport_and_isolate_process(self):
+        import json
+        from unittest.mock import patch
+        from agent_android_action_boundary import _action_file_batches
+        from support.native_probe_transport import _process_environment
+
+        files = [(self.path, "한" * 80000)] * 4
+        batches = list(_action_file_batches(files))
+        self.assertEqual([[0, 1], [2, 3]], batches)
+        for batch in batches:
+            payload = {"action_files": [files[i][1] for i in batch], "unicode": "14.0.0"}
+            self.assertLessEqual(len(json.dumps(payload)), 1024 * 1024)
+        self.assertEqual([128, 1], list(map(len, _action_file_batches([(self.path, "")] * 129))))
+        with patch.dict("os.environ", {"UNRELATED_ENV": "example"}, clear=True):
+            for operation in ("kotlin-literal-mask", "structure-action-delta"):
+                env = _process_environment("--completion-probe", operation)
+                self.assertIn("MORU_HOME", env)
+                self.assertNotIn("UNRELATED_ENV", env)
+
     def test_action_sources_batch_only_flagged_existing_baselines(self):
         import agent_review_structure as structure
         from unittest.mock import Mock, patch

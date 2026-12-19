@@ -9,6 +9,7 @@ This is a lexical guard, not Kotlin type resolution or whole-program analysis.
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from pathlib import Path
@@ -170,11 +171,27 @@ def _viewmodel_scopes(cls, parameters: str, body: str, native):
     return vm_names, receivers, collectors
 
 
+def _action_file_batches(files):
+    batch = []
+    size = 0
+    # Reserve the object envelope and Unicode version within the 1 MiB transport limit.
+    limit = 1024 * 1024 - 128
+    for index, (path, source) in enumerate(files):
+        if path.suffix != ".kt":
+            continue
+        encoded = len(json.dumps(source, ensure_ascii=True)) + 2 if len(source) <= limit else limit + 1
+        if batch and (len(batch) == 128 or size + encoded > limit):
+            yield batch
+            batch, size = [], 0
+        batch.append(index)
+        size += encoded
+    if batch:
+        yield batch
+
+
 def _scan_action_files(files: list[tuple[Path, str]]) -> list[list[str]]:
     results = [[] for _ in files]
-    indices = [i for i, (path, _) in enumerate(files) if path.suffix == ".kt"]
-    for start in range(0, len(indices), 128):
-        batch = indices[start:start + 128]
+    for batch in _action_file_batches(files):
         rows = None
         if len(batch) > 1:
             reply = NativeProbe.request("--completion-probe", "kotlin-literal-mask", {
