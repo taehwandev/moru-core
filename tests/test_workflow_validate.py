@@ -615,6 +615,36 @@ class DocValidationTransportTests(unittest.TestCase):
         self.assertEqual([row[:3] for row in result], [row[:3] for row in fallback])
         self.assertEqual([tuple(row[3]) for row in result], [tuple(row[3]) for row in fallback])
 
+    def test_partial_links_preserve_neighboring_nodes_or_retry_legacy_request(self):
+        paths = [ROOT / "docs/overflow.md", ROOT / "area/nodes/card.md"]
+        texts = ["---\nstatus: draft\n---\n" + "[x](a)" * 257, "node"]
+        refs = {"inline": [], "links": [], "relations": []}
+        facts = [0, {"use_when": False, "skip_when": False, "verification": False, "body_lines": 1}, []]
+        for legacy in (False, True):
+            saved, requests = {}, []
+
+            def request(protocol, operation, payload):
+                if operation != "markdown-validation-batch":
+                    return None
+                requests.append(dict(payload))
+                if legacy and "nodes" in payload:
+                    return None
+                reply = {"rows": [None, [[1, 0, False], None, [], []]], "references": [refs, refs]}
+                if not legacy:
+                    reply["nodes"] = [facts]
+                return reply
+
+            with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                    workflow_validate.NativeProbe, "request", side_effect=request):
+                result = list(workflow_validate._markdown_documents(paths, saved))
+            self.assertEqual(requests[0], {"texts": texts, "partial": True, "nodes": [1]})
+            self.assertEqual(requests[1:], [{"texts": texts, "partial": True}] if legacy else [])
+            self.assertEqual(len(list(result[0][-2])), 257)
+            expected = {("docs/overflow.md", texts[0]): refs}
+            if not legacy:
+                expected[("area/nodes/card.md", "node")] = (refs, facts)
+            self.assertEqual(saved, expected)
+
     def test_markdown_row_decline_preserves_neighbors_and_next_batch(self):
         paths = [ROOT / "docs" / f"row-{i}.md" for i in range(18)]
         overflow = "---\nstatus: draft\n---\n" + "[x](a)" * 257

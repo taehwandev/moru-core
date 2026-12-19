@@ -12,10 +12,22 @@ use serde_json::{json, Value};
 pub(super) fn validate(input: &Value) -> Option<Value> {
     let long = input.get("long_texts").is_some();
     let partial = long || input.get("partial") == Some(&Value::Bool(true));
-    let node_request = input.get("nodes").map(|_| input);
+    let partial_nodes = !long && partial && input.get("nodes").is_some();
+    let node_input;
+    let node_request = if partial_nodes {
+        if input.as_object()?.len() != 3 {
+            return None;
+        }
+        node_input = json!({"texts":input.get("texts")?, "nodes":input.get("nodes")?});
+        Some(&node_input)
+    } else {
+        input.get("nodes").map(|_| input)
+    };
     let field = if long { "long_texts" } else { "texts" };
     let normalized;
-    let input = if ((!long && partial) || node_request.is_some()) && input.as_object()?.len() == 2 {
+    let input = if partial_nodes
+        || (((!long && partial) || node_request.is_some()) && input.as_object()?.len() == 2)
+    {
         normalized = json!({(field):input.get(field)?});
         &normalized
     } else {
@@ -246,6 +258,18 @@ mod tests {
         let result = super::validate(&json!({"texts":[text, "plain"], "partial":true})).unwrap();
         assert_eq!(result["rows"], json!([null, [[1, 0, false], null, [], []]]));
         assert!(super::validate(&json!({"texts":["plain"], "partial":true,"extra":1})).is_none());
+    }
+
+    #[test]
+    fn partial_links_do_not_discard_neighboring_node_facts() {
+        let overflow = format!("---\nstatus: draft\n---\n{}", "[x](a)".repeat(257));
+        let mut payload = json!({"texts":[overflow,"node"],"partial":true,"nodes":[1]});
+        let reply = super::validate(&payload).unwrap();
+        assert!(reply["rows"][0].is_null());
+        assert_eq!(reply["rows"][1][0][0], 1);
+        assert_eq!(reply["nodes"].as_array().unwrap().len(), 1);
+        payload["extra"] = json!(true);
+        assert!(super::validate(&payload).is_none());
     }
 
     #[test]
