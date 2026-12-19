@@ -174,7 +174,8 @@ impl MemoryAnalysis {
         if sparse {
             if criteria.is_empty() != presence
                 || criteria.iter().any(|(key, value)| {
-                    !matches!(key.as_str(), "question" | "context") || !value.is_string()
+                    !matches!(key.as_str(), "question" | "context")
+                        || !(value.is_string() || value.is_null())
                 })
             {
                 return None;
@@ -205,7 +206,9 @@ impl MemoryAnalysis {
                 }
                 continue;
             }
-            if !sparse && analysis.is_null() {
+            // Opaque values are never transmitted. Only a matching scope
+            // needs Python to evaluate their .get() semantics.
+            if analysis.is_null() && (!sparse || (!presence && row_scope != Some(scope))) {
                 continue;
             }
             let fields = analysis.as_object()?;
@@ -218,9 +221,11 @@ impl MemoryAnalysis {
                 return None;
             }
             let matched = row_scope == Some(scope)
-                && criteria
-                    .iter()
-                    .all(|(key, value)| fields.get(key) == Some(value));
+                && criteria.iter().all(|(key, value)| {
+                    fields
+                        .get(key)
+                        .map_or(value.is_null(), |field| field == value)
+                });
             if matched {
                 indices.push(index);
             }

@@ -629,6 +629,22 @@ fn sparse_candidates_match_only_requested_fields() {
             Some(json!({"indices":[index]}))
         );
     }
+    packet["records"][1]["analysis"]["question"] = json!(null);
+    for (key, index) in [("question", 1), ("context", 0)] {
+        packet["binding"] = json!({(key): null});
+        assert_eq!(
+            MemoryAnalysis::evaluate("analysis-candidates", &packet),
+            Some(json!({"indices":[index]}))
+        );
+    }
+    packet["records"][2]["analysis"] = json!(null);
+    assert_eq!(
+        MemoryAnalysis::evaluate("analysis-candidates", &packet),
+        Some(json!({"indices":[0]}))
+    );
+    packet["records"][2]["scope"] = json!("task");
+    assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
+    packet["records"][2] = json!({"scope":"other","analysis":{"context":"c"}});
     packet["presence"] = json!(true);
     assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
     packet["binding"] = json!({});
@@ -651,7 +667,7 @@ fn sparse_candidates_match_only_requested_fields() {
     packet["binding"] = json!({"question":"q"});
     packet["records"][0]["analysis"] = json!(true);
     assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
-    for bad in [json!({}), json!({"unknown":"q"}), json!({"question":null})] {
+    for bad in [json!({}), json!({"unknown":"q"}), json!({"question":false})] {
         packet["binding"] = bad;
         assert!(MemoryAnalysis::evaluate("analysis-candidates", &packet).is_none());
     }
