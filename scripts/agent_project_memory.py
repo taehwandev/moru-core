@@ -528,20 +528,34 @@ def _analysis_candidates_reference(scope: str, binding: dict[str, str], records:
             and all(record["analysis"].get(key) == value for key, value in binding.items())]
 
 
-def _analysis_recall(project: Path, scope: str, question: str, context: str) -> list[dict[str, Any]]:
-    binding = _analysis_binding(question, context)
-    if binding is None:
-        raise ValueError("analysis recall requires a question and context")
+def _analysis_lookup(project, scope, question, context):
     from support import native_memory_analysis as owner
     from support.native_memory import store_items
-    if (_context_bound(_analysis_selection, _ANALYSIS_SELECTION_BINDING)
+    output = (_context_bound(_analysis_selection, _ANALYSIS_SELECTION_BINDING)
             and _context_bound(store_items, owner._STORE_ITEMS_BINDING)
             and _context_bound(owner.project_output, owner._OUTPUT_BINDING)
             and _context_bound(owner.NativeMemoryAnalysis._request, owner._CAPTURE_BINDINGS["_request"])
-            and APPLICABILITY_FIELDS is _CONTEXT_APPLICABILITY and _default_context_encoder()):
-        candidates, projected = _analysis_read(project, scope, binding, output=True)
-    else:
-        candidates, projected = _analysis_selection(project, scope, binding), None
+            and APPLICABILITY_FIELDS is _CONTEXT_APPLICABILITY and _default_context_encoder())
+    attempted = False
+    if (output and _analysis_profile(scope) and _context_bound(scan_records, _STORE_SCAN_BINDING)
+            and _capture_analysis_profile() and all(type(v) is str and 0 < len(v) <= 300
+                and v.isprintable() and v.strip() for v in (question, context))):
+        query = {"question": question, "context": context}
+        selected, rows = owner.store_output(store_dir(project), scope, date.today(), query, query=True)
+        if selected is not None:
+            return selected, rows
+        attempted = True
+    binding = _analysis_binding(question, context)
+    if binding is None:
+        raise ValueError("analysis recall requires a question and context")
+    if output:
+        return _analysis_read(project, scope, binding, output=True, store_attempted=attempted)
+    return _analysis_selection(project, scope, binding), None
+
+
+def _analysis_recall(project: Path, scope: str, question: str, context: str) -> list[dict[str, Any]]:
+    from support import native_memory_analysis as owner
+    candidates, projected = _analysis_lookup(project, scope, question, context)
     if not candidates:
         return []
     try:
@@ -581,14 +595,18 @@ def _analysis_selection(project, scope, binding):
     return _analysis_read(project, scope, binding, output=False)[0]
 
 
-def _analysis_read(project, scope, binding, *, output):
+def _analysis_profile(scope):
     trusted = (date is _CONTEXT_DATE and SCOPE_RE is _CONTEXT_SCOPE
                and RECALLABLE_STATUSES is _ANALYSIS_SELECTION_STATUSES
                and all(_context_bound(globals().get(name), mark)
                        for name, mark in _ANALYSIS_SELECTION_BINDINGS.items()))
-    if trusted and type(scope) is str and SCOPE_RE.fullmatch(scope):
+    return trusted and type(scope) is str and SCOPE_RE.fullmatch(scope)
+
+
+def _analysis_read(project, scope, binding, *, output, store_attempted=False):
+    if _analysis_profile(scope):
         from support.native_memory import store_items
-        if _context_bound(scan_records, _STORE_SCAN_BINDING):
+        if not store_attempted and _context_bound(scan_records, _STORE_SCAN_BINDING):
             if output:
                 from support.native_memory_analysis import store_output
                 selected, rows = store_output(store_dir(project), scope, date.today(), binding)
