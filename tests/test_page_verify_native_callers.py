@@ -167,6 +167,26 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 (root / "build/index.html").write_text("changed")
                 self.assertNotEqual(verify.project_fingerprint(root), fallback)
 
+    def test_large_first_source_does_not_disable_native_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / name for name in ("huge.js", "wide.ts", "end.js")]
+            for path, body in zip(paths, ("x" * 410000, "界" * 140000, "ok")):
+                path.write_text(body, encoding="utf-8")
+            tail = "=== end.js\n1: ok"
+            with patch.object(verify_judging, "source_candidates", return_value=paths):
+                with patch.object(verify.NativeProbe, "available", return_value=False):
+                    expected = verify.collect_source(root)
+                self.assertEqual(expected, "=== wide.ts\n1: " + "界" * 140000 + "\n" + tail)
+                for used in (5, 10000, True):
+                    reply = {"text": tail, "included": [0], "used": used}
+                    with (patch.object(verify.NativeProbe, "available", return_value=True),
+                          patch.object(verify.NativeProbe, "request", return_value=reply) as send):
+                        self.assertEqual(verify.collect_source(root), expected)
+                        send.assert_called_once_with("--completion-probe", "page-verify-source-packet", {
+                            "rows": [{"name": "end.js", "text": "ok"}], "prefix": True, "prior": 140003,
+                        })
+
     def test_source_prefix_retains_later_files_and_checks_body_cost(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

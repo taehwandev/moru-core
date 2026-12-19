@@ -506,12 +506,29 @@ def collect_source(project: Path) -> str:
             yield {"name": str(relative), "text": text}
 
     chunks, total = [], 0
+
+    def append_local(file):
+        nonlocal total
+        # read_text already normalized CRLF. Numbering cannot shrink the body.
+        if len(file["text"]) > SOURCE_LIMIT - total:
+            return
+        lines = file["text"].splitlines()
+        body = "\n".join(f"{n + 1}: {line}" for n, line in enumerate(lines))
+        if total + len(body) <= SOURCE_LIMIT:
+            total += len(body)
+            chunks.append(f"=== {file['name']}\n{body}")
+
     files = admitted()
     if NativeProbe.available():
         # A comma per row plus one extra byte covers both array brackets.
         batch, size = [], 1
         for file in files:
             cost = _source_wire_cost(file)
+            # A large leading file has no pending packet to flush. Charge it
+            # locally and let the next packet continue from the exact balance.
+            if not batch and size + cost > 400_000:
+                append_local(file)
+                continue
             if len(batch) == 1024 or size + cost > 400_000:
                 prefix = _source_prefix(batch, total)
                 if prefix is None:
@@ -538,15 +555,7 @@ def collect_source(project: Path) -> str:
             files = iter(batch)
 
     for file in files:
-        # read_text already normalized CRLF. Numbering cannot shrink the body.
-        if len(file["text"]) > SOURCE_LIMIT - total:
-            continue
-        lines = file["text"].splitlines()
-        body = "\n".join(f"{n + 1}: {line}" for n, line in enumerate(lines))
-        if total + len(body) > SOURCE_LIMIT:
-            continue
-        total += len(body)
-        chunks.append(f"=== {file['name']}\n{body}")
+        append_local(file)
     return "\n".join(chunks)
 
 
