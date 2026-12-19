@@ -874,16 +874,17 @@ def _markdown_documents(paths, references):
         if try_batch:
             admitted = {i: text for i, text in enumerate(texts) if text is not None and len(text) <= 8192}
             if len(admitted) >= 2:
-                reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", {
-                    "texts": list(admitted.values()),
-                })
+                payload = {"texts": list(admitted.values())}
+                if any(text.count("](") > 256 for text in admitted.values()):
+                    payload["partial"] = True
+                reply = NativeProbe.request("--workflow-query-probe", "markdown-validation-batch", payload)
                 rows = (reply["rows"] if type(reply) is dict
                         and set(reply) in ({"rows"}, {"rows", "references"}) else None)
-                if (isinstance(rows, list) and len(rows) == len(admitted)
-                        and all(_markdown_row(text, row) for text, row in zip(admitted.values(), rows))):
-                    prepared = dict(zip(admitted, rows))
+                if isinstance(rows, list) and len(rows) == len(admitted):
+                    prepared = {i: row for (i, text), row in zip(admitted.items(), rows)
+                                if _markdown_row(text, row)}
                     _remember_references(references, batch, admitted, reply.get("references"))
-                else:
+                elif "partial" not in payload:
                     try_batch = False  # Avoid retrying unsupported launchers for every batch.
         fallback = _legacy_markdown_rows([text for i, text in enumerate(texts) if i not in prepared])
         for i, path in enumerate(batch):

@@ -10,7 +10,14 @@ use super::{
 use serde_json::{json, Value};
 
 pub(super) fn validate(input: &Value) -> Option<Value> {
-    // Reuse the same document count, type and character limits as the legacy operation.
+    let partial = input.get("partial") == Some(&Value::Bool(true));
+    let normalized;
+    let input = if partial && input.as_object()?.len() == 2 {
+        normalized = json!({"texts":input.get("texts")?});
+        &normalized
+    } else {
+        input
+    };
     let envelopes = markdown_frontmatter::validate(input)?;
     let texts = input.get("texts")?.as_array()?;
     if texts.is_empty() {
@@ -25,7 +32,14 @@ pub(super) fn validate(input: &Value) -> Option<Value> {
             Value::Null
         };
         let links = if envelope[0].as_u64()? == 0 {
-            links(text)?
+            match links(text) {
+                Some(pairs) => pairs,
+                None if partial => {
+                    rows.push(Value::Null);
+                    continue;
+                }
+                None => return None,
+            }
         } else {
             Vec::new()
         };
@@ -202,6 +216,14 @@ mod tests {
             256
         );
         assert!(batch(json!([format!("{text}[x](a)")])).is_none());
+    }
+
+    #[test]
+    fn partial_mode_declines_only_the_overflowing_document() {
+        let text = format!("---\nstatus: draft\n---\n{}", "[x](a)".repeat(257));
+        let result = super::validate(&json!({"texts":[text, "plain"], "partial":true})).unwrap();
+        assert_eq!(result["rows"], json!([null, [[1, 0, false], null, [], []]]));
+        assert!(super::validate(&json!({"texts":["plain"], "partial":true,"extra":1})).is_none());
     }
 
     #[test]

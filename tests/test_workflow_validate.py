@@ -431,6 +431,31 @@ class DocValidationTransportTests(unittest.TestCase):
                 self.assertEqual(expected, stream.getvalue())
                 self.assertEqual([("--workflow-query-probe", {"links": [links]})], calls)
 
+    def test_markdown_row_decline_preserves_neighbors_and_next_batch(self):
+        paths = [ROOT / "docs" / f"row-{i}.md" for i in range(18)]
+        overflow = "---\nstatus: draft\n---\n" + "[x](a)" * 257
+        texts = ["plain", overflow] + ["plain"] * 16
+        batches = []
+
+        def request(protocol, operation, payload):
+            if operation != "markdown-validation-batch":
+                return None
+            batches.append(payload)
+            rows = [[[1, 0, False], None, [], []] for _ in payload["texts"]]
+            if len(batches) == 1:
+                rows[1:3] = [None, ["bad"]]
+            return {"rows": rows}
+
+        with patch.object(workflow_validate, "_read_markdown", side_effect=texts), patch.object(
+                workflow_validate.NativeProbe, "request", side_effect=request):
+            result = list(workflow_validate._markdown_documents(paths, {}))
+        self.assertEqual([16, 2], [len(batch["texts"]) for batch in batches])
+        self.assertTrue(batches[0]["partial"])
+        self.assertNotIn("partial", batches[1])
+        self.assertEqual(paths, [row[0] for row in result])
+        self.assertEqual(257, len(list(result[1][-2])))
+        self.assertEqual([1, 2], [i for i, row in enumerate(result) if row[-1] is None])
+
     def test_validate_reports_frontmatter_and_strict_heading_failures_with_fallback(self):
         texts = [
             "# Missing envelope\n",
