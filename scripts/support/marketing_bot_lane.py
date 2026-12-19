@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Callable, Dict, List, Sequence
 
 from support.native_probe_transport import NativeProbe
@@ -15,17 +16,32 @@ def split_dual_lane_traffic(
     allocator: Callable[..., List[Dict[str, Any]]],
 ) -> Dict[str, Any]:
     clamped_share = min(0.9999, max(0.0, bot_share))
-    bot_visits = int(round(raw_visits * clamped_share))
+    bot_visits = None
     projection = None
     apparent = None
-    if type(raw_visits) is int and 0 <= bot_visits <= raw_visits <= 2**53:
-        payload = {"traffic": raw_visits, "bots": bot_visits}
+    if type(raw_visits) is int and 0 <= raw_visits <= 2**53:
+        payload = {"traffic": raw_visits}
         if (type(human_variants) in (list, tuple) and 0 < len(human_variants) <= 512
                 and all(type(v) is dict for v in human_variants)):
             cohorts = [[v.get("landing_view", 0), v.get("activation_click", 0)] for v in human_variants]
             if all(type(n) is int and 0 <= n <= 2**53 for row in cohorts for n in row):
                 payload["cohorts"] = cohorts
+        if "cohorts" in payload and type(bot_share) is float and math.isfinite(bot_share):
+            payload["share"] = repr(bot_share)
+        else:
+            bot_visits = int(round(raw_visits * clamped_share))
+            payload["bots"] = bot_visits
         projection = NativeProbe.request("--completion-probe", "marketing-bot-score", payload)
+        if "share" in payload:
+            if type(projection) is dict and set(projection) == {"bots", "humans", "stages", "apparent"}:
+                projection = projection.copy()
+                candidate = projection.pop("bots")
+                if type(candidate) is int and 0 <= candidate <= raw_visits:
+                    distance = abs(raw_visits * clamped_share - candidate)
+                    if distance < 0.5 or (distance == 0.5 and candidate % 2 == 0):
+                        bot_visits = candidate
+            if bot_visits is None:
+                projection = None
         if "cohorts" in payload and type(projection) is dict and set(projection) == {"humans", "stages", "apparent"}:
             projection = projection.copy()
             pair = projection.pop("apparent")
@@ -33,6 +49,8 @@ def split_dual_lane_traffic(
                     and all(type(n) is int and 0 <= n <= 2**53 for n in pair)
                     and pair[1] >= max(1, raw_visits)):
                 apparent = pair
+    if bot_visits is None:
+        bot_visits = int(round(raw_visits * clamped_share))
     stages = projection.get("stages") if type(projection) is dict else None
     if (type(stages) is list and len(stages) == 3 and set(projection) == {"humans", "stages"}
             and type(projection["humans"]) is int and projection["humans"] == max(1, raw_visits - bot_visits)

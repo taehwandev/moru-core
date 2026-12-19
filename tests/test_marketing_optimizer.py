@@ -351,15 +351,29 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             expected = split()
         self.assertEqual(expected["unfiltered_illusion"]["apparent_activation_cvr"], 0.2)
         for pair in ([3, 15], [True, 15], [3, 0], [3, 5], [3], None):
-            reply = {"humans": 1, "stages": [6, 2, 0], "apparent": pair}
+            reply = {"bots": 9, "humans": 1, "stages": [6, 2, 0], "apparent": pair}
             with patch.object(self.mod.NativeProbe, "request", return_value=reply) as send:
                 self.assertEqual(split(), expected)
                 send.assert_called_once_with("--completion-probe", "marketing-bot-score", {
-                    "traffic": 10, "bots": 9, "cohorts": [[2, 1], [3, 2]]})
+                    "traffic": 10, "share": "0.9", "cohorts": [[2, 1], [3, 2]]})
         rows[0]["landing_view"] = "2"
         with patch.object(self.mod.NativeProbe, "request", return_value=None) as send:
             self.assertEqual(split(), expected)
             self.assertNotIn("cohorts", send.call_args.args[-1])
+
+    def test_cohort_share_rounds_half_even_and_rejects_wrong_ties(self):
+        from support.marketing_bot_lane import split_dual_lane_traffic
+        for raw, share, bots in ((5, 0.5, 2), (7, 0.5, 4), (10000, 1.5, 9999), (7, -0.1, 0)):
+            def split():
+                return split_dual_lane_traffic(raw, share, [{}], "saas", lambda *args, **kw: [])
+            with patch.object(self.mod.NativeProbe, "request", return_value=None):
+                expected = split()
+            for count in (bots, 3, True):
+                projection = dict(bots=count, humans=max(1, raw-count), apparent=[0, raw],
+                                  stages=[round(count * r) for r in (0.68, 0.24, 0.012)])
+                with patch.object(self.mod.NativeProbe, "request", return_value=projection) as send:
+                    self.assertEqual(split(), expected)
+                    self.assertEqual(send.call_args.args[-1]["share"], repr(share))
 
     def test_dual_lane_traffic_separates_99_99_percent_bots_from_human_cvr(self):
         demo = self.mod.build_demo_funnel_variants("saas")

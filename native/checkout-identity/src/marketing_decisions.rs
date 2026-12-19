@@ -27,13 +27,31 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         "marketing-funnel-stage" => funnel_stage_projection(payload),
         "marketing-bot-score" if payload.get("traffic").is_some() => {
             let raw = payload.get("traffic")?.as_u64()?;
-            let bots = payload.get("bots")?.as_u64()?;
+            let estimate = payload.get("share");
+            let bots = if let Some(share) = estimate {
+                payload.get("cohorts")?;
+                // Decimal spelling avoids a second JSON float rounding.
+                let value = share.as_str()?;
+                if value.len() > 32 {
+                    return None;
+                }
+                let fraction = value.parse::<f64>().ok()?;
+                if !fraction.is_finite() {
+                    return None;
+                }
+                (raw as f64 * fraction.clamp(0.0, 0.9999)).round_ties_even() as u64
+            } else {
+                payload.get("bots")?.as_u64()?
+            };
             if raw > (1 << 53) || bots > raw {
                 return None;
             }
             let stages =
                 [0.68, 0.24, 0.012].map(|rate| (bots as f64 * rate).round_ties_even() as u64);
             let mut result = json!({"humans": (raw - bots).max(1), "stages": stages});
+            if estimate.is_some() {
+                result["bots"] = json!(bots);
+            }
             if let Some(cohorts) = payload.get("cohorts") {
                 let rows = cohorts.as_array()?;
                 if !(1..=512).contains(&rows.len()) {
@@ -575,6 +593,27 @@ mod tests {
         input.as_object_mut().unwrap().remove("verified");
         input["fields"][0][0] = json!(-1);
         assert_eq!(probe("marketing-copy-claims", &input), None);
+    }
+
+    #[test]
+    fn share_estimates_clamp_then_round_ties_to_even() {
+        let project = |raw: u64, share: &str| {
+            probe(
+                "marketing-bot-score",
+                &json!({"traffic":raw,"share":share,"cohorts":[[0,0]]}),
+            )
+        };
+        for (raw, share, expected) in [
+            (5, "0.5", 2),
+            (7, "0.5", 4),
+            (10000, "1.5", 9999),
+            (7, "-1", 0),
+        ] {
+            assert_eq!(project(raw, share).unwrap()["bots"], expected);
+        }
+        for bad in ["NaN", "inf", "not a number"] {
+            assert!(project(1, bad).is_none());
+        }
     }
 
     #[test]
