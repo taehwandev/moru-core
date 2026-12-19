@@ -26,14 +26,28 @@ impl OverheadStamp {
         } else {
             "00"
         };
-        // Defer embedded NULs after the separator: Python's C parser can
-        // interpret them as terminators rather than invalid clock characters.
-        if time.contains('\0') {
-            return None;
-        }
         let (clock, zone) = time
             .find(['+', '-'])
             .map_or((time, None), |i| (&time[..i], Some(&time[i..])));
+        let clock = if time.contains('\0') {
+            // Python 3.9 and 3.14 accept a single clock terminator after
+            // HH, HH:MM or HH:MM:SS. Fraction and offset handling differs.
+            let base = clock.strip_suffix('\0')?;
+            let extended = |value: &str| {
+                value
+                    .split(':')
+                    .all(|part| part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit()))
+            };
+            if !matches!(base.len(), 2 | 5 | 8)
+                || !extended(base)
+                || zone.is_some_and(|z| z.len() != 6 || !extended(&z[1..]))
+            {
+                return None;
+            }
+            base
+        } else {
+            clock
+        };
         let Some(mut time) = OverheadStampTime::parse(clock) else {
             return Some(None);
         };

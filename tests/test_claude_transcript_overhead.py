@@ -40,6 +40,17 @@ class TranscriptOverheadTests(unittest.TestCase):
         shared = new_shared_counters()
         return measure_session(str(self.path), [ROOT], shared), shared
 
+    def test_iso_clock_terminators_preserve_offsets(self):
+        for clock in ("12", "12:15", "12:15:23"):
+            for zone in ("", "+09:00", "-04:30", "Z"):
+                prefix = "2026-10-10T" + clock
+                entry = {**_assistant("m", []), "timestamp": prefix + "\0" + zone}
+                row, _ = self._measure([entry])
+                expected = dt.datetime.fromisoformat(prefix + zone.replace("Z", "+00:00"))
+                self.assertEqual(expected.isoformat(), row["first_ts"].isoformat())
+        row, _ = self._measure([{**_assistant("m", []), "timestamp": "2026-10-10T12:15\0suffix"}])
+        self.assertIsNone(row["first_ts"])
+
     def test_lifecycle_calls_tokens_and_guidance_reads_are_counted_once(self) -> None:
         start = ("t1", "Bash", {"command": "/home/u/.moru/bin/moru-hook start --project . --request secret"})
         read = ("t2", "Read", {"file_path": f"{ROOT}-worktrees/task/common/skills/x/SKILL.md"})
