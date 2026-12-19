@@ -163,8 +163,18 @@ impl VerificationCoverage {
                     let labels = strings(&fact["passed_selectors"])?;
                     let id = fact["id"].as_str()?;
                     let hits = successful_labels(&wanted, passed.into_iter().chain(labels));
+                    if hits.is_empty() {
+                        continue;
+                    }
+                    // Only multiple distinct hits need selector order. Use the
+                    // original selector slice for a singleton, even for loader IDs.
+                    let candidates = if hits.len() == 1 {
+                        std::slice::from_ref(wanted.get(*hits.iter().next()?)?)
+                    } else {
+                        selectors.as_slice()
+                    };
                     let requested = requested.into_iter().collect();
-                    for selector in selectors.iter().copied().filter(|selector| {
+                    for selector in candidates.iter().copied().filter(|selector| {
                         hits.contains(*selector) && in_scope(selector, &requested)
                     }) {
                         if let Some(&index) = positions.get(selector) {
@@ -473,6 +483,25 @@ mod tests {
             "successful": !pending, "passed_ids": [selector], "passed_selectors": [],
             "ids_complete": false, "failed_ids": [],
         })
+    }
+
+    #[test]
+    fn sparse_hits_preserve_scope_order_duplicates_and_validation() {
+        let mut masked = observation("masked", "other", false);
+        masked["passed_ids"] = json!(["b.case"]);
+        let mut loader = observation("loader", "a", false);
+        loader["passed_ids"] = json!(["loader._FailedTest.a", "a.case"]);
+        let mut payload = json!({"selectors":["b","a","a","missing","missing"],
+            "test_directory":"tests", "include_verdict":true,
+            "facts":[observation("unused","outside",false), masked, loader, observation("last","b",false)]});
+        let result = VerificationCoverage::collect(&payload).unwrap();
+        assert_eq!(result["coverage"], json!([["a", "loader"], ["b", "last"]]));
+        assert_eq!(
+            result["verdict"]["missing_selectors"],
+            json!(["missing", "missing"])
+        );
+        payload["facts"][0]["id"] = Value::Null;
+        assert!(VerificationCoverage::collect(&payload).is_none());
     }
 
     #[test]
