@@ -74,6 +74,21 @@ class ReferencedStyleCatalogTests(unittest.TestCase):
         self.assertEqual(bg_catalogs["colorStyles"][0]["nodeId"], "1:2")
         self.assertEqual(bg_catalogs["colorStyles"][0]["hex"], "#FFFFFF")
 
+    def test_unicode_style_id_lookup_and_duplicate_precedence(self):
+        import figma_summary
+
+        styles = {"1:1": {"name": "Brand", "styleType": "FILL"},
+                  "١:２": {"name": "Brand", "styleType": "FILL"}}
+        source = {"styles": {"fill": "١%2D２"}, "fills": [
+            {"type": "SOLID", "color": {"r": 0, "g": 1, "b": 0}}]}
+        metadata = {"meta": {"styles": [{"node_id": "١-２", "style_type": "FILL"}]}}
+        with patch("figma_native_probe.request", return_value=None):
+            named = figma_summary._named_style_groups(metadata, {"١:２": source})
+            refs = style_parse.StyleParser.build_referenced_styles(styles, {"s": source})
+        self.assertEqual(named["colorStyles"][0]["hexValues"], ["#00FF00"])
+        self.assertEqual([row["nodeId"] for row in refs["colorStyles"]], ["١:２"])
+        self.assertEqual(refs["colorStyles"][0]["hex"], "#00FF00")
+
     def test_unicode_stroke_and_iterable_effects(self):
         node = {"styles": {"stroKe": "1:1", "effect": "3:1"},
                 "fills": [{"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}],

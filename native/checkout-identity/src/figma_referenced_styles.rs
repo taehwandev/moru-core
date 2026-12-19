@@ -83,7 +83,7 @@ fn collect_samples(file_styles: &Object, documents: &Object) -> Option<HashMap<S
                 let Some(raw_id) = raw_id.as_str() else {
                     continue;
                 };
-                let style_id = Target::normalize(raw_id)?;
+                let style_id = Target::offline_id(raw_id)?;
                 if samples.contains_key(&style_id) {
                     continue;
                 }
@@ -141,7 +141,7 @@ pub(super) fn build(text: &str) -> Option<serde_json::Value> {
     for (position, (raw_id, metadata)) in file_styles.iter().enumerate() {
         let meta = metadata.as_object()?;
         let field = |k| meta.get(k).map_or(Some(""), Value::as_str);
-        let norm_id = Target::normalize(raw_id)?;
+        let norm_id = Target::offline_id(raw_id)?;
         let unobserved = !samples.contains_key(&norm_id);
         ordered.push((field("name")?, unobserved, position, norm_id, meta));
     }

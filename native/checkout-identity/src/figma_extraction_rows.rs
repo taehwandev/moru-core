@@ -136,7 +136,7 @@ fn named_style_groups(data: &Value) -> Option<Vec<Value>> {
             Some(value) => value.as_str()?,
             None => "",
         };
-        let id = super::target::Target::normalize(raw)?;
+        let id = super::target::Target::offline_id(raw)?;
         let mut base = Object::new();
         for key in ["key", "name", "description"] {
             let value = style
@@ -161,11 +161,11 @@ fn named_style_groups(data: &Value) -> Option<Vec<Value>> {
 
 #[test]
 fn named_groups_preserve_style_order_and_normalize_document_keys() {
-    let data = PythonJson::parse(r#"[[{"style_type":"EFFECT","node_id":"3-1"},{"style_type":"FILL","node_id":"1-2","name":"색"},{"style_type":"GRID"},{"style_type":"FILL","node_id":"1:2"}],{"1:2":{"fills":[]}}]"#).unwrap();
+    let data = PythonJson::parse(r#"[[{"style_type":"EFFECT","node_id":"3-1"},{"style_type":"FILL","node_id":"١-２","name":"색"},{"style_type":"GRID"},{"style_type":"FILL","node_id":"١:２"}],{"١:２":{"fills":[]}}]"#).unwrap();
     let groups = named_style_groups(&data).unwrap();
     let fills = groups[0].as_array().unwrap();
     assert_eq!(fills.len(), 2);
-    assert_eq!(fills[0]["nodeId"].as_str(), Some("1:2"));
+    assert_eq!(fills[0]["nodeId"].as_str(), Some("١:２"));
     assert_eq!(fills[0]["name"].as_str(), Some("색"));
     assert_eq!(fills[1]["name"].as_str(), Some(""));
     assert!(groups[1].as_array().unwrap().is_empty());

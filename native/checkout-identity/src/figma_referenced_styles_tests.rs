@@ -67,7 +67,7 @@ fn referenced_styles_sample_fill_text_effect_and_deduplicate_by_key_and_name() {
 }
 
 #[test]
-fn referenced_styles_prefers_sampled_duplicate_and_defers_non_ascii_ids() {
+fn referenced_styles_prefers_sampled_duplicate_and_normalizes_unicode_ids() {
     let input = json!({
         "file_styles": {
             "1:1": {"key": "k1", "name": "Bg", "styleType": "FILL"},
@@ -91,7 +91,9 @@ fn referenced_styles_prefers_sampled_duplicate_and_defers_non_ascii_ids() {
         "file_styles": {"١-٢": {"key": "k1", "name": "Bad", "styleType": "FILL"}},
         "documents": {}
     });
-    assert!(build(&non_ascii.to_string()).is_none());
+    let result = build(&non_ascii.to_string()).unwrap();
+    let catalogs: Value = serde_json::from_str(result["catalogs_json"].as_str().unwrap()).unwrap();
+    assert_eq!(catalogs["colorStyles"][0]["nodeId"], "١:٢");
 }
 
 #[test]

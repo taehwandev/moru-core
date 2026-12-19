@@ -336,7 +336,7 @@ fn referenced_styles(data: &Value) -> Option<Vec<Value>> {
     for (position, (raw_id, metadata)) in styles.as_object()?.iter().enumerate() {
         let metadata = metadata.as_object()?;
         let field = |key| metadata.get(key).map_or(Some(""), Value::as_str);
-        let unobserved = !sampled.contains(Target::normalize(raw_id)?.as_str());
+        let unobserved = !sampled.contains(Target::offline_id(raw_id)?.as_str());
         rows.push((
             field("name")?,
             unobserved,
