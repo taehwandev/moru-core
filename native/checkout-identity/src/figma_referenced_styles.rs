@@ -6,30 +6,19 @@ use super::{effect_projection, paint::Paint, target::Target, text_style};
 use crate::python_json::{Object, PythonJson, Value};
 use std::collections::{HashMap, HashSet};
 
-fn bad_channels(color: &Value) -> bool {
-    ["r", "g", "b"].iter().any(|key| {
-        color
-            .get(key)
-            .is_some_and(|ch| !matches!(ch, Value::Number(_) | Value::Bool(_)))
-    })
-}
-
-fn paint_fields(style_field: &str) -> Option<&'static [&'static str]> {
-    if !style_field.is_ascii() {
-        return None;
-    }
-    Some(match style_field.to_ascii_lowercase().as_str() {
+fn paint_fields(style_field: &str) -> &'static [&'static str] {
+    match style_field.to_lowercase().as_str() {
         "fill" | "fills" => &["fills"],
         "stroke" | "strokes" => &["strokes"],
         "background" | "backgroundcolor" => &["background", "backgroundColor"],
         _ => &["fills", "strokes", "background", "backgroundColor"],
-    })
+    }
 }
 
 fn collect_paint_sample(node: &Value, field_name: &str) -> Option<Option<Object>> {
     let mut hexes = Vec::new();
     let mut gradients = Vec::new();
-    for &field in paint_fields(field_name)? {
+    for &field in paint_fields(field_name) {
         match &node[field] {
             Value::Array(paints) => {
                 for paint in paints.iter().filter(|p| p.is_object()) {
@@ -37,9 +26,6 @@ fn collect_paint_sample(node: &Value, field_name: &str) -> Option<Option<Object>
                         continue;
                     }
                     if paint["type"].as_str() == Some("SOLID") {
-                        if bad_channels(&paint["color"]) {
-                            return None;
-                        }
                         if let Some(hex) = Paint::solid(&paint["color"], &paint["opacity"])? {
                             if !(hex.len() == 9 && hex.ends_with("00")) {
                                 hexes.push(Value::String(hex));
@@ -53,9 +39,6 @@ fn collect_paint_sample(node: &Value, field_name: &str) -> Option<Option<Object>
             }
             Value::Object(_) if field == "backgroundColor" => {
                 let color = &node[field];
-                if bad_channels(color) {
-                    return None;
-                }
                 if let Some(hex) = Paint::solid(color, &Value::Null)? {
                     if !(hex.len() == 9 && hex.ends_with("00")) {
                         hexes.push(Value::String(hex));
@@ -125,13 +108,10 @@ fn collect_samples(file_styles: &Object, documents: &Object) -> Option<HashMap<S
                     Some("EFFECT") => {
                         if PythonJson::truthy(&node["effects"]) {
                             let mut effects = Vec::new();
-                            for effect in node["effects"].as_array()? {
+                            for effect in Paint::items(&node["effects"])? {
                                 if effect.is_object()
                                     && !matches!(effect["visible"], Value::Bool(false))
                                 {
-                                    if bad_channels(&effect["color"]) {
-                                        return None;
-                                    }
                                     effects
                                         .push(Value::Object(effect_projection::project(effect)?));
                                 }

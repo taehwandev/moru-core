@@ -74,6 +74,17 @@ class ReferencedStyleCatalogTests(unittest.TestCase):
         self.assertEqual(bg_catalogs["colorStyles"][0]["nodeId"], "1:2")
         self.assertEqual(bg_catalogs["colorStyles"][0]["hex"], "#FFFFFF")
 
+    def test_unicode_stroke_and_iterable_effects(self):
+        node = {"styles": {"stroKe": "1:1", "effect": "3:1"},
+                "fills": [{"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}],
+                "strokes": [{"type": "SOLID", "color": {"r": "０.５", "g": None, "b": "bad"}}],
+                "effects": {"ignored": {}}}
+        with patch("figma_native_probe.request", return_value=None):
+            build = style_parse.StyleParser.build_referenced_styles
+            self.assertEqual(build(self.file_styles, {"s": node})["colorStyles"][0]["hex"], "#800000")
+            with self.assertRaises(TypeError):
+                build(self.file_styles, {"s": {**node, "effects": 1}})
+
     def test_native_receipt_and_fallbacks(self) -> None:
         native_catalogs = {
             "colorStyles": [{"nodeId": "1:1", "hex": "#0080FF"}],

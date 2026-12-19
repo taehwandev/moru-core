@@ -93,3 +93,19 @@ fn referenced_styles_prefers_sampled_duplicate_and_defers_non_ascii_ids() {
     });
     assert!(build(&non_ascii.to_string()).is_none());
 }
+
+#[test]
+fn localized_stroke_and_iterable_effects() {
+    let mut input = json!({"file_styles":{
+        "1:1":{"key":"k","name":"Ink","styleType":"FILL"},
+        "3:1":{"key":"e","name":"Blur","styleType":"EFFECT"}},
+        "documents":{"s":{"styles":{"stroKe":"1:1","effect":"3:1"},
+        "fills":[{"type":"SOLID","color":{"r":1,"g":0,"b":0}}],
+        "strokes":[{"type":"SOLID","color":{"r":"０.５","g":null,"b":"bad"}}],
+        "effects":{"ignored":{}}}}});
+    let result = build(&input.to_string()).unwrap();
+    let catalogs: Value = serde_json::from_str(result["catalogs_json"].as_str().unwrap()).unwrap();
+    assert_eq!(catalogs["colorStyles"][0]["hex"], "#800000");
+    input["documents"]["s"]["effects"] = json!(1);
+    assert!(build(&input.to_string()).is_none());
+}
