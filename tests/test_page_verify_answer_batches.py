@@ -191,6 +191,27 @@ class AnswerBatchTests(unittest.TestCase):
                 result = verify_judging._judge_code_into(screens, self.items[:1], "x", ask=Mock(return_value=answer))
                 self.assertEqual(result, [{**screens[0], **row}])
 
+    def test_expanded_combined_answer_counts_unmatched_ids_and_keeps_visual_order(self):
+        items = [dict(id=str(i), claim="private", evidence=["code"]) for i in range(4096)]
+        answer = json.dumps([dict(id="0", verdict="fail", reason="bug", evidence="a.js:1")])
+        for length in (1, 4095):
+            screens = [dict(item, verdict="pass", reason="seen") for item in reversed(items[:length])]
+            with patch.object(verify.NativeProbe, "available", return_value=False):
+                expected = verify_judging._judge_code_into(screens, items, "source", ask=Mock(return_value=answer))
+            rows = [{k: row[k] for k in ("id", "verdict", "reason")} for row in expected]
+            for reply in ({"rows": rows}, {"rows": rows[:-1]}, None):
+                ask = Mock(return_value=answer)
+                with patch.object(verify.NativeProbe, "request", return_value=reply) as send:
+                    actual = verify_judging._judge_code_into(screens, items, "source", ask=ask)
+                    self.assertEqual(actual, expected)
+                    ask.assert_called_once()
+                    send.assert_called_once()
+                    data = send.call_args.args[-1]
+                    self.assertEqual(data["max_output_bytes"], 400_000)
+                    self.assertEqual(len(data["unmatched"]), 4096 - length)
+                    self.assertEqual(data["ids"][-1], "0")
+                    self.assertNotIn("private", str(data))
+
     def test_large_combined_answer_reuses_only_identical_screen_facts(self):
         items = [dict(self.items[0], claim=str(i)) for i in range(1025)]
         screens = [dict(item, verdict="pass", reason="seen") for item in items]

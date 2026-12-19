@@ -24,8 +24,17 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         payload.get("kind")?.as_str()?,
         "code-combined" | "code-repeated"
     );
-    let expanded = ids.len() > 1024;
-    if expanded && (combined || payload.get("max_output_bytes")?.as_u64()? != 400_000) {
+    let requested = if combined {
+        ids.len()
+            + payload
+                .get("unmatched")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+    } else {
+        ids.len()
+    };
+    let expanded = requested > 1024;
+    if requested > 4096 || (expanded && payload.get("max_output_bytes")?.as_u64()? != 400_000) {
         return None;
     }
     if ids.len() > 128 && !combined {
@@ -61,7 +70,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
             kind == "code-repeated",
             if count == 5 {
                 let rest = payload.get("unmatched")?.as_array()?;
-                if rest.is_empty() || rest.len() + ids.len() > 1024 {
+                if rest.is_empty() {
                     return None;
                 }
                 rest.as_slice()
@@ -74,7 +83,8 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
         _ => None,
     }?;
     // A sparse answer still emits a default verdict for every requested ID.
-    if expanded && serde_json::to_vec(&result).ok()?.len() > 400_000 {
+    // combine_code already bounds the merged rows, including repeated citations.
+    if expanded && !combined && serde_json::to_vec(&result).ok()?.len() > 400_000 {
         return None;
     }
     Some(result)
@@ -315,7 +325,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sparse_answers_cover_distinct_ids_without_expanding_combined_screens() {
+    fn sparse_answers_cover_distinct_ids_with_bounded_output() {
         let ids = (0..4096).map(|i| i.to_string()).collect::<Vec<_>>();
         let mut payload = json!({"kind":"code","ids":ids,"max_output_bytes":400000,
             "answer":r#"[{"id":"4095","verdict":"fail","evidence":"a.rs:1"}]"#});

@@ -10,6 +10,21 @@ fn request(visual: &str, answers: Value) -> Value {
 }
 
 #[test]
+fn expanded_merge_counts_unmatched_ids_against_the_same_limit() {
+    let ids: Vec<_> = (0..4095).map(|i| i.to_string()).collect();
+    let mut input = json!({"kind":"code-combined","ids":ids, "unmatched":["other"],
+        "screens":vec![json!(["pass","seen"]);4095],
+        "answer":json!([{"id":"4094","verdict":"fail","evidence":"a.js:1"}]).to_string()});
+    assert!(probe(&input).is_none());
+    input["max_output_bytes"] = json!(400000);
+    let result = probe(&input).unwrap();
+    assert_eq!(result["rows"].as_array().unwrap().len(), 4095);
+    assert_eq!(result["rows"][4094]["verdict"], "fail");
+    input["unmatched"] = json!(["other", "extra"]);
+    assert!(probe(&input).is_none());
+}
+
+#[test]
 fn missing_screens_validate_code_without_inventing_rows() {
     let mut input = request(
         "pass",

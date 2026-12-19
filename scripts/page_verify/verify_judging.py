@@ -345,8 +345,9 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
         order = ids
         ids = list(dict.fromkeys(order))
     budget = {}
-    if len(ids) > 1024:
-        if kind not in ("screen", "code"):
+    requested = len(ids) + len(context.get("unmatched", ()))
+    if requested > 1024:
+        if requested > 4096 or kind not in ("screen", "code", "code-combined", "code-repeated"):
             return None
         budget["max_output_bytes"] = 400_000
     if kind == "screen" and context.get("observer_error"):
@@ -660,7 +661,7 @@ def _judge_code_into(screens, items, source, *, ask):
                     targets = [{"id": key} for key, _, _ in unique]
                     facts = [[status, reason] for _, status, reason in unique]
                 kind = "code-repeated" if len(targets) > len(observed) else "code-combined"
-                if len(targets) + len(unmatched) <= 1024:
+                if len(targets) + len(unmatched) <= 4096:
                     extra = {"unmatched": unmatched} if unmatched else {}
                     rows = _answer_rows(kind, targets, reply, screens=facts, **extra)
                 if rows is not None and restore is not None:
