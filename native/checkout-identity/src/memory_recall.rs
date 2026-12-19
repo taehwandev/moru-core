@@ -88,7 +88,8 @@ impl MemoryRecall {
         }
         let mut eligible = Vec::new();
         let mut scores = BTreeMap::new();
-        for (index, record) in records.iter().enumerate() {
+        // Only the last eligible occurrence determines the score of an id.
+        for (index, record) in records.iter().enumerate().rev() {
             let status = record.get("status")?.as_str()?;
             if !["active", "pending", "approved"].contains(&status) {
                 continue;
@@ -113,28 +114,38 @@ impl MemoryRecall {
                 record.get("source")?.as_str()?,
                 record.get("applies_when").map_or(Some(""), Value::as_str)?,
             ];
-            let mut parts = (!listing).then(|| fields.to_vec());
-            if let Some(files) = record.get("source_files") {
-                for file in files.as_array()? {
-                    let path = file.get("path")?.as_str()?;
-                    if let Some(parts) = &mut parts {
-                        parts.push(path);
+            let files = match record.get("source_files") {
+                Some(value) => value.as_array()?.as_slice(),
+                None => &[],
+            };
+            let mut paths = files.iter().map(|file| file.get("path")?.as_str());
+            let value = if listing {
+                paths.try_for_each(|path| path.map(|_| ()))?;
+                0
+            } else if let Some(&value) = scores.get(id) {
+                // Earlier copies still have to pass the full input profile.
+                paths.try_for_each(|path| path.map(|_| ()))?;
+                value
+            } else {
+                let value = if files.is_empty() {
+                    score(index, &fields)?
+                } else {
+                    let mut parts = Vec::with_capacity(fields.len() + files.len());
+                    parts.extend(fields);
+                    for path in paths {
+                        parts.push(path?);
                     }
-                }
+                    score(index, &parts)?
+                };
+                scores.insert(id, value);
+                value
+            };
+            if listing || value > 0 {
+                eligible.push((index, id, record_scope != scope, review, value));
             }
-            if let Some(parts) = parts {
-                scores.insert(id, score(index, &parts)?);
-            }
-            eligible.push((index, id, record_scope != scope, review, 0));
         }
-        if !listing {
-            // Resolve the final score once per row after all duplicate ids
-            // have overwritten earlier scores, before sorting the survivors.
-            eligible.retain_mut(|(_, id, _, _, score)| {
-                *score = scores[*id];
-                *score > 0
-            });
-        }
+        // Restore the caller's tie order before the stable sort.
+        eligible.reverse();
         eligible.sort_by_key(|(_, id, general, review, score)| {
             (std::cmp::Reverse(*score), *general, *review, *id)
         });
@@ -145,3 +156,24 @@ impl MemoryRecall {
 #[cfg(test)]
 #[path = "memory_tests.rs"]
 mod tests;
+
+#[test]
+fn only_last_eligible_duplicate_is_scored_but_all_paths_are_checked() {
+    let row = json!({"id":"a","body":"same","source":"checked","status":"active",
+        "scope":"task","review_on":"2099-01-01"});
+    let mut records = vec![row; 3];
+    records[2]["status"] = json!("retired");
+    records[1]["source_files"] = json!([{"path":"docs/retry.md"}]);
+    let mut calls = Vec::new();
+    let ranked = MemoryRecall::rank_rows("task", "2026-01-01", &records, false, |i, parts| {
+        calls.push(i);
+        assert_eq!(parts.last(), Some(&"docs/retry.md"));
+        Some(1)
+    });
+    assert_eq!(calls, vec![1]);
+    assert_eq!(ranked, Some(vec![0, 1]));
+    records[0]["source_files"] = json!([{"path":false}]);
+    for context in ["", "retry"] {
+        assert!(MemoryRecall::rank("task", "2026-01-01", context, &records).is_none());
+    }
+}
