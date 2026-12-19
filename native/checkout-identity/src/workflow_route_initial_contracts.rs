@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
-    routes: Vec<Route>,
+    routes: Vec<Value>,
+    #[serde(default)]
+    partial: bool,
     // A malformed budget must not discard independent gate and ledger checks.
     budget: Option<Value>,
 }
@@ -46,15 +48,26 @@ pub(crate) fn validate(input: Value) -> Option<Value> {
     if request.routes.len() > 64 {
         return None;
     }
-    let mut routes = request
+    // Phrase keys borrow the route text until the whole batch is complete.
+    let parsed: Vec<_> = request
         .routes
-        .iter()
-        .map(Route::check)
-        .collect::<Option<Vec<_>>>()?;
+        .into_iter()
+        .map(|row| serde_json::from_value::<Route>(row).ok())
+        .collect();
+    let mut routes = Vec::with_capacity(parsed.len());
     let mut phrases = HashMap::new();
-    for (route, result) in request.routes.iter().zip(&mut routes) {
-        if let Some(hits) = threshold_hits(route, &mut phrases) {
-            result["threshold"] = hits;
+    for input in &parsed {
+        let checked = input.as_ref().and_then(|route| {
+            let mut result = route.check()?;
+            if let Some(hits) = threshold_hits(route, &mut phrases) {
+                result["threshold"] = hits;
+            }
+            Some(result)
+        });
+        match checked {
+            Some(row) => routes.push(row),
+            None if request.partial => routes.push(Value::Null),
+            None => return None,
         }
     }
     let mut result = json!({"routes": routes});
@@ -287,6 +300,17 @@ mod tests {
             reply["routes"][0]["retrospective"],
             json!([4, 5, 6, 7, 8, 9])
         );
+    }
+
+    #[test]
+    fn partial_mode_preserves_positions_around_invalid_hooks() {
+        let mut invalid = route();
+        invalid["hooks"][2][1] = json!(0);
+        let reply =
+            validate(json!({"routes": [route(), invalid, route()], "partial": true})).unwrap();
+        assert!(reply["routes"][0].is_object());
+        assert!(reply["routes"][1].is_null());
+        assert_eq!(reply["routes"][0], reply["routes"][2]);
     }
 
     #[test]

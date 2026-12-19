@@ -247,6 +247,23 @@ class DocValidationTransportTests(unittest.TestCase):
         for issues in ([[1, 3], [0, 1]], [[0, 1], [0, 2]], [[False, 1]], [[0, 16]], [[2, 1]]):
             self.assertFalse(valid({"length_mismatch": False, "issues": issues}, 2, 2))
 
+    def test_partial_contract_rows_preserve_other_checks_and_budget(self):
+        valid = {"gates": ["tests"], "hooks": [], "gate_ledger": [{}]}
+        routes = {"one": valid, "two": dict(valid, hooks=None), "three": valid}
+        expected = {name: (["tests"], [], False) for name in routes}
+        reading = {"sizes": [10], "uses": [0]}
+        budget = {"total": 10, "order": [0]}
+        row = {"gates_match": True, "hooks": [True] * 4, "ledger": [0]}
+        for bad in (None, dict(row, ledger=[True])):
+            with patch.object(workflow_validate.NativeProbe, "available", return_value=True), patch.object(
+                workflow_validate.NativeProbe, "request", return_value={"routes": [row, row, bad], "budget": budget}
+            ) as send:
+                checked, report = workflow_validate._probe_route_contracts(routes, expected, reading)
+                self.assertEqual({"one": row}, checked)
+                self.assertEqual(budget, report)
+                self.assertTrue(send.call_args.args[2]["partial"])
+                self.assertEqual({}, send.call_args.args[2]["routes"][1])
+
     def test_route_contract_batch_preserves_gate_hook_and_ledger_diagnostics(self):
         original = workflow_validate.resolve_docs
 

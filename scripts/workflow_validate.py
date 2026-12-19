@@ -291,10 +291,10 @@ def _probe_route_contracts(routes, expected, reading):
     for command, route in routes.items():
         gates, ledger = route.get("gates"), route.get("gate_ledger")
         hooks = route.get("hooks")
-        if not isinstance(gates, list) or not isinstance(ledger, list) or not isinstance(hooks, list):
-            return {}, None
-        if any(not isinstance(item, dict) for item in ledger):
-            return {}, None
+        if (not isinstance(gates, list) or not isinstance(ledger, list) or not isinstance(hooks, list)
+                or any(not isinstance(item, dict) for item in ledger)):
+            rows.append({})  # Preserve route positions and independent reading budget.
+            continue
         expected_gates, expected_hooks, review_required = expected[command]
         rows.append({
             "gates": gates, "expected_gates": expected_gates, "sparse_ledger": True,
@@ -304,20 +304,22 @@ def _probe_route_contracts(routes, expected, reading):
         })
         if command in RETROSPECTIVE_CHECK_COMMANDS:
             rows[-1]["retrospective"] = _retrospective_input(route)
-    request = {"routes": rows}
+    request = {"routes": rows, "partial": True}
     if NativeProbe.available():
         remaining = _attach_threshold_prose(routes, rows)
         if (0 < len(reading["uses"]) <= 4096 and _bounded_sizes(reading["sizes"])
                 and len(', "budget": ') + len(json.dumps(reading)) <= remaining):
             request["budget"] = reading
     reply = NativeProbe.request("--workflow-query-probe", "route-initial-contracts", request)
-    if type(reply) is not dict or set(reply) not in ({"routes"}, set(request)):
+    if type(reply) is not dict or set(reply) not in ({"routes"}, set(request) - {"partial"}):
         return {}, None
     results = reply["routes"]
     if not isinstance(results, list) or len(results) != len(rows):
         return {}, None
     checked = {}
     for command, row, payload in zip(routes, results, rows):
+        if not payload:
+            continue
         keys = {"gates_match", "hooks", "ledger"}
         if "retrospective" in payload:
             keys.add("retrospective")
@@ -329,7 +331,7 @@ def _probe_route_contracts(routes, expected, reading):
             or any(type(item) is not bool for item in row["hooks"])
             or not _valid_ledger_report(row["ledger"], len(payload["gates"]), len(payload["ledger"]))
         ):
-            return {}, None
+            continue
         groups = payload.get("retrospective", {}).get("prose")
         if "threshold" in row and not _valid_threshold_hits(groups, row["threshold"]):
             row = {key: row[key] for key in keys}
@@ -478,7 +480,7 @@ _NOTES_LOCATION = "parallel execution notes"
 def _attach_threshold_prose(routes, rows):
     # Reserve the exact existing wire cost before admitting optional prose.
     try:
-        remaining = 1024 * 1024 - len(json.dumps({"routes": rows}, ensure_ascii=True, allow_nan=False))
+        remaining = 1024 * 1024 - len(json.dumps({"routes": rows, "partial": True}, ensure_ascii=True, allow_nan=False))
     except (ValueError, TypeError):
         return 0
     for route, row in zip(routes.values(), rows):
