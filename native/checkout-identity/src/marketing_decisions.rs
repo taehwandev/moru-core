@@ -190,8 +190,28 @@ fn keyword_tags(value: &Value) -> Option<[&str; 2]> {
 }
 
 fn keyword_templates(payload: &Value) -> Option<Value> {
-    let tags = payload.get("tags")?.as_array()?;
     let [tier, lang] = keyword_tags(payload.get("filters")?)?;
+    if let Some(catalog) = payload.get("catalog") {
+        if catalog.as_u64()? != 1 || payload.get("tags").is_some() {
+            return None;
+        }
+        let mut selected = Vec::new();
+        for (i, kind) in ["pain_point", "workflow", "comparison", "activation"]
+            .into_iter()
+            .enumerate()
+        {
+            if tier != "all" && tier != kind {
+                continue;
+            }
+            for (j, locale) in ["en", "ko"].into_iter().enumerate() {
+                if lang == "all" || lang == locale {
+                    selected.push(2 * i + j);
+                }
+            }
+        }
+        return Some(json!({"selected": selected}));
+    }
+    let tags = payload.get("tags")?.as_array()?;
     if tags.len() > 32 {
         return None;
     }
@@ -317,6 +337,31 @@ mod tests {
             copy_claims(&json!({"claims": [vec!["5"; 65]], "verified": []})),
             None
         );
+    }
+
+    #[test]
+    fn keyword_catalog_matches_explicit_rows() {
+        let mut tags = Vec::new();
+        for tier in ["pain_point", "workflow", "comparison", "activation"] {
+            tags.extend([[tier, "en"], [tier, "ko"]]);
+        }
+        for tier in [
+            "all",
+            "pain_point",
+            "workflow",
+            "comparison",
+            "activation",
+            "other",
+        ] {
+            for lang in ["all", "en", "ko", "other"] {
+                let filters = [tier, lang];
+                assert_eq!(
+                    keyword_templates(&json!({"catalog":1,"filters":filters})),
+                    keyword_templates(&json!({"tags":tags,"filters":filters}))
+                );
+            }
+        }
+        assert!(keyword_templates(&json!({"catalog":2,"filters":["all","all"]})).is_none());
     }
 
     #[test]

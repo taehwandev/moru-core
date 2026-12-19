@@ -287,10 +287,17 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             with self.subTest(reply=reply), patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
                 self.assertEqual(keywords(), expected)
                 probe.assert_called_once_with("--completion-probe", "marketing-keyword-templates", {
-                    "tags": [(tier, lang) for tier in ("pain_point", "workflow", "comparison", "activation")
-                             for lang in ("en", "ko")],
+                    "catalog": 1,
                     "filters": ["comparison", "ko"],
                 })
+
+    def test_custom_keyword_order_keeps_explicit_tags(self):
+        tags = [("activation", "ko"), ("workflow", "en")]
+        with patch.object(self.mod.NativeProbe, "request", return_value=None) as probe:
+            self.assertEqual(self.mod.keyword_template_indices(tags, "workflow", "all"), [1])
+            probe.assert_called_once_with("--completion-probe", "marketing-keyword-templates", {
+                "tags": tags, "filters": ["workflow", "all"],
+            })
 
     def test_funnel_probe_uses_numeric_counts_and_preserves_diagnosis(self):
         row = {"landing_view": 100, "value_engaged": 25, "activation_click": 7,
