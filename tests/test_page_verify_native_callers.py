@@ -76,13 +76,23 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 ]), [{"id": "a", "verdict": "pass", "reason": "ok"}],
                  "| item | verdict | reason |\n| --- | --- | --- |\n| a | pass | ok |"),
             ]
-            for operation, call, rows, expected in cases:
+            for operation, project_rows, rows, expected in cases:
+                calls = [call("--completion-probe", f"page-verify-{operation}", {"rows": rows})]
+                if operation == "source-packet":
+                    calls.insert(0, call("--workflow-query-probe", "path-inventory", {
+                        "root": str(root), "patterns": ["*"], "recursive": True, "exclude": [],
+                    }))
                 for response, output in (({"text": "native"}, "native"), ({"text": []}, expected), (None, expected)):
+                    replies = [response]
+                    if operation == "source-packet":
+                        inventory = {"paths": ["page.ts", "secret.ts"], "count": 2}
+                        replies.insert(0, inventory if response is not None else None)
                     with (self.subTest(operation=operation, response=response),
+                          patch.object(verify_judging.subprocess, "run", side_effect=OSError("no Git")),
                           patch.object(verify.NativeProbe, "available", return_value=True),
-                          patch.object(verify.NativeProbe, "request", return_value=response) as request):
-                        self.assertEqual(output, call())
-                        request.assert_called_once_with("--completion-probe", f"page-verify-{operation}", {"rows": rows})
+                          patch.object(verify.NativeProbe, "request", side_effect=replies) as request):
+                        self.assertEqual(output, project_rows())
+                        self.assertEqual(calls, request.call_args_list)
 
     def test_unverified_plan_selects_rows_and_falls_back_on_invalid_plan(self):
         rows = [
