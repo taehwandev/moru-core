@@ -4,12 +4,40 @@
 //! verification: Python _analysis_binding and _analysis_recall candidate parity.
 use crate::{memory_recall::MemoryRecall, memory_terms::MemoryTerms, python_text::PythonText};
 use serde_json::{json, Map, Value};
+use std::io::{self, Write};
 
 const MAX_ANALYSIS_CHARS: usize = 300;
+
+// Reserve the transport envelope and count compact UTF-8 without retaining
+// a second copy of the selected records and their projected output.
+const PROJECTION_BYTES: usize = 1024 * 1024 - 64;
+
+struct ProjectionBudget(usize);
+
+impl Write for ProjectionBudget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(io::ErrorKind::WriteZero)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 pub(crate) struct MemoryAnalysis;
 
 impl MemoryAnalysis {
+    pub(crate) fn bound_projection(packet: &mut Value) -> Option<()> {
+        if serde_json::to_writer(ProjectionBudget(PROJECTION_BYTES), &*packet).is_err() {
+            packet.as_object_mut()?.remove("rows");
+        }
+        Some(())
+    }
+
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
         match operation {
             "analysis-binding" => Self::binding(payload),
@@ -94,9 +122,7 @@ impl MemoryAnalysis {
         if output && !result.is_empty() {
             if let Some(mut projection) = Self::project(result.iter().map(|&i| &records[i])) {
                 packet["rows"] = projection.get_mut("rows")?.take();
-                if serde_json::to_vec(&packet).ok()?.len() + 64 > 1024 * 1024 {
-                    packet.as_object_mut()?.remove("rows");
-                }
+                Self::bound_projection(&mut packet)?;
             }
         }
         Some(packet)

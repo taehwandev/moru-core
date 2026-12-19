@@ -1,5 +1,21 @@
 use super::*;
 
+#[test]
+fn projected_bytes_include_utf8_and_escapes_at_the_envelope_boundary() {
+    let mut packet = json!({"indices":[7],"rows":["한😀\n\u{0}\\\"", ""]});
+    let overhead = serde_json::to_vec(&packet).unwrap().len();
+    for extra in [0, 1] {
+        packet["rows"][1] = json!("x".repeat(PROJECTION_BYTES - overhead + extra));
+        assert_eq!(
+            serde_json::to_vec(&packet).unwrap().len(),
+            PROJECTION_BYTES + extra
+        );
+        MemoryAnalysis::bound_projection(&mut packet).unwrap();
+        assert_eq!(packet.get("rows").is_some(), extra == 0);
+        assert_eq!(packet["indices"], json!([7]));
+    }
+}
+
 fn fused_row(id: &str) -> Value {
     json!({"id":id,"status":"active","scope":"analysis","review_on":"2099-01-01",
         "body":"conclusion","source":"checked","analysis":{"question":"Q","context":"C"}})
