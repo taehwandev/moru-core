@@ -361,6 +361,34 @@ fn keyword_tags(value: &Value) -> Option<[&str; 2]> {
 }
 
 fn keyword_templates(payload: &Value) -> Option<Value> {
+    if let Some(pairs) = payload.get("pairs") {
+        let pairs = pairs.as_array()?;
+        if !(1..=512).contains(&pairs.len()) {
+            return None;
+        }
+        let [tier, lang]: [u64; 2] = serde_json::from_value(payload.get("match")?.clone()).ok()?;
+        let mut next = 1;
+        let mut selected = Vec::new();
+        for (index, pair) in pairs.iter().enumerate() {
+            let [kind, locale]: [u64; 2] = serde_json::from_value(pair.clone()).ok()?;
+            for id in [kind, locale] {
+                if id > next {
+                    return None;
+                }
+                if id == next {
+                    next += 1;
+                }
+            }
+            if (tier == 0 || kind == tier) && (lang == 0 || locale == lang) {
+                selected.push(index);
+            }
+        }
+        // Either filter may introduce a previously unseen tag.
+        if tier > next || lang > next + u64::from(tier == next) {
+            return None;
+        }
+        return Some(json!({"selected":selected}));
+    }
     let [tier, lang] = keyword_tags(payload.get("filters")?)?;
     if let Some(catalog) = payload.get("catalog") {
         if catalog.as_u64()? != 1 || payload.get("tags").is_some() {
@@ -399,6 +427,19 @@ fn keyword_templates(payload: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opaque_keyword_pairs_preserve_duplicates_and_filter_only_wildcards() {
+        let mut input = json!({"pairs":[[1,2],[1,3],[1,2],[0,2]],"match":[1,0]});
+        assert_eq!(keyword_templates(&input), Some(json!({"selected":[0,1,2]})));
+        input["match"] = json!([4, 5]);
+        assert_eq!(keyword_templates(&input), Some(json!({"selected":[]})));
+        input["match"] = json!([0, 5]);
+        assert_eq!(keyword_templates(&input), None);
+        input["match"] = json!([0, 0]);
+        input["pairs"][0] = json!([2, 1]);
+        assert_eq!(keyword_templates(&input), None);
+    }
 
     #[test]
     fn exploration_caps_the_minimum_and_accounts_for_every_draw() {

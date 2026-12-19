@@ -76,22 +76,29 @@ ARCHETYPES: Dict[str, Dict[str, Any]] = {
 
 
 def keyword_template_indices(tags: Sequence[tuple[str, str]], tier: str, lang: str) -> List[int]:
-    if 0 < len(tags) <= 32 and all(
-        type(tag) is str and tag.isascii() and len(tag) <= 32
-        for tag in (tier, lang, *(part for pair in tags for part in pair))
-    ):
+    if (0 < len(tags) <= 512 and type(tier) is str and type(lang) is str
+            and all(type(pair) in (tuple, list) and len(pair) == 2
+                    and all(type(part) is str for part in pair) for pair in tags)):
         standard = [(kind, locale) for kind in ("pain_point", "workflow", "comparison", "activation")
                     for locale in ("en", "ko")]
-        catalog = {"catalog": 1} if list(tags) == standard else {"tags": tags}
-        reply = NativeProbe.request("--completion-probe", "marketing-keyword-templates", {
-            **catalog, "filters": [tier, lang],
-        })
-        if reply is not None and set(reply) == {"selected"}:
+        if len(tags) <= 32 and all(tag.isascii() and len(tag) <= 32
+                                   for tag in (tier, lang, *(part for pair in tags for part in pair))):
+            catalog = {"catalog": 1} if list(tags) == standard else {"tags": tags}
+            payload = {**catalog, "filters": [tier, lang]}
+        else:
+            # Equality is case-sensitive. Reserve zero for the literal wildcard.
+            ids = {"all": 0}
+            pairs = [[ids.setdefault(part, len(ids)) for part in pair] for pair in tags]
+            payload = {"pairs": pairs, "match": [ids.setdefault(part, len(ids)) for part in (tier, lang)]}
+        reply = NativeProbe.request("--completion-probe", "marketing-keyword-templates", payload)
+        if type(reply) is dict and set(reply) == {"selected"}:
             indices = reply["selected"]
             if (
                 type(indices) is list
                 and all(type(i) is int and 0 <= i < len(tags) for i in indices)
                 and indices == sorted(set(indices))
+                and all((tier == "all" or tags[i][0] == tier) and (lang == "all" or tags[i][1] == lang)
+                        for i in indices)
             ):
                 return indices
     return [
