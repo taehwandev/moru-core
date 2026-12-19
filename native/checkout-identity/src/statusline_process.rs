@@ -313,6 +313,19 @@ impl StatuslineProcess {
             "ignore" => Some(Cow::Owned(
                 raw.utf8_chunks().map(|chunk| chunk.valid()).collect(),
             )),
+            "backslashreplace" => {
+                // Python emits one lowercase hex escape per invalid byte,
+                // including all bytes in a truncated multibyte sequence.
+                use std::fmt::Write as _;
+                let mut text = String::with_capacity(raw.len());
+                for chunk in raw.utf8_chunks() {
+                    text.push_str(chunk.valid());
+                    for byte in chunk.invalid() {
+                        write!(text, "\\x{byte:02x}").ok()?;
+                    }
+                }
+                Some(Cow::Owned(text))
+            }
             _ => None,
         }
     }
@@ -379,6 +392,10 @@ mod encoding_tests {
         assert_eq!(decode("utf8:ignore").as_deref(), Some("a�b"));
         assert_eq!(decode("utf8:replace").as_deref(), Some("a��b�"));
         assert_eq!(decode("utf8:strict").as_deref(), Some(""));
+        assert_eq!(
+            decode("utf8:backslashreplace").as_deref(),
+            Some(r"a�\xe2\x82b\xff")
+        );
         assert!(decode("utf8:surrogateescape").is_none());
         assert!(StatuslineProcess::decode_input(raw, None).is_none());
     }

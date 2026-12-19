@@ -52,7 +52,10 @@ class NativeStatuslineTests(unittest.TestCase):
     def test_local_invalid_utf8_profiles_without_python(self):
         raw = b'{"model":"a\xef\xbf\xbd\xe2\x82b\xff"}'
         for alias in ("claude-statusline", "agy-statusline"):
-            for mode in ("ignore", "replace", "strict"):
+            escaped = self.cli(b'{"model":"a\\\xff"}', alias=alias, path=self.empty,
+                               PYTHONIOENCODING="utf8:backslashreplace")
+            self.assertEqual((0, br"a\xff", b""), (escaped.returncode, escaped.stdout, escaped.stderr))
+            for mode in ("ignore", "replace", "strict", "backslashreplace"):
                 actual = self.cli(raw, alias=alias, path=self.empty, PYTHONIOENCODING="utf8:" + mode)
                 expected = b"" if mode == "strict" else self.expected(raw.decode(errors=mode))
                 self.assertEqual((0, expected, b""), (actual.returncode, actual.stdout, actual.stderr))

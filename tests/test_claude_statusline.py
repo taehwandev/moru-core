@@ -48,13 +48,23 @@ class ExplicitEncodingTests(unittest.TestCase):
 
     def test_invalid_bytes_depend_on_the_python_error_policy(self):
         for script in ("agy_statusline.py", "claude_statusline.py"):
-            for policy, expected in (("ignore", "a�b".encode()), ("replace", "a��b�".encode()), ("strict", b"")):
+            for policy, expected in (("ignore", "a�b".encode()), ("replace", "a��b�".encode()),
+                                     ("strict", b""), ("backslashreplace", b"")):
                 result = subprocess.run(
                     [sys.executable, str(ROOT / "scripts" / script)], input=b'{"model":"a\xef\xbf\xbd\xe2\x82b\xff"}',
                     env={"NO_COLOR": "1", "PYTHONIOENCODING": "utf8:" + policy},
                     capture_output=True, timeout=10, check=True,
                 )
                 self.assertEqual(expected, result.stdout)
+
+    def test_backslash_replacement_after_literal_escape(self):
+        for script in ("agy_statusline.py", "claude_statusline.py"):
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / script)], input=b'{"model":"a\\\xff"}',
+                env={"NO_COLOR": "1", "PYTHONIOENCODING": "utf8:backslashreplace"},
+                capture_output=True, timeout=10, check=True,
+            )
+            self.assertEqual(br"a\xff", result.stdout)
 
 
 ROOT = Path(__file__).resolve().parents[1]
