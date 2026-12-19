@@ -2347,6 +2347,15 @@ class NativeCompletionTests(unittest.TestCase):
         ):
             self.assertEqual(reference, doctor.inspect_project_health(self.project))
 
+    def test_doctor_manifest_distinguishes_long_strings_from_integer_tokens(self):
+        manifest = self.project / "package.json"
+        payload = {"project": str(self.project)}
+        digits = "7" * 641
+        manifest.write_text(json.dumps({"scripts": {"test": digits}}))
+        self.assertEqual({"scripts": [["test"]]}, self.check("doctor-node-manifests", payload))
+        manifest.write_text('{"scripts":{"test":' + digits + '}}')
+        self.assertEqual(125, self.raw("doctor-node-manifests", payload).returncode)
+
     def test_doctor_node_manifest_scan_preserves_permission_deduplication_and_errors(self):
         (self.project / "package.json").write_text('{"scripts":{"test":"root","install":"other"}}')
         for folder, text in (

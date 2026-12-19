@@ -5,7 +5,7 @@
 //! verification: root and immediate children, script order and reference fallback.
 use crate::{
     atomic_sibling::AtomicSibling,
-    python_json::{ParseOutcome, PythonJson, Value as Source},
+    python_json::{InputDiagnostic, PythonJson, Value as Source},
     text::Text,
 };
 use serde_json::{json, Value};
@@ -79,16 +79,11 @@ impl DoctorNodeManifests {
             return Some(None);
         };
         let text = Text::universal_newlines(text);
-        if text
-            .as_bytes()
-            .split(|byte| !byte.is_ascii_digit())
-            .any(|digits| digits.len() > 640)
-        {
-            return None;
-        }
-        let object = match PythonJson::parse_outcome(&text) {
-            ParseOutcome::Value(Source::Object(object)) => object,
-            ParseOutcome::Invalid => return Some(None),
+        // Apply the portable limit to JSON integers only. Script bodies and
+        // metadata often contain long digit strings that need no conversion.
+        let object = match PythonJson::parse_with_diagnostic(&text, Some(640), None) {
+            Ok(Some(Source::Object(object))) => object,
+            Err(InputDiagnostic::Syntax(_)) => return Some(None),
             _ => return None,
         };
         match object.get("scripts") {
