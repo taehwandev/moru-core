@@ -64,3 +64,30 @@ fn normalization_uses_python_control_and_unicode_whitespace() {
     assert_eq!(MemoryTerms::normalize("A\u{200b}B\0C"), "abc");
     assert_eq!(MemoryTerms::normalize("A !\t- B"), "a b");
 }
+
+#[test]
+fn path_scanner_matches_python_alternation_and_keeps_unmatched_text() {
+    for (text, paths, remaining) in [
+        (
+            "a.b.c.d .env foo..bar.py alpha.한글.ts",
+            vec!["a.b", "bar.py", "c.d", "한글.ts"],
+            " .  .env foo..  alpha. ",
+        ),
+        (
+            "src/foo.bar.py /x/y-z ./dir/a.rs. foo//bar.py",
+            vec!["bar.py", "dir/a.rs", "src/foo.bar.py", "x/y-z"],
+            "  /    foo// ",
+        ),
+        (
+            "가.한.abc x.y-z.py foo.123β.JSON",
+            vec!["-z.py", "foo.123", "x.y", "β.json", "한.abc"],
+            "가.       ",
+        ),
+    ] {
+        let (actual, rest) = MemoryTerms::extract_paths(text);
+        assert_eq!(actual.into_iter().collect::<Vec<_>>(), paths);
+        assert_eq!(rest, remaining);
+    }
+    let plain = "한".repeat(32768);
+    assert_eq!(MemoryTerms::extract_paths(&plain), (BTreeSet::new(), plain));
+}

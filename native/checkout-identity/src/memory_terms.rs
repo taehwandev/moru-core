@@ -75,27 +75,7 @@ impl MemoryTerms {
             && !chars[index + 1..].iter().find(visible).is_some_and(cased)
     }
     pub(crate) fn terms(text: &str) -> Terms {
-        let chars: Vec<char> = text.chars().collect();
-        let mut paths = BTreeSet::new();
-        let mut rest = String::new();
-        let mut index = 0;
-        while index < chars.len() {
-            if let Some(end) = Self::path_end(&chars, index) {
-                let folded = Self::fold(&chars[index..end].iter().collect::<String>());
-                paths.insert(
-                    folded
-                        .strip_prefix("./")
-                        .unwrap_or(&folded)
-                        .trim_end_matches('.')
-                        .to_owned(),
-                );
-                rest.push(' ');
-                index = end;
-            } else {
-                rest.push(chars[index]);
-                index += 1;
-            }
-        }
+        let (paths, rest) = Self::extract_paths(text);
         let mut stems = BTreeSet::new();
         let mut near = BTreeSet::new();
         for path in &paths {
@@ -160,10 +140,12 @@ impl MemoryTerms {
         let matches = paths
             .iter()
             .filter(|path| {
-                query
-                    .1
-                    .iter()
-                    .any(|other| other == *path || other.ends_with(&format!("/{path}")))
+                query.1.iter().any(|other| {
+                    other == *path
+                        || other
+                            .strip_suffix(path.as_str())
+                            .is_some_and(|prefix| prefix.ends_with('/'))
+                })
             })
             .count();
         let mut module_matches: BTreeSet<_> = modules
@@ -190,39 +172,70 @@ impl MemoryTerms {
         }
         output
     }
-    fn path_end(chars: &[char], start: usize) -> Option<usize> {
+    fn extract_paths(text: &str) -> (BTreeSet<String>, String) {
+        let chars: Vec<_> = text.chars().collect();
+        let mut paths = BTreeSet::new();
+        let mut rest = String::with_capacity(text.len());
         let segment = |c| Self::word(c) || c == '.' || c == '-';
-        let mut end = start;
-        while end < chars.len() && segment(chars[end]) {
-            end += 1;
-        }
-        if end == start {
-            return None;
-        }
-        let mut slash = false;
-        while end + 1 < chars.len() && chars[end] == '/' && segment(chars[end + 1]) {
-            slash = true;
-            end += 1;
-            while end < chars.len() && segment(chars[end]) {
-                end += 1;
+        let mut index = 0;
+        while index < chars.len() {
+            if !segment(chars[index]) {
+                rest.push(chars[index]);
+                index += 1;
+                continue;
+            }
+            let start = index;
+            while index < chars.len() && segment(chars[index]) {
+                index += 1;
+            }
+            let first_end = index;
+            while index + 1 < chars.len() && chars[index] == '/' && segment(chars[index + 1]) {
+                index += 1;
+                while index < chars.len() && segment(chars[index]) {
+                    index += 1;
+                }
+            }
+            // Slash paths take precedence over filenames in the first component.
+            if index != first_end {
+                Self::add_path(&chars[start..index], &mut paths, &mut rest);
+                continue;
+            }
+            // No suffix of a failed filename prefix can match before the same dot.
+            let mut cursor = start;
+            while cursor < index {
+                let base = cursor;
+                while cursor < index && chars[cursor] != '.' {
+                    cursor += 1;
+                }
+                if cursor == index
+                    || cursor == base
+                    || cursor + 1 == index
+                    || !chars[cursor + 1].is_ascii_alphanumeric()
+                {
+                    cursor = (cursor + 1).min(index);
+                    rest.extend(&chars[base..cursor]);
+                    continue;
+                }
+                cursor += 1;
+                while cursor < index && chars[cursor].is_ascii_alphanumeric() {
+                    cursor += 1;
+                }
+                Self::add_path(&chars[base..cursor], &mut paths, &mut rest);
             }
         }
-        if slash {
-            return Some(end);
-        }
-        end = start;
-        while end < chars.len() && (Self::word(chars[end]) || chars[end] == '-') {
-            end += 1;
-        }
-        if end == start || chars.get(end) != Some(&'.') {
-            return None;
-        }
-        end += 1;
-        let extension = end;
-        while end < chars.len() && chars[end].is_ascii_alphanumeric() {
-            end += 1;
-        }
-        (end > extension).then_some(end)
+        (paths, rest)
+    }
+
+    fn add_path(chars: &[char], paths: &mut BTreeSet<String>, rest: &mut String) {
+        let folded = Self::fold(&chars.iter().collect::<String>());
+        paths.insert(
+            folded
+                .strip_prefix("./")
+                .unwrap_or(&folded)
+                .trim_end_matches('.')
+                .to_owned(),
+        );
+        rest.push(' ');
     }
 }
 
