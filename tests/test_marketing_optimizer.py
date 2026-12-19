@@ -176,6 +176,20 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     self.assertEqual(payload["ledger"], {"defaults": base, "tokens": tokens})
                     self.assertNotIn("Private", str(payload))
 
+    def test_plain_guide_keeps_first_archetype_and_complete_boundary_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "README.md").write_text("Unity dashboard\nNot for private groups", encoding="utf-8")
+            with patch.object(self.mod.NativeProbe, "available", return_value=False):
+                expected = self.mod.resolve_profile(project=tmp)
+            self.assertEqual(expected["archetype"], "game")
+            for kind, pair in ((0, [True, False]), (3, [False, False])):
+                reply = dict(primary=0, intro=0, evidence=pair, signals=[False] * 4)
+                with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", side_effect=[{"kind": kind}, reply]) as probe):
+                    self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                    self.assertEqual(probe.call_args.args[-1]["prefixes"], "..")
+                    self.assertNotIn("private", str(probe.call_args_list))
+
     def test_seo_mixed_signals_keep_cli_exception_and_private_text_local(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "src/seo/sitePages.ts"
@@ -683,7 +697,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
 
     def test_localized_keyword_templates_share_ids_and_preserve_repeated_rows(self):
         tags = [("비교", "한국어"), ("비교", "영어"), ("비교", "한국어"), ("all", "한국어")]
-        for selected in ([0, 1, 2], [3], [True], [0, 0], None):
+        for selected in ([0, 1, 2], [0, 2], [], [3], [True], [0, 0], None):
             with patch.object(self.mod.NativeProbe, "request", return_value={"selected": selected}) as send:
                 self.assertEqual(self.mod.keyword_template_indices(tags, "비교", "all"), [0, 1, 2])
                 send.assert_called_once_with("--completion-probe", "marketing-keyword-templates", {

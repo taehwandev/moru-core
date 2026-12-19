@@ -97,6 +97,8 @@ def keyword_template_indices(tags: Sequence[tuple[str, str]], tier: str, lang: s
                 type(indices) is list
                 and all(type(i) is int and 0 <= i < len(tags) for i in indices)
                 and indices == sorted(set(indices))
+                and len(indices) == sum((tier == "all" or kind == tier) and (lang == "all" or locale == lang)
+                                        for kind, locale in tags)
                 and all((tier == "all" or tags[i][0] == tier) and (lang == "all" or tags[i][1] == lang)
                         for i in indices)
             ):
@@ -197,15 +199,16 @@ def _content_archetype(lower: str) -> str:
     cli = "cli" in lower
     kinds = ("game", "ecommerce", "mobile_app", "saas", "devtool")
     # Only mixed evidence needs precedence resolution. Never send source text.
+    reply = None
     if sum(hits) > 1:
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
             "version": 2, "signals": [*hits, cli],
         })
-        if isinstance(reply, dict) and set(reply) == {"kind"}:
-            index = reply["kind"]
-            if type(index) is int and 0 <= index < len(kinds) and hits[index] and not (index == 2 and cli):
-                return kinds[index]
     hits[2] &= not cli
+    if isinstance(reply, dict) and set(reply) == {"kind"}:
+        index = reply["kind"]
+        if type(index) is int and 0 <= index < len(kinds) and hits[index] and not any(hits[:index]):
+            return kinds[index]
     return next((kind for kind, hit in zip(kinds, hits) if hit), "saas")
 
 
@@ -270,16 +273,16 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
         or (root / "src" / "seo" / "siteFiles.ts").is_file()
     )
     selected = None
-    use_layout = 0 < len(lines) <= 4096 and (len(candidates) == 1 or lines[0][0] in markup)
     # URL-free guides can still carry executable examples and structured evidence.
     # Leave standalone number inventories on the single ledger path.
     pipe, rule, table, listing, schema, json_ld, fence, github = (
         marker in lower for marker in ("|", "---", "<table", "<dl", "application/ld+json",
                                        "json-ld", "```", "github.com/")
     )
-    offline = not candidates and (llms or sitemap or schema or json_ld or fence or github)
-    use_layout = (use_layout and bool(candidates or any(boundaries) or any(tests))) or (
-        offline and 0 < len(lines) <= 4096)
+    offline = not candidates and (llms or sitemap or schema or json_ld or fence or github
+                                  or any(boundaries) or any(tests))
+    use_layout = 0 < len(lines) <= 4096 and (
+        offline or len(candidates) == 1 or (bool(candidates) and lines[0][0] in markup))
     project_layout = len(candidates) <= 512 and (len(candidates) >= 2 or use_layout) and NativeProbe.available()
     batch = False
     if use_layout and project_layout:
@@ -320,7 +323,8 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
                         and (pos == len(lines) or prefixes[pos] == ".")):
                     intro = pos
                 pair = reply["evidence"]
-                if type(pair) is list and len(pair) == 2 and all(type(v) is bool for v in pair):
+                if (type(pair) is list and pair == [any(boundaries), any(tests)]
+                        and all(type(v) is bool for v in pair)):
                     evidence = pair
             if (type(index) is int and 0 <= index <= len(masks)
                     and all(masks[:index]) and (index == len(masks) or not masks[index])
