@@ -11,6 +11,18 @@ impl StructureNetDeletions {
     pub(super) fn findings(input: &Value) -> Option<Value> {
         let limit = input.get("limit")?.as_i64()?;
         let rows = input.get("counts")?.as_array()?;
+        if input.get("positions") == Some(&Value::Bool(true)) {
+            let mut indices = Vec::new();
+            for (index, row) in rows.iter().enumerate() {
+                let [added, removed] = row.as_array()?.as_slice() else {
+                    return None;
+                };
+                if removed.as_i64()?.checked_sub(added.as_i64()?)? >= limit {
+                    indices.push(index);
+                }
+            }
+            return Some(json!({"indices":indices}));
+        }
         let mut findings = Vec::new();
         for row in rows {
             let path = row.get(0)?.as_str()?;
@@ -29,4 +41,16 @@ impl StructureNetDeletions {
             })
             .collect::<Vec<_>>()))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn compact_positions_include_the_boundary_and_reject_overflow() {
+    let mut request = json!({"positions":true, "limit":5, "counts":[[0,4],[2,7],[0,6]]});
+    assert_eq!(
+        StructureNetDeletions::findings(&request),
+        Some(json!({"indices":[1,2]}))
+    );
+    request["counts"][0] = json!([-1, i64::MAX]);
+    assert!(StructureNetDeletions::findings(&request).is_none());
 }

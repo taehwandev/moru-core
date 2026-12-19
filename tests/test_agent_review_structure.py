@@ -29,6 +29,46 @@ from agent_structure_rules import structure_rule_review
 
 
 class AgentReviewStructureTests(unittest.TestCase):
+    def test_net_deletion_positions_require_complete_sorted_matches(self):
+        import agent_review_structure as subject
+        from unittest.mock import patch
+
+        limit = subject.REVIEW_NET_DELETION_LIMIT
+        for indices in ([0, 1], [0], [False, 1], [1, 0]):
+            discovery = {"path_metadata": {
+                name: {"additions": 1, "deletions": limit + 1} for name in ("z.py", "a.py")
+            }}
+            reply = {"selected": [True], "net_deletions": {"indices": indices}}
+            with (patch.object(subject.NativeProbe, "available", return_value=True),
+                  patch.object(subject.NativeProbe, "request", return_value=reply) as request,
+                  patch.object(subject, "classify_review_paths_batch", return_value=None),
+                  patch.object(subject, "_declares_generated", return_value=False)):
+                subject._review_sources(ROOT, [Path("scripts/agent_review_structure.py")], discovery)
+            self.assertEqual(request.call_args.args[2]["net_deletions"]["counts"], [[1, limit + 1]] * 2)
+            if indices == [0, 1] and type(indices[0]) is int:
+                self.assertEqual([r["path"] for r in discovery["_net_deletions"]], ["a.py", "z.py"])
+            else:
+                self.assertNotIn("_net_deletions", discovery)
+
+    def test_selection_reuse_is_scoped_to_path_and_root(self):
+        import agent_review_structure as subject
+        from unittest.mock import patch
+
+        with (patch.object(subject, "purpose_failures", return_value=[]) as purpose,
+              patch.object(subject, "structure_rule_review", return_value={"failures": [], "warnings": []}),
+              patch.object(subject, "boundary_note_requirements", return_value=[])):
+            subject._add_cross_path_findings(
+                {"failures": [], "warnings": []}, source_root=ROOT, classified_root=ROOT,
+                paths=[Path("scripts/agent_review_structure.py"), Path("missing.py")], discovery={"path_metadata": {}}, subject_run_command=None,
+                source_layout={"added": 0, "copied": 0, "warnings": []}, owner_findings=[])
+        predicate = purpose.call_args.args[3]
+        with patch.object(subject, "review_source_path", return_value=False) as check:
+            self.assertTrue(predicate(ROOT, Path("scripts/agent_review_structure.py")))
+            self.assertFalse(predicate(ROOT, Path("missing.py")))
+            check.assert_not_called()
+            self.assertFalse(predicate(ROOT.parent, Path("scripts/agent_review_structure.py")))
+            self.assertFalse(predicate(ROOT, Path("b.py")))
+
     def test_compact_scope_note_keeps_limits_and_exclusions(self) -> None:
         for rule in ("changed development source/style only", "tests/fixtures/mocks/specs",
                      "REVIEW_TEST_FILE_LINE_LIMIT", "not exemption", "tests alone skip",

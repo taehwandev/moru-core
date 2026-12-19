@@ -397,6 +397,7 @@ def structure_review(
         result,
         source_root=source_root,
         paths=active_paths,
+        classified_root=source_root if review_commits else project,
         discovery={**discovery, "path_metadata": {
             path: metadata for path, metadata in discovery["path_metadata"].items()
             if path not in inherited
@@ -570,6 +571,7 @@ def _add_cross_path_findings(
     result: dict[str, Any],
     *,
     source_root: Path,
+    classified_root: Path,
     paths: list[Path],
     discovery: dict[str, Any],
     subject_run_command: CommandRunner,
@@ -583,6 +585,13 @@ def _add_cross_path_findings(
     all statements about how the changed files relate to each other, so none of
     them can be decided inside the per-file loop above.
     """
+
+    selected = frozenset(paths)
+
+    def admitted(root, path):
+        if root == classified_root and path in selected:
+            return (root / path).is_file()
+        return review_source_path(root, path)
 
     if source_layout is None:
         flag_new_source_file_sprawl(
@@ -599,7 +608,7 @@ def _add_cross_path_findings(
             source_root,
             paths,
             discovery["path_metadata"],
-            review_source_path,
+            admitted,
             test_exempt_path,
             subject_run_command,
             package_findings=source_layout.get("package_failures") if source_layout is not None else None,
@@ -610,7 +619,7 @@ def _add_cross_path_findings(
         source_root,
         paths,
         discovery["path_metadata"],
-        review_source_path,
+        admitted,
         test_exempt_path,
     )
     result["structure_rules"] = structure_rules
@@ -621,7 +630,7 @@ def _add_cross_path_findings(
         paths,
         discovery["path_metadata"],
         subject_run_command,
-        review_source_path,
+        admitted,
         test_exempt_path,
     )
 
@@ -1503,6 +1512,17 @@ def _pathspec_args(review_paths: list[str] | None) -> list[str]:
     return ["--", *paths] if paths else ["--"]
 
 
+def _net_positions(reply, counts):
+    if type(reply) is not dict or set(reply) != {"indices"}:
+        return None
+    indices = reply["indices"]
+    if (type(indices) is not list or any(type(i) is not int for i in indices)
+            or indices != [i for i, (_, a, d) in enumerate(counts) if d - a >= REVIEW_NET_DELETION_LIMIT]):
+        return None
+    return [{"path": path, "additions": a, "deletions": d, "net": d - a}
+            for path, a, d in (counts[i] for i in indices)]
+
+
 def _review_sources(
     project: Path,
     paths: list[Path],
@@ -1561,7 +1581,9 @@ def _review_sources(
                 additions, deletions = metadata.get("additions"), metadata.get("deletions")
                 if isinstance(additions, int) and isinstance(deletions, int):
                     counts.append([path, additions, deletions])
-            payload["net_deletions"] = {"limit": REVIEW_NET_DELETION_LIMIT, "counts": counts}
+            counts.sort()
+            payload["net_deletions"] = {"limit": REVIEW_NET_DELETION_LIMIT, "positions": True,
+                                        "counts": [[a, d] for _, a, d in counts]}
         native = NativeProbe.request("--completion-probe", "structure-source-paths", payload)
         if native is not None and "selected" in native and (
             not read_attributes or native.get("git_attributes_read") is True
@@ -1569,14 +1591,10 @@ def _review_sources(
             selected = native["selected"]
             if (isinstance(selected, list) and len(selected) == len(filtered_paths)
                     and all(value is None or type(value) is bool for value in selected)):
-                deletions = native.get("net_deletions")
-                if discovery is not None and isinstance(deletions, list) and all(
-                    isinstance(row, dict) and set(row) == {"path", "additions", "deletions", "net"}
-                    and isinstance(row["path"], str) and row["path"] in discovery["path_metadata"]
-                    and all(type(row[key]) is int for key in ("additions", "deletions", "net"))
-                    for row in deletions
-                ):
-                    discovery["_net_deletions"] = deletions
+                if discovery is not None:
+                    deletions = _net_positions(native.get("net_deletions"), counts)
+                    if deletions is not None:
+                        discovery["_net_deletions"] = deletions
                 return [
                     path for path, keep in zip(filtered_paths, selected)
                     if (
