@@ -18,7 +18,7 @@ impl Location {
             None => return Some(String::new()),
             Some(value) => PythonJson::string(value),
         };
-        let shown = Self::shorten(Self::fold(&path, home));
+        let shown = Self::shorten(Self::fold(path, home));
         Some(if color {
             format!("\x1b[34m{shown}\x1b[0m")
         } else {
@@ -26,33 +26,46 @@ impl Location {
         })
     }
 
-    fn fold(path: &str, home: &str) -> String {
+    fn fold(mut path: String, home: &str) -> String {
         if home.is_empty() {
-            return path.to_string();
+            return path;
         }
         if path == home {
             return "~".to_string();
         }
-        if path.starts_with(&format!("{home}/")) {
-            return format!("~{}", &path[home.len()..]);
+        if path
+            .strip_prefix(home)
+            .is_some_and(|tail| tail.starts_with('/'))
+        {
+            path.replace_range(..home.len(), "~");
         }
-        path.to_string()
+        path
     }
 
     fn shorten(path: String) -> String {
-        if path.chars().count() <= MAX_CHARS {
+        if path.chars().nth(MAX_CHARS).is_none() {
             return path;
         }
-        let parts: Vec<&str> = path.split('/').collect();
-        if parts.len() <= 4 {
+        let Some((prefix_end, _)) = path.match_indices('/').nth(2) else {
             return path;
-        }
-        format!(
-            "{}/{}/{}/…/{}",
-            parts[0],
-            parts[1],
-            parts[2],
-            parts[parts.len() - 1]
-        )
+        };
+        let Some((_, leaf)) = path[prefix_end + 1..].rsplit_once('/') else {
+            return path;
+        };
+        format!("{}/…/{leaf}", &path[..prefix_end])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Location;
+
+    #[test]
+    fn unicode_limits_and_empty_leaves_keep_python_split_semantics() {
+        let path = format!("a/b/c/d/{}", "한".repeat(26));
+        assert_eq!(Location::shorten(path.clone()), path);
+        assert_eq!(Location::shorten(format!("{path}/")), "a/b/c/…/");
+        let sibling = "/users/abc/work";
+        assert_eq!(Location::fold(sibling.into(), "/users/a"), sibling);
     }
 }

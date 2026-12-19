@@ -188,6 +188,14 @@ class GaugeTests(unittest.TestCase):
 
 
 class WorkingPathTests(unittest.TestCase):
+    def test_pathlib_home_aliases_and_unicode_display_limit(self):
+        for root in ("/users/a/", "/users/./a", "/users//a/."):
+            self.assertEqual("~/work", shorten_path("/users/a/work", Path(root)))
+            self.assertEqual("/users/abc/work", shorten_path("/users/abc/work", Path(root)))
+        path = "a/b/c/d/" + "한" * 26
+        self.assertEqual(path, shorten_path(path, HOME))
+        self.assertEqual("a/b/c/…/", shorten_path(path + "/", HOME))
+
     def test_home_is_folded_the_way_a_shell_prompt_folds_it(self) -> None:
         self.assertEqual("~/git/moru-core", shorten_path("/home/someone/git/moru-core", HOME))
         self.assertEqual("~", shorten_path("/home/someone", HOME))

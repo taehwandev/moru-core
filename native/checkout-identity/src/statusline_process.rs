@@ -209,13 +209,22 @@ impl StatuslineProcess {
     }
 
     fn home() -> Option<String> {
-        let home = env::var("HOME").ok()?;
+        Self::home_path(env::var("HOME").ok()?)
+    }
+
+    fn home_path(home: String) -> Option<String> {
         if !home.starts_with('/')
-            || home.contains("//")
-            || (home.len() > 1 && home.ends_with('/'))
-            || home.split('/').any(|part| part == "." || part == "..")
+            || home.starts_with("//")
+            || home.split('/').any(|part| part == "..")
         {
             return None;
+        }
+        // Match pathlib's lexical normalization without resolving symlinks.
+        if home.len() > 1
+            && (home.ends_with('/') || home.contains("//") || home.split('/').any(|p| p == "."))
+        {
+            let path: std::path::PathBuf = Path::new(&home).components().collect();
+            return path.into_os_string().into_string().ok();
         }
         Some(home)
     }
@@ -337,6 +346,19 @@ impl StatuslineProcess {
 mod encoding_tests {
     use super::StatuslineProcess;
     use std::ffi::OsStr;
+
+    #[test]
+    fn normalizes_ordinary_home_aliases_only() {
+        for home in ["/users/a/", "/users/./a", "/users//a/."] {
+            assert_eq!(
+                StatuslineProcess::home_path(home.into()).as_deref(),
+                Some("/users/a")
+            );
+        }
+        for home in ["relative", "//users/a", "/users/../a"] {
+            assert!(StatuslineProcess::home_path(home.into()).is_none());
+        }
+    }
 
     #[test]
     fn explicit_encoding_keeps_unsupported_streams_on_python() {
