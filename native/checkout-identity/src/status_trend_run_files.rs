@@ -135,6 +135,12 @@ fn project(source: &Object, keys: &[&str]) -> Option<Object> {
         let Some(value) = source.get(key) else {
             continue;
         };
+        // Route selection ignores non-strings, including argv arrays.
+        if matches!(key, "command" | "workflow_command")
+            && value.as_str().and_then(route_token).is_none()
+        {
+            continue;
+        }
         // Keep Python-specific conversions of compound and floating inputs
         // on the reference path. Strings and exact integer scalars are safe.
         if !value.is_null()
@@ -145,11 +151,7 @@ fn project(source: &Object, keys: &[&str]) -> Option<Object> {
         {
             return None;
         }
-        if !matches!(key, "command" | "workflow_command")
-            || value.as_str().and_then(route_token).is_some()
-        {
-            fields.insert(key.to_owned(), value.clone());
-        }
+        fields.insert(key.to_owned(), value.clone());
     }
     Some(fields)
 }
@@ -229,5 +231,29 @@ fn truthy(value: &Value) -> bool {
         Value::String(value) => !value.is_empty(),
         Value::Array(value) => !value.is_empty(),
         Value::Object(value) => !value.is_empty(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{json, project, project_preflight};
+
+    #[test]
+    fn discard_compound_commands_without_exposing_argv() {
+        let raw = json!({
+            "command": ["ignored"],
+            "route": {"command": {"ignored": true}, "workflow_command": "review"},
+            "route_command": {"command": ["ignored", "ignored", "route", "test", "ignored"]},
+            "state": ["invalid"]
+        });
+        let source = raw.as_object().unwrap();
+        assert!(project(source, &["command"]).unwrap().is_empty());
+        assert!(project(source, &["state"]).is_none());
+        let (fields, _) = project_preflight(source).unwrap();
+        assert_eq!(fields["route"], json!({"workflow_command": "review"}));
+        assert_eq!(
+            fields["route_command"],
+            json!({"command": [null, null, "route", "test"]})
+        );
     }
 }

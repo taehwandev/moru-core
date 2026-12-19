@@ -21,6 +21,17 @@ from support.native_probe_transport import NativeProbe, _process_environment
 
 
 class EfficiencySnapshotBatchTests(unittest.TestCase):
+    def test_route_candidates_ignore_non_strings_in_priority_order(self):
+        from agent_observability import _extract_route_name
+
+        reg = {"command": ["ignored"]}
+        preflight = {"route_command": {"command": ["ignored", "ignored", "route", "test", "ignored"]}}
+        route = {"command": {"ignored": True}, "workflow_command": "review"}
+        self.assertEqual("review", _extract_route_name(reg, preflight, route))
+        route["workflow_command"] = 1.5
+        self.assertEqual("test", _extract_route_name(reg, preflight, route))
+        self.assertEqual("unknown", _extract_route_name(reg, {}, route))
+
     def test_resume_generation_reference_handles_separators_and_invalid_values(self):
         from agent_observability import _safe_int
 
