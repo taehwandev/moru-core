@@ -123,8 +123,10 @@ impl MemoryConsolidation {
             let row = item.as_object()?;
             if date_key == "review" {
                 // Keep original indices without requiring inactive content.
-                // Findings validates id/status and requires a date on live rows.
-                if row.len() == 2 && row.contains_key("id") && row.contains_key("status") {
+                // Findings requires identifiers and dates for selected rows.
+                if row.contains_key("status")
+                    && (row.len() == 1 || (row.len() == 2 && row.contains_key("id")))
+                {
                     continue;
                 }
                 let mut expected = 7;

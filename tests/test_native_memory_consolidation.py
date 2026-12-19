@@ -62,7 +62,11 @@ class ConsolidationReportGroupsTests(unittest.TestCase):
              patch("support.native_memory_consolidation.NativeProbe.request", return_value=packet) as probe:
             self.assertEqual(expected, source.findings(rows, 0, today=date(2026,11,16)))
             probe.assert_called_once()
-            self.assertEqual({"id":"retired","status":"retired"}, probe.call_args.args[2]["records"][1])
+            self.assertEqual({"status":"retired"}, probe.call_args.args[2]["records"][1])
+            del rows[1]["id"]
+            self.assertEqual(expected, source.findings(rows, 0, today=date(2026,11,16)))
+            self.assertEqual(2, probe.call_count)
+            self.assertTrue(probe.call_args.args[2]["assemble"])
             packet["review"]["live"] = [1,0]
             self.assertEqual(expected, source.findings(rows, 0, today=date(2026,11,16)))
         self.assertIs(marker, rows[1]["body"])

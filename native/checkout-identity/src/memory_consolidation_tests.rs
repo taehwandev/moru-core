@@ -1026,6 +1026,13 @@ fn sparse_report_preserves_live_positions_and_requires_selected_fields() {
     let result = MemoryConsolidation::evaluate("report-text-groups", &input).unwrap();
     assert_eq!(result["review"]["live"], json!([1]));
     assert_eq!(result["review"]["expired"], json!([1]));
+    input["records"][0] = json!({"status":"retired"});
+    assert_eq!(
+        MemoryConsolidation::evaluate("report-text-groups", &input),
+        Some(result)
+    );
+    input["records"][0] = json!({"status":"active"});
+    assert!(MemoryConsolidation::evaluate("report-text-groups", &input).is_none());
     for row in [
         json!({"id":"x","status":"active"}),
         json!({"id":"x","status":false}),

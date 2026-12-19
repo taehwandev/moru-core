@@ -87,10 +87,11 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
             or type(statuses) is not frozenset or any(type(status) is not str for status in statuses)
             or type(threshold) is not float or threshold != 0.8):
         return None, False
-    if not upkeep.NativeMemoryUpkeep._profile(records,("id","status")):
+    rows = upkeep.NativeMemoryUpkeep._selection_rows(records, statuses)
+    if rows is None:
         return None, False
     horizon = today + review.timedelta(days=within_days)
-    live = [row for row in records if row["status"] in statuses]
+    live = [record for row,record in zip(rows, records) if "id" in row]
     if not upkeep.NativeMemoryUpkeep._profile(live,("scope","body","source","review_on"),links=True):
         return None, False
     if not records:
@@ -101,21 +102,19 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
             return None, False
     except (OSError, ValueError, RuntimeError):
         return None, False
-    rows = [{"id":record["id"], "status":record["status"]} for record in records]
-    for row, record in zip(rows, records):
-        if record["status"] in statuses:
-            row.update(scope=record["scope"], body=record["body"], source=record["source"],
-                       review=record["review_on"], replaces=record.get("replaces"))
     try:
         review_fields = {"today":today.isoformat(), "horizon":horizon.isoformat(),
                          "statuses":sorted(statuses)}
         if render_dates:
             review_fields["render_days"] = within_days
         assemble = render_dates and _portable_conditions(live)
-        if assemble:
-            for row, record in zip(rows, records):
-                if record["status"] in statuses:
-                    row.update((key, record[key]) for key in _CONDITIONS if key in record)
+        for row, record in zip(rows, records):
+            if "id" not in row:
+                continue
+            row.update(scope=record["scope"], body=record["body"], source=record["source"],
+                       review=record["review_on"], replaces=record.get("replaces"))
+            if assemble:
+                row.update((key, record[key]) for key in _CONDITIONS if key in record)
         result = NativeProbe.request("--memory-probe","report-text-groups",{
             "unicode":unicodedata.unidata_version,"records":rows,
             **({"assemble":True} if assemble else {}),
