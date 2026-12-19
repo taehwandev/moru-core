@@ -58,7 +58,7 @@ fn latest_gaps(payload: &Value) -> Option<Value> {
 
 fn recurrence(payload: &Value) -> Option<Value> {
     let fields = payload.as_object()?;
-    if fields.len() != 2 {
+    if !matches!(fields.len(), 2 | 4) {
         return None;
     }
     let records: Vec<(String, Vec<String>)> =
@@ -71,5 +71,64 @@ fn recurrence(payload: &Value) -> Option<Value> {
     {
         return None;
     }
-    Some(json!({"verdict": skill_curator_recurrence::recurrence(&records, &gaps)?}))
+    let verdict = skill_curator_recurrence::recurrence(&records, &gaps)?;
+    if fields.len() == 2 {
+        return Some(json!({"verdict": verdict}));
+    }
+    let latest: Vec<String> = serde_json::from_value(fields.get("latest")?.clone()).ok()?;
+    let limit = usize::try_from(fields.get("limit")?.as_u64()?).ok()?;
+    if latest.iter().any(|gap| !gaps.contains(gap)) {
+        return None;
+    }
+    if verdict != "reopen_single" {
+        return Some(json!({"verdict": verdict}));
+    }
+    let selected = select_gaps(&records.first()?.1, &gaps, &latest, limit);
+    Some(json!({"verdict": verdict, "selected": selected}))
+}
+
+fn select_gaps<'a>(
+    covered: &[String],
+    gaps: &'a [String],
+    latest: &[String],
+    limit: usize,
+) -> Vec<&'a str> {
+    let mut open: std::collections::BTreeSet<_> = gaps
+        .iter()
+        .map(String::as_str)
+        .filter(|gap| !covered.iter().any(|item| item.as_str() == *gap))
+        .collect();
+    // A rejected record may name every gap without settling any of them.
+    if open.is_empty() {
+        open.extend(gaps.iter().map(String::as_str));
+    }
+    let mut selected = Vec::new();
+    for gap in latest {
+        if let Some(item) = open.take(gap.as_str()) {
+            selected.push(item);
+        }
+    }
+    selected.extend(open);
+    let mut rest: std::collections::BTreeSet<_> = gaps.iter().map(String::as_str).collect();
+    for &item in &selected {
+        rest.remove(item);
+    }
+    selected.extend(rest);
+    selected.truncate(limit);
+    selected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newest_uncovered_gap_survives_limit_and_rejection() {
+        let gaps = ["aa", "bb", "cc", "dd", "ee"].map(String::from);
+        assert_eq!(
+            select_gaps(&gaps[..3], &gaps, &gaps[4..], 4),
+            ["ee", "dd", "aa", "bb"]
+        );
+        assert_eq!(select_gaps(&gaps, &gaps, &gaps[4..], 2), ["ee", "aa"]);
+    }
 }

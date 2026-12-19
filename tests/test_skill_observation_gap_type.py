@@ -406,6 +406,16 @@ class CuratorCarriesGapTypes(unittest.TestCase):
             curated["not_queued"],
         )
 
+    def test_reopen_selection_validates_priority_and_boundary(self):
+        from agent_skill_curator import _valid_gap_selection
+
+        observed = set("abcdef")
+        uncovered = set("bcdef")
+        for selected in (["f", "b", "c", "d"], ["f", "b", "c", "e"],
+                         ["b", "f", "c", "d"], ["f", "b", "b", "c"], [None]):
+            self.assertEqual(selected == list("fbcd"),
+                             _valid_gap_selection(selected, observed, uncovered, ["f"]))
+
     def test_a_fifth_gap_reopens_and_enters_the_bounded_queue(self):
         candidate = candidate_id("branch_cleanup", "missing_rule")
         covered_gaps = ("gap_alpha", "gap_beta", "gap_delta", "gap_gamma")
@@ -434,7 +444,20 @@ class CuratorCarriesGapTypes(unittest.TestCase):
             signal="missing_rule",
             gap_type="gap_zeta",
         )
-        curated = curate_observations(self.root, min_occurrences=1)
+        def probe(protocol, operation, payload):
+            if operation != "skill-curator-recurrence":
+                return None
+            self.assertEqual(MAX_QUEUED_GAP_TYPES, payload["limit"])
+            self.assertIn("gap_zeta", payload["latest"])
+            # A stale projection that keeps only previously covered items.
+            return {"verdict": "reopen_single", "selected": list(covered_gaps)}
+
+        with patch("agent_skill_curator.NativeProbe.available", return_value=True), \
+                patch("agent_skill_curator.NativeProbe.request", side_effect=probe) as request:
+            curated = curate_observations(self.root, min_occurrences=1)
+            self.assertEqual(1, sum(call.args[1] == "skill-curator-recurrence"
+                                    for call in request.call_args_list))
+
 
         self.assertEqual(curated["queued"], [candidate])
         self.assertFalse((self.root / completed_path(candidate)).exists())

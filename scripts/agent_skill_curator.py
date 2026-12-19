@@ -199,7 +199,8 @@ def _terminal_reopen_path(
     root: Path,
     compatible_candidates: set[str],
     gap_types: set[str],
-) -> tuple[Path | None, str]:
+    latest: list[str],
+) -> tuple[Path | None, str, list[str] | None]:
     """Return one safe completed record to reopen, or why state blocks queueing.
 
     The block is named rather than reported as a bare boolean. Curation reports
@@ -212,19 +213,19 @@ def _terminal_reopen_path(
         or (root / staged_path(candidate)).exists()
         for candidate in compatible_candidates
     ):
-        return None, "already_awaiting_review"
+        return None, "already_awaiting_review", None
     completed = [
         (candidate, root / completed_path(candidate), read_json(root / completed_path(candidate)))
         for candidate in compatible_candidates
         if (root / completed_path(candidate)).exists()
     ]
     if not completed:
-        return None, ""
+        return None, "", None
     if any(
         not _valid_completed_candidate(payload, candidate)
         for candidate, _path, payload in completed
     ):
-        return None, "unreadable_completed_record"
+        return None, "unreadable_completed_record", None
     if NativeProbe.available():
         metadata = _terminal_recurrence_metadata(
             [payload for _id, _path, payload in completed], gap_types
@@ -233,26 +234,38 @@ def _terminal_reopen_path(
             records, gaps = metadata
             reply = NativeProbe.request(
                 "--completion-probe", "skill-curator-recurrence",
-                {"records": records, "gaps": gaps},
+                {"records": records, "gaps": gaps, "latest": latest, "limit": MAX_QUEUED_GAP_TYPES},
             )
-            verdict = reply.get("verdict") if reply and set(reply) == {"verdict"} else None
-            if verdict == "closed_review_no_new_gap":
-                return None, verdict
-            if verdict == "reopen_single" and len(completed) == 1:
-                return completed[0][1], ""
-            if verdict == "ambiguous_completed_aliases" and len(completed) > 1:
-                return None, verdict
+            if (isinstance(reply, dict) and reply.get("verdict") == "reopen_single"
+                    and len(completed) == 1 and not _covers_gaps(completed[0][2], gap_types)
+                    and isinstance(reply.get("selected"), list)):
+                return completed[0][1], "", reply["selected"]
     if any(
         _covers_gaps(payload, gap_types) for _id, _path, payload in completed
     ):
         # An empty gap set is a subset of everything, so a recurrence that names
         # no gap lands here too. Declining is right -- it carries nothing the
         # closed review did not decide -- but the caller has to be told.
-        return None, "closed_review_no_new_gap"
+        return None, "closed_review_no_new_gap", None
     # Multiple legacy aliases are ambiguous; one state may be reopened safely.
     if len(completed) == 1:
-        return completed[0][1], ""
-    return None, "ambiguous_completed_aliases"
+        return completed[0][1], "", None
+    return None, "ambiguous_completed_aliases", None
+
+
+def _valid_gap_selection(selected, observed, uncovered, priority):
+    if (not selected or len(selected) != min(len(observed), MAX_QUEUED_GAP_TYPES)
+            or any(not isinstance(gap, str) or gap not in observed for gap in selected)
+            or len(set(selected)) != len(selected)):
+        return False
+    ranks = {gap: index for index, gap in enumerate(priority)}
+
+    def rank(gap):
+        return gap not in uncovered, ranks.get(gap, len(priority)), gap
+
+    # Only sort the bounded prefix and check its boundary against the tail.
+    return (selected == sorted(selected, key=rank)
+            and all(rank(gap) > rank(selected[-1]) for gap in observed.difference(selected)))
 
 
 def _queue_candidate(
@@ -262,6 +275,7 @@ def _queue_candidate(
     observed_gap_types: set[str],
     latest_gap_types: list[str],
     reopen_path: Path | None,
+    selected: list[str] | None,
 ) -> bool:
     """Write a new queue state or atomically reopen one completed state."""
 
@@ -287,19 +301,15 @@ def _queue_candidate(
                     # A rejected record settles nothing, so every observed gap
                     # is still open even when the record already lists it.
                     uncovered_gap_types = set(observed_gap_types)
-                latest_uncovered = [
-                    gap_type
-                    for gap_type in latest_gap_types
-                    if gap_type in uncovered_gap_types
-                ]
-                payload = {
-                    **payload,
-                    "gap_types": _bounded_gap_types(
+                # Revalidate against the locked record. A stale projection cannot
+                # replace a newly uncovered gap or override rejected status.
+                priority = [gap for gap in latest_gap_types if gap in uncovered_gap_types]
+                if not _valid_gap_selection(selected, observed_gap_types, uncovered_gap_types, priority):
+                    selected = _bounded_gap_types(
                         observed_gap_types,
-                        priority=latest_uncovered
-                        + sorted(uncovered_gap_types - set(latest_uncovered)),
-                    ),
-                }
+                        priority=priority + sorted(uncovered_gap_types - set(priority)),
+                    )
+                payload = {**payload, "gap_types": selected}
                 transition_record(reopen_path, queue_path, payload)
             elif terminal_candidate_exists(root, candidate):
                 return False
@@ -455,8 +465,8 @@ def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str
         else:
             latest_gap_types = _latest_gap_types(evidence)
             gap_types = _bounded_gap_types(gap_type_set, priority=latest_gap_types)
-        reopen_path, blocked = _terminal_reopen_path(
-            root, compatible_candidates, gap_type_set
+        reopen_path, blocked, selected = _terminal_reopen_path(
+            root, compatible_candidates, gap_type_set, latest_gap_types
         )
         if blocked:
             if blocked == "already_awaiting_review":
@@ -487,6 +497,7 @@ def _curate_observations_locked(root: Path, *, min_occurrences: int) -> dict[str
             gap_type_set,
             latest_gap_types,
             reopen_path,
+            selected,
         ):
             continue
         queued.append(candidate)
