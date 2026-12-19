@@ -13,6 +13,19 @@ const A: &str = "0000000000000001";
 const B: &str = "0000000000000002";
 const C: &str = "0000000000000003";
 
+#[test]
+fn observation_counts_unicode_scalars_and_rejects_non_text_payloads() {
+    let mut input =
+        json!({"observations":[[batch()["cases"][0], [A,B], [A,B], ["한😀", "e\u{301}"]]]});
+    let report = ExperienceMetrics::evaluate(&input).unwrap();
+    assert_eq!(report["total_payload_characters"], 4);
+    assert_eq!(report["cases"][0]["payload_characters"], 4);
+    assert_eq!(report["metrics"]["payload_characters"], 4);
+    assert_eq!(report["metrics"]["misses"], 0);
+    input["observations"][0][3][1] = Value::Null;
+    assert!(ExperienceMetrics::evaluate(&input).is_none());
+}
+
 fn batch() -> Value {
     json!({
         "unicode": MemoryTerms::version(), "today": "2024-02-29",

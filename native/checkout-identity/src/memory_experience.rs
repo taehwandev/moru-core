@@ -19,15 +19,13 @@ struct Counts {
 }
 
 impl Counts {
-    fn report(&self) -> Value {
-        json!({
-            "relevant_rendered": self.relevant,
-            "rendered": self.rendered,
-            "expected": self.expected,
-            "irrelevant_selections": self.rendered - self.relevant,
-            "misses": self.expected - self.relevant,
-            "payload_characters": self.characters,
-        })
+    fn write_counts(&self, row: &mut Value) {
+        row["relevant_rendered"] = self.relevant.into();
+        row["rendered"] = self.rendered.into();
+        row["expected"] = self.expected.into();
+        row["irrelevant_selections"] = (self.rendered - self.relevant).into();
+        row["misses"] = (self.expected - self.relevant).into();
+        row["payload_characters"] = self.characters.into();
     }
 
     fn add(&mut self, other: &Self) {
@@ -53,11 +51,13 @@ impl ExperienceMetrics {
                 return None;
             };
             let ids = strings(rendered)?;
-            let raw = strings(payloads)?;
+            let raw = payloads.as_array()?;
             if ids.len() != raw.len() {
                 return None;
             }
-            let characters = raw.iter().map(|value| value.chars().count()).sum();
+            let characters = raw.iter().try_fold(0usize, |sum, value| {
+                sum.checked_add(value.as_str()?.chars().count())
+            })?;
             report.add(case, &strings(ranked)?, &ids, characters)?;
         }
         Some(report.finish())
@@ -159,8 +159,7 @@ impl RetrievalReport {
             "false_inclusions": rendered_set.difference(&expected_set).collect::<Vec<_>>(),
             "missed_ids": expected_set.difference(&rendered_set).collect::<Vec<_>>(),
         });
-        row.as_object_mut()?
-            .extend(counts.report().as_object()?.clone());
+        counts.write_counts(&mut row);
         if let Some(expectation) = case.get("applicability_expectation") {
             row["applicability_expectation"] = Value::String(expectation.as_str()?.into());
         }
@@ -175,13 +174,15 @@ impl RetrievalReport {
             total_characters,
             retrieval_cases,
         } = self;
-        let mut metrics = totals.report();
+        let mut metrics = json!({});
+        totals.write_counts(&mut metrics);
         metrics["precision"] = json!(ratio(totals.relevant, totals.rendered));
         metrics["recall"] = json!(ratio(totals.relevant, totals.expected));
         let mut result = json!({
             "case_count": cases.len(), "retrieval_case_count": retrieval_cases,
-            "total_payload_characters": total_characters, "metrics": metrics,
+            "total_payload_characters": total_characters,
         });
+        result["metrics"] = metrics;
         result["cases"] = Value::Array(cases);
         result
     }
