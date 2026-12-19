@@ -193,12 +193,23 @@ def timeline_text(evidence: dict) -> str:
     samples = evidence.get("timeline") or []
     if (type(samples) is list and 0 < len(samples) <= 4096 and NativeProbe.available()
             and all(type(sample) is dict and "t" in sample for sample in samples)):
-        rows = _view_samples(samples)
-        native = NativeProbe.request("--completion-probe", "page-verify-timeline-text", {
-            "samples": rows if rows is not None else _timeline_rows(samples),
-        })
-        if isinstance(native, dict) and set(native) == {"text"} and type(native["text"]) is str:
-            return native["text"]
+        if len(samples) > 256 and all(type(row.get("text")) is str for row in samples):
+            identities = {}
+            ids = [identities.setdefault(row["text"], len(identities)) for row in samples]
+            native = NativeProbe.request("--completion-probe", "page-verify-timeline-text", {"samples": ids})
+            if type(native) is dict and set(native) == {"indices"}:
+                indices = native["indices"]
+                changes = [i for i, value in enumerate(ids) if not i or ids[i-1] != value]
+                if (type(indices) is list and all(type(i) is int for i in indices)
+                        and indices == spread(changes, 70)):
+                    return "\n".join(f"- {samples[i]['t']}s: {samples[i]['text'][:160]}" for i in indices)
+        else:
+            rows = _view_samples(samples)
+            native = NativeProbe.request("--completion-probe", "page-verify-timeline-text", {
+                "samples": rows if rows is not None else _timeline_rows(samples),
+            })
+            if isinstance(native, dict) and set(native) == {"text"} and type(native["text"]) is str:
+                return native["text"]
     lines, last = [], None
     for sample in samples:
         if sample.get("text") != last:

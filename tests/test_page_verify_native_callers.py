@@ -589,6 +589,19 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 self.assertEqual(json.dumps([r["seconds"] for r in rows]), json.dumps([-0.0, 2.0, "1e-07", str(2**64)]))
                 self.assertEqual(rows[1]["overflow"], -12)
 
+    def test_dense_timelines_project_full_identities_before_clipping(self):
+        samples = [{"t": i / 10, "text": "界" * 160 + str((i // 2) % 2)} for i in range(4096)]
+        evidence = {"timeline": samples}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify_judging.timeline_text(evidence)
+        indices = verify_judging.spread(list(range(0, 4096, 2)), 70)
+        self.assertEqual(len(expected.splitlines()), 70)
+        for positions in (indices, [False] + indices[1:], indices[:-1], [0, 4095], None):
+            with (patch.object(verify.NativeProbe, "available", return_value=True),
+                  patch.object(verify.NativeProbe, "request", return_value={"indices": positions}) as send):
+                self.assertEqual(verify_judging.timeline_text(evidence), expected)
+                self.assertEqual(send.call_args.args[-1], {"samples": [0, 0, 1, 1] * 1024})
+
     def test_recurring_timeline_text_keeps_transitions_without_mutating_evidence(self):
         first, second = "a" * 160 + "1" * 401000, "a" * 160 + "2" * 401000
         samples = [{"t": i + 0.125, "text": text, "private": "hidden"}
