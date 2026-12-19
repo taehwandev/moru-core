@@ -19,19 +19,28 @@ pub(super) fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
         .enumerate()
         .filter(|(_, (_, score))| *score > 0)
         .collect();
-    ranked.sort_by(|(_, (path_a, score_a)), (_, (path_b, score_b))| {
-        score_b.cmp(score_a).then_with(|| path_a.cmp(path_b))
-    });
     let count = usize::try_from(limit.unsigned_abs()).unwrap_or(usize::MAX);
     let end = if limit < 0 {
         ranked.len().saturating_sub(count)
     } else {
-        count
+        count.min(ranked.len())
     };
+    if end == 0 {
+        return Some(Vec::new());
+    }
+    // Carry input order through partitioning to match Python's stable sort.
+    type Entry<'a> = (usize, &'a (String, i64));
+    let order = |(i, (a, x)): &Entry<'_>, (j, (b, y)): &Entry<'_>| {
+        y.cmp(x).then_with(|| a.cmp(b)).then_with(|| i.cmp(j))
+    };
+    if end < ranked.len() {
+        ranked.select_nth_unstable_by(end, order);
+        ranked.truncate(end);
+    }
+    ranked.sort_unstable_by(order);
     Some(
         ranked
             .into_iter()
-            .take(end)
             .map(|(index, (path, _))| {
                 let names = facets
                     .iter()
@@ -42,4 +51,36 @@ pub(super) fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select;
+    use serde_json::json;
+
+    #[test]
+    fn signed_prefix_keeps_duplicate_order_and_repeated_facets() {
+        for (limit, expected) in [
+            (i64::MIN, vec![]),
+            (-2, vec![3, 1]),
+            (0, vec![]),
+            (2, vec![3, 1]),
+            (i64::MAX, vec![3, 1, 4, 0]),
+        ] {
+            let selected = select(json!({
+                "rows": [["한",2],["a",2],["x",0],["z",3],["a",2],["n",-1]],
+                "facets": [["one",["a"]],["one",["a"]]], "limit":limit
+            }))
+            .unwrap();
+            assert_eq!(selected.iter().map(|r| r.0).collect::<Vec<_>>(), expected);
+            for (index, names) in selected {
+                if index == 1 || index == 4 {
+                    assert_eq!(names, vec!["one", "one"]);
+                } else {
+                    assert!(names.is_empty());
+                }
+            }
+        }
+        assert!(select(json!({"rows":[["a",false]],"facets":[],"limit":0})).is_none());
+    }
 }

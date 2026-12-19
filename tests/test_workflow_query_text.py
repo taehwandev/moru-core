@@ -33,6 +33,23 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_signed_limit_preserves_duplicate_order_on_invalid_selection(self):
+        import workflow_search as search
+
+        rows = [dict(path=path, score=score, ordinal=i) for i, (path, score) in enumerate(
+            [("한", 2), ("a", 2), ("x", 0), ("z", 3), ("a", 2)]
+        )]
+        for selected in ([[3, []], [1, ["tag", "tag"]]], [[True, []]], [[5, []]], None):
+            with patch.object(search, "_scored_offline_rows", return_value=rows), patch.object(
+                search, "facet_docs", return_value={"a"},
+            ), patch.object(search.NativeProbe, "available", return_value=True), patch.object(
+                search.NativeProbe, "request", return_value={"selected": selected},
+            ) as request:
+                result = search._legacy_search_docs(Path("."), [], [], ["tag", "tag"], {}, -2)
+                self.assertEqual(request.call_args.args[2]["limit"], -2)
+                self.assertEqual([(r["ordinal"], r["matched_facets"]) for r in result],
+                                 [(3, []), (1, ["tag", "tag"])])
+
     def test_offline_scanner_passes_admitted_files_and_reopens_only_declined_rows(self):
         import workflow_search as search
 
