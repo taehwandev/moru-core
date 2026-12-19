@@ -5,6 +5,7 @@
 
 use crate::page_verify_offline;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn probe(payload: &Value) -> Option<Value> {
@@ -128,6 +129,22 @@ fn clipped(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+// Python spells these fields with str(value or ""). Nonempty containers
+// and nonzero floats need Python repr, so leave the whole batch to it.
+fn answer_text<'a>(answer: &'a Value, key: &str) -> Option<Cow<'a, str>> {
+    let empty = Cow::Borrowed("");
+    match answer.get(key) {
+        None | Some(Value::Null | Value::Bool(false)) => Some(empty),
+        Some(Value::String(value)) => Some(Cow::Borrowed(value)),
+        Some(Value::Bool(true)) => Some(Cow::Borrowed("True")),
+        Some(Value::Number(n)) if n.as_f64() == Some(0.0) => Some(empty),
+        Some(Value::Number(n)) if !n.is_f64() => Some(Cow::Owned(n.to_string())),
+        Some(Value::Array(values)) if values.is_empty() => Some(empty),
+        Some(Value::Object(values)) if values.is_empty() => Some(empty),
+        _ => None,
+    }
+}
+
 fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Value> {
     let mut by_id = HashMap::new();
     for row in raw {
@@ -143,27 +160,35 @@ fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Va
             v @ ("pass" | "fail") => v,
             _ => "unobserved",
         };
-        let mut reason = text(answer, "reason")?;
+        let mut reason = answer_text(answer, "reason")?;
         if screen.is_some() && reason.is_empty() {
-            reason = "the judge gave no answer for this item";
+            reason = Cow::Borrowed("the judge gave no answer for this item");
         }
         let limit = if screen.is_some() { 400 } else { 300 };
-        let mut row = json!({"id":id, "verdict":verdict, "reason":clipped(reason, limit)});
+        let mut row = json!({"id":id, "verdict":verdict, "reason":clipped(&reason, limit)});
         let citation = if screen.is_some() {
-            text(answer, "contradicting_step")?
+            answer_text(answer, "contradicting_step")?
         } else {
-            let cited = text(answer, "evidence")?;
-            row["evidence"] = json!(clipped(cited, 300));
+            let cited = answer_text(answer, "evidence")?;
+            row["evidence"] = json!(clipped(&cited, 300));
             cited
         };
         // Test the original evidence before truncating the displayed quote.
-        citations.push(if verdict == "fail" { citation } else { "" });
+        citations.push(if verdict == "fail" {
+            citation
+        } else {
+            Cow::Borrowed("")
+        });
         rows.push(row);
     }
     ground(rows, citations, screen)
 }
 
-fn ground(mut rows: Vec<Value>, citations: Vec<&str>, screen: Option<&Value>) -> Option<Value> {
+fn ground(
+    mut rows: Vec<Value>,
+    citations: Vec<Cow<'_, str>>,
+    screen: Option<&Value>,
+) -> Option<Value> {
     let (error, result) = if let Some(context) = screen {
         let error = text(context, "observer_error")?;
         if !context.as_object()?.contains_key("observer_error") || error.len() > 4096 {
@@ -250,6 +275,29 @@ mod tests {
             probe(&input).unwrap()["rows"][1]["reason"],
             "observer failed: broken"
         );
+    }
+
+    #[test]
+    fn scalar_answer_fields_match_python_without_coercing_verdict_labels() {
+        let answer = json!([{"id":"a","verdict":"fail","reason":true,"contradicting_step":42},
+                            {"id":"b","verdict":"pass","reason":false,"evidence":-3}]);
+        let mut input = json!({"kind":"screen","ids":["a","b"],"answer":answer.to_string(),
+                               "labels":["42"],"has_timeline":false,"observer_error":null});
+        let result = probe(&input).unwrap();
+        assert_eq!(
+            result["rows"][0],
+            json!({"id":"a","verdict":"fail","reason":"True"})
+        );
+        assert_eq!(
+            result["rows"][1]["reason"],
+            "the judge gave no answer for this item"
+        );
+        let code = json!({"kind":"code","ids":["b"],"answer":answer.to_string()});
+        assert_eq!(probe(&code).unwrap()["rows"][0]["evidence"], "-3");
+        for reason in [json!(1.25), json!([1]), json!({"detail":true})] {
+            input["answer"] = json!(json!([{"id":"a","reason":reason}]).to_string());
+            assert!(probe(&input).is_none());
+        }
     }
 
     #[test]

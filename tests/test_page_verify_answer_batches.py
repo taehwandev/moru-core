@@ -194,6 +194,18 @@ class AnswerBatchTests(unittest.TestCase):
         self.assertEqual(result["b"]["verdict"], "unobserved")
         ask.assert_called_once()
 
+    def test_scalar_code_reasons_and_evidence_keep_python_spelling(self):
+        answer = json.dumps([{"id": "a", "verdict": "fail", "reason": True, "evidence": 42},
+                             {"id": "b", "verdict": "pass", "reason": [], "evidence": -3}])
+        rows = [{"id": "a", "verdict": "unobserved", "reason": "True", "evidence": "42"},
+                {"id": "b", "verdict": "pass", "reason": "", "evidence": "-3"}]
+        expected = {row["id"]: {k: v for k, v in row.items() if k != "id"} for row in rows}
+        for result in (None, {"rows": rows}, {"rows": [{**rows[0], "reason": True}, rows[1]]}):
+            ask = Mock(return_value=answer)
+            with patch.object(verify.NativeProbe, "request", return_value=result):
+                self.assertEqual(verify.judge_code(self.items, "source", ask=ask), expected)
+            ask.assert_called_once()
+
     def test_malformed_answer_keeps_python_exception(self):
         ask = Mock(return_value="prefix [] []")
         with patch.object(verify.NativeProbe, "request", return_value=None):
