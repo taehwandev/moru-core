@@ -26,7 +26,7 @@ impl MemoryConsolidation {
             && object.get("assemble")?.as_bool()?
         {
             let review = object.get("review")?;
-            let mut plan = Self::report_plan(records, review)?;
+            let mut plan = Self::plan_rows(records, review, "review", true)?;
             let report = Self::assemble(&mut plan, review)?;
             plan["report"] = report;
             return Some(plan);
@@ -68,7 +68,7 @@ impl MemoryConsolidation {
         }
         let review = payload.get("review")?;
         let records = payload.get("records")?.as_array()?;
-        let mut plan = Self::plan_rows(records, review, "review_on")?;
+        let mut plan = Self::plan_rows(records, review, "review_on", false)?;
         let mut report = Self::assemble(&mut plan, review)?;
         report["unreadable"] = unreadable.clone();
         if render {
@@ -101,10 +101,15 @@ impl MemoryConsolidation {
     }
 
     fn report_plan(records: &[Value], review: &Value) -> Option<Value> {
-        Self::plan_rows(records, review, "review")
+        Self::plan_rows(records, review, "review", false)
     }
 
-    fn plan_rows(records: &[Value], review: &Value, date_key: &str) -> Option<Value> {
+    fn plan_rows(
+        records: &[Value],
+        review: &Value,
+        date_key: &str,
+        conditions: bool,
+    ) -> Option<Value> {
         let review = review.as_object()?;
         let render_days = review.get("render_days").map(Value::as_u64);
         if review.len() != 3 + usize::from(render_days.is_some()) || render_days == Some(None) {
@@ -113,8 +118,19 @@ impl MemoryConsolidation {
         let mut dates = Vec::with_capacity(records.len());
         for item in records {
             let row = item.as_object()?;
-            if date_key == "review" && (row.len() != 7 || !row.contains_key("replaces")) {
-                return None;
+            if date_key == "review" {
+                let mut expected = 7;
+                if conditions {
+                    for key in ["applies_when", "not_when"] {
+                        if let Some(value) = row.get(key) {
+                            value.as_str()?;
+                            expected += 1;
+                        }
+                    }
+                }
+                if row.len() != expected || !row.contains_key("replaces") {
+                    return None;
+                }
             }
             for key in ["id", "status", "scope", "body", "source", date_key] {
                 row.get(key)?.as_str()?;

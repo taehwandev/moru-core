@@ -23,6 +23,21 @@ fn stored(records: Value) -> Value {
 }
 
 #[test]
+fn assembled_plan_validates_conditions_without_opening_legacy_schema() {
+    let mut input = plan_payload(json!([{"id":"a","body":"text","scope":"task",
+        "source":"note","review":"2026-11-16","replaces":null,"status":"active",
+        "applies_when":"연결","not_when":"offline"}]));
+    input["review"]["render_days"] = json!(14);
+    assert!(MemoryConsolidation::evaluate("report-text-groups", &input).is_none());
+    input["assemble"] = json!(true);
+    let result = MemoryConsolidation::evaluate("report-text-groups", &input).unwrap();
+    assert_eq!(result["report"]["expired"][0]["applies_when"], "연결");
+    assert_eq!(result["report"]["expired"][0]["not_when"], "offline");
+    input["records"][0]["not_when"] = json!(false);
+    assert!(MemoryConsolidation::evaluate("report-text-groups", &input).is_none());
+}
+
+#[test]
 fn store_report_empty_scan_exposes_only_decision_buckets_and_counts() {
     let result = MemoryConsolidation::store_report(&store_packet(json!([])), &json!(2));
     assert_eq!(

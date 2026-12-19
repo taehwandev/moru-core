@@ -62,6 +62,22 @@ def _relation_result(records, result):
     return None if groups is None or replacements is None else (groups,replacements)
 
 
+_CONDITIONS = ("applies_when", "not_when")
+
+
+def _portable_conditions(records):
+    for row in records:
+        for key in _CONDITIONS:
+            if key in row:
+                if type(row[key]) is not str:
+                    return False
+                try:
+                    row[key].encode("utf-8")
+                except UnicodeEncodeError:
+                    return False
+    return True
+
+
 def _plan_packet(records, today, within_days, statuses, threshold, *, render_dates=False):
     if (not _relation_profile() or not _bindings_match(NativeMemoryConsolidation,_PLAN_BINDINGS)
             or not _bindings_match(review.NativeMemoryReview,review._REVIEW_BINDINGS)
@@ -92,8 +108,10 @@ def _plan_packet(records, today, within_days, statuses, threshold, *, render_dat
                          "statuses":sorted(statuses)}
         if render_dates:
             review_fields["render_days"] = within_days
-        assemble = render_dates and all("applies_when" not in row and "not_when" not in row
-                                        for row in records)
+        assemble = render_dates and _portable_conditions(records)
+        if assemble:
+            for row, record in zip(rows, records):
+                row.update((key, record[key]) for key in _CONDITIONS if key in record)
         result = NativeProbe.request("--memory-probe","report-text-groups",{
             "unicode":unicodedata.unidata_version,"records":rows,
             **({"assemble":True} if assemble else {}),
@@ -227,7 +245,7 @@ def _decode_plan(result, records, today, within_days, statuses, render_dates):
                 "shared_source_groups", "unfinished_replacements")
                 or assembled["today"] != today.isoformat()
                 or type(assembled["within_days"]) is not int or assembled["within_days"] != within_days
-                or any("applies_when" in row or "not_when" in row for row in records)):
+                or not _portable_conditions(records)):
             return None
         result = {"review":result["review"], "relations":result["relations"],
                   "date_entries":{key:assembled[key] for key in ("expired","expiring")},
@@ -244,34 +262,34 @@ def _decode_plan(result, records, today, within_days, statuses, render_dates):
         return None
     plan = (selected, relations)
     if render_dates:
-        entries = _rendered_entries(selected, relations, result)
+        entries = _rendered_entries(selected, relations, result, assembled is not None)
         if assembled is not None and set(entries) == {"expired","expiring","groups","unfinished_replacements"}:
             entries["assembled"] = assembled
         plan += (entries,)
     return plan
 
-def _rendered_entries(selected, relations, result):
-    entries = dict(_date_entries(selected, result.get("date_entries")) or {})
+def _rendered_entries(selected, relations, result, conditions):
+    entries = dict(_date_entries(selected, result.get("date_entries"), conditions) or {})
     replacements = result.get("replacement_entries")
     if _valid_entries([record for record, _ in relations[1]], replacements,
-                      [links for _, links in relations[1]]):
+                      [links for _, links in relations[1]], conditions=conditions):
         entries["unfinished_replacements"] = replacements
-    groups = _group_entries(relations[0], result.get("group_entries"))
+    groups = _group_entries(relations[0], result.get("group_entries"), conditions)
     if groups is not None:
         entries["groups"] = groups
     return entries
 
 
-def _date_entries(selected, value):
+def _date_entries(selected, value, conditions):
     if type(value) is not dict or set(value) != {"expired", "expiring"}:
         return None
     for rows, bucket in zip(selected[1:], ("expired", "expiring")):
-        if not _valid_entries(rows, value[bucket]):
+        if not _valid_entries(rows, value[bucket], conditions=conditions):
             return None
     return value
 
 
-def _group_entries(groups, value):
+def _group_entries(groups, value, conditions):
     if type(value) is not dict or set(value) != {"duplicate_groups", "shared_source_groups"}:
         return None
     buckets = (value["duplicate_groups"], value["shared_source_groups"])
@@ -284,19 +302,20 @@ def _group_entries(groups, value):
                     or any(type(value) is not str for value in group["ids"])
                     or group["ids"] != [record["id"] for record in records]
                     or type(group["reason"]) is not str or not group["reason"]
-                    or not _valid_entries(records, group["records"], with_reason=False)):
+                    or not _valid_entries(records, group["records"], with_reason=False, conditions=conditions)):
                 return None
     return buckets
 
 
-def _valid_entries(rows, entries, replacements=None, *, with_reason=True):
+def _valid_entries(rows, entries, replacements=None, *, with_reason=True, conditions=False):
     if type(entries) is not list or len(entries) != len(rows):
         return False
-    keys = ("id", "scope", "body", "source", "review_on")
-    order = (*keys, "reason") if with_reason else keys
-    if replacements is not None:
-        order = (*order, "replaced_by")
+    base = ("id", "scope", "body", "source", "review_on")
     for index, (row, entry) in enumerate(zip(rows, entries)):
+        keys = base + tuple(k for k in _CONDITIONS if conditions and k in row)
+        order = (*keys, "reason") if with_reason else keys
+        if replacements is not None:
+            order = (*order, "replaced_by")
         if (type(entry) is not dict or tuple(entry) != order
                 or any(type(entry[key]) is not str or type(row.get(key)) is not str
                        or entry[key] != row[key] for key in keys)
