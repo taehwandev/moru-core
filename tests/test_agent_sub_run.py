@@ -875,7 +875,9 @@ class SubRunTests(unittest.TestCase):
             _verify_target_and_workdir(self.project, work, "worktree", "subreq-9")
         record_path = self.hq / "sub-requests" / "subreq-9.processed.json"
         record = json.loads(record_path.read_text())
-        origin = self.project.parent / "origin.git"
+        remote_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(remote_dir.cleanup)
+        origin = Path(remote_dir.name) / "origin.git"
         self.git(self.project, "clone", "-q", "--bare", ".", str(origin))
         self.git(self.project, "remote", "add", "origin", str(origin))
         self.git(self.project, "fetch", "origin")
