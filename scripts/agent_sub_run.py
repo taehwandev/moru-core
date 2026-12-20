@@ -225,8 +225,6 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
     target_repo = _validate_target(target)
     if requested_effect == "read" or approved_effect == "read" or command in ("review", "triage"):
         isolation = "readonly"
-    elif isolation != "readonly" and (requested_effect or approved_effect):
-        isolation = "worktree"
     req_eff, app_eff = _validate_request_effects(isolation, requested_effect, approved_effect)
     lead = _read(_hq(project) / "lead.json") or {}
     req_id = f"subreq-{uuid.uuid4()}"

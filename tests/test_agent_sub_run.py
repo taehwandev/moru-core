@@ -1335,6 +1335,23 @@ class SubRunTests(unittest.TestCase):
         record = json.loads((self.hq / "sub-requests" / f"{result['reqId']}.json").read_text())
         self.assertEqual("readonly", record["isolation"])
 
+    def test_cli_keeps_explicit_write_isolation_and_target(self):
+        target = self.project / "external"
+        target.mkdir()
+        for isolation in ("shared", "worktree"):
+            with self.subTest(isolation=isolation), patch.object(sys, "stdin", io.StringIO("Work")), \
+                    redirect_stdout(io.StringIO()) as output:
+                code = sub.main(["--project", str(self.project), "start", "--runtime", "codex",
+                                 "--brief-file", "-", "--wait", "0", "--isolation", isolation,
+                                 "--requested-effect", "git_write", "--approved-effect", "git_write",
+                                 "--target", str(target)])
+                self.assertEqual(0, code)
+                req = json.loads(output.getvalue())["reqId"]
+                record = json.loads((self.hq / "sub-requests" / f"{req}.json").read_text())
+                self.assertEqual(isolation, record["isolation"])
+                self.assertEqual(str(target), record["targetRepo"])
+                self.assertEqual(str(self.project), record["requestingProject"])
+
     def test_cli_start_records_display(self):
         for flags, display in (([], "background"), (["--terminal"], "terminal")):
             with self.subTest(display=display):
