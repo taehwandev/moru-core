@@ -26,6 +26,7 @@ from claude_command_effect import (
     command_effect,
     github_pr_merge,
     github_publication,
+    vercel_deployment,
 )
 from claude_pretool_worktree_integration import (
     FinishedRuns,
@@ -149,7 +150,7 @@ def _publication_effect(root: Path, command: list[str], cwd: Path) -> str:
             return ""
         return "external_write" if subcommand == "push" else "git_write"
     kind = project_publication_kind(root, command, cwd)
-    if github_publication(command) or kind == "publishes":
+    if github_publication(command) or vercel_deployment(command) or kind == "publishes":
         return "external_write"
     if kind == "not_publication":
         # A declared check form (for example `create_pr.py --check`) guards the

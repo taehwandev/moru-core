@@ -33,7 +33,7 @@ from claude_bash_syntax import (
     without_passive_heredocs,
 )
 from claude_bash_xargs import xargs_runs_local_program
-from claude_command_effect import github_pr_merge, github_publication
+from claude_command_effect import github_pr_merge, github_publication, vercel_deployment
 from claude_worktree_gate import project_publication_kind
 
 PUBLICATION_LEAVES_THIS_MACHINE = frozenset({"push", "tag"})
@@ -204,7 +204,7 @@ def _segment_hold(
         return "publishes" if subcommand in PUBLICATION_LEAVES_THIS_MACHINE else ""
     # Every merge spelling is held before finish; only the admitted one is
     # later let through by a finished run.
-    if github_publication(command) or github_pr_merge(command):
+    if github_publication(command) or github_pr_merge(command) or vercel_deployment(command):
         return "publishes"
     if root is not None:
         return project_publication_kind(root, command, cwd or root)

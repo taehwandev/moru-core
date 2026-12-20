@@ -59,6 +59,43 @@ class FinishedEntryRefusalTests(unittest.TestCase):
             )
         return output.getvalue()
 
+    def deployment_verdict(self, command):
+        _, output = fixtures._decide({
+            "tool_name": "Bash", "session_id": self.session,
+            "cwd": str(self.project), "tool_input": {"command": command},
+        })
+        return output
+
+    def test_vercel_deployments_are_held_until_finish_and_admitted_afterward(self):
+        for command in ("vercel deploy --prod", "vercel --prod", "vercel deploy"):
+            with self.subTest(command=command):
+                self.assertEqual("publishes", gate.publication_hold(command))
+                self.assertEqual("allow", _decision_of(self.deployment_verdict(command)))
+
+    def test_vercel_deployments_require_external_write(self):
+        payload = json.loads(self.evidence.read_text())
+        envelope = payload["route"]["request_classification"]["intent_envelope"]
+        for effect in ("read", "local_write", "git_write"):
+            envelope["effective_effect"] = effect
+            self.evidence.write_text(json.dumps(payload))
+            receipt = self.evidence.with_name("publication.json")
+            receipt.unlink(missing_ok=True)
+            self.assertEqual(effect == "git_write", PublicationAdmission.record_finish(self.project, self.evidence))
+            for command in ("vercel deploy --prod", "vercel --prod", "vercel deploy"):
+                with self.subTest(command=command, effect=effect):
+                    output = self.deployment_verdict(command)
+                    self.assertEqual("deny", _decision_of(output))
+                    if effect == "git_write":
+                        self.assertIn("publication needs external_write", _reason(output))
+
+    def test_vercel_secret_commands_and_unrecognized_options_stay_blocked(self):
+        for command in (
+            "vercel env pull", "vercel env add NAME", "vercel inspect",
+            "vercel deploy --prod --cwd other", "vercel",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual("deny", _decision_of(self.deployment_verdict(command)))
+
     def test_changed_finished_bytes_explain_drift_without_old_paused_operator_prompt(self):
         (self.project / "changed.py").write_text("changed = True\n")
         output = self.refuse("git commit -m reviewed")

@@ -177,6 +177,12 @@ def github_publication(tokens: list[str]) -> bool:
     ))
 
 
+def vercel_deployment(tokens: list[str]) -> bool:
+    """Recognize only deployments of the current Vercel project."""
+    return bool(tokens) and Path(tokens[0]).name == "vercel" and tokens[1:] in (
+        ["deploy"], ["deploy", "--prod"], ["--prod"])
+
+
 def adb_install(tokens: list[str]) -> bool:
     """Recognize one APK install, not arbitrary ADB shell or device commands."""
     if not tokens or Path(tokens[0]).name != "adb":
@@ -229,6 +235,8 @@ def command_effect(tokens: list[str], simple: bool, legacy_kind: str) -> tuple[s
     executable = Path(tokens[0]).name
     if github_publication(tokens):
         return "mutating", "GitHub publication command"
+    if vercel_deployment(tokens):
+        return "mutating", "Vercel deployment command"
     if github_pr_merge(tokens):
         return "unknown", GH_PR_MERGE_REASON
     if adb_install(tokens):
