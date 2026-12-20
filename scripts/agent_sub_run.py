@@ -5,8 +5,9 @@ runs sub runs in the background by default. Use `start --terminal` only
 when the owner explicitly asked to watch this run.
 Allowed imports: standard library, the read-only native probe transport,
 and the leader identity and local process signaling helpers.
-Forbidden imports: lifecycle mutators, ledgers, provider runtimes. Moru Control
-owns worker processes, including the standalone host used by unstick.
+Only checkout retirement may call the guarded lifecycle cancellation helper.
+Forbidden imports: ledgers, provider runtimes. Moru Control owns worker
+processes, including the standalone host used by unstick.
 Callers/tests: a lead agent per
 workflows/skills/multi-agent-collaboration/references/on-demand-orchestration.md;
 tests/test_agent_sub_run.py.
@@ -46,8 +47,10 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 try:
@@ -635,6 +638,12 @@ def _hq_ticket_allowed(root: Path, branch: str, key: str) -> bool:
 _TOOL_CACHE_NAMES = frozenset({".pytest_cache", "__pycache__", ".vibeguard", ".ruff_cache", ".mypy_cache"})
 
 
+def _checkout_leftovers(work: Path) -> list[str]:
+    return [line for line in _git(work, "status", "--porcelain", "--ignored", "--", ".",
+                                  ":(exclude).moru").decode().splitlines()
+            if not (line.startswith("!! ") and line[3:].rstrip("/").rsplit("/", 1)[-1] in _TOOL_CACHE_NAMES)]
+
+
 def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes, *,
                             run_id: str = "") -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch."""
@@ -657,10 +666,7 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         if _git(work, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru") != patch:
             return False
         _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
-    leftovers = [line for line in _git(work, "status", "--porcelain", "--ignored", "--", ".",
-                                       ":(exclude).moru").decode().splitlines()
-                 if not (line.startswith("!! ") and line[3:].rstrip("/").rsplit("/", 1)[-1] in _TOOL_CACHE_NAMES)]
-    if leftovers:
+    if _checkout_leftovers(work):
         return False
     if metadata.exists():
         archive = _safe_dir(root / ".moru" / "cleanup-archives") / f"{work.name}-{uuid.uuid4().hex}"
@@ -745,11 +751,69 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     return {"runId": run_id, "landed": bool(patch.strip()), "files": files, "worktreeRemoved": removed}
 
 
+def _abandon_empty_checkout_runs(work: Path, branch: str, head: str, chain: set[str]) -> bool:
+    from agent_continuation_mutation_state import no_mutation_evidence
+    from agent_repository_checkouts import STALE_RUN_STATES, checkout_removal_hazard
+    from agent_run_owner import owner_death_is_proven
+    from agent_run_registry import RUN_DIRECTORY_RE
+    from agent_run_states import SETTLED_RUN_STATES
+    from agent_state_read import evidence_binding_key, read_json_object, registry_path
+    from agent_transfer_cancel import abandon_run
+
+    registry = registry_path(work)
+    if registry.resolve() != registry or checkout_removal_hazard(work):
+        return False
+    runs = read_json_object(registry).get("runs")
+    if not isinstance(runs, list) or any(not isinstance(run, dict) for run in runs):
+        return False
+
+    def empty_checkout() -> bool:
+        # The branch's creation entry distinguishes an untouched branch from
+        # one whose commits later reached main or whose tip was reset.
+        history = _git(work, "reflog", "show", "--format=%H %gs", f"refs/heads/{branch}").decode()
+        return (history.startswith(f"{head} branch: Created from ") and len(history.splitlines()) == 1
+                and not _git(work, "status", "--porcelain", "--untracked-files=normal")
+                and not _checkout_leftovers(work))
+
+    def can_abandon(run: dict[str, Any]) -> str | None:
+        if (run.get("state") not in STALE_RUN_STATES or run.get("hq_run_id") not in chain
+                or not owner_death_is_proven(run.get("owner"))
+                or no_mutation_evidence(work, run["run_id"]) is not True
+                or not empty_checkout()):
+            return "the finished HQ run no longer proves an untouched checkout"
+        return None
+
+    candidates = []
+    for run in runs:
+        if run.get("state") in SETTLED_RUN_STATES:
+            continue
+        run_id = run.get("run_id")
+        if not isinstance(run_id, str) or not RUN_DIRECTORY_RE.fullmatch(run_id):
+            return False
+        evidence = registry.parent / "runs" / run_id / "preflight.json"
+        if (evidence.resolve() != evidence or not evidence.is_file()
+                or evidence.with_name("pending-publication.json").exists()
+                or run.get("evidence_key") != evidence_binding_key(work, evidence) or can_abandon(run)):
+            return False
+        candidates.append(evidence)
+    if not candidates:
+        return False
+    for evidence in candidates:
+        args = SimpleNamespace(project=work, evidence=evidence, output=None, repair_cycle=0,
+                               abandon_reason="Finished HQ sub run left no commits or changes in its checkout")
+        # The retire command writes one JSON result to stdout.
+        with redirect_stdout(sys.stderr):
+            if abandon_run(args, run_precondition=can_abandon) != 0:
+                return False
+    return True
+
+
 def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
     """Remove a finished sub run's worktree and branch when nothing in them would be lost.
 
     Runs whose work was merged, never changed anything, or failed before editing leave no reason to keep their
-    checkout once both the HQ attempt and the inner Moru run have settled.
+    checkout once the HQ attempt has settled. A stale inner run in an untouched
+    checkout is abandoned and archived before retirement.
     Open runs, dirty or locked checkouts and unintegrated commits keep the checkout. Never forced.
     """
     kept = lambda reason: {"runId": run_id, "worktreeRemoved": False, "kept": reason}  # noqa: E731
@@ -779,7 +843,8 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
             return kept(UNMERGED_CHECKOUT)
         from agent_repository_checkouts import checkout_removal_hazard
         if reason := checkout_removal_hazard(work_dir, count_changes=False):
-            return kept(reason)
+            if not _abandon_empty_checkout_runs(work_dir, branch, head, chain):
+                return kept(reason)
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_id=run_id)
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except (OSError, RuntimeError, ValueError, ImportError, subprocess.TimeoutExpired) as error:

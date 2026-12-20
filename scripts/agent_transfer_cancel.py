@@ -375,7 +375,7 @@ def cancel_no_change_run(args: Any) -> int:
     )
 
 
-def abandon_run(args: Any) -> int:
+def abandon_run(args: Any, *, run_precondition=None) -> int:
     """Archive an explicitly abandoned run without claiming its deliverable or gates passed."""
     evidence = args.evidence
     restored = restore_missing_receipt(args, evidence)
@@ -395,7 +395,7 @@ def abandon_run(args: Any) -> int:
             return "source run changed after abandonment was requested"
         if owner_dead and not owner_death_is_proven(current.get(owner_field)):
             return "source run's recorded owner is no longer provably gone"
-        return None
+        return run_precondition(current) if run_precondition is not None else None
 
     owner_field = "claim_owner" if run.get("state") == CLAIMING_RUN_STATE else "owner"
     owner_dead = owner_death_is_proven(run.get(owner_field))

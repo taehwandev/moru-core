@@ -613,6 +613,62 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", branch))
 
+    def test_retire_abandons_only_untouched_checkout_of_ended_hq_run(self):
+        from agent_continuation_store import write_continuation_packet
+        from agent_state_read import evidence_binding_key
+        from test_agent_continuation_packet import packet, work as packet_work
+
+        for case in ("empty", "committed", "dirty", "live", "foreign", "recorded_change"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                self.project = Path(folder).resolve()
+                self.hq = self.project / ".moru" / "hq"
+                branch = "tester/feat/hq-subreq-9"
+                work = self.retire_setup(state="failed", branch=branch)
+                initial_head = self.git(work, "rev-parse", "HEAD").strip()
+                if case == "committed":
+                    self.git(work, "-c", "user.email=t@e", "-c", "user.name=t",
+                             "commit", "-qm", "worker", "--allow-empty")
+                    self.git(self.project, "merge", "--ff-only", branch)
+                    # Even a commit already on origin/main must prevent abandonment.
+                    initial_head = self.git(work, "rev-parse", "HEAD").strip()
+                if case == "dirty":
+                    (work / "scratch.txt").write_text("keep\n")
+                self.git(self.project, "update-ref", "refs/remotes/origin/main", "HEAD")
+                run_id = "0" * 32
+                evidence = work / ".moru" / "runs" / run_id / "preflight.json"
+                evidence.parent.mkdir()
+                evidence.write_text("{}")
+                registry = work / ".moru/run-registry.json"
+                registry.write_text(json.dumps({"schema_version": 1, "runs": [{
+                    "run_id": run_id, "state": "blocked",
+                    "hq_run_id": "hqrun-other" if case == "foreign" else "hqrun-9",
+                    "request_fingerprint": "a" * 64,
+                    "evidence_key": evidence_binding_key(work, evidence),
+                    "evidence_name": evidence.name,
+                    "owner": {"pid": os.getpid() if case == "live" else 99999999, "start_token": ""},
+                }]}))
+                continuation = packet(work=packet_work(changed_scope=[], remaining_work=[]))
+                continuation["checkpoint"].update(initial_head=initial_head,
+                                                   mutation_count=int(case == "recorded_change"))
+                write_continuation_packet(work, continuation)
+
+                with redirect_stderr(io.StringIO()):
+                    result = sub.retire_finished_checkout(self.project, "hqrun-9")
+                if case == "empty":
+                    self.assertTrue(result["worktreeRemoved"], result)
+                    self.assertFalse(work.exists())
+                    self.assertEqual("", self.git(self.project, "branch", "--list", branch))
+                    archive = next((self.project / ".moru/cleanup-archives").iterdir())
+                    saved = json.loads((archive / "run-registry.json").read_text())["runs"][0]
+                    self.assertEqual("cancelled", saved["state"])
+                    self.assertEqual("abandoned_without_completion", saved["cancellation"]["reason"])
+                    self.assertTrue((archive / "runs" / run_id / "cancel.json").is_file())
+                    self.assertEqual("already removed", sub.retire_finished_checkout(self.project, "hqrun-9")["kept"])
+                else:
+                    self.assertFalse(result["worktreeRemoved"], result)
+                    self.assertTrue(self.git(self.project, "branch", "--list", branch))
+                    self.assertEqual("blocked", json.loads(registry.read_text())["runs"][0]["state"])
+
     def test_land_after_automatic_retirement_is_a_noop(self):
         work = self.retire_setup(branch="tester/feat/hq-subreq-9")
         result = sub.retire_finished_checkout(self.project, "hqrun-9")
