@@ -77,12 +77,50 @@ def integration_evidence(root: Path, tip: str, base: str | None) -> str | None:
     return None
 
 
+def protected_branch(root: Path, branch: str, base: str | None) -> bool:
+    """Keep the integration branch and project-declared long-lived refs."""
+    from claude_worktree_gate import worktree_policy
+
+    protected = set((worktree_policy(root) or {}).get("protected_branches", []))
+    return (branch in protected | {"main", "master", "trunk"} or
+            base in {f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"})
+
+
+def local_release_is_integrated(root: Path, branch: str, tip: str) -> bool:
+    """Check live remote heads and require ancestry for a local-only release."""
+    ref = f"refs/heads/{branch}"
+    if not tip or _read_git(root, "check-ref-format", ref) is None:
+        return False
+    remotes = _read_git(root, "remote")
+    if not remotes or "origin" not in remotes.splitlines():
+        return False
+    default_tip = None
+    for remote in remotes.splitlines():
+        output = _read_git(root, "ls-remote", "--symref", "--", remote, "HEAD", ref)
+        if output is None:
+            return False
+        rows = [line.split("\t", 1) for line in output.splitlines()]
+        if any(name == ref for _, name in rows):
+            return False
+        if remote == "origin":
+            heads = [value for value, name in rows if name == "HEAD"]
+            default = next((value.removeprefix("ref: ") for value in heads
+                            if value.startswith("ref: refs/heads/")), None)
+            if not default or protected_branch(root, branch, default):
+                return False
+            default_tip = next((value for value in heads
+                                if re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", value)), None)
+    return is_ancestor(root, tip, default_tip)
+
+
 def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
                        run_id: str = '', session: dict | None = None,
                        run_cwd: Path | None = None, branch_delete: bool = False) -> bool:
     """Require integration evidence or a bound named discard."""
-    if branch and branch in {'main', 'master', 'trunk', base.removeprefix('refs/remotes/origin/').removeprefix('refs/heads/')}:
+    if branch and protected_branch(root, branch, base):
         return False
+    if branch.startswith("release/"):
+        return local_release_is_integrated(root, branch, tip)
     if integration_evidence(root, tip, base):
         return True
     if (not _read_git(root, 'rev-parse', '--verify', tip + '^{commit}')

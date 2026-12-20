@@ -102,8 +102,21 @@ approval about one subset does not narrow the rest of an existing request.
 
 ### Protected Branches
 
-Never delete the integration branch, `main`/`master`/`trunk`, or `release/*`
-branches, even when fully merged.
+Preserve the integration branch, `main`/`master`/`trunk`, and repo-declared
+protected branches. A `release/*` branch present on any configured remote is
+protected, including its local copy.
+
+A local-only `release/*` branch is eligible for normal cleanup if a settled HQ
+sub-run record binds that exact branch to its checkout, or the owner directly
+requests deletion of that named branch. Check live remotes for the same branch
+name and prove the exact local tip is an ancestor of the live origin default.
+An unavailable remote, unresolved proof, dirty or active checkout, or moved tip
+blocks removal. Remove the checked worktree normally and use `git branch -d`.
+This exception applies only to the local branch and its linked worktree. Tags
+and remote refs are outside its scope.
+
+New HQ worktrees use owner-qualified task branch names outside the reserved
+`release/*` and integration branch names. HQ preflight refuses reserved names.
 
 ### Merge Judgment
 

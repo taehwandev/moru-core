@@ -866,6 +866,28 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse(sub.land_run(self.project, "hqrun-9")["worktreeRemoved"])
         self.assertTrue(work.exists())
 
+    def test_retire_registered_local_only_release_after_origin_integration(self):
+        branch = "release/temporary"
+        work = self.retire_setup(branch=branch)
+        from agent_sub_run_preflight import _verify_target_and_workdir
+
+        with self.assertRaisesRegex(ValueError, "reserved branch names"):
+            _verify_target_and_workdir(self.project, work, "worktree", "subreq-9")
+        record_path = self.hq / "sub-requests" / "subreq-9.processed.json"
+        record = json.loads(record_path.read_text())
+        origin = self.project.parent / "origin.git"
+        self.git(self.project, "clone", "-q", "--bare", ".", str(origin))
+        self.git(self.project, "remote", "add", "origin", str(origin))
+        self.git(self.project, "fetch", "origin")
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        record_path.write_text(json.dumps({**record, "reqId": "subreq-9"}))
+        self.git(self.project, "push", "origin", branch)
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.git(self.project, "push", "origin", ":" + branch)
+        self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(work.exists())
+        self.assertFalse(self.git(self.project, "branch", "--list", branch))
+
     def test_retire_never_touches_a_branch_that_is_not_the_requests_own(self):
         work = self.retire_setup(branch="taehwandev/fix/moru-codex-dispatch")
         self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])

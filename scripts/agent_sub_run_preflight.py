@@ -1,7 +1,7 @@
 """Prepare a session-bound Moru Core run for an HQ sub run before the worker starts.
 
 Owner: pre-start session-bound Moru preflight helper for HQ sub runs.
-Allowed imports: Python standard library only.
+Allowed imports: Python standard library and read-only checkout policy.
 Forbidden imports: claude_pretool_*, finish/gate validators, provider runtimes.
 Callers/tests: scripts/agent_sub_run.py, Moru Control sub-run launcher;
 tests/test_agent_sub_run_preflight.py.
@@ -98,6 +98,16 @@ def _verify_target_and_workdir(
             raise ValueError(f"work_dir ({resolved_work}) disagrees with target worktree ({worktrees_root / f'hq-{req_id}'})")
         if not req_id and resolved_work.parent != worktrees_root:
             raise ValueError(f"work_dir ({resolved_work}) is not a worktree under target ({worktrees_root})")
+        branch = subprocess.run(
+            ["git", "-C", str(resolved_work), "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+        )
+        name = branch.stdout.strip()
+        from agent_checkout_judgment import default_integration_ref, protected_branch
+
+        if name.startswith("release/") or (name and protected_branch(
+                resolved_target, name, default_integration_ref(resolved_target))):
+            raise ValueError("HQ worktrees require a task branch outside reserved branch names")
     elif resolved_work != resolved_target:
         raise ValueError(f"work_dir ({resolved_work}) disagrees with target_repo ({resolved_target})")
     return resolved_target, resolved_work

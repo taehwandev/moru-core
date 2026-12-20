@@ -600,7 +600,10 @@ def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, 
     owner = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
     suffix = f"hq-{re.escape(request)}"
     ticket_key = None
-    if branch != f"hq/{request}" and not re.fullmatch(rf"{owner}/feat/{suffix}", branch):
+    if branch.startswith("release/"):
+        if record.get("reqId") != request or record.get("branch") != branch:
+            return False
+    elif branch != f"hq/{request}" and not re.fullmatch(rf"{owner}/feat/{suffix}", branch):
         ticket = re.fullmatch(rf"{owner}/feat/([A-Za-z0-9][A-Za-z0-9_-]{{0,63}})-{suffix}", branch)
         if not ticket or record.get("reqId") != request:
             return False
@@ -640,8 +643,11 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         from agent_checkout_retirement import inspect_checkout
     except ImportError:
         return False
-    from agent_checkout_judgment import default_integration_ref, integration_evidence
-    if (not integration_evidence(root, base, default_integration_ref(root))
+    from agent_checkout_judgment import default_integration_ref, integration_evidence, local_release_is_integrated
+    ref = default_integration_ref(root)
+    release = branch.startswith("release/")
+    if (not integration_evidence(root, base, ref)
+            or (release and not local_release_is_integrated(root, branch, base))
             or _git(work, "rev-parse", "HEAD").decode().strip() != base
             or checkout_removal_hazard(work, count_changes=False)):
         return False
@@ -660,7 +666,8 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
     ref = default_integration_ref(root)
     branch_ref = "refs/heads/" + branch
     evidence = integration_evidence(root, base, ref)
-    if not evidence or _git(root, "rev-parse", "--verify", branch_ref).decode().strip() != base:
+    if (not evidence or _git(root, "rev-parse", "--verify", branch_ref).decode().strip() != base
+            or (release and not local_release_is_integrated(root, branch, base))):
         return False
     if evidence != "ancestry":
         if inspect_checkout(root, work, branch, _git) != "remaining":
@@ -705,7 +712,7 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
         if branch and retirement.get("worktreeRemoved") and inspect_checkout(target_root, work_dir, branch, _git) == "absent":
             return {"runId": run_id, "landed": False, "files": [], "worktreeRemoved": True}
     if (work_dir is None or work_dir.parent != worktrees or not work_dir.is_dir()
-            or not _hq_checkout_matches(target_root, work_dir, branch, record)):
+            or branch.startswith("release/") or not _hq_checkout_matches(target_root, work_dir, branch, record)):
         raise ValueError(f"run {run_id} has no worktree to land (a readonly or shared run edits nothing apart)")
     base = _git(target_root, "merge-base", "HEAD", branch).decode().strip()
     paths = _git(work_dir, "ls-files", "-z", "--modified", "--others", "--exclude-standard",
@@ -907,7 +914,10 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
                     attempts[attempt_id] = attempt["state"]
             settle_checkout_runs(work_dir, attempts)
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
-        from agent_checkout_judgment import default_integration_ref, integration_evidence
+        from agent_checkout_judgment import default_integration_ref, integration_evidence, local_release_is_integrated
+        release = branch.startswith("release/")
+        if release and not local_release_is_integrated(target_root, branch, head):
+            return kept("release branch is remote-backed or lacks verified integration")
         if not integration_evidence(target_root, head, default_integration_ref(target_root)):
             return kept(UNMERGED_CHECKOUT)
         from agent_repository_checkouts import checkout_removal_hazard
@@ -915,7 +925,8 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         if reason and not inspect_only:
             if not _abandon_empty_checkout_runs(work_dir, branch, head, chain):
                 return kept(reason)
-        if status.get("state") in ("stopped", "superseded") and _checkout_leftovers(work_dir):
+        if (not release and status.get("state") in ("stopped", "superseded")
+                and _checkout_leftovers(work_dir)):
             removed, details = _retire_replaced_draft(
                 project, target_root, work_dir, branch, head, record, status, replacement_commit,
                 inspect_only=inspect_only)

@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 
 from agent_repository_checkouts import checkout_removal_hazard
-from agent_checkout_judgment import default_integration_ref, retirement_allowed, verified_named_checkout
+from agent_checkout_judgment import default_integration_ref, protected_branch, retirement_allowed, verified_named_checkout
 from claude_bash_git import git_subcommand
 from claude_scratch_checkout import throwaway_checkout
 
@@ -93,12 +93,15 @@ def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None, 
     main = Path(common).parent
     base = default_integration_ref(main)
     for branch in _operands(arguments):
-        if (branch in {"main", "master", "trunk"} or branch.startswith("release/")
-                or base and base in ("refs/heads/" + branch, "refs/remotes/origin/" + branch)):
+        if protected_branch(main, branch, base):
             return f"Branch {branch} is protected from deletion."
-        if not forced:
+        release = branch.startswith("release/")
+        if not forced and not release:
             continue
         tip = _git_output(main, ["rev-parse", "--verify", "refs/heads/" + branch])
+        if release and (forced or not tip or not base or not retirement_allowed(main, tip, base, branch=branch)):
+            return f"Branch {branch} requires non-forced deletion and verified local-only integration."
+
         if tip and (not base or not retirement_allowed(
                 main, tip, base, branch=branch, session=session, run_cwd=run_cwd,
                 branch_delete=True)):

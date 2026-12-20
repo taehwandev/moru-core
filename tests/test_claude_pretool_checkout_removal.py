@@ -100,6 +100,35 @@ class _Repository(unittest.TestCase):
         ]
 
 
+class ReleaseBranchCleanupTests(_Repository):
+    def test_named_local_release_requires_published_ancestry_and_preserves_tag(self):
+        origin = self.base / "origin"
+        _git(self.main, "clone", "-q", "--bare", ".", str(origin))
+        _git(self.main, "remote", "add", "origin", str(origin))
+        _git(self.main, "fetch", "origin")
+        branch = "release/temporary"
+        _git(self.main, "branch", branch)
+        _git(self.main, "tag", branch)
+        tag = _git(self.main, "rev-parse", f"refs/tags/{branch}")
+
+        def denial(name, flag="-d"):
+            return checkout_removal_denial(["git", "branch", flag, "--", name], self.main)
+
+        self.assertTrue(denial("main"))
+        self.assertTrue(denial(branch, "-D"))
+        _git(self.main, "push", "origin", f"refs/heads/{branch}")
+        self.assertTrue(denial(branch))
+        _git(self.main, "push", "origin", f":refs/heads/{branch}")
+        _git(self.main, "commit", "--allow-empty", "-qm", "local only")
+        _git(self.main, "branch", "-f", branch, "HEAD")
+        self.assertTrue(denial(branch))
+        _git(self.main, "push", "origin", "main")
+        self.assertEqual("", denial(branch))
+        _git(self.main, "branch", "-d", "--", branch)
+        self.assertEqual(tag, _git(self.main, "rev-parse", f"refs/tags/{branch}"))
+        self.assertTrue(denial(branch), "tag alone must not satisfy branch lookup")
+
+
 class DirtyCheckoutIsKeptTests(_Repository):
     def test_modified_and_untracked_files_refuse_every_removal_form(self) -> None:
         (self.task / "module.py").write_text("value = 2\n", encoding="utf-8")

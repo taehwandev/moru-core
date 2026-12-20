@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from agent_checkout_judgment import _read_git, is_ancestor
+from agent_checkout_judgment import _read_git, is_ancestor, local_release_is_integrated
 from agent_checkout_retirement import inspect_checkout
 from claude_worktree_gate import worktree_policy
 
@@ -84,13 +84,16 @@ def retire_published_checkout(root, project, branch, proof, tracking, refresh):
         raise ValueError("use the bound repository from outside the published checkout")
     ref = f"refs/heads/{branch}"
     protected = set((worktree_policy(project) or {}).get("protected_branches", []))
-    if (ref == proof["ref"] or branch in protected | {"main", "master", "trunk"}
-            or branch.startswith("release/")):
+    if ref == proof["ref"] or branch in protected | {"main", "master", "trunk"}:
         raise ValueError("protected source branch")
     tip, pushed = proof["source_tip"], proof["published_tip"]
+    release = branch.startswith("release/")
+    if release and not local_release_is_integrated(root, branch, tip):
+        raise ValueError("release branch is remote-backed or lacks verified integration")
     mode = publication_proof(root, tip, pushed, proof["previous_tip"])
     current = refresh()
-    if not mode or mode != proof["method"] or not is_ancestor(root, pushed, current):
+    if (not mode or mode != proof["method"] or (release and mode != "ancestry")
+            or not is_ancestor(root, pushed, current)):
         raise ValueError("published equivalence could not be reverified")
     _clean(root, project, branch, tip)
     if mode == "ancestry":
@@ -111,6 +114,8 @@ def retire_published_checkout(root, project, branch, proof, tracking, refresh):
         raise
     if _read_git(root, "rev-parse", "--verify", ref) != tip:
         raise ValueError("source branch moved during cleanup")
+    if release and not local_release_is_integrated(root, branch, tip):
+        raise ValueError("release branch retirement judgment changed")
     if mode == "ancestry":
         _git(root, "-c", f"branch.{branch}.remote=.", "-c", f"branch.{branch}.merge={tracking}",
              "branch", "-d", "--", branch)
