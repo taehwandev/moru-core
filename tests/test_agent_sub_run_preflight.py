@@ -229,6 +229,7 @@ class SubRunPreflightTests(unittest.TestCase):
         )
 
     def test_prepare_sub_run_preflight_binds_session_target_and_strips_inherited_env(self):
+        brief = "Add unit test coverage for target preflight.\nKeep this within the target checkout."
         poisoned_env = dict(os.environ)
         poisoned_env.update({
             "MORU_SESSION_ID": "inherited-parent-session",
@@ -243,7 +244,7 @@ class SubRunPreflightTests(unittest.TestCase):
             work_dir=self.work_dir,
             rules=ROOT,
             runtime="claude",
-            prompt="Add unit test coverage for target preflight.",
+            prompt=brief,
             isolation="worktree",
             req_id=self.req_id,
             hq_run_id="hqrun-bind-1",
@@ -261,6 +262,7 @@ class SubRunPreflightTests(unittest.TestCase):
         self.assertIn(handoff["coreRunId"], handoff["prompt"])
 
         payload = json.loads(evidence.read_text(encoding="utf-8"))
+        self.assertEqual(brief, payload["request_intake"]["request"])
         self.assertEqual("sub-sess-exact-1", payload["runtime_session"]["session_id"])
         self.assertEqual("claude", payload["runtime_session"]["runtime"])
         self.assertEqual(str(self.work_dir), str(Path(payload["project"]).resolve()))

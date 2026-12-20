@@ -4,8 +4,8 @@ Owner: which checkouts a shell command removes outright -- `git worktree
 remove` (forced or not) and a recursive `rm` of a checkout or of the folder
 holding checkouts -- the refusal when one of them still holds work, and exact
 admission of a clean, settled linked worktree already merged into main.
-Allowed imports: the standard library, claude_bash_git, claude_scratch_checkout
-and agent_repository_checkouts.
+Allowed imports: the standard library, claude_bash_git, claude_scratch_checkout,
+agent_repository_checkouts and agent_checkout_judgment.
 Forbidden imports: claude_pretool_gate and any run-evidence or policy reader.
 Callers/tests: claude_pretool_gate._decide; tests/test_claude_pretool_checkout_removal.py.
 Verification: that test module and tests/test_safe_ref_cleanup.py.
@@ -35,15 +35,17 @@ _SEPARATORS = frozenset({";", "&", "&&", "|", "||"})
 _MAX_CHILDREN = 256
 
 
-def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | None = None) -> str:
+def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | None = None,
+                           run_cwd: Path | None = None) -> str:
     """The refusal for this command, or "" when it removes no checkout at risk."""
 
     here = cwd
+    run_cwd = cwd if run_cwd is None else run_cwd
     for segment in _segments(tokens):
         if segment[0] == "cd" and len(segment) == 2:
             here = _absolute(segment[1], here)
             continue
-        if reason := _branch_discard_denial(segment, here, session):
+        if reason := _branch_discard_denial(segment, here, session, run_cwd):
             return reason
         for target in _removed_paths(segment, here):
             for checkout in _checkouts_at(target):
@@ -61,7 +63,7 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
                     )
                 if (Path(segment[0]).name == "git"
                         and not throwaway_checkout(checkout)
-                        and _merged_into_main(checkout, session=session) is not True):
+                        and _merged_into_main(checkout, session=session, run_cwd=run_cwd) is not True):
                     return (
                         f"This command deletes the checkout {checkout}, but its HEAD is "
                         "not merged into the default integration branch. Merge its "
@@ -70,7 +72,7 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
     return ""
 
 
-def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None) -> str:
+def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None, run_cwd: Path) -> str:
     if Path(segment[0]).name != "git":
         return ""
     subcommand, arguments = git_subcommand(segment)
@@ -89,13 +91,15 @@ def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None) 
     base = default_integration_ref(main)
     for branch in _operands(arguments):
         tip = _git_output(main, ["rev-parse", "--verify", "refs/heads/" + branch])
-        if tip and (not base or not retirement_allowed(main, tip, base, branch=branch, session=session)):
+        if tip and (not base or not retirement_allowed(
+                main, tip, base, branch=branch, session=session, run_cwd=run_cwd)):
             return f"Branch {branch} has unmerged work and no current named destructive approval."
     return ""
 
 
-def merged_worktree_removal(tokens: list[str], cwd: Path, *, session: dict | None = None) -> bool:
-    """Admit only an exact removal of a clean, settled, merged linked checkout.
+def merged_worktree_removal(tokens: list[str], cwd: Path, *, session: dict | None = None,
+                            run_cwd: Path | None = None) -> bool:
+    """Admit exact removal of a clean, settled, merged or approved linked checkout.
 
     `--force` alone proves nothing. Resolve the actual repository, require its
     main checkout as the command target, and fail closed on unavailable reads.
@@ -131,7 +135,8 @@ def merged_worktree_removal(tokens: list[str], cwd: Path, *, session: dict | Non
         return False
     status = _git_output(target, ["status", "--porcelain=v1", "--untracked-files=normal"])
     return (status == "" and not checkout_removal_hazard(target)
-            and _merged_into_main(target, session=session or {}) is True)
+            and _merged_into_main(target, session=session or {},
+                                  run_cwd=cwd if run_cwd is None else run_cwd) is True)
 
 
 def _git_output(checkout: Path, arguments: list[str]) -> str | None:
@@ -143,7 +148,7 @@ def _git_output(checkout: Path, arguments: list[str]) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def _merged_into_main(checkout: Path, *, session: dict | None = None) -> bool | None:
+def _merged_into_main(checkout: Path, *, session: dict | None, run_cwd: Path) -> bool | None:
     """Check a linked checkout against the default integration branch."""
 
     if not (checkout / ".git").is_file():
@@ -164,7 +169,7 @@ def _merged_into_main(checkout: Path, *, session: dict | None = None) -> bool | 
                               any(field.startswith(("locked", "prunable")) for field in block.split("\0"))
                               for block in listing.split("\0\0")):
         return False
-    return retirement_allowed(main, head, base, branch=branch, session=session)
+    return retirement_allowed(main, head, base, branch=branch, session=session, run_cwd=run_cwd)
 
 
 def worktree_removal_targets(tokens: list[str], cwd: Path) -> list[Path]:

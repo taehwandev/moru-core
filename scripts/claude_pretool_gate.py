@@ -289,10 +289,12 @@ except ImportError as _import_failure:  # pragma: no cover - exercised only on a
     def scratch_script_command(command: str, root: Path, cwd: Path, project_of=None) -> bool:
         return False
 
-    def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | None = None) -> str:
+    def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | None = None,
+                               run_cwd: Path | None = None) -> str:
         return ""
 
-    def merged_worktree_removal(tokens: list[str], cwd: Path, *, session: dict | None = None) -> bool:
+    def merged_worktree_removal(tokens: list[str], cwd: Path, *, session: dict | None = None,
+                                run_cwd: Path | None = None) -> bool:
         return False
 
     def worktree_removal_targets(tokens: list[str], cwd: Path) -> list[Path]:
@@ -2683,7 +2685,7 @@ def _call_scope(payload: dict, tool: str, cwd: Path) -> _CallScope:
         roots = list(dict.fromkeys(root for root in (project, cwd_root) if root is not None))
         return _CallScope(kind, tokens, True, command_cwd, effective_cwd, roots, [cwd_root] if cwd_root else [])
     kind, detail = command_effect(tokens, syntax_is_simple, bash_command_kind(tokens, syntax_is_simple, effective_cwd))
-    if syntax_is_simple and merged_worktree_removal(tokens, effective_cwd, session={
+    if syntax_is_simple and merged_worktree_removal(tokens, effective_cwd, run_cwd=cwd, session={
             "runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")}):
         kind = "bootstrap" if {"-f", "--force"}.intersection(tokens) else MERGED_WORKTREE_REMOVAL_KIND
         detail = ""
@@ -3334,7 +3336,7 @@ def _decide(payload: dict) -> int:
         # Before every approval below, governed project or not: a forced
         # removal is otherwise deferred to a permission flow that cannot see
         # uncommitted work or an open Moru run in the checkout it deletes.
-        removal = checkout_removal_denial(tokens, effective_cwd, session={
+        removal = checkout_removal_denial(tokens, effective_cwd, run_cwd=cwd, session={
             "runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")})
         if removal:
             return deny(removal, code="checkout_removal_loses_work")

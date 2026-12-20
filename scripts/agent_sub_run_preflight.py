@@ -186,10 +186,14 @@ def prepare_sub_run_preflight(
     if not _ID_RE.fullmatch(bound_session_id):
         raise ValueError("invalid session_id")
 
+    request = "".join(prompt.splitlines(keepends=True)[:3])
+    if len(request) > 400:
+        # A truncated line must not look like a complete discard directive.
+        request = request[:398] + " …"
     argv = [
         sys.executable, str(hook_script), "start",
         "--project", str(resolved_work), "--rules", str(resolved_rules), "--command", route_cmd,
-        "--request", " ".join(prompt.strip().splitlines()[:3])[:400],
+        "--request", request,
         "--intent", _safe_intent(req_id or "sub-run", intent),
         "--target-summary", (target_summary or f"{resolved_target.name} ({isolation})").strip()[:120],
         "--requested-effect", req_eff, "--runtime", moru_runtime, "--runtime-session-id", bound_session_id,

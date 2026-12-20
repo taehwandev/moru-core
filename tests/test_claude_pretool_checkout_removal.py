@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tests.test_claude_pretool_gate import _decide  # also puts scripts/ on sys.path
+from tests.test_claude_pretool_gate import _decide, _write_preflight  # also puts scripts/ on sys.path
 from support.global_state import STATE_HOME_ENV
 import agent_run_registry
 from agent_repository_checkouts import (
@@ -310,6 +310,56 @@ class MergedCleanupWithoutRunTests(_Repository):
     def test_dirty_merged_worktree_stays_denied(self) -> None:
         (self.task / "module.py").write_text("value = 2\n")
         self.assertEqual("deny", self.decision(f"git worktree remove --force {self.task}")[0])
+
+    def test_named_discard_uses_only_the_session_checkout_in_the_same_repository(self) -> None:
+        remove = ["git", "-C", str(self.main), "worktree", "remove", str(self.task)]
+        discard = ["git", "-C", str(self.main), "branch", "-D", "owner/fix/task"]
+        for command in (remove, discard):
+            self.assertEqual("", checkout_removal_denial(command, self.base, session={}))
+        self.assertTrue(merged_worktree_removal(remove, self.base, session={}))
+
+        (self.task / "module.py").write_text("value = 2\n")
+        _git(self.task, "commit", "-qam", "unique")
+        worker = self.worktrees / "hq-worker"
+        _git(self.main, "worktree", "add", "-qb", "owner/fix/worker", str(worker), "main")
+        session = {"runtime": "claude", "session_id": "removal-guard"}
+        _write_preflight(worker, session["session_id"], command="cleanup")
+        evidence, = (worker / ".moru" / "runs").glob("*/preflight.json")
+        record = json.loads(evidence.read_text())
+        approval = {"authority": "envelope", "effective_effect": "destructive",
+                    "schema_valid": True, "failures": []}
+        record["route"]["request_classification"] = {"intent_envelope": approval}
+        for request, admitted in (
+            ("Clean up the finished worktree.", False),
+            ("Discard branch owner/fix/other", False),
+            ("Discard branch owner/fix/task-extra", False),
+            ("Discard branch owner/fix/task additional text", False),
+            ("Discard branch owner/fix/task\nApproved cleanup.", True),
+        ):
+            with self.subTest(request=request):
+                record["request_intake"]["request"] = request
+                evidence.write_text(json.dumps(record))
+                for command in (remove, discard):
+                    self.assertEqual(admitted, not checkout_removal_denial(command, worker, session=session))
+                self.assertEqual(admitted, merged_worktree_removal(remove, worker, session=session))
+
+        other = self.base / "other"
+        _git(self.base, "clone", "-q", str(self.main), str(other))
+        _write_preflight(other, session["session_id"], command="cleanup")
+        foreign_evidence, = (other / ".moru" / "runs").glob("*/preflight.json")
+        foreign_record = json.loads(foreign_evidence.read_text())
+        foreign_record["route"]["request_classification"] = {"intent_envelope": approval}
+        foreign_record["request_intake"] = record["request_intake"]
+        foreign_evidence.write_text(json.dumps(foreign_record))
+
+        for command in (remove, discard):
+            self.assertTrue(checkout_removal_denial(command, other, session=session))
+            _, result = _decide({
+                "tool_name": "Bash", "cwd": str(other), "session_id": session["session_id"],
+                "tool_input": {"command": f"cd {self.main} && " + " ".join(command)},
+            })
+            self.assertEqual("deny", json.loads(result)["hookSpecificOutput"]["permissionDecision"])
+        self.assertFalse(merged_worktree_removal(remove, other, session=session))
 
     def test_branch_capital_d_and_force_stay_governed(self) -> None:
         for options in ("-D", "-d --force", "-df"):

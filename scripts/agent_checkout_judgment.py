@@ -75,7 +75,8 @@ def integration_evidence(root: Path, tip: str, base: str | None) -> str | None:
 
 
 def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
-                       run_id: str = '', session: dict | None = None) -> bool:
+                       run_id: str = '', session: dict | None = None,
+                       run_cwd: Path | None = None) -> bool:
     """Require integration evidence or a bound named discard."""
     if integration_evidence(root, tip, base):
         return True
@@ -90,7 +91,19 @@ def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
         identity = session if session is not None else runtime_session()
         if not identity.get('session_id'):
             return False
-        path = resolve_runtime_evidence(root, identity, ACTIVE_RUN_STATES)
+        project = root
+        if run_cwd is not None:
+            # The command can target the primary checkout with git -C. The
+            # approval still belongs to the session's own linked checkout.
+            common_args = ('rev-parse', '--path-format=absolute', '--git-common-dir')
+            common = _read_git(root, *common_args)
+            if not common or _read_git(run_cwd, *common_args) != common:
+                return False
+            top = _read_git(run_cwd, 'rev-parse', '--show-toplevel')
+            if not top:
+                return False
+            project = Path(top)
+        path = resolve_runtime_evidence(project, identity, ACTIVE_RUN_STATES)
         if path is None:
             return False
         record = json.loads(path.read_text(encoding='utf-8'))
