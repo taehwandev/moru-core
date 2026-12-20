@@ -335,6 +335,7 @@ class MergedCleanupWithoutRunTests(_Repository):
             ("Discard branch owner/fix/task-extra", False),
             ("Discard branch owner/fix/task additional text", False),
             ("Discard branch owner/fix/task\nApproved cleanup.", True),
+            ("owner/fix/task\n모두 정리해 좀 제발 -- 하라고 몇번을 말하는거야", True),
         ):
             with self.subTest(request=request):
                 record["request_intake"]["request"] = request
@@ -410,6 +411,28 @@ class MergedCleanupWithoutRunTests(_Repository):
              "other-session", "cleanup", False),
             ("different route", self.main, branch, f"Discard branch {branch}",
              "removal-guard", "feature", False),
+            ("exact list cleanup", self.main, branch,
+             f"{branch}\nrescue/other\n모두 정리해 좀 제발 -- 하라고 몇번을 말하는거야",
+             "removal-guard", "cleanup", True),
+            ("list without intent", self.main, branch, f"{branch}\nInspect the list.",
+             "removal-guard", "cleanup", False),
+            ("partial list name", self.main, branch, f"{branch}-extra\nDelete them.",
+             "removal-guard", "cleanup", False),
+            ("prefix list name", self.main, branch + "-extra", f"{branch}\nDelete them.",
+             "removal-guard", "cleanup", False),
+            ("inline list name", self.main, branch, f"Branch {branch} is listed.\nDelete them.",
+             "removal-guard", "cleanup", False),
+            ("negated deletion", self.main, branch, f"{branch}\nDo not delete these branches.",
+             "removal-guard", "cleanup", False),
+            ("foreign repository list", other, branch, f"{branch}\n버려줘",
+             "removal-guard", "cleanup", False),
+            ("different session list", self.main, branch, f"{branch}\n삭제해줘",
+             "other-session", "cleanup", False),
+            ("different route list", self.main, branch, f"{branch}\nDiscard them.",
+             "removal-guard", "feature", False),
+            *(("affirmative list", self.main, branch, f"{branch}\n{directive}",
+               "removal-guard", "cleanup", True)
+              for directive in ("버려줘", "지워주세요", "모두 삭제", "Discard them.", "Please delete these branches.")),
         ):
             with self.subTest(label=label):
                 record["request_intake"]["request"] = request

@@ -7,8 +7,20 @@ Callers: checkout removal, HQ retirement, delivery cleanup. Tests: checkout remo
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
+
+
+_LIST_DISCARD_DIRECTIVE = re.compile(
+    r'(?:please\s+)?(?:discard|delete)(?:\s+(?:all|them|all of them|'
+    r'(?:all\s+)?(?:these|the|listed)\s+branches))?[.!]*'
+    r'|(?:(?:모두|전부|다|브랜치(?:를)?|목록의)\s+)*'
+    r'(?:(?:정리|삭제)(?:\s*(?:해(?:\s*줘|주세요)?|부탁(?:합니다)?|하기))?'
+    r'|(?:버려|지워)(?:\s*(?:줘|주세요))?)'
+    r'(?:\s+좀)?(?:\s+제발)?[.!]*(?:\s+--\s+.*)?',
+    re.IGNORECASE,
+)
 
 
 def _read_git(root: Path, *args: str) -> str | None:
@@ -113,7 +125,8 @@ def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
         if path is None:
             return False
         record = json.loads(path.read_text(encoding='utf-8'))
-        if target_cleanup and record['route'].get('command') != 'cleanup':
+        cleanup = record['route'].get('command') == 'cleanup'
+        if target_cleanup and not cleanup:
             return False
         classification = record['route']['request_classification']['intent_envelope']
         if (classification.get('authority') != 'envelope'
@@ -121,10 +134,13 @@ def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
                 or classification.get('schema_valid') is not True
                 or classification.get('failures') != []):
             return False
-        # Explicit, whole-line directives in the approved request avoid substring
-        # matches, negated instructions, and incidental mentions of another ref.
         lines = set(record['request_intake']['request'].splitlines())
-        return bool((branch and f'Discard branch {branch}' in lines)
-                    or (run_id and f'Discard run {run_id}' in lines))
+        if ((branch and f'Discard branch {branch}' in lines)
+                or (run_id and f'Discard run {run_id}' in lines)):
+            return True
+        # A list needs a separate affirmative directive in the same request.
+        return bool(cleanup and branch and not run_id and branch in lines
+                    and any(_LIST_DISCARD_DIRECTIVE.fullmatch(line.strip())
+                            for line in lines - {branch}))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
