@@ -1315,6 +1315,10 @@ def _declared_read_indices(tokens: list[str], offset: int, cwd: Path | None = No
         # HQ owners run Moru's lead CLI by its path in the shared checkout; running it reads that script. Its writes
         # go to `--project` (the lead inbox, sub-run records), which stays judged as a write target.
         return [offset, offset + 1]
+    if _is_cleanup_script_invocation(tokens, cwd):
+        # Executing the installed script reads it. Its checkout and evidence
+        # operands, as well as any shell redirections, remain governed.
+        return [offset, offset + 1]
     if _is_moru_control_cli(tokens):
         # Running moru-control reads its own CLI script in the moru-control checkout rather than writing to it.
         return [offset, offset + 1]
@@ -1561,6 +1565,17 @@ def _launcher_hook_tokens(tokens: list[str]) -> list[str]:
     if script != Path(__file__).resolve().with_name("agent-hook.py"):
         return []
     return [tokens[0], *tokens[2:]]
+
+
+def _is_cleanup_script_invocation(tokens: list[str], cwd: Path | None) -> bool:
+    """Identify a cleanup script at the trusted Moru root."""
+    if len(tokens) < 2 or not _python_interpreter(tokens[0]):
+        return False
+    script = Path(tokens[1]).expanduser()
+    if not script.is_absolute():
+        script = (cwd or Path.cwd()) / script
+    name = script.name
+    return name in {"agent_retire_delivery.py", "agent_exhaustive_record.py"} and _is_trusted_moru_script(script, name)
 
 
 def _is_installer_without_writes(tokens: list[str]) -> bool:

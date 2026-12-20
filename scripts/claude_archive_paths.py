@@ -43,6 +43,11 @@ def _tar_create(tokens: list[str]) -> tuple[frozenset[int], int] | None:
         token = tokens[index]
         if options and token == "--":
             options = False
+        elif options and token == "--exclude":
+            index += 1
+            if index >= len(tokens) or not tokens[index] or tokens[index].startswith("-"):
+                return None
+            reads.add(index)
         elif options and token == "-C":
             index += 1
             if index >= len(tokens) or not tokens[index] or tokens[index].startswith("-"):
