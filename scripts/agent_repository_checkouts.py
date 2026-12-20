@@ -31,6 +31,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from agent_checkout_judgment import default_integration_ref, is_ancestor
 from support.global_state import project_state_dir_target
 from support.path_inventory import ordered_paths
 
@@ -43,7 +44,6 @@ SETTLED_RUN_STATES = frozenset({"completed", "cancelled"})
 # Unsettled states no agent is still working in: a stop, refusal or crash left
 # them behind. Only these give way, and only for a clean, merged checkout.
 STALE_RUN_STATES = frozenset({"interrupted", "blocked", "failed"})
-_INTEGRATION_REFS = ("origin/HEAD", "origin/main", "origin/master")
 _REAL_SUBPROCESS_RUN = subprocess.run
 _GIT_ENV_OVERRIDES = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE")
 
@@ -266,12 +266,8 @@ def _stale_run_on_merged_clean_checkout(checkout: Path, states: list[str]) -> bo
     status = git("status", "--porcelain=v1", "--untracked-files=normal")
     if status is None or status.returncode != 0 or status.stdout.strip():
         return False
-    for ref in _INTEGRATION_REFS:
-        known = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
-        if known is not None and known.returncode == 0:
-            merged = git("merge-base", "--is-ancestor", "HEAD", ref)
-            return merged is not None and merged.returncode == 0
-    return False
+    ref = default_integration_ref(checkout)
+    return bool(ref and ref.startswith("refs/remotes/origin/") and is_ancestor(checkout, "HEAD", ref))
 
 
 def _resolved(path: Path) -> Path | None:

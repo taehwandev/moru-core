@@ -503,7 +503,7 @@ class SubRunTests(unittest.TestCase):
         original, attempts = sub._git, []
 
         def refuse_once(root, *args, **kw):
-            if args[:2] == ("branch", "-d"):
+            if args[-3:-1] == ("branch", "-d"):
                 attempts.append(args)
                 if len(attempts) == 1:
                     raise RuntimeError("branch busy")
@@ -531,7 +531,7 @@ class SubRunTests(unittest.TestCase):
         original = sub._git
 
         def refuse_delete(root, *args, **kw):
-            if args[:2] == ("branch", "-d"):
+            if args[-3:-1] == ("branch", "-d"):
                 raise RuntimeError("branch busy")
             return original(root, *args, **kw)
 
@@ -702,7 +702,7 @@ class SubRunTests(unittest.TestCase):
         self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
         self.assertFalse(work.exists())
 
-    def test_retire_removes_patch_equivalent_worktree(self):
+    def test_retire_preserves_patch_equivalent_worktree(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(branch=branch)
         (work / "hello.sh").write_text("echo hi\n")
@@ -710,9 +710,38 @@ class SubRunTests(unittest.TestCase):
         self.git(work, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qm", "worker")
         self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "--allow-empty", "-qm", "advance")
         self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "cherry-pick", branch)
-        self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        self.assertTrue(work.exists())
+
+    def test_retire_uses_origin_default_with_diverged_local_main(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(branch=branch)
+        self.git(self.project, "remote", "add", "origin", str(self.project))
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t",
+                 "commit", "--allow-empty", "-qm", "published task")
+        self.git(self.project, "update-ref", "refs/remotes/origin/main", branch)
+        self.git(self.project, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t",
+                 "commit", "--allow-empty", "-qm", "unpublished main")
+        (work / "scratch.txt").write_text("keep\n")
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
+        (work / "scratch.txt").unlink()
+        result = sub.retire_finished_checkout(self.project, "hqrun-9")
+        self.assertTrue(result["worktreeRemoved"], result)
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", branch))
+
+    def test_retire_preserves_commits_only_on_local_main(self):
+        branch = "tester/feat/hq-subreq-9"
+        work = self.retire_setup(branch=branch)
+        self.git(self.project, "remote", "add", "origin", str(self.project))
+        self.git(self.project, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git(work, "-c", "user.email=t@e", "-c", "user.name=t",
+                 "commit", "--allow-empty", "-qm", "unpublished task")
+        self.git(self.project, "merge", "--ff-only", branch)
+        result = sub.retire_finished_checkout(self.project, "hqrun-9")
+        self.assertFalse(result["worktreeRemoved"], result)
+        self.assertTrue(work.exists())
 
     def test_retire_keeps_dirty_unmerged_running_and_locked_checkouts(self):
         branch = "tester/feat/hq-subreq-9"

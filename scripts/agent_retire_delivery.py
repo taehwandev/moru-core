@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 
 from agent_checkout_retirement import inspect_checkout
-from agent_checkout_judgment import retirement_allowed
+from agent_checkout_judgment import is_ancestor, retirement_allowed
 from agent_repository_checkouts import checkout_removal_hazard
 
 # Local delivery follows the branch-strategy work units. Keep the narrower
@@ -132,11 +132,12 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         _git(root, "merge", "--ff-only", tip)
         if _git(root, "rev-parse", "HEAD").decode().strip() != tip or _git(root, "status", "--porcelain"):
             raise ValueError("integration did not finish cleanly at the reviewed tip")
-    if not retirement_allowed(root, tip, base, branch=branch):
+    explicit_local = local_only or integrate
+    if explicit_local and not retirement_allowed(root, tip, base, branch=branch):
         raise ValueError("branch is not integrated or explicitly approved for discard")
-    if not local_only and not integrate:
+    if not explicit_local:
         remote = _remote(root, url, ref, base)
-        if not retirement_allowed(root, tip, remote[base], branch=branch):
+        if not is_ancestor(root, tip, remote[base]):
             raise ValueError("branch is not integrated into the published base")
         if ref in remote and remote[ref] != tip:
             raise ValueError("remote branch moved")
@@ -151,7 +152,11 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         _git(root, "worktree", "remove", str(work))
         if _git(root, "rev-parse", "--verify", ref).decode().strip() != tip:
             raise ValueError("branch moved")
-        if not retirement_allowed(root, tip, base, branch=branch):
+        if explicit_local:
+            merged = retirement_allowed(root, tip, base, branch=branch)
+        else:
+            merged = is_ancestor(root, tip, _remote(root, url, ref, base)[base])
+        if not merged:
             raise ValueError("retirement judgment changed")
         _git(root, "update-ref", "-d", ref, tip)
     if inspect_checkout(root, work, branch, _git) != "absent":

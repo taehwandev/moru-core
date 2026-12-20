@@ -87,11 +87,16 @@ Use the cheapest authoritative evidence and stop once it decides the branch:
    do not run content-equivalence heuristics trying to turn it into a deletion.
 3. Without an authoritative PR record, fall back to
    `git merge-base --is-ancestor <branch> origin/<integration>` against the
-   remote integration branch. Use the shared `agent_checkout_judgment.retirement_allowed`
-   judgment for ancestry and complete `git cherry` patch equivalence (merge commits
-   require ancestry). A current destructive-approved run may name an exact discard
-   with a whole request line `Discard branch <branch>` or `Discard run <run-id>`.
-   Preserve active, locked and dirty checkouts. Do not rely on `git branch -d`.
+   remote default branch. The shared `agent_checkout_judgment.default_integration_ref`
+   resolves `origin/HEAD`, or the published `main`, `master`, or `trunk` when the
+   symbolic ref is absent. Use the local default only when the repository has
+   no remotes. A configured origin with no known default tip blocks cleanup.
+   Automatic retirement requires ancestry. Preserve active, locked and dirty
+   checkouts and verify ancestry before running `git branch -d`. If Git
+   would judge against a different upstream, use a command-scoped override
+   with `git -c branch.<branch>.remote=. -c branch.<branch>.merge=<full-integration-ref> branch -d <branch>`.
+   Verify the exact branch tip and its ancestor relationship immediately before
+   deletion.
 4. When the user requests investigation of locally integrated work without a PR,
    inspect all branch-only commits with patch equivalence and compare candidate
    integration commits and paths when patches differ. Treat matches as evidence
@@ -116,7 +121,7 @@ unchanged; after interruption, refresh preconditions once.
    `git worktree remove <path>` before deleting the branch (keep unpushed
    finished task worktrees until push unless the immediate local cleanup
    exception above applies). Use a generous timeout for large build
-   dirs; if interrupted, re-confirm merge state before `git worktree remove --force <path>`.
+   dirs. After an interruption, re-confirm merge state before retrying normal removal.
 4. Re-fetch only if slow worktree removal occurred after classification.
 5. Remote deletion (explicit request only): show the classification table, then
    batch the approved deletes into one push bound with
@@ -133,7 +138,7 @@ locally, or re-push the recorded SHA remotely).
 - Do not delete unowned branches. Use the remote integration branch unless
   the task explicitly requests immediate local cleanup as described above.
 - Do not replace an authoritative non-merged PR result with content heuristics.
-- Do not use `git worktree remove --force` before re-confirming the branch is merged.
+- Use plain `git worktree remove` for merged-checkout cleanup.
 
 ## Stop If
 

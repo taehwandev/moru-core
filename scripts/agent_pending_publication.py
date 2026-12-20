@@ -347,10 +347,8 @@ def push_content_integrated(project: Path, evidence: Path, owed: list[str]) -> b
             or _git(project, "symbolic-ref", "--short", "HEAD") != record.get("source_branch")
             or _git(project, "rev-parse", "--verify", "HEAD") != reviewed):
         return False
-    from agent_checkout_judgment import retirement_allowed
-    return any(ref != f"refs/heads/{record.get('source_branch')}"
-               and retirement_allowed(project, reviewed, ref)
-               for ref in ("refs/heads/main", "refs/remotes/origin/main"))
+    from agent_checkout_judgment import is_ancestor
+    return is_ancestor(project, reviewed, "refs/remotes/origin/main")
 
 
 def _status(evidence: Path, declared: list | None) -> tuple[list[str], str]:

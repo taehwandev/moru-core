@@ -57,6 +57,17 @@ class RetirementTests(unittest.TestCase):
         self.assertFalse(self.git("branch", "--list", self.branch))
         self.assertTrue(self.git("ls-remote", "origin", self.branch))
 
+    def test_published_retirement_works_with_diverged_local_main(self):
+        self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "published task")
+        self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
+        self.git("push", "origin", self.branch, f"{self.tip}:main")
+        self.git("commit", "--allow-empty", "-qm", "unpublished main")
+        local = self.git("rev-parse", "main")
+        self.cleanup()
+        self.assertEqual(local, self.git("rev-parse", "main"))
+        self.assertFalse(self.work.exists())
+        self.assertFalse(self.git("branch", "--list", self.branch))
+
     def test_perf_requires_integration_then_retires_only_the_local_pair(self):
         self.branch = "tester/perf/page-source-size"
         self.git("-C", str(self.work), "branch", "-m", self.branch)

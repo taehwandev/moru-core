@@ -642,14 +642,15 @@ def _checkout_leftovers(work: Path) -> list[str]:
             if not (line.startswith("!! ") and line[3:].rstrip("/").rsplit("/", 1)[-1] in _TOOL_CACHE_NAMES)]
 
 
-def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes, *,
-                            run_id: str = "") -> bool:
+def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes) -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch."""
     try:
         from agent_repository_checkouts import checkout_removal_hazard
     except ImportError:
         return False
-    if (_git(work, "rev-parse", "HEAD").decode().strip() != base
+    from agent_checkout_judgment import default_integration_ref, is_ancestor
+    if (not is_ancestor(root, base, default_integration_ref(root))
+            or _git(work, "rev-parse", "HEAD").decode().strip() != base
             or checkout_removal_hazard(work, count_changes=False)):
         return False
     metadata = work / ".moru"
@@ -677,23 +678,19 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
             metadata.rename(archive)
     _git(root, "worktree", "remove", str(work))
     from agent_checkout_retirement import inspect_checkout
+    ref = default_integration_ref(root)
+    if (_git(root, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip() != base
+            or not is_ancestor(root, base, ref)):
+        return False
+    delete = ("-c", f"branch.{branch}.remote=.", "-c",
+              f"branch.{branch}.merge={ref}", "branch", "-d", branch)
     try:
-        _git(root, "branch", "-d", branch)
+        _git(root, *delete)
     except RuntimeError:
-        # Retry a transient refusal only while the original merged tip is still ours.
-        if _git(root, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip() != base:
+        if (_git(root, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip() != base
+                or default_integration_ref(root) != ref or not is_ancestor(root, base, ref)):
             raise
-        from agent_checkout_judgment import retirement_allowed
-        if not retirement_allowed(root, base, "HEAD", branch=branch, run_id=run_id):
-            raise
-        try:
-            _git(root, "merge-base", "--is-ancestor", base, "HEAD")
-        except RuntimeError:
-            if inspect_checkout(root, work, branch, _git) != "remaining":
-                raise
-            _git(root, "update-ref", "-d", "refs/heads/" + branch, base)
-        else:
-            _git(root, "branch", "-d", branch)
+        _git(root, *delete)
     return inspect_checkout(root, work, branch, _git) == "absent"
 
 
@@ -836,14 +833,14 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
         if not _hq_checkout_matches(target_root, work_dir, branch, record):
             return kept("locked, mismatched or partially removed checkout")
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
-        from agent_checkout_judgment import retirement_allowed
-        if not retirement_allowed(target_root, head, "refs/heads/main"):
+        from agent_checkout_judgment import default_integration_ref, is_ancestor
+        if not is_ancestor(target_root, head, default_integration_ref(target_root)):
             return kept(UNMERGED_CHECKOUT)
         from agent_repository_checkouts import checkout_removal_hazard
         if reason := checkout_removal_hazard(work_dir, count_changes=False):
             if not _abandon_empty_checkout_runs(work_dir, branch, head, chain):
                 return kept(reason)
-        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"", run_id=run_id)
+        removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except (OSError, RuntimeError, ValueError, ImportError, subprocess.TimeoutExpired) as error:
         return kept("checkout verification failed (" + type(error).__name__ + ")")

@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 
 from agent_repository_checkouts import checkout_removal_hazard
-from agent_checkout_judgment import retirement_allowed
+from agent_checkout_judgment import default_integration_ref, retirement_allowed
 from claude_bash_git import git_subcommand
 from claude_scratch_checkout import throwaway_checkout
 
@@ -64,7 +64,7 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
                         and _merged_into_main(checkout, session=session) is not True):
                     return (
                         f"This command deletes the checkout {checkout}, but its HEAD is "
-                        "not merged into the main checkout's current branch. Merge its "
+                        "not merged into the default integration branch. Merge its "
                         "work first or leave the checkout in place."
                     )
     return ""
@@ -86,9 +86,10 @@ def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None) 
     if not common:
         return ""
     main = Path(common).parent
+    base = default_integration_ref(main)
     for branch in _operands(arguments):
         tip = _git_output(main, ["rev-parse", "--verify", "refs/heads/" + branch])
-        if tip and not retirement_allowed(main, tip, "HEAD", branch=branch, session=session):
+        if tip and (not base or not retirement_allowed(main, tip, base, branch=branch, session=session)):
             return f"Branch {branch} has unmerged work and no current named destructive approval."
     return ""
 
@@ -154,7 +155,8 @@ def _merged_into_main(checkout: Path, *, session: dict | None = None) -> bool | 
     if _git_output(checkout, ["status", "--porcelain=v1", "--untracked-files=normal"]) != "":
         return False
     main = Path(common).parent
-    if not _git_output(main, ["symbolic-ref", "--quiet", "HEAD"]):
+    base = default_integration_ref(main)
+    if not base:
         return None
     branch = _git_output(checkout, ["symbolic-ref", "--short", "HEAD"]) or ""
     listing = _git_output(main, ["worktree", "list", "--porcelain", "-z"])
@@ -162,7 +164,7 @@ def _merged_into_main(checkout: Path, *, session: dict | None = None) -> bool | 
                               any(field.startswith(("locked", "prunable")) for field in block.split("\0"))
                               for block in listing.split("\0\0")):
         return False
-    return retirement_allowed(main, head, "HEAD", branch=branch, session=session)
+    return retirement_allowed(main, head, base, branch=branch, session=session)
 
 
 def worktree_removal_targets(tokens: list[str], cwd: Path) -> list[Path]:

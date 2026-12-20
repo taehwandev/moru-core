@@ -11,6 +11,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from agent_checkout_judgment import default_integration_ref, is_ancestor
 from agent_repository_checkouts import checkout_removal_hazard
 from support.global_state import project_state_dir_target
 
@@ -66,7 +67,8 @@ def _reason(work, minimum_age):
         return 'dirty or ignored files'
     if checkout_removal_hazard(work):
         return 'unsettled run or retained delivery'
-    _git(work, 'merge-base', '--is-ancestor', 'HEAD', 'refs/heads/main')
+    if not is_ancestor(work, 'HEAD', default_integration_ref(work)):
+        return 'HEAD is not merged into the default integration branch'
     owner_finished = _owner_finished(work)
     if owner_finished is False:
         return 'owning run is unsettled'

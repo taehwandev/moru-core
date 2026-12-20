@@ -20,6 +20,36 @@ def _read_git(root: Path, *args: str) -> str | None:
         return None
 
 
+def default_integration_ref(root: Path) -> str | None:
+    """Resolve the published default, or the local default in an offline repository."""
+    remotes = _read_git(root, 'remote')
+    if remotes is None:
+        return None
+    published = 'refs/remotes/origin/'
+    refs = _read_git(root, 'for-each-ref', '--format=%(refname)', published)
+    if refs is None:
+        return None
+    if 'origin' in remotes.splitlines() or refs:
+        default = _read_git(root, 'symbolic-ref', '--quiet', published + 'HEAD')
+        candidates = [default] if default and default.startswith(published) else [
+            published + name for name in ('main', 'master', 'trunk')
+        ]
+    elif remotes:
+        return None
+    else:
+        configured = _read_git(root, 'config', '--get', 'init.defaultBranch')
+        candidates = ['refs/heads/' + name for name in
+                      (configured, 'main', 'master', 'trunk') if name]
+    return next((ref for ref in candidates if _read_git(root, 'rev-parse', '--verify',
+                                                        ref + '^{commit}')), None)
+
+
+def is_ancestor(root: Path, tip: str, integration: str | None) -> bool:
+    return integration is not None and _read_git(
+        root, 'merge-base', '--is-ancestor', tip, integration
+    ) == ''
+
+
 def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
                        run_id: str = '', session: dict | None = None) -> bool:
     """Require ancestry, complete patch equivalence, or a bound named discard."""
@@ -27,7 +57,7 @@ def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
     integration = _read_git(root, 'rev-parse', '--verify', base + '^{commit}')
     if not head or not integration:
         return False
-    if _read_git(root, 'merge-base', '--is-ancestor', head, integration) == '':
+    if is_ancestor(root, head, integration):
         return True
     # Git cherry omits merges, whose conflict resolutions may contain unique work.
     merges = _read_git(root, 'rev-list', '--merges', f'{integration}..{head}')
