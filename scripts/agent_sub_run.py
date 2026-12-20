@@ -424,14 +424,14 @@ def mark_result_read(project: Path, result: dict[str, Any]) -> None:
         pass
 
 
-def _timestamp_age(value: object, now: datetime) -> float:
+def _timestamp_age(value: object, now: datetime) -> float | None:
     if not isinstance(value, str):
-        return -1
+        return None
     try:
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return (now - stamp).total_seconds()
     except (TypeError, ValueError):
-        return -1
+        return None
 
 
 def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
@@ -463,20 +463,15 @@ def _pending_request(folder: Path, req_id: str) -> dict[str, Any]:
         limit = 180
     home = Path(os.environ.get("MORU_CONTROL_HOME") or Path.home() / ".moru-control")
     heartbeat = _read(home / "hq-dispatch.heartbeat.json") or {}
-    pid = heartbeat.get("pid")
-    if type(pid) is int and 0 < pid <= 2**31 - 1:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return {**result, "state": "stalled", "reason": "dispatcher_missing",
-                    "detail": "The dispatcher process from the last heartbeat is no longer running."}
-        except OSError:
-            pass
-    if _timestamp_age(heartbeat.get("at"), datetime.now(timezone.utc)) >= limit:
-        return {**result, "state": "stalled", "reason": "dispatcher_heartbeat_stale",
+    now = datetime.now(timezone.utc)
+    request_age = max(0, _timestamp_age(request.get("requestedAt"), now) or 0)
+    heartbeat_age = _timestamp_age(heartbeat.get("at"), now)
+    # Give a newly queued request time to see the first heartbeat.
+    if (request_age if heartbeat_age is None else heartbeat_age) >= limit:
+        return {**result, "state": "stalled", "reason": "dispatcher_unresponsive",
                 "detail": "The dispatcher heartbeat has stopped updating."}
-    return {**result, "state": "stalled", "reason": "dispatcher_unresponsive",
-            "detail": "The dispatcher has not recorded a decision for this request."}
+    return {**result, "state": "queued", "waitingSeconds": int(request_age),
+            "detail": "배정기가 앞 작업을 처리 중이에요"}
 
 
 def _queued_status(folder: Path, req_id: str) -> dict[str, Any]:
@@ -794,7 +789,7 @@ def _abandon_empty_checkout_runs(work: Path, branch: str, head: str, chain: set[
     return True
 
 
-def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
+def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool = False) -> dict[str, Any]:
     """Remove a finished sub run's worktree and branch when nothing in them would be lost.
 
     Runs whose work was merged, never changed anything, or failed before editing leave no reason to keep their
@@ -828,7 +823,10 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
         if not integration_evidence(target_root, head, default_integration_ref(target_root)):
             return kept(UNMERGED_CHECKOUT)
         from agent_repository_checkouts import checkout_removal_hazard
-        if reason := checkout_removal_hazard(work_dir, count_changes=False):
+        reason = checkout_removal_hazard(work_dir, count_changes=False)
+        if inspect_only:
+            return kept(reason or "retirement deferred")
+        if reason:
             if not _abandon_empty_checkout_runs(work_dir, branch, head, chain):
                 return kept(reason)
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
@@ -1081,23 +1079,18 @@ def _checkout_keep_reason(project: Path, run_id: str) -> str | None:
     return None
 
 
-def _closeout_checkouts(project: Path, runs: list[str], reasons: dict[str, str],
-                        state: str) -> list[dict[str, Any]]:
+def _closeout_checkouts(project: Path, runs: list[str], reasons: dict[str, str]) -> list[dict[str, Any]]:
     cleanup = []
-    pending = []
     registered = {row.get("runId") for row in map(_read, _processed_requests(_hq(project) / "sub-requests"))
                   if row and _id_or_none(row.get("runId")) and row.get("workDir")}
     for run in runs:
-        row = retire_finished_checkout(project, run)
+        row = retire_finished_checkout(project, run, inspect_only=True)
         if row.get("kept") == UNMERGED_CHECKOUT and run in reasons:
             row.update(kept=reasons[run], keepReason=reasons[run])
-        elif (not row["worktreeRemoved"] and row["kept"] not in ("no worktree", "already removed")
+        elif (row["kept"] not in ("no worktree", "already removed")
               and registered.intersection(run_chain(project, run))):
-            pending.append(f"{run} ({row['kept']})")
+            row["retirementState"] = "pending retirement"
         cleanup.append(row)
-    if state == "done" and pending:
-        raise ValueError("checkout cleanup pending: " + ", ".join(pending)
-                         + ". Resolve the reported condition or use --keep-checkout RUN_ID:REASON for unmerged commits.")
     return cleanup
 
 
@@ -1113,7 +1106,8 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
     A request does not close as done while one of its sub runs has not delivered (see `_unfinished_runs`): the lead
     sends the remaining step with `followup`, closes it as failed, or names why it is acceptable in
     `accept_unfinished`, which the record and the summary the CEO Room shows both keep.
-    With `record_only`, close with a receipt and leave all checkouts to their existing owners.
+    Checkout inspection records pending retirement in the receipt. HQ owns retirement.
+    `record_only` remains accepted and excludes explicit keep reasons.
     """
     if record_only and keep_checkouts:
         raise ValueError("--record-only cannot be combined with --keep-checkout")
@@ -1181,10 +1175,8 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         record["unfinished"] = {"runs": unfinished, "accepted": accepted}
     if keep_checkouts and state != "done":
         raise ValueError("--keep-checkout requires --state done")
-    cleanup = []
-    if not record_only:
-        related_ids = list(runs)
-        cleanup = _closeout_checkouts(project, related_ids, _keep_reasons(keep_checkouts, related_ids), state)
+    related_ids = list(runs)
+    cleanup = _closeout_checkouts(project, related_ids, _keep_reasons(keep_checkouts, related_ids))
     if cleanup:
         record["checkouts"] = cleanup
     _write_atomic(receipt_path, record, exclusive=True)

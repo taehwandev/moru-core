@@ -247,14 +247,24 @@ class SubRunTests(unittest.TestCase):
         home = self.project / "control"
         with patch.dict(os.environ, {"MORU_CONTROL_HOME": str(home), "MORU_HQ_SUB_RUN_STALL_MINUTES": "3"}):
             result = sub.request_sub_run(self.project, "claude", "Fix the cart slice.", wait_seconds=0)
-            self.assertEqual(("stalled", "dispatcher_unresponsive"), (result["state"], result["reason"]))
+            self.assertEqual(("queued", 0), (result["state"], result["waitingSeconds"]))
             req_id = result["reqId"]
+            folder = self.hq / "sub-requests"
+            request = folder / f"{req_id}.json"
+            sub._write_atomic(request, {**json.loads(request.read_text()), "requestedAt": "2000-01-01T00:00:00Z"})
+            self.assertEqual("dispatcher_unresponsive", sub.request_status(self.project, req_id)["reason"])
             sub._write_atomic(home / "hq-dispatch.heartbeat.json",
                               {"pid": os.getpid(), "at": "2000-01-01T00:00:00Z"})
-            self.assertEqual("dispatcher_heartbeat_stale", sub.request_status(self.project, req_id)["reason"])
+            stalled = sub.request_status(self.project, req_id)
+            self.assertEqual(("stalled", "dispatcher_unresponsive"), (stalled["state"], stalled["reason"]))
             sub._write_atomic(home / "hq-dispatch.heartbeat.json", {"pid": os.getpid(), "at": sub._now()})
-            with patch.object(sub.os, "kill", side_effect=ProcessLookupError):
-                self.assertEqual("dispatcher_missing", sub.request_status(self.project, req_id)["reason"])
+            with patch.object(NativeProbe, "request", return_value={"value": {"state": "pending"}}), \
+                 redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(0, sub.main(["--project", str(self.project), "status", "--req-id", req_id]))
+            queued = json.loads(output.getvalue())
+            self.assertEqual("queued", queued["state"])
+            self.assertGreater(queued["waitingSeconds"], 180)
+            self.assertEqual("배정기가 앞 작업을 처리 중이에요", queued["detail"])
 
     def test_bad_input_writes_nothing(self):
         for runtime, brief in (("gpt", "x"), ("claude", "   "), ("claude", "x" * 20001)):
@@ -515,7 +525,7 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse(work.exists())
         self.assertEqual(2, len(attempts))
 
-    def test_inbox_waits_for_cleanup_and_does_not_lose_branch_only_failure(self):
+    def test_inbox_records_pending_retirement_without_removing_locked_checkout(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(branch=branch)
         inbox = self.hq / "lead-inbox"
@@ -525,26 +535,16 @@ class SubRunTests(unittest.TestCase):
         request.write_text(json.dumps(dict(json.loads(request.read_text()), inboxId="leadreq-a")))
         receipt = inbox / "leadreq-a.done.json"
         self.git(self.project, "worktree", "lock", str(work))
-        with self.assertRaisesRegex(ValueError, "cleanup"):
-            sub.mark_inbox_done(self.project, "leadreq-a")
-        self.assertFalse(receipt.exists())
+        result = sub.mark_inbox_done(self.project, "leadreq-a", record_only=True)
+        self.assertTrue(result["done"])
+        self.assertEqual("done", json.loads(receipt.read_text())["state"])
+        self.assertEqual("pending retirement", result["checkouts"][0]["retirementState"])
+        self.assertTrue(work.is_dir())
+        self.assertTrue(self.git(self.project, "branch", "--list", branch))
+        self.assertFalse(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
         self.git(self.project, "worktree", "unlock", str(work))
-        original = sub._git
-
-        def refuse_delete(root, *args, **kw):
-            if args[-3:-1] == ("branch", "-d"):
-                raise RuntimeError("branch busy")
-            return original(root, *args, **kw)
-
-        with patch.object(sub, "_git", refuse_delete):
-            with self.assertRaisesRegex(ValueError, "cleanup"):
-                sub.mark_inbox_done(self.project, "leadreq-a")
+        self.assertTrue(sub.retire_finished_checkout(self.project, "hqrun-9")["worktreeRemoved"])
         self.assertFalse(work.exists())
-        self.assertFalse(receipt.exists())
-        with self.assertRaisesRegex(ValueError, "cleanup"):
-            sub.mark_inbox_done(self.project, "leadreq-a")
-        self.git(self.project, "branch", "-d", branch)
-        self.assertTrue(sub.mark_inbox_done(self.project, "leadreq-a")["done"])
         self.assertTrue(receipt.exists())
 
     def write_json(self, path, data):
@@ -569,15 +569,9 @@ class SubRunTests(unittest.TestCase):
                             {"runId": run, "inboxId": "leadreq-1", "workDir": str(checkout), "branch": ref})
             self.write_json(f"runs/{run}/status.json", {"runId": run, "state": "done"})
         receipt = self.hq / "lead-inbox/leadreq-1.done.json"
-        with self.assertRaisesRegex(ValueError, "checkout cleanup pending: hqrun-9"):
-            sub.mark_inbox_done(self.project, "leadreq-1")
-        self.assertFalse(receipt.exists())
-        self.assertTrue(work.is_dir())
-        self.assertFalse(merged.exists())
-
-        self.git(self.project, "worktree", "add", "-qb", merged_branch, str(merged), "HEAD")
         with self.assertRaisesRegex(ValueError, "unique RUN_ID:REASON"):
             sub.mark_inbox_done(self.project, "leadreq-1", keep_checkouts=("foreign-run: reason",))
+        self.assertFalse(receipt.exists())
         self.assertTrue(merged.is_dir())
 
         prefix = ["--project", str(self.project)]
@@ -591,10 +585,11 @@ class SubRunTests(unittest.TestCase):
         self.assertEqual(result["checkouts"], json.loads(receipt.read_text())["checkouts"])
         rows = {row["runId"]: row for row in result["checkouts"]}
         self.assertEqual(reason, rows["hqrun-9"]["kept"])
-        self.assertTrue(rows["hqrun-10"]["worktreeRemoved"])
+        self.assertEqual("pending retirement", rows["hqrun-10"]["retirementState"])
+        self.assertFalse(rows["hqrun-10"]["worktreeRemoved"])
         self.assertEqual(tip, self.git(work, "rev-parse", "HEAD"))
-        self.assertFalse(merged.exists())
-        self.assertFalse(self.git(self.project, "branch", "--list", merged_branch))
+        self.assertTrue(merged.exists())
+        self.assertTrue(self.git(self.project, "branch", "--list", merged_branch))
         for args in (["status", "--run", "hqrun-9"], ["retire", "--run", "hqrun-9"]):
             with redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(0, sub.main(prefix + args))

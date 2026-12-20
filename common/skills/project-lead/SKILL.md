@@ -85,6 +85,9 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   ```text
   $CLI start --for <REQUEST_ID> --runtime <claude|codex|agy> [--isolation readonly] [--target <TARGET_REPO>] --brief-file -
   ```
+  - When `start` returns `queued`, report “대기 중 N초” using `waitingSeconds`.
+    Check `status --req-id <REQ_ID>` for updates and reuse that request ID.
+    `dispatcher_unresponsive` means the dispatcher heartbeat is overdue.
   - Writing sub Labs default to `--isolation worktree` (one isolated worktree per run).
   - Read-only research or verification sub Labs use `--requested-effect read`
     (or `--isolation readonly`) and create no worktree. Answer leader lookups
@@ -215,7 +218,9 @@ its sub run sessions stay open until they have been idle for an extended period.
   $CLI inbox-done --id <REQUEST_ID> --record-only --summary "<what changed and how it was verified>"
   ```
   - Use `--record-only` for every lead close, including direct answers and
-    failures. This writes the request receipt and preserves all checkouts.
+    failures. This writes the request result and checkout status in the receipt.
+    Checkouts marked `pending retirement` remain on disk for HQ to recheck
+    under its usual retirement guards.
   - A question answered without any change closes with `--direct "<the answer in one line>"`
     (shown verbatim in the CEO Room); work that changes anything always goes to a sub run.
   - If `--summary` is refused because the ticket has no delegation, verify
