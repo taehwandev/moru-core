@@ -648,8 +648,8 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         from agent_repository_checkouts import checkout_removal_hazard
     except ImportError:
         return False
-    from agent_checkout_judgment import default_integration_ref, is_ancestor
-    if (not is_ancestor(root, base, default_integration_ref(root))
+    from agent_checkout_judgment import default_integration_ref, integration_evidence
+    if (not integration_evidence(root, base, default_integration_ref(root))
             or _git(work, "rev-parse", "HEAD").decode().strip() != base
             or checkout_removal_hazard(work, count_changes=False)):
         return False
@@ -679,16 +679,23 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
     _git(root, "worktree", "remove", str(work))
     from agent_checkout_retirement import inspect_checkout
     ref = default_integration_ref(root)
-    if (_git(root, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip() != base
-            or not is_ancestor(root, base, ref)):
+    branch_ref = "refs/heads/" + branch
+    evidence = integration_evidence(root, base, ref)
+    if not evidence or _git(root, "rev-parse", "--verify", branch_ref).decode().strip() != base:
         return False
+    if evidence != "ancestry":
+        if inspect_checkout(root, work, branch, _git) != "remaining":
+            return False
+        _git(root, "update-ref", "-d", branch_ref, base)
+        return inspect_checkout(root, work, branch, _git) == "absent"
     delete = ("-c", f"branch.{branch}.remote=.", "-c",
               f"branch.{branch}.merge={ref}", "branch", "-d", branch)
     try:
         _git(root, *delete)
     except RuntimeError:
         if (_git(root, "rev-parse", "--verify", "refs/heads/" + branch).decode().strip() != base
-                or default_integration_ref(root) != ref or not is_ancestor(root, base, ref)):
+                or default_integration_ref(root) != ref
+                or integration_evidence(root, base, ref) != "ancestry"):
             raise
         _git(root, *delete)
     return inspect_checkout(root, work, branch, _git) == "absent"
@@ -833,8 +840,8 @@ def retire_finished_checkout(project: Path, run_id: str) -> dict[str, Any]:
         if not _hq_checkout_matches(target_root, work_dir, branch, record):
             return kept("locked, mismatched or partially removed checkout")
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
-        from agent_checkout_judgment import default_integration_ref, is_ancestor
-        if not is_ancestor(target_root, head, default_integration_ref(target_root)):
+        from agent_checkout_judgment import default_integration_ref, integration_evidence
+        if not integration_evidence(target_root, head, default_integration_ref(target_root)):
             return kept(UNMERGED_CHECKOUT)
         from agent_repository_checkouts import checkout_removal_hazard
         if reason := checkout_removal_hazard(work_dir, count_changes=False):

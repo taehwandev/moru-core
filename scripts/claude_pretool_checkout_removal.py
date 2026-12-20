@@ -144,7 +144,7 @@ def _git_output(checkout: Path, arguments: list[str]) -> str | None:
 
 
 def _merged_into_main(checkout: Path, *, session: dict | None = None) -> bool | None:
-    """Ancestry of an actual linked checkout; None when it cannot be verified."""
+    """Check a linked checkout against the default integration branch."""
 
     if not (checkout / ".git").is_file():
         return None

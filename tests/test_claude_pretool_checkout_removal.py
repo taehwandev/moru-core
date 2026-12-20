@@ -26,6 +26,7 @@ from agent_repository_checkouts import (
 )
 from agent_worktree_identity import WorktreeSessionError, new_worktree_path, resolve_base_ref
 from agent_worktree_session import create_worker_worktree, remove_worker_worktree
+from agent_checkout_judgment import integration_evidence
 from claude_pretool_checkout_removal import checkout_removal_denial, merged_worktree_removal
 
 
@@ -150,6 +151,45 @@ class UnsettledRunIsKeptTests(_Repository):
 
 
 class FinishedCleanCheckoutIsRemovableTests(_Repository):
+    def test_published_squash_uses_same_judgment_at_removal(self) -> None:
+        for name in ("first", "second"):
+            (self.task / name).write_text(name + "\n")
+            _git(self.task, "add", name)
+            _git(self.task, "commit", "-qm", name)
+        branch = "owner/fix/task"
+        _git(self.main, "switch", "-qc", "published")
+        _git(self.main, "merge", "--squash", branch)
+        _git(self.main, "commit", "-qm", "publish as one commit")
+        _git(self.main, "update-ref", "refs/remotes/origin/main", "HEAD")
+        _git(self.main, "switch", "-q", "main")
+        remove = ["git", "worktree", "remove", str(self.task)]
+        discard = ["git", "branch", "-D", branch]
+        self.assertEqual("unchanged merge tree",
+                         integration_evidence(self.main, branch, "origin/main"))
+        self.assertTrue(merged_worktree_removal(remove, self.main))
+        self.assertEqual("", checkout_removal_denial(discard, self.main, session={}))
+
+        (self.task / "second").write_text("second\nunpublished\n")
+        self.assertFalse(merged_worktree_removal(remove, self.main))
+        _git(self.task, "add", "second")
+        _git(self.task, "commit", "-qm", "unpublished line")
+        self.assertFalse(merged_worktree_removal(remove, self.main))
+        self.assertIn("unmerged work", checkout_removal_denial(discard, self.main, session={}))
+
+    def test_recommitted_patch_uses_local_default_without_remote(self) -> None:
+        (self.task / "extra").write_text("same patch\n")
+        _git(self.task, "add", "extra")
+        _git(self.task, "commit", "-qm", "original task")
+        (self.main / "extra").write_text("same patch\n")
+        _git(self.main, "add", "extra")
+        _git(self.main, "commit", "-qm", "recommitted")
+        self.assertEqual("patch equivalence",
+                         integration_evidence(self.main, "owner/fix/task", "main"))
+        remove = ["git", "worktree", "remove", str(self.task)]
+        self.assertTrue(merged_worktree_removal(remove, self.main))
+        _write_registry(self.task, "running")
+        self.assertFalse(merged_worktree_removal(remove, self.main))
+
     def test_finished_clean_merged_worktree_is_still_removed(self) -> None:
         _write_registry(self.task, "completed", "cancelled")
         command = f"git worktree remove {self.task}"
@@ -223,7 +263,8 @@ class MergedCleanupWithoutRunTests(_Repository):
                 ["git", "worktree", "remove", "--force", str(self.task)], self.main))
 
     def test_unmerged_worktree_head_refuses_plain_and_forced_removal(self) -> None:
-        _git(self.task, "commit", "--allow-empty", "-qm", "unmerged work")
+        (self.task / "module.py").write_text("value = 2\n")
+        _git(self.task, "commit", "-qam", "unmerged work")
         for flag in ("", "--force", "-f"):
             with self.subTest(flag=flag):
                 self.assertEqual("deny", self.decision(f"git worktree remove {flag} {self.task}")[0])
@@ -240,7 +281,8 @@ class MergedCleanupWithoutRunTests(_Repository):
 
     def test_named_destructive_discard(self) -> None:
         from agent_checkout_judgment import retirement_allowed
-        _git(self.task, "commit", "--allow-empty", "-qm", "unique")
+        (self.task / "module.py").write_text("value = 2\n")
+        _git(self.task, "commit", "-qam", "unique")
         evidence = self.base / "preflight.json"
         record = {"route": {"request_classification": {"intent_envelope": {
             "authority": "envelope", "effective_effect": "destructive",

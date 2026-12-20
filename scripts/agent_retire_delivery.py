@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 
 from agent_checkout_retirement import inspect_checkout
-from agent_checkout_judgment import is_ancestor, retirement_allowed
+from agent_checkout_judgment import integration_evidence, retirement_allowed
 from agent_repository_checkouts import checkout_removal_hazard
 
 # Local delivery follows the branch-strategy work units. Keep the narrower
@@ -137,7 +137,7 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         raise ValueError("branch is not integrated or explicitly approved for discard")
     if not explicit_local:
         remote = _remote(root, url, ref, base)
-        if not is_ancestor(root, tip, remote[base]):
+        if not integration_evidence(root, tip, remote[base]):
             raise ValueError("branch is not integrated into the published base")
         if ref in remote and remote[ref] != tip:
             raise ValueError("remote branch moved")
@@ -155,7 +155,7 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         if explicit_local:
             merged = retirement_allowed(root, tip, base, branch=branch)
         else:
-            merged = is_ancestor(root, tip, _remote(root, url, ref, base)[base])
+            merged = integration_evidence(root, tip, _remote(root, url, ref, base)[base])
         if not merged:
             raise ValueError("retirement judgment changed")
         _git(root, "update-ref", "-d", ref, tip)

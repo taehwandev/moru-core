@@ -9,6 +9,9 @@ type: human-reviewed-needed
 Use before packaging, deploying, publishing, tagging, migration rollout,
 signing, or handing off release-sensitive work.
 
+For a release assembled from multiple changes, verify that cherry-pick or rebase
+preserved the individual reviewed commits. Do not squash the release batch.
+
 ## Reading Scope
 
 Use the route's `required_docs` and explicit `requires_docs` dependencies as

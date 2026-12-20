@@ -91,12 +91,13 @@ Use the cheapest authoritative evidence and stop once it decides the branch:
    resolves `origin/HEAD`, or the published `main`, `master`, or `trunk` when the
    symbolic ref is absent. Use the local default only when the repository has
    no remotes. A configured origin with no known default tip blocks cleanup.
-   Automatic retirement requires ancestry. Preserve active, locked and dirty
-   checkouts and verify ancestry before running `git branch -d`. If Git
-   would judge against a different upstream, use a command-scoped override
-   with `git -c branch.<branch>.remote=. -c branch.<branch>.merge=<full-integration-ref> branch -d <branch>`.
-   Verify the exact branch tip and its ancestor relationship immediately before
-   deletion.
+   The shared integration judgment accepts ancestry, complete `git cherry`
+   patch equivalence on a merge-free branch range, or a successful
+   `git merge-tree --write-tree` whose result equals the default branch's tree.
+   Preserve active, locked and dirty checkouts. Verify the exact branch tip and
+   integration evidence immediately before deletion. Try `git branch -d` first.
+   Use `git branch -D` only with explicit authority and verified integration
+   evidence for that exact tip.
 4. When the user requests investigation of locally integrated work without a PR,
    inspect all branch-only commits with patch equivalence and compare candidate
    integration commits and paths when patches differ. Treat matches as evidence

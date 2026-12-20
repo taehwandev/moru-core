@@ -126,6 +126,11 @@ When a release uses source-control tags:
 Repo-local release policy decides whether a release uses PR merge, direct push,
 release branch, or tag. Shared guidance must not choose that model.
 
+When assembling a release from several changes, keep each reviewed source
+commit as a separate commit. Use cherry-pick (prefer `-x` for provenance) or
+rebase without autosquash when the release branch needs those commits replayed.
+Do not squash a release batch. Verify the resulting commit series before building.
+
 When default-branch push deploys production, apply the production approval
 boundary. Tag only when repo policy or durable release provenance requires it,
 with a known version scheme and passed readiness; preview/staging push alone

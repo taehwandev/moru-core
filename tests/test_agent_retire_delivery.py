@@ -71,7 +71,9 @@ class RetirementTests(unittest.TestCase):
     def test_perf_requires_integration_then_retires_only_the_local_pair(self):
         self.branch = "tester/perf/page-source-size"
         self.git("-C", str(self.work), "branch", "-m", self.branch)
-        self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "perf")
+        (self.work / "perf").write_text("unpublished\n")
+        self.git("-C", str(self.work), "add", "perf")
+        self.git("-C", str(self.work), "commit", "-qm", "perf")
         self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
         self.git("push", "origin", self.branch)
         with self.assertRaisesRegex(ValueError, "expected owner/type/task"):
@@ -148,7 +150,9 @@ class RetirementTests(unittest.TestCase):
         self.assertTrue(self.work.exists())
 
     def test_unmerged_tip_and_ignored_work_block_deletion(self):
-        self.git("-C", str(self.work), "commit", "--allow-empty", "-qm", "pending")
+        (self.work / "pending").write_text("unpublished\n")
+        self.git("-C", str(self.work), "add", "pending")
+        self.git("-C", str(self.work), "commit", "-qm", "pending")
         self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
         with self.assertRaises(ValueError):
             self.cleanup(local_only=True)

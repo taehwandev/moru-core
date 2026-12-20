@@ -50,20 +50,38 @@ def is_ancestor(root: Path, tip: str, integration: str | None) -> bool:
     ) == ''
 
 
-def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
-                       run_id: str = '', session: dict | None = None) -> bool:
-    """Require ancestry, complete patch equivalence, or a bound named discard."""
+def integration_evidence(root: Path, tip: str, base: str | None) -> str | None:
+    """Return the Git evidence that a tip's work is present in the integration ref."""
     head = _read_git(root, 'rev-parse', '--verify', tip + '^{commit}')
-    integration = _read_git(root, 'rev-parse', '--verify', base + '^{commit}')
+    integration = _read_git(root, 'rev-parse', '--verify', base + '^{commit}') if base else None
     if not head or not integration:
-        return False
+        return None
     if is_ancestor(root, head, integration):
-        return True
+        return 'ancestry'
     # Git cherry omits merges, whose conflict resolutions may contain unique work.
     merges = _read_git(root, 'rev-list', '--merges', f'{integration}..{head}')
     patches = _read_git(root, 'cherry', integration, head)
     if merges == '' and patches and all(line.startswith('- ') for line in patches.splitlines()):
+        return 'patch equivalence'
+    # A custom driver can discard branch content or execute arbitrary commands.
+    drivers = _read_git(root, 'config', '--name-only', '--list')
+    if drivers is None or any(key.startswith('merge.') and key.endswith('.driver')
+                              for key in drivers.splitlines()):
+        return None
+    tree = _read_git(root, 'rev-parse', '--verify', integration + '^{tree}')
+    if tree and _read_git(root, 'merge-tree', '--write-tree', integration, head) == tree:
+        return 'unchanged merge tree'
+    return None
+
+
+def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
+                       run_id: str = '', session: dict | None = None) -> bool:
+    """Require integration evidence or a bound named discard."""
+    if integration_evidence(root, tip, base):
         return True
+    if (not _read_git(root, 'rev-parse', '--verify', tip + '^{commit}')
+            or not _read_git(root, 'rev-parse', '--verify', base + '^{commit}')):
+        return False
     if not branch and not run_id:
         return False
     from agent_runtime_session import resolve_runtime_evidence, runtime_session
