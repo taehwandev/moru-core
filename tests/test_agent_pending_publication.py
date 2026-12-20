@@ -60,6 +60,104 @@ class RetirementTests(unittest.TestCase):
             self.assertFalse(pending._retirement_notice(task, evidence))
 
 
+class DefaultPushCloseoutTests(unittest.TestCase):
+    checkpoint = "publication.push/origin/main"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.root = base / "repo"
+        self.root.mkdir()
+        initialize_git(self.root)
+        git(self.root, "branch", "-M", "main")
+        remote = base / "remote"
+        git(base, "init", "--bare", "--initial-branch=main", str(remote))
+        git(self.root, "remote", "add", "origin", str(remote))
+        git(self.root, "push", "origin", "main")
+        self.work = base / "task"
+        git(self.root, "worktree", "add", "-b", "topic", str(self.work))
+        self.evidence = self.work / ".moru/runs" / ("a" * 32) / "preflight.json"
+        self.evidence.parent.mkdir(parents=True)
+        self.evidence.write_text(json.dumps(admitted("external_write")))
+
+    def commit(self, checkout, name):
+        (checkout / name).write_text(name)
+        git(checkout, "add", name)
+        git(checkout, "commit", "-m", name)
+
+    def prepare(self):
+        self.commit(self.work, "task-change")
+        self.assertEqual("", pending.record_pending(
+            self.work, self.evidence, [{"checkpoint": self.checkpoint}]))
+
+    def publish(self, rewritten=False):
+        if rewritten:
+            self.commit(self.root, "upstream-change")
+            git(self.root, "push", "origin", "main")
+        self.prepare()
+        if rewritten:
+            git(self.root, "cherry-pick", "topic")
+            git(self.root, "push", "origin", "main")
+        else:
+            git(self.work, "push", "origin", "HEAD:main")
+        self.assertEqual("", pending.settle(self.work, self.evidence, self.checkpoint))
+        return pending._load(self.evidence)[0]
+
+    def test_fast_forward_requires_closeout_and_retires_original_pair(self):
+        record = self.publish()
+        with patch("agent_runtime_session.completed_session_evidence", return_value=[self.evidence]):
+            self.assertIn("topic", pending._pending_checkout_reason(self.work, {}))
+        self.assertEqual("", pending._closeout(self.work, self.evidence, None))
+        self.assertFalse(self.work.exists())
+        self.assertEqual("main", git(self.root, "branch", "--format=%(refname:short)"))
+        self.assertFalse(pending.retirement_debt(self.work, record))
+
+    def test_rewritten_push_archives_correspondence_before_retiring(self):
+        record = self.publish(rewritten=True)
+        proof = record["default_push_retirement"]
+        self.assertNotEqual(proof["source_tip"], proof["published_tip"])
+        self.assertEqual("identical tree delta", proof["method"])
+        self.assertEqual("", pending._closeout(self.work, self.evidence, None))
+        archived, = (self.root / ".moru/cleanup-archives").glob("*/runs/*/pending-publication.json")
+        self.assertEqual(proof, json.loads(archived.read_text())["default_push_retirement"])
+        self.assertFalse(self.work.exists())
+
+    def test_unproven_rewrite_blocks_and_preserves_source(self):
+        self.prepare()
+        self.commit(self.root, "unrelated-change")
+        git(self.root, "push", "origin", "main")
+        self.assertIn("does not prove", pending.settle(self.work, self.evidence, self.checkpoint))
+        self.assertIn("pending", pending._closeout(self.work, self.evidence, None))
+        self.assertTrue(self.work.is_dir())
+
+    def test_another_run_branch_cannot_use_this_proof(self):
+        self.publish()
+        git(self.work, "branch", "-m", "other-run")
+        self.assertIn("mismatched", pending._closeout(self.work, self.evidence, None))
+        self.assertEqual("other-run", git(self.work, "branch", "--show-current"))
+
+    def test_foreign_repository_cannot_use_this_proof(self):
+        self.publish()
+        foreign = self.work.parent / "foreign"
+        foreign.mkdir()
+        initialize_git(foreign)
+        self.assertIn("bound repository", pending._closeout(foreign, self.evidence, None))
+        self.assertTrue(self.work.is_dir())
+        self.assertTrue(foreign.is_dir())
+
+    def test_dirty_source_requires_recorded_keep_reason(self):
+        self.publish()
+        (self.work / "untracked").write_text("work in progress")
+        self.assertIn("uncommitted or untracked", pending._closeout(self.work, self.evidence, None))
+        self.assertEqual("", pending._closeout(self.work, self.evidence, "Untracked work in progress"))
+        record, _ = pending._load(self.evidence)
+        self.assertFalse(pending.retirement_debt(self.work, record))
+        with patch("agent_runtime_session.completed_session_evidence", return_value=[self.evidence]):
+            self.assertEqual("", pending._pending_checkout_reason(self.work, {}))
+        self.assertTrue(self.work.is_dir())
+
+
 class SplitTests(unittest.TestCase):
     def test_native_status_treats_empty_project_as_current_directory(self):
         from native_launcher_support import NATIVE

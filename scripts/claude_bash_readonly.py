@@ -211,7 +211,7 @@ RUNTIME_CONTROL_KIND = "runtime_control"
 
 def _pending_publication_kind(arguments: list[str]) -> str | None:
     """Recognize only the receipt CLI's exact options, with no output path."""
-    if not arguments or arguments[0] not in {"status", "settle"} or len(arguments) % 2 == 0:
+    if not arguments or arguments[0] not in {"status", "settle", "closeout"} or len(arguments) % 2 == 0:
         return None
     options = dict(zip(arguments[1::2], arguments[2::2]))
     if len(options) != len(arguments) // 2 or any(not value or value.startswith("-") for value in options.values()):
@@ -219,6 +219,10 @@ def _pending_publication_kind(arguments: list[str]) -> str | None:
     required = {"--project", "--evidence"}
     if arguments[0] == "status":
         return "read_only" if options.keys() == required else None
+    if arguments[0] == "closeout":
+        if "--keep-reason" in options:
+            required.add("--keep-reason")
+        return RUNTIME_CONTROL_KIND if options.keys() == required else None
     required.add("--checkpoint")
     if options.get("--checkpoint", "").startswith("publication.pull-request/") and "--observation-file" in options:
         required.add("--observation-file")

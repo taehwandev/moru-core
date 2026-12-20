@@ -92,13 +92,14 @@ impl PendingPublicationCli {
                 "[--evidence EVIDENCE]",
                 "[--checkpoint CHECKPOINT]",
                 "[--observation-file OBSERVATION_FILE]",
-                "{settle,status}",
+                "[--keep-reason KEEP_REASON]",
+                "{settle,status,closeout}",
             ],
             columns - 2,
         );
         let options_title = env!("MORU_ARGPARSE_OPTIONS_TITLE");
         Some(format!(
-            "{usage}\npositional arguments:\n  {{settle,status}}\n\n{options_title}\n  -h, --help            show this help message and exit\n  --run RUN\n  --project PROJECT\n  --evidence EVIDENCE\n  --checkpoint CHECKPOINT\n  --observation-file OBSERVATION_FILE"
+            "{usage}\npositional arguments:\n  {{settle,status,closeout}}\n\n{options_title}\n  -h, --help            show this help message and exit\n  --run RUN\n  --project PROJECT\n  --evidence EVIDENCE\n  --checkpoint CHECKPOINT\n  --observation-file OBSERVATION_FILE\n  --keep-reason KEEP_REASON"
         ))
     }
 

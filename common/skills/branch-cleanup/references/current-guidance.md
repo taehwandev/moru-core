@@ -12,6 +12,32 @@ and report it. Remote deletion requires an explicit request.
 
 ## Default After Integration
 
+### Approved Push To The Remote Default
+
+This closeout applies in every Moru-managed project, including existing
+projects and Moru Control. Prefer a fast-forward that preserves the original
+commits. If it cannot fast-forward, rebase the task commits on the current
+default and push fast-forward. Do not squash or otherwise rewrite the delivery
+as the merge strategy.
+
+Declare the exact remote and default branch in the commit run's
+`publication.push/<remote>/<branch>` checkpoint. After finish, push and settle
+publication, then complete closeout before reporting. The push approval
+includes local retirement of this run's original linked checkout and branch.
+From outside that checkout run `<MORU_LAUNCHER> pending-publication closeout
+--project <WORKTREE> --evidence <COMMIT_EVIDENCE>`. The closeout archives the
+run records, removes the worktree normally and uses `git branch -d` for
+ancestry. When the published SHA differs, record the original and published
+SHAs and require identical trees or an exact tree delta for non-ancestry
+deletion. The deletion compares the original ref against its proven tip.
+
+Keep a dirty, locked, still-used or unproven pair. Record the reason with
+`--keep-reason "<concrete reason>"` and include the retained branch and reason
+in the report. Stop blocks while a confirmed default push has no retirement
+or preservation record. The approval applies only to the run's local pair.
+
+### Other Integrated Deliveries
+
 After a delivery is integrated and settled, clean up that delivery's own local
 worktree and branch by default without asking again. Apply the checks below
 before removing anything. Confirm integration against the authoritative target,

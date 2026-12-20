@@ -40,6 +40,7 @@ from agent_execution_capsule_state import atomic_write_json
 from agent_publication_status import observe_merged_pull_request, observe_pull_request, observe_upstream
 from workflow_intent_envelope import EFFECT_RANK
 from agent_local_delivery import LocalDeliveryProof, _is_root_commit, _is_unborn
+from agent_published_checkout import destination, primary_checkout, publication_proof, retirement_debt
 from support.native_probe_transport import NativeProbe
 
 # checkpoint slug -> effect the run must already be admitted for.
@@ -91,6 +92,9 @@ PUSH_CLOSEOUT_GUIDANCE = (
     '--checkpoint publication.commit` and '
     '`<MORU_LAUNCHER> pending-publication settle --project "<WORKTREE>" --evidence "<COMMIT_EVIDENCE>" '
     '--checkpoint "publication.push/<REMOTE>/<BRANCH>"`.',
+    '7. For a remote default push, run `<MORU_LAUNCHER> pending-publication closeout '
+    '--project "<WORKTREE>" --evidence "<COMMIT_EVIDENCE>"` from the primary checkout. '
+    'If the checkout must remain, add `--keep-reason "<concrete reason>"` and report the branch and reason.',
 )
 _FILE = "pending-publication.json"
 _GIT_TIMEOUT = 30
@@ -315,6 +319,7 @@ def record_pending(project: Path, evidence: Path, deferred: list) -> str:
             if not url or _git(project, "check-ref-format", ref) is None:
                 return "direct push requires one configured push URL and a valid destination branch"
             record.setdefault("push_remotes", {})[checkpoint] = _url_digest(url)
+        _prepare_default_push(project, record, wanted)
         _store(evidence, record)
     except (OSError, ValueError) as error:
         return f"pending-publication record could not be written ({type(error).__name__})"
@@ -440,8 +445,10 @@ def _pending_checkout_reason(project: Path, identity: dict[str, str]) -> str:
                           "Perform only the already authorized commit/integration. Closeout observes Git automatically. "
                           + observation_error)
             reasons.append(f"{reason} Run {evidence.parent.name} in {project}.")
-        elif record and record.get("schema_version") == 2:
-            reminder = _retirement_notice(project, evidence)
+        elif record:
+            reminder = retirement_debt(project, record)
+            if not reminder and record.get("schema_version") == 2:
+                reminder = _retirement_notice(project, evidence)
             if reminder:
                 reasons.append(reminder)
     return "\n".join(reasons)
@@ -506,6 +513,66 @@ def _url_digest(url: str) -> str:
     return hashlib.sha256(url.encode("utf-8")).hexdigest()
 
 
+def _prepare_default_push(project, record, wanted):
+    root = primary_checkout(project)
+    if root is None:
+        return
+    for name in wanted:
+        if kind(name) != PUSH:
+            continue
+        if name == PUSH:
+            remote, ref = _upstream_config(project)
+            if not remote or not ref.startswith("refs/heads/"):
+                continue
+        else:
+            _, remote, branch = name.split("/", 2)
+            ref = f"refs/heads/{branch}"
+        url = _direct_push_url(project, remote)
+        if not url:
+            raise ValueError("ambiguous publication remote")
+        default, previous = destination(project, url, ref)
+        if default:
+            record.setdefault("default_push_targets", {})[name] = {
+                "root": str(root), "remote": remote, "ref": ref, "url_digest": _url_digest(url),
+                "previous_tip": previous,
+            }
+
+
+def _bound_destination(project, target):
+    url = _direct_push_url(project, target["remote"])
+    if not url or _url_digest(url) != target["url_digest"]:
+        raise ValueError("the configured push destination changed")
+    default, published = destination(project, url, target["ref"])
+    if not default or not published:
+        raise ValueError("the approved destination is no longer the remote default")
+    return published
+
+
+def _default_push_observation(project, record, item):
+    target = record["default_push_targets"][item["checkpoint"]]
+    if str(primary_checkout(project)) != target["root"]:
+        return "", "the prepared publication belongs to a different repository"
+    if record["schema_version"] == 2:
+        _, refusal = LocalDeliveryProof.observe(
+            project, record, "publication.commit", _git, native=_git is _LOCAL_DELIVERY_GIT)
+        if refusal:
+            return "", refusal
+    source, refusal = _publication_head(project, record, PUSH)
+    if refusal:
+        return "", refusal
+    try:
+        published = _bound_destination(project, target)
+    except ValueError as error:
+        return "", str(error)
+    method = publication_proof(project, source, published, target["previous_tip"])
+    if published != source and (not method or published == target["previous_tip"]):
+        return "", "the remote default does not prove publication of the reviewed source"
+    record["default_push_retirement"] = {
+        **target, "source_tip": source, "published_tip": published, "method": method,
+    }
+    return f'{target["remote"]} {target["ref"]} is {published}', ""
+
+
 def _observe_direct_push(project: Path, record: dict, name: str, head: str) -> tuple[str, str]:
     _, remote, branch = name.split("/", 2)
     url = _direct_push_url(project, remote)
@@ -529,6 +596,20 @@ def _observe(project: Path, record: dict, item: dict, observation_path: Path | N
             return observation, refusal
     if checkpoint == LocalDeliveryProof.INTEGRATION:
         return "", "local integration requires a bound staged-content proof"
+    head, refusal = _publication_head(project, record, checkpoint)
+    if refusal:
+        return "", refusal
+    if checkpoint == "publication.commit":
+        return f"HEAD {head} descends from {base_head}", ""
+    if checkpoint == PUSH and item["checkpoint"] != PUSH:
+        return _observe_direct_push(project, record, item["checkpoint"], head)
+    pushed, refusal = _remote_head(project, head)
+    if refusal or checkpoint == PUSH:
+        return pushed, refusal
+    return observe_pull_request(project, head, item["checkpoint"].partition("/")[2], _git, observation_path)
+
+
+def _publication_head(project, record, checkpoint):
     reviewed = (record.get("local_delivery") or {}).get("reviewed_commit")
     if record.get("schema_version") == 2 and reviewed:
         branch = _git(project, "symbolic-ref", "--short", "HEAD")
@@ -541,16 +622,7 @@ def _observe(project: Path, record: dict, item: dict, observation_path: Path | N
         refusal = ""
     else:
         head, refusal = _legacy_local_head(project, record, checkpoint)
-    if refusal:
-        return "", refusal
-    if checkpoint == "publication.commit":
-        return f"HEAD {head} descends from {base_head}", ""
-    if checkpoint == PUSH and item["checkpoint"] != PUSH:
-        return _observe_direct_push(project, record, item["checkpoint"], head)
-    pushed, refusal = _remote_head(project, head)
-    if refusal or checkpoint == PUSH:
-        return pushed, refusal
-    return observe_pull_request(project, head, item["checkpoint"].partition("/")[2], _git, observation_path)
+    return head, refusal
 
 
 def _legacy_local_head(project: Path, record: dict, checkpoint: str) -> tuple[str, str]:
@@ -658,7 +730,10 @@ def settle(project: Path, evidence: Path, checkpoint: str, observation_path: Pat
             return "local delivery observation requires a completed bound run"
     for item in record["items"]:
         if item["checkpoint"] == checkpoint and item["state"] == "pending":
-            observation, refusal = _observe(project, record, item, observation_path)
+            if checkpoint in record.get("default_push_targets", {}):
+                observation, refusal = _default_push_observation(project, record, item)
+            else:
+                observation, refusal = _observe(project, record, item, observation_path)
             if refusal and kind(checkpoint) == PULL_REQUEST and observation_path is not None:
                 observation, refusal = _reconcile_merged_pr(project, record, checkpoint, observation_path, refusal)
             if refusal:
@@ -687,17 +762,46 @@ def _reconcile_merged_pr(project, record, checkpoint, observation_path, refusal)
     )
 
 
+def _closeout(project, evidence, keep_reason):
+    from agent_published_checkout import retire_published_checkout
+
+    record, problem = _load(evidence)
+    if not record or outstanding(project, evidence, declared_deferrable(project, evidence)):
+        return f"settle all publication items before closeout ({problem or 'pending'})"
+    proof = record.get("default_push_retirement")
+    if not proof or not retirement_debt(project, record):
+        return ""
+    if str(primary_checkout(project)) != proof["root"]:
+        return "publication closeout requires the bound repository and checkout"
+    if keep_reason is not None:
+        reason = " ".join(keep_reason.split())
+        if not reason or len(reason) > 300:
+            return "specify a concrete preservation reason of up to 300 characters"
+        proof["keep_reason"] = reason
+        return _store_observation(evidence, record)
+    try:
+        tracking = f'refs/remotes/{proof["remote"]}/{proof["ref"].removeprefix("refs/heads/")}'
+        retire_published_checkout(Path(proof["root"]), project, record["source_branch"],
+                                  proof, tracking, lambda: _bound_destination(project, proof))
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        return f'{record["source_branch"]} retained: {error}'
+    return ""
+
+
 def main(argv: list[str]) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("action", choices=("settle", "status"))
+    parser.add_argument("action", choices=("settle", "status", "closeout"))
     parser.add_argument("--run")
     parser.add_argument("--project", type=Path)
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--checkpoint", default="")
     parser.add_argument("--observation-file", type=Path)
+    parser.add_argument("--keep-reason")
     args = parser.parse_args(argv)
+    if args.keep_reason is not None and args.action != "closeout":
+        parser.error("--keep-reason requires closeout")
     if args.run is not None:
         from agent_runtime_session import completed_session_evidence, runtime_session
 
@@ -727,6 +831,18 @@ def main(argv: list[str]) -> int:
     project, evidence = args.project.resolve(), args.evidence.resolve()
     if not completed_evidence_binding(project, evidence):
         failure = "publication settlement requires an exact completed run for this project"
+    elif args.action == "closeout":
+        try:
+            from agent_runtime_session import completed_session_evidence, runtime_session
+
+            effect = admitted_effect(json.loads(evidence.read_text(encoding="utf-8")))
+            own = evidence in completed_session_evidence(project, runtime_session())
+            failure = (_closeout(project, evidence, args.keep_reason) if own and effect == "external_write"
+                       else "publication closeout requires this session's completed external_write run")
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            failure = f"invalid publication closeout evidence ({type(error).__name__})"
+        print(f"FAIL publication closeout: {failure}" if failure else "publication closeout recorded")
+        return 2 if failure else 0
     else:
         allowed = PUBLICATION_CHECKPOINTS.get(kind(args.checkpoint))
         try:
