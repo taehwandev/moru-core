@@ -139,7 +139,6 @@ def _request_names_target(root, branch, run_id, session, run_cwd, branch_delete,
         if not identity.get('session_id'):
             return False
         project = root
-        target_cleanup = False
         if run_cwd is not None:
             common_args = ('rev-parse', '--path-format=absolute', '--git-common-dir')
             common = _read_git(root, *common_args)
@@ -155,13 +154,11 @@ def _request_names_target(root, branch, run_id, session, run_cwd, branch_delete,
                 # the target repository. Never consult the source repo's run.
                 if not branch_delete or not branch or run_id:
                     return False
-                target_cleanup = True
         path = resolve_runtime_evidence(project, identity, ACTIVE_RUN_STATES)
         if path is None:
             return False
         record = json.loads(path.read_text(encoding='utf-8'))
-        cleanup = record['route'].get('command') == 'cleanup'
-        if (target_cleanup or verify) and not cleanup:
+        if record['route'].get('command') != 'cleanup':
             return False
         classification = record['route']['request_classification']['intent_envelope']
         if (classification.get('authority') != 'envelope'
@@ -169,15 +166,12 @@ def _request_names_target(root, branch, run_id, session, run_cwd, branch_delete,
                 or classification.get('schema_valid') is not True
                 or classification.get('failures') != []):
             return False
-        lines = _direct_request_lines(record['request_intake']['request'])
         if verify:
-            return bool(branch and branch in lines)
-        if ((branch and f'Discard branch {branch}' in lines)
-                or (run_id and f'Discard run {run_id}' in lines)):
-            return True
-        # A named cleanup asks for verification. Only explicit discard authorizes
-        # losing a branch tip whose content is still unique.
-        return False
+            return bool(branch and branch in _direct_request_lines(record['request_intake']['request']))
+        from agent_checkout_owner_message import owner_message_matches
+
+        return owner_message_matches(root, project, identity, record['request_intake'].get('owner_message'),
+                                     (branch, run_id), _direct_request_lines)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 

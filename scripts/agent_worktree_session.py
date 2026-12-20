@@ -173,6 +173,9 @@ def remove_worker_worktree(
             return False
         # `force` drops uncommitted files the caller has accounted for; it
         # never drops a Moru run, which git cannot see because `.moru/` is ignored.
+        from agent_repository_checkouts import hq_checkout_removal_hazard
+        if reason := hq_checkout_removal_hazard(worktree_path):
+            raise WorktreeSessionError(f"cannot remove isolated worker worktree at {worktree_path}: {reason}")
         open_runs = unsettled_run_states(worktree_path)
         if open_runs:
             raise WorktreeSessionError(
@@ -187,10 +190,14 @@ def remove_worker_worktree(
 
 
 def _run_worktree_remove(project: Path, worktree_path: Path, *, force: bool) -> bool:
+    from agent_checkout_judgment import _read_git
+    from agent_checkout_retirement import record_removal_attempt
+
     args = ["git", "-C", str(project), "worktree", "remove"]
     if force:
         args.append("--force")
     args.append(str(worktree_path))
+    record_removal_attempt(project, worktree_path, "isolated worker checkout retirement", _read_git)
     completed = subprocess.run(
         args,
         check=False,

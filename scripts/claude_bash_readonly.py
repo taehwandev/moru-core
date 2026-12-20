@@ -1177,7 +1177,7 @@ RULES_READ_ONLY_VALUE_OPTIONS = frozenset({"--rules"})
 # in the verdict for a run bound to a different `--project`. `--evidence` is a
 # path and is not prose, so the evidence pattern requires a prefix word.
 LIFECYCLE_PROSE_OPTIONS = frozenset(
-    {"--request", "--target-summary", "--continuation-scope", "--intent"}
+    {"--request", "--target-summary", "--continuation-scope", "--intent", "--owner-message-evidence"}
 )
 PROSE_EVIDENCE_OPTION_RE = re.compile(r"--[a-z][a-z-]*-evidence")
 # A commit or tag message is text Git stores; it names no file. Reading

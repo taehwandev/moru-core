@@ -78,6 +78,7 @@ def retirement_debt(project, record):
 def retire_published_checkout(root, project, branch, proof, tracking, refresh):
     from agent_retire_delivery import _clean, _git
     from agent_checkout_archive import archive_checkout_evidence
+    from agent_checkout_retirement import record_removal_attempt
 
     if (root != primary_checkout(project) or str(root) != proof.get("root")
             or Path.cwd().resolve().is_relative_to(project)):
@@ -104,6 +105,7 @@ def retire_published_checkout(root, project, branch, proof, tracking, refresh):
     archive = archive_checkout_evidence(root, project, _git, keep_audit=True)
     try:
         _clean(root, project, branch, tip)
+        record_removal_attempt(root, project, "verified default push closeout", _git)
         _git(root, "worktree", "remove", str(project))
     except (OSError, ValueError):
         if archive and project.is_dir():

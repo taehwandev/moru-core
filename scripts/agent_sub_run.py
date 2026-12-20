@@ -640,7 +640,7 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
     try:
         from agent_checkout_archive import archive_checkout_evidence
         from agent_repository_checkouts import checkout_removal_hazard
-        from agent_checkout_retirement import inspect_checkout
+        from agent_checkout_retirement import inspect_checkout, record_removal_attempt
     except ImportError:
         return False
     from agent_checkout_judgment import default_integration_ref, integration_evidence, local_release_is_integrated
@@ -661,7 +661,10 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
     if _checkout_leftovers(work):
         return False
+    if checkout_removal_hazard(work, count_changes=False):
+        return False
     archive_checkout_evidence(root, work, _git)
+    record_removal_attempt(root, work, "HQ landed checkout", _git)
     _git(root, "worktree", "remove", str(work))
     ref = default_integration_ref(root)
     branch_ref = "refs/heads/" + branch
@@ -800,7 +803,7 @@ def _replacement_evidence(project, root, work, record, stopped, commit_override)
     from agent_checkout_judgment import default_integration_ref, is_ancestor
 
     link = stopped.get("resolution") or {}
-    if not _id_or_none(stopped.get("runId")):
+    if stopped.get("state") not in ("stopped", "superseded") or not _id_or_none(stopped.get("runId")):
         return None, "invalid stopped run identity"
     replacement_id = _id_or_none(link.get("by")) if link.get("kind") == "replaced" else None
     if not replacement_id or replacement_id == stopped.get("runId"):
@@ -811,6 +814,11 @@ def _replacement_evidence(project, root, work, record, stopped, commit_override)
             or replacement.get("inboxId") != inbox or replacement.get("runId") != replacement_id
             or replacement.get("targetRepo") != str(root) or replacement.get("workDir") == str(work)):
         return None, "replacement does not belong to the same request and repository"
+    now = datetime.now(timezone.utc)
+    draft_age = _timestamp_age(stopped.get("startedAt"), now)
+    replacement_age = _timestamp_age(replacement.get("startedAt"), now)
+    if draft_age is None or replacement_age is None or draft_age <= replacement_age:
+        return None, "replacement must have started after the stopped draft"
     retirement = replacement.get("checkoutRetirement") or {}
     commit = commit_override or (retirement.get("publication") or {}).get("publishedTip")
     ref = default_integration_ref(root)
@@ -848,8 +856,12 @@ def _retire_replaced_draft(project, root, work, branch, head, record, stopped, c
     from agent_aux_worktrees import _cwd_paths
     from agent_checkout_archive import archive_checkout_evidence
     from agent_checkout_judgment import default_integration_ref
-    from agent_checkout_retirement import inspect_checkout
+    from agent_checkout_retirement import inspect_checkout, record_removal_attempt
 
+    from agent_repository_checkouts import checkout_removal_hazard
+
+    if reason := checkout_removal_hazard(work, count_changes=False):
+        return False, {"kept": reason}
     proof, reason = _replacement_evidence(project, root, work, record, stopped, commit_override)
     if not proof:
         return False, {"kept": reason}
@@ -857,15 +869,19 @@ def _retire_replaced_draft(project, root, work, branch, head, record, stopped, c
         return False, {"kept": "a live process is using this worktree"}
     if inspect_only:
         return False, {"kept": "replacement verified; retirement deferred", "replacement": proof}
+    status_path = _history_path(project, f"runs/{stopped['runId']}/status.json")
     if (inspect_checkout(root, work, branch, _git) != "attached"
             or _git(work, "rev-parse", "HEAD").decode().strip() != head
-            or _replacement_evidence(project, root, work, record, stopped, commit_override)[0] != proof):
+            or _replacement_evidence(project, root, work, record,
+                                     _read(status_path) or {}, commit_override)[0] != proof
+            or checkout_removal_hazard(work, count_changes=False)):
         return False, {"kept": "draft changed during retirement inspection"}
     # Write the decision before removing a dirty checkout. The archived receipt
     # also survives manual retirement, which has no HQ dispatcher status write.
     receipt = _hq(project) / "runs" / stopped["runId"] / "checkout-replacement.json"
     _write_atomic(receipt, proof)
     archive_checkout_evidence(root, work, _git)
+    record_removal_attempt(root, work, "HQ stopped checkout with published replacement", _git)
     _git(root, "worktree", "remove", "--force", str(work))
     ref = default_integration_ref(root)
     if ref and _git(root, "rev-parse", "--verify", f"refs/heads/{branch}").decode().strip() == head:
@@ -905,6 +921,9 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
             return kept("already removed")
         if not _hq_checkout_matches(target_root, work_dir, branch, record):
             return kept("locked, mismatched or partially removed checkout")
+        from agent_repository_checkouts import hq_checkout_removal_hazard
+        if reason := hq_checkout_removal_hazard(work_dir):
+            return kept(reason)
         if not inspect_only:
             from agent_run_registry import settle_checkout_runs
             attempts = {}

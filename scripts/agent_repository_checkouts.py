@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_checkout_judgment import default_integration_ref, is_ancestor
@@ -208,6 +209,46 @@ def unsettled_run_states(checkout: Path) -> list[str]:
     return sorted(states)
 
 
+def hq_checkout_removal_hazard(checkout: Path) -> str:
+    """Protect HQ attempts even before the checkout has a local run registry."""
+    work = checkout.resolve()
+    if work.parent.name != "worktrees" or work.parent.parent.name != ".moru":
+        return ""
+    history = work.parent.parent / "hq" / "runs"
+    terminal = {"done", "failed", "stopped", "superseded", "cancelled"}
+    try:
+        for status in history.glob("*/status.json"):
+            try:
+                row = json.loads(status.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                continue
+            if not isinstance(row, dict):
+                raise ValueError("HQ status")
+            work_dir = row.get("workDir")
+            if work_dir != str(work) and (work_dir or work.name != f"hq-{row.get('hqTaskId')}"):
+                continue
+            if row.get("state") not in terminal:
+                return "it holds an unsettled HQ run"
+            stamp = row.get("updatedAt") or row.get("finishedAt")
+            if stamp:
+                updated = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                if datetime.now(timezone.utc) - updated > timedelta(minutes=30):
+                    continue
+            # ownerPid belongs to the shared dispatcher; only pid identifies this worker.
+            pid = row.get("pid")
+            if type(pid) is int and pid > 0:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    continue
+                except PermissionError:
+                    pass
+                return "a live process owns this HQ worktree"
+    except (OSError, ValueError, TypeError, AttributeError):
+        return "HQ checkout activity could not be verified"
+    return ""
+
+
 def checkout_removal_hazard(checkout: Path, *, count_changes: bool = True) -> str:
     """Why deleting ``checkout`` would lose something, or "" when it would not.
 
@@ -223,6 +264,8 @@ def checkout_removal_hazard(checkout: Path, *, count_changes: bool = True) -> st
     are scratch by definition; its open run still counts.
     """
 
+    if reason := hq_checkout_removal_hazard(checkout):
+        return reason
     states = unsettled_run_states(checkout)
     if states and not (count_changes and _stale_run_on_merged_clean_checkout(checkout, states)):
         return f"it holds an unsettled Moru run ({', '.join(states)})"

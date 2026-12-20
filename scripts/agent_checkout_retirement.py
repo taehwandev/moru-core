@@ -1,11 +1,31 @@
-"""Owner: local checkout readback. Allowed imports: pathlib, os, native transport.
+"""Owner: local checkout readback and retirement log. Allowed imports: stdlib, native transport.
 Forbidden imports: Git mutation. Callers/tests: agent_sub_run, agent_pending_publication.
 Verification: real Git retirement and partial deletion tests.
 """
+import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
+
+
+def record_removal_attempt(root: Path, work: Path, reason: str, git) -> None:
+    """Write the caller's verified reason outside the checkout before removal."""
+    common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        raise ValueError("cannot locate checkout retirement log")
+    path = Path(os.fsdecode(common).strip()) / "moru-checkout-retirement.ndjson"
+    row = {
+        "at": datetime.now(timezone.utc).isoformat(),
+        "pid": os.getpid(),
+        "parentPid": os.getppid(),
+        "path": str(work),
+        "reason": reason,
+    }
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as log:
+        log.write(json.dumps(row) + "\n")
 
 
 def inspect_checkout(root: Path, work: Path, branch: str, git) -> str:

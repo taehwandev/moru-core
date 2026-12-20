@@ -207,6 +207,14 @@ def start_hook(args: argparse.Namespace) -> int:
         "request_classified": bool(args.request_classified),
         "classification_evidence": args.classification_evidence,
     }
+    if getattr(args, "owner_message_evidence", ""):
+        try:
+            from agent_checkout_owner_message import parse_owner_message
+
+            request_intake["owner_message"] = parse_owner_message(args.owner_message_evidence)
+        except ValueError as error:
+            return finish_with_result("start", False, [str(error)], args.output, {},
+                                      args.repair_cycle, invocation_error=True)
     if args.command == "commit" and not args.read_only:
         from agent_publication_admission import PublicationAdmission
 
@@ -2063,6 +2071,11 @@ def _add_start_arguments(parser: argparse.ArgumentParser) -> None:
             "request text. start binds it to the current request and runtime "
             "session without a separate fingerprint call"
         ),
+    )
+    start.add_argument(
+        "--owner-message-evidence",
+        default="",
+        help="Cleanup only: JSON with the runtime session_id, message_id or timestamp, and exact quote",
     )
     start.add_argument(
         "--target-summary",

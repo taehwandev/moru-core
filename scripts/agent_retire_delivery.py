@@ -140,6 +140,8 @@ def retire(root, work, branch, tip, delete_remote=False, local_only=False, integ
         _delete_remote(root, url, remote, ref, base, tip)
     if state == "attached":
         _clean(root, work, branch, tip)
+        from agent_checkout_retirement import record_removal_attempt
+        record_removal_attempt(root, work, "verified delivery retirement", _git)
         _git(root, "worktree", "remove", str(work))
         if _git(root, "rev-parse", "--verify", ref).decode().strip() != tip:
             raise ValueError("branch moved")

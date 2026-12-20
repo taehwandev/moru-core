@@ -309,36 +309,112 @@ class MergedCleanupWithoutRunTests(_Repository):
         self.assertEqual("deny", self.decision(f"git worktree remove {self.task}")[0])
 
     def test_named_destructive_discard(self) -> None:
-        from agent_checkout_judgment import retirement_allowed
         (self.task / "module.py").write_text("value = 2\n")
         _git(self.task, "commit", "-qam", "unique")
         evidence = self.base / "preflight.json"
-        record = {"route": {"request_classification": {"intent_envelope": {
+        record = {"route": {"command": "cleanup", "request_classification": {"intent_envelope": {
             "authority": "envelope", "effective_effect": "destructive",
             "schema_valid": True, "failures": []}}},
             "request_intake": {"request": "Discard branch owner/fix/task"}}
-        with patch("agent_runtime_session.resolve_runtime_evidence", return_value=evidence):
-            for request, effect, expected in (
-                ("Discard branch owner/fix/task", "destructive", True),
-                ("Discard branches", "destructive", False),
-                ("Discard branch owner/fix/task-other", "destructive", False),
-                ("Discard branch owner/fix/task", "external_write", False),
+        session_id = "12345678-1234-1234-1234-123456789abc"
+        session = {"runtime": "claude", "session_id": session_id}
+        path = self.base / ".claude" / "projects" / "repo" / f"{session_id}.jsonl"
+        path.parent.mkdir(parents=True)
+        prompt = "이 브랜치 지워줘 (owner/fix/task)"
+        row = {"type": "user", "sessionId": session_id, "uuid": "one", "cwd": str(self.main),
+               "promptSource": "typed", "turnOrigin": "human", "origin": {"kind": "human"}}
+        remove = ["git", "worktree", "remove", str(self.task)]
+        discard = ["git", "branch", "-D", "owner/fix/task"]
+        with patch("agent_runtime_session.resolve_runtime_evidence", return_value=evidence), \
+                patch("agent_checkout_owner_message.Path.home", return_value=self.base):
+            for label, content, changes, claim_changes, expected in (
+                ("natural request", prompt, {}, {}, True),
+                ("legacy phrasing", "Discard branch owner/fix/task", {}, {}, True),
+                ("agent request only", prompt, {}, None, False),
+                ("inline prefix", prompt.replace("task)", "task-more)"), {}, {}, False),
+                ("punctuation prefix", prompt.replace("(owner/fix/task)", "owner/fix/task)more"), {}, {}, False),
+                ("wrong quote", prompt, {}, {"quote": prompt + "!"}, False),
+                ("other session", prompt, {"sessionId": "other"}, {}, False),
+                ("other cwd", prompt, {"cwd": str(self.base)}, {}, False),
+                ("ticket", prompt, {"type": "attachment"}, {}, False),
+                ("tool output", prompt, {"isMeta": True}, {}, False),
+                ("quoted AI reply", "> " + prompt, {}, {}, False),
+                ("fenced AI reply", "~~~text\n" + prompt + "\n~~~", {}, {}, False),
+                ("paste metadata", prompt, {"promptSource": "paste"}, {}, False),
             ):
-                record["request_intake"]["request"] = request
-                record["route"]["request_classification"]["intent_envelope"]["effective_effect"] = effect
-                evidence.write_text(json.dumps(record))
-                self.assertEqual(expected, retirement_allowed(self.main, "owner/fix/task", "HEAD",
-                    branch="owner/fix/task", session={"runtime": "codex", "session_id": "test"}))
-                self.assertEqual("allow" if expected else "deny",
-                                 self.decision(f"git worktree remove {self.task}")[0])
-            record["route"]["request_classification"]["intent_envelope"]["effective_effect"] = "destructive"
+                with self.subTest(label=label):
+                    path.write_text(json.dumps({**row, **changes, "message": {"content": content}}) + "\n")
+                    claim = None if claim_changes is None else {
+                        "session_id": session_id, "message_id": "one", "quote": content, **claim_changes}
+                    record["request_intake"]["owner_message"] = claim
+                    evidence.write_text(json.dumps(record))
+                    for command in (remove, discard):
+                        self.assertEqual(expected, not checkout_removal_denial(command, self.main, session=session))
+            path.write_text(json.dumps({**row, "message": {"content": prompt}}) + "\n")
+            record["request_intake"]["owner_message"] = {
+                "session_id": session_id, "message_id": "one", "quote": prompt}
+            envelope = record["route"]["request_classification"]["intent_envelope"]
+            envelope["effective_effect"] = "external_write"
+            evidence.write_text(json.dumps(record))
+            self.assertTrue(checkout_removal_denial(discard, self.main, session=session))
+            envelope["effective_effect"] = "destructive"
             evidence.write_text(json.dumps(record))
             _git(self.main, "worktree", "lock", str(self.task))
-            self.assertEqual("deny", self.decision(f"git worktree remove --force {self.task}")[0])
+            self.assertTrue(checkout_removal_denial(
+                ["git", "worktree", "remove", "--force", str(self.task)], self.main, session=session))
 
     def test_dirty_merged_worktree_stays_denied(self) -> None:
         (self.task / "module.py").write_text("value = 2\n")
         self.assertEqual("deny", self.decision(f"git worktree remove --force {self.task}")[0])
+
+    def test_codex_hq_parent_owner_message(self) -> None:
+        (self.task / "module.py").write_text("value = 2\n")
+        _git(self.task, "commit", "-qam", "unique")
+        branch = "retire/topic"
+        _git(self.main, "branch", branch, "owner/fix/task")
+        worker_id = "00000000-0000-0000-0000-000000000001"
+        parent_id = "00000000-0000-0000-0000-000000000002"
+        session = {"runtime": "codex", "session_id": worker_id}
+        run = f"hqrun-{worker_id}"
+        status_path = self.main / ".moru" / "hq" / "runs" / run / "status.json"
+        status_path.parent.mkdir(parents=True)
+        status = {"runId": run, "origin": "lead_sub", "sessionId": worker_id, "runtime": "codex",
+                  "parentSessionId": parent_id, "targetRepo": str(self.main), "workDir": str(self.task)}
+        path = self.base / ".codex" / "sessions" / "2026" / "12" / "21" / f"rollout-date-{parent_id}.jsonl"
+        path.parent.mkdir(parents=True)
+        prompt = f"Please get rid of `{branch}`."
+        metadata = {"type": "session_meta", "payload": {"id": parent_id, "source": "cli", "cwd": str(self.main)}}
+        item = {"type": "UserMessage", "id": "parent-message",
+                "content": [{"type": "text", "text": prompt, "text_elements": []}]}
+        evidence = self.base / "preflight.json"
+        evidence.write_text(json.dumps({"route": {"command": "cleanup", "request_classification": {
+            "intent_envelope": {"authority": "envelope", "effective_effect": "destructive",
+                                "schema_valid": True, "failures": []}}},
+            "request_intake": {"request": "Retire unique work", "owner_message": {
+                "session_id": parent_id, "message_id": "parent-message", "quote": prompt}}}))
+        command = ["git", "-C", str(self.main), "branch", "-D", branch]
+        foreign = self.base / "foreign"
+        _git(self.base, "clone", "-q", str(self.main), str(foreign))
+        with patch("agent_runtime_session.resolve_runtime_evidence", return_value=evidence), \
+                patch("agent_checkout_owner_message.Path.home", return_value=self.base), \
+                patch.dict(os.environ, {"MORU_HQ_ATTEMPT_RUN_ID": run}):
+            for label, metadata_changes, item_changes, status_changes, expected in (
+                ("verified parent", {}, {}, {}, True),
+                ("different repository", {"cwd": str(foreign)}, {}, {}, False),
+                ("agent-launched exec", {"source": "exec"}, {}, {}, False),
+                ("assistant response", {}, {"type": "AgentMessage"}, {}, False),
+                ("unlinked worker", {}, {}, {"sessionId": parent_id}, False),
+                ("incorrect checkout", {}, {}, {"workDir": str(self.main)}, False),
+                ("paste element", {}, {"content": [
+                    {"type": "text", "text": prompt, "text_elements": [{"placeholder": "paste"}]}]}, {}, False),
+            ):
+                with self.subTest(label=label):
+                    status_path.write_text(json.dumps({**status, **status_changes}))
+                    rows = [{**metadata, "payload": {**metadata["payload"], **metadata_changes}},
+                            {"type": "event_msg", "payload": {"type": "item_completed",
+                                                            "item": {**item, **item_changes}}}]
+                    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    self.assertEqual(expected, not checkout_removal_denial(command, self.task, session=session))
 
     def test_named_discard_uses_only_the_session_checkout_in_the_same_repository(self) -> None:
         remove = ["git", "-C", str(self.main), "worktree", "remove", str(self.task)]
@@ -363,7 +439,7 @@ class MergedCleanupWithoutRunTests(_Repository):
             ("Discard branch owner/fix/other", False),
             ("Discard branch owner/fix/task-extra", False),
             ("Discard branch owner/fix/task additional text", False),
-            ("Discard branch owner/fix/task\nApproved cleanup.", True),
+            ("Discard branch owner/fix/task\nApproved cleanup.", False),
             ("owner/fix/task\n모두 정리해 좀 제발 -- 하라고 몇번을 말하는거야", False),
             ("```text\nDiscard branch owner/fix/task\n```", False),
             ("> Discard branch owner/fix/task", False),
@@ -457,8 +533,8 @@ class MergedCleanupWithoutRunTests(_Repository):
             "schema_valid": True, "failures": [],
         }}
         for label, target, name, request, session_id, route, expected in (
-            ("exact target cleanup", self.main, branch, f"Discard branch {branch}",
-             "removal-guard", "cleanup", True),
+            ("agent request without owner evidence", self.main, branch, f"Discard branch {branch}",
+             "removal-guard", "cleanup", False),
             ("no directive", self.main, branch, "Inspect the branch.",
              "removal-guard", "cleanup", False),
             ("different branch", self.main, branch, "Discard branch rescue/other",

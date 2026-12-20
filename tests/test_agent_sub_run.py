@@ -610,6 +610,11 @@ class SubRunTests(unittest.TestCase):
         self.assertTrue(result["worktreeRemoved"], result)
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", branch))
+        log = self.project / ".git" / "moru-checkout-retirement.ndjson"
+        row = json.loads(log.read_text())
+        self.assertEqual(str(work), row["path"])
+        self.assertEqual("HQ landed checkout", row["reason"])
+        self.assertEqual(os.getpid(), row["pid"])
 
     def test_retire_settles_ended_hq_run_and_preserves_unique_work(self):
         from agent_continuation_store import write_continuation_packet
@@ -750,7 +755,8 @@ class SubRunTests(unittest.TestCase):
         self.assertTrue(work.exists())
 
     def test_replaced_draft_retirement(self):
-        for case in ("covered", "different request", "unpublished", "outside files", "live process"):
+        for case in ("covered", "stopped", "different request", "unpublished", "outside files",
+                     "live process", "active HQ", "live HQ owner", "later draft"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
                 original_project, original_hq = self.project, self.hq
                 self.project = Path(folder).resolve()
@@ -767,7 +773,8 @@ class SubRunTests(unittest.TestCase):
         record = json.loads(record_path.read_text())
         record_path.write_text(json.dumps(dict(record, inboxId=inbox)))
         self.write_json("runs/hqrun-9/status.json", {
-            "runId": "hqrun-9", "state": "superseded", "inboxId": inbox,
+            "runId": "hqrun-9", "state": "stopped" if case == "stopped" else "superseded", "inboxId": inbox,
+            "startedAt": "2025-01-03T00:00:00Z" if case == "later draft" else "2025-01-01T00:00:00Z",
             "resolution": {"kind": "replaced", "by": "hqrun-10"},
         })
         self.git(self.project, "remote", "add", "origin", str(self.project))
@@ -779,14 +786,25 @@ class SubRunTests(unittest.TestCase):
             self.git(self.project, "update-ref", "refs/remotes/origin/main", commit)
         self.write_json("runs/hqrun-10/status.json", {
             "runId": "hqrun-10", "state": "done", "targetRepo": str(self.project),
+            "startedAt": "2025-01-02T00:00:00Z",
             "inboxId": "leadreq-other" if case == "different request" else inbox,
             "checkoutRetirement": {"publication": {"publishedTip": commit}},
         })
         (work / "README.md").write_text("discarded draft\n")
         if case == "outside files":
             (work / "unrelated.txt").write_text("keep\n")
+        if case in ("active HQ", "live HQ owner"):
+            self.write_json("runs/hqrun-11/status.json", {
+                "runId": "hqrun-11", "workDir": str(work),
+                "state": "starting" if case == "active HQ" else "done",
+                "pid": os.getpid(), "updatedAt": sub._now(),
+            })
         expected = {
             "covered": "replacement verified",
+            "stopped": "replacement verified",
+            "active HQ": "unsettled HQ run",
+            "live HQ owner": "live process",
+            "later draft": "started after",
             "different request": "same request",
             "unpublished": "origin default branch",
             "outside files": "unrelated.txt",
@@ -797,9 +815,10 @@ class SubRunTests(unittest.TestCase):
             self.assertIn(expected, row["kept"])
             self.assertTrue(work.exists())
             row = sub.retire_finished_checkout(self.project, "hqrun-9")
-        self.assertEqual(case == "covered", row["worktreeRemoved"], row)
-        self.assertEqual(case != "covered", work.exists())
-        if case == "covered":
+        retired = case in ("covered", "stopped")
+        self.assertEqual(retired, row["worktreeRemoved"], row)
+        self.assertEqual(not retired, work.exists())
+        if retired:
             proof = json.loads((self.hq / "runs/hqrun-9/checkout-replacement.json").read_text())
             self.assertEqual(row["replacement"], proof)
             self.assertEqual({"commit": commit, "files": ["README.md"], "stoppedRunId": "hqrun-9",

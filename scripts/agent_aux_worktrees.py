@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from agent_checkout_judgment import default_integration_ref, integration_evidence
+from agent_checkout_retirement import record_removal_attempt
 from agent_repository_checkouts import checkout_removal_hazard
 from support.global_state import project_state_dir_target
 
@@ -102,6 +103,7 @@ def reclaim(project, minimum_age=7200, *, dry_run=False):
             else:
                 reason = _reason(work, minimum_age)
             if not reason and not dry_run:
+                record_removal_attempt(project, work, "unused integrated detached checkout", _git)
                 _git(project, 'worktree', 'remove', str(work))
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
             reason = 'safety check or removal failed'

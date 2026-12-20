@@ -75,7 +75,7 @@ class DefaultPushCloseoutTests(unittest.TestCase):
         git(base, "init", "--bare", "--initial-branch=main", str(remote))
         git(self.root, "remote", "add", "origin", str(remote))
         git(self.root, "push", "origin", "main")
-        self.work = base / "task"
+        self.work = self.root / ".moru/worktrees/task"
         git(self.root, "worktree", "add", "-b", "topic", str(self.work))
         self.evidence = self.work / ".moru/runs" / ("a" * 32) / "preflight.json"
         self.evidence.parent.mkdir(parents=True)
@@ -122,6 +122,15 @@ class DefaultPushCloseoutTests(unittest.TestCase):
         archived, = (self.root / ".moru/cleanup-archives").glob("*/runs/*/pending-publication.json")
         self.assertEqual(proof, json.loads(archived.read_text())["default_push_retirement"])
         self.assertFalse(self.work.exists())
+
+    def test_published_checkout_with_running_hq_attempt_is_kept(self):
+        self.publish()
+        status = self.root / ".moru/hq/runs/hqrun-1/status.json"
+        status.parent.mkdir(parents=True)
+        status.write_text(json.dumps({"state": "running", "workDir": str(self.work)}))
+        self.assertIn("unsettled HQ run", pending._closeout(self.work, self.evidence, None))
+        self.assertTrue(self.evidence.is_file())
+        self.assertEqual("topic", git(self.work, "branch", "--show-current"))
 
     def test_unproven_rewrite_blocks_and_preserves_source(self):
         self.prepare()

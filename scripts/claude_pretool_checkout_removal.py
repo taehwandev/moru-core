@@ -24,7 +24,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from agent_repository_checkouts import checkout_removal_hazard
+from agent_repository_checkouts import checkout_removal_hazard, hq_checkout_removal_hazard
 from agent_checkout_judgment import default_integration_ref, protected_branch, retirement_allowed, verified_named_checkout
 from claude_bash_git import git_subcommand
 from claude_scratch_checkout import throwaway_checkout
@@ -163,6 +163,8 @@ def _merged_into_main(checkout: Path, *, session: dict | None, run_cwd: Path) ->
 
     if not (checkout / ".git").is_file():
         return None
+    if hq_checkout_removal_hazard(checkout):
+        return False
     common = _git_output(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
     head = _git_output(checkout, ["rev-parse", "--verify", "HEAD"])
     if not common or not head:
