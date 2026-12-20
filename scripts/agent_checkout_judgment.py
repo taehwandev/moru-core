@@ -76,7 +76,7 @@ def integration_evidence(root: Path, tip: str, base: str | None) -> str | None:
 
 def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
                        run_id: str = '', session: dict | None = None,
-                       run_cwd: Path | None = None) -> bool:
+                       run_cwd: Path | None = None, branch_delete: bool = False) -> bool:
     """Require integration evidence or a bound named discard."""
     if integration_evidence(root, tip, base):
         return True
@@ -92,21 +92,29 @@ def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
         if not identity.get('session_id'):
             return False
         project = root
+        target_cleanup = False
         if run_cwd is not None:
-            # The command can target the primary checkout with git -C. The
-            # approval still belongs to the session's own linked checkout.
             common_args = ('rev-parse', '--path-format=absolute', '--git-common-dir')
             common = _read_git(root, *common_args)
-            if not common or _read_git(run_cwd, *common_args) != common:
+            if not common:
                 return False
-            top = _read_git(run_cwd, 'rev-parse', '--show-toplevel')
-            if not top:
-                return False
-            project = Path(top)
+            if _read_git(run_cwd, *common_args) == common:
+                top = _read_git(run_cwd, 'rev-parse', '--show-toplevel')
+                if not top:
+                    return False
+                project = Path(top)
+            else:
+                # Only branch deletion can use a separate cleanup entry in
+                # the target repository. Never consult the source repo's run.
+                if not branch_delete or not branch or run_id:
+                    return False
+                target_cleanup = True
         path = resolve_runtime_evidence(project, identity, ACTIVE_RUN_STATES)
         if path is None:
             return False
         record = json.loads(path.read_text(encoding='utf-8'))
+        if target_cleanup and record['route'].get('command') != 'cleanup':
+            return False
         classification = record['route']['request_classification']['intent_envelope']
         if (classification.get('authority') != 'envelope'
                 or classification.get('effective_effect') != 'destructive'

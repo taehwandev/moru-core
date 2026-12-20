@@ -92,7 +92,8 @@ def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None, 
     for branch in _operands(arguments):
         tip = _git_output(main, ["rev-parse", "--verify", "refs/heads/" + branch])
         if tip and (not base or not retirement_allowed(
-                main, tip, base, branch=branch, session=session, run_cwd=run_cwd)):
+                main, tip, base, branch=branch, session=session, run_cwd=run_cwd,
+                branch_delete=True)):
             return f"Branch {branch} has unmerged work and no current named destructive approval."
     return ""
 

@@ -378,6 +378,49 @@ class MergedCleanupWithoutRunTests(_Repository):
         self.assertIn("not fully merged", result.stderr)
         _git(self.main, "show-ref", "--verify", "refs/heads/unmerged")
 
+    def test_cross_repository_branch_discard_requires_bound_target_cleanup(self) -> None:
+        branch = "rescue/unique"
+        (self.task / "module.py").write_text("value = 2\n")
+        _git(self.task, "commit", "-qam", "unique")
+        for name in (branch, branch + "-extra"):
+            _git(self.main, "branch", name, "owner/fix/task")
+        other = self.base / "other"
+        _git(self.base, "clone", "-q", str(self.main), str(other))
+        _git(other, "branch", branch, "origin/" + branch)
+        session = {"runtime": "claude", "session_id": "removal-guard"}
+        _write_preflight(self.main, session["session_id"], command="cleanup")
+        evidence, = (self.main / ".moru" / "runs").glob("*/preflight.json")
+        record = json.loads(evidence.read_text())
+        record["route"]["request_classification"] = {"intent_envelope": {
+            "authority": "envelope", "effective_effect": "destructive",
+            "schema_valid": True, "failures": [],
+        }}
+        for label, target, name, request, session_id, route, expected in (
+            ("exact target cleanup", self.main, branch, f"Discard branch {branch}",
+             "removal-guard", "cleanup", True),
+            ("no directive", self.main, branch, "Inspect the branch.",
+             "removal-guard", "cleanup", False),
+            ("different branch", self.main, branch, "Discard branch rescue/other",
+             "removal-guard", "cleanup", False),
+            ("longer branch", self.main, branch + "-extra", f"Discard branch {branch}",
+             "removal-guard", "cleanup", False),
+            ("unapproved target", other, branch, f"Discard branch {branch}",
+             "removal-guard", "cleanup", False),
+            ("different session", self.main, branch, f"Discard branch {branch}",
+             "other-session", "cleanup", False),
+            ("different route", self.main, branch, f"Discard branch {branch}",
+             "removal-guard", "feature", False),
+        ):
+            with self.subTest(label=label):
+                record["request_intake"]["request"] = request
+                record["route"]["command"] = route
+                evidence.write_text(json.dumps(record))
+                command = ["git", "-C", str(target), "branch", "-D", name]
+                cwd = self.main if target == other else other
+                self.assertEqual(expected, not checkout_removal_denial(
+                    command, cwd, session={**session, "session_id": session_id},
+                ))
+
     def test_forced_branch_delete_requires_exact_discard_for_unique_work(self) -> None:
         _git(self.task, "commit", "--allow-empty", "-qm", "unique")
         _git(self.main, "branch", "unique", "owner/fix/task")
