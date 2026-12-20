@@ -789,13 +789,93 @@ def _abandon_empty_checkout_runs(work: Path, branch: str, head: str, chain: set[
     return True
 
 
-def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool = False) -> dict[str, Any]:
+def _replacement_evidence(project, root, work, record, stopped, commit_override):
+    from agent_checkout_judgment import default_integration_ref, is_ancestor
+
+    link = stopped.get("resolution") or {}
+    if not _id_or_none(stopped.get("runId")):
+        return None, "invalid stopped run identity"
+    replacement_id = _id_or_none(link.get("by")) if link.get("kind") == "replaced" else None
+    if not replacement_id or replacement_id == stopped.get("runId"):
+        return None, "no linked replacement run"
+    replacement = _read(_history_path(project, f"runs/{replacement_id}/status.json")) or {}
+    inbox = _id_or_none(record.get("inboxId"))
+    if (not inbox or not inbox.startswith("leadreq-") or stopped.get("inboxId") != inbox
+            or replacement.get("inboxId") != inbox or replacement.get("runId") != replacement_id
+            or replacement.get("targetRepo") != str(root) or replacement.get("workDir") == str(work)):
+        return None, "replacement does not belong to the same request and repository"
+    retirement = replacement.get("checkoutRetirement") or {}
+    commit = commit_override or (retirement.get("publication") or {}).get("publishedTip")
+    ref = default_integration_ref(root)
+    if (replacement.get("state") != "done" or not isinstance(commit, str)
+            or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit)
+            or not ref or not ref.startswith("refs/remotes/origin/")
+            or not is_ancestor(root, commit, ref)):
+        return None, "replacement has no verified commit on the origin default branch"
+    if not is_ancestor(work, "HEAD", f"{commit}^"):
+        return None, "draft HEAD is not an ancestor of the replacement commit"
+    flags = _git(work, "ls-files", "-v", "-z").split(b"\0")
+    if any(entry and not entry.startswith(b"H ") for entry in flags):
+        return None, "draft has unresolved or hidden index entries"
+    published = set(_git(root, "diff", "--name-only", "-z", "--no-renames", f"{commit}^", commit).split(b"\0"))
+    files = set()
+    for change in _checkout_leftovers(work):
+        raw = os.fsencode(change)
+        if len(raw) < 4 or raw[2:3] != b" " or raw.startswith(b"!! "):
+            return None, "draft has ignored metadata or unsupported changes"
+    for args in (("diff", "--cached", "--name-only", "--no-renames"),
+                 ("diff", "--name-only", "--no-renames"),
+                 ("ls-files", "--others", "--exclude-standard")):
+        files.update(_git(work, *args, "-z").split(b"\0"))
+    files.discard(b"")
+    # Gitlinks can contain independent work that a pathname alone cannot prove redundant.
+    if any(line.startswith(b"160000 ") for line in _git(work, "ls-files", "--stage", "-z").split(b"\0")):
+        return None, "draft has submodules"
+    if not files or not files <= published or any(p == b".moru" or p.startswith(b".moru/") for p in files):
+        return None, "draft has files outside the replacement commit: " + ", ".join(map(os.fsdecode, sorted(files - published)))
+    return {"stoppedRunId": stopped["runId"], "replacementRunId": replacement_id,
+            "commit": commit, "files": list(map(os.fsdecode, sorted(files)))}, ""
+
+
+def _retire_replaced_draft(project, root, work, branch, head, record, stopped, commit_override, *, inspect_only):
+    from agent_aux_worktrees import _cwd_paths
+    from agent_checkout_archive import archive_checkout_evidence
+    from agent_checkout_judgment import default_integration_ref
+    from agent_checkout_retirement import inspect_checkout
+
+    proof, reason = _replacement_evidence(project, root, work, record, stopped, commit_override)
+    if not proof:
+        return False, {"kept": reason}
+    if any(cwd.is_relative_to(work) for cwd in _cwd_paths()):
+        return False, {"kept": "a live process is using this worktree"}
+    if inspect_only:
+        return False, {"kept": "replacement verified; retirement deferred", "replacement": proof}
+    if (inspect_checkout(root, work, branch, _git) != "attached"
+            or _git(work, "rev-parse", "HEAD").decode().strip() != head
+            or _replacement_evidence(project, root, work, record, stopped, commit_override)[0] != proof):
+        return False, {"kept": "draft changed during retirement inspection"}
+    # Write the decision before removing a dirty checkout. The archived receipt
+    # also survives manual retirement, which has no HQ dispatcher status write.
+    receipt = _hq(project) / "runs" / stopped["runId"] / "checkout-replacement.json"
+    _write_atomic(receipt, proof)
+    archive_checkout_evidence(root, work, _git)
+    _git(root, "worktree", "remove", "--force", str(work))
+    ref = default_integration_ref(root)
+    if ref and _git(root, "rev-parse", "--verify", f"refs/heads/{branch}").decode().strip() == head:
+        _git(root, "-c", f"branch.{branch}.remote=.", "-c",
+             f"branch.{branch}.merge={ref}", "branch", "-d", branch)
+    removed = inspect_checkout(root, work, branch, _git) == "absent"
+    return removed, {"replacement": proof, **({} if removed else {"kept": "checkout or branch remains"})}
+
+
+def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool = False,
+                             replacement_commit: str | None = None) -> dict[str, Any]:
     """Remove a finished sub run's worktree and branch when nothing in them would be lost.
 
     Runs whose work was merged, never changed anything, or failed before editing leave no reason to keep their
     checkout once the HQ attempt has settled. A stale inner run in an untouched
     checkout is abandoned and archived before retirement.
-    Open runs, dirty or locked checkouts and unintegrated commits keep the checkout. Never forced.
+    A dirty stopped checkout requires verified publication of its replacement.
     """
     kept = lambda reason: {"runId": run_id, "worktreeRemoved": False, "kept": reason}  # noqa: E731
     try:
@@ -832,11 +912,16 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
             return kept(UNMERGED_CHECKOUT)
         from agent_repository_checkouts import checkout_removal_hazard
         reason = checkout_removal_hazard(work_dir, count_changes=False)
-        if inspect_only:
-            return kept(reason or "retirement deferred")
-        if reason:
+        if reason and not inspect_only:
             if not _abandon_empty_checkout_runs(work_dir, branch, head, chain):
                 return kept(reason)
+        if status.get("state") in ("stopped", "superseded") and _checkout_leftovers(work_dir):
+            removed, details = _retire_replaced_draft(
+                project, target_root, work_dir, branch, head, record, status, replacement_commit,
+                inspect_only=inspect_only)
+            return {"runId": run_id, "worktreeRemoved": removed, **details}
+        if inspect_only:
+            return kept(reason or "retirement deferred")
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except (OSError, RuntimeError, ValueError, ImportError, subprocess.TimeoutExpired) as error:
@@ -1348,6 +1433,7 @@ def _build_parser() -> argparse.ArgumentParser:
     land.add_argument("--keep-worktree", action="store_true", help="keep the sub run's worktree and branch")
     retire = sub.add_parser("retire", help="remove a finished sub run's worktree and branch when nothing is lost")
     retire.add_argument("--run-id", required=True)
+    retire.add_argument("--replacement-commit", help="full published SHA for an explicitly identified legacy replacement")
     hand = sub.add_parser("hand", help="send a part of a request to another open session; it reports back")
     hand.add_argument("--for", dest="inbox_id", required=True)
     hand.add_argument("--session", required=True)
@@ -1504,7 +1590,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.action == "land":
             result = land_run(project, args.run_id, remove=not args.keep_worktree)
         elif args.action == "retire":
-            result = retire_finished_checkout(project, args.run_id)
+            result = retire_finished_checkout(project, args.run_id, replacement_commit=args.replacement_commit)
             if result.get("kept") == UNMERGED_CHECKOUT and (kept := _checkout_keep_reason(project, args.run_id)):
                 result.update(kept=kept, keepReason=kept)
         elif args.action == "stop":

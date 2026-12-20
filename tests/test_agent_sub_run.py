@@ -749,6 +749,65 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse(result["worktreeRemoved"], result)
         self.assertTrue(work.exists())
 
+    def test_replaced_draft_retirement(self):
+        for case in ("covered", "different request", "unpublished", "outside files", "live process"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
+                original_project, original_hq = self.project, self.hq
+                self.project = Path(folder).resolve()
+                self.hq = self.project / ".moru/hq"
+                try:
+                    self.check_replaced_draft(case)
+                finally:
+                    self.project, self.hq = original_project, original_hq
+
+    def check_replaced_draft(self, case):
+        work = self.retire_setup(state="superseded")
+        inbox = "leadreq-9"
+        record_path = self.hq / "sub-requests/subreq-9.processed.json"
+        record = json.loads(record_path.read_text())
+        record_path.write_text(json.dumps(dict(record, inboxId=inbox)))
+        self.write_json("runs/hqrun-9/status.json", {
+            "runId": "hqrun-9", "state": "superseded", "inboxId": inbox,
+            "resolution": {"kind": "replaced", "by": "hqrun-10"},
+        })
+        self.git(self.project, "remote", "add", "origin", str(self.project))
+        self.git(self.project, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (self.project / "README.md").write_text("published\n")
+        self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-qam", "replacement")
+        commit = self.git(self.project, "rev-parse", "HEAD").strip()
+        if case != "unpublished":
+            self.git(self.project, "update-ref", "refs/remotes/origin/main", commit)
+        self.write_json("runs/hqrun-10/status.json", {
+            "runId": "hqrun-10", "state": "done", "targetRepo": str(self.project),
+            "inboxId": "leadreq-other" if case == "different request" else inbox,
+            "checkoutRetirement": {"publication": {"publishedTip": commit}},
+        })
+        (work / "README.md").write_text("discarded draft\n")
+        if case == "outside files":
+            (work / "unrelated.txt").write_text("keep\n")
+        expected = {
+            "covered": "replacement verified",
+            "different request": "same request",
+            "unpublished": "origin default branch",
+            "outside files": "unrelated.txt",
+            "live process": "live process",
+        }[case]
+        with patch("agent_aux_worktrees._cwd_paths", return_value=[work] if case == "live process" else []):
+            row = sub.retire_finished_checkout(self.project, "hqrun-9", inspect_only=True)
+            self.assertIn(expected, row["kept"])
+            self.assertTrue(work.exists())
+            row = sub.retire_finished_checkout(self.project, "hqrun-9")
+        self.assertEqual(case == "covered", row["worktreeRemoved"], row)
+        self.assertEqual(case != "covered", work.exists())
+        if case == "covered":
+            proof = json.loads((self.hq / "runs/hqrun-9/checkout-replacement.json").read_text())
+            self.assertEqual(row["replacement"], proof)
+            self.assertEqual({"commit": commit, "files": ["README.md"], "stoppedRunId": "hqrun-9",
+                              "replacementRunId": "hqrun-10"}, proof)
+            self.assertEqual("", self.git(self.project, "branch", "--list", "hq/subreq-9"))
+        else:
+            self.assertIn(expected, row["kept"])
+
     def test_retire_keeps_dirty_unmerged_running_and_locked_checkouts(self):
         branch = "tester/feat/hq-subreq-9"
         work = self.retire_setup(branch=branch)
