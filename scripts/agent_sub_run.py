@@ -799,11 +799,11 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
     """
     kept = lambda reason: {"runId": run_id, "worktreeRemoved": False, "kept": reason}  # noqa: E731
     try:
-        status = run_status(project, run_id)
+        ordered_chain, status = _status_record(project, run_id)
         if status.get("state") not in ("done", "failed", "stopped", "superseded", "cancelled"):
             return kept(f"run is {status.get('state')}")
         folder = _hq(project) / "sub-requests"
-        chain = set(run_chain(project, run_id))
+        chain = set(ordered_chain)
         record = next((r for r in map(_read, _processed_requests(folder)) if r and r.get("runId") in chain),
                       None) if folder.is_dir() else None
         if not record or not record.get("workDir"):
@@ -818,6 +818,14 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
             return kept("already removed")
         if not _hq_checkout_matches(target_root, work_dir, branch, record):
             return kept("locked, mismatched or partially removed checkout")
+        if not inspect_only:
+            from agent_run_registry import settle_checkout_runs
+            attempts = {}
+            for attempt_id in ordered_chain:
+                attempt = _read(_history_path(project, f"runs/{attempt_id}/status.json")) or {}
+                if attempt.get("state") in ("done", "failed", "stopped", "superseded", "cancelled"):
+                    attempts[attempt_id] = attempt["state"]
+            settle_checkout_runs(work_dir, attempts)
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
         from agent_checkout_judgment import default_integration_ref, integration_evidence
         if not integration_evidence(target_root, head, default_integration_ref(target_root)):

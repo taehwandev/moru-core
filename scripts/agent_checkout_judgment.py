@@ -7,27 +7,18 @@ Callers: checkout removal, HQ retirement, delivery cleanup. Tests: checkout remo
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import subprocess
 from pathlib import Path
-
-
-_LIST_DISCARD_DIRECTIVE = re.compile(
-    r'(?:please\s+)?(?:discard|delete)(?:\s+(?:all|them|all of them|'
-    r'(?:all\s+)?(?:these|the|listed)\s+branches))?[.!]*'
-    r'|(?:(?:모두|전부|다|브랜치(?:를)?|목록의)\s+)*'
-    r'(?:(?:정리|삭제)(?:\s*(?:해(?:\s*줘|주세요)?|부탁(?:합니다)?|하기))?'
-    r'|(?:버려|지워)(?:\s*(?:줘|주세요))?)'
-    r'(?:\s+좀)?(?:\s+제발)?[.!]*(?:\s+--\s+.*)?',
-    re.IGNORECASE,
-)
 
 
 def _read_git(root: Path, *args: str) -> str | None:
     try:
         result = subprocess.run(['git', '--no-replace-objects', '-C', str(root), *args],
                                 capture_output=True, text=True, timeout=15)
-        return result.stdout.strip() if result.returncode == 0 else None
+        return (result.stdout if '-z' in args else result.stdout.strip()) if result.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -90,11 +81,17 @@ def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
                        run_id: str = '', session: dict | None = None,
                        run_cwd: Path | None = None, branch_delete: bool = False) -> bool:
     """Require integration evidence or a bound named discard."""
+    if branch and branch in {'main', 'master', 'trunk', base.removeprefix('refs/remotes/origin/').removeprefix('refs/heads/')}:
+        return False
     if integration_evidence(root, tip, base):
         return True
     if (not _read_git(root, 'rev-parse', '--verify', tip + '^{commit}')
             or not _read_git(root, 'rev-parse', '--verify', base + '^{commit}')):
         return False
+    return _request_names_target(root, branch, run_id, session, run_cwd, branch_delete)
+
+
+def _request_names_target(root, branch, run_id, session, run_cwd, branch_delete, *, verify=False):
     if not branch and not run_id:
         return False
     from agent_runtime_session import resolve_runtime_evidence, runtime_session
@@ -126,7 +123,7 @@ def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
             return False
         record = json.loads(path.read_text(encoding='utf-8'))
         cleanup = record['route'].get('command') == 'cleanup'
-        if target_cleanup and not cleanup:
+        if (target_cleanup or verify) and not cleanup:
             return False
         classification = record['route']['request_classification']['intent_envelope']
         if (classification.get('authority') != 'envelope'
@@ -134,13 +131,109 @@ def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
                 or classification.get('schema_valid') is not True
                 or classification.get('failures') != []):
             return False
-        lines = set(record['request_intake']['request'].splitlines())
+        lines = _direct_request_lines(record['request_intake']['request'])
+        if verify:
+            return bool(branch and branch in lines)
         if ((branch and f'Discard branch {branch}' in lines)
                 or (run_id and f'Discard run {run_id}' in lines)):
             return True
-        # A list needs a separate affirmative directive in the same request.
-        return bool(cleanup and branch and not run_id and branch in lines
-                    and any(_LIST_DISCARD_DIRECTIVE.fullmatch(line.strip())
-                            for line in lines - {branch}))
+        # A named cleanup asks for verification. Only explicit discard authorizes
+        # losing a branch tip whose content is still unique.
+        return False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
+
+
+def _direct_request_lines(request: str) -> set[str]:
+    lines = set()
+    fence = ''
+    for line in request.splitlines():
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = ''
+        elif marker:
+            fence = marker[1]
+        elif line and not line[0].isspace() and not line.startswith('>'):
+            lines.add(line)
+    return lines
+
+
+def checkout_content_matches(checkout: Path, base: str) -> bool:
+    """Check staged and materialized changed paths against the published tree."""
+    tip = _read_git(checkout, 'rev-parse', '--verify', base + '^{commit}')
+    if not tip:
+        return False
+    for index_args, compare in ((('--cached',), ('HEAD',)), ((), ())):
+        changed = _read_git(checkout, 'diff', *index_args, '--name-only', '-z',
+                            '--no-renames', '--ignore-submodules=none', *compare, '--')
+        if changed is None:
+            return False
+        paths = [path for path in changed.split('\0') if path]
+        if paths and _read_git(checkout, '--literal-pathspecs', 'diff', *index_args,
+                               '--no-ext-diff', '--no-textconv', '--ignore-submodules=none',
+                               '--name-only', '-z', tip, '--', *paths) != '':
+            return False
+    untracked = _read_git(checkout, 'ls-files', '--others', '--exclude-standard', '-z')
+    return untracked is not None and all(
+        _untracked_matches(checkout, tip, path) for path in untracked.split('\0') if path
+    )
+
+
+def _untracked_matches(checkout: Path, tip: str, path: str) -> bool:
+    entry = _read_git(checkout, '--literal-pathspecs', 'ls-tree', '-z', tip, '--', path)
+    if not entry or not entry.endswith('\t' + path + '\0'):
+        return False
+    mode, kind, oid = entry.split('\t', 1)[0].split()
+    try:
+        candidate = checkout / path
+        metadata = candidate.lstat()
+        if mode == '120000' and stat.S_ISLNK(metadata.st_mode):
+            result = subprocess.run(['git', '-C', str(checkout), 'hash-object', '--stdin'],
+                                    input=os.fsencode(os.readlink(candidate)), capture_output=True, timeout=5)
+            return result.returncode == 0 and result.stdout.decode().strip() == oid
+        if not stat.S_ISREG(metadata.st_mode) or kind != 'blob':
+            return False
+        expected_mode = '100755' if metadata.st_mode & stat.S_IXUSR else '100644'
+        return mode == expected_mode and _read_git(checkout, 'hash-object', '--no-filters', '--', path) == oid
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def verified_named_checkout(root: Path, checkout: Path, tip: str, base: str, branch: str,
+                            session: dict | None, run_cwd: Path) -> bool:
+    """Apply the same integration judgment before ignoring stale checkout records."""
+    if not (_request_names_target(root, branch, '', session, run_cwd, True, verify=True)
+            and integration_evidence(root, tip, base)
+            and retirement_allowed(root, tip, base, branch=branch)
+            and checkout_content_matches(checkout, base)):
+        return False
+    from agent_aux_worktrees import _cwd_paths
+    from agent_run_owner import owner_is_gone
+    from agent_state_read import registry_path
+    try:
+        ignored = _read_git(checkout, 'ls-files', '--others', '--ignored', '--exclude-standard',
+                            '--directory', '-z')
+        if ignored is None or any(not _generated_checkout_path(path) for path in ignored.split('\0') if path):
+            return False
+        if any(path.is_relative_to(checkout) for path in _cwd_paths()):
+            return False
+        registry = registry_path(checkout)
+        if not registry.exists():
+            return True
+        runs = json.loads(registry.read_text())['runs']
+        return isinstance(runs, list) and all(
+            row.get('state') in {'completed', 'cancelled'} or all(
+                owner_is_gone(row.get(key)) for key in ('owner', 'claim_owner')
+            ) for row in runs
+        )
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def _generated_checkout_path(path: str) -> bool:
+    return (path == '.moru/' or path.startswith('.moru/') or path in {
+        '.vibeguard/', '.pytest_cache/', 'target/', 'macos/.build/', 'macos/Generated/',
+        'mobile-kmp/.gradle/', 'mobile-kmp/.kotlin/', 'mobile-kmp/build/',
+        'mobile-kmp/androidApp/build/', 'mobile-kmp/shared/build/',
+    })

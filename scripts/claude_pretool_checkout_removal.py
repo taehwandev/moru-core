@@ -25,7 +25,7 @@ import subprocess
 from pathlib import Path
 
 from agent_repository_checkouts import checkout_removal_hazard
-from agent_checkout_judgment import default_integration_ref, retirement_allowed
+from agent_checkout_judgment import default_integration_ref, retirement_allowed, verified_named_checkout
 from claude_bash_git import git_subcommand
 from claude_scratch_checkout import throwaway_checkout
 
@@ -49,6 +49,9 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
             return reason
         for target in _removed_paths(segment, here):
             for checkout in _checkouts_at(target):
+                if (segment[0] == 'git' and not throwaway_checkout(checkout)
+                        and _merged_into_main(checkout, session=session, run_cwd=run_cwd) is True):
+                    continue
                 # A temp checkout of a project kept elsewhere is disposable by
                 # design, so its files are scratch; an open run in it is not.
                 hazard = checkout_removal_hazard(
@@ -80,9 +83,9 @@ def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None, 
         return ""
     flags = {arg for arg in arguments if arg.startswith("-")}
     short = {letter for arg in flags if not arg.startswith("--") for letter in arg[1:]}
-    if not ("D" in short or (("d" in short or "--delete" in flags)
-                              and ("f" in short or "--force" in flags))):
+    if not ({"d", "D"} & short or "--delete" in flags) or {"r", "--remotes"} & (short | flags):
         return ""
+    forced = "D" in short or "f" in short or "--force" in flags
     root = _git_cwd(segment, arguments, cwd)
     common = _git_output(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
     if not common:
@@ -90,6 +93,11 @@ def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None, 
     main = Path(common).parent
     base = default_integration_ref(main)
     for branch in _operands(arguments):
+        if (branch in {"main", "master", "trunk"} or branch.startswith("release/")
+                or base and base in ("refs/heads/" + branch, "refs/remotes/origin/" + branch)):
+            return f"Branch {branch} is protected from deletion."
+        if not forced:
+            continue
         tip = _git_output(main, ["rev-parse", "--verify", "refs/heads/" + branch])
         if tip and (not base or not retirement_allowed(
                 main, tip, base, branch=branch, session=session, run_cwd=run_cwd,
@@ -134,10 +142,8 @@ def merged_worktree_removal(tokens: list[str], cwd: Path, *, session: dict | Non
     registered = _git_output(here, ["worktree", "list", "--porcelain", "-z"])
     if registered is None or f"worktree {target}" not in registered.split("\0"):
         return False
-    status = _git_output(target, ["status", "--porcelain=v1", "--untracked-files=normal"])
-    return (status == "" and not checkout_removal_hazard(target)
-            and _merged_into_main(target, session=session or {},
-                                  run_cwd=cwd if run_cwd is None else run_cwd) is True)
+    return _merged_into_main(target, session=session or {},
+                             run_cwd=cwd if run_cwd is None else run_cwd) is True
 
 
 def _git_output(checkout: Path, arguments: list[str]) -> str | None:
@@ -158,8 +164,6 @@ def _merged_into_main(checkout: Path, *, session: dict | None, run_cwd: Path) ->
     head = _git_output(checkout, ["rev-parse", "--verify", "HEAD"])
     if not common or not head:
         return None
-    if _git_output(checkout, ["status", "--porcelain=v1", "--untracked-files=normal"]) != "":
-        return False
     main = Path(common).parent
     base = default_integration_ref(main)
     if not base:
@@ -170,7 +174,12 @@ def _merged_into_main(checkout: Path, *, session: dict | None, run_cwd: Path) ->
                               any(field.startswith(("locked", "prunable")) for field in block.split("\0"))
                               for block in listing.split("\0\0")):
         return False
-    return retirement_allowed(main, head, base, branch=branch, session=session, run_cwd=run_cwd)
+    status = _git_output(checkout, ["status", "--porcelain=v1", "--untracked-files=normal"])
+    if status is None:
+        return False
+    if status == "" and not checkout_removal_hazard(checkout):
+        return retirement_allowed(main, head, base, branch=branch, session=session, run_cwd=run_cwd)
+    return verified_named_checkout(main, checkout, head, base, branch, session, run_cwd)
 
 
 def worktree_removal_targets(tokens: list[str], cwd: Path) -> list[Path]:

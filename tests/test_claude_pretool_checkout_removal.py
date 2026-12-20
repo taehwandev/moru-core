@@ -335,7 +335,9 @@ class MergedCleanupWithoutRunTests(_Repository):
             ("Discard branch owner/fix/task-extra", False),
             ("Discard branch owner/fix/task additional text", False),
             ("Discard branch owner/fix/task\nApproved cleanup.", True),
-            ("owner/fix/task\n모두 정리해 좀 제발 -- 하라고 몇번을 말하는거야", True),
+            ("owner/fix/task\n모두 정리해 좀 제발 -- 하라고 몇번을 말하는거야", False),
+            ("```text\nDiscard branch owner/fix/task\n```", False),
+            ("> Discard branch owner/fix/task", False),
         ):
             with self.subTest(request=request):
                 record["request_intake"]["request"] = request
@@ -361,6 +363,35 @@ class MergedCleanupWithoutRunTests(_Repository):
             })
             self.assertEqual("deny", json.loads(result)["hookSpecificOutput"]["permissionDecision"])
         self.assertFalse(merged_worktree_removal(remove, other, session=session))
+
+    def test_named_cleanup_checks_content_despite_stale_run(self) -> None:
+        from agent_checkout_judgment import checkout_content_matches
+
+        (self.main / "module.py").write_text("value = 2\n")
+        (self.main / "extra.py").write_text("extra = 1\n")
+        _git(self.main, "add", ".")
+        _git(self.main, "commit", "-qm", "publish changes")
+        (self.task / "module.py").write_text("value = 2\n")
+        (self.task / "extra.py").write_text("extra = 1\n")
+        self.assertTrue(checkout_content_matches(self.task, "main"))
+
+        evidence = self.base / "preflight.json"
+        evidence.write_text(json.dumps({"route": {"command": "cleanup", "request_classification": {
+            "intent_envelope": {"authority": "envelope", "effective_effect": "destructive",
+                                "schema_valid": True, "failures": []}}},
+            "request_intake": {"request": "owner/fix/task"}}))
+        registry = self.task / ".moru" / "run-registry.json"
+        registry.parent.mkdir(exist_ok=True)
+        registry.write_text(json.dumps({"runs": [{"state": "running"}]}))
+        command = ["git", "worktree", "remove", "--force", str(self.task)]
+        session = {"session_id": "test"}
+        with patch("agent_runtime_session.resolve_runtime_evidence", return_value=evidence), \
+                patch("agent_aux_worktrees._cwd_paths", return_value=[]):
+            self.assertEqual("", checkout_removal_denial(command, self.main, session=session))
+            self.assertTrue(merged_worktree_removal(command, self.main, session=session))
+            (self.task / "extra.py").write_text("extra = 9\n")
+            self.assertTrue(checkout_removal_denial(command, self.main, session=session))
+            self.assertFalse(merged_worktree_removal(command, self.main, session=session))
 
     def test_branch_capital_d_and_force_stay_governed(self) -> None:
         for options in ("-D", "-d --force", "-df"):
@@ -413,7 +444,7 @@ class MergedCleanupWithoutRunTests(_Repository):
              "removal-guard", "feature", False),
             ("exact list cleanup", self.main, branch,
              f"{branch}\nrescue/other\n모두 정리해 좀 제발 -- 하라고 몇번을 말하는거야",
-             "removal-guard", "cleanup", True),
+             "removal-guard", "cleanup", False),
             ("list without intent", self.main, branch, f"{branch}\nInspect the list.",
              "removal-guard", "cleanup", False),
             ("partial list name", self.main, branch, f"{branch}-extra\nDelete them.",
@@ -431,7 +462,7 @@ class MergedCleanupWithoutRunTests(_Repository):
             ("different route list", self.main, branch, f"{branch}\nDiscard them.",
              "removal-guard", "feature", False),
             *(("affirmative list", self.main, branch, f"{branch}\n{directive}",
-               "removal-guard", "cleanup", True)
+               "removal-guard", "cleanup", False)
               for directive in ("버려줘", "지워주세요", "모두 삭제", "Discard them.", "Please delete these branches.")),
         ):
             with self.subTest(label=label):

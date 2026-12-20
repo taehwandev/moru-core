@@ -967,6 +967,39 @@ RETENTION_LIVE_OWNER_WINDOW_SECONDS = 30 * 60
 RETENTION_SETTLED_REASON = "retention_expired"
 
 
+def settle_checkout_runs(project: Path, hq_attempts: dict[str, str]) -> None:
+    """Settle local records for exact terminal HQ attempts whose processes exited."""
+    from agent_aux_worktrees import _cwd_paths
+
+    path = registry_path(project)
+    if not path.exists():
+        return
+    if path.resolve() != path:
+        raise ValueError("unsafe run registry path")
+    with project_state_lock(project), state_lock(path):
+        payload = read_json_object(path)
+        runs = payload.get("runs")
+        if not isinstance(runs, list) or any(not isinstance(row, dict) for row in runs):
+            raise ValueError("unreadable run registry")
+        candidates = [row for row in runs if row.get("state") not in SETTLED_RUN_STATES
+                      and row.get("hq_run_id") in hq_attempts]
+        if not candidates:
+            return
+        if any(cwd.is_relative_to(project) for cwd in _cwd_paths()) or any(
+            not owner_is_gone(row.get(owner)) for row in candidates for owner in ("owner", "claim_owner")
+        ):
+            raise ValueError("a live process is using this worktree")
+        now = datetime.now(timezone.utc).isoformat()
+        for row in candidates:
+            outcome = hq_attempts[row["hq_run_id"]]
+            if outcome not in {"done", "failed", "stopped", "superseded", "cancelled"}:
+                raise ValueError("HQ attempt is not terminal")
+            row.update(state="completed" if outcome == "done" else "cancelled",
+                       hq_terminal_state=outcome, settled_reason="hq_closeout",
+                       updated_at=now, settled_at=now)
+        _write_registry(path, payload)
+
+
 def settle_expired_runs(
     project: Path,
     *,

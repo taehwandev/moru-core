@@ -611,23 +611,26 @@ class SubRunTests(unittest.TestCase):
         self.assertFalse(work.exists())
         self.assertEqual("", self.git(self.project, "branch", "--list", branch))
 
-    def test_retire_abandons_only_untouched_checkout_of_ended_hq_run(self):
+    def test_retire_settles_ended_hq_run_and_preserves_unique_work(self):
         from agent_continuation_store import write_continuation_packet
         from agent_state_read import evidence_binding_key
         from test_agent_continuation_packet import packet, work as packet_work
 
-        for case in ("empty", "committed", "dirty", "live", "foreign", "recorded_change"):
+        for case in ("empty", "committed", "unique_commit", "dirty", "live", "foreign", "recorded_change"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as folder:
                 self.project = Path(folder).resolve()
                 self.hq = self.project / ".moru" / "hq"
                 branch = "tester/feat/hq-subreq-9"
                 work = self.retire_setup(state="failed", branch=branch)
                 initial_head = self.git(work, "rev-parse", "HEAD").strip()
-                if case == "committed":
+                if case in ("committed", "unique_commit"):
+                    if case == "unique_commit":
+                        (work / "unique.txt").write_text("keep published nowhere\n")
+                        self.git(work, "add", "unique.txt")
                     self.git(work, "-c", "user.email=t@e", "-c", "user.name=t",
                              "commit", "-qm", "worker", "--allow-empty")
-                    self.git(self.project, "merge", "--ff-only", branch)
-                    # Even a commit already on origin/main must prevent abandonment.
+                    if case == "committed":
+                        self.git(self.project, "merge", "--ff-only", branch)
                     initial_head = self.git(work, "rev-parse", "HEAD").strip()
                 if case == "dirty":
                     (work / "scratch.txt").write_text("keep\n")
@@ -652,20 +655,22 @@ class SubRunTests(unittest.TestCase):
 
                 with redirect_stderr(io.StringIO()):
                     result = sub.retire_finished_checkout(self.project, "hqrun-9")
-                if case == "empty":
+                if case in ("empty", "committed", "recorded_change"):
                     self.assertTrue(result["worktreeRemoved"], result)
                     self.assertFalse(work.exists())
                     self.assertEqual("", self.git(self.project, "branch", "--list", branch))
                     archive = next((self.project / ".moru/cleanup-archives").iterdir())
                     saved = json.loads((archive / "run-registry.json").read_text())["runs"][0]
                     self.assertEqual("cancelled", saved["state"])
-                    self.assertEqual("abandoned_without_completion", saved["cancellation"]["reason"])
-                    self.assertTrue((archive / "runs" / run_id / "cancel.json").is_file())
+                    self.assertEqual("hq_closeout", saved["settled_reason"])
+                    self.assertEqual("failed", saved["hq_terminal_state"])
+                    self.assertTrue((archive / "runs" / run_id / "preflight.json").is_file())
                     self.assertEqual("already removed", sub.retire_finished_checkout(self.project, "hqrun-9")["kept"])
                 else:
                     self.assertFalse(result["worktreeRemoved"], result)
                     self.assertTrue(self.git(self.project, "branch", "--list", branch))
-                    self.assertEqual("blocked", json.loads(registry.read_text())["runs"][0]["state"])
+                    expected = "blocked" if case in ("live", "foreign") else "cancelled"
+                    self.assertEqual(expected, json.loads(registry.read_text())["runs"][0]["state"])
 
     def test_land_after_automatic_retirement_is_a_noop(self):
         work = self.retire_setup(branch="tester/feat/hq-subreq-9")
