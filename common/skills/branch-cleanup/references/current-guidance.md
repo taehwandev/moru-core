@@ -44,6 +44,12 @@ and obtaining explicit remote deletion authority, use `--delete-remote` to
 include the matching origin branch. On refusal, inspect and report retained
 items. Do not retry a transfer or force removal.
 
+Use the same delivery cleanup command for each verified local pair in a sweep.
+It moves recognized, ignored Moru run records to
+`<project>/.moru/cleanup-archives/` before normal worktree removal. A failed
+archive or unexpected ignored files keep the checkout. Recognized regenerable
+build and tool output can be removed by Git with the checkout.
+
 ## Inspect First
 
 1. Repo-local policy for integration and protected branches. Resolve the work

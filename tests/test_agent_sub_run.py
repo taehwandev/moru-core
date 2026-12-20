@@ -410,6 +410,7 @@ class SubRunTests(unittest.TestCase):
 
     def finished_worktree_run(self, run_id="hqrun-9", state="done", branch="hq/subreq-9", *, ticket_policy=False):
         self.git(self.project, "init", "-q", "-b", "main")
+        (self.project / ".git/info/exclude").write_text(".moru/\n")
         self.git(self.project, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
         (self.project / "README.md").write_text("# demo\n")
         self.git(self.project, "add", "README.md")

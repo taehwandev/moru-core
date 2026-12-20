@@ -38,13 +38,22 @@ class RetirementTests(unittest.TestCase):
             delivery.retire(self.repo, self.work, self.branch, self.tip, **options)
 
     def test_local_default_preserves_origin_and_archives_evidence(self):
-        (self.work / ".moru").mkdir()
-        (self.work / ".moru" / "receipt").write_text("proof")
+        self.run_receipt()
+        (self.repo / ".git/info/exclude").write_text("macos/.build/\n.vibeguard/\n")
+        build = self.work / "macos/.build"
+        build.mkdir(parents=True)
+        (build / "product").touch()
+        audit = self.work / ".vibeguard"
+        audit.mkdir()
+        (audit / "report").touch()
         self.cleanup()
         self.assertFalse(self.work.exists())
         self.assertFalse(self.git("branch", "--list", self.branch))
         self.assertIn(self.tip, self.git("ls-remote", "origin", self.branch))
-        self.assertEqual("proof", next((self.repo / ".git" / "moru-cleanup-archives").rglob("receipt")).read_text())
+        archive = next((self.repo / ".moru" / "cleanup-archives").iterdir())
+        self.assertEqual("proof", (archive / "runs/receipt").read_text())
+        self.assertTrue((archive / ".vibeguard/report").is_file())
+        self.assertFalse((archive / "macos").exists())
         self.cleanup(delete_remote=True)
         self.assertFalse(self.git("ls-remote", "origin", self.branch))
 
@@ -150,18 +159,56 @@ class RetirementTests(unittest.TestCase):
         self.assertTrue(self.work.exists())
 
     def test_unmerged_tip_and_ignored_work_block_deletion(self):
+        receipt = self.run_receipt()
         (self.work / "pending").write_text("unpublished\n")
         self.git("-C", str(self.work), "add", "pending")
         self.git("-C", str(self.work), "commit", "-qm", "pending")
         self.tip = self.git("-C", str(self.work), "rev-parse", "HEAD")
         with self.assertRaises(ValueError):
             self.cleanup(local_only=True)
+        self.assertEqual("proof", receipt.read_text())
         self.git("merge", "--ff-only", self.tip)
         (self.repo / ".git/info/exclude").write_text("private.tmp\n")
         (self.work / "private.tmp").write_text("keep")
         with self.assertRaisesRegex(ValueError, "ignored"):
             self.cleanup(local_only=True)
         self.assertTrue(self.work.exists())
+        self.assertEqual("proof", receipt.read_text())
+
+    def run_receipt(self):
+        path = self.work / ".moru/runs/receipt"
+        path.parent.mkdir(parents=True)
+        path.write_text("proof")
+        return path
+
+    def test_unknown_ignored_metadata_is_preserved_with_run_records(self):
+        receipt = self.run_receipt()
+        private = self.work / ".moru/.env"
+        private.touch()
+        with self.assertRaisesRegex(ValueError, "ignored"):
+            self.cleanup()
+        self.assertEqual("proof", receipt.read_text())
+        self.assertTrue(private.exists())
+        self.assertEqual(self.tip, self.git("rev-parse", self.branch))
+
+    def test_mid_archive_failure_restores_records_and_keeps_checkout(self):
+        receipt = self.run_receipt()
+        (receipt.parents[1] / "hq").mkdir()
+        rename = Path.rename
+        moved = []
+
+        def fail_second_archive_move(source, destination):
+            if source.parent == receipt.parents[1]:
+                if moved:
+                    raise OSError("simulated archive failure")
+                moved.append(source)
+            return rename(source, destination)
+
+        with patch.object(Path, "rename", fail_second_archive_move), self.assertRaises(OSError):
+            self.cleanup()
+        self.assertEqual("proof", receipt.read_text())
+        self.assertTrue((receipt.parents[1] / "hq").is_dir())
+        self.assertEqual(self.tip, self.git("rev-parse", self.branch))
 
     def test_foreign_owner_and_open_pr_refused(self):
         url = "https://github.com/tester/repo.git"

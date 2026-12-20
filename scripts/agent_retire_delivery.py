@@ -8,13 +8,12 @@ import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import uuid
 from pathlib import Path
 
 from agent_checkout_retirement import inspect_checkout
+from agent_checkout_archive import archive_checkout_evidence, checkout_leftovers
 from agent_checkout_judgment import integration_evidence, retirement_allowed
 from agent_repository_checkouts import checkout_removal_hazard
 
@@ -69,21 +68,13 @@ def _clean(root, work, branch, tip):
         raise ValueError(reason)
     if _git(work, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
         raise ValueError("dirty checkout")
-    if _git(work, "ls-files", "--others", "--ignored", "--exclude-standard", "--", ".",
-            ":(exclude).moru", ":(exclude).vibeguard"):
+    if checkout_leftovers(work, _git):
         raise ValueError("ignored files require inspection")
 
 
 def _archive(root, work):
-    archive = root / ".git" / "moru-cleanup-archives" / uuid.uuid4().hex
-    if archive.resolve() != archive or archive.is_relative_to(work):
-        raise ValueError("unsafe archive path")
-    for name in (".moru", ".vibeguard"):
-        source = work / name
-        if source.is_symlink():
-            raise ValueError("unsafe metadata path")
-        if source.exists():
-            shutil.copytree(source, archive / name, symlinks=True)
+    if archive := archive_checkout_evidence(root, work, _git, keep_audit=True):
+        print(f"archived checkout evidence\t{archive}", flush=True)
 
 
 def _delete_remote(root, url, remote, ref, base, tip):

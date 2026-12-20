@@ -1,0 +1,87 @@
+"""Archive ignored runtime evidence before a verified checkout is removed.
+
+Owner: checkout evidence archive; allowed imports: stdlib; forbidden imports:
+lifecycle and Git mutation; callers/tests: HQ retirement and delivery cleanup;
+verification: real linked checkout removal and archive failure controls.
+"""
+
+import os
+import tempfile
+from pathlib import Path
+
+_RUNTIME_ENTRIES = frozenset({
+    ".gitignore", "runs", "hq", "shell-runs", "cache", "claude-pretool-gate",
+    "run-registry.json", "context-snapshot.json", "events.json", "finish.json",
+    "review-checks-latest.json", "review-workflow-validation.json",
+    "vibeguard-cache.json", "vibeguard-capability-cache.json",
+    ".run-registry.json.lock", ".context-snapshot.json.lock", ".events.json.lock",
+    ".state.lock.lock", ".scheduler.json.lock",
+})
+_TOOL_CACHES = {".pytest_cache", "__pycache__", ".vibeguard", ".ruff_cache", ".mypy_cache"}
+_BUILD_DIRS = {"macos/.build", "macos/Generated"}
+
+
+def checkout_leftovers(work, git):
+    """Identify changes and ignored paths outside known runtime and build output."""
+    records = git(work, "status", "--porcelain", "-z", "--untracked-files=all",
+                  "--ignored=matching")
+    leftovers = []
+    for record in records.split(b"\0"):
+        if not record:
+            continue
+        path = Path(os.fsdecode(record[3:]))
+        if record.startswith(b"!! "):
+            if path.parts[0] == ".moru":
+                continue
+            if record.endswith(b"/") and (path.name in _TOOL_CACHES or path.as_posix() in _BUILD_DIRS):
+                continue
+        leftovers.append(os.fsdecode(record))
+    try:
+        _runtime_entries(work, git)
+    except ValueError as error:
+        leftovers.append(str(error))
+    return leftovers
+
+
+def _runtime_entries(work, git):
+    metadata = work / ".moru"
+    if metadata.is_symlink() or (metadata.exists() and not metadata.is_dir()):
+        raise ValueError("unsafe runtime metadata path")
+    if not metadata.exists():
+        return []
+    tracked = set(git(work, "ls-files", "-z", "--", ".moru").split(b"\0")) - {b""}
+    if tracked - {b".moru/.gitignore"} or git(work, "status", "--porcelain", "-z", "--", ".moru"):
+        raise ValueError("tracked or unignored runtime metadata requires inspection")
+    entries = [entry for entry in metadata.iterdir()
+               if not (entry.name == ".gitignore" and tracked)]
+    if any(entry.name not in _RUNTIME_ENTRIES or entry.is_symlink() for entry in entries):
+        raise ValueError("ignored runtime metadata requires inspection")
+    return entries
+
+
+def archive_checkout_evidence(root, work, git, *, keep_audit=False):
+    """Move known runtime records into the primary checkout's private archive."""
+    entries = _runtime_entries(work, git)
+    audit = work / ".vibeguard"
+    if keep_audit and os.path.lexists(audit):
+        if audit.is_symlink() or not audit.is_dir() or git(work, "ls-files", "--", ".vibeguard"):
+            raise ValueError("unsafe audit metadata path")
+        entries.append(audit)
+    if not entries:
+        return None
+    parent = root / ".moru" / "cleanup-archives"
+    if parent.resolve() != parent or parent.is_relative_to(work):
+        raise ValueError("unsafe archive path")
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    archive = Path(tempfile.mkdtemp(prefix=f"{work.name}-", dir=parent))
+    moved = []
+    try:
+        for entry in entries:
+            entry.rename(archive / entry.name)
+            moved.append(entry)
+    except OSError:
+        for entry in reversed(moved):
+            if not os.path.lexists(entry):
+                (archive / entry.name).rename(entry)
+        raise
+    return archive

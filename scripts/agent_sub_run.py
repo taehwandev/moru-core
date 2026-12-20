@@ -632,20 +632,17 @@ def _hq_ticket_allowed(root: Path, branch: str, key: str) -> bool:
         return False
 
 
-# Ignored, regenerable tool output a finished run's checks leave behind; it never holds user work.
-_TOOL_CACHE_NAMES = frozenset({".pytest_cache", "__pycache__", ".vibeguard", ".ruff_cache", ".mypy_cache"})
-
-
 def _checkout_leftovers(work: Path) -> list[str]:
-    return [line for line in _git(work, "status", "--porcelain", "--ignored", "--", ".",
-                                  ":(exclude).moru").decode().splitlines()
-            if not (line.startswith("!! ") and line[3:].rstrip("/").rsplit("/", 1)[-1] in _TOOL_CACHE_NAMES)]
+    from agent_checkout_archive import checkout_leftovers
+    return checkout_leftovers(work, _git)
 
 
 def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes) -> bool:
     """Retain unmerged commits and live work. Only undo the exact transferred patch."""
     try:
+        from agent_checkout_archive import archive_checkout_evidence
         from agent_repository_checkouts import checkout_removal_hazard
+        from agent_checkout_retirement import inspect_checkout
     except ImportError:
         return False
     from agent_checkout_judgment import default_integration_ref, integration_evidence
@@ -653,13 +650,9 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
             or _git(work, "rev-parse", "HEAD").decode().strip() != base
             or checkout_removal_hazard(work, count_changes=False)):
         return False
-    metadata = work / ".moru"
-    if metadata.is_symlink() or (metadata.exists() and not metadata.is_dir()):
-        return False
-    # The repository tracks only `.moru/.gitignore`; any other tracked file there is real work.
-    tracked = set(_git(work, "ls-files", "--", ".moru").decode().split())
-    if (tracked - {".moru/.gitignore"}
-            or _git(work, "ls-files", "--others", "--exclude-standard", "--", ".", ":(exclude).moru")):
+    if (inspect_checkout(root, work, branch, _git) != "attached"
+            or _git(work, "status", "--porcelain", "-z", "--", ".moru")
+            or _git(work, "ls-files", "--others", "--exclude-standard")):
         return False
     if patch:
         if _git(work, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru") != patch:
@@ -667,17 +660,8 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
     if _checkout_leftovers(work):
         return False
-    if metadata.exists():
-        archive = _safe_dir(root / ".moru" / "cleanup-archives") / f"{work.name}-{uuid.uuid4().hex}"
-        if tracked:
-            archive.mkdir()
-            for entry in metadata.iterdir():
-                if f".moru/{entry.name}" not in tracked:
-                    entry.rename(archive / entry.name)
-        else:
-            metadata.rename(archive)
+    archive_checkout_evidence(root, work, _git)
     _git(root, "worktree", "remove", str(work))
-    from agent_checkout_retirement import inspect_checkout
     ref = default_integration_ref(root)
     branch_ref = "refs/heads/" + branch
     evidence = integration_evidence(root, base, ref)
