@@ -160,6 +160,43 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(b['sparse_tree'][:2], [(202, 0, 'Box'), (203, 0, 'Box')])
             self.assertEqual(c['assigned'], ['Box'])
 
+    def test_repeated_import_bindings_still_resolve_one_position_batch_after_sparsifying(self):
+        import agent_review_packet_contracts as contracts
+
+        name = '한' * 320
+        body = (f'def {name}(): pass\n{name} = 1\n' * 100 +
+                'class Box:\n    def run(self): pass\n')
+        self.assertLess(len(body.encode()), 256 * 1024)
+        modules = {path: body for path in ('a.py', 'b.py', 'c.py')}
+        for path, source in modules.items():
+            self.write(path, source)
+        text = (f'from a import {name} as X, Box\nfrom b import {name} as Y\n'
+                f'from c import {name} as Z\ndef use(): return Box.run, X, Y, Z\n')
+        sources = [('app.py', text, ['use'])]
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect_many(self.root, sources, modules.__getitem__)
+        self.assertEqual([row['symbol'] for row in expected[0]], ['Box.run'])
+        actions = [dict(kind='imported', path=path, symbol=name) for path in modules]
+        actions.insert(0, dict(kind='imported', path='a.py', symbol='Box.run'))
+        actions.append(dict(kind='imported', path='a.py', symbol='Box'))
+        valid = {'positions': [[102, None, 101], [None], [None]]}
+        for reply in (valid, None, {'positions': [[101, None, 101], [None], [None]]}):
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=[
+                      {'actions': actions, 'omissions': []}, reply]) as probe,
+                  patch.object(contracts, '_target_fallback', wraps=contracts._target_fallback) as fallback):
+                actual = contracts.ReviewContracts.collect_many(
+                    self.root, sources, modules.__getitem__, combined_diff=True)
+            self.assertEqual(actual, expected)
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(fallback.call_count, 0 if reply is valid else 3)
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), contracts._PROBE_BYTES)
+            bindings = payload['targets'][0]['bindings']
+            self.assertEqual(bindings['sparse_tree'], [
+                [1, 0, name, 100], [101, 0, 'Box', 1], [102, 101, 'run', 1]])
+            self.assertEqual(bindings['assigned'], {name: 100})
+
     def test_local_collisions_are_planned_before_selecting_scopes_and_constants(self):
         import agent_review_packet_contracts as contracts
 

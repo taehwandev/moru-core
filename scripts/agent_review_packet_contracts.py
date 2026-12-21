@@ -8,6 +8,7 @@ import ast
 import copy
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
@@ -364,6 +365,19 @@ def _sparse_target(target):
     return dict(target, bindings=bindings)
 
 
+def _counted_target(target):
+    # A child of a repeated declaration cannot be reached through that
+    # declaration. Keep its original parent slot, even if only the first
+    # occurrence of the parent is transmitted. Rust decides visibility.
+    facts = target['bindings']
+    groups = {}
+    for slot, parent, name in facts['sparse_tree']:
+        groups.setdefault((parent, name), [slot, parent, name, 0])[3] += 1
+    bindings = {key: Counter(facts[key]) for key in ('assigned', 'stored', 'imports')}
+    bindings['sparse_tree'] = list(groups.values())
+    return dict(target, bindings=bindings)
+
+
 def _target_positions(targets):
     if not targets:
         return None
@@ -371,7 +385,9 @@ def _target_positions(targets):
     if len(json.dumps(payload)) > _PROBE_BYTES:
         payload = {'targets': [_sparse_target(row) for row in payload['targets']]}
         if len(json.dumps(payload)) > _PROBE_BYTES:
-            return None
+            payload = {'targets': [_counted_target(row) for row in payload['targets']]}
+            if len(json.dumps(payload)) > _PROBE_BYTES:
+                return None
     reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
     rows = reply['positions'] if isinstance(reply, dict) and set(reply) == {'positions'} else None
     if type(rows) is not list or len(rows) != len(targets):

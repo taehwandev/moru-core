@@ -11,6 +11,7 @@ use std::{
 
 const MAX_CONTRACTS: usize = 32;
 type Imports<'a> = HashMap<&'a str, (&'a str, &'a str, usize)>;
+type TargetNodes<'a> = HashMap<(usize, &'a str), Option<usize>>;
 const SENSITIVE_TOKENS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"];
 
 pub(super) struct ReviewPacketContractsPlan;
@@ -121,8 +122,7 @@ impl<'a> LocalBindings<'a> {
         Some(results)
     }
 
-    fn positions(target: &'a Value) -> Option<Vec<Option<usize>>> {
-        let facts = target.get("bindings")?;
+    fn target_nodes(facts: &'a Value) -> Option<TargetNodes<'a>> {
         if facts.get("defined").is_some() {
             return None;
         }
@@ -133,38 +133,64 @@ impl<'a> LocalBindings<'a> {
             (None, Some(rows)) => (rows, true),
             _ => return None,
         };
-        let mut nodes = HashMap::new();
+        let counted = facts.get("assigned")?.is_object();
+        if counted && !sparse {
+            return None;
+        }
+        let mut nodes = TargetNodes::new();
         let mut previous = 0;
         for (i, row) in tree.as_array()?.iter().enumerate() {
-            let (slot, parent, name) = match (sparse, row.as_array()?.as_slice()) {
-                (true, [slot, parent, name]) => {
-                    (usize::try_from(slot.as_u64()?).ok()?, parent, name)
+            let (slot, parent, name, count) = match (sparse, counted, row.as_array()?.as_slice()) {
+                (true, true, [slot, parent, name, count]) => (
+                    usize::try_from(slot.as_u64()?).ok()?,
+                    parent,
+                    name,
+                    count.as_u64()?,
+                ),
+                (true, false, [slot, parent, name]) => {
+                    (usize::try_from(slot.as_u64()?).ok()?, parent, name, 1)
                 }
-                (false, [parent, name]) => (i + 1, parent, name),
+                (false, false, [parent, name]) => (i + 1, parent, name, 1),
                 _ => return None,
             };
             let parent = usize::try_from(parent.as_u64()?).ok()?;
             let name = name.as_str()?;
-            if slot <= previous || parent >= slot || name.is_empty() || name.contains('.') {
+            if count == 0
+                || slot <= previous
+                || parent >= slot
+                || name.is_empty()
+                || name.contains('.')
+            {
                 return None;
             }
             previous = slot;
             nodes
                 .entry((parent, name))
                 .and_modify(|p| *p = None)
-                .or_insert(Some(slot));
+                .or_insert((count == 1).then_some(slot));
         }
-        for name in facts.get("assigned")?.as_array()? {
-            nodes
-                .entry((0, name.as_str()?))
-                .and_modify(|p| *p = None)
-                .or_insert(Some(0));
-        }
-        for group in ["stored", "imports"] {
-            for name in facts.get(group)?.as_array()? {
-                nodes.insert((0, name.as_str()?), None);
+        for group in ["assigned", "stored", "imports"] {
+            let mut record = |name: &'a str, count: u64| {
+                nodes
+                    .entry((0, name))
+                    .and_modify(|p| *p = None)
+                    .or_insert((group == "assigned" && count == 1).then_some(0));
+            };
+            if counted {
+                for (name, count) in facts.get(group)?.as_object()? {
+                    record(name, count.as_u64().filter(|n| *n > 0)?);
+                }
+            } else {
+                for name in facts.get(group)?.as_array()? {
+                    record(name.as_str()?, 1);
+                }
             }
         }
+        Some(nodes)
+    }
+
+    fn positions(target: &'a Value) -> Option<Vec<Option<usize>>> {
+        let nodes = Self::target_nodes(target.get("bindings")?)?;
         let mut results = Vec::new();
         for symbol in target.get("symbols")?.as_array()? {
             let mut pos = Some(0);
@@ -547,6 +573,30 @@ mod tests {
         }
         target["bindings"]["tree"] = json!([]);
         assert!(LocalBindings::positions(&target).is_none());
+    }
+
+    #[test]
+    fn counted_bindings_block_ambiguous_ancestors_without_expanding_occurrences() {
+        let target = json!({"bindings":{
+            "sparse_tree":[[1,0,"Box",2],[5,0,"Ok",1],[6,1,"run",1],[7,3,"run",1],
+                           [8,5,"run",1],[9,5,"dupe",2],[12,0,"C",1]],
+            "assigned":{"A":1,"B":2,"C":1,"D":1,"E":1}, "stored":{"D":5}, "imports":{"E":1}
+        }, "symbols":["Box.run","Ok.run","Ok.dupe","A","B","C","D","E"]});
+        assert_eq!(
+            ReviewPacketContractsPlan::plan(&json!({"targets":[target]})),
+            Some(json!({"positions":[[null,8,null,0,null,null,null,null]]}))
+        );
+        for bad in [json!(0), json!(-1), json!(false), json!(1.5)] {
+            let mut broken = target.clone();
+            broken["bindings"]["sparse_tree"][0][3] = bad.clone();
+            assert!(LocalBindings::positions(&broken).is_none());
+            let mut broken = target.clone();
+            broken["bindings"]["assigned"]["A"] = bad;
+            assert!(LocalBindings::positions(&broken).is_none());
+        }
+        let mut mixed = target;
+        mixed["bindings"]["stored"] = json!([]);
+        assert!(LocalBindings::positions(&mixed).is_none());
     }
 
     #[test]
