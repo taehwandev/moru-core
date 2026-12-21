@@ -697,13 +697,14 @@ def _history_reference(record_id: str, records: list[dict[str, Any]]) -> list[di
 
 def _recall_lines_reference(project: Path, scope: str, *,
                  records: list[dict[str, Any]] | None = None, request: str = "",
-                 target_summary: str = "", target_paths: tuple[str, ...] = (), _selected=None) -> list[str]:
+                 target_summary: str = "", target_paths: tuple[str, ...] = (),
+                 _selected=None, _prefix=()) -> list[str]:
     """Render bounded, explicitly non-authoritative context for a start result.
 
     `records` lets a caller that already scanned the store reuse that read.
     """
-    lines = []
-    size = 0
+    lines = list(_prefix)
+    size = sum(len(line) - 2 for line in lines)
     blobs: dict[str, str] = {}
     if records is None:
         records = scan_records(project)[0]
@@ -756,7 +757,8 @@ def recall_lines(project: Path, scope: str, *,
                     if all("source_files" not in row or _valid_source_files(row["source_files"])
                            for row in rows):
                         previous = [{"id":key, "body":body} for key, body in lines["previous"].items()]
-                        return _recall_lines_reference(project, scope, records=previous, _selected=rows)
+                        return _recall_lines_reference(project, scope, records=previous, _selected=rows,
+                                                       _prefix=lines.get("prefix", ()))
                 elif lines is not None:
                     return [_RECALL_HEADER, *lines] if lines else []
             records = scan_records(project)[0]
@@ -764,7 +766,7 @@ def recall_lines(project: Path, scope: str, *,
             target_summary, target_paths, limits, valid_files=_valid_source_files)
         if type(lines) is dict:
             return _recall_lines_reference(project, scope, records=lines.get("parents", records),
-                                           _selected=lines["selected"])
+                                           _selected=lines["selected"], _prefix=lines.get("prefix", ()))
         if lines is not None:
             return [_RECALL_HEADER, *lines] if lines else []
         if attempted:

@@ -27,8 +27,8 @@ class NativeMemoryContext:
                 or not 1 <= limits["previous"] <= 1_000_000):
             return None
         result = store_profile("context", path, scope=scope, today=today.isoformat(),
-                               context=[request, summary, *paths], limits=limits, render=True, evidence=True)
-        if type(result) is dict and set(result) == {"selected", "previous"}:
+                               context=[request, summary, *paths], limits=limits, render=True, evidence=True, prefix=True)
+        if type(result) is dict and set(result) - {"prefix"} == {"selected", "previous"}:
             rows, previous = result["selected"], result["previous"]
             if (type(rows) is not list or not rows or type(previous) is not dict
                     or len(previous) > len(rows)
@@ -41,7 +41,7 @@ class NativeMemoryContext:
                 return None
             if previous and not previous.keys() <= {row.get("replaces") for row in rows}:
                 return None
-            return result
+            return _with_prefix(result, result, limits)
         if type(result) is not dict or set(result) != {"lines"}:
             return None
         return _checked_lines(result["lines"], limits)
@@ -78,7 +78,7 @@ class NativeMemoryContext:
                 "unicode": unicodedata.unidata_version, "scope": scope, "today": today.isoformat(),
                 "records": records, "context": [request, summary, *map(str, paths)],
                 "limits": limits, "render": True,
-                **({"evidence": True, "indexed": True, "parents": True} if sourced else {})})
+                **({"evidence": True, "indexed": True, "parents": True, "prefix": True} if sourced else {})})
         except (OSError, ValueError, RuntimeError):
             return None, True
         if sourced:
@@ -106,17 +106,35 @@ class NativeMemoryContext:
         return lines, True
 
 
+def _plain_ids(records):
+    plain = {row["id"] for row in records if not row.get("source_files")}
+    plain.difference_update(row["id"] for row in records if row.get("source_files"))
+    return plain
+
+
+def _with_prefix(packet, result, limits, records=None):
+    if "prefix" not in packet:
+        return result
+    rows = result["selected"]
+    plain = _plain_ids(records) if records is not None else None
+    prefix = _checked_lines(packet["prefix"], limits, plain, exclude={row["id"] for row in rows})
+    if not prefix or len(prefix) >= limits["items"] or not any(row.get("source_files") for row in rows):
+        return None
+    return {**result, "prefix":prefix}
+
+
 def _indexed_context(packet, records, limits):
     if type(packet) is not dict:
         return None
-    if set(packet) in ({"indices"}, {"indices", "parents"}):
+    if set(packet) - {"prefix"} in ({"indices"}, {"indices", "parents"}):
         indices = packet["indices"]
         if (type(indices) is list and indices
                 and all(type(i) is int and 0 <= i < len(records) for i in indices)
                 and len(set(indices)) == len(indices)):
             selected = [records[i] for i in indices]
+            result = {"selected":selected}
             if "parents" not in packet:
-                return {"selected":selected}
+                return _with_prefix(packet, result, limits, records)
             parents = packet["parents"]
             if type(parents) is not dict or any(
                     row.get("replaces") is not None and type(row["replaces"]) is not str
@@ -127,16 +145,15 @@ def _indexed_context(packet, records, limits):
                     type(i) is not int or not 0 <= i < len(records) or records[i]["id"] != key
                     for key, i in parents.items()):
                 return None
-            return {"selected":selected, "parents":[records[i] for i in parents.values()]}
+            result["parents"] = [records[i] for i in parents.values()]
+            return _with_prefix(packet, result, limits, records)
         return None
     if set(packet) != {"lines"}:
         return None
-    plain = {row["id"] for row in records if not row.get("source_files")}
-    plain.difference_update(row["id"] for row in records if row.get("source_files"))
-    return _checked_lines(packet["lines"], limits, plain)
+    return _checked_lines(packet["lines"], limits, _plain_ids(records))
 
 
-def _checked_lines(lines, limits, plain=None):
+def _checked_lines(lines, limits, plain=None, *, exclude=()):
     if type(lines) is not list or len(lines) > limits["items"]:
         return None
     remaining = limits["chars"]
@@ -151,6 +168,7 @@ def _checked_lines(lines, limits, plain=None):
         if (type(item) is not dict or any(k not in item for k in _REQUIRED)
                 or list(item) != [k for k in (*_REQUIRED, *_OPTIONAL, "previously") if k in item]
                 or any(type(v) is not str for v in item.values())
+                or item["id"] in exclude
                 or (plain is not None and item["id"] not in plain)
                 or len(item.get("previously", "")) > limits["previous"]
                 or json.dumps(item, ensure_ascii=False) != line[2:]):

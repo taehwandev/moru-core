@@ -16,11 +16,14 @@ impl MemoryContext {
         let evidence = object.contains_key("evidence");
         let indexed = object.contains_key("indexed");
         let parents = object.contains_key("parents");
+        let prefix = object.contains_key("prefix");
         if object.len()
             != 6 + usize::from(render)
                 + usize::from(evidence)
                 + usize::from(indexed)
                 + usize::from(parents)
+                + usize::from(prefix)
+            || (prefix && (!evidence || !object.get("prefix")?.as_bool()?))
             || (parents && (!indexed || !object.get("parents")?.as_bool()?))
             || (indexed && (!evidence || !object.get("indexed")?.as_bool()?))
             || (evidence && (!render || !object.get("evidence")?.as_bool()?))
@@ -39,6 +42,7 @@ impl MemoryContext {
         )?;
         let limits = object.get("limits")?;
         let mut has_source = false;
+        let mut rendered = None;
         if evidence {
             let mut budget = Self::limit(limits.get("chars")?, 1_000_000)?;
             let items = Self::limit(limits.get("items")?, 256)?;
@@ -56,9 +60,12 @@ impl MemoryContext {
                     if lines.len() == items {
                         return Some(Self::packet("lines", lines));
                     }
-                    for line in lines {
+                    for line in &lines {
                         budget = budget
                             .checked_sub(line.as_str()?.strip_prefix("- ")?.chars().count())?;
+                    }
+                    if prefix && !lines.is_empty() {
+                        rendered = Some((end, lines));
                     }
                 }
             }
@@ -82,67 +89,13 @@ impl MemoryContext {
             });
         }
         if has_source {
-            // Only the caller can check workspace state. Reuse this ranking
-            // and send the predecessor bodies needed for the bounded renderer.
-            let previous_limit = Self::limit(limits.get("previous")?, 1_000_000)?;
-            if limits.as_object()?.len() != 3 || previous_limit == 0 {
-                return None;
+            // The filter above never drops a row before the first source.
+            // Drop the entire processed span, including oversized plain rows.
+            let start = rendered.as_ref().map_or(0, |(end, _)| *end);
+            let mut packet = Self::handoff(records, &indices[start..], limits, indexed, parents)?;
+            if let Some((_, lines)) = rendered {
+                packet["prefix"] = Value::Array(lines);
             }
-            // Preloaded callers already own every row and predecessor.
-            // Return positions so duplicate ids retain their original evidence.
-            if indexed {
-                if parents
-                    && records
-                        .iter()
-                        .all(|row| row["id"].as_str().is_some_and(|id| !id.is_empty()))
-                {
-                    let targets: HashSet<_> = indices
-                        .iter()
-                        .filter_map(|&i| records[i]["replaces"].as_str())
-                        .filter(|id| !id.is_empty())
-                        .collect();
-                    let count = targets.len();
-                    let prior = Self::predecessor_map(records, targets, |index, _| index);
-                    // Keep the full Python lookup for incomplete chains.
-                    if prior.len() == count {
-                        return Some(json!({"indices":indices, "parents":prior}));
-                    }
-                }
-                return Some(json!({"indices": indices}));
-            }
-            if records.iter().any(|row| !row["id"].is_string()) {
-                return None;
-            }
-            let by_id = Self::predecessors(
-                records,
-                indices
-                    .iter()
-                    .filter_map(|&i| records[i].get("replaces")?.as_str())
-                    .collect(),
-            );
-            let mut previous = Map::new();
-            let mut selected = Vec::with_capacity(indices.len());
-            for index in indices {
-                let row = records.get(index)?;
-                if let Some(id) = row.get("replaces").and_then(Value::as_str) {
-                    if let Some(old) = by_id.get(id) {
-                        previous.insert(id.to_owned(), Self::previous_body(old, previous_limit)?);
-                    }
-                }
-                let mut fields = Map::new();
-                for key in REQUIRED
-                    .into_iter()
-                    .chain(OPTIONAL)
-                    .chain(["replaces", "source_files"])
-                {
-                    if let Some(value) = row.get(key) {
-                        fields.insert(key.to_owned(), value.clone());
-                    }
-                }
-                selected.push(Value::Object(fields));
-            }
-            let mut packet = Self::packet("selected", selected);
-            packet["previous"] = Value::Object(previous);
             return Some(packet);
         }
         let projected = Self::project(records, &indices, limits, render)?;
@@ -150,6 +103,77 @@ impl MemoryContext {
             if render { "lines" } else { "items" },
             projected,
         ))
+    }
+
+    // Only the caller can check workspace state. Reuse this ranking and send
+    // the predecessor bodies needed for the bounded renderer.
+    fn handoff(
+        records: &[Value],
+        indices: &[usize],
+        limits: &Value,
+        indexed: bool,
+        parents: bool,
+    ) -> Option<Value> {
+        let previous_limit = Self::limit(limits.get("previous")?, 1_000_000)?;
+        if limits.as_object()?.len() != 3 || previous_limit == 0 {
+            return None;
+        }
+        // Preloaded callers already own every row and predecessor.
+        // Return positions so duplicate ids retain their original evidence.
+        if indexed {
+            if parents
+                && records
+                    .iter()
+                    .all(|row| row["id"].as_str().is_some_and(|id| !id.is_empty()))
+            {
+                let targets: HashSet<_> = indices
+                    .iter()
+                    .filter_map(|&i| records[i]["replaces"].as_str())
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                let count = targets.len();
+                let prior = Self::predecessor_map(records, targets, |index, _| index);
+                // Keep the full Python lookup for incomplete chains.
+                if prior.len() == count {
+                    return Some(json!({"indices":indices, "parents":prior}));
+                }
+            }
+            return Some(json!({"indices": indices}));
+        }
+        if records.iter().any(|row| !row["id"].is_string()) {
+            return None;
+        }
+        let by_id = Self::predecessors(
+            records,
+            indices
+                .iter()
+                .filter_map(|&i| records[i].get("replaces")?.as_str())
+                .collect(),
+        );
+        let mut previous = Map::new();
+        let mut selected = Vec::with_capacity(indices.len());
+        for &index in indices {
+            let row = records.get(index)?;
+            if let Some(id) = row.get("replaces").and_then(Value::as_str) {
+                if let Some(old) = by_id.get(id) {
+                    previous.insert(id.to_owned(), Self::previous_body(old, previous_limit)?);
+                }
+            }
+            let mut fields = Map::new();
+            for key in REQUIRED
+                .into_iter()
+                .chain(OPTIONAL)
+                .chain(["replaces", "source_files"])
+            {
+                if let Some(value) = row.get(key) {
+                    fields.insert(key.to_owned(), value.clone());
+                }
+            }
+            selected.push(Value::Object(fields));
+        }
+        let mut packet = Self::packet("selected", selected);
+        packet["previous"] = Value::Object(previous);
+        Some(packet)
     }
 
     fn packet(key: &str, rows: Vec<Value>) -> Value {

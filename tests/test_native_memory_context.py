@@ -25,6 +25,50 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_mixed_prefix_reuses_rendered_lines_and_charges_status_to_remaining_budget(self):
+        records = [row("a", body='😀"한\n'), row("b", source_files=[{"path":"a","blob":"a"*40}]),
+                   row("c", body="short"), row("d")]
+        project = Path(".")
+        with patch.object(source, "_source_blob", return_value="a"*40), \
+             patch.object(NativeMemoryStatus, "evaluate", return_value=None):
+            expected = source._recall_lines_reference(project, "task", records=records, _selected=records)
+            prefix = expected[1:2]
+            exact = sum(len(line) - 2 for line in expected[1:3])
+            for budget in (exact - 1, exact, 1200):
+                with patch.object(source, "MAX_RECALL_CHARS", budget):
+                    reference = source._recall_lines_reference(project, "task", records=records, _selected=records)
+                    with patch.object(NativeProbe, "available", return_value=True), \
+                         patch.object(NativeProbe, "request", return_value={
+                             "indices":[1,2,3], "parents":{}, "prefix":prefix}) as probe, \
+                         patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")), \
+                         patch.object(source, "_recall_lines_reference", wraps=source._recall_lines_reference) as render:
+                        self.assertEqual(reference, source.recall_lines(project, "task", records=records))
+                        self.assertTrue(probe.call_args.args[2]["prefix"])
+                        self.assertEqual(records[1:], render.call_args.kwargs["_selected"])
+                        self.assertEqual(prefix, render.call_args.kwargs["_prefix"])
+                    packet = {"selected":records[1:], "previous":{}, "prefix":prefix}
+                    with patch.object(source, "store_dir", return_value=project), \
+                         patch("support.native_memory.store_profile", return_value=packet) as store, \
+                         patch("support.native_memory.NativeMemory.files", side_effect=AssertionError("rescan")):
+                        self.assertEqual(reference, source.recall_lines(project, "task"))
+                        self.assertTrue(store.call_args.kwargs["prefix"])
+            self.assertEqual(expected[1:2], prefix)
+
+    def test_mixed_prefix_rejects_over_budget_crossed_and_malformed_replies(self):
+        from support.native_memory_context import _indexed_context
+        records = [row("a"), row("b", source_files=[{"path":"a","blob":"a"*40}])]
+        first, second = ["- " + json.dumps({k:r[k] for k in ("id","body","source","review_on")},
+                                         ensure_ascii=False) for r in records]
+        limits = {"items":2, "chars":len(first) - 2, "previous":160}
+        for prefix in (None, [], [first, first], [first + " "], [second], ["- {}"], [first[:-1]], [False]):
+            with self.subTest(prefix=prefix), patch("support.native_memory.store_profile", return_value={
+                    "selected":records[1:], "previous":{}, "prefix":prefix}):
+                self.assertIsNone(_indexed_context({"indices":[1], "prefix":prefix}, records, limits))
+                self.assertIsNone(NativeMemoryContext.store_lines(Path("."), "task", date.today(), "", "", (), limits))
+        self.assertIsNone(_indexed_context({"indices":[1], "prefix":[first]},
+                                           records, dict(limits, chars=limits["chars"]-1)))
+        self.assertIsNone(_indexed_context({"indices":[1], "prefix":[first.replace('"a"', '"z"')]}, records, limits))
+
     def test_context_parts_preserve_order_empty_summary_and_path_text(self):
         limits = {"items":1, "chars":200, "previous":3}
         parts = ["request ", "", "경로 a", "next"]

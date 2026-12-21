@@ -416,6 +416,44 @@ fn indexed_parent_positions_choose_last_duplicate_and_defer_missing_links() {
 }
 
 #[test]
+fn mixed_prefix_returns_only_emitted_lines_and_keeps_suffix_links() {
+    let mut source = row("c", "now");
+    source["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
+    source["replaces"] = json!("old");
+    let first = row("b", "한😀\n");
+    let mut input = payload(json!([
+        row("a", &"x".repeat(1500)),
+        first,
+        source,
+        row("old", "then")
+    ]));
+    input["render"] = json!(true);
+    input["prefix"] = json!(true);
+    assert!(MemoryContext::evaluate(&input).is_none());
+    input["evidence"] = json!(true);
+    let store = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(store["selected"].as_array().unwrap().len(), 1);
+    assert_eq!(store["selected"][0]["id"], "c");
+    assert_eq!(store["previous"], json!({"old":"then"}));
+    let lines = store["prefix"].as_array().unwrap();
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].as_str().unwrap().contains("한😀\\n"));
+    input["indexed"] = json!(true);
+    input["parents"] = json!(true);
+    assert_eq!(
+        MemoryContext::evaluate(&input),
+        Some(json!({"prefix":lines,"indices":[2],"parents":{"old":3}}))
+    );
+    input["prefix"] = json!(false);
+    assert!(MemoryContext::evaluate(&input).is_none());
+    input.as_object_mut().unwrap().remove("prefix");
+    assert_eq!(
+        MemoryContext::evaluate(&input),
+        Some(json!({"indices":[0,1,2],"parents":{"old":3}}))
+    );
+}
+
+#[test]
 fn mixed_prefix_charges_json_scalars_and_keeps_exact_fit_for_status() {
     let first = row("a", "😀");
     let mut source = row("b", &"x".repeat(80));
