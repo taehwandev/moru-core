@@ -28,6 +28,8 @@ RAW_TERM_WEIGHT = 2
 EXPANDED_TERM_WEIGHT = 1
 POLICY_FACET_BASE_SCORE = 1_000
 WIKIMAP_RANK_BASE_SCORE = 500
+_CONCERN_RANK_BASE = 80
+_CONCERN_RANK_STEP = 5
 _OFFLINE_BATCH_CHARS = 256 * 1024
 _OFFLINE_EXTRACT_CHARS = 32 * 1024
 _OFFLINE_READ_DOCS = 16
@@ -108,16 +110,15 @@ def search_docs_outcome(root: Path, query: str, max_results: int = 8) -> SearchO
 
 def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> SearchOutcome:
     raw_terms, expanded_terms, matched_facets, doc_boosts = query_terms(query)
-    concern_boosts: dict[str, list[int]] = {}
+    concern_docs = []
     for concern in infer_concerns_from_request(query):
         if concern not in matched_facets:
             matched_facets.append(concern)
         for part in concern.replace("-", " ").split():
             if part and part not in raw_terms and part not in expanded_terms:
                 expanded_terms.append(part)
-        for rank, doc_path in enumerate(CONCERNS.get(concern, ())):
-            concern_boosts.setdefault(doc_path, []).append(80 - rank * 5)
-    _merge_concern_boosts(doc_boosts, concern_boosts)
+        concern_docs.append(CONCERNS.get(concern, ()))
+    _merge_concern_boosts(doc_boosts, concern_docs)
 
     if not raw_terms and not expanded_terms and not doc_boosts:
         return SearchOutcome(
@@ -164,16 +165,25 @@ def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> Search
     )
 
 
-def _merge_concern_boosts(doc_boosts: dict[str, int], concerns: dict[str, list[int]]) -> None:
-    if not concerns:
+def _merge_concern_boosts(doc_boosts: dict[str, int], concerns: Sequence[Sequence[str]]) -> None:
+    # Only ordinals cross the probe boundary. Repeated paths still occupy a rank.
+    slots: dict[str, int] = {}
+    groups = [[slots.setdefault(path, len(slots)) for path in paths] for paths in concerns]
+    if not slots:
         return
-    rows = [[doc_boosts.get(path, 0), *boosts] for path, boosts in concerns.items()]
-    reply = NativeProbe.request("--workflow-query-probe", "merge-concern-boosts", {"rows": rows})
+    bases = [doc_boosts.get(path, 0) for path in slots]
+    reply = NativeProbe.request("--workflow-query-probe", "merge-concern-boosts", {
+        "bases": bases, "groups": groups,
+        "rank_base": _CONCERN_RANK_BASE, "rank_step": _CONCERN_RANK_STEP,
+    })
     scores = reply["scores"] if reply is not None and set(reply) == {"scores"} else None
-    if (type(scores) is not list or len(scores) != len(rows)
+    if (type(scores) is not list or len(scores) != len(slots)
             or any(type(score) is not int for score in scores)):
-        scores = map(max, rows)
-    doc_boosts.update(zip(concerns, scores))
+        scores = bases.copy()
+        for group in groups:
+            for rank, slot in enumerate(group):
+                scores[slot] = max(scores[slot], _CONCERN_RANK_BASE - rank * _CONCERN_RANK_STEP)
+    doc_boosts.update(zip(slots, scores))
 
 
 def _is_excluded_search_doc(rel: str) -> bool:
