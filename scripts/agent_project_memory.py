@@ -721,7 +721,8 @@ def _recall_lines_reference(project: Path, scope: str, *,
     for index, record in enumerate(selected):
         if len(lines) >= MAX_RECALL_ITEMS:
             break
-        if _bases is None:
+        prepared = _bases is not None and index < len(_bases)
+        if not prepared:
             fields = {**{key: record[key] for key in ("id", "body", "source", "review_on")},
                       **{key: record[key] for key in APPLICABILITY_FIELDS if key in record},
                       **_previously(record, by_id)}
@@ -732,7 +733,7 @@ def _recall_lines_reference(project: Path, scope: str, *,
         if size + len(payload) > MAX_RECALL_CHARS:
             continue
         status = _source_status(project, record, blobs)
-        if _bases is None:
+        if not prepared:
             payload = json.dumps({**fields, **status}, ensure_ascii=False)
         elif status:
             payload = payload[:-1] + ", " + json.dumps(status, ensure_ascii=False)[1:]
@@ -778,7 +779,8 @@ def recall_lines(project: Path, scope: str, *,
             target_summary, target_paths, limits, valid_files=_valid_source_files)
         if type(lines) is dict:
             return _recall_lines_reference(project, scope, records=lines.get("parents", records),
-                                           _selected=lines["selected"], _prefix=lines.get("prefix", ()))
+                                           _selected=lines["selected"], _prefix=lines.get("prefix", ()),
+                                           _bases=lines.get("bases"))
         if lines is not None:
             return [_RECALL_HEADER, *lines] if lines else []
         if attempted:

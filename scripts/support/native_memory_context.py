@@ -81,7 +81,8 @@ class NativeMemoryContext:
                 "unicode": unicodedata.unidata_version, "scope": scope, "today": today.isoformat(),
                 "records": records, "context": [request, summary, *map(str, paths)],
                 "limits": limits, "render": True,
-                **({"evidence": True, "indexed": True, "parents": True, "prefix": True} if sourced else {})})
+                **({"evidence": True, "indexed": True, "parents": True, "prefix": True,
+                    "prepared": True} if sourced else {})})
         except (OSError, ValueError, RuntimeError):
             return None, True
         if sourced:
@@ -129,7 +130,7 @@ def _with_prefix(packet, result, limits, records=None):
 def _indexed_context(packet, records, limits):
     if type(packet) is not dict:
         return None
-    if set(packet) - {"prefix"} in ({"indices"}, {"indices", "parents"}):
+    if set(packet) - {"prefix"} in ({"indices"}, {"indices", "parents"}, {"indices", "parents", "bases"}):
         indices = packet["indices"]
         if (type(indices) is list and indices
                 and all(type(i) is int and 0 <= i < len(records) for i in indices)
@@ -149,11 +150,37 @@ def _indexed_context(packet, records, limits):
                     for key, i in parents.items()):
                 return None
             result["parents"] = [records[i] for i in parents.values()]
-            return _with_prefix(packet, result, limits, records)
+            result = _with_prefix(packet, result, limits, records)
+            if result is not None and "bases" in packet:
+                if not _bound_bases(packet["bases"], result, limits):
+                    return None
+                result["bases"] = packet["bases"]
+            return result
         return None
     if set(packet) != {"lines"}:
         return None
     return _checked_lines(packet["lines"], limits, _plain_ids(records))
+
+
+def _bound_bases(bases, result, limits):
+    rows = result["selected"]
+    slots = limits["items"] - len(result.get("prefix", ()))
+    if type(bases) is not list or not bases or len(bases) != min(slots, len(rows)):
+        return False
+    prior = {row["id"]: row["body"] for row in result["parents"]}
+    for text, row in zip(bases, rows):
+        item = _checked_item(text, limits) if type(text) is str else None
+        if item is None or any(item.get(k) != row.get(k) for k in (*_REQUIRED, *_OPTIONAL)):
+            return False
+        body = prior.get(row.get("replaces"))
+        previous = item.get("previously")
+        if body is not None and len(body) > limits["previous"]:
+            if (previous is None or len(previous) != limits["previous"]
+                    or not previous.endswith("…") or not body.startswith(previous[:-1])):
+                return False
+        elif previous != body:
+            return False
+    return True
 
 
 def _checked_lines(lines, limits, plain=None, *, exclude=()):

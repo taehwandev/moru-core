@@ -29,7 +29,8 @@ impl MemoryContext {
                 + usize::from(parents)
                 + usize::from(prefix)
                 + usize::from(prepared)
-            || (prepared && (indexed || !prefix || !object.get("prepared")?.as_bool()?))
+            || (prepared
+                && ((indexed && !parents) || !prefix || !object.get("prepared")?.as_bool()?))
             || (prefix && (!evidence || !object.get("prefix")?.as_bool()?))
             || (parents && (!indexed || !object.get("parents")?.as_bool()?))
             || (indexed && (!evidence || !object.get("indexed")?.as_bool()?))
@@ -103,7 +104,14 @@ impl MemoryContext {
             if let Some((_, lines)) = rendered {
                 packet["prefix"] = Value::Array(lines);
             }
-            if prepared {
+            if prepared && indexed {
+                if let Some(bases) = Self::indexed_bases(&packet, records, limits) {
+                    packet["bases"] = bases;
+                    if !MemoryJson::projection_fits(&packet) {
+                        packet.as_object_mut()?.remove("bases");
+                    }
+                }
+            } else if prepared {
                 if let Some(bases) = Self::prepare_store(&packet) {
                     return Some(bases);
                 }
@@ -117,6 +125,43 @@ impl MemoryContext {
         ))
     }
 
+    // Prepare only as many candidates as there are open slots. A status
+    // suffix can displace a candidate, so keep the tail and all parent indices.
+    fn indexed_bases(packet: &Value, records: &[Value], limits: &Value) -> Option<Value> {
+        let parents = packet.get("parents")?.as_object()?;
+        let count = packet
+            .get("prefix")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let slots = Self::limit(&limits["items"], 256)?.checked_sub(count)?;
+        let previous = Self::limit(&limits["previous"], 1_000_000)?;
+        let mut remaining = PROJECTION_BYTES;
+        let mut bases = Vec::new();
+        for index in packet.get("indices")?.as_array()?.iter().take(slots) {
+            let row = records.get(index.as_u64()? as usize)?;
+            let prior = match row.get("replaces").and_then(Value::as_str) {
+                Some(id) if !id.is_empty() => {
+                    let old = records.get(parents.get(id)?.as_u64()? as usize)?;
+                    Some(Self::previous_body(old, previous)?)
+                }
+                _ => None,
+            };
+            let text = Self::base(row, prior.as_ref())?;
+            remaining = remaining.checked_sub(text.len())?;
+            bases.push(Value::String(text));
+        }
+        (!bases.is_empty()).then_some(Value::Array(bases))
+    }
+
+    fn base(row: &Value, prior: Option<&Value>) -> Option<String> {
+        let fields = REQUIRED
+            .into_iter()
+            .chain(OPTIONAL)
+            .filter_map(|key| row.get(key).map(|value| (key, value)))
+            .chain(prior.map(|value| ("previously", value)));
+        Self::python_payload(fields)
+    }
+
     // Only the workspace can supply status. Finalize field order, escaping and
     // clipped predecessor text here. Never send the base fields a second time.
     fn prepare_store(packet: &Value) -> Option<Value> {
@@ -128,12 +173,7 @@ impl MemoryContext {
                 .get("replaces")
                 .and_then(Value::as_str)
                 .and_then(|key| previous.get(key));
-            let fields = REQUIRED
-                .into_iter()
-                .chain(OPTIONAL)
-                .filter_map(|key| row.get(key).map(|value| (key, value)))
-                .chain(prior.map(|value| ("previously", value)));
-            let text = Self::python_payload(fields)?;
+            let text = Self::base(row, prior)?;
             remaining = remaining.checked_sub(text.len())?;
             let files = row
                 .get("source_files")

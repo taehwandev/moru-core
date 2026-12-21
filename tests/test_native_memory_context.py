@@ -25,6 +25,46 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_preloaded_bases_keep_prefix_budget_lazy_status_and_unprepared_tail(self):
+        files = [{"path":"file", "blob":"a"*40}]
+        rows = [row("a"), row("b", body='한"\n😀', replaces="z", source_files=files, applies_when="when"),
+                row("c", body="tail"), row("z", body="old😀" * 60, status="retired")]
+        fields = {key:rows[1][key] for key in ("id", "body", "source", "review_on", "applies_when")}
+        base = json.dumps({**fields, **source._previously(rows[1], {"z":rows[3]})}, ensure_ascii=False)
+        prefix = source._recall_lines_reference(Path("."), "task", records=rows, _selected=rows[:1])[1:]
+        packet = {"indices":[1, 2], "parents":{"z":3}, "prefix":prefix, "bases":[base]}
+        exact = len(prefix[0]) - 2 + len(base)
+        with patch.object(source, "MAX_RECALL_ITEMS", 2), patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeMemoryStatus, "evaluate", return_value=None):
+            for budget in (exact-1, exact, 1200):
+                with self.subTest(budget=budget), patch.object(source, "MAX_RECALL_CHARS", budget), \
+                        patch.object(source, "_source_blob", return_value="") as blob:
+                    expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=rows[:3])
+                    blob.reset_mock()
+                    with patch.object(NativeProbe, "request", return_value=packet) as probe, \
+                            patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")), \
+                            patch.object(source, "_recall_lines_reference", wraps=source._recall_lines_reference) as render:
+                        self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows))
+                        self.assertIs(probe.call_args.args[2]["prepared"], True)
+                        self.assertEqual([base], render.call_args.kwargs["_bases"])
+                        self.assertEqual(int(budget >= exact), blob.call_count)
+                        self.assertEqual("b" if budget == 1200 else "c", json.loads(expected[-1][2:])["id"])
+
+    def test_indexed_bases_reject_crossed_rows_bad_predecessors_and_status_injection(self):
+        from support.native_memory_context import _indexed_context
+        records = [row("a", source_files=[{"path":"p", "blob":"b"*40}], replaces="old"), row("old", body="abc")]
+        limits = {"items":1, "chars":300, "previous":2}
+        fields = {key:records[0][key] for key in ("id", "body", "source", "review_on")}
+        fields["previously"] = "a…"
+        base = json.dumps(fields, ensure_ascii=False)
+        packet = {"indices":[0], "parents":{"old":1}, "bases":[base]}
+        self.assertEqual([base], _indexed_context(packet, records, limits)["bases"])
+        for bad in (None, [], [1], [base, base], [base+" "], [base.replace("a…", "b…")],
+                    [base.replace("body", "fake")], [base.replace('"a"', '"old"')],
+                    [json.dumps(dict(fields, source_status="unchanged"), ensure_ascii=False)]):
+            with self.subTest(bad=bad):
+                self.assertIsNone(_indexed_context(dict(packet, bases=bad), records, limits))
+
     def test_prepared_store_keeps_previous_and_lazy_hashes_at_json_boundaries(self):
         files = [{"path": "a", "blob": "a"*40}]
         prior = row("old", body="한😀" * 90)

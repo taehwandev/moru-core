@@ -416,6 +416,41 @@ fn indexed_parent_positions_choose_last_duplicate_and_defer_missing_links() {
 }
 
 #[test]
+fn prepared_indices_bound_projection_without_dropping_later_candidates() {
+    let mut current = row("b", "한\n\"");
+    current["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
+    current["replaces"] = json!("z");
+    let mut input = payload(json!([
+        row("a", "prefix"),
+        current,
+        row("z", "old"),
+        row("c", "tail"),
+        row("z", "😀abc")
+    ]));
+    for key in [
+        "render", "evidence", "indexed", "parents", "prefix", "prepared",
+    ] {
+        input[key] = json!(true);
+    }
+    input["limits"]["items"] = json!(2);
+    input["limits"]["previous"] = json!(2);
+    let packet = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(packet["indices"], json!([1, 3]));
+    assert_eq!(packet["parents"], json!({"z":4}));
+    assert_eq!(packet["prefix"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        packet["bases"],
+        json!([
+            r#"{"id": "b", "body": "한\n\"", "source": "checked", "review_on": "2099-01-01", "previously": "😀…"}"#
+        ])
+    );
+    input["records"][1]["replaces"] = json!("missing");
+    let incomplete = MemoryContext::evaluate(&input).unwrap();
+    assert!(incomplete.get("bases").is_none());
+    assert!(incomplete.get("indices").is_some());
+}
+
+#[test]
 fn mixed_prefix_returns_only_emitted_lines_and_keeps_suffix_links() {
     let mut source = row("c", "now");
     source["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
