@@ -116,7 +116,15 @@ def _validation_payload(summary):
 def _validation_sections(rest, rows, remaining):
     """Retain each observation consumed by schema validation and coverage."""
     sections = {}
-    for key in ("textRuns", "effects", "flowEdges", "flowInteractions", "textStyles", "componentBlueprints"):
+    # Keep diagnostic values intact. Only coverage-only fields can be reduced
+    # to presence bits, in the same order as figma_validation_rows.rs.
+    inventories = {
+        "assetCandidates": (("id",), ("assetPath", "imageRefs", "renderFallbackIds", "nearestComponentName")),
+        "assetInventory": (("dedupKey", "usageCount"), ("nameUnclear", "nearestComponentName")),
+        "components": (("componentId", "usageCount", "instanceNodeIds"), ("variantProperties",)),
+    }
+    for key in ("textRuns", "effects", "flowEdges", "flowInteractions", "textStyles", "componentBlueprints",
+                *inventories):
         items = rest.get(key)
         if type(items) is not list or not items:
             continue
@@ -133,6 +141,16 @@ def _validation_sections(rest, rows, remaining):
                 if isinstance(item, dict):
                     return None
                 column.append(None)
+            elif key in inventories:
+                fields, flags = inventories[key]
+                bits = 0
+                for index, field in enumerate(flags):
+                    value = item.get(field)
+                    if type(value) not in (list, dict, str, int, float, bool, type(None)):
+                        return None
+                    if value:
+                        bits |= 1 << index
+                column.append([*(item.get(field) for field in fields), bits])
             elif key == "componentBlueprints":
                 column.append([item.get("componentId"), isinstance(item.get("structure"), list)])
             elif key == "textStyles":

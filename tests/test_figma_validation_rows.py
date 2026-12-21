@@ -23,6 +23,56 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_inventory_rows_keep_malformed_positions_first_asset_and_visibility(self):
+        large = "unused" * 200000
+        data = {
+            "schemaVersion": 4, "layoutNodes": [],
+            "implementationInventory": {"renderedNodeIds": [], "excludedNodes": [
+                {"id": "h", "reasons": ["hidden"]}]},
+            "assetCandidates": [None, {"id": "h", "imageRefs": [large], "nearestComponentName": large},
+                                {"id": "h", "assetPath": large}, {"id": [], "renderFallbackIds": ["a"]}],
+            "assetInventory": [{"dedupKey": "", "usageCount": False, "nameUnclear": True,
+                                "nearestComponentName": large}],
+            "components": [{"componentId": "c", "usageCount": 2, "instanceNodeIds": ["h"],
+                            "variantProperties": {"a": large}}, None],
+        }
+        expected = schema._validate_summary_reference(data)
+        self.assertIn("assetCandidates[3].id is not a string id", expected)
+        self.assertIn("components[0].instanceNodeIds includes excluded node ids: h", expected)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            self.assertEqual(coverage["assets"]["withPath"], 0)
+            report = cli.format_report(expected, coverage)
+
+        def reply(command, **kwargs):
+            rest, rows, columns = json.loads(json.loads(kwargs["input"])["layout_text"])
+            self.assertEqual(rows, [])
+            self.assertFalse(rest.keys() & columns.keys())
+            self.assertEqual(columns, {
+                "assetCandidates": [None, ["h", 10], ["h", 1], [[], 4]],
+                "assetInventory": [["", False, 3]], "components": [["c", 2, ["h"], 1], None],
+            })
+            self.assertIs(columns["assetInventory"][0][1], False)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            data["components"][0]["variantProperties"] = object()
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(run.call_count, 2)
+
+    def test_inventory_diagnostic_values_and_cumulative_budget_cannot_be_truncated(self):
+        data = {"layoutNodes": [], "components": [{"usageCount": "x" * (1024 * 1024)}]}
+        self.assertIsNone(_validation_payload(data))
+        data.update(components=[{}], textRuns=[None] * 32000)
+        self.assertIsNone(_validation_payload(data))
+
     def test_large_worklists_keep_indices_leaks_and_coverage_in_both_callers(self):
         large = "private" * 160000
         data = {

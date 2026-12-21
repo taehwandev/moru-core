@@ -80,6 +80,46 @@ fn restore(text: &str) -> Option<Value> {
     Some(Value::Object(summary))
 }
 
+fn inventory_row(key: &str, cell: &Value) -> Option<Object> {
+    let (fields, flags): (&[&str], &[&str]) = match key {
+        "assetCandidates" => (
+            &["id"],
+            &[
+                "assetPath",
+                "imageRefs",
+                "renderFallbackIds",
+                "nearestComponentName",
+            ],
+        ),
+        "assetInventory" => (
+            &["dedupKey", "usageCount"],
+            &["nameUnclear", "nearestComponentName"],
+        ),
+        "components" => (
+            &["componentId", "usageCount", "instanceNodeIds"],
+            &["variantProperties"],
+        ),
+        _ => return None,
+    };
+    let [values @ .., Value::Number(Number::Integer(bits))] = cell.as_array()?.as_slice() else {
+        return None;
+    };
+    let mask = bits.parse::<usize>().ok()?;
+    if values.len() != fields.len() || mask >> flags.len() != 0 {
+        return None;
+    }
+    let mut row = Object::new();
+    for (field, value) in fields.iter().zip(values) {
+        row.insert((*field).into(), value.clone());
+    }
+    for (index, field) in flags.iter().enumerate() {
+        if mask & (1 << index) != 0 {
+            row.insert((*field).into(), Value::Bool(true));
+        }
+    }
+    Some(row)
+}
+
 fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
     if matches!(key, "textRuns" | "effects") {
         // These lists contribute only their length. Charge against the same
@@ -93,7 +133,13 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
     }
     if !matches!(
         key,
-        "flowEdges" | "flowInteractions" | "textStyles" | "componentBlueprints"
+        "flowEdges"
+            | "flowInteractions"
+            | "textStyles"
+            | "componentBlueprints"
+            | "assetCandidates"
+            | "assetInventory"
+            | "components"
     ) {
         return None;
     }
@@ -114,7 +160,7 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
                 };
                 row.insert("fontSize".into(), size.clone());
             }
-            _ => {
+            "componentBlueprints" => {
                 let [id, Value::Bool(list)] = cell.as_array()?.as_slice() else {
                     return None;
                 };
@@ -123,6 +169,7 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
                     row.insert("structure".into(), Value::Array(Vec::new()));
                 }
             }
+            _ => row = inventory_row(key, cell)?,
         }
         items.push(Value::Object(row));
     }
@@ -209,12 +256,44 @@ mod tests {
     }
 
     #[test]
+    fn inventory_masks_keep_first_asset_counts_and_excluded_ids() {
+        let rest = json!({"schemaVersion":4,"implementationInventory":{
+            "renderedNodeIds":[],"excludedNodes":[{"id":"h","reasons":["hidden"]}]}});
+        let mut original = rest.clone();
+        original["layoutNodes"] = json!([]);
+        original["assetCandidates"] = json!([null,{"id":"h","imageRefs":["x"],"nearestComponentName":"X"},
+            {"id":"h","assetPath":"later"},{"id":[],"renderFallbackIds":["a"]}]);
+        original["assetInventory"] = json!([{"dedupKey":"","usageCount":false,"nameUnclear":true,
+            "nearestComponentName":"X"}]);
+        original["components"] = json!([{"componentId":"c","usageCount":2,
+            "instanceNodeIds":["h"],"variantProperties":{"a":1}},null]);
+        let packet = json!([rest,[],{
+            "assetCandidates":[null,["h",10],["h",1],[[],4]],
+            "assetInventory":[["",false,3]],"components":[["c",2,["h"],1],null]
+        }]);
+        let expected = PythonJson::parse(&original.to_string()).unwrap();
+        let actual = restore(&packet.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+    }
+
+    #[test]
     fn sections_cannot_override_fields_or_exceed_the_shared_budget() {
         for bad in [
             json!({}),
             json!({"unknown":[]}),
             json!({"textStyles":[[]]}),
             json!({"componentBlueprints":[["c",0]]}),
+            json!({"assetCandidates":[["x",16]]}),
+            json!({"assetInventory":[["k",1,true]]}),
+            json!({"components":[["x",1,0]]}),
+            json!({"components":[["x",1,[],2]]}),
             json!({"textRuns":true}),
             json!({"textRuns":31999,"effects":1}),
             json!({"effects":-1}),
