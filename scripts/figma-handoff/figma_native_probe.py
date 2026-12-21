@@ -421,7 +421,7 @@ def _blocked_text(value, *, shared=False):
             continue
         text = node.get("characters")
         remaining -= len(ids)
-        if remaining < 0 or type(text) is not str or len(ids) != len(text):
+        if remaining < 0 or type(text) is not str:
             return None
         if not shared:
             indices = {}
@@ -450,6 +450,9 @@ def _blocked_text(value, *, shared=False):
         else:
             changed = True
             packet = {"blocks": blocks, "order": order}
+        if len(ids) != len(text):
+            # Older readers only accept two fields and infer width from text.
+            packet["count"] = len(ids)
         projected.append({**node, "characterStyleOverrides": packet})
     # Old paired and standalone readers both decline this envelope.
     return _summary_text({"blockedNodes": projected}) if changed else None
@@ -662,6 +665,7 @@ def _run_templates(nodes):
     if type(nodes) is not list or len(nodes) > 32000:
         return None
     patterns, labels = [], []
+    tag = "run-templates"
     remaining = 1024 * 1024
     for node in nodes:
         if type(node) is not dict or node.get("type") != "TEXT":
@@ -671,14 +675,15 @@ def _run_templates(nodes):
             continue
         remaining -= len(ids)
         if (remaining < 0 or type(ids) is not list or type(node.get("characters")) is not str
-                or len(ids) != len(node["characters"])
                 or any(type(key) is not int or not 0 <= key <= 0xffffffff for key in ids)):
             return None
+        if len(ids) != len(node["characters"]):
+            tag = "uneven-run-templates"
         patterns.append({k: node[k] for k in ("type", "style", "styleOverrideTable",
                                              "characterStyleOverrides") if k in node})
         labels.append({k: node[k] for k in ("id", "name", "characters") if k in node})
     shared = _intern_templates(patterns)
-    return ["run-templates", *shared, labels] if shared else None
+    return [tag, *shared, labels] if shared else None
 
 
 def _paint_templates(nodes):

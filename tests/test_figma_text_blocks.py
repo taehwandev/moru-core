@@ -54,9 +54,46 @@ class RepeatedTextTests(unittest.TestCase):
             self.assertEqual(layout.LayoutAnalysis.summarize_text_runs(nodes), expected)
             self.assertEqual(run.call_count, 3)
         self.assertIs(nodes[-1]["characterStyleOverrides"], ids)
-        for bad in ([True] * 257, [1] * 256, [-1] * 257):
+        nodes[-1] = dict(nodes[-1], characterStyleOverrides=ids[:-1])
+        shared = json.loads(bridge._blocked_text(nodes, shared=True))
+        self.assertEqual(shared["blockedNodes"][-1]["characterStyleOverrides"],
+                         {"shared": [], "order": [0, 1], "count": 256})
+        for bad in ([True] * 257, [-1] * 257):
             nodes[-1] = dict(nodes[-1], characterStyleOverrides=bad)
             self.assertIsNone(bridge._blocked_text(nodes, shared=True))
+
+    def test_uneven_templates_keep_empty_and_out_of_text_ranges(self):
+        ids = [1] * 60 + [2, 2, 1, 1]
+        nodes = [dict(type="TEXT", characters=text, characterStyleOverrides=ids,
+                      style={}, styleOverrideTable={"1": {}, "2": {}})
+                 for text in ("", "한🙂", "x" * 65)] * 180
+        expected = layout._summarize_text_runs_reference(nodes)
+        styles = color._summarize_text_styles_reference(nodes)
+        self.assertEqual([(r["range"]["end"], r["text"]) for r in expected[:2]],
+                         [(60, "한🙂"), (62, "")])
+        self.assertEqual(len(expected), 900)
+
+        def reply(cmd, **kwargs):
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            paired = cmd[-1] == "figma-text-styles"
+            tag, patterns, order, labels = packet["runNodes"] if paired else packet
+            self.assertEqual(tag, "uneven-run-templates")
+            self.assertEqual([dict(patterns[i], **label) for i, label in zip(order, labels)], nodes)
+            result = {"rows_json": json.dumps(expected)}
+            if paired:
+                result = {"rows_json": json.dumps(styles), "runs_json": json.dumps(expected)}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(cmd, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(_summary_text_rows(nodes), (styles, expected))
+            self.assertEqual(layout.LayoutAnalysis.summarize_text_runs(nodes), expected)
+            self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 125, b"", b"")
+            self.assertEqual(layout.LayoutAnalysis.summarize_text_runs(nodes), expected)
+            self.assertEqual(run.call_count, 3)
 
     def test_shared_run_ranges_keep_each_node_id_name_and_unicode_slice(self):
         plain = [0] * 64
@@ -218,7 +255,11 @@ class TextBlockTests(unittest.TestCase):
             self.assertIsNone(bridge._blocked_text(self.nodes))
         self.nodes[0]["characterStyleOverrides"][1] = 0
         self.nodes[0]["characters"] = "short"
-        self.assertIsNone(bridge._blocked_text(self.nodes))
+        packet = json.loads(bridge._blocked_text(self.nodes))
+        row = packet["blockedNodes"][0]["characterStyleOverrides"]
+        self.assertEqual(row["count"], 33128)
+        self.assertEqual([key for slot in row["order"] for key in row["blocks"][slot]],
+                         self.nodes[0]["characterStyleOverrides"])
         self.nodes[0].update(characters="x" * 33000, characterStyleOverrides=list(range(33000)))
         self.assertIsNone(bridge._blocked_text(self.nodes))
         self.nodes[0].update(characters="🙂" * 100000, characterStyleOverrides=[1] * 100000)

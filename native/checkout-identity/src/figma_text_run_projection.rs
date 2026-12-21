@@ -19,12 +19,19 @@ struct Block<'a> {
 
 fn blocks<'a>(
     value: &'a Value,
-    length: usize,
+    text_len: usize,
+    remaining: &mut usize,
     shared: &mut Vec<Block<'a>>,
     emit: impl FnMut(usize, usize, &'a Value) -> Option<()>,
 ) -> Option<()> {
     let order = value["order"].as_array()?;
-    if value.as_object()?.len() != 2 || length == 0 || order.len() != length.div_ceil(BLOCK_WIDTH) {
+    let length = match value.get("count") {
+        Some(count) if value.as_object()?.len() == 3 => integer(count)? as usize,
+        None if value.as_object()?.len() == 2 => text_len,
+        _ => return None,
+    };
+    *remaining = remaining.checked_sub(length)?;
+    if length == 0 || order.len() != length.div_ceil(BLOCK_WIDTH) {
         return None;
     }
     let mut local = Vec::new();
@@ -74,7 +81,9 @@ fn blocks<'a>(
             .iter()
             .map(move |&(start, key)| (position * BLOCK_WIDTH + start, key))
     });
-    segments(entries, length, emit)
+    // The reference clips only the terminal range. Earlier change points
+    // retain the override indices even if the resulting text slice is empty.
+    segments(entries, length.min(text_len), emit)
 }
 
 fn segments<'a>(
@@ -129,8 +138,11 @@ fn repeated(nodes: &[Value]) -> Option<String> {
         }
         let text = node["characters"].as_str()?;
         let boundaries: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
-        if boundaries.len() != ids.len() {
+        if boundaries.len() != ids.len() && nodes[0].as_str()? != "uneven-run-templates" {
             return None;
+        }
+        if text.is_empty() {
+            continue;
         }
         let runs = Runs {
             node,
@@ -140,6 +152,11 @@ fn repeated(nodes: &[Value]) -> Option<String> {
             table: pattern["styleOverrideTable"].as_object()?,
         };
         for &(start, end, key) in &cache[index] {
+            let end = if end == ids.len() {
+                end.min(runs.boundaries.len())
+            } else {
+                end
+            };
             runs.append(&mut out, start, end, key)?;
         }
     }
@@ -148,7 +165,12 @@ fn repeated(nodes: &[Value]) -> Option<String> {
 }
 
 pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String> {
-    if !blocked && nodes.first().and_then(Value::as_str) == Some("run-templates") {
+    if !blocked
+        && matches!(
+            nodes.first().and_then(Value::as_str),
+            Some("run-templates" | "uneven-run-templates")
+        )
+    {
         return repeated(nodes);
     }
     let empty = Object::new();
@@ -184,11 +206,15 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
             table,
         };
         let length = runs.boundaries.len();
-        let emit = |start, end, key: &Value| runs.append(&mut out, start, end, key);
+        let emit = |start, end, key: &Value| {
+            if length == 0 {
+                return Some(());
+            }
+            runs.append(&mut out, start, end, key)
+        };
         if compressed {
             node["characters"].as_str()?;
-            remaining = remaining.checked_sub(length)?;
-            blocks(ids, length, &mut shared, emit)?;
+            blocks(ids, length, &mut remaining, &mut shared, emit)?;
         } else {
             let keys = ids.as_array()?;
             segments(keys.iter().enumerate(), length.min(keys.len()), emit)?;
@@ -202,6 +228,52 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
 mod tests {
     use super::super::summarize;
     use serde_json::json;
+
+    #[test]
+    fn uneven_sequences_only_clip_the_final_range() {
+        let mut ids = vec![1; 256];
+        ids.extend([2, 2, 1]);
+        let pattern = json!({"type":"TEXT", "style":{}, "styleOverrideTable":{"1":{},"2":{}},
+                             "characterStyleOverrides":ids});
+        let mut raw = Vec::new();
+        let mut blocked = Vec::new();
+        let mut labels = Vec::new();
+        for text in ["", "한🙂", &"가".repeat(260)] {
+            let mut node = pattern.clone();
+            node["characters"] = json!(text);
+            raw.push(node.clone());
+            labels.push(json!({"characters":text}));
+            let defs = if blocked.is_empty() {
+                json!([vec![1; 128], [2, 2, 1]])
+            } else {
+                json!([])
+            };
+            node["characterStyleOverrides"] = json!({"shared":defs,"order":[0,0,1],"count":259});
+            blocked.push(node);
+        }
+        let expected = summarize(&json!(raw).to_string()).unwrap();
+        let rows: serde_json::Value =
+            serde_json::from_str(expected["rows_json"].as_str().unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 5);
+        assert_eq!(rows[0]["range"]["end"], 256);
+        assert_eq!(rows[0]["text"], "한🙂");
+        assert_eq!(rows[1]["text"], "");
+        assert_eq!(rows[4]["range"]["end"], 259);
+        let repeated = json!(["uneven-run-templates", [pattern], [0, 0, 0], labels]);
+        assert_eq!(summarize(&repeated.to_string()).unwrap(), expected);
+        let mut packet = json!({"blockedNodes":blocked});
+        assert_eq!(summarize(&packet.to_string()).unwrap(), expected);
+        for count in [
+            json!(false),
+            json!(0),
+            json!(258),
+            json!(260),
+            json!(1048577),
+        ] {
+            packet["blockedNodes"][1]["characterStyleOverrides"]["count"] = count;
+            assert!(summarize(&packet.to_string()).is_none());
+        }
+    }
 
     #[test]
     fn shared_change_points_join_only_within_each_node() {
