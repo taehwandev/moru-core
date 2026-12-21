@@ -25,6 +25,37 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_oversized_context_keeps_original_rows_and_exact_predecessor_costs(self):
+        files = [{"path":"p", "blob":"a"*40}]
+        first = row("a", body="retry", replaces="old", source_files=files, not_when='"\n')
+        rows = [row("old"), row("old", body='한"\n😀x', status="retired"), first, row("b", body="retry")]
+        rows.extend(row(str(i), body="retry"*120, not_when="한"*500, scope="other") for i in range(310))
+        self.assertGreater(len(json.dumps(rows)), 1024*1024)
+        with patch.object(source, "MAX_PREVIOUS_CHARS", 4), patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeMemoryStatus, "evaluate", return_value=None), \
+             patch.object(source, "_source_blob", return_value="a"*40) as read:
+            expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=rows[2:4])
+            self.assertEqual('한"\n…', json.loads(expected[1][2:])["previously"])
+            for query in ("", "retry"):
+                read.reset_mock()
+                with patch.object(NativeProbe, "request", return_value={"candidates":[2,3]}) as probe, \
+                     patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                    self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request=query))
+                read.assert_called_once_with(Path("."), "p")
+                probe.assert_called_once()
+                packet = json.loads(json.dumps(probe.call_args.args[2]))
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                self.assertEqual(not query, bool(packet["ranking"].get("sparse")))
+                self.assertEqual(len(json.dumps('한"\n', ensure_ascii=False)), packet["widths"][1]["prefix"])
+                self.assertEqual(6, packet["widths"][2]["fields"]["not_when"])
+                self.assertTrue(packet["widths"][2]["sourced"])
+                self.assertNotIn("blob", json.dumps(packet))
+            for bad in (None, {"indices":[2]}, {"candidates":[True]}, {"candidates":[2,2]},
+                        {"candidates":[len(rows)]}, {"candidates":[], "lines":[]}):
+                with patch.object(NativeProbe, "request", return_value=bad) as probe:
+                    self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request="retry"))
+                    probe.assert_called_once()
+
     def test_preloaded_clipped_parent_skips_status_only_below_exact_fit(self):
         files = [{"path":"first", "blob":"a"*40}]
         records = [row("a", body="prefix"), row("b", body="now", replaces="old", source_files=files),

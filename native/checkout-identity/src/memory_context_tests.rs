@@ -63,6 +63,55 @@ fn payload(records: Value) -> Value {
 }
 
 #[test]
+fn compact_context_charges_last_parent_and_preserves_lazy_shorter_fallbacks() {
+    let fields = json!({"id":3,"body":3,"source":3,"review_on":12});
+    let width = json!({"fields":fields,"sourced":false});
+    let row = json!({"id":"a","scope":"task","status":"active","review_on":"2099-01-01"});
+    let mut packet = json!({
+        "ranking":{"records":[row,row,row,row,row],"unicode":MemoryTerms::version(),
+            "context":["",""],"scope":"task","today":"2026-01-01","sparse":true},
+        "widths":[width,width,width,width,width],
+        "limits":{"previous":4,"items":2,"chars":0}});
+    let records = &mut packet["ranking"]["records"];
+    records[1]["id"] = json!("b");
+    records[1]["replaces"] = json!("z");
+    records[2]["id"] = json!("c");
+    records[3]["id"] = json!("z");
+    records[4]["id"] = json!("z");
+    records[4]["status"] = json!("retired");
+    packet["widths"][1]["sourced"] = json!(true);
+    packet["widths"][4]["fields"]["body"] = json!(9); // 한, quote, newline, emoji, x
+    packet["widths"][4]["prefix"] = json!(7);
+    let fixed = r#"{"id": "a", "body": "x", "source": "s", "review_on": "2099-01-01"}"#;
+    let prior = r#", "previously": "한\"\n…""#;
+    let exact = 2 * fixed.len() + prior.chars().count();
+    for (budget, expected) in [(exact - 1, vec![0, 2]), (exact, vec![0, 1, 2])] {
+        packet["limits"]["chars"] = json!(budget);
+        assert_eq!(
+            MemoryContext::evaluate(&packet),
+            Some(json!({"candidates":expected}))
+        );
+    }
+    packet["widths"][1]["sourced"] = json!(false);
+    assert_eq!(
+        MemoryContext::evaluate(&packet),
+        Some(json!({"candidates":[0,1]}))
+    );
+    for (pointer, bad) in [
+        ("/ranking/context", json!("search")),
+        ("/widths/2/fields/id", json!(u64::MAX)),
+        ("/widths/4/prefix", json!(8)),
+        ("/widths/1/sourced", json!(1)),
+        ("/limits/previous", json!(0)),
+        ("/widths", json!([])),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(pointer).unwrap() = bad;
+        assert!(MemoryContext::evaluate(&invalid).is_none(), "{pointer}");
+    }
+}
+
+#[test]
 fn predecessor_index_ignores_unreferenced_ids_and_uses_last_duplicate() {
     let records = vec![row("a", "old"), row("b", "unused"), row("a", "latest")];
     let empty = MemoryContext::predecessors(&records, HashSet::new());

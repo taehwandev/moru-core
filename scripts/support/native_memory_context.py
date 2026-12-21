@@ -5,15 +5,51 @@ Caller/tests: recall_lines and test_native_memory_context; verify real probes.
 """
 from datetime import date
 import json
+from json.encoder import encode_basestring
 from pathlib import Path
 import re
 import unicodedata
 
-from support.native_memory import NativeMemory
+from support.native_memory import NativeMemory, _compact_recall, _oversized_ranking, _ranking_rows
 from support.native_probe_transport import NativeProbe
 
 _REQUIRED = ("id", "body", "source", "review_on")
 _OPTIONAL = ("applies_when", "not_when")
+
+
+def _context_packet(scope, today, records, context, limits, sourced):
+    # Indexed requests only need paths for scoring. The original files stay
+    # with the caller that will actually validate workspace status.
+    rows = _ranking_rows(records, listing=False)
+    if rows is None:
+        return None
+    for row, record in zip(rows, records):
+        if "not_when" in record:
+            row["not_when"] = record["not_when"]
+    ranking = {"unicode": unicodedata.unidata_version, "scope": scope, "today": today.isoformat(),
+               "records": rows, "context": context}
+    packet = {**ranking, "limits": limits, "render": True}
+    if sourced:
+        packet.update(evidence=True, indexed=True, parents=True, prefix=True, prepared=True)
+    if not _oversized_ranking(packet):
+        return packet
+
+    listing = not any(part.strip() for part in context)
+    if listing:
+        ranking.update(records=_ranking_rows(records, listing=True), sparse=True)
+    widths = []
+    for row, record in zip(rows, records):
+        row.pop("not_when", None)
+        fields = {key: len(encode_basestring(record[key]))
+                  for key in (*_REQUIRED, *_OPTIONAL) if key in record}
+        entry = {"fields": fields, "sourced": bool(record.get("source_files"))}
+        if len(record["body"]) > limits["previous"]:
+            entry["prefix"] = len(encode_basestring(record["body"][:limits["previous"] - 1]))
+        widths.append(entry)
+    # Account for the complete envelope before choosing shared text or shorter ids.
+    packet = {"ranking": ranking, "widths": widths, "limits": limits}
+    _compact_recall(packet)
+    return packet
 
 
 class NativeMemoryContext:
@@ -77,14 +113,19 @@ class NativeMemoryContext:
         try:
             if not NativeProbe.available():
                 return None, False
-            result = NativeProbe.request("--memory-probe", "recall-context", {
-                "unicode": unicodedata.unidata_version, "scope": scope, "today": today.isoformat(),
-                "records": records, "context": [request, summary, *map(str, paths)],
-                "limits": limits, "render": True,
-                **({"evidence": True, "indexed": True, "parents": True, "prefix": True,
-                    "prepared": True} if sourced else {})})
+            packet = _context_packet(scope, today, records, [request, summary, *map(str, paths)], limits, sourced)
+            if packet is None:
+                return None, True
+            result = NativeProbe.request("--memory-probe", "recall-context", packet)
         except (OSError, ValueError, RuntimeError):
             return None, True
+        if "widths" in packet:
+            if type(result) is not dict or set(result) != {"candidates"}:
+                return None, True
+            indices = result["candidates"]
+            if type(indices) is list and not indices:
+                return [], True
+            return _indexed_context({"indices": indices}, records, limits), True
         if sourced:
             return _indexed_context(result, records, limits), True
         if type(result) is dict and set(result) == {"lines"}:

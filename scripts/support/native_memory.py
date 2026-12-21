@@ -57,8 +57,10 @@ def _ranking_rows(records, *, listing):
 
 def _oversized_ranking(packet):
     """Fast upper bound for projected rows, then exact ASCII JSON length if needed."""
-    rows = packet["records"]
-    header = len(json.dumps({**packet, "records": []}))
+    ranking = packet.get("ranking", packet)
+    rows = ranking["records"]
+    empty = {**ranking, "records": []}
+    header = len(json.dumps(empty if ranking is packet else {**packet, "ranking": empty}))
     upper = header
     for row in rows:
         # The projected keys are ASCII. A scalar uses at most two JSON escapes.
@@ -95,15 +97,16 @@ def _compact_recall(packet):
     """Share whole lexical tuples. Retain each row and every replacement edge."""
     if not _oversized_ranking(packet):
         return
-    rows = packet["records"]
-    if not packet.get("sparse"):
+    ranking = packet.get("ranking", packet)
+    rows = ranking["records"]
+    if not ranking.get("sparse"):
         table = {}
         for row in rows:
             parts = (row.pop("body"), row.pop("source"), row.pop("applies_when", ""),
                      *(item["path"] for item in row.pop("source_files", ())))
             row["slot"] = table.setdefault(parts, len(table))
-        packet["lexical"] = list(table)
-    if "lexical" not in packet or len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
+        ranking["lexical"] = list(table)
+    if "lexical" not in ranking or len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
         _encode_ordered_ids(rows)
 
 
