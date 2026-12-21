@@ -17,6 +17,64 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_store_plans_skip_reprojection_but_still_check_inputs_sources_and_budget(self):
+        from support import native_memory_analysis as owner
+        binding = {"question": "Q", "context": "C", "inputs": "current"}
+        template = dict(scope="analysis", analysis=binding, body="한😀", source="s", not_when="except")
+        rows = [dict(template, id="a", analysis=dict(binding, inputs="stale")),
+                dict(template, id="b", body="x"*500), dict(template, id="c"), dict(template, id="d")]
+        plans = [[memory._analysis_output_reference(row)[1], ["id", "body", "source", "not_when"]]
+                 for row in rows]
+        expected, exact = memory._analysis_output_reference(rows[2])
+        packet = {"items": rows, "plans": plans}
+        with patch.object(memory, "store_dir", return_value=Path("/synthetic")), \
+             patch("support.native_memory.store_profile", return_value=packet) as store, \
+             patch.object(memory.EvidenceInputs, "capture", return_value="current"), \
+             patch.object(memory, "_source_status", return_value={"source_status": "unchanged"}) as status, \
+             patch.object(memory, "MAX_RECALL_CHARS", exact + 2), \
+             patch.object(memory, "_analysis_output_reference", side_effect=AssertionError("Python projection")), \
+             patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request", side_effect=AssertionError("second probe")):
+            self.assertEqual([expected], memory._analysis_recall(Path("."), "analysis", "Q", "C"))
+            store.assert_called_once()
+            self.assertEqual(["b", "c", "d"], [call.args[1]["id"] for call in status.call_args_list])
+
+    def test_preloaded_plans_follow_positions_even_for_duplicate_ids(self):
+        from support import native_memory_analysis as owner
+        binding = {"question": "Q", "context": "C"}
+        rows = [dict(id="x", scope="analysis", body="one", source="s", analysis=binding),
+                dict(id="x", scope="analysis", body="한😀two", source="s", analysis=binding)]
+        expected = [dict(zip(("item", "size"), memory._analysis_output_reference(row))) for row in rows]
+        plans = [[r["size"], ["id", "body", "source"]] for r in expected]
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request", return_value={"indices": [0, 1], "plans": plans}) as probe:
+            projected = []
+            selected, attempted = owner.NativeMemoryAnalysis.shortlist(
+                "analysis", date.today(), rows, binding, output_rows=projected)
+            self.assertTrue(attempted)
+            self.assertIs(selected[1], rows[1])
+            self.assertEqual(expected, projected)
+            probe.assert_called_once()
+            probe.return_value = {"plans": plans}
+            self.assertEqual(expected, owner.project_output(rows))
+            probe.return_value = {"plans": plans[::-1]}
+            self.assertIsNone(owner.project_output(rows))
+
+    def test_plan_with_wrong_cost_shape_or_evidence_fields_cannot_bypass_reference(self):
+        from support import native_memory_analysis as owner
+        record = dict(id="a", body="abc", analysis={"inputs": "hidden"}, source_files=[])
+        item, size = memory._analysis_output_reference(record)
+        keys = ["id", "body"]
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request") as probe:
+            for plans in [None, [], [[True, keys]], [[size-1, keys]], [[size, keys[::-1]]],
+                          [[size, ["id"]]], [[size, keys+["body"]]], [[size, keys+["analysis"]]],
+                          [[size, keys+["source_files"]]], [[size, [[], "id"]]], [[size, keys, None]]]:
+                probe.return_value = {"plans": plans}
+                self.assertIsNone(owner.project_output([record]))
+            probe.return_value = {"plans": [[size, keys]], "rows": [{"item": item, "size": size}]}
+            self.assertIsNone(owner.project_output([record]))
+
     def test_scanned_listing_keeps_replacements_without_shipping_unrelated_text_or_evidence(self):
         from support import native_memory_analysis as owner
         binding = {"question":"Q", "context":"C"}

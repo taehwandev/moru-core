@@ -53,7 +53,7 @@ class NativeMemoryAnalysis:
                 **({"output":True} if output_rows is not None else {})})
         except (OSError, ValueError, RuntimeError):
             return None, True
-        shapes = ({"indices"}, {"indices", "rows"}) if output_rows is not None else ({"indices"},)
+        shapes = ({"indices"}, {"indices", "rows"}, {"indices", "plans"}) if output_rows is not None else ({"indices"},)
         if type(result) is not dict or set(result) not in shapes:
             return None, True
         indices = result["indices"]
@@ -177,7 +177,7 @@ def store_output(path, scope, today, binding, *, query=False):
 
     packet = store_profile("analysis", path, scope=scope, today=today.isoformat(), output=True,
                            **({"query": binding} if query else {"binding": binding}))
-    if type(packet) is not dict or set(packet) not in ({"items"}, {"items", "rows"}):
+    if type(packet) is not dict or set(packet) not in ({"items"}, {"items", "rows"}, {"items", "plans"}):
         return None, None
     records = packet["items"]
     expected = {key: value.strip() for key, value in binding.items()} if query else binding
@@ -189,14 +189,35 @@ def store_output(path, scope, today, binding, *, query=False):
     return records, _matching_rows(packet, records)
 
 
+_OUTPUT_FIELDS = ("id", "digest", "body", "source", "applies_when", "not_when")
+
+
+def _restore_plans(plans, records):
+    if type(plans) is not list or len(plans) != len(records):
+        return None
+    rows = []
+    for plan, record in zip(plans, records):
+        if (type(plan) is not list or len(plan) != 2 or type(plan[0]) is not int
+                or type(plan[1]) is not list or type(record) is not dict
+                or plan[1] != [key for key in _OUTPUT_FIELDS if key in record]):
+            return None
+        item = {key: record[key] for key in plan[1]}
+        item["analysis_status"] = "candidate_only"
+        rows.append({"item": item, "size": plan[0]})
+    return rows
+
+
 def _matching_rows(packet, records):
+    if type(packet) is dict and "plans" in packet:
+        if set(packet) not in ({"plans"}, {"items", "plans"}, {"indices", "plans"}):
+            return None
+        packet = {"rows": _restore_plans(packet["plans"], records)}
     rows = _output_rows(packet, records)
     if rows is not None:
         for row, record in zip(rows, records):
             if type(record) is not dict:
                 return None
-            fields = ("id", "digest", "body", "source", "applies_when", "not_when")
-            keys = tuple(key for key in fields if key in record)
+            keys = tuple(key for key in _OUTPUT_FIELDS if key in record)
             item = row["item"]
             if (tuple(item) != (*keys, "analysis_status")
                     or any(item[key] != record[key] for key in keys)):
@@ -218,8 +239,7 @@ def _output_rows(packet, records):
                 or type(row["item"]) is not dict or type(row["size"]) is not int
                 or row["size"] < 0
                 or row["item"].get("analysis_status") != "candidate_only"
-                or not set(row["item"]) <= {
-                    "id", "digest", "body", "source", "applies_when", "not_when", "analysis_status"}
+                or not set(row["item"]) <= {*_OUTPUT_FIELDS, "analysis_status"}
                 or any(type(value) is not str for value in row["item"].values())):
             return None
     return rows

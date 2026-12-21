@@ -14,10 +14,36 @@ pub(crate) struct MemoryAnalysis;
 
 impl MemoryAnalysis {
     pub(crate) fn bound_projection(packet: &mut Value) -> Option<()> {
-        if !MemoryJson::projection_fits(packet) {
-            packet.as_object_mut()?.remove("rows");
+        if MemoryJson::projection_fits(packet) {
+            return Some(());
+        }
+        // All three callers retain the selected records, either in the
+        // reply or at the original input positions. Preserve field order
+        // and character costs without returning their text a second time.
+        let rows = packet.as_object_mut()?.remove("rows")?;
+        if let Some(plans) = Self::plans(&rows) {
+            packet["plans"] = plans;
+            if !MemoryJson::projection_fits(packet) {
+                packet.as_object_mut()?.remove("plans");
+            }
         }
         Some(())
+    }
+
+    fn plans(rows: &Value) -> Option<Value> {
+        let mut plans = Vec::new();
+        for row in rows.as_array()? {
+            let item = row.get("item")?.as_object()?;
+            if item.get("analysis_status")?.as_str()? != "candidate_only" {
+                return None;
+            }
+            let fields: Vec<_> = item
+                .keys()
+                .filter(|key| key.as_str() != "analysis_status")
+                .collect();
+            plans.push(json!([row.get("size")?.as_u64()?, fields]));
+        }
+        Some(Value::Array(plans))
     }
 
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
@@ -37,7 +63,8 @@ impl MemoryAnalysis {
         }
         let mut packet = json!({});
         packet["rows"] = Self::project_rows(object.get("records")?.as_array()?.iter())?;
-        Some(packet)
+        Self::bound_projection(&mut packet)?;
+        (!packet.as_object()?.is_empty()).then_some(packet)
     }
 
     pub(crate) fn project_rows<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Value> {

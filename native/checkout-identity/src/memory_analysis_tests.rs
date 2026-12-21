@@ -31,6 +31,45 @@ fn projected_bytes_include_utf8_and_escapes_at_the_envelope_boundary() {
     }
 }
 
+#[test]
+fn compact_analysis_reuses_ordered_fields_for_store_indices_and_output_only() {
+    let mut row = fused_row("a");
+    row["body"] = json!("한😀".repeat(200));
+    row["not_when"] = json!("except");
+    let one = MemoryAnalysis::project_rows([&row].into_iter()).unwrap();
+    let plan = json!([one[0]["size"], ["id", "body", "source", "not_when"]]);
+    let mut packet = json!({"items":[row],"rows":one});
+    packet["items"][0]["metadata"] = json!("x".repeat(PROJECTION_BYTES - 2100));
+    assert!(!MemoryJson::projection_fits(&packet));
+    MemoryAnalysis::bound_projection(&mut packet).unwrap();
+    assert!(MemoryJson::projection_fits(&packet));
+    assert_eq!(packet["plans"], json!([plan]));
+    assert_eq!(packet["items"][0]["body"], row["body"]);
+    assert!(packet.get("rows").is_none());
+
+    let mut request = fused_request(json!(vec![row; 750]));
+    request["output"] = json!(true);
+    let selected = MemoryAnalysis::evaluate("analysis-recall", &request).unwrap();
+    let output = json!({"unicode":MemoryTerms::version(), "records":request["records"]});
+    let projected = MemoryAnalysis::evaluate("analysis-output", &output).unwrap();
+    assert_eq!(selected["plans"], json!(vec![plan; 750]));
+    assert_eq!(projected["plans"], selected["plans"]);
+    assert_eq!(selected["indices"].as_array().unwrap().len(), 750);
+}
+
+#[test]
+fn still_oversized_plan_preserves_selection_without_a_partial_projection() {
+    let mut row = fused_row("a");
+    row["extra"] = json!("");
+    let overhead = serde_json::to_vec(&json!({"items":[row]})).unwrap().len();
+    row["extra"] = json!("x".repeat(PROJECTION_BYTES - overhead));
+    let mut packet = json!({"items":[row]});
+    packet["rows"] = MemoryAnalysis::project_rows([&row].into_iter()).unwrap();
+    MemoryAnalysis::bound_projection(&mut packet).unwrap();
+    assert!(MemoryJson::projection_fits(&packet));
+    assert_eq!(packet, json!({"items":[row]}));
+}
+
 fn fused_row(id: &str) -> Value {
     json!({"id":id,"status":"active","scope":"analysis","review_on":"2099-01-01",
         "body":"conclusion","source":"checked","analysis":{"question":"Q","context":"C"}})
