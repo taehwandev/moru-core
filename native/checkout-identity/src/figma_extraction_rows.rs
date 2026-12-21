@@ -125,11 +125,43 @@ fn style_row(mut row: Object, source: &Value, kind: &str) -> Option<Value> {
     Some(Value::Object(row))
 }
 
+fn shared_details(documents: &Value) -> Option<HashMap<&str, (usize, &Value)>> {
+    let mut by_id = HashMap::new();
+    if documents.is_object() {
+        return Some(by_id);
+    }
+    let [tag, groups] = documents.as_array()?.as_slice() else {
+        return None;
+    };
+    if tag.as_str()? != "named-details" {
+        return None;
+    }
+    let groups = groups.as_array()?;
+    let mut remaining = 32000_usize;
+    for (index, group) in groups.iter().enumerate() {
+        let [ids, doc] = group.as_array()?.as_slice() else {
+            return None;
+        };
+        let ids = ids.as_array()?;
+        if ids.is_empty() || !doc.is_object() {
+            return None;
+        }
+        remaining = remaining.checked_sub(3 + ids.len())?;
+        for id in ids {
+            if by_id.insert(id.as_str()?, (index, doc)).is_some() {
+                return None;
+            }
+        }
+    }
+    (groups.len() < by_id.len()).then_some(by_id)
+}
+
 fn named_style_groups(data: &Value) -> Option<Vec<Value>> {
     let [styles, documents] = data.as_array()?.as_slice() else {
         return None;
     };
-    let documents = documents.as_object()?;
+    let shared = shared_details(documents)?;
+    let mut projections = HashMap::new();
     let mut groups: [Vec<Value>; 3] = Default::default();
     let empty_list = Value::Array(Vec::new());
     let empty_map = Value::Object(Object::new());
@@ -155,18 +187,70 @@ fn named_style_groups(data: &Value) -> Option<Vec<Value>> {
                 .unwrap_or_else(|| Value::String(String::new()));
             base.insert(key.into(), value);
         }
-        let source = documents
-            .get(&id)
+        let detail = shared.get(id.as_str()).copied();
+        let source = detail
+            .map(|(_, doc)| doc)
+            .or_else(|| documents.get(&id))
             .and_then(|doc| doc.get(field))
             .filter(|v| PythonJson::truthy(v))
             .unwrap_or(if slot == 1 { &empty_map } else { &empty_list });
         base.insert("nodeId".into(), Value::String(id));
-        let row = style_row(base, source, kind)?;
+        let row = if let Some((index, _)) = detail {
+            // Different kinds can resolve to the same document. Keep their
+            // projections independent and evaluate only requested fields.
+            let fields = match projections.entry((index, slot)) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(style_row(Object::new(), source, kind)?)
+                }
+            };
+            for (key, value) in fields.as_object()?.iter() {
+                base.insert(key.clone(), value.clone());
+            }
+            Value::Object(base)
+        } else {
+            style_row(base, source, kind)?
+        };
         // Repeated IDs can expand one input document into many output rows.
         remaining = remaining.checked_sub(PythonJson::render(&row, false, false)?.len())?;
         groups[slot].push(row);
     }
     Some(groups.into_iter().map(Value::Array).collect())
+}
+
+#[test]
+fn shared_detail_projections_match_raw_groups_for_each_requested_kind() {
+    let rows = json!([{"style_type":"TEXT","node_id":"1-2","name":"Title"},
+        {"style_type":"FILL","node_id":"1:1","key":"k"},
+        {"style_type":"TEXT","node_id":"1:1","name":"Body"},
+        {"style_type":"EFFECT","node_id":"1:2"},{"style_type":"TEXT","node_id":"missing"}]);
+    let detail = json!({"fills":[{"type":"SOLID","color":{"r":1,"g":0,"b":0}}],
+        "style":{"fontFamily":"Inter"},"effects":[{"type":"LAYER_BLUR","radius":4}]});
+    let direct = json!([rows,{"1:1":detail,"1:2":detail}]);
+    let shared = json!([rows, ["named-details", [[["1:2", "1:1"], detail]]]]);
+    for kind in ["figma-named-text", "figma-named-fill", "figma-named-effect"] {
+        let render = |data: &Json| styles(&json!({"named":data}).to_string(), kind).unwrap();
+        assert_eq!(render(&direct), render(&shared));
+    }
+    let bundled = |data: &Json| {
+        bundle_projection::compute(&json!(["named-style-groups", data]).to_string()).unwrap()
+    };
+    assert_eq!(bundled(&direct), bundled(&shared));
+}
+
+#[test]
+fn invalid_shared_detail_groups_never_partially_resolve() {
+    for groups in [
+        json!([[[], {}]]),
+        json!([[["a", "a"], {}]]),
+        json!([[["a", "b"], {}], [["a"], {}]]),
+        json!([[["a", false], {}]]),
+        json!([[["a", "b"], null]]),
+        json!([[["a", "b"]]]),
+    ] {
+        let packet = json!({"named":[[],["named-details",groups]]});
+        assert!(styles(&packet.to_string(), "figma-named-text").is_none());
+    }
 }
 
 #[test]

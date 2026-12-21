@@ -585,10 +585,31 @@ def _paint_text(value, section=None):
     return _summary_text(packet if section is None else [section, packet])
 
 
+def _named_style_text(payload, *, bundled):
+    """Group document keys only. The style list still owns order and metadata."""
+    if type(payload) is not list or len(payload) != 2:
+        return None
+    styles, docs = payload
+    if (type(styles) is not list or type(docs) is not dict or len(styles) + len(docs) > 32000
+            or any(type(key) is not str for key in docs)):
+        return None
+    shared = _intern_templates(list(docs.values()))
+    if shared is None:
+        return None
+    templates, order = shared
+    groups = [[[], template] for template in templates]
+    for key, slot in zip(docs, order):
+        groups[slot][0].append(key)
+    batch = [styles, ["named-details", groups]]
+    return _summary_text(["named-style-groups", batch] if bundled else {"named": batch})
+
+
 def _compact_bundle_text(value):
     if type(value) is not list or len(value) != 2 or type(value[0]) is not str:
         return None
     kind, payload = value
+    if kind == "named-style-groups":
+        return _named_style_text(payload, bundled=True)
     if kind in ("effects", "gradients", "solid-colors"):
         return _paint_text(payload, kind)
     if kind == "prototype-links":
@@ -699,6 +720,8 @@ def request(operation, value, source_file):
             text = _catalog_text(value)
         if text is None and operation == "figma-referenced-styles":
             text = _referenced_style_text(value)
+        if text is None and operation.startswith("figma-named-") and type(value) is dict:
+            text = _named_style_text(value.get("named"), bundled=False)
         if text is None and operation == "figma-paint-candidates":
             text = _paint_text(value)
         if text is None and operation == "figma-bundle-projection":
