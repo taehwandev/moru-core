@@ -187,11 +187,58 @@ impl<'a> Lookup<'a> {
         Some(Some(target))
     }
 }
-pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
-    if text.len() > 1024 * 1024 {
-        return None;
+
+fn project_rows(
+    rows: Vec<Value>,
+    keys: &[&str],
+    extract: fn(&Value) -> Option<Value>,
+) -> Option<Vec<Value>> {
+    let mut result = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Value::Array(cells) = row else {
+            return None;
+        };
+        if cells.len() != keys.len() {
+            return None;
+        }
+        let mut fields = Object::new();
+        for (key, cell) in keys.iter().zip(cells) {
+            fields.insert((*key).into(), cell);
+        }
+        result.push(extract(&Value::Object(fields))?);
     }
-    let input = PythonJson::parse(text)?;
+    Some(result)
+}
+
+fn project(input: Value) -> Option<(Vec<Value>, Vec<Value>)> {
+    if let Value::Array(packet) = input {
+        let packet: [Value; 3] = packet.try_into().ok()?;
+        let [Value::String(tag), Value::Array(groups), Value::Array(rows)] = packet else {
+            return None;
+        };
+        if tag != "variableRows" || groups.len() + rows.len() > 32000 {
+            return None;
+        }
+        // Preserve all embedded IDs in input order. Lookup applies last-wins
+        // semantics only after projection, including for cross-collection aliases.
+        let collections = project_rows(
+            groups,
+            &["id", "name", "modes", "defaultModeId"],
+            collection,
+        )?;
+        let vars = project_rows(
+            rows,
+            &[
+                "id",
+                "name",
+                "resolvedType",
+                "variableCollectionId",
+                "valuesByMode",
+            ],
+            variable,
+        )?;
+        return Some((collections, vars));
+    }
     input.as_object()?;
     let empty = Value::Object(Object::new());
     let meta = input.get("meta").unwrap_or(&empty);
@@ -202,6 +249,14 @@ pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
     let vars = values(meta, "variables")
         .map(variable)
         .collect::<Option<Vec<_>>>()?;
+    Some((collections, vars))
+}
+
+pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
+    if text.len() > 1024 * 1024 {
+        return None;
+    }
+    let (collections, vars) = project(PythonJson::parse(text)?)?;
     let mut lookup = Lookup::new(&vars, &collections);
     let mut annotated = Vec::with_capacity(vars.len());
     let mut budget = 1024usize * 1024;
@@ -251,6 +306,34 @@ pub(super) fn parse(text: &str) -> Option<serde_json::Value> {
     ]);
     let encoded = PythonJson::render(&output, false, false)?;
     Some(serde_json::json!({"variables_json":encoded}))
+}
+
+#[test]
+fn ordered_variable_rows_match_full_alias_graph() {
+    let full = r#"{"meta":{"variableCollections":{"1":{"id":"c","name":"Palette",
+        "modes":[{"modeId":"d","name":"Dark"}],"defaultModeId":"d"}},"variables":{
+        "a":{"id":"a","valuesByMode":{"m":{"type":"VARIABLE_ALIAS","id":"b"}}},
+        "b":{"id":"b","name":"Old"},
+        "c":{"id":"b","name":"Ink","resolvedType":"COLOR","variableCollectionId":"c",
+            "valuesByMode":{"other":{"r":1,"g":0,"b":0},"d":{"r":0,"g":0,"b":1}}}}}}"#;
+    let rows = r#"["variableRows",[["c","Palette",[{"modeId":"d","name":"Dark"}],"d"]],[
+        ["a","","","",{"m":{"type":"VARIABLE_ALIAS","id":"b"}}],["b","Old","","",{}],
+        ["b","Ink","COLOR","c",{"other":{"r":1,"g":0,"b":0},"d":{"r":0,"g":0,"b":1}}]]]"#;
+    let receipt = parse(rows).unwrap();
+    assert_eq!(receipt, parse(full).unwrap());
+    let result: serde_json::Value =
+        serde_json::from_str(receipt["variables_json"].as_str().unwrap()).unwrap();
+    let mode = &result["variables"][0]["valuesByMode"]["m"];
+    assert_eq!(mode["aliasName"], "Palette/Ink");
+    assert_eq!(mode["resolvedHex"], "#0000FF");
+    for bad in [
+        r#"["other",[],[]]"#,
+        r#"["variableRows",[[]],[]]"#,
+        r#"["variableRows",[],[["id","name","type","c"]]]"#,
+        r#"["variableRows",[],[["id","name","type","c",null]]]"#,
+    ] {
+        assert!(parse(bad).is_none());
+    }
 }
 
 #[test]

@@ -439,6 +439,30 @@ def _intern_templates(nodes):
     return templates, order
 
 
+def _variable_text(value):
+    """Drop only map keys and repeated field names, never split the alias graph."""
+    meta = value.get("meta") if type(value) is dict else None
+    if type(meta) is not dict:
+        return None
+    collections, variables = meta.get("variableCollections"), meta.get("variables")
+    if (type(collections) is not dict or type(variables) is not dict
+            or len(collections) + len(variables) > 32000):
+        return None
+    groups, rows = [], []
+    for row in collections.values():
+        if type(row) is not dict:
+            return None
+        groups.append([row.get("id", ""), row.get("name", ""), row.get("modes", []),
+                       row.get("defaultModeId", "")])
+    for row in variables.values():
+        if type(row) is not dict:
+            return None
+        rows.append([row.get("id", ""), row.get("name", ""), row.get("resolvedType", ""),
+                     row.get("variableCollectionId", ""), row.get("valuesByMode", {})])
+    # An array is rejected by object-only readers, avoiding a false empty result.
+    return _summary_text(["variableRows", groups, rows])
+
+
 def _catalog_text(value):
     """Intern instance definitions, keeping non-instance ID claims in preorder."""
     screens = value.get("screenRows") if type(value) is dict else None
@@ -799,6 +823,8 @@ def request(operation, value, source_file):
                      "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
                      "figma-asset-signature", "figma-retry-delay", "figma-render-node-id"):
         text = _summary_text(value)
+        if text is None and operation == "figma-variables":
+            text = _variable_text(value)
         if text is None and operation == "figma-visibility-inventory":
             text = _visibility_text(value)
         if text is None and operation == "figma-asset-inventory":

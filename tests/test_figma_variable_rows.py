@@ -1,0 +1,82 @@
+"""Offline Figma variable batches keep one ordered cross-collection graph."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "figma-handoff"))
+import figma_variable_parse as variables
+from figma_native_probe import _summary_text
+from figma_parse import parse_variables
+
+
+def graph():
+    def alias(key):
+        return {"type": "VARIABLE_ALIAS", "id": key}
+
+    groups = {"x": {"id": "c", "name": "Old"}, "y": {
+        "id": "c", "name": "팔레트", "defaultModeId": "dark",
+        "modes": [None, {"modeId": "dark", "name": "Dark"}]}}
+    rows = {str(i): {"id": str(i), "name": "Ink", "resolvedType": "COLOR",
+                     "variableCollectionId": "semantic", "valuesByMode": {"m": alias("paint")}}
+            for i in range(2000)}
+    rows.update(old={"id": "paint", "name": "Ignored"},
+                loop={"id": "loop", "valuesByMode": {"a": alias("loop"), "b": alias("missing")}},
+                chain={"id": "chain", "valuesByMode": {"m": alias("0"), "light": alias("paint")}},
+                last={"id": "paint", "name": "Blue", "variableCollectionId": "c", "resolvedType": "COLOR",
+                      "valuesByMode": {"light": {"r": 1, "g": 0, "b": 0}, "dark": {"r": 0, "g": 0, "b": 1}}})
+    return {"meta": {"variableCollections": groups, "variables": rows}}
+
+
+class VariableRowsTests(unittest.TestCase):
+    def test_single_packet_keeps_duplicate_targets_default_and_requested_modes(self):
+        data = graph()
+        self.assertIsNone(_summary_text(data))
+        reference = variables._parse_variables_reference
+        expected = reference(data)
+        values = expected["variables"]
+        self.assertEqual(values[0]["valuesByMode"]["m"]["aliasName"], "팔레트/Blue")
+        self.assertEqual(values[-2]["valuesByMode"]["m"]["resolvedHex"], "#0000FF")
+        self.assertEqual(values[-2]["valuesByMode"]["light"]["resolvedHex"], "#FF0000")
+        for mode in values[-3]["valuesByMode"].values():
+            self.assertNotIn("resolvedHex", mode)
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-variables")
+            tag, groups, rows = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertEqual(tag, "variableRows")
+            self.assertEqual(groups[0], ["c", "Old", [], ""])
+            self.assertEqual([r[0] for r in rows[-4:]], ["paint", "loop", "chain", "paint"])
+            group_fields = ("id", "name", "modes", "defaultModeId")
+            fields = ("id", "name", "resolvedType", "variableCollectionId", "valuesByMode")
+            restored = {"variableCollections": {i: dict(zip(group_fields, r)) for i, r in enumerate(groups)},
+                        "variables": {i: dict(zip(fields, r)) for i, r in enumerate(rows)}}
+            result = reference({"meta": restored})
+            self.assertEqual(json.dumps(result), json.dumps(expected))
+            receipt = {"variables_json": json.dumps(result, ensure_ascii=False, separators=(",", ":"))}
+            body = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            self.assertLess(len(body), 1024 * 1024)
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+                patch.object(variables, "_parse_variables_reference", side_effect=AssertionError):
+            self.assertEqual(parse_variables(data), expected)
+            run.assert_called_once()
+
+    def test_truncated_receipts_rollback_and_oversized_values_use_original(self):
+        data = graph()
+        expected = variables._parse_variables_reference(data)
+        for key in ("collections", "variables"):
+            partial = {**expected, key: expected[key][1:]}
+            with patch.object(variables, "_probe", return_value={"variables_json": json.dumps(partial)}):
+                self.assertEqual(parse_variables(data), expected)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch("subprocess.run") as run:
+            self.assertEqual(parse_variables(data), expected)
+            data["meta"]["variables"]["0"]["name"] = "x" * 1048576
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}):
+                self.assertEqual(parse_variables(data), variables._parse_variables_reference(data))
+            run.assert_not_called()

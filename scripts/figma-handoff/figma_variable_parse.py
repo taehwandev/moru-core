@@ -14,6 +14,7 @@ def parse_variables(variables: dict[str, Any]) -> dict[str, Any]:
         # Only the values of these two maps participate in extraction. Preserve
         # insertion order, including rows whose embedded ids are duplicated.
         payload = variables
+        expected_counts = None
         meta = variables.get("meta")
         if type(meta) is dict:
             projected = {}
@@ -30,6 +31,7 @@ def parse_variables(variables: dict[str, Any]) -> dict[str, Any]:
                 }
             else:
                 payload = {"meta": projected}
+                expected_counts = (len(projected["variableCollections"]), len(projected["variables"]))
         receipt = _probe("figma-variables", payload, __file__)
         if type(receipt) is dict and set(receipt) == {"variables_json"} and type(receipt["variables_json"]) is str:
             try:
@@ -39,7 +41,8 @@ def parse_variables(variables: dict[str, Any]) -> dict[str, Any]:
             else:
                 if (type(parsed) is dict and list(parsed) == ["collections", "variables"]
                         and all(type(rows) is list and all(type(row) is dict for row in rows)
-                                for rows in parsed.values())):
+                                for rows in parsed.values())
+                        and (expected_counts is None or tuple(map(len, parsed.values())) == expected_counts)):
                     return parsed
     return _parse_variables_reference(variables)
 
