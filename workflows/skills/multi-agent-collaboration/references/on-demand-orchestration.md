@@ -49,6 +49,9 @@ is needed merely to name a persona.
    `--terminal` only when the owner explicitly asked to watch the run in
    the requesting Task). Continue approvals and follow-ups in the same
    session with `followup --run <RUN_ID> --brief-file -`.
+   A run that ended as `decision_needed` is answered with `followup` or closed
+   with `stop`; either ends it as `stopped`, after which `retire` applies.
+   A chain holds at most 20 runs; past that, start a fresh sub run.
    A run that HQ itself started may also start, follow up and discuss with
    `agy` and `grok` (both run with every tool auto-approved) and may pass
    `--allow-raw-agents`; the owner approved this on 2026-12-19. Read the requests the HQ secretary handed over

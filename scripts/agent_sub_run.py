@@ -301,15 +301,19 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     if status.get("budgetState") == "exceeded" and usage_budget is None:
         print(f"warning: run {last} is over its usage budget; for the same goal keep this follow-up "
               "(add --budget if Moru Control refuses it)", file=sys.stderr)
-    if state not in ("done", "failed", "stopped", "superseded"):
+    if state not in ("done", "failed", "stopped", "superseded", "decision_needed"):
         raise ValueError(f"run {last} is {state}; wait for it before sending a follow-up")
     if status.get("origin") != "lead_sub":
         raise ValueError(f"run {last} is not a lead sub run")
     if not _id_or_none(status.get("sessionId")) or status.get("sessionClosed"):
         raise ValueError(f"run {last}'s session is closed; start a fresh sub run (`start --for ...`) and say why")
+    lineage = _run_lineage(project, last)
+    if len(lineage) >= MAX_CHAIN:
+        raise ValueError(f"run {last}'s chain already has {MAX_CHAIN} runs; start a fresh sub run "
+                         "(`start --for ...`) and say why")
     paths = _processed_requests(_hq(project) / "sub-requests")
-    records = [r for r in map(_read, paths) if r and r.get("runId") in chain]
-    original = min(records, key=lambda r: chain.index(r["runId"]), default=None)
+    records = [r for r in map(_read, paths) if r and r.get("runId") in lineage]
+    original = min(records, key=lambda r: lineage.index(r["runId"]), default=None)
     if original is None:
         raise ValueError(f"run {run_id} was not started from a sub request in this project")
     if inbox_id := _id_or_none(original.get("inboxId")):
@@ -338,6 +342,7 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
         request["requestedEffect"] = req_eff
     if app_eff is not None:
         request["approvedEffect"] = app_eff
+    _close_decision(project, last)
     folder = _safe_dir(_hq(project) / "sub-requests")
     _write_atomic(folder / f"{req_id}.json", request)
     deadline = time.monotonic() + wait_seconds
@@ -371,6 +376,61 @@ def _read_run_chain(project: Path, run_id: str) -> tuple[list[str], dict[str, An
 def run_chain(project: Path, run_id: str) -> list[str]:
     """The run and its permission continuations, oldest first."""
     return _read_run_chain(project, run_id)[0]
+
+
+def _run_lineage(project: Path, run_id: str) -> list[str]:
+    """The whole chain `run_id` belongs to, oldest first. An earlier run counts only while it links forward."""
+    earlier_of = {}
+    for record in map(_read, _processed_requests(_hq(project) / "sub-requests")):
+        if record and _id_or_none(record.get("runId")) and _id_or_none(record.get("previousRunId")):
+            earlier_of[record["runId"]] = record["previousRunId"]
+    ancestors: list[str] = []
+    current = run_id
+    while len(ancestors) < MAX_CHAIN * 2:
+        status = _read(_history_path(project, f"runs/{current}/status.json")) or {}
+        previous = _id_or_none(status.get("previousRunId")) or earlier_of.get(current)
+        if not previous or previous == run_id or previous in ancestors:
+            break
+        earlier = _read(_history_path(project, f"runs/{previous}/status.json")) or {}
+        if earlier.get("continuedBy") != current:
+            break
+        ancestors.insert(0, previous)
+        current = previous
+    return ancestors + run_chain(project, run_id)
+
+
+def _checkout_receipt(project: Path, run_id: str) -> tuple[list[str], dict[str, Any] | None]:
+    """The chain of `run_id` and the receipt naming its checkout, shared by land and retire.
+
+    The checkout is the one the latest run in the chain worked in. Its receipt is the request that created it (`reqId`
+    matches the folder name); follow-up receipts repeat the folder under their own `reqId`. Without such a receipt the
+    latest one is returned, so the checkout identity check refuses it.
+    """
+    lineage = _run_lineage(project, run_id)
+    found: dict[str, dict[str, Any]] = {}
+    for record in map(_read, _processed_requests(_hq(project) / "sub-requests")):
+        if record and record.get("runId") in lineage:
+            found[record["runId"]] = record
+    records = [found[run] for run in lineage if run in found]
+    checkouts = [record for record in records if record.get("workDir")]
+    if not checkouts:
+        return lineage, records[-1] if records else None
+    folder = str(checkouts[-1]["workDir"])
+    created_as = Path(folder).name.removeprefix("hq-")
+    return lineage, next((record for record in checkouts if str(record["workDir"]) == folder
+                          and record.get("reqId", created_as) == created_as), checkouts[-1])
+
+
+def _close_decision(project: Path, run_id: str) -> None:
+    """End a run that stopped for a decision, so the lead's answer can continue it or its checkout can be retired.
+
+    Moru Control accepts a follow-up only from an ended run, and nothing else moves this state on.
+    """
+    path = _hq(project) / "runs" / run_id / "status.json"
+    status = _read(path)
+    if status and status.get("state") == "decision_needed":
+        _write_atomic(path, {**status, "state": "stopped", "decisionClosed": {
+            "at": _now(), "sessionId": _id_or_none(os.environ.get("MORU_SESSION_ID"))}})
 
 
 def _status_record(project: Path, run_id: str) -> tuple[list[str], dict[str, Any]]:
@@ -535,6 +595,7 @@ def stop_run(project: Path, run_id: str) -> dict[str, Any]:
     active_id = chain[-1]
     _write_atomic(_hq(project) / "runs" / active_id / "control.json",
                   {"schema": 1, "action": "stop", "requestedAt": _now()})
+    _close_decision(project, active_id)
     return {"runId": active_id, "stopRequested": True}
 
 
@@ -630,13 +691,30 @@ def _hq_ticket_allowed(root: Path, branch: str, key: str) -> bool:
         return False
 
 
-def _checkout_leftovers(work: Path) -> list[str]:
+def _checkout_leftovers(work: Path, *, renames: bool = True) -> list[str]:
     from agent_checkout_archive import checkout_leftovers
-    return checkout_leftovers(work, _git)
+    git = _git if renames else lambda root, *args: _git(root, "-c", "status.renames=false", *args)
+    return checkout_leftovers(work, git)
+
+
+def _leftovers_published(work: Path, ref: str | None, leftovers: list[str]) -> bool:
+    """True when every change left in the checkout already has that content on the integration branch."""
+    from agent_aux_worktrees import _cwd_paths
+    from agent_checkout_judgment import checkout_content_matches
+
+    # Ignored paths, unreadable metadata, hidden index entries and submodules are outside the content comparison.
+    if not ref or any(not re.fullmatch(r"[ MADT?]{2} .+", change, re.DOTALL) for change in leftovers):
+        return False
+    if any(entry and not entry.startswith(b"H ") for entry in _git(work, "ls-files", "-v", "-z").split(b"\0")):
+        return False
+    if any(entry.startswith(b"160000 ") for entry in _git(work, "ls-files", "--stage", "-z").split(b"\0")):
+        return False
+    return checkout_content_matches(work, ref) and not any(cwd.is_relative_to(work) for cwd in _cwd_paths())
 
 
 def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patch: bytes) -> bool:
-    """Retain unmerged commits and live work. Only undo the exact transferred patch."""
+    """Retain unmerged commits and live work. Only undo the exact transferred patch, or drop changes whose content
+    the integration branch already has."""
     try:
         from agent_checkout_archive import archive_checkout_evidence
         from agent_repository_checkouts import checkout_removal_hazard
@@ -655,20 +733,27 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         return False
     if (inspect_checkout(root, work, branch, _git) != "attached"
             or _git(work, "status", "--porcelain", "-z", "--", ".moru")
-            or _git(work, "ls-files", "--others", "--exclude-standard")):
+            or (patch and _git(work, "ls-files", "--others", "--exclude-standard"))):
         return False
     if patch:
         if _git(work, "diff", "--cached", "--binary", base, "--", ".", ":(exclude).moru") != patch:
             return False
         _git(work, "apply", "--reverse", "--index", "--whitespace=nowarn", "-", stdin=patch)
-    if _checkout_leftovers(work):
+    leftovers = _checkout_leftovers(work, renames=False)
+    if leftovers and (patch or not _leftovers_published(work, ref, leftovers)):
         return False
     if checkout_removal_hazard(work, count_changes=False):
         return False
     archive_checkout_evidence(root, work, _git)
     reason = "HQ carried checkout" if found.startswith("carried by ") else "HQ landed checkout"
     record_removal_attempt(root, work, reason, _git)
-    _git(root, "worktree", "remove", str(work))
+    force = []
+    if leftovers:
+        current = _checkout_leftovers(work, renames=False)
+        if current != leftovers or not _leftovers_published(work, ref, current):
+            return False
+        force = ["--force"]
+    _git(root, "worktree", "remove", *force, str(work))
     ref = default_integration_ref(root)
     branch_ref = "refs/heads/" + branch
     evidence = retirement_evidence(root, base, ref, branch)
@@ -712,10 +797,7 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     status = run_status(project, run_id)
     if status.get("state") != "done":
         raise ValueError(f"run {run_id} is {status.get('state')}, not done; land it once it finished")
-    folder = _hq(project) / "sub-requests"
-    chain = set(run_chain(project, run_id))
-    record = next((r for r in map(_read, _processed_requests(folder)) if r
-                   and r.get("runId") in chain), None) if folder.is_dir() else None
+    _, record = _checkout_receipt(project, run_id)
     target_root = Path(str((record or {}).get("targetRepo") or project)).resolve()
     worktrees = (target_root / ".moru" / "worktrees").resolve()
     work_dir = Path(str((record or {}).get("workDir") or "")).resolve() if record and record.get("workDir") else None
@@ -918,10 +1000,8 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         ordered_chain, status = _status_record(project, run_id)
         if status.get("state") not in ("done", "failed", "stopped", "superseded", "cancelled"):
             return kept(f"run is {status.get('state')}")
-        folder = _hq(project) / "sub-requests"
+        ordered_chain, record = _checkout_receipt(project, run_id)
         chain = set(ordered_chain)
-        record = next((r for r in map(_read, _processed_requests(folder)) if r and r.get("runId") in chain),
-                      None) if folder.is_dir() else None
         if not record or not record.get("workDir"):
             return kept("no worktree")
         target_root = Path(str(record.get("targetRepo") or project)).resolve()
@@ -1262,7 +1342,14 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
             raise ValueError("--handed-to names another open session, not the one the request was handed to")
         sessions.append(value)
     reason = " ".join((direct or "").split())[:300]
-    runs = _sub_runs_for(project, item_id)
+    unverified = ""
+    try:
+        runs = _sub_runs_for(project, item_id)
+    except ValueError as error:
+        # Closing as failed claims no delivery, so a broken or over-long chain must not lock the request.
+        if state != "failed":
+            raise
+        runs, unverified = {}, str(error)[:300]
     handed = handoffs(project, item_id)
     if set(sessions) - {hand["sessionId"] for hand in handed}:
         raise ValueError("--handed-to requires a recorded `hand --for <id>` for this request")
@@ -1308,6 +1395,8 @@ def mark_inbox_done(project: Path, item_id: str, *, summary: str = "", state: st
         record["delegation"] = delegation_record
     if reason:
         record["direct"] = reason
+    if unverified:
+        record["unverifiedChain"] = unverified
     if unfinished:
         record["unfinished"] = {"runs": unfinished, "accepted": accepted}
     if keep_checkouts and state != "done":
