@@ -6,7 +6,7 @@
 use serde_json::{json, Value};
 use std::borrow::Cow;
 
-fn normalized(field: &Value) -> Option<Cow<'_, str>> {
+fn normalized(field: &Value, matching_unicode: bool) -> Option<Cow<'_, str>> {
     if let Some(text) = field.as_str() {
         return Some(Cow::Borrowed(text));
     }
@@ -18,7 +18,11 @@ fn normalized(field: &Value) -> Option<Cow<'_, str>> {
         if raw.is_ascii() {
             return Some(Cow::Owned(raw.to_ascii_lowercase()));
         }
-        // Decline scripts outside stable mappings for Python parity.
+        // Whole-string casing preserves the context of Greek final sigma.
+        // Keep the stable subset for older callers and different Unicode tables.
+        if matching_unicode {
+            return Some(Cow::Owned(raw.to_lowercase()));
+        }
         return raw
             .chars()
             .all(|c| {
@@ -60,12 +64,19 @@ fn normalized(field: &Value) -> Option<Cow<'_, str>> {
 
 pub(crate) struct OfflineScore<'a> {
     groups: [(Vec<&'a str>, i64); 2],
+    matching_unicode: bool,
 }
 
 impl<'a> OfflineScore<'a> {
     pub(crate) fn prepare(payload: &'a Value) -> Option<Self> {
+        let (major, minor, patch) = char::UNICODE_VERSION;
+        let matching_unicode = payload
+            .get("unicode_version")
+            .and_then(Value::as_str)
+            .is_some_and(|version| version == format!("{major}.{minor}.{patch}"));
         Some(Self {
             groups: [terms(payload, "raw")?, terms(payload, "expanded")?],
+            matching_unicode,
         })
     }
 
@@ -127,10 +138,10 @@ impl<'a> OfflineScore<'a> {
             return None;
         };
         let fields = [
-            (normalized(description)?, 4),
-            (normalized(title)?, 3),
-            (normalized(headings)?, 2),
-            (normalized(body)?, 1),
+            (normalized(description, self.matching_unicode)?, 4),
+            (normalized(title, self.matching_unicode)?, 3),
+            (normalized(headings, self.matching_unicode)?, 2),
+            (normalized(body, self.matching_unicode)?, 1),
         ];
         for (terms, weight) in &self.groups {
             for term in terms {
@@ -158,28 +169,55 @@ fn terms<'a>(payload: &'a Value, key: &str) -> Option<(Vec<&'a str>, i64)> {
 }
 
 #[test]
+fn contextual_lowercase_requires_matching_unicode_data() {
+    let (major, minor, patch) = char::UNICODE_VERSION;
+    let mut input = json!({
+        "raw": [["ος", "οσ"], 2], "expanded": [["ός́", "𐐨", "i̇"], 1],
+        "rows": [[-3, [{"raw":"ΟΣ"}, {"raw":"ΟΣΑ"}, {"raw":"ΌΣ́"}, {"raw":"𐐀 İ"}]]],
+        "metadata": [["ΟΣ", -3]]
+    });
+    let fields = vec![json!(["ΟΣΑ", "ΌΣ́", "𐐀 İ"])];
+    for version in [json!("0.0.0"), json!(true), Value::Null] {
+        input["unicode_version"] = version;
+        assert!(OfflineScore::batch(&input).is_none());
+        assert_eq!(
+            OfflineScore::score_rows(&input, fields.clone(), 1),
+            Some(json!({"scored": fields}))
+        );
+    }
+    input["unicode_version"] = json!(format!("{major}.{minor}.{patch}"));
+    assert_eq!(OfflineScore::batch(&input), Some(vec![15]));
+    assert_eq!(
+        OfflineScore::score_rows(&input, fields, 1),
+        Some(json!({"scored": [["ΟΣΑ", 15]]}))
+    );
+    input["rows"][0][1][0] = json!({"raw":"ΟΣ", "ascii":"a"});
+    assert!(OfflineScore::batch(&input).is_none());
+}
+
+#[test]
 fn ascii_fields_and_prepared_unicode() {
+    fn legacy(field: &Value) -> Option<Cow<'_, str>> {
+        normalized(field, false)
+    }
     let mut input = serde_json::json!({
         "rows": [[-1, [{"ascii":"ABC"}, "abc", "한", ""]]],
         "raw": [["abc"], 2], "expanded": [["한"], 1]
     });
     assert_eq!(OfflineScore::batch(&input), Some(vec![15]));
     input["rows"][0][1][0] = serde_json::json!({"hangul":"한ABC"});
+    assert_eq!(legacy(&input["rows"][0][1][0]).as_deref(), Some("한abc"));
+    assert_eq!(legacy(&serde_json::json!({"hangul":"한İ"})), None);
     assert_eq!(
-        normalized(&input["rows"][0][1][0]).as_deref(),
-        Some("한abc")
-    );
-    assert_eq!(normalized(&serde_json::json!({"hangul":"한İ"})), None);
-    assert_eq!(
-        normalized(&serde_json::json!({"cjk":"漢あア한ABC"})).as_deref(),
+        legacy(&serde_json::json!({"cjk":"漢あア한ABC"})).as_deref(),
         Some("漢あア한abc")
     );
     assert_eq!(
-        normalized(&serde_json::json!({"latin1":"É한ß"})).as_deref(),
+        legacy(&serde_json::json!({"latin1":"É한ß"})).as_deref(),
         Some("é한ß")
     );
     assert_eq!(
-        normalized(&serde_json::json!({"raw":"İЁÉ한…Ａ→✅️🦀"})).as_deref(),
+        legacy(&serde_json::json!({"raw":"İЁÉ한…Ａ→✅️🦀"})).as_deref(),
         Some("i\u{307}ёé한…ａ→✅️🦀")
     );
     input["rows"][0][1][0] = serde_json::json!({"raw":"한ㄱABCꥠퟰ"});
@@ -189,13 +227,10 @@ fn ascii_fields_and_prepared_unicode() {
     assert_eq!(OfflineScore::batch(&input), Some(vec![17]));
     input["rows"][0][1][0] = serde_json::json!({"raw":"ㄱΣ"});
     assert_eq!(OfflineScore::batch(&input), None);
-    assert_eq!(normalized(&serde_json::json!({"raw":"ΟΣ"})), None);
-    assert_eq!(
-        normalized(&serde_json::json!({"raw":"x","ascii":"x"})),
-        None
-    );
-    assert_eq!(normalized(&serde_json::json!({"latin1":"Σ"})), None);
-    assert_eq!(normalized(&serde_json::json!({"cjk":"漢Σ"})), None);
+    assert_eq!(legacy(&serde_json::json!({"raw":"ΟΣ"})), None);
+    assert_eq!(legacy(&serde_json::json!({"raw":"x","ascii":"x"})), None);
+    assert_eq!(legacy(&serde_json::json!({"latin1":"Σ"})), None);
+    assert_eq!(legacy(&serde_json::json!({"cjk":"漢Σ"})), None);
     input["rows"][0][1][0] = serde_json::json!({"ascii":"İ"});
     assert_eq!(OfflineScore::batch(&input), None);
 }

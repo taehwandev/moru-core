@@ -274,7 +274,10 @@ def _native_offline_selection(scored, facets, limit):
 
 
 def _offline_terms(raw_terms, expanded_terms):
+    import unicodedata
+
     return {
+        "unicode_version": unicodedata.unidata_version,
         "raw": [raw_terms, RAW_TERM_WEIGHT],
         "expanded": [expanded_terms, EXPANDED_TERM_WEIGHT],
     }

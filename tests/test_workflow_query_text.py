@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from textwrap import dedent
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -61,6 +62,7 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                         if op == "extract-offline":
                             self.assertEqual(payload["texts"], ["# One\nprivate", "# Σ\nprivate"])
                             self.assertEqual(payload["scoring"], {
+                                "unicode_version": unicodedata.unidata_version,
                                 "raw": [["one"], 2], "expanded": [["private"], 1],
                                 "metadata": [["One", -3], ["", 0]],
                             })
@@ -165,6 +167,7 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                     self.assertEqual(search.search_docs_outcome(root, "one"), expected)
                     payload = probe.call_args_list[0].args[2]
                     self.assertEqual(payload["scoring"], {
+                        "unicode_version": unicodedata.unidata_version,
                         "raw": [["one"], 2], "expanded": [["private"], 1],
                         "metadata": [["One", -3], ["", 0], ["", 0]],
                     })
@@ -206,6 +209,20 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 self.assertEqual(rows, [{"score": expected}])
                 self.assertEqual(probe.call_args.args[2]["rows"][0][1],
                                  [{"raw": field} for field in batch[0][1]])
+
+    def test_unicode_scoring_uses_whole_field_context_and_recovers_on_decline(self):
+        import workflow_search as search
+
+        fields = ("ΟΣ", "ΟΣΑ", "ΌΣ́", "𐐀 İ")
+        for reply in (None, {"scores": [False]}, {"scores": [15]}):
+            with self.subTest(reply=reply), patch.object(
+                search.NativeProbe, "request", return_value=reply,
+            ) as probe:
+                rows = list(search._score_offline_batch(
+                    [({"score": -3}, fields)], ["ος", "οσ"], ["ός́", "𐐨", "i̇"], True,
+                ))
+                self.assertEqual(rows, [{"score": 15}])
+                self.assertEqual(probe.call_args.args[2]["unicode_version"], unicodedata.unidata_version)
 
     def test_latin_score_declined(self):
         import workflow_search as search
