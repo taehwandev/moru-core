@@ -35,18 +35,45 @@ fn restore(text: &str) -> Option<Value> {
         return None;
     }
     let input = PythonJson::parse(text)?;
-    if let [Value::Object(rest), batch @ Value::Object(_)] = input.as_array()?.as_slice() {
-        return shaped_layout(rest, batch);
-    }
-    let [Value::Object(rest), Value::Array(rows), extra @ ..] = input.as_array()?.as_slice() else {
+    let [Value::Object(rest), layout, extra @ ..] = input.as_array()?.as_slice() else {
         return None;
     };
-    if rest.contains_key("layoutNodes") || rows.len() > 32000 {
+    if rest.contains_key("layoutNodes") {
         return None;
     }
-    let mut remaining = 32000 - rows.len();
-    let compact_reasons = matches!(extra, [Value::Object(columns)]
-        if columns.contains_key("implementationInventory"));
+    let mut remaining = 32000usize;
+    let sections = match extra {
+        [] => None,
+        [Value::Object(columns)] if !columns.is_empty() => Some(columns),
+        _ => return None,
+    };
+    let nodes = match layout {
+        Value::Object(_) => shaped_layout(layout, &mut remaining)?,
+        Value::Array(rows) if !rows.is_empty() || sections.is_some() => {
+            let compact = sections.is_some_and(|s| s.contains_key("implementationInventory"));
+            masked_layout(rows, compact, &mut remaining)?
+        }
+        _ => return None,
+    };
+    let mut summary = rest.clone();
+    summary.insert("layoutNodes".into(), Value::Array(nodes));
+    if let Some(columns) = sections {
+        for (key, column) in columns.iter() {
+            if summary.contains_key(key) {
+                return None;
+            }
+            summary.insert(key.clone(), worklist(key, column, &mut remaining)?);
+        }
+    }
+    Some(Value::Object(summary))
+}
+
+fn masked_layout(
+    rows: &[Value],
+    compact_reasons: bool,
+    remaining: &mut usize,
+) -> Option<Vec<Value>> {
+    *remaining = remaining.checked_sub(rows.len())?;
     let mut nodes = Vec::with_capacity(rows.len());
     for row in rows {
         if matches!(row, Value::Null) {
@@ -54,41 +81,25 @@ fn restore(text: &str) -> Option<Value> {
             continue;
         }
         let cells = row.as_array()?;
-        remaining = remaining.checked_sub(cells.len())?;
+        *remaining = remaining.checked_sub(cells.len())?;
         let [Value::Number(Number::Integer(bits)), values @ ..] = cells.as_slice() else {
             return None;
         };
         let bits = bits.parse::<usize>().ok()?;
-        nodes.push(layout_node(bits, values, compact_reasons, &mut remaining)?);
+        nodes.push(layout_node(bits, values, compact_reasons, remaining)?);
     }
-    let mut summary = rest.clone();
-    summary.insert("layoutNodes".into(), Value::Array(nodes));
-    match extra {
-        [] if !rows.is_empty() => (),
-        [Value::Object(sections)] if !sections.is_empty() => {
-            for (key, column) in sections.iter() {
-                if summary.contains_key(key) {
-                    return None;
-                }
-                summary.insert(key.clone(), worklist(key, column, &mut remaining)?);
-            }
-        }
-        _ => return None,
-    }
-    Some(Value::Object(summary))
+    Some(nodes)
 }
 
-fn shaped_layout(rest: &Object, batch: &Value) -> Option<Value> {
-    if rest.contains_key("layoutNodes") || batch.as_object()?.len() != 3 {
+fn shaped_layout(batch: &Value, remaining: &mut usize) -> Option<Vec<Value>> {
+    if batch.as_object()?.len() != 3 {
         return None;
     }
     let ids = batch["ids"].as_array()?;
     let order = batch["order"].as_array()?;
     let shapes = batch["shapes"].as_array()?;
-    if ids.len() != order.len()
-        || ids.len() + order.len() + shapes.len() > 32000
-        || shapes.len() >= ids.len()
-    {
+    *remaining = remaining.checked_sub(ids.len() + order.len() + shapes.len())?;
+    if ids.len() != order.len() || shapes.len() >= ids.len() {
         return None;
     }
     // Charge repeated JSON before cloning, even for a tiny packet referencing
@@ -102,21 +113,19 @@ fn shaped_layout(rest: &Object, batch: &Value) -> Option<Value> {
         }
         widths.push(PythonJson::render(shape, false, true)?.len());
     }
-    let mut remaining = 1024usize * 1024;
+    let mut bytes = 1024usize * 1024;
     let mut nodes = Vec::with_capacity(ids.len());
     for (id, slot) in ids.iter().zip(order) {
         let (Value::String(_), Value::Number(Number::Integer(index))) = (id, slot) else {
             return None;
         };
         let index = index.parse::<usize>().ok()?;
-        remaining = remaining.checked_sub(*widths.get(index)?)?;
+        bytes = bytes.checked_sub(*widths.get(index)?)?;
         let mut node = shapes[index].as_object()?.clone();
         node.insert("id".into(), id.clone());
         nodes.push(Value::Object(node));
     }
-    let mut summary = rest.clone();
-    summary.insert("layoutNodes".into(), Value::Array(nodes));
-    Some(Value::Object(summary))
+    Some(nodes)
 }
 
 fn layout_node(
@@ -362,6 +371,40 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn templates_and_sections_join_before_visibility_validation_and_coverage() {
+        let hidden = json!({"type":"FRAME","effectiveVisible":false,"visibilityReasons":["hide"]});
+        let batch = json!({"ids":["a","b"],"order":[0,0],"shapes":[hidden]});
+        let original = json!({"schemaVersion":4,
+            "layoutNodes":[{"id":"a","type":"FRAME","effectiveVisible":false,"visibilityReasons":["hide"]},
+                           {"id":"b","type":"FRAME","effectiveVisible":false,"visibilityReasons":["hide"]}],
+            "implementationInventory":{"renderedNodeIds":["b"],"excludedNodes":[
+                {"id":"a","reasons":["hide"]},{"id":"b","reasons":[""]}]},
+            "assetCandidates":[{"id":"b","imageRefs":["r"]}],"flowEdges":[{"fromNodeId":"a"}]});
+        let columns = json!({"assetCandidates":[["b",2]],"flowEdges":["a"],
+            "implementationInventory":[["b"],[["a",[4]],["b",[0]]]]});
+        let packet = json!([{"schemaVersion":4},batch,columns]);
+        let actual = restore(&packet.to_string()).unwrap();
+        let expected = PythonJson::parse(&original.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+        for bad in [
+            json!([{}, batch, {}]),
+            json!([{}, batch, columns, {}]),
+            json!([{"flowEdges":[]},batch,columns]),
+            json!([{},batch,{"implementationInventory":[[],[["a",[-1]]]]}]),
+            json!([{},batch,{"textRuns":31995,"screens":[null]}]),
+        ] {
+            assert!(restore(&bad.to_string()).is_none());
+        }
+    }
 
     #[test]
     fn repeated_shapes_validate_each_position_and_reject_bad_references() {

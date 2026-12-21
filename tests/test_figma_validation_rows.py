@@ -23,6 +23,59 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_shared_layout_joins_compact_inventories_before_both_reports(self):
+        ids = [str(i) for i in range(4800)]
+        nodes = [dict(id=key, type="FRAME", visible=True, opacity=1, effectiveVisible=True,
+                      strokeWeight=0, rotation=0) for key in ids]
+        nodes[-1].update(effectiveVisible=False, visibilityReasons=["hidden"])
+        data = {"schemaVersion": 4, "layoutNodes": nodes,
+                "implementationInventory": {"renderedNodeIds": ids, "excludedNodes": [
+                    {"id": ids[-1], "reasons": ["x" * 1050000, ""]}]},
+                "assetCandidates": [{"id": ids[-1], "imageRefs": ["ref"], "ignored": [0] * 32000}],
+                "flowInteractions": [{"fromNodeId": ids[-1]}], "textRuns": [{}] * 2100}
+        errors = schema._validate_summary_reference(data)
+        self.assertIn("assetCandidates includes excluded node id: 4799", errors)
+        self.assertIn("implementationInventory.excludedNodes[0].reasons missing", errors)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(errors, coverage)
+
+        def reply(command, **kwargs):
+            rest, batch, cols = json.loads(json.loads(kwargs["input"])["layout_text"])
+            self.assertEqual(len(batch["shapes"]), 2)
+            self.assertEqual(cols["assetCandidates"], [["4799", 2]])
+            rendered, excluded = cols["implementationInventory"]
+            self.assertEqual(excluded, [["4799", [1050000, 0]]])
+            rest.update(layoutNodes=[dict(batch["shapes"][slot], id=key)
+                                     for key, slot in zip(batch["ids"], batch["order"])],
+                        implementationInventory={"renderedNodeIds": rendered, "excludedNodes": [
+                            {"id": key, "reasons": ["+" if n else "" for n in widths]}
+                            for key, widths in excluded]},
+                        assetCandidates=[{"id": key, "imageRefs": mask & 2}
+                                         for key, mask in cols["assetCandidates"]],
+                        flowInteractions=[{"fromNodeId": key} for key in cols["flowInteractions"]],
+                        textRuns=[None] * cols["textRuns"])
+            self.assertEqual(schema._validate_summary_reference(rest), errors)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(rest), coverage)
+            result = ({"problems": errors} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), errors)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+            self.assertEqual(schema.validate_summary(data), errors)
+            data["effects"] = [None] * 16000
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 3)
+        self.assertEqual(nodes[-1]["visibilityReasons"], ["hidden"])
+
     def test_repeated_layout_shapes_keep_ids_geometry_paints_and_diagnostics(self):
         ids = [str(i) for i in range(5200)]
         nodes = [dict(id=key, type="FRAME", effectiveVisible=True, opacity=1,

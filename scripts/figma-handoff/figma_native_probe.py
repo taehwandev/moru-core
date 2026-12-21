@@ -105,6 +105,16 @@ def _validation_payload(summary):
         if remaining < 0:
             return _layout_shapes(summary, nodes, fields)
         rows.append(row)
+    rest = _validation_rest(summary)
+    text = _summary_text([rest, rows]) if rows else None
+    if text is None:
+        text = _validation_sections(rest, rows, remaining)
+    if text is None and len(nodes) > 1:
+        return _layout_shapes(summary, nodes, fields)
+    return {"layout_text": text} if text is not None else None
+
+
+def _validation_rest(summary):
     rest = dict(summary)
     del rest["layoutNodes"]
     # Only the metadata operands and layoutMetrics object type are observed
@@ -114,12 +124,7 @@ def _validation_payload(summary):
         rest["meta"] = {key: meta.get(key) for key in ("fileKey", "startNodeId", "generatedAt")}
     if type(rest.get("layoutMetrics")) is dict:
         rest["layoutMetrics"] = {}
-    text = _summary_text([rest, rows]) if rows else None
-    if text is None:
-        text = _validation_sections(rest, rows, remaining)
-    if text is None and len(nodes) > 1:
-        return _layout_shapes(summary, nodes, fields)
-    return {"layout_text": text} if text is not None else None
+    return rest
 
 
 def _layout_shapes(summary, nodes, fields):
@@ -153,9 +158,13 @@ def _layout_shapes(summary, nodes, fields):
     if shared is None:
         return None
     shapes, order = shared
-    rest = dict(summary)
-    del rest["layoutNodes"]
-    text = _summary_text([rest, {"shapes": shapes, "ids": ids, "order": order}])
+    rest = _validation_rest(summary)
+    batch = {"shapes": shapes, "ids": ids, "order": order}
+    text = _summary_text([rest, batch])
+    if text is None:
+        remaining = 32000 - len(ids) - len(order) - len(shapes)
+        if remaining >= 0:
+            text = _validation_sections(rest, batch, remaining)
     return {"layout_text": text} if text is not None else None
 
 
@@ -163,6 +172,21 @@ _VALIDATION_OPERANDS = {"screens": "id", "textStyles": "fontSize", "colors": "he
 
 
 def _validation_sections(rest, rows, remaining):
+    projected = _validation_columns(rest, remaining)
+    if projected is None:
+        return None
+    sections, remaining = projected
+    if sections:
+        text = _summary_text([rest, rows, sections])
+        if text is not None:
+            return text
+    if type(rows) is dict:
+        # Templates already contain the paint and geometry observations.
+        return _validation_visibility(rest, rows, sections, remaining)
+    return _validation_paints(rest, rows, sections, remaining)
+
+
+def _validation_columns(rest, remaining):
     """Retain each observation consumed by schema validation and coverage."""
     sections = {}
     tokens = rest.get("designTokens")
@@ -252,11 +276,7 @@ def _validation_sections(rest, rows, remaining):
                     "masks": "".join("-" if cell is None else format(cell[-1], "x") for cell in column),
                     "values": [v for cell in column if cell is not None for v in cell[:-1]],
                 }
-    if sections:
-        text = _summary_text([rest, rows, sections])
-        if text is not None:
-            return text
-    return _validation_paints(rest, rows, sections, remaining)
+    return sections, remaining
 
 
 def _validation_paints(rest, rows, sections, remaining):
@@ -300,6 +320,8 @@ def _validation_paints(rest, rows, sections, remaining):
 
 def _validation_geometry(rest, rows, sections, remaining):
     """Send x/y/width/height for Rust validation and non-null coverage bits."""
+    if type(rows) is dict:
+        return None  # Shared templates already project geometry.
     changed = False
     bounds_bit = 1 << 8
     for row in rows:
@@ -356,9 +378,9 @@ def _validation_visibility(rest, rows, sections, remaining):
             result.append(len(item) if type(item) is str else None)
         return result
 
-    # The inventory column marks both sets of reason arrays as widths.
+    # Templates retain literal reasons. Only masked rows use reason widths.
     # The original summary is untouched even if the final packet is declined.
-    for row in rows:
+    for row in rows if type(rows) is list else ():
         if row and row[0] & (1 << 5):
             slot = 1 + bin(row[0] & 31).count("1")
             row[slot] = widths(row[slot])
