@@ -105,6 +105,41 @@ class WorkflowOfflineFileTests(unittest.TestCase):
             (["b.md", "c.md", "d.md"], [["", 8], ["third", 0], ["", 8]]),
         ])
 
+    def test_mixed_decode_prefix_only_reopens_declined_rows(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md", "link.md", "c.md", "d.md")]
+            for (_, path), content in zip(paths, (b"# X\r\n## X", b"# B\r\nx\xff", None, b"# Y\rx", b"# X")):
+                if content is not None:
+                    path.write_bytes(content)
+            (root / "link.md").symlink_to("a.md")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={}))
+            boosts = {name: i for i, (name, _) in enumerate(paths, 1)}
+            args = (root, ["x"], [], [], boosts, 8)
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search._legacy_search_docs(*args)
+            calls = []
+
+            def respond(_, operation, data):
+                if operation == "select-offline":
+                    return None
+                self.assertEqual(operation, "extract-offline-files")
+                calls.append(data["paths"])
+                if len(calls) == 1:
+                    return {"scored": [["X", 11], None, None, ["Y", 6]], "consumed": 4}
+                self.assertEqual(data["scoring"]["metadata"], [["", 5]])
+                return {"scored": [["X", 11]]}
+
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            stack.enter_context(patch.object(search.NativeProbe, "request", side_effect=respond))
+            read = stack.enter_context(patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text))
+            self.assertEqual(search._legacy_search_docs(*args), expected)
+            self.assertEqual(calls, [list(boosts), ["d.md"]])
+            self.assertEqual([call.args[0].name for call in read.call_args_list], ["b.md", "link.md"])
+
     def test_invalid_progress_reverts_only_the_unconsumed_suffix(self):
         import workflow_search as search
 

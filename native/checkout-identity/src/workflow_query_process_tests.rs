@@ -168,6 +168,40 @@ fn offline_files_keep_declines_in_source_order() {
     );
 }
 
+// test_mixed_decode_prefix_only_reopens_declined_rows
+#[test]
+fn offline_decode_failure_reserves_bytes_and_keeps_neighbor_scores() {
+    let workspace = scratch();
+    let root = workspace.path();
+    let first = "# X\r\n## X";
+    let last = "# Y\rx";
+    fs::write(root.join("a.md"), first).unwrap();
+    fs::write(
+        root.join("b.md"),
+        vec![0xff; 128 * 1024 - first.len() - last.len()],
+    )
+    .unwrap();
+    fs::write(root.join("c.md"), last).unwrap();
+    fs::write(root.join("d.md"), "# X").unwrap();
+    std::os::unix::fs::symlink("a.md", root.join("link.md")).unwrap();
+    let mut input = json!({
+        "root":root, "allow_prefix":true,
+        "paths":["a.md","b.md","link.md","c.md","d.md"],
+        "scoring":{"raw":[["x"],2], "expanded":[[],1],
+                   "metadata":[["",1],["",2],["",3],["",4],["",5]]}
+    });
+    let op = "extract-offline-files";
+    assert_eq!(
+        query(op, input.clone()),
+        Some(json!({"scored":[["X",11],null,null,["Y",6]],"consumed":4}))
+    );
+    input.as_object_mut().unwrap().remove("allow_prefix");
+    assert_eq!(
+        query(op, input),
+        Some(json!({"scored":[null,null,null,null,null]}))
+    );
+}
+
 // test_file_score_prefix_consumes_only_confirmed_paths_and_rebuilds_metadata
 #[test]
 fn offline_scoring_splits_on_raw_bytes_and_isolates_unreadable_positions() {

@@ -11,10 +11,10 @@ use std::path::Path;
 // Plan against the guarded reader's existing limit. It rechecks the actual bytes.
 const READ_BUDGET: u64 = 128 * 1024;
 
-fn read_prefix<'a>(root: &Path, paths: &[&'a str]) -> Option<(usize, Vec<&'a str>)> {
+fn read_prefix(root: &Path, paths: &[&str]) -> Option<(usize, Value)> {
     let root = root.canonicalize().ok()?;
     let mut remaining = READ_BUDGET;
-    let mut admitted = Vec::new();
+    let mut texts = serde_json::Map::new();
     for (index, &name) in paths.iter().enumerate() {
         let path = root.join(name);
         let Ok(stat) = path.symlink_metadata() else {
@@ -29,12 +29,17 @@ fn read_prefix<'a>(root: &Path, paths: &[&'a str]) -> Option<(usize, Vec<&'a str
             continue;
         }
         let Some(next) = remaining.checked_sub(stat.len()) else {
-            return Some((index, admitted));
+            return Some((index, Value::Object(texts)));
         };
+        // Reserve the raw bytes even on a decoding failure. The guarded
+        // reader rejects growth beyond this reservation and rechecks the
+        // opened file. A bad row must not discard already admitted text.
         remaining = next;
-        admitted.push(name);
+        if let Some(row) = DocTranscript::read_document_texts(&root, &[name], stat.len()) {
+            texts.extend(row);
+        }
     }
-    Some((paths.len(), admitted))
+    Some((paths.len(), Value::Object(texts)))
 }
 
 pub(super) fn batch(payload: &Value) -> Option<Value> {
@@ -52,22 +57,23 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
     }) {
         return None;
     }
-    let (count, admitted) = match payload.get("allow_prefix") {
+    let (count, texts) = match payload.get("allow_prefix") {
         Some(Value::Bool(true)) if payload.get("scoring").is_some() => read_prefix(root, &paths)?,
-        None => (paths.len(), paths.clone()),
+        // Legacy clients require an all-or-nothing guarded read.
+        None => (
+            paths.len(),
+            DocTranscript::read_documents(root, &paths).unwrap_or(Value::Null),
+        ),
         _ => return None,
     };
-    let ordered = extract_files(root, &paths[..count], &admitted)?;
+    let ordered = extract_files(&paths[..count], &texts)?;
     match payload.get("scoring") {
         Some(scoring) => OfflineScore::score_rows(scoring, ordered, paths.len()),
         None => Some(json!({"fields": ordered})),
     }
 }
 
-fn extract_files(root: &Path, paths: &[&str], admitted: &[&str]) -> Option<Vec<Value>> {
-    let Some(texts) = DocTranscript::read_documents(root, admitted) else {
-        return Some(vec![Value::Null; paths.len()]);
-    };
+fn extract_files(paths: &[&str], texts: &Value) -> Option<Vec<Value>> {
     let contents = paths
         .iter()
         .filter_map(|path| texts.get(*path))
