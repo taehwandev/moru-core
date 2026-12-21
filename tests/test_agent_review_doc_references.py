@@ -113,6 +113,19 @@ class DocReferenceCheckTests(unittest.TestCase):
     def test_null_span_does_not_erase_a_valid_status(self):
         self.assertEqual(self._header_report(FRONTMATTER, None), [])
 
+    def test_malformed_bytes_keep_header_errors_and_broken_targets_without_rereading(self):
+        raw = FRONTMATTER.replace("\n", "\r\n").encode().replace(b"stable", b"bad\xe2\x82")
+        raw += b"[broken](missing-\xed\xa0\x80.md)\r\xf0\x9f"
+        (self.project / "card.md").write_bytes(raw)
+        with patch.object(references.NativeProbe, "request", return_value=None):
+            expected = doc_reference_failures(self.project, ["card.md"], [])
+        self.assertEqual(len(expected), 2)
+        self.assertIn("missing-���.md", expected[0])
+        self.assertIn("status: 'bad�'", expected[1])
+        decoded = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+        start = decoded.index("bad�")
+        self.assertEqual(self._header_report(decoded, [start, start + 4], fallback=False), expected)
+
     def test_earlier_duplicate_cannot_hide_a_later_invalid_status(self):
         for prefix in ("", "notes: other\x1c"):
             with self.subTest(prefix=prefix):

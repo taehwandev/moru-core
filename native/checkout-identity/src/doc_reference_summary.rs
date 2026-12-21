@@ -138,12 +138,14 @@ fn read(root: &Path, relative: &str, max_bytes: u64) -> Option<String> {
     if !metadata.is_file() || metadata.len() > max_bytes {
         return None;
     }
-    let mut text = String::new();
-    let count = parent.take(max_bytes + 1).read_to_string(&mut text).ok()?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    let count = parent.take(max_bytes + 1).read_to_end(&mut bytes).ok()?;
     if count as u64 > max_bytes {
         return None;
     }
-    // Match Python's universal newlines. Invalid UTF-8 and I/O errors use
-    // the original decoder and diagnostic on the Python fallback path.
-    Some(text.replace("\r\n", "\n").replace('\r', "\n"))
+    // Path.read_text(errors="replace") decodes before universal newlines.
+    // A replacement may occupy more bytes than the invalid input sequence.
+    let decoded = String::from_utf8_lossy(&bytes);
+    let text = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    (text.len() as u64 <= max_bytes).then_some(text)
 }

@@ -139,7 +139,7 @@ fn rejects_wrong_selection_types_lengths_and_path_count() {
 }
 
 #[test]
-fn traversal_symlinks_and_invalid_utf8_leave_only_their_own_slots_unread() {
+fn traversal_and_symlinks_are_declined_but_invalid_utf8_is_decoded() {
     let f = Fixture::new();
     symlink("a.md", f.0.join("link.md")).unwrap();
     fs::write(f.0.join("raw.md"), [0xff]).unwrap();
@@ -151,11 +151,47 @@ fn traversal_symlinks_and_invalid_utf8_leave_only_their_own_slots_unread() {
         true,
     )
     .unwrap();
-    assert_eq!(result["texts"], json!([null, null, null, DOC]));
+    assert_eq!(result["texts"], json!([null, null, "�", DOC]));
     assert_eq!(
         result["headers"],
         json!([null, null, null, [null, [12, 18], null]])
     );
+}
+
+#[test]
+fn replacement_characters_count_once_in_spans_after_newline_conversion() {
+    let f = Fixture::new();
+    fs::write(
+        f.0.join("a.md"),
+        b"---\r\nstatus: bad\xe2\x82\r---\r\n[broken](missing-\xed\xa0\x80.md)\r\xf0\x9f",
+    )
+    .unwrap();
+    let request = json!({"root":f.0, "relative":"a.md", "headers":[true]});
+    let reply = project(request, false).unwrap();
+    assert_eq!(
+        reply["text"],
+        "---\nstatus: bad�\n---\n[broken](missing-���.md)\n�"
+    );
+    assert_eq!(reply["headers"], json!([[null, [12, 16], null]]));
+}
+
+#[test]
+fn replacement_expansion_cannot_exceed_or_underflow_the_batch_budget() {
+    let f = Fixture::new();
+    fs::write(f.0.join("raw.md"), [0xff]).unwrap();
+    let request = json!({"root":f.0, "paths":["large.md","raw.md","tail.md"]});
+    fs::write(f.0.join("tail.md"), "ok").unwrap();
+    for remaining in [2, 3] {
+        let large = "x".repeat(MAX_BYTES as usize - remaining);
+        fs::write(f.0.join("large.md"), &large).unwrap();
+        let reply = project(request.clone(), true).unwrap();
+        let expected = if remaining == 2 {
+            json!([large, null, "ok"])
+        } else {
+            json!([large, "�", null])
+        };
+        assert_eq!(reply["texts"], expected);
+    }
 }
 
 #[test]
