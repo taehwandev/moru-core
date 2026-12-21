@@ -21,10 +21,8 @@ pub(crate) struct MemoryHistory;
 impl MemoryHistory {
     pub(crate) fn evaluate(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
-        let fields = match object.get("fields") {
-            Some(value) => Some(Self::field_names(value)?),
-            None => None,
-        };
+        let fields = object.get("fields");
+        let coded = object.contains_key("key_codes");
         let sparse = object.contains_key("sparse");
         let shared = object.contains_key("key_refs");
         let packed = object.contains_key("packed");
@@ -33,6 +31,8 @@ impl MemoryHistory {
                 + usize::from(sparse)
                 + usize::from(shared)
                 + usize::from(packed)
+                + usize::from(coded)
+            || (coded && (!packed || fields.is_none() || !object.get("key_codes")?.as_bool()?))
             || (packed && (!sparse || !object.get("packed")?.as_bool()?))
             || (shared && (!sparse || fields.is_none() || !object.get("key_refs")?.as_bool()?))
             || (sparse && !object.get("sparse")?.as_bool()?)
@@ -54,17 +54,42 @@ impl MemoryHistory {
         } else {
             Self::chain(records, member.as_str()?, sparse)?
         };
-        Self::project(records, indices, fields, sparse, shared, packed)
+        if coded {
+            Self::project(
+                records,
+                indices,
+                fields,
+                sparse,
+                shared,
+                packed,
+                Value::as_u64,
+            )
+        } else {
+            Self::project(
+                records,
+                indices,
+                fields,
+                sparse,
+                shared,
+                packed,
+                Value::as_str,
+            )
+        }
     }
 
-    fn project(
-        records: &[Value],
+    fn project<'a, K: Eq + std::hash::Hash>(
+        records: &'a [Value],
         indices: Vec<usize>,
-        fields: Option<Vec<&str>>,
+        fields: Option<&'a Value>,
         sparse: bool,
         shared: bool,
         packed: bool,
+        decode: fn(&'a Value) -> Option<K>,
     ) -> Option<Value> {
+        let fields = match fields {
+            Some(value) => Some(Self::field_names(value, decode)?),
+            None => None,
+        };
         let keys_at = |index: usize| {
             let row = records.get(index)?;
             if packed {
@@ -113,13 +138,13 @@ impl MemoryHistory {
                     keys.clear();
                 }
                 for name in names {
-                    if !keys.insert(name.as_str()?) {
+                    if !keys.insert(decode(name)?) {
                         return None;
                     }
                 }
                 if let Some(positions) = projection.get_mut(&index) {
                     for (position, key) in fields.iter().enumerate() {
-                        if keys.contains(*key) {
+                        if keys.contains(key) {
                             positions.push(position);
                         }
                     }
@@ -150,7 +175,7 @@ impl MemoryHistory {
         }
         let mut source = payload.get_mut("records")?.take();
         let records = source.as_array_mut()?;
-        let fields = Self::field_names(payload.get("fields")?)?;
+        let fields = Self::field_names(payload.get("fields")?, Value::as_str)?;
         let member = payload.get("record_id")?.as_str()?;
         let (indices, offset) = Self::trace(records, member, false, checked)?;
         // Resolve both directions before moving any links. Each position
@@ -269,11 +294,14 @@ impl MemoryHistory {
         Some((indices, offset))
     }
 
-    fn field_names(value: &Value) -> Option<Vec<&str>> {
+    fn field_names<'a, K: Eq + std::hash::Hash>(
+        value: &'a Value,
+        decode: fn(&'a Value) -> Option<K>,
+    ) -> Option<Vec<K>> {
         let fields = value
             .as_array()?
             .iter()
-            .map(Value::as_str)
+            .map(decode)
             .collect::<Option<Vec<_>>>()?;
         (fields.iter().collect::<HashSet<_>>().len() == fields.len()).then_some(fields)
     }

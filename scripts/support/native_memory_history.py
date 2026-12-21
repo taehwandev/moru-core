@@ -1,17 +1,34 @@
 """Typed history-index transport; preserve original record objects and values.
 
-Owner: NativeMemoryHistory. Allowed: stdlib/NativeProbe. Forbidden: traversal/field decisions,
+Owner: NativeMemoryHistory. Allowed: stdlib/NativeProbe/memory wire sizing. Forbidden: traversal/field decisions,
 store reads/writes/providers. Caller: project-memory history. Tests: native history.
 """
 import json
 import unicodedata
 
+from support.native_memory import _MEMORY_PACKET_BYTES, _rows_over_limit
 from support.native_probe_transport import NativeProbe
 
 
 # Switch before allocating a large sparse packet. Estimate one fully
 # linked row with ordinary store IDs, leaving the actual cap to NativeProbe.
 _FULL_LINK_BYTES = len(json.dumps({"id": "0"*16, "replaces": "0"*16, "replaced_by": "0"*16, "keys": 0})) + 2
+
+
+def _oversized_history(packet, schemas):
+    # Row count alone misses long IDs and wide, distinct schemas. Bound
+    # scalar escaping first so ordinary requests do not need a second encode.
+    rows = packet["records"]
+    header = len(json.dumps({**packet, "records": []}))
+    if packet.get("packed"):
+        # Three link symbols and an optional schema reference per row.
+        upper = header + len(rows) * (len(json.dumps([3 * len(rows)] * 4)) + 2)
+    else:
+        upper = header + len(rows) * (_FULL_LINK_BYTES + len(str(len(rows))))
+        for row in rows:
+            upper += sum(12 * len(row.get(k) or "") for k in ("id", "replaces", "replaced_by"))
+    upper += sum(4 + 12 * len(name) for names in schemas for name in names)
+    return _rows_over_limit(rows, header, upper)
 
 
 class NativeMemoryHistory:
@@ -34,13 +51,16 @@ class NativeMemoryHistory:
     @staticmethod
     def _packet(record_id, records, fields):
         links, schemas = [], {}
-        packed = len(records) * _FULL_LINK_BYTES > 1024 * 1024
+        packed = len(records) * _FULL_LINK_BYTES > _MEMORY_PACKET_BYTES
         # Intern identifiers by equality, including missing targets. Only
         # Rust decides which repeated id wins and which links are reachable.
         symbols = {"": 0}
 
         def symbol(value):
             return symbols.setdefault(value or "", len(symbols))
+
+        def packed_link(row):
+            return [symbol(row["id"]), symbol(row.get("replaces")), symbol(row.get("replaced_by"))]
 
         for index, record in enumerate(records):
             if (type(record) is not dict or any(type(key) is not str for key in record)
@@ -50,7 +70,7 @@ class NativeMemoryHistory:
                            for key in ("replaces", "replaced_by"))):
                 return None
             if packed:
-                link = [symbol(record["id"]), symbol(record.get("replaces")), symbol(record.get("replaced_by"))]
+                link = packed_link(record)
             else:
                 link = {key: record[key] for key in ("id", "replaces", "replaced_by") if key in record}
             if fields is not None:
@@ -71,6 +91,20 @@ class NativeMemoryHistory:
             packet["fields"] = list(fields)
             if len(schemas) != len(links):
                 packet["key_refs"] = True
+        if _oversized_history(packet, schemas):
+            if not packed:
+                for index, row in enumerate(links):
+                    links[index] = packed_link(row)
+                    if fields is not None:
+                        links[index].append(row["keys"])
+                packet.update(packed=True, record_id=symbol(record_id))
+            # Encode equality only. Rust still chooses the chain and decides
+            # which fields occur in each selected schema, in caller order.
+            if fields is not None:
+                packet["key_codes"] = True
+                packet["fields"] = list(map(symbol, fields))
+                for index in schemas.values():
+                    links[index][3] = list(map(symbol, links[index][3]))
         return packet
 
     @staticmethod

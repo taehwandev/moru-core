@@ -11,6 +11,9 @@ import unicodedata
 from support.native_probe_transport import NativeProbe
 
 
+_MEMORY_PACKET_BYTES = 1024 * 1024
+
+
 def _encode_ordered_ids(rows):
     """Encode equality and lexical order on transport copies, including dangling links."""
     values = set()
@@ -55,7 +58,6 @@ def _ranking_rows(records, *, listing):
 def _oversized_ranking(packet):
     """Fast upper bound for projected rows, then exact ASCII JSON length if needed."""
     rows = packet["records"]
-    limit = 1024 * 1024
     header = len(json.dumps({**packet, "records": []}))
     upper = header
     for row in rows:
@@ -71,13 +73,18 @@ def _oversized_ranking(packet):
                 upper += 12 * len(value or "")
             upper += len(key) + 10
         upper += 2
-    if upper <= limit:
+    return _rows_over_limit(rows, header, upper)
+
+
+def _rows_over_limit(rows, header, upper):
+    """Count the ASCII payload up to the probe limit without expanding all rows."""
+    if upper <= _MEMORY_PACKET_BYTES:
         return False
     size = header
     try:
         for i, row in enumerate(rows):
             size += len(json.dumps(row, allow_nan=False)) + (2 if i else 0)
-            if size > limit:
+            if size > _MEMORY_PACKET_BYTES:
                 return True
     except (TypeError, ValueError):
         return False
@@ -96,7 +103,7 @@ def _compact_recall(packet):
                      *(item["path"] for item in row.pop("source_files", ())))
             row["slot"] = table.setdefault(parts, len(table))
         packet["lexical"] = list(table)
-    if "lexical" not in packet or len(json.dumps(packet, allow_nan=False)) > 1024 * 1024:
+    if "lexical" not in packet or len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
         _encode_ordered_ids(rows)
 
 

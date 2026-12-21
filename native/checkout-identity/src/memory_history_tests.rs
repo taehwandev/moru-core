@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn coded_schemas_bind_original_field_order_and_reject_mixed_or_aliased_names() {
+    let packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
+        "sparse":true,"packed":true,"key_codes":true,"key_refs":true,
+        "fields":[9,4,0,2], "records":[[3,0,0,[2,9,6]], [1,0,0,[0,4]], [2,1,0,0]]});
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":[2,1],"fields":[[0,3],[1,2]]}))
+    );
+    for bad in [json!([9, 9]), json!(["9", 4]), json!([false]), json!([-1])] {
+        let mut invalid = packet.clone();
+        invalid["fields"] = bad.clone();
+        assert!(MemoryHistory::evaluate(&invalid).is_none());
+        let mut invalid = packet.clone();
+        invalid["records"][0][3] = bad;
+        assert!(MemoryHistory::evaluate(&invalid).is_none());
+    }
+    for key in ["packed", "fields", "key_codes", "key_refs"] {
+        let mut invalid = packet.clone();
+        invalid.as_object_mut().unwrap().remove(key);
+        assert!(MemoryHistory::evaluate(&invalid).is_none());
+    }
+    let mut recursive = packet;
+    recursive["records"][2][3] = json!(2);
+    assert!(MemoryHistory::evaluate(&recursive).is_none());
+}
+
+#[test]
 fn packed_symbols_reuse_chain_and_projection_rules() {
     let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
         "sparse":true,"packed":true,"key_refs":true,"fields":["id","body"],

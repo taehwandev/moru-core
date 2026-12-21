@@ -18,6 +18,62 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_small_chain_with_oversized_names_or_identifiers_still_uses_one_projection(self):
+        marker = object()
+        wide = "한😀"*60000
+        for first, extra in (("a", wide), (wide, "unused")):
+            records = [{"id":"x", "body":marker, "replaces":None, extra:object()},
+                       {"id":first, "status":"active", "replaced_by":False},
+                       {"id":"b", "body":marker, "replaces":first, extra:object()}]
+            expected = source._history_reference(first, records)
+            self.assertGreater(len(json.dumps([first, extra])), 1024*1024)
+            answer = {"indices":[2,1], "fields":[[0,2,6],[0,1]]}
+            with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(records, 0)), \
+                    patch.object(NativeProbe, "request", return_value=answer) as probe, \
+                    patch.object(source, "_history_reference", side_effect=AssertionError("Python traversal")):
+                actual = source._history(Path("."), first)
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024 * 1024)
+                self.assertIs(packet["key_codes"], True)
+                self.assertIs(packet["packed"], True)
+                self.assertIs(packet["key_refs"], True)
+                links = packet["records"]
+                self.assertEqual(0, links[2][3])
+                self.assertEqual(links[2][1], packet["record_id"])
+                self.assertEqual(0, links[1][2])
+                for keys, positions in zip((links[0][3], links[1][3]), answer["fields"]):
+                    self.assertEqual(positions, [i for i, code in enumerate(packet["fields"]) if code in keys])
+                self.assertEqual(expected, actual)
+                self.assertIs(marker, actual[0]["body"])
+            for bad in (None, dict(answer, fields=[[0,6],[0,1]])):
+                with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(records, 0)), \
+                     patch.object(NativeProbe, "request", return_value=bad) as probe, \
+                     patch.object(source, "_history_reference", wraps=source._history_reference) as fallback:
+                    self.assertEqual(expected, source._history(Path("."), first))
+                    probe.assert_called_once()
+                    fallback.assert_called_once()
+
+    def test_long_links_without_projection_and_already_packed_wide_schemas(self):
+        wide = "😀"*90000
+        with patch.object(NativeProbe, "request", return_value={"indices":[1,0]}) as probe:
+            records = [{"id":wide}, {"id":"b","replaces":wide}]
+            result = NativeMemoryHistory.select(wide, records)
+            self.assertIs(records[0], result[1])
+            packet = probe.call_args.args[2]
+            self.assertNotIn("key_codes", packet)
+            self.assertEqual(packet["record_id"], packet["records"][1][1])
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            records = [{"id":"a", wide:None}] * 12000
+            probe.return_value = {"indices":[11999], "fields":[[0,1]]}
+            projected = NativeMemoryHistory.select("a", records, fields=(wide, "id"))
+            packet = probe.call_args.args[2]
+            self.assertIs(packet["key_codes"], True)
+            self.assertEqual(0, packet["records"][-1][3])
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual([wide, "id"], list(projected[0]))
+            self.assertIsNone(projected[0][wide])
+
     def test_oversize_bidirectional_history_keeps_original_values_and_fits_one_request(self):
         marker = object()
         count = 30000
