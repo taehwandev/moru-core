@@ -43,7 +43,13 @@ impl MemoryRecall {
             Some(value) => Some(Self::profiles(value)?),
             None => None,
         };
-        for row in result.get_mut("records")?.as_array_mut()? {
+        let ids = result.as_object_mut()?.remove("id_bytes");
+        let records = result.get_mut("records")?.as_array_mut()?;
+        if let Some(encoded) = ids {
+            profiles.as_ref()?;
+            Self::restore_identifiers(&encoded, records)?;
+        }
+        for row in records {
             let cells = row.as_array()?;
             let link = if profiles.is_some() { 2 } else { 4 };
             if cells.len() != link + 1 + usize::from(search) {
@@ -56,6 +62,34 @@ impl MemoryRecall {
             *row = fields;
         }
         Some(Cow::Owned(result))
+    }
+
+    fn restore_identifiers(encoded: &Value, records: &mut [Value]) -> Option<()> {
+        fn next_id(stream: &mut &[u8]) -> Option<Value> {
+            let id = u64::from_be_bytes(stream.get(..8)?.try_into().ok()?);
+            *stream = &stream[8..];
+            Some(Value::String(format!("{id:016x}")))
+        }
+
+        let bytes = MemoryJson::base64_bytes(encoded.as_str()?)?;
+        let mut stream = bytes.as_slice();
+        for row in records {
+            let cells = row.as_array_mut()?;
+            if cells.is_empty() {
+                return None;
+            }
+            let (&linked, rest) = stream.split_first()?;
+            stream = rest;
+            let id = next_id(&mut stream)?;
+            let link = match linked {
+                0 => Value::Null,
+                1 => next_id(&mut stream)?,
+                _ => return None,
+            };
+            cells.insert(0, id);
+            cells.insert(2, link);
+        }
+        stream.is_empty().then_some(())
     }
 
     pub(super) fn ranking_fields(cells: &[Value], profiles: Option<&[&[Value]]>) -> Option<Value> {
@@ -426,6 +460,44 @@ impl MemoryRecall {
 #[cfg(test)]
 #[path = "memory_tests.rs"]
 mod tests;
+
+#[test]
+fn binary_ids_keep_zero_links_and_last_parent_without_truncation() {
+    // (0, -), (15, 0), (15, -), (0, -), (7, -), (10, 7)
+    let encoded = "AAAAAAAAAAAAAQAAAAAAAAAPAAAAAAAAAAAAAAAAAAAAAA8AAAAAAAAAAAAAAAAAAAAAAAcBAAAAAAAAAAoAAAAAAAAABw";
+    let mut query = json!({"scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "profiles":[["active","task","2099-01-01"],["retired","task","2099-01-01"]],
+        "packed":true,"sparse":true,"context":["",""],"id_bytes":encoded,
+        "records":[[0],[0],[0],[1],[0],[1]]});
+    let run = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(run(&query), Some(json!({"indices":[1,2]})));
+    assert!(MemoryRecall::rank_payload(&query).is_none());
+    query.as_object_mut().unwrap().remove("sparse");
+    query["context"] = json!(["retry", ""]);
+    query["lexical"] = json!([["retry", "", ""], ["other", "", ""]]);
+    query["records"] = json!([[0, 0], [0, 1], [0, 0], [1, 1], [0, 0], [1, 0]]);
+    assert_eq!(run(&query), Some(json!({"indices":[1,2]})));
+    let width = json!({"fields":{"id":18,"body":3,"source":3,"review_on":12},"sourced":false});
+    let packet = json!({"ranking":query, "widths":{"entries":[width],"slots":[0,0,0,0,0,0]},
+        "limits":{"items":2,"chars":900,"previous":4}});
+    assert_eq!(
+        crate::memory_context::MemoryContext::evaluate(&packet),
+        Some(json!({"candidates":[1,2],"parent_indices":[3]}))
+    );
+    for bad in [
+        json!(false),
+        json!(&encoded[..encoded.len() - 2]),
+        json!(format!("{encoded}AA")),
+        json!(format!("C{}", &encoded[1..])),
+        json!(format!("{encoded}=")),
+    ] {
+        let mut invalid = query.clone();
+        invalid["id_bytes"] = bad;
+        assert!(run(&invalid).is_none());
+    }
+    query["records"][0] = json!([]);
+    assert!(run(&query).is_none());
+}
 
 #[test]
 fn repeated_profiles_preserve_search_listing_and_last_parent_indices() {

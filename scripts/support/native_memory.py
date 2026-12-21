@@ -7,6 +7,7 @@ import base64
 from datetime import date
 import json
 from pathlib import Path
+import re
 import unicodedata
 
 from support.native_probe_transport import NativeProbe
@@ -160,31 +161,52 @@ def _share_profiles(packed):
     return list(profiles)
 
 
+def _pack_identifier_column(candidate):
+    """Encode canonical store ids losslessly, keeping zero distinct from a missing link."""
+    raw = bytearray()
+    for cells in candidate["records"]:
+        identifier, link = cells[0], cells[2]
+        raw.append(link is not None)
+        for value in (identifier,) if link is None else (identifier, link):
+            if re.fullmatch("[0-9a-f]{16}", value) is None:
+                return False
+            raw.extend(bytes.fromhex(value))
+    for cells in candidate["records"]:
+        del cells[2], cells[0]
+    candidate["id_bytes"] = base64.b64encode(raw).rstrip(b"=").decode("ascii")
+    return True
+
+
 def _pack_ranking(packet, ranking, *, coded):
     """Try positional metadata before asking Python to sort and recode ids."""
     search = "lexical" in ranking
     columns = ("id", "status", "scope", "review_on")
     packed = []
-    remaining = _MEMORY_PACKET_BYTES
+    id_chars = 0
     for row in ranking["records"]:
         if (any(type(row.get(key)) is not str for key in columns)
                 or (row.get("replaces") is not None and type(row["replaces"]) is not str)):
             return False
-        # Bound even the unescaped id text before serializing a long-id listing.
-        remaining -= len(row["id"]) + len(row.get("replaces") or "")
-        if remaining < 0:
+        # Even as bytes, two hex digits need at least 4/3 base64 characters.
+        id_chars += len(row["id"]) + len(row.get("replaces") or "")
+        if (id_chars * 2 + 2) // 3 > _MEMORY_PACKET_BYTES:
             return False
         packed.append([*(row[key] for key in columns), row.get("replaces")])
         if search:
             packed[-1].append(row["slot"])
     candidate = {**ranking, "records": packed, "packed": True}
     envelope = candidate if packet is ranking else {**packet, "ranking": candidate}
-    if (len(json.dumps(envelope, allow_nan=False)) > _MEMORY_PACKET_BYTES
-            and not (coded and search and _fit_lexical(envelope, candidate))):
+
+    def fits(compress_text):
+        return (len(json.dumps(envelope, allow_nan=False)) <= _MEMORY_PACKET_BYTES
+                or (search and compress_text and _fit_lexical(envelope, candidate)))
+
+    raw_fits = id_chars <= _MEMORY_PACKET_BYTES
+    if not (raw_fits and fits(coded)):
         candidate["profiles"] = _share_profiles(packed)
-        if (len(json.dumps(envelope, allow_nan=False)) > _MEMORY_PACKET_BYTES
-                and not (search and _fit_lexical(envelope, candidate))):
-            return False
+        if not (raw_fits and fits(True)):
+            if coded or not _pack_identifier_column(candidate) or not fits(True):
+                return False
     ranking.update(candidate)
     return True
 
