@@ -114,14 +114,14 @@ impl Group {
 
 pub(super) fn build(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
-    Some(json!({"assets_json":groups::inventory(input.as_array()?)?}))
+    Some(json!({"assets_json":groups::inventory(&input)?}))
 }
 
 #[test]
 fn parsed_and_standalone_grouping_agree_with_missing_keys() {
     let text = r#"[{"id":"1:2"},{"dedupKey":"","id":"1:2"},{}]"#;
     let parsed = PythonJson::parse(text).unwrap();
-    let rows = groups::inventory(parsed.as_array().unwrap()).unwrap();
+    let rows = groups::inventory(&parsed).unwrap();
     assert_eq!(
         build(text).unwrap()["assets_json"].as_str(),
         Some(rows.as_str())

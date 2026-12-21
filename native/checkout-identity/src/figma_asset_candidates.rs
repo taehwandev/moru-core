@@ -162,8 +162,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let rows = Value::Array(output);
     let encoded = PythonJson::render(&rows, false, false)?;
     let mut reply = serde_json::json!({"assets_json": encoded});
-    if let Some(groups) =
-        provenance.and_then(|_| super::asset_inventory::groups::inventory(rows.as_array()?))
+    if let Some(groups) = provenance.and_then(|_| super::asset_inventory::groups::inventory(&rows))
     {
         reply["inventory_json"] = serde_json::Value::String(groups);
     }

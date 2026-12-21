@@ -187,6 +187,37 @@ def _blocked_text(value):
     return _summary_text({"blockedNodes": projected}) if changed else None
 
 
+def _inventory_text(rows):
+    """Intern repeated metadata without deciding group membership or ID order."""
+    if type(rows) is not list or 2 * len(rows) + 7 > 32000:
+        return None
+    templates, slots, order, ids = [], {}, [], []
+    refs_left = 32000
+    for row in rows:
+        if type(row) is not dict or not row.get("dedupKey") or len(row) > 6:
+            return None
+        metadata = {}
+        for key, value in row.items():
+            if key == "imageRefs" and type(value) is list:
+                refs_left -= len(value)
+                if refs_left < 0 or any(type(ref) is not str for ref in value):
+                    return None
+            elif key not in ("id", "dedupKey", "name", "type", "nearestComponentName") or type(value) is not str:
+                return None
+            if key != "id":
+                metadata[key] = value
+        signature = tuple((key, tuple(value) if key == "imageRefs" else value)
+                          for key, value in metadata.items())
+        slot = slots.setdefault(signature, len(templates))
+        if slot == len(templates):
+            templates.append(metadata)
+        order.append(slot)
+        ids.append(row.get("id", ""))
+    if len(templates) == len(rows):
+        return None
+    return _summary_text({"templates": templates, "order": order, "ids": ids})
+
+
 def _compact_bundle_text(value):
     if type(value) is not list or len(value) != 2 or type(value[0]) is not str:
         return None
@@ -291,6 +322,8 @@ def request(operation, value, source_file):
                      "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
                      "figma-asset-signature", "figma-retry-delay", "figma-render-node-id"):
         text = _summary_text(value)
+        if text is None and operation == "figma-asset-inventory":
+            text = _inventory_text(value)
         if text is None and operation == "figma-bundle-projection":
             text = _compact_bundle_text(value)
         if text is None and (operation == "figma-text-runs" or (
