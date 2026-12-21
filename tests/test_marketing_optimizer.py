@@ -862,6 +862,47 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                              expected + expected[:1])
             probe.assert_not_called()
 
+    def test_shared_claim_templates_preserve_independent_issues_and_rejection_order(self):
+        variants = [{"headline": "private " + ("١,٢٣٤ 7 7 " * 12 if i % 3 else "5.0 5 " * 18),
+                     "cta": "" if i % 2 else "Try", "notes": i} for i in range(128)]
+        variants[5]["subhead"] = "gate-batch"
+        ledger = ["١٢٣٤", "5", False, "unrelated"]
+        expected = [self.mod._local_copy_variant(v, ledger) for v in variants]
+        order = [int(i % 3 != 0) for i in range(128)]
+        groups = [[i for i, slot in enumerate(order) if slot == j] for j in range(2)]
+        masks = [2 * (i % 2) + 4 * (i == 5) for i in range(128)]
+        bad = [list(range(0, 36, 2)), [i for i in range(36) if i % 3]]
+        reply = {"issues": masks, "widths": [[3, 1] * 18, [5, 1, 1] * 12],
+                 "rejected": bad, "groups": groups}
+        check = self.mod._validate_copy_batch
+        with (patch.object(self.mod.NativeProbe, "request", return_value=reply) as send,
+              patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError("fallback"))):
+            actual = check(variants, ledger)
+            self.assertEqual(actual, expected)
+            self.assertIs(actual[-1]["variant"], variants[-1])
+            self.assertIsNot(actual[1]["issues"], actual[7]["issues"])
+            send.assert_called_once()
+            packet = send.call_args.args[-1]
+            self.assertEqual(packet["version"], 6)
+            self.assertEqual(packet["claims"], {"order": order,
+                "templates": [["5.0", "5"] * 18, ["١,٢٣٤", "7", "7"] * 12]})
+            self.assertNotIn("private", str(packet))
+            self.assertNotIn("unrelated", str(packet))
+
+        for broken in (dict(reply, groups=groups[::-1]), dict(reply, groups=[groups[0], [True, *groups[1][1:]]]),
+                       dict(reply, groups=[groups[0], groups[1][1:]]), dict(reply, widths=[[1], []]),
+                       dict(reply, rejected=[bad[0], []]), dict(reply, issues=masks[:-1]), None):
+            with patch.object(self.mod.NativeProbe, "request", return_value=broken) as send:
+                self.assertEqual(check(variants, ledger), expected)
+                send.assert_called_once()
+        # Reserve all 128 references and charge each unique token against 3840 slots.
+        with patch.object(self.mod.NativeProbe, "request", return_value=reply) as send:
+            self.assertEqual(check(variants, ledger + ["5"] * 3636), expected)
+            send.assert_called_once()
+            send.reset_mock()
+            self.assertEqual(check(variants, ledger + ["5"] * 3637), expected)
+            send.assert_not_called()
+
     def test_group_separators_use_spare_slots_without_widening_ledger(self):
         wide = "١٢" + ",٣٤٥" * 10
         variant = {"headline": wide + " 7", "cta": "Try"}

@@ -19,7 +19,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         ("marketing-bot-score", None) if payload.get("cohorts").is_some() => 3,
         ("marketing-funnel-stage", None) if payload.get("allocation").is_some() => 3,
         ("marketing-funnel-stage", Some(version)) if version == 4 => 3,
-        ("marketing-copy-claims", Some(version)) if matches!(version.as_u64(), Some(3..=5)) => 4,
+        ("marketing-copy-claims", Some(version)) if matches!(version.as_u64(), Some(3..=6)) => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 6 || version == 7 => {
@@ -110,7 +110,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores": [on_score, off_score]}))
         }
-        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=5)) => {
+        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=6)) => {
             let rows = payload.get("fields")?.as_array()?;
             if !(1..=COPY_ROWS).contains(&rows.len()) {
                 return None;
@@ -137,10 +137,11 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 issues.push(mask);
             }
             if payload["version"] != 2 {
-                if payload.get("claims")?.as_array()?.len() != rows.len() {
+                if payload["version"] != 6 && payload.get("claims")?.as_array()?.len() != rows.len()
+                {
                     return None;
                 }
-                let mut result = if payload["version"] == 5 {
+                let mut result = if matches!(payload["version"].as_u64(), Some(5 | 6)) {
                     NumericRuns::check_copy(payload)?
                 } else {
                     copy_claims(payload)?
@@ -474,7 +475,17 @@ fn copy_claims(payload: &Value) -> Option<Value> {
         return None;
     }
     // Charge every wire entry before deduplicating for membership checks.
-    let mut remaining = claim_slots(claims.len(), verified.len())?;
+    let slots = claim_slots(claims.len(), verified.len())?;
+    check_claim_tokens(claims, verified, masked, mixed, slots)
+}
+
+fn check_claim_tokens(
+    claims: &[Value],
+    verified: &[Value],
+    masked: bool,
+    mixed: bool,
+    mut remaining: usize,
+) -> Option<Value> {
     let verified = verified
         .iter()
         .filter(|value| !masked || !value.is_null())

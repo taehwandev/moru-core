@@ -1,7 +1,7 @@
 //! owner: marketing numeric run segmentation; allowed imports: PythonText, JSON, claim verifier;
 //! forbidden imports: providers, files, campaign prose; callers/tests: copy and profile ledgers;
 //! verification: Unicode widths, ambiguous punctuation, expanded budget and rejection order.
-use super::{claim_slots, copy_claims, PythonText};
+use super::{check_claim_tokens, claim_slots, PythonText};
 use serde_json::{json, Value};
 
 fn segment(
@@ -128,8 +128,23 @@ impl NumericRuns {
 
     pub(super) fn check_copy(payload: &Value) -> Option<Value> {
         let verified = payload.get("verified")?.as_array()?;
-        let claims = payload["claims"].as_array()?;
-        let mut batch = Self::new(claim_slots(claims.len(), verified.len())?);
+        let input = payload.get("claims")?;
+        let count = payload.get("fields")?.as_array()?.len();
+        let mut slots = claim_slots(count, verified.len())?;
+        let mut groups = None;
+        let claims = if payload["version"] == 6 {
+            slots = slots.checked_sub(count)?;
+            let templates = input.get("templates")?.as_array()?;
+            let order = input.get("order")?.as_array()?;
+            if input.as_object()?.len() != 2 || order.len() != count || templates.len() >= count {
+                return None;
+            }
+            groups = Some(claim_groups(order, templates.len())?);
+            templates
+        } else {
+            input.as_array()?
+        };
+        let mut batch = Self::new(slots);
         let mut rows = Vec::new();
         let mut widths = Vec::new();
         for runs in claims {
@@ -139,18 +154,59 @@ impl NumericRuns {
         }
         // Reuse exact membership, masked ledger handling and the shared frame
         // charge on the expanded occurrences, including wide grouped numbers.
-        let mut result = copy_claims(&json!({
-            "version":4, "claims":rows, "verified":verified
-        }))?;
+        let mut result = check_claim_tokens(&rows, verified, true, true, slots)?;
+        if let Some(groups) = groups {
+            result["groups"] = json!(groups);
+        }
         result["widths"] = json!(widths);
         Some(result)
     }
+}
+
+fn claim_groups(order: &[Value], size: usize) -> Option<Vec<Vec<usize>>> {
+    let mut groups = Vec::with_capacity(size);
+    for (index, slot) in order.iter().enumerate() {
+        let slot = usize::try_from(slot.as_u64()?).ok()?;
+        if slot == groups.len() && slot < size {
+            groups.push(Vec::new());
+        }
+        groups.get_mut(slot)?.push(index);
+    }
+    (groups.len() == size).then_some(groups)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::probe;
     use serde_json::json;
+
+    #[test]
+    fn template_groups_keep_masks_separate_and_charge_positions_before_segmentation() {
+        let op = "marketing-copy-claims";
+        let mut data = json!({"version":6,"verified":["١٢٣٤",null],
+            "claims":{"templates":[["١,٢٣٤","7","7"],["1.2.3"]],"order":[0,1,0]},
+            "fields":[[9,3,-1,-1,-1,-1,-1,-1],[5,3,-1,-1,-1,-1,-1,-1],[9,0,2,-1,-1,-1,-1,-1]]});
+        assert_eq!(
+            probe(op, &data).unwrap(),
+            json!({"issues":[0,0,6],"widths":[[5,1,1],[3,1]],
+            "rejected":[[1,2],[0,1]],"groups":[[0,2],[1]]})
+        );
+        for order in [
+            json!([1, 0, 1]),
+            json!([0, 1]),
+            json!([0, 0, 0]),
+            json!([0, true, 0]),
+            json!([0, 1, 2]),
+        ] {
+            let mut bad = data.clone();
+            bad["claims"]["order"] = order;
+            assert!(probe(op, &bad).is_none());
+        }
+        data["verified"] = json!(vec!["7"; 4344]);
+        assert!(probe(op, &data).is_some());
+        data["verified"] = json!(vec!["7"; 4345]);
+        assert!(probe(op, &data).is_none());
+    }
 
     #[test]
     fn raw_series_and_legacy_groups_share_the_same_checked_stream() {
