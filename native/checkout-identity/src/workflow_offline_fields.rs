@@ -7,6 +7,7 @@ use crate::workflow_offline_score::OfflineScore;
 use serde_json::{json, Value};
 
 pub(super) fn batch(payload: &Value) -> Option<Value> {
+    let mut expanded = super::MAX_MESSAGE;
     let fields = payload
         .get("texts")?
         .as_array()?
@@ -14,6 +15,26 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
         .map(|text| {
             let row = if let Some(source) = text.as_str() {
                 extract([source])
+            } else if let Some(lines) = text.get("lines") {
+                let order = text.get("order")?.as_array()?;
+                if text.as_object()?.len() != 2 || order.is_empty() {
+                    return None;
+                }
+                let table = lines
+                    .as_array()?
+                    .iter()
+                    .map(|line| line.as_str().filter(|s| !s.contains('\n')))
+                    .collect::<Option<Vec<_>>>()?;
+                // Charge every occurrence and separator across the batch.
+                // Feed borrowed lines through the same Markdown state machine.
+                let mut ordered = Vec::with_capacity(order.len());
+                for index in order {
+                    let line = *table.get(usize::try_from(index.as_u64()?).ok()?)?;
+                    expanded =
+                        expanded.checked_sub(line.len() + usize::from(!ordered.is_empty()))?;
+                    ordered.push(line);
+                }
+                extract(ordered)
             } else {
                 let parts = text.get("segments")?.as_array()?;
                 if text.as_object()?.len() != 1 || parts.is_empty() {
@@ -83,6 +104,27 @@ fn strip(text: &str) -> &str {
 mod tests {
     use super::extract;
     use serde_json::json;
+
+    #[test]
+    fn indexed_lines_preserve_occurrences_and_share_an_expansion_limit() {
+        let mut doc = json!({
+            "lines":["---","# hidden","","## Alpha 한","### Beta","# Last","body"],
+            "order":[0,1,0,2,3,4,3,4,5,5,6,2]
+        });
+        assert_eq!(
+            super::batch(&json!({"texts":[doc]})),
+            Some(json!({"fields":[["Last","Alpha 한 Beta Alpha 한 Beta"," # Last body "]]}))
+        );
+        for bad in [json!([]), json!([false]), json!([-1]), json!([7])] {
+            doc["order"] = bad;
+            assert!(super::batch(&json!({"texts":[doc]})).is_none());
+        }
+        let invalid = json!({"lines":["# One\n# Two"],"order":[0]});
+        assert!(super::batch(&json!({"texts":[invalid]})).is_none());
+        let large = json!({"lines":["한".repeat(1024)],"order":vec![0; 180]});
+        assert!(super::batch(&json!({"texts":[large]})).is_some());
+        assert!(super::batch(&json!({"texts":[large, large]})).is_none());
+    }
 
     #[test]
     fn text_batch_scores_matching_metadata_and_keeps_unsupported_fields() {

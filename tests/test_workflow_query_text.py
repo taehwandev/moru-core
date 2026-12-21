@@ -34,6 +34,45 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_repeated_lines_keep_order_across_frontmatter_title_and_heading_matches(self):
+        import workflow_search as search
+
+        text = ("---\n# hidden\n## hidden\n---\n\n" + "## Alpha 한\n### Beta\n" * 18000
+                + "# Last\n# Last\nbody\n")
+        self.assertGreater(len(text), search._OFFLINE_BATCH_CHARS)
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            path = root / "large.md"
+            path.write_text(text, encoding="utf-8")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=[(path.name, path)]))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={}))
+            args = (root, ["beta alpha", "hidden", "last"], ["body"], [], {path.name: -2}, 1)
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search._legacy_search_docs(*args)
+            self.assertEqual([(r["title"], r["score"]) for r in expected], [("Last", 11)])
+            valid = {"ranked": [[0, []]], "scores": [11], "titles": ["Last"]}
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            for reply in (valid, None, {**valid, "titles": ["wrong"], "scores": [False]}):
+                with patch.object(search.NativeProbe, "request", side_effect=[
+                    {"scored": [None]}, {"selected": reply},
+                ]) as probe, patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as recover:
+                    self.assertEqual(search._legacy_search_docs(*args), expected)
+                self.assertEqual(recover.call_count, 0 if reply is valid else 1)
+                self.assertEqual([c.args[1] for c in probe.call_args_list], ["extract-offline-files", "select-offline"])
+                payload = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(payload)), search._OFFLINE_BATCH_CHARS)
+                doc = payload["deferred"]["fields"][0][1]["markdown"]
+                self.assertEqual("\n".join(doc["lines"][i] for i in doc["order"]), text)
+        self.assertIsNone(search._rank_markdown(text, 2100))
+        self.assertIsNone(search._rank_markdown("## 한\n" * 160000, search._OFFLINE_BATCH_CHARS))
+        escaped = ("## " + "한" * 30 + "\n") * 7000
+        self.assertLess(len(escaped), search._OFFLINE_BATCH_CHARS)
+        self.assertGreater(len(json.dumps(escaped)), 1024 * 1024)
+        document, cost = search._rank_markdown(escaped, search._OFFLINE_BATCH_CHARS)
+        self.assertEqual(cost, len(json.dumps(document)))
+        self.assertEqual(search._recover_markdown({"description": ""}, document)[1:],
+                         search._python_offline_fields(escaped))
+
     def test_large_declined_document_is_extracted_during_ranking_or_recovered_atomically(self):
         import workflow_search as search
 

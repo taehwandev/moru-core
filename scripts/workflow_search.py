@@ -508,6 +508,20 @@ def _python_offline_fields(text):
     return title, " ".join(headings), " ".join(body_lines)[:_OFFLINE_BODY_CHARS]
 
 
+def _indexed_markdown(text, budget):
+    # Every ordinal takes at least three JSON characters. Bound the expanded
+    # source too, using the same byte limit as the workflow query reader.
+    if (len(text) > 1024 * 1024 or 3 * (text.count("\n") + 1) > budget
+            or len(text.encode("utf-8")) > 1024 * 1024):
+        return None
+    lines, order = {}, []
+    for line in text.split("\n"):
+        order.append(lines.setdefault(line, len(lines)))
+    document = {"lines": list(lines), "order": order}
+    cost = len(json.dumps(document))
+    return (document, cost) if cost <= budget else None
+
+
 def _rank_markdown(text, budget):
     if len(text) <= budget and (text.isascii() or len(text) <= _OFFLINE_EXTRACT_CHARS):
         return text, len(text)
@@ -522,7 +536,7 @@ def _rank_markdown(text, budget):
             if marker.start() > end + 1:
                 cost += end - start + 4
                 if cost > budget:
-                    return None
+                    return _indexed_markdown(text, budget)
                 segments.append(text[start:end])
                 start = marker.start()
             end = marker.end() + 1 + _OFFLINE_BODY_CHARS
@@ -530,12 +544,15 @@ def _rank_markdown(text, budget):
         if cost <= budget and cost < len(text):
             segments.append(text[start:end])
             return {"segments": segments}, cost
-    return (text, len(text)) if len(text) <= budget else None
+    if len(text) > budget or len(json.dumps(text)) > 1024 * 1024:
+        return _indexed_markdown(text, budget)
+    return text, len(text)
 
 
 def _recover_markdown(item, text):
     if isinstance(text, dict):
-        text = "\n".join(text["segments"])
+        lines = text["segments"] if "segments" in text else (text["lines"][i] for i in text["order"])
+        text = "\n".join(lines)
     title, headings, body = _python_offline_fields(text)
     item["title"] = title
     return item["description"], title, headings, body
@@ -617,8 +634,10 @@ def _pool_large_fields(payload):
             # Markdown needs original case and structure. Share only exact
             # source/description pairs; rank boosts stay on their input rows.
             source = fields["markdown"]
-            identity = (source if isinstance(source, str) else tuple(source["segments"]),
-                        fields["description"])
+            if isinstance(source, dict):
+                source = (tuple(source["segments"]) if "segments" in source
+                          else (tuple(source["lines"]), tuple(source["order"])))
+            identity = (source, fields["description"])
             slot = document_ids.setdefault(identity, len(documents))
             if slot == len(documents):
                 documents.append(fields)
