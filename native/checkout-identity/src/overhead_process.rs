@@ -237,12 +237,6 @@ impl OverheadProcess {
         input.read_to_end(&mut bytes).ok()?;
         Some(bytes)
     }
-    pub(crate) fn read_explicit(path: &Path, before: &fs::Metadata) -> Option<Vec<u8>> {
-        if before.len() > Self::BUFFER_LIMIT as u64 {
-            return None;
-        }
-        Self::with_explicit(path, before, Self::buffered)
-    }
     /// The public CLI follows regular file aliases like the reference glob and
     /// timing reader. Keep the probed input bound to the original path as well
     /// as to the descriptor, and never read a device or descriptor alias.

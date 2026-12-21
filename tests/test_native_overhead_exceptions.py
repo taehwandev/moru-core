@@ -13,18 +13,43 @@ from native_launcher_support import NATIVE, PROJECT
 from native_pretool_support import environment
 
 
+def write_padding(stream):
+    padding = b" " * (65536 - 4) + b"[]\r\n"
+    for _ in range(1024):
+        stream.write(padding)
+
+
+def large_timings(path):
+    with path.open("wb") as stream:
+        stream.write(b'{"hook":"empty","timings":{"hook_total":"bad"}}\r')
+        stream.write(b'{"hook":"start","status":"ok","timings":{"a":true,"b":2}}\n')
+        write_padding(stream)
+        stream.write(b'{"partial":\xff\r\n{"hook":"ignored","timings":[1]}\n')
+        stream.write(b'{"hook":"start","status":"ok","timings":{"hook_total":"7"}}')
+
+
 def large_transcript(path):
     first = b'{"type":"assistant","message":{"id":"a","usage":{"output_tokens":7}}}'
     last = b'{"type":"assistant","message":{"id":"b","usage":{"output_tokens":11}}}'
     with path.open("wb") as stream:
         stream.write(first + b"\r")
-        padding = b" " * (65536 - 4) + b"{}\r\n"
-        for _ in range(1024):
-            stream.write(padding)
+        write_padding(stream)
         stream.write(b'{"partial":\xff\r' + first + b"\r\n" + last)
 
 
 class LargeTranscriptReferenceTests(unittest.TestCase):
+    def test_python_keeps_empty_groups_and_reduces_split_timing_samples(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "timings.jsonl"
+            large_timings(path)
+            self.assertGreater(path.stat().st_size, 64 * 1024 * 1024)
+            with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+                result = reference.read_timings(str(path))
+            self.assertEqual(["empty", "start"], list(result["per_hook_ms"]))
+            self.assertEqual({"n": 0}, result["per_hook_ms"]["empty"])
+            self.assertEqual(5, result["per_hook_ms"]["start"]["median"])
+            self.assertEqual({"start:ok": 2}, result["status"])
+
     def test_python_aggregates_across_the_old_whole_file_limit(self):
         with tempfile.TemporaryDirectory() as root:
             project = Path(root) / "p"
@@ -88,6 +113,16 @@ class NativeOverheadExceptionTests(unittest.TestCase):
         self.assertEqual(18, report["all"]["tok_output"]["sum"])
         done = subprocess.run([str(self.native), str(self.entry), "--overhead-probe", "session"],
                               input=json.dumps({"path": str(path), "roots": [], "window": [None, None]}).encode(),
+                              env=self.env, cwd=self.base, capture_output=True, timeout=10)
+        self.assertEqual((125, b"", b""), (done.returncode, done.stdout, done.stderr))
+
+    def test_large_public_timings_stream_but_private_probe_still_declines(self):
+        path = self.base / "timings.jsonl"
+        large_timings(path)
+        self.args[self.args.index("--timings") + 1] = str(path)
+        self.assertEqual(2, self.parity()["timings_jsonl"]["records"])
+        done = subprocess.run([str(self.native), str(self.entry), "--overhead-probe", "timings"],
+                              input=json.dumps({"path": str(path)}).encode(),
                               env=self.env, cwd=self.base, capture_output=True, timeout=10)
         self.assertEqual((125, b"", b""), (done.returncode, done.stdout, done.stderr))
 

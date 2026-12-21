@@ -1,10 +1,10 @@
-//! owner: OverheadCollection; allowed imports: guarded reader/session tally, aggregate projection, clock, std/JSON;
+//! owner: OverheadCollection; allowed imports: guarded reader, session/timing tallies, aggregate projection, clock, std/JSON;
 //! forbidden imports: writes, providers, shell execution; callers/tests: report construction;
 //! verification: glob order, hidden/excluded files, subagents and pre-filter shared counters.
 use crate::{
     overhead_aggregate::OverheadAggregate, overhead_cli::OverheadCli,
     overhead_clock::OverheadClock, overhead_process::OverheadProcess,
-    overhead_session::OverheadSession,
+    overhead_session::OverheadSession, overhead_timings::OverheadTimings,
 };
 use serde_json::{json, Value};
 #[path = "overhead_glob.rs"]
@@ -73,6 +73,16 @@ impl OverheadCollection {
             }
         }
         Some(result)
+    }
+    pub(crate) fn timings(path: &Path) -> Option<crate::python_json::Value> {
+        let Ok(metadata) = fs::metadata(path) else {
+            return OverheadTimings::read("");
+        };
+        OverheadProcess::with_explicit(path, &metadata, |file| {
+            OverheadTimings::read_with(|visit| {
+                Self::scan(BufReader::new(file), OverheadProcess::BUFFER_LIMIT, visit)
+            })
+        })
     }
     // Split before lossy decoding so UTF-8 sequences spanning buffers stay intact.
     // Adjacent CR/LF delimiters create no records, just like blank JSONL lines.

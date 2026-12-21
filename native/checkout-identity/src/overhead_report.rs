@@ -6,12 +6,10 @@ use crate::{
     overhead_cli::OverheadCli,
     overhead_clock::OverheadClock,
     overhead_collection::OverheadCollection,
-    overhead_process::OverheadProcess,
-    overhead_timings::OverheadTimings,
     python_json::{Number, Object, PythonJson, Value as ReportValue},
 };
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::path::Path;
 
 pub(crate) struct OverheadReport;
 impl OverheadReport {
@@ -36,14 +34,7 @@ impl OverheadReport {
             return None;
         };
         let mut result = OverheadAggregate::with_header(&ReportValue::Object(payload), header)?;
-        let timings = Path::new(&args.timings);
-        let timings = match fs::metadata(timings) {
-            Ok(metadata) => {
-                let bytes = OverheadProcess::read_explicit(timings, &metadata)?;
-                OverheadTimings::read(&OverheadProcess::decoded_text(&bytes))?
-            }
-            Err(_) => OverheadTimings::read("")?,
-        };
+        let timings = OverheadCollection::timings(Path::new(&args.timings))?;
         result.insert("timings_jsonl".into(), timings);
         let leaders = Self::leaders(&collection.shared);
         let leaders = PythonJson::parse(&leaders?.to_string())?;

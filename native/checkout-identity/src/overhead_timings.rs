@@ -41,6 +41,12 @@ impl OverheadTimings {
     }
 
     pub(super) fn read(text: &str) -> Option<Value> {
+        Self::read_with(|visit| text.split('\n').try_for_each(visit))
+    }
+
+    pub(super) fn read_with(
+        feed: impl FnOnce(&mut dyn FnMut(&str) -> Option<()>) -> Option<()>,
+    ) -> Option<Value> {
         let mut per_hook = TimingGroups::<Vec<Value>>::default();
         let mut status = TimingGroups::<u64>::default();
         let mut key = String::new();
@@ -48,14 +54,14 @@ impl OverheadTimings {
         let zero = Value::Number(Number::Integer("0".into()));
         let one = Value::Number(Number::Integer("1".into()));
         let empty = Value::Object(Object::new());
-        for line in text.split('\n') {
+        feed(&mut |line| {
             let record = match PythonJson::parse_outcome(line) {
                 ParseOutcome::Value(value) => value,
-                ParseOutcome::Invalid => continue,
+                ParseOutcome::Invalid => return Some(()),
                 ParseOutcome::Unsupported => return None,
             };
             if !record.is_object() {
-                continue;
+                return Some(());
             }
             let timings = &record["timings"];
             let timings = if PythonJson::truthy(timings) {
@@ -64,7 +70,7 @@ impl OverheadTimings {
                 &empty
             };
             let Some(mapping) = timings.as_object() else {
-                continue;
+                return Some(());
             };
             let explicit = &timings["hook_total"];
             let computed;
@@ -89,7 +95,7 @@ impl OverheadTimings {
                 _ => None,
             };
             let Some(float) = float else {
-                continue;
+                return Some(());
             };
             samples.push(Value::Number(Number::Float(float)));
             key.clear();
@@ -98,7 +104,8 @@ impl OverheadTimings {
             key.push_str(&Self::label(&record["status"]));
             *status.slot(&key) += 1;
             records += 1;
-        }
+            Some(())
+        })?;
         let mut summarized = Object::new();
         for (hook, values) in per_hook.entries {
             summarized.insert(hook, OverheadStats::summarize(&values)?);
@@ -121,6 +128,15 @@ impl OverheadTimings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_stream_never_returns_earlier_samples() {
+        let result = OverheadTimings::read_with(|visit| {
+            visit(r#"{"hook":"start","timings":{"hook_total":2}}"#)?;
+            None
+        });
+        assert!(result.is_none());
+    }
 
     #[test]
     fn timing_keys_keep_literal_colons_and_python_coercions() {
