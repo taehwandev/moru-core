@@ -93,6 +93,33 @@ class ContractTests(unittest.TestCase):
                     [0, 1, 1, 'constant_declaration'],
                 ]})
 
+    def test_assembly_receives_duplicate_excerpts_before_symbol_merging(self):
+        self.write('api.py', 'FIRST, SECOND = 3, 4\n')
+        fixture.git(self.root, 'add', 'api.py')
+        self.write('app.py', 'from api import FIRST, SECOND\ndef run(): return SECOND, FIRST\n')
+        self.write('big.py', 'from api import SECOND\ndef run(): return SECOND\n')
+        with patch.object(fixture.NativeProbe, 'request', return_value=None):
+            expected = ReviewPacket.build(self.root, ['app.py', 'big.py'])
+        self.assertEqual([row['symbols'] for row in expected['contracts']], [['SECOND', 'FIRST']])
+
+        for reply in ({"packet": expected}, None, {"packet": {}}):
+            def respond(_, operation, payload):
+                if operation == 'assemble':
+                    self.assertNotIn('contracts', payload['groups'])
+                    rows = payload['groups']['contract_excerpts']
+                    self.assertEqual([row['symbol'] for row in rows], ['SECOND', 'FIRST', 'SECOND'])
+                    self.assertTrue(all('symbols' not in row for row in rows))
+                    return reply
+                return None
+
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=respond) as request):
+                actual = ReviewPacket.build(self.root, ['app.py', 'big.py'])
+            self.assertEqual(actual, expected)
+            ops = [call.args[1] for call in request.call_args_list]
+            self.assertEqual(ops.count('assemble'), 1)
+            self.assertEqual(ops.count('contract-groups'), int(reply != {"packet": expected}))
+
     def test_untracked_and_symlink_import_sources_are_omitted_not_read(self):
         self.write('unsafe.py', 'LIMIT = "hidden-contract-marker"\n')
         self.write('app.py', 'from unsafe import LIMIT\ndef run():\n    return LIMIT\n')

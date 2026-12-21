@@ -18,6 +18,7 @@ use std::{
 
 #[path = "review_contract_groups.rs"]
 mod review_contract_groups;
+use review_contract_groups::ContractGroups;
 
 const MAX_MESSAGE: usize = 1024 * 1024;
 const MAX_SECTIONS: usize = 128;
@@ -87,9 +88,7 @@ impl ReviewPacketAssembly {
             Some("unified-diff") => Self::read_json()
                 .as_ref()
                 .and_then(review_packet_diff::render),
-            Some("contract-groups") => Self::read_json()
-                .as_ref()
-                .and_then(review_contract_groups::project),
+            Some("contract-groups") => Self::read_json().as_ref().and_then(ContractGroups::project),
             Some("finding-context") => Self::read_json()
                 .as_ref()
                 .and_then(review_finding_context::project),
@@ -150,6 +149,16 @@ impl ReviewPacketAssembly {
             return None;
         }
         let mut fixed = input.get("fixed")?.as_array()?.clone();
+        if let Some(groups) = input.get_mut("groups") {
+            let fields = groups.as_object_mut()?;
+            if let Some(rows) = fields.remove("contract_excerpts") {
+                if fields.contains_key("contracts") {
+                    return None;
+                }
+                let contracts = ContractGroups::assemble(rows.as_array()?)?;
+                fields.insert("contracts".into(), Value::Array(contracts));
+            }
+        }
         let pending = prioritize(&input, &mut fixed)?;
         let added: HashSet<_> = packet["files"]
             .as_array()?

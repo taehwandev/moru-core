@@ -370,8 +370,7 @@ class ReviewPacket:
         fixed += finding_omissions
         groups = {
             "diffs": diffs, "findings": finding_items, "contexts": extra,
-            "contracts": [('contracts', section, _omit('contract', section['path'], _TOO_BIG, section['symbol']))
-                          for section in contracts],
+            "contract_excerpts": contracts,
             "changed": changed, "helpers": helpers,
         }
         packet = {"schema_version": _SCHEMA_VERSION, "kind": "review_packet", "context_only": True, "no_execution": True,
@@ -384,6 +383,9 @@ class ReviewPacket:
         try:
             result = _Assembly.build_native(packet, groups, fixed, render_output=render_output)
             if result is None:
+                groups = {**groups, "contracts": [
+                    ("contracts", s, _omit("contract", s["path"], _TOO_BIG, s["symbol"]))
+                    for s in _group_contract_sections(contracts)]}
                 pending = _Assembly.prioritize(groups, fixed)
                 result = _Assembly.build(packet, pending, fixed, ReviewPacket.render)
             if render_output and isinstance(result, dict):
@@ -421,7 +423,7 @@ def _collect_contracts(root, head, loaded, files, selections):
         additions, gaps = _Contracts.collect(root, rel, loaded[rel][1], symbols, read)
         omissions += gaps
         sections.extend(additions)
-    return _group_contract_sections(sections), omissions
+    return sections, omissions
 
 
 def _group_contract_sections(sections):
