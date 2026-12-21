@@ -8,6 +8,7 @@ results; routing follows only explicit dependencies of already selected docs.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -200,6 +201,28 @@ def _is_excluded_search_doc(rel: str) -> bool:
     )
 
 
+def _candidate_payload(paths, ignored, pruned):
+    payload = {"raw_paths": paths, "ignored": list(ignored), "pruned": sorted(pruned)}
+    # Keep the existing protocol whenever the ASCII JSON fits NativeProbe.
+    # A scalar costs at most two escaped UTF-16 units. Avoid serializing
+    # ordinary inventories twice, or allocating a huge string just to size it.
+    chars = sum(len(path) for path in chain(paths, ignored, pruned))
+    bound = 12 * chars + 4 * (len(paths) + len(ignored) + len(pruned)) + 64
+    if bound <= 1024 * 1024 or (chars <= 1024 * 1024 and len(json.dumps(payload)) <= 1024 * 1024):
+        return payload
+
+    directories = {}
+
+    def encode(path):
+        parent, sep, name = path.rpartition("/")
+        return directories.setdefault(parent + sep, len(directories)), name
+
+    entries = [encode(path) for path in paths]
+    exclusions = [encode(path) for path in ignored]
+    return {"directories": list(directories), "entries": entries,
+            "ignored_entries": exclusions, "pruned": payload["pruned"]}
+
+
 def _searchable_markdown_paths(root: Path) -> List[tuple[str, Path]]:
     candidates = [
         (path.relative_to(root).as_posix(), path)
@@ -209,10 +232,8 @@ def _searchable_markdown_paths(root: Path) -> List[tuple[str, Path]]:
     if candidates and NativeProbe.available():
         # Older probes require "paths" and must decline unfiltered input.
         pruned = PRUNED_DIRECTORIES | {".wikimap", ".."}
-        reply = NativeProbe.request("--workflow-query-probe", "offline-candidates", {
-            "raw_paths": [rel for rel, _ in candidates], "ignored": list(ignored),
-            "pruned": sorted(pruned),
-        })
+        payload = _candidate_payload([rel for rel, _ in candidates], ignored, pruned)
+        reply = NativeProbe.request("--workflow-query-probe", "offline-candidates", payload)
         order = reply.get("order") if reply is not None else None
         if type(order) is list and all(type(i) is int for i in order):
             eligible = {i for i, (rel, _) in enumerate(candidates)
