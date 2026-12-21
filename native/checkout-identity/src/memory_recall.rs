@@ -10,11 +10,7 @@ pub(crate) struct MemoryRecall;
 impl MemoryRecall {
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
         if operation == "recall" {
-            if let Some(table) = payload.get("lexical") {
-                return Some(json!({"indices": Self::shared_search(payload, table)?}));
-            }
-            let sparse = payload.get("sparse").is_some();
-            return Some(json!({"indices":Self::rank_packet(payload, sparse)?}));
+            return Some(json!({"indices":Self::preloaded(payload)?}));
         }
         let object = payload.as_object()?;
         if object.get("unicode")?.as_str()? != MemoryTerms::version() {
@@ -27,6 +23,13 @@ impl MemoryRecall {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn preloaded(payload: &Value) -> Option<Vec<usize>> {
+        if let Some(table) = payload.get("lexical") {
+            return Self::shared_search(payload, table);
+        }
+        Self::rank_packet(payload, payload.get("sparse").is_some())
     }
 
     // Legacy callers provide one string. Keep empty parts and separators

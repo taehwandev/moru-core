@@ -16,6 +16,12 @@ const OPTIONAL: [&str; 2] = ["applies_when", "not_when"];
 impl MemoryContext {
     pub(crate) fn evaluate(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
+        if let Some(ranking) = object.get("ranking") {
+            if object.len() != 3 {
+                return None;
+            }
+            return Self::candidates(ranking, object.get("widths")?, object.get("limits")?);
+        }
         let render = object.contains_key("render");
         let evidence = object.contains_key("evidence");
         let indexed = object.contains_key("indexed");
@@ -138,6 +144,96 @@ impl MemoryContext {
             if render { "lines" } else { "items" },
             projected,
         ))
+    }
+
+    // The caller retains original fields. Quoted widths count Python JSON
+    // scalars even when ranking uses short ids or shares lexical inputs.
+    fn costs(entry: &Value, previous: usize) -> Option<(usize, usize, bool)> {
+        let fields = entry.get("fields")?.as_object()?;
+        let sourced = entry.get("sourced")?.as_bool()?;
+        let width = |value: &Value| usize::try_from(value.as_u64()?).ok().filter(|&n| n >= 2);
+        let mut count = 0;
+        let mut size: usize = 0;
+        for key in REQUIRED.into_iter().chain(OPTIONAL) {
+            if let Some(value) = fields.get(key) {
+                size = size
+                    .checked_add(key.len() + 6)?
+                    .checked_add(width(value)?)?;
+                count += 1;
+            } else if REQUIRED.contains(&key) {
+                return None;
+            }
+        }
+        let body = width(fields.get("body")?)?;
+        let prior = match entry.get("prefix") {
+            Some(prefix) => {
+                let clipped = width(prefix)?.checked_add(1)?; // final ellipsis
+                if clipped >= body || clipped < previous + 2 || clipped > 6 * (previous - 1) + 3 {
+                    return None;
+                }
+                clipped
+            }
+            None if body <= 6 * previous + 2 => body,
+            None => return None,
+        };
+        if entry.as_object()?.len() != 2 + usize::from(entry.get("prefix").is_some())
+            || fields.len() != count
+        {
+            return None;
+        }
+        Some((size, "previously".len() + 6 + prior, sourced))
+    }
+
+    fn candidates(ranking: &Value, widths: &Value, limits: &Value) -> Option<Value> {
+        let records = ranking.get("records")?.as_array()?;
+        let widths = widths.as_array()?;
+        let mut slots = Self::limit(limits.get("items")?, 256)?;
+        let mut budget = Self::limit(limits.get("chars")?, 1_000_000)?;
+        let previous = Self::limit(limits.get("previous")?, 1_000_000)?;
+        if limits.as_object()?.len() != 3 || previous == 0 || records.len() != widths.len() {
+            return None;
+        }
+        let costs = widths
+            .iter()
+            .map(|entry| Self::costs(entry, previous))
+            .collect::<Option<Vec<_>>>()?;
+        let indices = MemoryRecall::preloaded(ranking)?;
+        let link = |i: usize| {
+            records[i]
+                .get("replaces")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+        };
+        let targets = indices.iter().copied().map(link).collect();
+        let prior = Self::predecessor_map(records, targets, |i, _| costs[i].1);
+        let mut candidates = Vec::new();
+        let mut bounds = Vec::new();
+        for index in indices {
+            if slots == 0 {
+                break;
+            }
+            let (base, _, sourced) = costs[index];
+            let size = base.checked_add(prior.get(link(index)).copied().unwrap_or(0))?;
+            if size > budget {
+                continue;
+            }
+            // Charge a definite prefix exactly. Once a workspace suffix may
+            // displace an item, keep every reachable shorter alternative.
+            if bounds.is_empty() && !sourced {
+                slots -= 1;
+                budget -= size;
+            } else {
+                if bounds.is_empty() {
+                    bounds.resize(slots, 0);
+                    bounds[0] = budget;
+                }
+                if !Self::reachable(&mut bounds, size, sourced) {
+                    continue;
+                }
+            }
+            candidates.push(index);
+        }
+        Some(json!({"candidates": candidates}))
     }
 
     // bounds[n] is an upper bound on characters left after n suffix rows.
