@@ -1,10 +1,10 @@
-//! owner: MemoryConsolidation; allowed imports: serde_json, std::collections, std::cell::OnceCell, MemoryTerms, MemoryUpkeep, MemoryReview, MemoryJson;
+//! owner: MemoryConsolidation; allowed imports: serde_json, std::collections, std::cell::OnceCell, MemoryTerms, MemoryUpkeep, MemoryReview, MemoryJson, MemoryRecall;
 //! forbidden imports: filesystem, processes, stores, writes, providers, clock, authority;
 //! callers/tests: MemoryProcess consolidation dispatch and memory_consolidation_tests;
 //! verification: Python _duplicate_groups and _shared_source_groups parity.
 use crate::{
-    memory_json::MemoryJson, memory_review::MemoryReview, memory_terms::MemoryTerms,
-    memory_upkeep::MemoryUpkeep,
+    memory_json::MemoryJson, memory_recall::MemoryRecall, memory_review::MemoryReview,
+    memory_terms::MemoryTerms, memory_upkeep::MemoryUpkeep,
 };
 use serde_json::{json, Value};
 use std::cell::OnceCell;
@@ -39,6 +39,15 @@ impl MemoryConsolidation {
         }
         let records = object.get("records")?.as_array()?;
         let packed = object.contains_key("packed");
+        let profiles = match object.get("profiles") {
+            Some(value)
+                if packed && operation == "report-text-groups" && object.contains_key("review") =>
+            {
+                Some(MemoryRecall::profiles(value)?)
+            }
+            Some(_) => return None,
+            None => None,
+        };
         let expanded;
         let records = if packed {
             if !object.get("packed")?.as_bool()? || !object.contains_key("texts") {
@@ -49,6 +58,7 @@ impl MemoryConsolidation {
                 records,
                 object.contains_key("review"),
                 object.contains_key("relations"),
+                profiles.as_deref(),
             )?;
             &expanded
         } else {
@@ -56,7 +66,7 @@ impl MemoryConsolidation {
         };
         if operation == "report-text-groups" && object.contains_key("review") {
             if let Some(texts) = object.get("texts") {
-                if object.len() != 4 + usize::from(packed)
+                if object.len() != 4 + usize::from(packed) + usize::from(profiles.is_some())
                     || object.get("review")?.get("render_days").is_some()
                 {
                     return None;
@@ -118,7 +128,13 @@ impl MemoryConsolidation {
 
     // Only preloaded text requests can supply columns. Reconstruct the same
     // rows before validating slots, sorting live ids or resolving replacements.
-    fn unpack(operation: &str, records: &[Value], review: bool, links: bool) -> Option<Vec<Value>> {
+    fn unpack(
+        operation: &str,
+        records: &[Value],
+        review: bool,
+        links: bool,
+        profiles: Option<&[&[Value]]>,
+    ) -> Option<Vec<Value>> {
         let keys: &[&str] = match (operation, review, links) {
             ("shared-source-text-groups", false, false) => &["id", "source"],
             ("duplicate-text-groups", false, false) => &["id", "scope", "body"],
@@ -136,6 +152,18 @@ impl MemoryConsolidation {
                     return Some(json!({"status":row}));
                 }
                 let cells = row.as_array()?;
+                if profiles.is_some() {
+                    let [_, _, link, body, source] = cells.as_slice() else {
+                        return None;
+                    };
+                    let mut item = MemoryRecall::ranking_fields(&cells[..3], profiles)?;
+                    let date = item.as_object_mut()?.remove("review_on")?;
+                    item["review"] = date;
+                    item["replaces"] = link.clone();
+                    item["body"] = body.clone();
+                    item["source"] = source.clone();
+                    return Some(item);
+                }
                 if cells.len() != keys.len() {
                     return None;
                 }

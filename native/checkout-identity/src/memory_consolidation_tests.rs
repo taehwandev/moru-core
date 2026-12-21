@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn profiled_report_keeps_retired_positions_and_live_relative_replacements() {
+    let mut packet = plan_payload(json!([
+        ["z", 0, "a", 0, 1],
+        "retired",
+        ["a", 1, null, 0, 1],
+        ["b", 0, null, 0, 1]
+    ]));
+    packet["packed"] = json!(true);
+    packet["texts"] = json!(["one two", "Guide!"]);
+    packet["profiles"] = json!([
+        ["active", "task", "2026-11-17"],
+        ["pending", "all", "2026-11-16"]
+    ]);
+    let run = |p: &Value| MemoryConsolidation::evaluate("report-text-groups", p);
+    assert_eq!(
+        run(&packet),
+        Some(json!({
+            "review":{"live":[2,3,0],"expired":[2],"expiring":[3,0]},
+            "relations":{"duplicates":[[0,1,2]],"shared_sources":[[0,1,2]],
+                         "findings":[{"index":0,"replacements":[2]}]}
+        }))
+    );
+    for (path, bad) in [
+        ("/profiles/0/2", json!("2026-11-31")),
+        ("/records/0/1", json!(true)),
+        ("/records/0/2", json!(1)),
+        ("/records/1", json!("active")),
+        ("/records/2/1", json!(2)),
+        ("/records/3/4", json!(2)),
+        ("/records/3", json!(["b", 0, null])),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    packet.as_object_mut().unwrap().remove("review");
+    assert!(run(&packet).is_none());
+}
+
+#[test]
 fn positional_text_rows_keep_group_and_link_order_and_reject_crossed_operations() {
     let mut input = payload(json!([["b", "task", 0, 1, "a"], ["a", "task", 0, 1, null]]));
     input["packed"] = json!(true);

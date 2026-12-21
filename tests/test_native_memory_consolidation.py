@@ -18,6 +18,42 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_profiled_report_keeps_original_ids_and_all_positions_without_python_sort(self):
+        from support import native_memory_consolidation as owner
+
+        count = 24000
+        base = self.records()[0]
+        rows = [dict(base, id=f"{i:016x}", review_on="2099-01-01") for i in reversed(range(count))]
+        rows[0].update(replaces=rows[-1]["id"], review_on="2026-12-22")
+        rows[-1].update(status="pending", review_on="2026-12-23", applies_when="only here")
+        rows.insert(1, {"status":"retired", "body":object()})
+        live = list(reversed(range(2, count+1))) + [0]
+        positions = list(range(count))
+        plan = {"review":{"live":live, "expired":[0], "expiring":[count]},
+                "relations":{"duplicates":[positions], "shared_sources":[positions],
+                             "findings":[{"index":0, "replacements":[count-1]}]}}
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
+             patch.object(owner.NativeProbe, "request", return_value=plan) as probe:
+            result = source.findings(rows, 2, today=date(2026,12,22))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual(3, len(packet["profiles"]))
+            self.assertEqual([rows[0]["id"],0,rows[-1]["id"],0,1], packet["records"][0])
+            self.assertEqual("retired", packet["records"][1])
+            self.assertEqual(("pending","task","2026-12-23"), tuple(packet["profiles"][2]))
+            self.assertEqual([r["id"] for r in reversed(rows) if "id" in r],
+                             result["duplicate_groups"][0]["ids"])
+            self.assertEqual(rows[0]["id"], result["expired"][0]["id"])
+            self.assertEqual(rows[-1]["id"], result["expiring"][0]["id"])
+            self.assertEqual("only here", result["unfinished_replacements"][0]["applies_when"])
+            plan["review"]["live"][0] = 1
+            probe.reset_mock()
+            self.assertEqual((None, True), NativeMemoryConsolidation.report_plan(
+                rows, date(2026,12,22), 2, memory.RECALLABLE_STATUSES))
+            probe.assert_called_once()
+
     def test_dense_individual_and_combined_groups_share_exact_text_slots_before_id_coding(self):
         from support import native_memory_consolidation as owner
 

@@ -8,7 +8,8 @@ import json
 import unicodedata
 
 from support.native_probe_transport import NativeProbe
-from support.native_memory import _MEMORY_PACKET_BYTES, _bounded_text_table, _encode_ordered_ids, _oversized_ranking
+from support.native_memory import (_MEMORY_PACKET_BYTES, _bounded_text_table, _encode_ordered_ids,
+                                   _oversized_ranking, _share_profiles)
 from support import native_memory_upkeep as upkeep
 from support import native_memory_review as review
 
@@ -106,7 +107,17 @@ def _fit_group_rows(packet):
               for row in packet["records"]]
     candidate = {**packet, "packed": True, "records": packed}
     if not _fit_group_text(candidate):
-        return False
+        if "review" not in packet:
+            return False
+        # Use the same id/profile/link prefix as recall. Inactive positions
+        # still contain just their status and have no text or profile slots.
+        for cells in packed:
+            if type(cells) is list:
+                identifier, scope, body, source, link, status, review_on = cells
+                cells[:] = [identifier, status, scope, review_on, link, body, source]
+        candidate["profiles"] = _share_profiles(cells for cells in packed if type(cells) is list)
+        if not _fit_group_text(candidate):
+            return False
     packet.update(candidate)
     return True
 
