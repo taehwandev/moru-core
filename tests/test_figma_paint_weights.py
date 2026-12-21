@@ -25,6 +25,46 @@ def intercept(callback, response):
 
 
 class PaintWeights(unittest.TestCase):
+    def test_renamed_layers_share_paints_without_grouping_sources_out_of_order(self):
+        gradient = {"type": "GRADIENT_RADIAL", "gradientStops": [{"position": 0.5}]}
+        red = {"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}
+        blur = {"type": "LAYER_BLUR", "radius": 3}
+        nodes = [{"name": f"N{i}" if i else "", "fills": [red, gradient], "effects": [blur, blur],
+                  "boundVariables": {"fills": [f"v{i % 2}"]}} for i in range(2400)]
+        labels = {"variables": [{"id": "v0", "name": "Ink"}, {"id": "v1", "name": "Red"}]}
+        colors = color._summarize_colors(nodes, labels)
+        gradients = color._summarize_gradients(nodes)
+        effects = color._summarize_effects(nodes)
+        self.assertEqual(colors[0]["boundVariableNames"], ["Ink", "Red"])
+        self.assertEqual(colors[0]["sources"], [f"{node['name']} (fills)" for node in nodes[:8]])
+        self.assertEqual(gradients[0]["sources"], colors[0]["sources"])
+        self.assertEqual(effects[0]["sources"], ["N1", "N2", "N3", "N4", "N5"])
+        self.assertEqual(effects[0]["count"], 4800)
+        response = {"colors_json": json.dumps(colors), "gradients_json": json.dumps(gradients),
+                    "effects_json": json.dumps(effects)}
+        run = lambda: color.ColorAnalysis.summarize_paint_effect_candidates(nodes, labels)
+        actual, sent = intercept(run, response)
+        self.assertEqual(actual, (colors, gradients, effects))
+        [(operation, packet)] = sent
+        self.assertEqual(operation, "figma-paint-candidates")
+        tag, templates, order, names = packet["nodes"]
+        self.assertEqual((tag, len(templates), order), ("paint-sources", 2, [0, 1] * 1200))
+        self.assertEqual([dict(templates[i], name=name) for i, name in zip(order, names)], nodes)
+        self.assertTrue(all("name" not in row for row in templates))
+        self.assertEqual(intercept(run, None)[0], (colors, gradients, None))
+        standalone, sent = intercept(lambda: color.ColorAnalysis.summarize_colors(nodes, labels),
+                                     {"result_json": json.dumps(colors)})
+        self.assertEqual(standalone, colors)
+        self.assertEqual(sent[0][1][1]["nodes"][0], "paint-sources")
+        for kind, method, expected in [("gradients", color.ColorAnalysis.summarize_gradients, gradients),
+                                       ("effects", color.ColorAnalysis.summarize_effects, effects)]:
+            result, sent = intercept(lambda: method(nodes), {"result_json": json.dumps(expected)})
+            self.assertEqual(result, expected)
+            self.assertEqual(sent[0][1][0], kind)
+            self.assertEqual(sent[0][1][1][0], "paint-sources")
+        nodes[0]["name"] = False
+        self.assertEqual(intercept(run, None)[1], [])
+
     def test_large_binding_tables_keep_last_names_for_standalone_and_weighted_paints(self):
         solid = {"type": "SOLID", "color": {"r": 1, "g": 0, "b": 0}}
         first = {"name": "A", "fills": [solid], "boundVariables": {"fills": ["v"]}}

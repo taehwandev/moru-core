@@ -757,12 +757,31 @@ def _paint_text(value, section=None):
         text = _summary_text(packet if section is None else [section, packet])
         if text is not None:
             return text
-    if not with_labels or type(nodes) is not list or len(nodes) > 32000:
+    if type(nodes) is not list or len(nodes) > 32000:
         return None
-    labels = _binding_rows(value["variables"])
-    if labels is None:
+    if with_labels:
+        labels = _binding_rows(value["variables"])
+        if labels is None:
+            return None
+        packet = {"nodes": batch if batch is not None else nodes, "variables": labels}
+        text = _summary_text(packet if section is None else [section, packet])
+        if text is not None:
+            return text
+    # A layer name affects ordered source samples, never paint identity.
+    # Keep the full occurrence sequence for Rust, including blank names.
+    if 2 * len(nodes) + 5 > 32000:
         return None
-    packet = {"nodes": batch if batch is not None else nodes, "variables": labels}
+    names, definitions = [], []
+    for node in nodes:
+        if type(node) is not dict or type(node.get("name", "")) is not str:
+            return None
+        names.append(node.get("name", ""))
+        definitions.append({k: v for k, v in node.items() if k != "name"})
+    shared = _intern_templates(definitions)
+    if shared is None:
+        return None
+    batch = ["paint-sources", *shared, names]
+    packet = {"nodes": batch, "variables": labels} if with_labels else batch
     return _summary_text(packet if section is None else [section, packet])
 
 

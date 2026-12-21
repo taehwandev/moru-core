@@ -17,13 +17,12 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
     let mut positions = HashMap::new();
     let mut groups: Vec<Candidate> = Vec::new();
     let mut source_bytes = 0;
-    for (node, weight) in Paint::observations(nodes)? {
+    for (node, weight, source) in Paint::candidate_sources(nodes)? {
         node.as_object()?;
         let effects = Paint::items(&node["effects"])?;
         if effects.is_empty() {
             continue;
         }
-        let source = node.get("name").map(PythonJson::string).unwrap_or_default();
         for effect in effects {
             if !effect.is_object() || matches!(&effect["visible"], Value::Bool(false)) {
                 continue;

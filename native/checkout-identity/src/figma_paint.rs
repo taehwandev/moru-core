@@ -116,6 +116,67 @@ fn gradient(paint: &Value, kind: &str) -> Option<Value> {
 pub(super) struct Paint;
 
 impl Paint {
+    pub(super) const SOURCE_LIMIT: usize = 8;
+
+    /// Keep the first distinct source labels in global encounter order. Once
+    /// eight names occur on one template, every paint on it has eight distinct
+    /// labels and every effect has at least five nonblank names. Later uses
+    /// only change counts. No paint tree is cloned for a renamed occurrence.
+    pub(super) fn candidate_sources(
+        nodes: &[Value],
+    ) -> Option<impl Iterator<Item = (&Value, usize, String)>> {
+        let mut ordinary = nodes;
+        let mut samples: Vec<(&Value, usize, Option<&str>)> = Vec::new();
+        if let [Value::String(tag), Value::Array(templates), Value::Array(order), Value::Array(names)] =
+            nodes
+        {
+            if tag != "paint-sources"
+                || names.len() != order.len()
+                || order.len() * 2 + 5 > 32000
+                || templates.len() >= order.len()
+                || templates
+                    .iter()
+                    .any(|t| !t.is_object() || t.get("name").is_some())
+            {
+                return None;
+            }
+            ordinary = &[];
+            let mut groups: Vec<(usize, Vec<&str>)> = Vec::new();
+            for (slot, name) in order.iter().zip(names) {
+                let Value::Number(Number::Integer(text)) = slot else {
+                    return None;
+                };
+                let i = text.parse::<usize>().ok()?;
+                let template = templates.get(i)?;
+                let name = name.as_str()?;
+                if i == groups.len() {
+                    groups.push((samples.len(), Vec::new()));
+                }
+                let (first, labels) = groups.get_mut(i)?;
+                if labels.len() < Self::SOURCE_LIMIT && !labels.contains(&name) {
+                    labels.push(name);
+                    samples.push((template, 1, Some(name)));
+                } else {
+                    samples[*first].1 += 1;
+                }
+            }
+            if groups.len() != templates.len() {
+                return None;
+            }
+        }
+        Some(
+            Self::observations(ordinary)?
+                .map(|(row, count)| (row, count, None))
+                .chain(samples)
+                .map(|(node, weight, label)| {
+                    let name = label.map(str::to_owned).unwrap_or_else(|| {
+                        node.get("name").map(PythonJson::string).unwrap_or_default()
+                    });
+                    (node, weight, name)
+                }),
+        )
+    }
+
     /// Identical nodes contribute new counts but no new sources or bindings.
     /// First-use order is the tie breaker for every candidate distribution.
     pub(super) fn observations(nodes: &[Value]) -> Option<impl Iterator<Item = (&Value, usize)>> {
@@ -186,6 +247,60 @@ impl Paint {
             Value::Object(_) | Value::Array(_) => None,
             _ => Some(None),
         }
+    }
+}
+
+#[test]
+fn renamed_sources_match_expanded_color_gradient_and_effect_distributions() {
+    use super::{color_candidates, effect_candidates, gradient_candidates};
+    use serde_json::json;
+    let templates: Vec<_> = ["v1", "v2"]
+        .into_iter()
+        .map(|id| {
+            json!({
+                "fills":[{"type":"SOLID","color":{"r":1,"g":0,"b":0}},{"type":"GRADIENT_RADIAL"}],
+                "boundVariables":{"fills":[id]}, "effects":[{"type":"LAYER_BLUR","radius":3}]
+            })
+        })
+        .collect();
+    let order: Vec<usize> = (0..40).map(|n| n % 2).collect();
+    let names: Vec<_> = (0..40)
+        .map(|n| {
+            if n < 3 {
+                String::new()
+            } else {
+                format!("N{n}")
+            }
+        })
+        .collect();
+    let direct: Vec<_> = order
+        .iter()
+        .zip(&names)
+        .map(|(&i, name)| {
+            let mut node = templates[i].clone();
+            node["name"] = json!(name);
+            Value::from(node)
+        })
+        .collect();
+    let batch = Value::from(json!(["paint-sources", templates, order, names]));
+    let nodes = batch.as_array().unwrap();
+    let labels = Value::Object(Object::new());
+    let render = |input: &[Value]| {
+        let colors = color_candidates::summarize(input, &labels).unwrap();
+        let gradients = gradient_candidates::summarize(input).unwrap();
+        let effects = effect_candidates::summarize(input).unwrap();
+        [colors, gradients, effects]
+            .map(|rows| PythonJson::render(&Value::Array(rows), false, false).unwrap())
+    };
+    assert_eq!(render(nodes), render(&direct));
+    assert_eq!(Paint::candidate_sources(nodes).unwrap().count(), 16);
+    for bad in [
+        json!(["paint-sources", [{}], [0, 0], ["a"]]),
+        json!(["paint-sources", [{}, {}], [1, 0, 1], ["a", "b", "c"]]),
+        json!(["paint-sources", [{}], [0, 0], ["a", false]]),
+        json!(["paint-sources",[{"name":"stale"}],[0,0],["a","b"]]),
+    ] {
+        assert!(Paint::candidate_sources(Value::from(bad).as_array().unwrap()).is_none());
     }
 }
 

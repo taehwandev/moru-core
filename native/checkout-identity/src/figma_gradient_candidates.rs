@@ -14,9 +14,8 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
     let mut positions = HashMap::new();
     let mut groups: Vec<Candidate> = Vec::new();
     let mut source_bytes = 0;
-    for (node, weight) in Paint::observations(nodes)? {
+    for (node, weight, name) in Paint::candidate_sources(nodes)? {
         node.as_object()?;
-        let name = node.get("name").map(PythonJson::string).unwrap_or_default();
         for field in ["background", "fills", "strokes"] {
             let mut source = None;
             for paint in Paint::items(&node[field])? {
@@ -38,7 +37,7 @@ pub(super) fn summarize(nodes: &[Value]) -> Option<Vec<Value>> {
                 }
                 let group = &mut groups[index];
                 group.count += weight;
-                if group.sources.len() < 8 {
+                if group.sources.len() < Paint::SOURCE_LIMIT {
                     let label = source.get_or_insert_with(|| format!("{name} ({field})"));
                     if !group.sources.contains(label) {
                         source_bytes += label.len();

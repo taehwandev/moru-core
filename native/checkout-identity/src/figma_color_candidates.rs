@@ -161,9 +161,8 @@ pub(super) fn summarize(nodes: &[Value], parsed_variables: &Value) -> Option<Vec
     let mut budget = 4usize * 1024 * 1024;
     let labels = variable_names(parsed_variables, &mut budget)?;
     let mut colors = HashMap::<String, (usize, Color)>::new();
-    for (node, weight) in Paint::observations(nodes)? {
+    for (node, weight, name) in Paint::candidate_sources(nodes)? {
         node.as_object()?;
-        let name = field(node, "name");
         let mut record = |hex: String, key: &str, id: Option<&str>| -> Option<()> {
             if hex.len() == 9 && hex.ends_with("00") {
                 return Some(());
@@ -174,7 +173,7 @@ pub(super) fn summarize(nodes: &[Value], parsed_variables: &Value) -> Option<Vec
                 .or_insert_with(|| (order, Color::default()))
                 .1;
             row.count += weight;
-            if row.sources.len() < 8 {
+            if row.sources.len() < Paint::SOURCE_LIMIT {
                 budget = budget.checked_sub(name.len() + key.len())?;
                 let source = format!("{name} ({key})");
                 if !row.sources.contains(&source) {
