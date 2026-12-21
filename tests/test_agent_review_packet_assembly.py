@@ -7,11 +7,49 @@ from unittest.mock import patch
 import test_agent_review_packet as fixture
 from agent_review_packet import ReviewPacket
 from agent_review_packet_assembly import ReviewAssembly
+from support.native_probe_transport import NativeProbe
 
 
 class AssemblyTests(unittest.TestCase):
     setUp = fixture.ReviewPacketTest.setUp
     write = fixture.ReviewPacketTest.write
+
+    def test_grouped_assembly_and_decline_preserve_count_omissions(self):
+        self.write("big.py", "".join(f"def item{i}():\n    return {i}\n\n" for i in range(130)))
+        options = dict(contexts=["fixtures.py:Fixture"], max_bytes=500000,
+                       findings=[{"id": "check", "file": "big.py", "claim": "review"}])
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = ReviewPacket.build(self.root, ["big.py"], **options)
+        self.assertEqual(len(expected["definitions"]), 125)
+        self.assertEqual([item["symbol"] for item in expected["omissions"]
+                          if item["reason"] == "section_count_budget"],
+                         [f"item{i}" for i in range(125, 130)])
+
+        for reply in ({"packet": expected}, None, {"packet": {"no_execution": False}}):
+            calls = []
+
+            def request(protocol, action, payload):
+                if action != "assemble":
+                    return None
+                calls.append(protocol)
+                self.assertNotIn("pending", payload)
+                self.assertEqual(len(payload["groups"]["changed"]), 130)
+                self.assertEqual(payload["groups"]["findings"][0][1]["id"], "check")
+                self.assertFalse(any(o["reason"] == "section_count_budget" for o in payload["fixed"]))
+                return reply
+
+            with (patch.object(NativeProbe, "request", side_effect=request),
+                  patch.object(ReviewAssembly, "prioritize", wraps=ReviewAssembly.prioritize) as fallback):
+                actual = ReviewPacket.build(self.root, ["big.py"], **options)
+            self.assertEqual(calls, ["--review-packet-probe"])
+            self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
+            self.assertEqual(ReviewPacket.render(actual), ReviewPacket.render(expected))
+
+    def test_resolution_priority_is_stable_in_fallback(self):
+        items = [("findings", {"state": state}, {"symbol": index})
+                 for index, state in enumerate(("resolved", "open", "resolved", "stale"))]
+        groups = dict(diffs=[], findings=items, contexts=[], contracts=[], changed=[], helpers=[])
+        self.assertEqual([row[2]["symbol"] for row in ReviewAssembly.prioritize(groups, [])], [1, 3, 0, 2])
 
     def test_added_source_is_not_repeated_when_whole_diff_is_kept(self):
         self.write('new.py', 'def new():\n    return "single-source-marker"\n')

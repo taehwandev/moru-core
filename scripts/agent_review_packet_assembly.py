@@ -9,9 +9,9 @@ from support.native_probe_transport import NativeProbe
 
 class ReviewAssembly:
     @staticmethod
-    def build_native(packet, pending, fixed, *, render_output):
+    def build_native(packet, groups, fixed, *, render_output):
         result = NativeProbe.request("--review-packet-probe", "assemble", {
-            "packet": packet, "pending": pending, "fixed": fixed, "render_output": render_output,
+            "packet": packet, "groups": groups, "fixed": fixed, "render_output": render_output,
         })
         if result is None:
             return None
@@ -30,6 +30,15 @@ class ReviewAssembly:
                     and all(char in "0123456789abcdef" for char in digest)):
                 return output
         return None
+
+    @staticmethod
+    def prioritize(groups, fixed):
+        unresolved = [item for item in groups["findings"] if item[1]["state"] != "resolved"]
+        resolved = [item for item in groups["findings"] if item[1]["state"] == "resolved"]
+        pending = (groups["diffs"] + unresolved + groups["contexts"] + groups["contracts"]
+                   + groups["changed"] + groups["helpers"] + resolved)
+        fixed.extend(dict(item[2], reason="section_count_budget") for item in pending[128:])
+        return pending[:128]
 
     @staticmethod
     def build(packet, pending, fixed, render):
