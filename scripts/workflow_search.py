@@ -20,7 +20,7 @@ from support.project_tree import PRUNED_DIRECTORIES, git_ignored, iter_project_f
 from support.stage_timing import stage
 from workflow_catalog import CONCERNS
 from workflow_request import infer_concerns_from_request
-from workflow_search_facets import facet_docs, query_terms
+from workflow_search_facets import facet_boosts, facet_docs, query_groups
 from workflow_wikimap import WIKIMAP_VERSION, search_wikimap
 
 
@@ -109,7 +109,7 @@ def search_docs_outcome(root: Path, query: str, max_results: int = 8) -> SearchO
 
 
 def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> SearchOutcome:
-    raw_terms, expanded_terms, matched_facets, doc_boosts = query_terms(query)
+    raw_terms, expanded_terms, matched_facets, facets = query_groups(query)
     concern_docs = []
     for concern in infer_concerns_from_request(query):
         if concern not in matched_facets:
@@ -118,7 +118,7 @@ def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> Search
             if part and part not in raw_terms and part not in expanded_terms:
                 expanded_terms.append(part)
         concern_docs.append(CONCERNS.get(concern, ()))
-    _merge_concern_boosts(doc_boosts, concern_docs)
+    doc_boosts = _merge_concern_boosts(facets, concern_docs)
 
     if not raw_terms and not expanded_terms and not doc_boosts:
         return SearchOutcome(
@@ -165,25 +165,29 @@ def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> Search
     )
 
 
-def _merge_concern_boosts(doc_boosts: dict[str, int], concerns: Sequence[Sequence[str]]) -> None:
-    # Only ordinals cross the probe boundary. Repeated paths still occupy a rank.
+def _merge_concern_boosts(
+    facets: Sequence[tuple[int, set[str]]], concerns: Sequence[Sequence[str]],
+) -> dict[str, int]:
+    # Do not launch a separate process for a facet-only lookup.
+    if not any(concerns):
+        return facet_boosts(facets)
+    # Each facet is a set. Repeated paths in a concern still occupy a rank.
     slots: dict[str, int] = {}
+    weighted = [(weight, [slots.setdefault(path, len(slots)) for path in paths]) for weight, paths in facets]
     groups = [[slots.setdefault(path, len(slots)) for path in paths] for paths in concerns]
-    if not slots:
-        return
-    bases = [doc_boosts.get(path, 0) for path in slots]
     reply = NativeProbe.request("--workflow-query-probe", "merge-concern-boosts", {
-        "bases": bases, "groups": groups,
+        **({"facets": weighted} if weighted else {"bases": [0] * len(slots)}),
+        "groups": groups,
         "rank_base": _CONCERN_RANK_BASE, "rank_step": _CONCERN_RANK_STEP,
     })
     scores = reply["scores"] if reply is not None and set(reply) == {"scores"} else None
-    if (type(scores) is not list or len(scores) != len(slots)
-            or any(type(score) is not int for score in scores)):
-        scores = bases.copy()
-        for group in groups:
-            for rank, slot in enumerate(group):
-                scores[slot] = max(scores[slot], _CONCERN_RANK_BASE - rank * _CONCERN_RANK_STEP)
-    doc_boosts.update(zip(slots, scores))
+    if type(scores) is list and len(scores) == len(slots) and all(type(score) is int for score in scores):
+        return dict(zip(slots, scores))
+    boosts = facet_boosts(facets)
+    for paths in concerns:
+        for rank, path in enumerate(paths):
+            boosts[path] = max(boosts.get(path, 0), _CONCERN_RANK_BASE - rank * _CONCERN_RANK_STEP)
+    return boosts
 
 
 def _is_excluded_search_doc(rel: str) -> bool:

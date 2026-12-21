@@ -2,7 +2,7 @@
 //! allowed imports: bounded JSON and in-memory integer projections.
 //! forbidden imports: document text, filesystem, retrieval and access decisions.
 //! callers/tests: WorkflowQueryProcess and WorkflowQueryMetadataTests.
-//! verification: signed boost maxima, ordered facet ordinals and malformed input rejection.
+//! verification: checked facet sums, signed boost maxima, ordered ordinals and malformed input rejection.
 use serde_json::Value;
 
 pub(super) struct WorkflowQueryMetadata;
@@ -32,18 +32,50 @@ impl WorkflowQueryMetadata {
         }
         let first = payload.get("rank_base")?.as_i64()?;
         let step = payload.get("rank_step")?.as_i64()?;
-        let mut scores = payload
-            .get("bases")?
-            .as_array()?
-            .iter()
-            .map(Value::as_i64)
-            .collect::<Option<Vec<_>>>()?;
+        let facets = payload.get("facets");
+        let mut scores = match facets {
+            Some(groups) => Self::facet_scores(groups)?,
+            None => payload
+                .get("bases")?
+                .as_array()?
+                .iter()
+                .map(Value::as_i64)
+                .collect::<Option<Vec<_>>>()?,
+        };
         for group in payload.get("groups")?.as_array()? {
             for (rank, slot) in group.as_array()?.iter().enumerate() {
                 let index = usize::try_from(slot.as_u64()?).ok()?;
+                if facets.is_some() && index == scores.len() {
+                    scores.push(0);
+                }
                 let best = scores.get_mut(index)?;
                 let offset = step.checked_mul(i64::try_from(rank).ok()?)?;
                 *best = (*best).max(first.checked_sub(offset)?);
+            }
+        }
+        Some(scores)
+    }
+
+    fn facet_scores(groups: &Value) -> Option<Vec<i64>> {
+        // First occurrences get consecutive ordinals. Never allocate by a supplied index.
+        let mut scores = Vec::<i64>::new();
+        let mut last_seen = Vec::new();
+        for (group, row) in groups.as_array()?.iter().enumerate() {
+            let [weight, members] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            let weight = weight.as_i64()?;
+            for slot in members.as_array()? {
+                let index = usize::try_from(slot.as_u64()?).ok()?;
+                if index == scores.len() {
+                    scores.push(0);
+                    last_seen.push(None);
+                }
+                if last_seen.get_mut(index)?.replace(group) == Some(group) {
+                    return None;
+                }
+                let score = scores.get_mut(index)?;
+                *score = score.checked_add(weight)?;
             }
         }
         Some(scores)
@@ -74,6 +106,31 @@ impl WorkflowQueryMetadata {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sums_memberships_before_ranking_and_declines_invalid_slots() {
+        let mut data = json!({
+            "facets": [[30,[0,1]], [30,[0]], [30,[0]], [-10,[2]]],
+            "groups": [[0,3], [3,3,2]], "rank_base":80, "rank_step":5,
+        });
+        assert_eq!(
+            WorkflowQueryMetadata::merge_concern_boosts(&data),
+            Some(vec![90, 30, 70, 80])
+        );
+        data["groups"] = json!([[5]]);
+        assert!(WorkflowQueryMetadata::merge_concern_boosts(&data).is_none());
+        data["groups"] = json!([]);
+        for invalid in [
+            json!([[30, [0, 1, 0]]]),
+            json!([[30, [1]]]),
+            json!([[false, []]]),
+            json!([[1, [true]]]),
+            json!([[i64::MAX, [0]], [1, [0]]]),
+        ] {
+            data["facets"] = invalid;
+            assert!(WorkflowQueryMetadata::merge_concern_boosts(&data).is_none());
+        }
+    }
 
     #[test]
     fn ranks_reset_and_duplicate_slots_consume_positions() {

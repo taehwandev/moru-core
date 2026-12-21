@@ -95,8 +95,8 @@ class WorkflowOfflineFileTests(unittest.TestCase):
             paths[2][1].write_text("# Σ\nprivate", encoding="utf-8")
             stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
             stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={"a.md": "One"}))
-            stack.enter_context(patch.object(search, "query_terms", return_value=(
-                ["one"], ["private"], [], {"a.md": -3},
+            stack.enter_context(patch.object(search, "query_groups", return_value=(
+                ["one"], ["private"], [], [(-3, {"a.md"})],
             )))
             stack.enter_context(patch.object(search, "infer_concerns_from_request", return_value=[]))
             unavailable = WikimapSearchResult(results=[], error="offline")
@@ -239,6 +239,50 @@ class WorkflowOfflineFileTests(unittest.TestCase):
 
 
 class WorkflowQueryMetadataTests(unittest.TestCase):
+    def test_single_source_boosts_need_no_new_process_or_protocol(self):
+        import workflow_search as search
+
+        with patch.object(search.NativeProbe, "request", return_value={"scores": [80]}) as probe:
+            self.assertEqual(search._merge_concern_boosts([(30, {"a"}), (30, {"a"})], [()]), {"a": 60})
+            probe.assert_not_called()
+            self.assertEqual(search._merge_concern_boosts([], [("a",)]), {"a": 80})
+            probe.assert_called_once_with("--workflow-query-probe", "merge-concern-boosts", {
+                "bases": [0], "groups": [[0]], "rank_base": 80, "rank_step": 5,
+            })
+
+    def test_facet_weights_and_ranked_concerns_share_one_numeric_batch(self):
+        import workflow_search as search
+        from workflow_wikimap import WikimapSearchResult
+
+        facets = tuple({"name": name, "patterns": ("fixture",), "docs": ("a.md", "a.md")}
+                       for name in ("one", "two", "three"))
+        facets += ({"name": "four", "patterns": ("fixture",), "docs": ("b.md",)},)
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md", "c.md")]
+            for _, path in paths:
+                path.write_text("# Title\n", encoding="utf-8")
+            stack.enter_context(patch("workflow_search_facets.QUERY_FACETS", facets))
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "search_wikimap",
+                                             return_value=WikimapSearchResult(results=[], error="offline")))
+            stack.enter_context(patch.object(search, "infer_concerns_from_request", return_value=["alpha"]))
+            stack.enter_context(patch.object(search, "CONCERNS", {"alpha": ("a.md", "c.md")}))
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=False))
+            for reply in (None, {"scores": [90, 30, 75]}, {"scores": [91, 30, 75]},
+                          {"scores": [90, False, 75]}, {"scores": [0, 1]}):
+                with self.subTest(reply=reply), patch.object(search.NativeProbe, "request", return_value=reply) as probe:
+                    result = search.search_docs_outcome(root, "fixture")
+                    probe.assert_called_once_with("--workflow-query-probe", "merge-concern-boosts", {
+                        "facets": [(30, [0])] * 3 + [(30, [1])], "groups": [[0, 2]],
+                        "rank_base": 80, "rank_step": 5,
+                    })
+                    first = 91 if reply == {"scores": [91, 30, 75]} else 90
+                    self.assertEqual([(r["path"], r["score"], r["matched_facets"]) for r in result.results], [
+                        ("a.md", first, ["one", "two", "three", "alpha"]),
+                        ("c.md", 75, ["alpha"]), ("b.md", 30, ["four"]),
+                    ])
+
     def test_offline_concern_ranks_include_duplicates_and_restart_per_group(self):
         import workflow_search as search
         from workflow_wikimap import WikimapSearchResult
@@ -258,17 +302,18 @@ class WorkflowQueryMetadataTests(unittest.TestCase):
                 "alpha": ("c.md", "c.md", "b.md", "a.md"),
                 "beta": ("a.md",) * 17 + ("z.md",),
             }))
-            stack.enter_context(patch.object(search, "query_terms",
-                                             side_effect=lambda _: ([], [], [], {"c.md": 93, "z.md": -10})))
+            stack.enter_context(patch.object(search, "query_groups", return_value=(
+                [], [], [], [(93, {"c.md"}), (-10, {"z.md"})],
+            )))
             stack.enter_context(patch.object(search.NativeProbe, "available", return_value=False))
-            for reply in (None, {"scores": [93, 70, 80, -5]}, {"scores": [1]},
+            for reply in (None, {"scores": [93, -5, 70, 80]}, {"scores": [1]},
                           {"scores": [1, 2, 3, False]}, {"scores": [1, 2, 3, 4], "extra": []}):
                 with self.subTest(reply=reply), patch.object(
                     search.NativeProbe, "request", return_value=reply,
                 ) as probe:
                     result = search.search_docs_outcome(root, "query")
                     probe.assert_called_once_with("--workflow-query-probe", "merge-concern-boosts", {
-                        "bases": [93, 0, 0, -10], "groups": [[0, 0, 1, 2], [], [2] * 17 + [3]],
+                        "facets": [(93, [0]), (-10, [1])], "groups": [[0, 0, 2, 3], [], [3] * 17 + [1]],
                         "rank_base": 80, "rank_step": 5,
                     })
                     self.assertEqual(result.backend, "legacy")
@@ -292,7 +337,7 @@ class WorkflowQueryMetadataTests(unittest.TestCase):
             ])
             fixtures = {
                 "merge-concern-boosts": (
-                    {"bases": [-3, 90, 0], "groups": [[0, 1, 2], [1, 0]],
+                    {"facets": [(-3, [0]), (90, [1])], "groups": [[0, 1, 2], [1, 0]],
                      "rank_base": 80, "rank_step": 5}, {"scores": [80, 90, 70]},
                 ),
                 "project-wikimap-facets": (
@@ -304,8 +349,8 @@ class WorkflowQueryMetadataTests(unittest.TestCase):
                 with (
                     self.subTest(mode=mode),
                     patch.object(search, "search_wikimap", return_value=hits),
-                    patch.object(search, "query_terms", return_value=(
-                        ["fixture"], [], ["facet"], {"가.md": 90, "b.md": -3},
+                    patch.object(search, "query_groups", return_value=(
+                        ["fixture"], [], ["facet"], [(-3, {"b.md"}), (90, {"가.md"})],
                     )),
                     patch.object(search, "infer_concerns_from_request", return_value=["first", "second"]),
                     patch.object(search, "CONCERNS", {
@@ -586,7 +631,7 @@ class WorkflowQueryTextTests(unittest.TestCase):
                 "    return result\n"
                 "search.NativeProbe.request=observe\n"
                 "search.search_wikimap=lambda *a: type('Unavailable', (), {'available': False, 'error': 'offline'})()\n"
-                "search.query_terms=lambda query: (['한', 'repeat'], ['repeat'], [], {'positive.md': 7, 'negative.md': -50})\n"
+                "search.query_groups=lambda query: (['한', 'repeat'], ['repeat'], [], [(7, {'positive.md'}), (-50, {'negative.md'})])\n"
                 "search.infer_concerns_from_request=lambda query: []\n"
                 "print(json.dumps(search.search_docs_outcome(Path(sys.argv[2]), 'offline').results))\n"
             )

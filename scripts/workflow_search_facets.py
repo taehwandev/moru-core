@@ -123,11 +123,15 @@ QUERY_FACETS: tuple[dict[str, object], ...] = (
 
 
 def query_terms(query: str) -> tuple[list[str], list[str], list[str], dict[str, int]]:
+    raw, expanded, names, groups = query_groups(query)
+    return raw, expanded, names, facet_boosts(groups)
+
+
+def query_groups(query: str) -> tuple[list[str], list[str], list[str], list[tuple[int, set[str]]]]:
     normalized = " ".join(query.strip().split())
     raw_terms = tokenize(normalized)
     expanded_terms: list[str] = []
     matched_facets: list[str] = []
-    doc_boosts: dict[str, int] = {}
 
     for facet in QUERY_FACETS:
         patterns = tuple(str(pattern) for pattern in facet.get("patterns", ()))
@@ -136,10 +140,16 @@ def query_terms(query: str) -> tuple[list[str], list[str], list[str], dict[str, 
         name = str(facet["name"])
         matched_facets.append(name)
         expanded_terms.extend(tokenize(" ".join(str(term) for term in facet.get("terms", ()))))
-        for doc in facet_docs(name):
-            doc_boosts[doc] = doc_boosts.get(doc, 0) + FACET_BOOST
+    groups = [(FACET_BOOST, facet_docs(name)) for name in matched_facets]
+    return raw_terms, dedupe(expanded_terms), matched_facets, groups
 
-    return raw_terms, dedupe(expanded_terms), matched_facets, doc_boosts
+
+def facet_boosts(groups: Iterable[tuple[int, set[str]]]) -> dict[str, int]:
+    doc_boosts: dict[str, int] = {}
+    for weight, paths in groups:
+        for doc in paths:
+            doc_boosts[doc] = doc_boosts.get(doc, 0) + weight
+    return doc_boosts
 
 
 def facet_docs(name: str) -> set[str]:
