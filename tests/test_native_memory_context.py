@@ -25,6 +25,46 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_shorter_fallback_after_status_has_identical_output_and_lazy_reads(self):
+        first = [{"path":"p", "blob":"a"*40}]
+        later = [{"path":"unreachable", "blob":"b"*40}]
+        records = [row("a", body="prefix"), row("b", body="x", source_files=first),
+                   row("c", body="a\nb"), row("d", body="longer", source_files=later),
+                   row("e", body="😀"), row("f", body="x")]
+        def base(item):
+            return json.dumps({k:item[k] for k in ("id", "body", "source", "review_on")}, ensure_ascii=False)
+        prefix = base(records[0])
+        packet = {"prefix":["- " + prefix], "parents":{}, "indices":[1,2,4], "bases":[base(records[1])]}
+        choices = set()
+        with patch.object(source, "MAX_RECALL_ITEMS", 2), patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeMemoryStatus, "evaluate", return_value=None):
+            for blob in ("a"*40, "b"*40, ""):
+                for extra in (0, 1, 2, 3, 30, 200):
+                    size = len(prefix) + len(base(records[1])) + extra
+                    with self.subTest(extra=extra, status=blob[:1]), \
+                         patch.object(source, "MAX_RECALL_CHARS", size), \
+                         patch.object(source, "_source_blob", return_value=blob) as read:
+                        expected = source._recall_lines_reference(Path("."), "task", records=records, _selected=records)
+                        read.assert_called_once_with(Path("."), "p")
+                        read.reset_mock()
+                        with patch.object(NativeProbe, "request", return_value=packet) as probe, \
+                             patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                            actual = source.recall_lines(Path("."), "task", records=records)
+                        self.assertEqual(expected, actual)
+                        choices.add(json.loads(actual[-1][2:])["id"])
+                        read.assert_called_once_with(Path("."), "p")
+                        probe.assert_called_once()
+        self.assertEqual({"b","c","e"}, choices)
+        with patch.object(source, "MAX_RECALL_ITEMS", 2), \
+             patch.object(source, "MAX_RECALL_CHARS", len(prefix) + len(base(records[1]))), \
+             patch.object(NativeMemoryStatus, "evaluate", return_value=None), \
+             patch.object(source, "_source_blob", return_value=""):
+            missing_shorter = source._recall_lines_reference(Path("."), "task", records=records,
+                                                              _selected=records[:3])
+            complete = source._recall_lines_reference(Path("."), "task", records=records, _selected=records)
+            self.assertNotEqual(missing_shorter, complete)
+            self.assertEqual("e", json.loads(complete[-1][2:])["id"])
+
     def test_preloaded_bases_keep_prefix_budget_lazy_status_and_unprepared_tail(self):
         files = [{"path":"file", "blob":"a"*40}]
         rows = [row("a"), row("b", body='한"\n😀', replaces="z", source_files=files, applies_when="when"),

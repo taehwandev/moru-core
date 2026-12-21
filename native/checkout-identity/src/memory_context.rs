@@ -77,6 +77,24 @@ impl MemoryContext {
                     }
                 }
             }
+            // With an empty id even an absent link can add previous text.
+            // Keep the legacy handoff unless plain rows have exact sizes.
+            let mut bounds = if prepared
+                && indexed
+                && prefix_end.is_some()
+                && records
+                    .iter()
+                    .all(|row| row["id"].as_str().is_some_and(|id| !id.is_empty()))
+            {
+                let emitted = rendered.as_ref().map_or(0, |(_, lines)| lines.len());
+                let mut slots = vec![0; items.checked_sub(emitted)?];
+                if let Some(first) = slots.first_mut() {
+                    *first = budget;
+                }
+                slots
+            } else {
+                Vec::new()
+            };
             indices.retain(|&index| {
                 let row = &records[index];
                 let sourced = sourced(index);
@@ -88,8 +106,13 @@ impl MemoryContext {
                         .into_iter()
                         .chain(OPTIONAL)
                         .filter_map(|key| row.get(key).map(|value| (key, value)));
-                    if Self::measure(fields).is_some_and(|(_, size)| size > budget) {
-                        return false;
+                    if let Some((_, size)) = Self::measure(fields) {
+                        let variable = sourced || row.get("replaces").is_some_and(Value::is_string);
+                        if size > budget
+                            || (!bounds.is_empty() && !Self::reachable(&mut bounds, size, variable))
+                        {
+                            return false;
+                        }
                     }
                 }
                 has_source |= sourced;
@@ -123,6 +146,27 @@ impl MemoryContext {
             if render { "lines" } else { "items" },
             projected,
         ))
+    }
+
+    // bounds[n] is an upper bound on characters left after n suffix rows.
+    // A variable row might be skipped after status or predecessor expansion.
+    // A fixed row can be skipped only with fewer than size characters left.
+    fn reachable(bounds: &mut [usize], size: usize, variable: bool) -> bool {
+        let mut reachable = false;
+        // Descending updates prevent counting a single row more than once.
+        for slot in (0..bounds.len()).rev() {
+            let Some(after) = bounds[slot].checked_sub(size) else {
+                continue;
+            };
+            reachable = true;
+            if !variable {
+                bounds[slot] = size.saturating_sub(1);
+            }
+            if let Some(next) = bounds.get_mut(slot + 1) {
+                *next = (*next).max(after);
+            }
+        }
+        reachable
     }
 
     // Prepare only as many candidates as there are open slots. A status

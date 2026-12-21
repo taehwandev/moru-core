@@ -416,6 +416,87 @@ fn indexed_parent_positions_choose_last_duplicate_and_defer_missing_links() {
 }
 
 #[test]
+fn candidate_bounds_include_every_base_that_can_trigger_an_evidence_read() {
+    // Enumerate all possible extra charges on two variable rows, including
+    // charges which displace an otherwise fitting candidate.
+    let rows = [(2, true), (3, false), (2, true), (4, false), (1, false)];
+    for budget in 0..=12 {
+        for slots in 1..=3 {
+            let mut bounds = vec![0; slots];
+            bounds[0] = budget;
+            let retained =
+                rows.map(|(size, variable)| MemoryContext::reachable(&mut bounds, size, variable));
+            for first in 0..=budget {
+                for second in 0..=budget {
+                    let mut extra = [first, second].into_iter();
+                    let (mut left, mut open) = (budget, slots);
+                    for (i, (size, variable)) in rows.into_iter().enumerate() {
+                        let cost = size + if variable { extra.next().unwrap() } else { 0 };
+                        if open != 0 && size <= left {
+                            assert!(retained[i], "row {i}, budget {budget}, slots {slots}");
+                            if cost <= left {
+                                left -= cost;
+                                open -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn prepared_tail_keeps_shorter_fallbacks_and_only_reachable_source_checks() {
+    let mut source = row("b", "x");
+    source["source_files"] = json!([{"path":"p","blob":"a".repeat(40)}]);
+    let mut later = row("d", "longer");
+    later["source_files"] = json!([{"path":"unreachable","blob":"b".repeat(40)}]);
+    let mut packet = payload(json!([
+        row("a", "prefix"),
+        source,
+        row("c", "a\nb"),
+        later,
+        row("e", "😀"),
+        row("f", "x")
+    ]));
+    for key in [
+        "render", "evidence", "indexed", "parents", "prefix", "prepared",
+    ] {
+        packet[key] = json!(true);
+    }
+    packet["limits"]["items"] = json!(2);
+    let result = MemoryContext::evaluate(&packet).unwrap();
+    assert_eq!(result["indices"], json!([1, 2, 4]));
+    assert_eq!(result["prefix"].as_array().unwrap().len(), 1);
+    packet["limits"]["items"] = json!(3);
+    let result = MemoryContext::evaluate(&packet).unwrap();
+    assert_eq!(result["indices"], json!([1, 2, 3, 4]));
+
+    // With no definite plain row before "e", "f" can occupy a second slot.
+    packet["records"][2]["source_files"] = json!([{"path":"q","blob":"a".repeat(40)}]);
+    assert_eq!(
+        MemoryContext::evaluate(&packet).unwrap()["indices"],
+        json!([1, 2, 3, 4, 5])
+    );
+    packet["records"][2]
+        .as_object_mut()
+        .unwrap()
+        .remove("source_files");
+
+    // A plain replacement can still grow due to a superseded body.
+    packet["limits"]["items"] = json!(2);
+    packet["records"][2]["replaces"] = json!("z");
+    packet["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(row("z", "old"));
+    let result = MemoryContext::evaluate(&packet).unwrap();
+    assert_eq!(result["indices"], json!([1, 2, 3, 4]));
+    assert_eq!(result["parents"], json!({"z":6}));
+}
+
+#[test]
 fn prepared_indices_bound_projection_without_dropping_later_candidates() {
     let mut current = row("b", "한\n\"");
     current["source_files"] = json!([{"path":"a","blob":"a".repeat(40)}]);
