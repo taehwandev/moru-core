@@ -85,6 +85,36 @@ fn real_read_and_sorted_scan_reject_corruption_and_final_links() {
     fs::remove_dir_all(directory).unwrap();
 }
 #[test]
+fn required_history_member_uses_sorted_position_only_after_validation() {
+    let directory = directory();
+    let a = record(&"a".repeat(16));
+    let b = record(&"b".repeat(16));
+    let target = directory.join("bbbbbbbbbbbbbbbb.json");
+    fs::write(directory.join("aaaaaaaaaaaaaaaa.json"), a.to_string()).unwrap();
+    fs::write(directory.join("bad.json"), "invalid").unwrap();
+    fs::write(&target, b.to_string()).unwrap();
+    let mut input = json!({"path":directory.to_str().unwrap(),
+        "unicode":MemoryTerms::version(),"record_id":b["id"]});
+    assert_eq!(
+        MemoryFiles::evaluate("history-scan", &input),
+        Some(json!({"records":[a,b],"unreadable":1}))
+    );
+    assert!(MemoryFiles::evaluate("scan", &input).is_none());
+    for invalid in ["../aaaaaaaaaaaaaaaa", "missing", "bad"] {
+        input["record_id"] = json!(invalid);
+        assert!(MemoryFiles::evaluate("history-scan", &input).is_none());
+    }
+    input["record_id"] = b["id"].clone();
+    fs::write(&target, a.to_string()).unwrap();
+    assert!(MemoryFiles::evaluate("history-scan", &input).is_none());
+    fs::remove_file(&target).unwrap();
+    symlink(directory.join("aaaaaaaaaaaaaaaa.json"), &target).unwrap();
+    assert!(MemoryFiles::evaluate("history-scan", &input).is_none());
+    fs::remove_dir_all(directory).unwrap();
+    assert!(MemoryFiles::evaluate("history-scan", &input).is_none());
+}
+
+#[test]
 fn stream_and_inherited_descriptor_are_not_consumed() {
     let directory = directory();
     let fifo = directory.join("fifo.json");

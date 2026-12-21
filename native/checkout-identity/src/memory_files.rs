@@ -17,7 +17,7 @@ use std::{
 pub(crate) struct MemoryFiles;
 impl MemoryFiles {
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
-        if payload.as_object()?.len() != 2
+        if payload.as_object()?.len() != 2 + usize::from(operation == "history-scan")
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
         {
             return None;
@@ -25,7 +25,8 @@ impl MemoryFiles {
         let path = Path::new(payload.get("path")?.as_str()?);
         match operation {
             "record" => Some(json!({"record":Self::record(path)?})),
-            "scan" => Self::scan(path),
+            "scan" => Self::scan(path, None),
+            "history-scan" => Self::scan(path, Some(payload.get("record_id")?.as_str()?)),
             _ => None,
         }
     }
@@ -44,22 +45,41 @@ impl MemoryFiles {
         let file = Self::anchor(path, &metadata)?;
         Self::read(file, path.file_name()?.to_str()?)
     }
-    fn scan(path: &Path) -> Option<Value> {
+    fn scan(path: &Path, required: Option<&str>) -> Option<Value> {
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Some(json!({"records":[],"unreadable":0}))
+                return required
+                    .is_none()
+                    .then(|| json!({"records":[],"unreadable":0}))
             }
             Err(_) => return None,
         };
         if !metadata.is_dir() {
-            return Some(json!({"records":[],"unreadable":0}));
+            return required
+                .is_none()
+                .then(|| json!({"records":[],"unreadable":0}));
         }
         let directory = Self::anchor(path, &metadata)?;
         let names = Self::names(&directory)?;
+        // Validate the named member before reading any other record. Only
+        // pass directory entries to child, never a caller-provided path.
+        let mut first = if let Some(id) = required {
+            let position = names.binary_search(&format!("{id}.json")).ok()?;
+            Some((position, Self::child(&directory, &names[position])??))
+        } else {
+            None
+        };
         let mut records = Vec::new();
         let mut unreadable = 0;
-        for name in names {
+        for (index, name) in names.into_iter().enumerate() {
+            if first
+                .as_ref()
+                .is_some_and(|(position, _)| index == *position)
+            {
+                records.push(first.take()?.1);
+                continue;
+            }
             match Self::child(&directory, &name)? {
                 Some(record) => records.push(record),
                 None => unreadable += 1,

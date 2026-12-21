@@ -18,6 +18,46 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_library_reads_the_member_and_chain_in_one_checked_request(self):
+        record_id = "a" * 16
+        rows = [{"id":"b"*16, "replaces":record_id}, {"id":record_id, "body":"previous"}]
+        with patch.object(source, "store_dir", return_value=Path("/synthetic")), \
+             patch.object(NativeProbe, "request", return_value={"items":rows}) as request:
+            self.assertEqual(rows, source._history(Path("."), record_id))
+            request.assert_called_once()
+            _, operation, payload = request.call_args.args
+            self.assertEqual("store-history", operation)
+            self.assertIs(payload["require_record"], True)
+            self.assertEqual(record_id, payload["record_id"])
+            self.assertEqual("/synthetic", payload["path"])
+
+    def test_declined_member_scan_and_custom_readers_preserve_missing_record_errors(self):
+        record_id = "a" * 16
+        calls = []
+
+        def request(protocol, operation, payload):
+            calls.append(operation)
+            if operation == "record":
+                return {"record":None}
+            self.assertEqual("store-history", operation)
+            return packet
+
+        with patch.object(source, "store_dir", return_value=Path("/synthetic")), \
+             patch.object(NativeProbe, "request", side_effect=request):
+            with self.assertRaisesRegex(ValueError, "invalid memory id"):
+                source._history(Path("."), "../invalid")
+            self.assertFalse(calls)
+            for packet in (None, {"items":[{"id":record_id, "private":True}]}, {"items":[{"id":"b"*16}]}):
+                with self.subTest(packet=packet), self.assertRaisesRegex(ValueError, "missing or invalid"):
+                    source._history(Path("."), record_id)
+                self.assertEqual(["store-history", "record"], calls)
+                calls.clear()
+            with patch.object(source, "read_record", return_value=None) as read:
+                with self.assertRaisesRegex(ValueError, "missing or invalid"):
+                    source._history(Path("."), record_id)
+                read.assert_called_once()
+            self.assertFalse(calls)
+
     def test_false_forward_link_uses_reverse_lookup(self):
         records = [{"id":"a","replaced_by":False}, {"id":"b","replaces":"a"}]
         with patch.object(NativeProbe, "request", return_value={"indices":[1,0]}) as probe:

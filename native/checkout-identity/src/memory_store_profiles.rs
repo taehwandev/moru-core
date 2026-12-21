@@ -30,7 +30,16 @@ pub(super) fn evaluate(operation: &str, mut payload: Value) -> Option<Value> {
         let binding = query_binding(fields.remove("query")?, fields.get("unicode")?)?;
         fields.insert("binding".into(), binding);
     }
-    let mut scan = MemoryFiles::evaluate("scan", &file_packet)?;
+    let mut scan = if let Some(required) = fields.remove("require_record") {
+        if operation != "store-history" || !required.as_bool()? || fields.len() != 3 {
+            return None;
+        }
+        let mut request = file_packet;
+        request["record_id"] = fields.get("record_id")?.clone();
+        MemoryFiles::evaluate("history-scan", &request)?
+    } else {
+        MemoryFiles::evaluate("scan", &file_packet)?
+    };
     let records = scan.as_object_mut()?.remove("records")?;
     if fields.contains_key("records") {
         return None;

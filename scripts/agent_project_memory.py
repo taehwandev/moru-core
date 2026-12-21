@@ -650,18 +650,23 @@ def _history(project: Path, record_id: str, *, store_attempted: bool = False) ->
     or a cycle, ends the walk instead of failing it.
     """
 
-    _existing(project, record_id)
     from support.native_memory_history import NativeMemoryHistory, _SELECT_BINDING
     projected = (APPLICABILITY_FIELDS is _HISTORY_APPLICABILITY
                  and _context_bound(_history_fields, _HISTORY_PROJECTION_BINDING)
                  and _context_bound(NativeMemoryHistory.select, _SELECT_BINDING))
     if (not store_attempted and projected and type(record_id) is str
-            and _context_bound(scan_records, _STORE_SCAN_BINDING)):
+            and _context_bound(scan_records, _STORE_SCAN_BINDING)
+            and all(_context_bound(globals().get(name), mark) for name, mark in _HISTORY_READ_BINDINGS.items())):
         from support.native_memory import store_items
-        rows = store_items("history", store_dir(project), record_id=record_id, fields=_HISTORY_FIELDS)
+        path = _record_path(project, record_id)
+        rows = store_items("history", path.parent, record_id=record_id, fields=_HISTORY_FIELDS, require_record=True)
+        # A capped or disconnected chain may not include the named member.
+        # Keep explicit validation for such replies and unsupported scans.
         if (rows and len(rows) <= MAX_HISTORY_ITEMS
+                and any(row.get("id") == record_id for row in rows)
                 and all(row.keys() <= set(_HISTORY_FIELDS) for row in rows)):
             return rows
+    _existing(project, record_id)
     records = scan_records(project)[0]
     selected = (NativeMemoryHistory.select(record_id, records, fields=_HISTORY_FIELDS) if projected
                 else NativeMemoryHistory.select(record_id, records))
@@ -812,6 +817,8 @@ _CAPTURE_ANALYSIS_BINDINGS = {name:_context_binding(globals()[name]) for name in
 _HISTORY_APPLICABILITY = APPLICABILITY_FIELDS
 _HISTORY_FIELDS = ("id", "status", "body", "source", "created_at", "retired_at", "replaces", *APPLICABILITY_FIELDS)
 _HISTORY_PROJECTION_BINDING = _context_binding(_history_fields)
+_HISTORY_READ_BINDINGS = {name:_context_binding(globals()[name]) for name in
+                          ("_record_path", "_existing", "read_record")}
 _CONTEXT_SCOPE = SCOPE_RE
 _CONTEXT_APPLICABILITY = APPLICABILITY_FIELDS
 _CONTEXT_DUMPS = _context_binding(json.dumps)
