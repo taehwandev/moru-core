@@ -174,12 +174,42 @@ def _local_references(scopes):
                 yield name, attribute
 
 
+def _owner_request(request):
+    # A dotted declaration cannot be a bare load, import alias or assignment
+    # target. Preserve its full identity and every occurrence, including
+    # unselected duplicates, without repeating the enclosing class names.
+    facts = request['local_bindings']
+    flat, nested, keys = [], [], {}
+    for name in facts['defined']:
+        if '.' in name:
+            nested.append(keys.setdefault(name, len(keys)))
+        else:
+            flat.append(name)
+    if not nested:
+        return request
+    compact = dict(request, local_bindings=dict(facts, defined=flat, nested=nested))
+    compact['scope_keys'] = [keys.get(name, name) for name in compact.pop('scope_names')]
+    return compact
+
+
 def _scope_request(request):
     # Keep the original probe shape while it fits. Intern syntax only, including
     # empty attributes. Shadowing and first-visible-use order belong to Rust.
+    # Avoid materializing the full escaped JSON when the identifiers alone
+    # already overflow the transport. Older probes require scope_names.
+    if sum(map(len, request['local_bindings']['defined'])) + sum(map(len, request['scope_names'])) > _PROBE_BYTES:
+        request = _owner_request(request)
     size = len(json.dumps(request))
     if size <= _PROBE_BYTES:
         return size, request
+    if 'scope_names' in request:
+        compact = _owner_request(request)
+        if compact is not request:
+            cost = len(json.dumps(compact))
+            if cost <= _PROBE_BYTES:
+                return cost, compact
+            if cost < size:
+                size, request = cost, compact
     words = {}
 
     def ordinal(word):

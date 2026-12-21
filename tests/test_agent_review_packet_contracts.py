@@ -199,6 +199,37 @@ class ContractTests(unittest.TestCase):
                 patch.object(fixture.NativeProbe, 'request', side_effect=AssertionError):
             self.assertEqual(contracts.ReviewContracts.collect(self.root, 'app.py', text, ['run'], None), ([], []))
 
+    def test_large_qualified_owners_keep_duplicate_collision_and_method_identity(self):
+        import agent_review_packet_contracts as contracts
+
+        owner = '한' * 128
+        source = ('A=1\nB=2\nC=3\nD=4\n'
+                  f'class {owner}:\n    def use(self): return A\n    def use(self): return D\n'
+                  + ''.join(f'    def f{i}(self): return B\n' for i in range(1500))
+                  + 'class Other:\n    def use(self): return C\ndef top(): return B\n')
+        names = [owner + '.use', 'Other.use', 'top', owner + '.f1499']
+        args = (self.root, 'app.py', source, names, None)
+        self.assertLess(len(source.encode()), 256 * 1024)
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect(*args)
+        self.assertEqual([row['symbol'] for row in expected[0]], ['C', 'B'])
+        plan = {'actions': [dict(kind='local', path='app.py', symbol=name) for name in ('C', 'B')],
+                'omissions': []}
+        for reply in (plan, None, {'actions': [None], 'omissions': []}):
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', return_value=reply) as probe,
+                  patch.object(contracts, '_resolve_index', wraps=contracts._resolve_index) as fallback):
+                self.assertEqual(contracts.ReviewContracts.collect(*args), expected)
+            probe.assert_called_once()
+            self.assertEqual(fallback.call_count, int(reply is not plan))
+            request = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(request)), contracts._PROBE_BYTES)
+            self.assertNotIn('scope_names', request)
+            self.assertEqual(request['scope_keys'], [0, 1501, 'top', 1500])
+            self.assertEqual(request['local_bindings']['defined'], [owner, 'Other', 'top'])
+            self.assertEqual(request['local_bindings']['nested'], [0, *range(1502)])
+            self.assertEqual(request['scopes'][0]['loads'], [('D', '')])
+
     def test_oversized_scopes_preserve_shadowing_and_order_in_one_bounded_request(self):
         import agent_review_packet_contracts as contracts
 

@@ -25,7 +25,7 @@ struct LocalBindings<'a> {
 impl<'a> LocalBindings<'a> {
     fn resolve(payload: &'a Value) -> Option<Self> {
         let Some(facts) = payload.get("local_bindings") else {
-            if payload.get("scope_names").is_some() {
+            if payload.get("scope_names").is_some() || payload.get("scope_keys").is_some() {
                 return None;
             }
             return Some(Self {
@@ -38,20 +38,53 @@ impl<'a> LocalBindings<'a> {
             return None;
         }
         let (mut bindings, blocked) = Self::declarations(facts)?;
-        let owners = payload.get("scope_names")?.as_array()?;
+        let (owners, nested) = match (
+            payload.get("scope_names"),
+            payload.get("scope_keys"),
+            facts.get("nested"),
+        ) {
+            (Some(names), None, None) => (names.as_array()?, None),
+            (None, Some(keys), Some(rows)) => {
+                if bindings.index.iter().any(|name| name.contains('.')) {
+                    return None;
+                }
+                (keys.as_array()?, Some(Self::nested_collisions(rows)?))
+            }
+            _ => return None,
+        };
         if owners.len() != payload.get("scopes")?.as_array()?.len() {
             return None;
         }
         for (i, owner) in owners.iter().enumerate() {
-            let name = owner.as_str()?;
-            if !bindings.index.contains(name) {
-                return None;
-            }
-            if blocked.contains(name) {
+            let excluded = if let Some(name) = owner.as_str() {
+                if !bindings.index.contains(name) {
+                    return None;
+                }
+                blocked.contains(name)
+            } else {
+                let slot = usize::try_from(owner.as_u64()?).ok()?;
+                *nested.as_ref()?.get(slot)?
+            };
+            if excluded {
                 bindings.excluded_scopes.insert(i);
             }
         }
         Some(bindings)
+    }
+
+    fn nested_collisions(rows: &Value) -> Option<Vec<bool>> {
+        // Local scope selection compares exact qualified names, unlike
+        // imported contracts which require unique ancestors as well.
+        let mut repeated = Vec::new();
+        for row in rows.as_array()? {
+            let slot = usize::try_from(row.as_u64()?).ok()?;
+            if slot == repeated.len() {
+                repeated.push(false);
+            } else {
+                *repeated.get_mut(slot)? = true;
+            }
+        }
+        (!repeated.is_empty()).then_some(repeated)
     }
 
     fn declarations(facts: &'a Value) -> Option<(Self, HashSet<&'a str>)> {
@@ -420,6 +453,42 @@ impl ReviewPacketContractsPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_owners_preserve_exact_collisions_and_first_visible_loads() {
+        let mut input = json!({
+            "root":"/","rel":"app.py","imports":{},
+            "local_bindings":{"defined":["Box","Box","top"],"nested":[0,0,1,2],
+                "assigned":["A","B","C"],"stored":[],"imports":["top"]},
+            "scope_keys":[0,1,"top",2],
+            "scopes":[
+                {"bindings":[], "loads":[["A",""],["C",""]]},
+                {"bindings":[], "loads":[["B",""]]},
+                {"bindings":[], "loads":[["A",""]]},
+                {"bindings":[], "loads":[["C",""]]}
+            ]
+        });
+        let plan = ReviewPacketContractsPlan::plan(&input).unwrap();
+        assert_eq!(
+            plan["actions"],
+            json!([
+                {"kind":"local","path":"app.py","symbol":"B"},
+                {"kind":"local","path":"app.py","symbol":"C"}
+            ])
+        );
+        for bad in [json!([0, 2]), json!([0, false]), json!([-1]), json!([])] {
+            let mut invalid = input.clone();
+            invalid["local_bindings"]["nested"] = bad;
+            assert!(ReviewPacketContractsPlan::plan(&invalid).is_none());
+        }
+        for bad in [json!(3), json!(true), json!("Box.run")] {
+            input["scope_keys"][0] = bad;
+            assert!(ReviewPacketContractsPlan::plan(&input).is_none());
+        }
+        input["scope_keys"][0] = json!(0);
+        input["scope_names"] = json!(["Box", "Box", "top", "top"]);
+        assert!(ReviewPacketContractsPlan::plan(&input).is_none());
+    }
 
     #[test]
     fn indexed_import_tree_requires_unique_ancestors_and_backward_edges() {
