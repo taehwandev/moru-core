@@ -79,7 +79,7 @@ $CLI intake --request-file -
 ```
 
 Keep the brief to the approved target, task, progress and limits. For local-only
-work use `start --no-madang-ticket`. For an explicitly authorized local commit
+work use `start --no-madang-ticket`. For an explicitly authorized local commit or main integration
 include `--requested-effect git_write --approved-effect git_write`. A clone
 request alone does not authorize a commit. Preserve any limits on delegation.
 Ask only for missing authority, including any push, deployment, login change
@@ -98,6 +98,8 @@ Choose the right target for each unit of work. Pass every brief on stdin with
     Check `status --req-id <REQ_ID>` for updates and reuse that request ID.
     `dispatcher_unresponsive` means the dispatcher heartbeat is overdue.
   - Writing sub Labs default to `--isolation worktree` (one isolated worktree per run).
+    Assign independent changes to different workers on the same ticket in separate
+    worktrees. Coordinate overlapping paths and serialize integration into main.
   - Read-only research or verification sub Labs use `--requested-effect read`
     (or `--isolation readonly`) and create no worktree. Answer leader lookups
     directly; delegate only when the work merits a separate run.
@@ -129,14 +131,17 @@ Choose the right target for each unit of work. Pass every brief on stdin with
   Its session keeps the earlier context and worktree, so the brief states only
   what is new (the decision, the next step, what to report); never repeat the
   earlier brief or ask it to redo checks it already reported. `wait`, `land`
-  and `inbox-done` keep treating it as one run. Start fresh only for a
-  different part, a different runtime, or when `followup` is refused because
-  the session is closed; then say why in the new brief.
+  and `inbox-done` keep treating it as one run. When the owner wants a switch,
+  the session closed or the provider is unavailable, wait for the worker to
+  stop, then hand its retained worktree to a fresh session on the same ticket:
+  `$CLI followup --run <RUN_ID> --runtime <claude|codex|agy> --brief-file -`.
+  Include only the current subtask, progress, remaining checks and approved
+  scope. The replacement verifies inherited changes with its own Core run.
+  The same ticket keeps its approved local Git scope unless narrowed.
+  Push and deployment require separate explicit authority.
   A `warning` or `exceeded` usage budget is not a signal to switch sessions:
   for the same goal use `followup` (add `--budget TOKENS[:CALLS]` when Moru
-  Control asks for one on an `exceeded` run). Switch only for an independent
-  next step or degraded quality, and hand over the commit hashes, the reason,
-  the approaches that failed, the verification commands and the remaining work.
+  Control asks for one on an `exceeded` run).
   When a follow-up arrives with a new inbox ID, use `start --for <NEW_ID>`
   or a recorded handoff for that ticket. `followup --run` retains the original
   inbox ID. An earlier closed ticket keeps its original completion receipt.
@@ -215,7 +220,12 @@ its sub run sessions stay open until they have been idle for an extended period.
 
 ## 4. Land and Close
 
-- Bring each finished worktree sub Lab's changes into its target repo uncommitted (do
+- For approved local main integration, tell the worker to check the full
+  pending range, review and finish in its own session, commit approved edits
+  and fast-forward a clean main to its exact reviewed HEAD. Have it verify
+  main and report the SHA. A replacement worker can complete these steps too.
+  Never ask the owner to run the merge on the worker's behalf.
+- For uncommitted delivery, bring the finished changes into the target repo (do
   not commit unless the request explicitly asks to commit):
   ```text
   $CLI land --run-id <RUN_ID>

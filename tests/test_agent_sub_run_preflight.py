@@ -195,6 +195,10 @@ class SubRunPreflightTests(unittest.TestCase):
             with self.subTest(effect=effect):
                 prompt = preflight.format_worker_prompt("Brief", dict(handoff, approvedEffect=effect))
                 self.assertNotIn("publication.push", prompt)
+                self.assertEqual(effect == "git_write", "merge --ff-only" in prompt)
+                if effect == "git_write":
+                    self.assertIn("owner-approved local main integration", prompt)
+                    self.assertIn("Never reuse another receipt", prompt)
 
     def test_worker_header_reuses_target_only_for_same_directory(self):
         handoff = dict(targetRepo="/repo", workDir="/repo", coreRunId="abc",

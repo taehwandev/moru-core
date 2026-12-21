@@ -47,7 +47,7 @@ _CONTROL_ACTIONS: dict[str, tuple[frozenset[str], frozenset[str], str | None]] =
     ),
     "followup": (
         frozenset(),
-        frozenset({"--run", "--run-id", "--brief-file", "--budget", "--wait", *_EFFECT_CHOICES}),
+        frozenset({"--run", "--run-id", "--runtime", "--brief-file", "--budget", "--wait", *_EFFECT_CHOICES}),
         "--brief-file",
     ),
     "delegate": (

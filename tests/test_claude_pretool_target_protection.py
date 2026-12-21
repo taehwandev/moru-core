@@ -200,6 +200,7 @@ class TargetProtectionTests(unittest.TestCase):
             f"printf '%s' 'brief' | {start} --approved-effect external_write --requested-effect external_write",
             f"{prefix} start --for leadreq-test --runtime codex --brief-file note",
             f"{prefix} followup --run hqrun-test --brief-file -{heredoc}",
+            f"{prefix} followup --run hqrun-test --runtime agy --brief-file -{heredoc}",
             f"{prefix} delegate --for leadreq-test --to web --brief-file - --runtime claude{heredoc}",
             f"{prefix} hand --for leadreq-test --session s1 --brief-file -{heredoc}",
             f"{prefix} stop --run hqrun-test",
@@ -221,6 +222,9 @@ class TargetProtectionTests(unittest.TestCase):
 
         followup = f"{prefix} followup --run hqrun-test --brief-file -"
         rejected = [moved(command, other) for command in (intake + heredoc, start + heredoc, followup + heredoc)]
+        rejected.extend(f"{followup} --runtime {value}{heredoc}" for value in (
+            "unknown", "agy --allow-raw-agents", "codex --target /another", "claude && touch unexpected",
+        ))
         for action in ("land", "retire"):
             base = f"{prefix} {action} --run hqrun-test"
             rejected.extend((moved(base, other), f"{prefix} {action}", f"{prefix} {action} --run ../other",

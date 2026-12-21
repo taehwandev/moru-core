@@ -287,7 +287,10 @@ def _direct_instruction_note(project_root: Path, moru_root: Path) -> str:
     return (
         "Direct instruction to this leader. Answer questions directly. For authorized changes, delegate via Moru "
         "and do not ask again just to delegate. Do not open a writing run here. Reuse the related request and "
-        "run (`followup --run <ID> --brief-file -`). For new work use "
+        "run (`followup --run <ID> --brief-file -`). To switch a stopped worker, use "
+        "`followup --run <ID> --runtime <claude|codex|agy> --brief-file -` "
+        "and give only the remaining subtask. The new worker rechecks the retained worktree and may complete "
+        "explicitly approved local main integration. For new work use "
         f"`{cli} intake --request-file -` then `{cli} start --for <ID> --runtime <claude|codex|agy|grok> --brief-file -`. "
         "For a local-only start add `--no-madang-ticket`. Only for explicitly approved local Git writes add "
         "`--requested-effect git_write --approved-effect git_write`. Preserve target and delegation limits. "

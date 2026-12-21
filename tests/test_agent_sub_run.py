@@ -1278,6 +1278,21 @@ class SubRunTests(unittest.TestCase):
                          {key: written[key] for key in ("runtime", "isolation", "previousRunId", "inboxId", "prompt",
                                                         "parentSessionId")})
 
+    def test_replace_closed_or_quota_paused_worker_in_same_chain(self):
+        self.inbox_item()
+        for state in ("failed", "paused"):
+            folder = self._finished_sub_run(session=None, sessionClosed=True, state=state,
+                                            usagePause=state == "paused", approvedEffect="external_write")
+            result = sub.request_followup(self.project, "hqrun-a", "finish this fix", runtime="agy", wait_seconds=0)
+            saved = json.loads((folder / f"{result['reqId']}.json").read_text())
+            self.assertEqual(("agy", True, "hqrun-a", "leadreq-h", "finish this fix"),
+                             tuple(saved[k] for k in ("runtime", "reassign", "previousRunId", "inboxId", "prompt")))
+            self.assertNotIn("approvedEffect", saved)
+            self.assertNotIn("sessionId", saved)
+        self._finished_sub_run(state="running")
+        with self.assertRaisesRegex(ValueError, "wait"):
+            sub.request_followup(self.project, "hqrun-a", "take over", runtime="agy", wait_seconds=0)
+
     def test_followup_carries_an_owner_approved_push_and_never_widens_it(self):
         self.inbox_item()
         folder = self._finished_sub_run()

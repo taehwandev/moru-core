@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import uuid
@@ -158,6 +159,14 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
     if handoff.get("allowRawAgents"):
         lines.append("- Raw agent CLIs: allowed for this run (owner-approved)")
     lines.append("Already started. Use this run for review and finish before reporting completion.")
+    if handoff["approvedEffect"] == "git_write" and handoff["workDir"] != handoff["targetRepo"]:
+        lines.extend([
+            "Only for owner-approved local main integration, review the entire main..HEAD range and pending edits.",
+            "Run your own checks, review and finish here, then commit any approved edits. Never reuse another receipt.",
+            "Verify a clean target on main, ancestry and exact reviewed HEAD. In this session run",
+            f'git -C {shlex.quote(handoff["targetRepo"])} merge --ff-only <full-reviewed-SHA>',
+            "Verify main afterwards. A commit alone does not authorize merging. No push or deployment.",
+        ])
     if handoff["approvedEffect"] == "external_write":
         from agent_pending_publication import PUSH_CLOSEOUT_GUIDANCE
 

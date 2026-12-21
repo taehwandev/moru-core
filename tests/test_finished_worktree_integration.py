@@ -323,6 +323,11 @@ class FinishedWorktreeIntegrationTests(unittest.TestCase):
         command = f"git -C {shlex.quote(str(self.main))} merge --ff-only {sha}"
 
         self.assertFalse(self.admits(command))
+        # The replacement finishes its own review of the inherited clean HEAD.
+        self.assertTrue(self.finish("git_write"))
+        self.assertTrue(self.admits(command))
+        self.git(self.main, "merge", "--ff-only", sha)
+        self.assertEqual(sha, self.git(self.main, "rev-parse", "HEAD").strip())
 
 
 class FinishedWorktreeIntegrationGateTests(unittest.TestCase):

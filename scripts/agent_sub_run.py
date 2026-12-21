@@ -17,8 +17,8 @@ Files (contract shared with Moru Control and the Moru app), under
 <project>/.moru/hq/: sub-requests/<reqId>.json (written here) ->
 <reqId>.processed.json {runId} or <reqId>.failed.json {error};
 a follow-up request (`followup --run`) also names `previousRunId`. Moru Control
-resumes the conversation or sends the brief to its open terminal in the same
-worktree and records the new run as the earlier run's `continuedBy`.
+resumes the conversation or, with `--runtime`, binds a new worker in the
+retained worktree and records the new run as the earlier run's `continuedBy`.
 runs/<runId>/status.json and control.json; lead.json; lead-inbox/<id>.json
 with <id>.done.json markers. Moru Control writes the inbox items it hands out
 (with a `.<id>.hq.json` beside them); `intake` writes one for a request the
@@ -281,17 +281,23 @@ def request_sub_run(project: Path, runtime: str, prompt: str, *, environ: dict[s
             "note": "Check `status --req-id` for the current queue state and reason."}
 
 
+def _followup_runtime(status: dict, original: dict, runtime: str | None, last: str) -> dict:
+    if runtime is None:
+        if not _id_or_none(status.get("sessionId")) or status.get("sessionClosed"):
+            raise ValueError(f"run {last}'s session is closed; use followup --runtime for a fresh worker")
+        return {"runtime": status.get("runtime") or original.get("runtime")}
+    if runtime not in RUNTIMES:
+        raise ValueError(f"runtime must be one of {', '.join(RUNTIMES)}")
+    if not _id_or_none(original.get("inboxId")) or original.get("isolation") != "worktree":
+        raise ValueError("a replacement worker requires the original inbox and worktree")
+    return {"runtime": runtime, "reassign": True}
+
+
 def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[str, str] | None = None,
                      wait_seconds: float = 10.0, poll: float = 0.2, requested_effect: str | None = None,
-                     approved_effect: str | None = None, usage_budget: dict | None = None) -> dict[str, Any]:
-    """Send a follow-up to the sub run that already did the earlier part of the same request.
-
-    Moru Control types the brief into that run's session (same conversation, same worktree) and records the new run as
-    the earlier one's `continuedBy`, so `wait`, `land` and `inbox-done` see one run. Refused when the run is unknown,
-    still working, already continued, or its session is gone; the lead then starts a fresh sub run and says why.
-    `requested_effect`/`approved_effect` carry the owner's approval for the next step (for example a push the request
-    asked for) to the same run; without them the follow-up keeps Moru Control's default scope.
-    """
+                     approved_effect: str | None = None, usage_budget: dict | None = None,
+                     runtime: str | None = None) -> dict[str, Any]:
+    """Continue one chain. An explicit runtime requests a fresh worker in the same worktree."""
     environ = dict(os.environ) if environ is None else environ
     if not prompt.strip() or len(prompt) > MAX_PROMPT_CHARS:
         raise ValueError("brief must be non-empty and at most 20000 characters")
@@ -301,12 +307,11 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     if status.get("budgetState") == "exceeded" and usage_budget is None:
         print(f"warning: run {last} is over its usage budget; for the same goal keep this follow-up "
               "(add --budget if Moru Control refuses it)", file=sys.stderr)
-    if state not in ("done", "failed", "stopped", "superseded", "decision_needed"):
+    paused = runtime is not None and state == "paused" and status.get("usagePause") is True
+    if not paused and state not in ("done", "failed", "stopped", "superseded", "decision_needed"):
         raise ValueError(f"run {last} is {state}; wait for it before sending a follow-up")
     if status.get("origin") != "lead_sub":
         raise ValueError(f"run {last} is not a lead sub run")
-    if not _id_or_none(status.get("sessionId")) or status.get("sessionClosed"):
-        raise ValueError(f"run {last}'s session is closed; start a fresh sub run (`start --for ...`) and say why")
     lineage = _run_lineage(project, last)
     if len(lineage) >= MAX_CHAIN:
         raise ValueError(f"run {last}'s chain already has {MAX_CHAIN} runs; start a fresh sub run "
@@ -316,6 +321,7 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     original = min(records, key=lambda r: lineage.index(r["runId"]), default=None)
     if original is None:
         raise ValueError(f"run {run_id} was not started from a sub request in this project")
+    selection = _followup_runtime(status, original, runtime, last)
     if inbox_id := _id_or_none(original.get("inboxId")):
         _sub_runs_for(project, inbox_id)
     req_eff, app_eff = _validate_request_effects(original.get("isolation") or "worktree", requested_effect,
@@ -326,7 +332,7 @@ def request_followup(project: Path, run_id: str, prompt: str, *, environ: dict[s
     original_prompt = prompt
     prompt = bounded_context(prompt, _hq(project) / "context", BRIEF_BYTES)
     request = {
-        "schema": 1, "reqId": req_id, "runtime": status.get("runtime") or original.get("runtime"), "prompt": prompt,
+        "schema": 1, "reqId": req_id, **selection, "prompt": prompt,
         "isolation": original.get("isolation") or "worktree", "previousRunId": last,
         "requestingProject": str(project),
         "parentSessionId": _id_or_none(environ.get("MORU_SESSION_ID")) or _id_or_none(lead.get("sessionId")),
@@ -1564,8 +1570,8 @@ def _build_parser() -> argparse.ArgumentParser:
     pref.add_argument("--allow-raw-agents", action="store_true",
                       help="bind an owner-approved per-request raw-agent CLI grant to this sub run's evidence")
     pref.add_argument("--brief-file", required=True, help="brief file, or - for stdin")
-    follow = sub.add_parser("followup", help="send a follow-up to the sub run that did the earlier part of the same "
-                                             "request: its open session and worktree go on (refused when it is gone)")
+    follow = sub.add_parser("followup", help="continue a sub run or hand its worktree to a fresh worker")
+    follow.add_argument("--runtime", choices=RUNTIMES, help="start a fresh session in the retained worktree")
     follow.add_argument("--run", "--run-id", dest="run_id", required=True)
     follow.add_argument("--brief-file", required=True, help="brief file, or - for stdin; only what is new")
     follow.add_argument("--budget", type=parse_usage_budget, metavar="TOKENS[:CALLS]", help="new budget after a usage pause")
@@ -1713,7 +1719,7 @@ def main(argv: list[str] | None = None) -> int:
             brief = sys.stdin.read() if args.brief_file == "-" else Path(args.brief_file).read_text(encoding="utf-8")
             result = request_followup(project, args.run_id, brief, wait_seconds=max(0.0, args.wait),
                                       requested_effect=args.requested_effect, approved_effect=args.approved_effect,
-                                      usage_budget=args.budget)
+                                      usage_budget=args.budget, runtime=args.runtime)
         elif args.action == "unstick":
             from agent_sub_run_recovery import unstick_request
 
