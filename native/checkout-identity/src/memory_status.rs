@@ -1,7 +1,7 @@
-//! owner: MemoryStatus; allowed imports: std/JSON/MemorySource/MemoryTerms;
+//! owner: MemoryStatus; allowed imports: std/JSON/MemoryJson/MemorySource/MemoryTerms;
 //! forbidden imports: writes, providers, lifecycle authority; callers/tests:
 //! memory status probe; verification: cache/error ordering and source oracles.
-use crate::{memory_source::MemorySource, memory_terms::MemoryTerms};
+use crate::{memory_json::MemoryJson, memory_source::MemorySource, memory_terms::MemoryTerms};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
@@ -50,16 +50,57 @@ impl AnalysisBudget {
     }
 }
 
+// Prepared bases are bounded by the remaining display slots. Their text
+// stays in Python; only the lengths are needed to decide which files to read.
+struct ContextBudget {
+    remaining: u64,
+    lengths: Vec<u64>,
+}
+
+impl ContextBudget {
+    fn parse(value: &Value, count: usize) -> Option<Self> {
+        let lengths = value.get("lengths")?.as_array()?;
+        if value.as_object()?.len() != 2 || lengths.len() != count {
+            return None;
+        }
+        Some(Self {
+            remaining: value.get("remaining")?.as_u64()?,
+            lengths: lengths
+                .iter()
+                .map(|n| n.as_u64().filter(|&n| n > 0))
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    fn charge(&mut self, index: usize, status: &Value) -> Option<()> {
+        // Replacing the final brace with ", " plus the status minus its
+        // opening brace adds exactly the status JSON length, regardless of key order.
+        let suffix = if status.as_object()?.is_empty() {
+            0
+        } else {
+            MemoryJson::command_output(status)?.chars().count() as u64
+        };
+        let left = self.remaining.checked_sub(self.lengths[index])?;
+        if let Some(rest) = left.checked_sub(suffix) {
+            self.remaining = rest;
+        }
+        Some(())
+    }
+}
+
 pub(crate) struct MemoryStatus;
 impl MemoryStatus {
     pub(crate) fn evaluate(payload: &Value) -> Option<Value> {
         let sizes = payload.get("sizes");
         let unchanged_only = payload.get("unchanged_only");
         let budget = payload.get("budget");
+        let context = payload.get("context");
         if payload.as_object()?.len()
             != 6 + usize::from(sizes.is_some())
                 + usize::from(unchanged_only.is_some())
                 + usize::from(budget.is_some())
+                + usize::from(context.is_some())
+            || (context.is_some() && (sizes.is_none() || unchanged_only.is_some()))
             || (budget.is_some() && unchanged_only.is_none())
             || unchanged_only.is_some_and(|v| sizes.is_none() || v.as_bool() != Some(true))
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
@@ -92,7 +133,7 @@ impl MemoryStatus {
             if pending.len() > 4 {
                 return None;
             }
-            Some(Self::groups(files, sizes)?)
+            Some(Self::groups(files, sizes, context.is_some())?)
         } else if files.len() <= 4 {
             None
         } else {
@@ -120,9 +161,20 @@ impl MemoryStatus {
         let unchanged_only = payload.get("unchanged_only").is_some();
         let mut added = Map::new();
         let mut results = Vec::new();
+        let mut context = match payload.get("context") {
+            Some(value) => Some(ContextBudget::parse(value, groups.len())?),
+            None => None,
+        };
         // Resolve only the current row. Later paths may fail decoding and must
         // not be observed once the caller has filled its last output slot.
         for row in groups {
+            if context
+                .as_ref()
+                .is_some_and(|plan| plan.lengths[results.len()] > plan.remaining)
+            {
+                results.push(Value::Null);
+                continue;
+            }
             for file in row {
                 let path = file["path"].as_str()?;
                 if cache.contains_key(path) || added.contains_key(path) {
@@ -133,15 +185,28 @@ impl MemoryStatus {
                 let Some(result) = MemorySource::evaluate(&request) else {
                     // The original loop resumes after completed hashes, preserving
                     // its prefix cache and never replaying an earlier file query.
-                    return Some(json!({"blobs":added,"result":null}));
+                    return Some(
+                        json!({"blobs":added,"result":context.as_ref().map(|_| &results)}),
+                    );
                 };
                 if let Some(error) = result.get("decode_error") {
-                    return Some(json!({"blobs":added,"decode_error":error}));
+                    let mut reply = json!({"blobs":added,"decode_error":error});
+                    if context.is_some() {
+                        reply["result"] = Value::Array(results);
+                    }
+                    return Some(reply);
                 }
                 let blob = result.get("blob")?.as_str()?;
                 added.insert(path.to_owned(), json!(blob));
             }
-            let status = Self::aggregate(row, cache, &added, unchanged_only)?;
+            let status = if row.is_empty() {
+                json!({})
+            } else {
+                Self::aggregate(row, cache, &added, unchanged_only)?
+            };
+            if let Some(plan) = &mut context {
+                plan.charge(results.len(), &status)?;
+            }
             if let Some(plan) = &mut budget {
                 let charge = plan.charge(results.len(), status.as_bool()?);
                 results.push(json!(charge));
@@ -160,7 +225,11 @@ impl MemoryStatus {
         Some(json!({"blobs":added,"result":result}))
     }
 
-    fn groups<'a>(mut files: &'a [Value], sizes: &Value) -> Option<Vec<&'a [Value]>> {
+    fn groups<'a>(
+        mut files: &'a [Value],
+        sizes: &Value,
+        context: bool,
+    ) -> Option<Vec<&'a [Value]>> {
         let sizes = sizes.as_array()?;
         if !(2..=4).contains(&sizes.len()) {
             return None;
@@ -168,7 +237,7 @@ impl MemoryStatus {
         let mut groups = Vec::new();
         for size in sizes {
             let len = usize::try_from(size.as_u64()?).ok()?;
-            if !(1..=4).contains(&len) || len > files.len() {
+            if (len == 0 && !context) || len > 4 || len > files.len() {
                 return None;
             }
             let (row, rest) = files.split_at(len);
@@ -292,6 +361,33 @@ mod tests {
             assert!(MemoryStatus::evaluate(&bad).is_none());
         }
         request.as_object_mut().unwrap().remove("unchanged_only");
+        assert!(MemoryStatus::evaluate(&request).is_none());
+    }
+
+    #[test]
+    fn prepared_context_skips_unreachable_reads_and_keeps_room_after_warnings() {
+        let mut request = payload(
+            json!([{"path":"a","blob":"old"},{"path":"b","blob":"x"},
+            {"path":"never","blob":"x"}]),
+            json!({"a":"new","b":"x"}),
+        );
+        request["sizes"] = json!([1, 0, 1, 1]);
+        let size = MemoryJson::command_output(&json!({"source_status":"unchanged"}))
+            .unwrap()
+            .len();
+        request["context"] = json!({"remaining":size+5, "lengths":[10,2,3,1]});
+        let result = MemoryStatus::evaluate(&request).unwrap();
+        assert_eq!(result["result"][0]["source_status"], "changed");
+        assert_eq!(result["result"][1], json!({}));
+        assert_eq!(result["result"][2], json!({"source_status":"unchanged"}));
+        assert_eq!(result["result"][3], Value::Null);
+        assert_eq!(result["blobs"], json!({}));
+        for lengths in [json!([1]), json!([1, 0, 3, 4]), json!([false, 2, 3, 4])] {
+            request["context"]["lengths"] = lengths;
+            assert!(MemoryStatus::evaluate(&request).is_none());
+        }
+        request["context"] = json!({"remaining":50,"lengths":[1,2,3,4]});
+        request["unchanged_only"] = json!(true);
         assert!(MemoryStatus::evaluate(&request).is_none());
     }
 

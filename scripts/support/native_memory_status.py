@@ -5,6 +5,7 @@ Forbidden: hashing/ranking/store writes/providers. Caller: project-memory status
 Verification: test_native_memory_status, test_native_memory_status_batch and transported probes.
 """
 from itertools import islice
+import json
 from pathlib import Path
 import unicodedata
 
@@ -80,6 +81,18 @@ def fresh_analysis(project, candidates, inputs, status, budget, projected):
 
 class NativeMemoryStatus:
     @staticmethod
+    def context(project, rows, bases, slots, remaining, blobs):
+        width = min(4, slots, len(bases))
+        if width < 2:
+            return 0, []
+        groups = _source_groups(zip(rows[:width], bases), blobs)
+        if not groups:
+            return 0, []
+        plan = (bases[:len(groups)], remaining)
+        lines = NativeMemoryStatus._request(project, groups, blobs, context=plan)
+        return (0, []) if lines is None else (len(groups), lines)
+
+    @staticmethod
     def attach_sources(project, pairs, status, trusted):
         """Batch up to four CLI rows, retaining the positions of plain records."""
         output, blobs = [], {}
@@ -116,7 +129,7 @@ class NativeMemoryStatus:
         return NativeMemoryStatus._request(project, [files], blobs)
 
     @staticmethod
-    def _request(project, groups, blobs, *, unchanged_only=False, budget=None):
+    def _request(project, groups, blobs, *, unchanged_only=False, budget=None, context=None):
         if type(project) is not type(Path()):
             return None
         files = [f for group in groups for f in group]
@@ -144,9 +157,14 @@ class NativeMemoryStatus:
                     payload["unchanged_only"] = True
                 if budget is not None:
                     payload["budget"] = budget
+                if context is not None:
+                    bases, remaining = context
+                    payload["context"] = {"lengths": list(map(len, bases)), "remaining": remaining}
             result = NativeProbe.request("--memory-probe", "source-status", payload)
         except (OSError, ValueError, RuntimeError):
             return None
+        if context is not None:
+            return _context_reply(result, groups, cached, blobs, *context)
         return _decode(result, files, groups, cached, blobs, unchanged_only, budget)
 
     @staticmethod
@@ -170,30 +188,77 @@ class NativeMemoryStatus:
                           "warning": f"Source evidence {state} — verify before use"}
 
 
+def _context_reply(reply, groups, cached, blobs, bases, remaining):
+    if (type(reply) is not dict or set(reply) not in ({"blobs", "result"}, {"blobs", "result", "decode_error"})
+            or type(reply["result"]) is not list or len(reply["result"]) > len(groups)):
+        return None
+    statuses = reply["result"]
+    lines, pending = [], {}
+    for index, (base, group) in enumerate(zip(bases, groups)):
+        if len(base) > remaining:
+            if index >= len(statuses) or statuses[index] is not None:
+                return None
+            continue
+        completed = len(pending)
+        pending.update((f["path"], None) for f in group if f["path"] not in cached)
+        if index == len(statuses):
+            # Only an interrupted read may report a partial prefix of hashes.
+            if (not _valid_added(reply["blobs"], list(pending))
+                    or not completed <= len(reply["blobs"]) < len(pending)):
+                return None
+            if "decode_error" in reply:
+                return _decode_error(reply["decode_error"], blobs, reply["blobs"])
+            blobs.update(reply["blobs"])
+            return None
+        status = statuses[index]
+        if group:
+            if (type(reply["blobs"]) is not dict
+                    or not NativeMemoryStatus._valid(status, group, cached, reply["blobs"], False)
+                    or list(status) != [k for k in ("source_status", "unverified_sources", "warning") if k in status]):
+                return None
+            base = base[:-1] + ", " + json.dumps(status, ensure_ascii=False)[1:]
+        elif status != {}:
+            return None
+        if len(base) <= remaining:
+            lines.append("- " + base)
+            remaining -= len(base)
+    if ("decode_error" in reply or not _valid_added(reply["blobs"], list(pending))
+            or len(reply["blobs"]) != len(pending)):
+        return None
+    blobs.update(reply["blobs"])
+    return lines
+
+
+def _valid_added(added, pending):
+    return (type(added) is dict and list(added) == pending[:len(added)]
+            and all(type(v) is str and (not v or (len(v) in (40, 64)
+                    and all(c in "0123456789abcdef" for c in v))) for v in added.values()))
+
+
+def _decode_error(raw, blobs, added):
+    if type(raw) is not list or not all(type(b) is int and 0 <= b <= 255 for b in raw):
+        return None
+    try:
+        bytes(raw).decode("utf-8")
+    except UnicodeDecodeError as error:
+        blobs.update(added)
+        raise error
+    return None
+
+
 def _decode(result, files, groups, cached, blobs, unchanged_only, budget):
-    paths = {f["path"] for f in files}
     if type(result) is not dict or set(result) not in ({"blobs", "result"}, {"blobs", "decode_error"}):
         return None
     added = result["blobs"]
     pending = list(dict.fromkeys(f["path"] for f in files if f["path"] not in cached))
-    if (type(added) is not dict or not set(added) <= paths - set(cached)
-            or list(added) != pending[:len(added)]
-            or any(type(v) is not str or (v and (len(v) not in (40,64)
-                   or any(c not in "0123456789abcdef" for c in v))) for v in added.values())):
+    if not _valid_added(added, pending):
         return None
     if budget and result.get("result") is None and not _valid_charges(None, groups, cached, added, budget):
         return None
     if "decode_error" in result:
-        raw = result["decode_error"]
-        if (len(added) == len(pending) or type(raw) is not list
-                or not all(type(b) is int and 0 <= b <= 255 for b in raw)):
+        if len(added) == len(pending):
             return None
-        try:
-            bytes(raw).decode("utf-8")
-        except UnicodeDecodeError as error:
-            blobs.update(added)
-            raise error
-        return None
+        return _decode_error(result["decode_error"], blobs, added)
     status = result["result"]
     if len(groups) > 1 and status is None and len(added) == len(pending):
         return None  # A partial result must leave at least one pending read.
