@@ -531,6 +531,49 @@ def _paint_templates(nodes):
     return ["paint-templates", *shared]
 
 
+def _referenced_style_text(value):
+    """Preserve preorder and reference field order, including unsuccessful samples."""
+    if type(value) is not dict or set(value) != {"file_styles", "documents"}:
+        return None
+    documents = value["documents"]
+    if type(documents) is not dict or len(documents) > 32000:
+        return None
+    fields = ("styles", "fills", "strokes", "background", "backgroundColor", "effects", "style")
+    remaining = 32000
+    sources = []
+    for root in documents.values():
+        pending = [(root, 0)]
+        while pending:
+            node, depth = pending.pop()
+            remaining -= 1
+            if remaining < 0 or depth > 128:
+                return None
+            if type(node) is not dict:
+                if isinstance(node, dict):
+                    return None
+                continue
+            children = node.get("children")
+            if children is not None:
+                if type(children) is not list or len(children) + len(pending) > remaining:
+                    return None
+                pending.extend((child, depth + 1) for child in reversed(children))
+            refs = node.get("styles")
+            if isinstance(refs, dict):
+                if type(refs) is not dict:
+                    return None
+                if refs:
+                    sources.append({key: node[key] for key in fields if key in node})
+    packet = {"file_styles": value["file_styles"], "styleSources": sources}
+    text = _summary_text(packet)
+    if text is not None:
+        return text
+    shared = _paint_templates(sources)
+    if shared is None:
+        return None
+    packet["styleSources"] = shared
+    return _summary_text(packet)
+
+
 def _paint_text(value, section=None):
     with_labels = section in (None, "solid-colors")
     if with_labels and (type(value) is not dict or set(value) != {"nodes", "variables"}):
@@ -654,6 +697,8 @@ def request(operation, value, source_file):
             text = _inventory_text(value)
         if text is None and operation == "figma-component-catalog":
             text = _catalog_text(value)
+        if text is None and operation == "figma-referenced-styles":
+            text = _referenced_style_text(value)
         if text is None and operation == "figma-paint-candidates":
             text = _paint_text(value)
         if text is None and operation == "figma-bundle-projection":
