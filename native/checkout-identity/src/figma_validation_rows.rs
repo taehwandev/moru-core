@@ -50,15 +50,26 @@ fn restore(text: &str) -> Option<Value> {
         let [Value::Number(Number::Integer(bits)), values @ ..] = cells.as_slice() else {
             return None;
         };
-        let mask = bits.parse::<usize>().ok()?;
-        if mask >> FIELDS.len() != 0 || mask.count_ones() as usize != values.len() {
+        let bits = bits.parse::<usize>().ok()?;
+        let compact = bits & (1 << FIELDS.len()) != 0;
+        let mask = bits & !(1 << FIELDS.len());
+        if mask >> FIELDS.len() != 0
+            || mask.count_ones() as usize != values.len()
+            || (compact && mask & (1 << 6) == 0)
+        {
             return None;
         }
         let mut node = Object::new();
         let mut values = values.iter();
         for (index, key) in FIELDS.iter().enumerate() {
             if mask & (1 << index) != 0 {
-                node.insert((*key).into(), values.next()?.clone());
+                let value = values.next()?;
+                let value = if compact && *key == "renderedPaints" {
+                    paint_stack(value, &mut remaining)?
+                } else {
+                    value.clone()
+                };
+                node.insert((*key).into(), value);
             }
         }
         nodes.push(Value::Object(node));
@@ -78,6 +89,36 @@ fn restore(text: &str) -> Option<Value> {
         _ => return None,
     }
     Some(Value::Object(summary))
+}
+
+fn paint_stack(value: &Value, remaining: &mut usize) -> Option<Value> {
+    let groups = value.as_object()?;
+    *remaining = remaining.checked_sub(groups.len())?;
+    let mut stack = Object::new();
+    for (field, cells) in groups.iter() {
+        if matches!(cells, Value::Null) {
+            stack.insert(field.clone(), Value::Null);
+            continue;
+        }
+        let cells = cells.as_array()?;
+        *remaining = remaining.checked_sub(cells.len())?;
+        let mut paints = Vec::with_capacity(cells.len());
+        for cell in cells {
+            if matches!(cell, Value::Null) {
+                paints.push(Value::Null);
+                continue;
+            }
+            let [kind, hex] = cell.as_array()?.as_slice() else {
+                return None;
+            };
+            let mut paint = Object::new();
+            paint.insert("type".into(), kind.clone());
+            paint.insert("hex".into(), hex.clone());
+            paints.push(Value::Object(paint));
+        }
+        stack.insert(field.clone(), Value::Array(paints));
+    }
+    Some(Value::Object(stack))
 }
 
 fn inventory_row(key: &str, cell: &Value) -> Option<Object> {
@@ -219,6 +260,39 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn nested_paints_preserve_malformed_positions_and_order() {
+        let expected = PythonJson::parse(
+            r#"{"layoutNodes":[{"renderedPaints":{
+            "z":[false,{"type":"","hex":0},{"type":"GRADIENT","stops":[1]}],
+            "a":{},"fills":[],"strokes":[{"hex":"bad"}]}}]}"#,
+        )
+        .unwrap();
+        let actual = restore(
+            r#"[{},[[4160,{"z":[null,["",0],["GRADIENT",null]],
+            "a":null,"fills":[],"strokes":[[null,"bad"]]}]]]"#,
+        )
+        .unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+        for row in [
+            json!([4097, "id"]),
+            json!([4160, []]),
+            json!([4160,{"x":[[]]}]),
+            json!([4160,{"x":false}]),
+            json!([4160,{"x":[[1,2,3]]}]),
+        ] {
+            assert!(restore(&json!([{}, [row]]).to_string()).is_none());
+        }
+        assert!(restore(r#"[{},[[4160,{"x":[null]}]],{"effects":31996}]"#).is_none());
+    }
 
     #[test]
     fn strict_errors_and_coverage_keep_all_layout_observations() {

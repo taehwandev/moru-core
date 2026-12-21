@@ -190,7 +190,48 @@ def _validation_sections(rest, rows, remaining):
                 source = item.get("fromNodeId")
                 column.append([] if isinstance(source, (dict, list)) else source)
         sections[key] = column
-    return _summary_text([rest, rows, sections]) if sections else None
+    if sections:
+        text = _summary_text([rest, rows, sections])
+        if text is not None:
+            return text
+    return _validation_paints(rest, rows, sections, remaining)
+
+
+def _validation_paints(rest, rows, sections, remaining):
+    """Keep paint field order, row positions and every diagnostic operand."""
+    changed = False
+    paint_bit = 1 << 6
+    for row in rows:
+        if not row or not row[0] & paint_bit:
+            continue
+        slot = 1 + bin(row[0] & (paint_bit - 1)).count("1")
+        stack = row[slot]
+        if type(stack) is not dict:
+            continue
+        remaining -= len(stack)
+        if remaining < 0:
+            return None
+        groups = {}
+        for field, paints in stack.items():
+            if not isinstance(paints, list):
+                groups[field] = None
+                continue
+            if type(paints) is not list or len(paints) > remaining:
+                return None
+            remaining -= len(paints)
+            cells = []
+            for paint in paints:
+                if isinstance(paint, dict) and type(paint) is not dict:
+                    return None
+                cells.append([paint.get("type"), paint.get("hex")] if type(paint) is dict else None)
+            groups[field] = cells
+        # Unknown high bit makes legacy validators decline the whole packet.
+        row[0] |= 1 << 12
+        row[slot] = groups
+        changed = True
+    if not changed:
+        return None
+    return _summary_text([rest, rows, sections] if sections else [rest, rows])
 
 
 def _blocked_text(value):

@@ -23,6 +23,56 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_nested_paints_keep_field_order_and_diagnostics_in_both_callers(self):
+        large = "unused" * 180000
+        stack = {"z": [None, {"type": "", "hex": 0}, {"type": "GRADIENT", "stops": [large]}],
+                 "a": {"unexpected": large}, "fills": [], "strokes": [{"hex": "bad"}]}
+        data = {"layoutNodes": [{"id": "1", "type": None, "renderedPaints": stack,
+                                "strokeWeight": -1}, {"renderedPaints": False}],
+                "textRuns": [{"text": large}]}
+        expected = schema._validate_summary_reference(data)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+        self.assertEqual(coverage["layoutNodes"]["withRenderedPaints"], 1)
+
+        def reply(command, **kwargs):
+            text = json.loads(kwargs["input"])["layout_text"]
+            self.assertNotIn("unused", text)
+            rest, rows, sections = json.loads(text)
+            self.assertEqual(sections, {"textRuns": 1})
+            self.assertEqual(rows[0][0], 4096 + 1 + 2 + 64 + 128)
+            self.assertEqual(rows[1], [64, False])
+            paints = rows[0][3]
+            self.assertEqual(list(paints), list(stack))
+            restored = {key: None if group is None else [
+                None if cell is None else dict(zip(("type", "hex"), cell)) for cell in group
+            ] for key, group in paints.items()}
+            rest.update(layoutNodes=[dict(data["layoutNodes"][0], renderedPaints=restored),
+                                     data["layoutNodes"][1]], textRuns=[None])
+            self.assertEqual(schema._validate_summary_reference(rest), expected)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(rest), coverage)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            stack["z"][1]["hex"] = large
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 2)
+        self.assertIs(data["layoutNodes"][0]["renderedPaints"], stack)
+
+    def test_paint_rows_charge_the_shared_section_budget(self):
+        data = {"layoutNodes": [{"renderedPaints": {"fills": [
+            {"extra": "x" * 1048576}, {}]}}], "textRuns": [None] * 31995}
+        self.assertIsNone(_validation_payload(data))
+
     def test_color_errors_nested_stops_and_variable_counts_share_one_packet(self):
         large = "extra" * 220000
         data = {
