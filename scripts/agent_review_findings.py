@@ -180,7 +180,8 @@ def _bound_finding(entry, raw, snapshots, observations, claim_bytes, compact):
             and type(entry.get("line")) is int and type(entry.get("claim")) is str)
 
 
-def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, source_snapshots, compact, observations):
+def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, source_snapshots, compact, observations,
+                               packet_paths):
     if (
         not NativeProbe.available()
         or type(claim_bytes) is not int or claim_bytes < 0
@@ -188,19 +189,23 @@ def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, sourc
         or len(raw_findings) > 256
     ):
         return None
-    reply = NativeProbe.request("--completion-probe", "review-findings-normalize", {
+    payload = {
         "raw_findings": list(raw_findings),
         "claim_bytes": claim_bytes,
         "max_findings": max_findings,
         "compact": bool(compact),
         "source_snapshots": dict(source_snapshots or {}),
         "observations": dict(observations or {}),
-    })
+    }
+    if packet_paths is not None:
+        payload["packet_changed_paths"] = sorted(path for path in payload["source_snapshots"] if path in packet_paths)
+    reply = NativeProbe.request("--completion-probe", "review-findings-normalize", payload)
     if type(reply) is not dict:
         return None
     if reply == {"error": "duplicate finding identity"}:
         raise ValueError("duplicate finding identity")
-    if set(reply) != {"findings"} or type(reply["findings"]) is not list:
+    bundled = packet_paths is not None and set(reply) == {"findings", "summary"}
+    if (not bundled and set(reply) != {"findings"}) or type(reply["findings"]) is not list:
         return None
     items = reply["findings"]
     expected_len = min(len(raw_findings), max_findings)
@@ -217,17 +222,24 @@ def _native_normalize_findings(raw_findings, *, claim_bytes, max_findings, sourc
         ):
             return None
         seen.add(entry["id"])
-    return items
+    return items, reply.get("summary")
 
 
 def normalize_findings(raw_findings, *, claim_bytes=240, max_findings=MAX_FINDINGS,
                        source_snapshots=None, compact=False, observations=None):
     """Normalize claims; only the caller's separately observed facts can close them."""
+    items, _ = _normalize_batch(raw_findings, claim_bytes=claim_bytes, max_findings=max_findings,
+                                source_snapshots=source_snapshots, compact=compact, observations=observations)
+    return items
+
+
+def _normalize_batch(raw_findings, *, claim_bytes, max_findings, source_snapshots,
+                     compact=False, observations=None, packet_paths=None):
     if not isinstance(raw_findings, (list, tuple)):
-        return []
+        return [], None
     native = _native_normalize_findings(
         raw_findings, claim_bytes=claim_bytes, max_findings=max_findings,
-        source_snapshots=source_snapshots, compact=compact, observations=observations,
+        source_snapshots=source_snapshots, compact=compact, observations=observations, packet_paths=packet_paths,
     )
     if native is not None:
         return native
@@ -239,7 +251,7 @@ def normalize_findings(raw_findings, *, claim_bytes=240, max_findings=MAX_FINDIN
             raise ValueError('duplicate finding identity')
         seen.add(entry['id'])
         result.append(entry)
-    return result
+    return result, None
 
 
 def _native_build_re_review_summary(findings, *, provenance, changed_repo_paths):
@@ -380,12 +392,17 @@ def _observed_packet(first, observations, changed_repo_paths):
             entry["resolution_evidence"] = {key: after[key] for key in
                 ("id", "kind", "tests_run", "inputs_sha256") if key in after}
         findings.append(entry)
-    expected = _local_summary(findings, "registered_observations_and_caller_claims", changed_repo_paths)
     summary = reply["summary"]
-    if (summary != expected or type(summary["total"]) is not int
-            or any(type(n) is not int for n in summary["counts"].values())):
-        return None
-    return findings, summary
+    if _matches_packet_summary(summary, findings, changed_repo_paths):
+        return findings, summary
+    return None
+
+
+def _matches_packet_summary(summary, findings, changed_repo_paths):
+    return (type(summary) is dict and type(summary.get("total")) is int
+            and type(summary.get("counts")) is dict
+            and all(type(n) is int for n in summary["counts"].values())
+            and summary == _local_summary(findings, "registered_observations_and_caller_claims", changed_repo_paths))
 
 
 def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_findings=50,
@@ -398,8 +415,9 @@ def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_f
         file = item.get('file') if isinstance(item, Mapping) else ''
         if isinstance(file, str) and file and file not in snapshots:
             snapshots[file] = read_source(file)
-    first = normalize_findings(raw, claim_bytes=claim_bytes, max_findings=max_findings,
-                               source_snapshots=snapshots)
+    packet_paths = (changed_repo_paths or ()) if len(raw) <= MAX_FINDINGS else None
+    first, summary = _normalize_batch(raw, claim_bytes=claim_bytes, max_findings=max_findings,
+                                      source_snapshots=snapshots, packet_paths=packet_paths)
     reader, observations = ExecutionReceipts(project), {}
     for entry in first:
         if entry['claimed_state'] not in _CLOSED:
@@ -411,6 +429,8 @@ def collect_packet_findings(project, raw, read_source, *, claim_bytes=300, max_f
             observation['before_fail'] = _observe(reader, Path(project), entry, verification['before_fail'], before=True)
         observations[entry['id']] = observation
     if not observations:
+        if _matches_packet_summary(summary, first, changed_repo_paths):
+            return first, summary
         return first, _project_packet_context(first, changed_repo_paths)
     packet = _observed_packet(first, observations, changed_repo_paths)
     if packet is not None:

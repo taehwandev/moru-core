@@ -92,6 +92,50 @@ class ReviewFindingsTests(unittest.TestCase):
 
 
 class PacketProjectionTests(unittest.TestCase):
+    def test_open_packet_batches_grouping_without_sending_unrelated_paths(self):
+        from unittest.mock import patch
+        import agent_review_findings as subject
+
+        raw = [{"id": "F1", "file": "app.py"}, {"id": "F2", "file": "app.py"},
+               {"id": "F3", "file": "gone.py"}]
+        args = (".", raw, lambda path: SNAPSHOTS.get(path, {"status": "deleted"}))
+        kwargs = {"changed_repo_paths": {"app.py", "unrelated.py"}}
+        with patch.object(subject.NativeProbe, "available", return_value=False), patch.object(
+                subject.NativeProbe, "request", return_value=None):
+            expected = subject.collect_packet_findings(*args, **kwargs)
+        entries, summary = expected
+        self.assertEqual(summary["changed_paths"], ["app.py", "gone.py"])
+        self.assertEqual(summary["stale_ids"], ["F3"])
+        for candidate in (summary, None, dict(summary, changed_paths=["gone.py"]),
+                          dict(summary, counts=dict(summary["counts"], stale=True)),
+                          dict(summary, unresolved_ids=["F1"])):
+            reply = {"findings": entries, "summary": candidate}
+            with (patch.object(subject.NativeProbe, "available", return_value=True),
+                  patch.object(subject.NativeProbe, "request", return_value=reply) as probe,
+                  patch.object(subject, "_normalize", side_effect=AssertionError),
+                  patch.object(subject, "_project_packet_context", return_value=summary) as fallback):
+                self.assertEqual(subject.collect_packet_findings(*args, **kwargs), expected)
+            self.assertEqual(fallback.call_count, int(candidate is not summary))
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(probe.call_args.args[2]["packet_changed_paths"], ["app.py"])
+
+    def test_premature_summary_cannot_skip_receipt_observation(self):
+        from unittest.mock import patch
+        import agent_review_findings as subject
+
+        raw = [{"id": "F", "file": "app.py", "state": "fixed"}]
+        with patch.object(subject.NativeProbe, "available", return_value=False):
+            first = subject.normalize_findings(raw, source_snapshots=SNAPSHOTS)
+        summary = subject._local_summary(first, "registered_observations_and_caller_claims", set())
+        reply = {"findings": first, "summary": summary}
+        with (patch.object(subject.NativeProbe, "available", return_value=True),
+              patch.object(subject.NativeProbe, "request", side_effect=[reply, None, None, None, None]),
+              patch.object(subject, "_observe", return_value={"ok": True, "successful": True}) as observe):
+            items, result = subject.collect_packet_findings(".", raw, SNAPSHOTS.get)
+        self.assertEqual(observe.call_count, 1)
+        self.assertEqual(items[0]["state"], "resolved")
+        self.assertEqual(result["counts"]["resolved"], 1)
+
     def test_unobserved_packet_rejects_missing_fields_and_false_closure(self):
         from unittest.mock import patch
         from agent_review_findings import NativeProbe, collect_packet_findings

@@ -254,12 +254,16 @@ fn observed_packet(payload: &Value) -> Option<Value> {
         decisions.push(json!([state, reason]));
         entry.insert("state".into(), json!(state));
     }
-    let summary = FindingResolution::build_summary(&json!({
+    let summary = packet_summary(&findings, payload.get("changed_repo_paths")?)?;
+    Some(json!({"decisions": decisions, "summary": summary}))
+}
+
+fn packet_summary(findings: &[Value], changed_repo_paths: &Value) -> Option<Value> {
+    FindingResolution::build_summary(&json!({
         "findings": findings,
         "provenance": "registered_observations_and_caller_claims",
-        "changed_repo_paths": payload.get("changed_repo_paths")?,
-    }))?;
-    Some(json!({"decisions": decisions, "summary": summary}))
+        "changed_repo_paths": changed_repo_paths,
+    }))
 }
 
 fn normalize_batch(payload: &Value) -> Option<Value> {
@@ -267,7 +271,8 @@ fn normalize_batch(payload: &Value) -> Option<Value> {
         return observed_packet(payload);
     }
     let map = payload.as_object()?;
-    if map.len() != 6 {
+    let packet_paths = map.get("packet_changed_paths");
+    if map.len() != 6 + usize::from(packet_paths.is_some()) {
         return None;
     }
     let raw = map.get("raw_findings")?.as_array()?;
@@ -276,6 +281,16 @@ fn normalize_batch(payload: &Value) -> Option<Value> {
     let compact = map.get("compact")?.as_bool()?;
     let snapshots = map.get("source_snapshots")?.as_object()?;
     let observations = map.get("observations")?.as_object()?;
+    if let Some(paths) = packet_paths {
+        if compact || !observations.is_empty() || paths.as_array()?.len() > snapshots.len() {
+            return None;
+        }
+        for path in paths.as_array()? {
+            if !snapshots.contains_key(path.as_str()?) {
+                return None;
+            }
+        }
+    }
     if max_findings > MAX_FINDINGS_LIMIT || raw.len() > MAX_FINDINGS_LIMIT {
         return None;
     }
@@ -301,12 +316,42 @@ fn normalize_batch(payload: &Value) -> Option<Value> {
         }
         out.push(Value::Object(entry));
     }
+    if let Some(paths) = packet_paths {
+        // With no observations a closure claim awaits the receipt pass.
+        if !out.iter().any(|row| row.get("reopen_reason").is_some()) {
+            let summary = packet_summary(&out, paths)?;
+            return Some(json!({"findings": out, "summary": summary}));
+        }
+    }
     Some(json!({"findings": out}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_summary_uses_only_admitted_paths_and_defers_receipts() {
+        let mut payload = json!({
+            "raw_findings": [
+                {"id":"one","file":"a"}, {"id":"two","file":"a"},
+                {"id":"three","file":"gone"}
+            ],
+            "source_snapshots":{"a":{"sha256":"a".repeat(64)}, "gone":{"status":"deleted"}},
+            "claim_bytes":300, "max_findings":50, "compact":false, "observations":{},
+            "packet_changed_paths":["a"]
+        });
+        let result = normalize_batch(&payload).unwrap();
+        assert_eq!(result["summary"]["changed_paths"], json!(["a", "gone"]));
+        assert_eq!(result["summary"]["stale_ids"], json!(["three"]));
+        assert_eq!(result["summary"]["counts"]["open"], 2);
+        payload["raw_findings"][0]["state"] = json!("fixed");
+        let result = normalize_batch(&payload).unwrap();
+        assert!(result.get("summary").is_none());
+        assert_eq!(result["findings"][0]["state"], "reopened");
+        payload["packet_changed_paths"] = json!(["unrelated"]);
+        assert!(normalize_batch(&payload).is_none());
+    }
 
     #[test]
     fn normalizes_and_enforces_observed_closure_and_duplicates() {
