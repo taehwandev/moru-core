@@ -110,6 +110,8 @@ def retire_published_checkout(root, project, branch, proof, tracking, refresh):
     except (OSError, ValueError):
         if archive and project.is_dir():
             for entry in archive.iterdir():
+                if entry.name == "retired-checkout.json":
+                    continue
                 restored = project / (".vibeguard" if entry.name == ".vibeguard" else f".moru/{entry.name}")
                 if not restored.exists() and not restored.is_symlink():
                     entry.rename(restored)

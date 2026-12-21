@@ -143,3 +143,10 @@ if __name__ == '__main__':
         print(work)
     else:
         print(json.dumps(reclaim(args.project, args.minimum_age, dry_run=args.dry_run)))
+        if not args.dry_run:
+            # The HQ tick reads the worktree rows above; archive retirement adds no output.
+            try:
+                from agent_retire_archives import retire_archives
+                retire_archives(args.project)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                pass

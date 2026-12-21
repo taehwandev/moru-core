@@ -372,6 +372,7 @@ class MergedCleanupWithoutRunTests(_Repository):
         _git(self.task, "commit", "-qam", "unique")
         branch = "retire/topic"
         _git(self.main, "branch", branch, "owner/fix/task")
+        _git(self.task, "reset", "-q", "--hard", "HEAD~1")
         worker_id = "00000000-0000-0000-0000-000000000001"
         parent_id = "00000000-0000-0000-0000-000000000002"
         session = {"runtime": "codex", "session_id": worker_id}
@@ -517,10 +518,12 @@ class MergedCleanupWithoutRunTests(_Repository):
 
     def test_cross_repository_branch_discard_requires_bound_target_cleanup(self) -> None:
         branch = "rescue/unique"
-        (self.task / "module.py").write_text("value = 2\n")
-        _git(self.task, "commit", "-qam", "unique")
-        for name in (branch, branch + "-extra"):
+        for value, name in enumerate((branch, branch + "-extra"), start=2):
+            # Each branch holds work no surviving branch carries.
+            (self.task / "module.py").write_text(f"value = {value}\n")
+            _git(self.task, "commit", "-qam", name)
             _git(self.main, "branch", name, "owner/fix/task")
+            _git(self.task, "reset", "-q", "--hard", "HEAD~1")
         other = self.base / "other"
         _git(self.base, "clone", "-q", str(self.main), str(other))
         _git(other, "branch", branch, "origin/" + branch)
@@ -583,6 +586,7 @@ class MergedCleanupWithoutRunTests(_Repository):
     def test_forced_branch_delete_requires_exact_discard_for_unique_work(self) -> None:
         _git(self.task, "commit", "--allow-empty", "-qm", "unique")
         _git(self.main, "branch", "unique", "owner/fix/task")
+        _git(self.task, "reset", "-q", "--hard", "HEAD~1")
         self.assertEqual("deny", self.decision("git branch -D unique")[0])
 
 

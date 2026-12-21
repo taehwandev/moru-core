@@ -1575,7 +1575,8 @@ def _is_cleanup_script_invocation(tokens: list[str], cwd: Path | None) -> bool:
     if not script.is_absolute():
         script = (cwd or Path.cwd()) / script
     name = script.name
-    return name in {"agent_retire_delivery.py", "agent_exhaustive_record.py"} and _is_trusted_moru_script(script, name)
+    return name in {"agent_retire_delivery.py", "agent_retire_archives.py",
+                    "agent_exhaustive_record.py"} and _is_trusted_moru_script(script, name)
 
 
 def _is_installer_without_writes(tokens: list[str]) -> bool:

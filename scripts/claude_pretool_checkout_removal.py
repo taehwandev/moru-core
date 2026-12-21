@@ -41,11 +41,12 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
 
     here = cwd
     run_cwd = cwd if run_cwd is None else run_cwd
+    doomed = _deleted_branches(tokens)
     for segment in _segments(tokens):
         if segment[0] == "cd" and len(segment) == 2:
             here = _absolute(segment[1], here)
             continue
-        if reason := _branch_discard_denial(segment, here, session, run_cwd):
+        if reason := _branch_discard_denial(segment, here, session, run_cwd, doomed):
             return reason
         for target in _removed_paths(segment, here):
             for checkout in _checkouts_at(target):
@@ -75,7 +76,28 @@ def checkout_removal_denial(tokens: list[str], cwd: Path, *, session: dict | Non
     return ""
 
 
-def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None, run_cwd: Path) -> str:
+def _deleted_branches(tokens: list[str]) -> frozenset[str]:
+    """Branches this command deletes anywhere; none of them may carry another."""
+    names: set[str] = set()
+    for segment in _segments(tokens):
+        if Path(segment[0]).name != "git":
+            continue
+        subcommand, arguments = git_subcommand(segment)
+        words = _operands(arguments)
+        flags = {arg for arg in arguments if arg.startswith("-")}
+        if subcommand == "branch" and ("--delete" in flags or any(
+                not f.startswith("--") and set(f[1:]) & {"d", "D"} for f in flags)):
+            names.update(words)
+        elif subcommand == "push":
+            deleting = bool(flags & {"--delete", "-d"})
+            names.update(w.lstrip(":") for w in words[1:] if deleting or w.startswith(":"))
+        elif subcommand == "update-ref" and "-d" in flags:
+            names.update(words[:1])
+    return frozenset(name.removeprefix("refs/heads/") for name in names)
+
+
+def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None, run_cwd: Path,
+                           doomed: frozenset[str] = frozenset()) -> str:
     if Path(segment[0]).name != "git":
         return ""
     subcommand, arguments = git_subcommand(segment)
@@ -104,7 +126,7 @@ def _branch_discard_denial(segment: list[str], cwd: Path, session: dict | None, 
 
         if tip and (not base or not retirement_allowed(
                 main, tip, base, branch=branch, session=session, run_cwd=run_cwd,
-                branch_delete=True)):
+                branch_delete=True, excluded=doomed)):
             return f"Branch {branch} has unmerged work and no current named destructive approval."
     return ""
 

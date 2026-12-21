@@ -89,6 +89,15 @@ It moves recognized, ignored Moru run records to
 archive or unexpected ignored files keep the checkout. Recognized regenerable
 build and tool output can be removed by Git with the checkout.
 
+## Cleanup Archives
+
+Run `python3 <MORU_ROOT>/scripts/agent_retire_archives.py <project>` (add
+`--dry-run` to classify) instead of `rm`. It removes
+`.moru/cleanup-archives/*` and `.moru/recovery-*` items older than a day only
+when their checkout commit or every file is on the origin default branch.
+`--discard <name>` needs the same owner message evidence as a named discard.
+Deletion receipts and unproven items stay. HQ closeout and ticks run it.
+
 ## Inspect First
 
 1. Repo-local policy for integration and protected branches. Resolve the work
@@ -156,7 +165,13 @@ Use the cheapest authoritative evidence and stop once it decides the branch:
    integration evidence immediately before deletion. Try `git branch -d` first.
    Use `git branch -D` only with explicit authority and verified integration
    evidence for that exact tip.
-4. When the user requests investigation of locally integrated work without a PR,
+4. A task branch that is not in the default branch is also integrated when a
+   surviving local branch, or a live remote branch, holds all of its commits
+   (`git cherry`, no merge commits) and the same final content on every path it
+   changed. The carrier cannot be deleted by the same command. Protected,
+   release, active, dirty and locked rules still apply. Delete with
+   `git branch -D` in its own command; the gate verifies this evidence.
+5. When the user requests investigation of locally integrated work without a PR,
    inspect all branch-only commits with patch equivalence and compare candidate
    integration commits and paths when patches differ. Treat matches as evidence
    (distinguishing identical patches, reviewed changes, and unresolved diffs)

@@ -643,10 +643,12 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
         from agent_checkout_retirement import inspect_checkout, record_removal_attempt
     except ImportError:
         return False
-    from agent_checkout_judgment import default_integration_ref, integration_evidence, local_release_is_integrated
+    from agent_checkout_judgment import (default_integration_ref, integration_evidence,
+                                         local_release_is_integrated, retirement_evidence)
     ref = default_integration_ref(root)
     release = branch.startswith("release/")
-    if (not integration_evidence(root, base, ref)
+    found = retirement_evidence(root, base, ref, branch)
+    if (not found
             or (release and not local_release_is_integrated(root, branch, base))
             or _git(work, "rev-parse", "HEAD").decode().strip() != base
             or checkout_removal_hazard(work, count_changes=False)):
@@ -664,11 +666,12 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
     if checkout_removal_hazard(work, count_changes=False):
         return False
     archive_checkout_evidence(root, work, _git)
-    record_removal_attempt(root, work, "HQ landed checkout", _git)
+    reason = "HQ carried checkout" if found.startswith("carried by ") else "HQ landed checkout"
+    record_removal_attempt(root, work, reason, _git)
     _git(root, "worktree", "remove", str(work))
     ref = default_integration_ref(root)
     branch_ref = "refs/heads/" + branch
-    evidence = integration_evidence(root, base, ref)
+    evidence = retirement_evidence(root, base, ref, branch)
     if (not evidence or _git(root, "rev-parse", "--verify", branch_ref).decode().strip() != base
             or (release and not local_release_is_integrated(root, branch, base))):
         return False
@@ -688,6 +691,15 @@ def _retire_landed_checkout(root: Path, work: Path, branch: str, base: str, patc
             raise
         _git(root, *delete)
     return inspect_checkout(root, work, branch, _git) == "absent"
+
+
+def _sweep_archives(root: Path) -> None:
+    """Closing a request also retires aged, verified cleanup archives; a refusal keeps them."""
+    try:
+        from agent_retire_archives import retire_archives
+        retire_archives(root)
+    except (OSError, RuntimeError, ValueError, ImportError, subprocess.SubprocessError):
+        pass
 
 
 def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, Any]:
@@ -739,6 +751,7 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
             # Transfer succeeded. A cleanup refusal must never prompt a second apply.
             removed = False
+        _sweep_archives(target_root)
     return {"runId": run_id, "landed": bool(patch.strip()), "files": files, "worktreeRemoved": removed}
 
 
@@ -933,11 +946,11 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
                     attempts[attempt_id] = attempt["state"]
             settle_checkout_runs(work_dir, attempts)
         head = _git(work_dir, "rev-parse", "HEAD").decode().strip()
-        from agent_checkout_judgment import default_integration_ref, integration_evidence, local_release_is_integrated
+        from agent_checkout_judgment import default_integration_ref, local_release_is_integrated, retirement_evidence
         release = branch.startswith("release/")
         if release and not local_release_is_integrated(target_root, branch, head):
             return kept("release branch is remote-backed or lacks verified integration")
-        if not integration_evidence(target_root, head, default_integration_ref(target_root)):
+        if not retirement_evidence(target_root, head, default_integration_ref(target_root), branch):
             return kept(UNMERGED_CHECKOUT)
         from agent_repository_checkouts import checkout_removal_hazard
         reason = checkout_removal_hazard(work_dir, count_changes=False)
@@ -953,6 +966,7 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         if inspect_only:
             return kept(reason or "retirement deferred")
         removed = _retire_landed_checkout(target_root, work_dir, branch, head, b"")
+        _sweep_archives(target_root)
         return {"runId": run_id, "worktreeRemoved": removed, **({} if removed else {"kept": "dirty, locked or holds unmerged work"})}
     except (OSError, RuntimeError, ValueError, ImportError, subprocess.TimeoutExpired) as error:
         return kept("checkout verification failed (" + type(error).__name__ + ")")

@@ -5,6 +5,7 @@ lifecycle and Git mutation; callers/tests: HQ retirement and delivery cleanup;
 verification: real linked checkout removal and archive failure controls.
 """
 
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -19,6 +20,8 @@ _RUNTIME_ENTRIES = frozenset({
 })
 _TOOL_CACHES = {".pytest_cache", "__pycache__", ".vibeguard", ".ruff_cache", ".mypy_cache"}
 _BUILD_DIRS = {"macos/.build", "macos/Generated"}
+# Which commit the archived records belong to; read by agent_retire_archives.
+PROVENANCE = "retired-checkout.json"
 
 
 def checkout_leftovers(work, git):
@@ -76,6 +79,9 @@ def archive_checkout_evidence(root, work, git, *, keep_audit=False):
     archive = Path(tempfile.mkdtemp(prefix=f"{work.name}-", dir=parent))
     moved = []
     try:
+        tip = os.fsdecode(git(work, "rev-parse", "HEAD")).strip()
+        (archive / PROVENANCE).write_text(json.dumps({"source": work.name, "tip": tip}),
+                                          encoding="utf-8")
         for entry in entries:
             entry.rename(archive / entry.name)
             moved.append(entry)

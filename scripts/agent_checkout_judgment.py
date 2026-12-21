@@ -77,6 +77,70 @@ def integration_evidence(root: Path, tip: str, base: str | None) -> str | None:
     return None
 
 
+def carried_evidence(root: Path, tip: str, branch: str,
+                     excluded: frozenset[str] = frozenset()) -> str | None:
+    """Name a surviving branch that holds every patch and final path content of a tip.
+
+    `excluded` names branches deleted by the same cleanup; they cannot carry it.
+    A remote branch counts only while the server still reports the tracked commit.
+    """
+    head = _read_git(root, 'rev-parse', '--verify', tip + '^{commit}')
+    refs = _read_git(root, 'for-each-ref', '--format=%(refname)%09%(objectname)%09%(symref)',
+                     'refs/heads/', 'refs/remotes/')
+    remotes = _read_git(root, 'remote')
+    if not head or not branch or refs is None or remotes is None:
+        return None
+    # A local integration branch ahead of its publication is not a carrier;
+    # the published default is judged by `integration_evidence` alone.
+    gone = excluded | {branch, 'main', 'master', 'trunk'}
+    for row in refs.splitlines():
+        ref, oid, symref = (row.split('\t') + [''])[:3]
+        remote = ''
+        if ref.startswith('refs/heads/'):
+            name = ref.removeprefix('refs/heads/')
+        else:
+            remote = next((r for r in remotes.splitlines()
+                           if ref.startswith(f'refs/remotes/{r}/')), '')
+            name = ref.removeprefix(f'refs/remotes/{remote}/')
+            if not remote:
+                continue
+        if symref or name in gone or not _carries(root, oid, head):
+            continue
+        if remote:
+            live = _read_git(root, 'ls-remote', '--', remote, 'refs/heads/' + name)
+            if live != f'{oid}\trefs/heads/{name}':
+                continue
+        return 'carried by ' + ref
+    return None
+
+
+def _carries(root: Path, carrier: str, head: str) -> bool:
+    """Require patch equivalence on a merge-free range and equal content on changed paths."""
+    if is_ancestor(root, head, carrier):
+        return True
+    patches = _read_git(root, 'cherry', carrier, head)
+    if (_read_git(root, 'rev-list', '--merges', f'{carrier}..{head}') != ''
+            or not patches or not all(line.startswith('- ') for line in patches.splitlines())):
+        return False
+    fork = _read_git(root, 'merge-base', carrier, head)
+    changed = _read_git(root, 'diff', '--name-only', '-z', '--no-renames',
+                        '--ignore-submodules=none', fork, head, '--') if fork else None
+    paths = [path for path in (changed or '').split('\0') if path]
+    return bool(paths) and _read_git(
+        root, '--literal-pathspecs', 'diff', '--name-only', '-z', '--no-ext-diff',
+        '--no-textconv', '--ignore-submodules=none', carrier, head, '--', *paths) == ''
+
+
+def retirement_evidence(root: Path, tip: str, base: str | None, branch: str,
+                        excluded: frozenset[str] = frozenset()) -> str | None:
+    """Default-branch integration, or a surviving branch that carries a task branch."""
+    if evidence := integration_evidence(root, tip, base):
+        return evidence
+    if not base or branch.startswith('release/') or protected_branch(root, branch, base):
+        return None
+    return carried_evidence(root, tip, branch, excluded)
+
+
 def protected_branch(root: Path, branch: str, base: str | None) -> bool:
     """Keep the integration branch and project-declared long-lived refs."""
     from claude_worktree_gate import worktree_policy
@@ -115,13 +179,14 @@ def local_release_is_integrated(root: Path, branch: str, tip: str) -> bool:
 
 def retirement_allowed(root: Path, tip: str, base: str, *, branch: str = '',
                        run_id: str = '', session: dict | None = None,
-                       run_cwd: Path | None = None, branch_delete: bool = False) -> bool:
-    """Require integration evidence or a bound named discard."""
+                       run_cwd: Path | None = None, branch_delete: bool = False,
+                       excluded: frozenset[str] = frozenset()) -> bool:
+    """Require integration or carrier evidence, or a bound named discard."""
     if branch and protected_branch(root, branch, base):
         return False
     if branch.startswith("release/"):
         return local_release_is_integrated(root, branch, tip)
-    if integration_evidence(root, tip, base):
+    if retirement_evidence(root, tip, base, branch, excluded):
         return True
     if (not _read_git(root, 'rev-parse', '--verify', tip + '^{commit}')
             or not _read_git(root, 'rev-parse', '--verify', base + '^{commit}')):
