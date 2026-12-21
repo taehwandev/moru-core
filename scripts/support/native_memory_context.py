@@ -120,12 +120,7 @@ class NativeMemoryContext:
         except (OSError, ValueError, RuntimeError):
             return None, True
         if "widths" in packet:
-            if type(result) is not dict or set(result) != {"candidates"}:
-                return None, True
-            indices = result["candidates"]
-            if type(indices) is list and not indices:
-                return [], True
-            return _indexed_context({"indices": indices}, records, limits), True
+            return _candidate_context(result, records, limits), True
         if sourced:
             return _indexed_context(result, records, limits), True
         if type(result) is dict and set(result) == {"lines"}:
@@ -149,6 +144,27 @@ class NativeMemoryContext:
                 return None, True
             lines.append("- " + payload)
         return lines, True
+
+
+def _candidate_context(result, records, limits):
+    if type(result) is not dict or set(result) not in ({"candidates"}, {"candidates", "parent_indices"}):
+        return None
+    indices = result["candidates"]
+    if type(indices) is list and not indices and "parent_indices" not in result:
+        return []
+    packet = {"indices": indices}
+    if "parent_indices" in result:
+        positions = result["parent_indices"]
+        if type(positions) is not list or any(type(i) is not int or not 0 <= i < len(records)
+                                             for i in positions):
+            return None
+        # Bind to original strings, not the compact ranking identifiers.
+        # The indexed decoder checks exact coverage against selected links.
+        parents = {records[i]["id"]: i for i in positions}
+        if len(parents) != len(positions):
+            return None
+        packet["parents"] = parents
+    return _indexed_context(packet, records, limits)
 
 
 def _plain_ids(records):

@@ -87,15 +87,43 @@ fn compact_context_charges_last_parent_and_preserves_lazy_shorter_fallbacks() {
     let exact = 2 * fixed.len() + prior.chars().count();
     for (budget, expected) in [(exact - 1, vec![0, 2]), (exact, vec![0, 1, 2])] {
         packet["limits"]["chars"] = json!(budget);
+        let parents = if budget == exact { vec![4] } else { vec![] };
         assert_eq!(
             MemoryContext::evaluate(&packet),
-            Some(json!({"candidates":expected}))
+            Some(json!({"candidates":expected, "parent_indices":parents}))
         );
     }
     packet["widths"][1]["sourced"] = json!(false);
     assert_eq!(
         MemoryContext::evaluate(&packet),
+        Some(json!({"candidates":[0,1],"parent_indices":[4]}))
+    );
+    let mut shared = packet.clone();
+    shared["limits"]["chars"] = json!(4096);
+    shared["ranking"]["records"][0]["replaces"] = json!("z");
+    assert_eq!(
+        MemoryContext::evaluate(&shared),
+        Some(json!({"candidates":[0,1],"parent_indices":[4]}))
+    );
+    shared["ranking"]["records"][0]["replaces"] = json!("missing");
+    assert_eq!(
+        MemoryContext::evaluate(&shared),
         Some(json!({"candidates":[0,1]}))
+    );
+    shared["ranking"]["records"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("replaces");
+    shared["ranking"]["records"][3]["id"] = json!("");
+    shared["ranking"]["records"][3]["status"] = json!("retired");
+    assert_eq!(
+        MemoryContext::evaluate(&shared),
+        Some(json!({"candidates":[0,1]}))
+    );
+    shared["limits"]["items"] = json!(0);
+    assert_eq!(
+        MemoryContext::evaluate(&shared),
+        Some(json!({"candidates":[]}))
     );
     for (pointer, bad) in [
         ("/ranking/context", json!("search")),

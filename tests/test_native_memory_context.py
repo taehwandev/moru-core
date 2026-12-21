@@ -25,6 +25,51 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_oversized_parent_positions_avoid_full_python_index_after_selection(self):
+        parent = "한" * 45000
+        rows = [row(parent, body="stale"), row(parent, body="한😀new", status="retired"),
+                row("a", body="retry", replaces=parent), row("b", body="retry", replaces=parent)]
+        rows.extend(row(str(i), scope="other") for i in range(400))
+        self.assertGreater(len(json.dumps(rows)), 1024*1024)
+        with patch.object(source, "MAX_PREVIOUS_CHARS", 4), patch.object(NativeProbe, "available", return_value=True):
+            expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=rows[2:4])
+            self.assertEqual(["한😀n…"]*2, [json.loads(line[2:])["previously"] for line in expected[1:]])
+            for query in ("", "retry"):
+                reply = {"candidates":[2,3], "parent_indices":[1]}
+                with patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                     patch.object(source, "_recall_lines_reference", wraps=source._recall_lines_reference) as render:
+                    self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request=query))
+                    probe.assert_called_once()
+                    ranking = probe.call_args.args[2]["ranking"]["records"]
+                    self.assertNotEqual(parent, ranking[1]["id"])
+                    self.assertEqual(ranking[1]["id"], ranking[3]["replaces"])
+                    render.assert_called_once()
+                    supplied = render.call_args.kwargs["records"]
+                    self.assertEqual(1, len(supplied))
+                    self.assertIs(rows[1], supplied[0])
+                for bad in ([], [True], [1,1], [0,1], [2], [len(rows)], None):
+                    with patch.object(NativeProbe, "request", return_value=dict(reply, parent_indices=bad)) as probe, \
+                         patch.object(source, "_recall_reference", wraps=source._recall_reference) as fallback:
+                        result = source.recall_lines(Path("."), "task", records=rows, request=query)
+                        self.assertEqual(expected, result)
+                        probe.assert_called_once()
+                        fallback.assert_called_once()
+
+    def test_oversized_no_links_and_legacy_empty_identifier_parent(self):
+        rows = [row("a", body="retry")]
+        rows.extend(row(str(i), scope="other", not_when="한"*500) for i in range(360))
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value={"candidates":[0],"parent_indices":[]}) as probe, \
+             patch.object(source, "_recall_lines_reference", wraps=source._recall_lines_reference) as render:
+            result = source.recall_lines(Path("."), "task", records=rows, request="retry")
+            self.assertNotIn("previously", json.loads(result[1][2:]))
+            self.assertEqual([], render.call_args.kwargs["records"])
+            rows.append(row("", body="implicit", status="retired"))
+            probe.return_value = {"candidates":[0]}
+            result = source.recall_lines(Path("."), "task", records=rows, request="retry")
+            self.assertEqual("implicit", json.loads(result[1][2:])["previously"])
+            self.assertIs(rows, render.call_args.kwargs["records"])
+
     def test_oversized_context_keeps_original_rows_and_exact_predecessor_costs(self):
         files = [{"path":"p", "blob":"a"*40}]
         first = row("a", body="retry", replaces="old", source_files=files, not_when='"\n')

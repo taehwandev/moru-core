@@ -205,7 +205,7 @@ impl MemoryContext {
                 .unwrap_or("")
         };
         let targets = indices.iter().copied().map(link).collect();
-        let prior = Self::predecessor_map(records, targets, |i, _| costs[i].1);
+        let prior = Self::predecessor_map(records, targets, |i, _| i);
         let mut candidates = Vec::new();
         let mut bounds = Vec::new();
         for index in indices {
@@ -213,7 +213,7 @@ impl MemoryContext {
                 break;
             }
             let (base, _, sourced) = costs[index];
-            let size = base.checked_add(prior.get(link(index)).copied().unwrap_or(0))?;
+            let size = base.checked_add(prior.get(link(index)).map_or(0, |&i| costs[i].1))?;
             if size > budget {
                 continue;
             }
@@ -233,7 +233,28 @@ impl MemoryContext {
             }
             candidates.push(index);
         }
-        Some(json!({"candidates": candidates}))
+        // Original identifiers may be much larger than their ranking codes.
+        // Reuse the exact rows charged above, including retired duplicates.
+        // Missing targets or an implicit empty-id parent need the legacy map.
+        let mut result = json!({"candidates": candidates});
+        if !candidates.is_empty() && !prior.contains_key("") {
+            let mut seen = HashSet::new();
+            let mut positions = Vec::new();
+            for index in candidates {
+                let id = link(index);
+                if !id.is_empty() && seen.insert(id) {
+                    let Some(&position) = prior.get(id) else {
+                        return Some(result);
+                    };
+                    positions.push(position);
+                }
+            }
+            result["parent_indices"] = json!(positions);
+            if !MemoryJson::projection_fits(&result) {
+                result.as_object_mut()?.remove("parent_indices");
+            }
+        }
+        Some(result)
     }
 
     // bounds[n] is an upper bound on characters left after n suffix rows.
