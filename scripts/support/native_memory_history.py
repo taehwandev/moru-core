@@ -3,9 +3,15 @@
 Owner: NativeMemoryHistory. Allowed: stdlib/NativeProbe. Forbidden: traversal/field decisions,
 store reads/writes/providers. Caller: project-memory history. Tests: native history.
 """
+import json
 import unicodedata
 
 from support.native_probe_transport import NativeProbe
+
+
+# Switch before allocating a large sparse packet. Estimate one fully
+# linked row with ordinary store IDs, leaving the actual cap to NativeProbe.
+_FULL_LINK_BYTES = len(json.dumps({"id": "0"*16, "replaces": "0"*16, "replaced_by": "0"*16, "keys": 0})) + 2
 
 
 class NativeMemoryHistory:
@@ -16,7 +22,26 @@ class NativeMemoryHistory:
         if fields is not None and (type(fields) is not tuple
                 or any(type(key) is not str for key in fields) or len(set(fields)) != len(fields)):
             return None
+        packet = NativeMemoryHistory._packet(record_id, records, fields)
+        if packet is None:
+            return None
+        try:
+            result = NativeProbe.request("--memory-probe", "history", packet)
+        except (OSError, ValueError, RuntimeError):
+            return None
+        return NativeMemoryHistory._selected(result, records, fields)
+
+    @staticmethod
+    def _packet(record_id, records, fields):
         links, schemas = [], {}
+        packed = len(records) * _FULL_LINK_BYTES > 1024 * 1024
+        # Intern identifiers by equality, including missing targets. Only
+        # Rust decides which repeated id wins and which links are reachable.
+        symbols = {"": 0}
+
+        def symbol(value):
+            return symbols.setdefault(value or "", len(symbols))
+
         for index, record in enumerate(records):
             if (type(record) is not dict or any(type(key) is not str for key in record)
                     or type(record.get("id")) is not str
@@ -24,21 +49,32 @@ class NativeMemoryHistory:
                            and not (key == "replaced_by" and record[key] is False)
                            for key in ("replaces", "replaced_by"))):
                 return None
-            links.append({key: record[key] for key in ("id", "replaces", "replaced_by") if key in record})
+            if packed:
+                link = [symbol(record["id"]), symbol(record.get("replaces")), symbol(record.get("replaced_by"))]
+            else:
+                link = {key: record[key] for key in ("id", "replaces", "replaced_by") if key in record}
             if fields is not None:
                 # Reference only an earlier inline schema, never another reference.
                 names = tuple(record)
                 first = schemas.setdefault(names, index)
-                links[-1]["keys"] = list(names) if first == index else first
-        packet = {"unicode":unicodedata.unidata_version,"record_id":record_id,"records":links,"sparse":True}
+                keys = list(names) if first == index else first
+                if packed:
+                    link.append(keys)
+                else:
+                    link["keys"] = keys
+            links.append(link)
+        packet = {"unicode": unicodedata.unidata_version, "records": links, "sparse": True,
+                  "record_id": symbol(record_id) if packed else record_id}
+        if packed:
+            packet["packed"] = True
         if fields is not None:
             packet["fields"] = list(fields)
             if len(schemas) != len(links):
                 packet["key_refs"] = True
-        try:
-            result = NativeProbe.request("--memory-probe", "history", packet)
-        except (OSError, ValueError, RuntimeError):
-            return None
+        return packet
+
+    @staticmethod
+    def _selected(result, records, fields):
         if type(result) is not dict or set(result) != ({"indices"} if fields is None else {"indices","fields"}):
             return None
         indices = result["indices"]

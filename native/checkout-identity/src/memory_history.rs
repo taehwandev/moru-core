@@ -8,12 +8,12 @@ use std::collections::{HashMap, HashSet};
 
 const MAX_HISTORY_ITEMS: usize = 20;
 
-struct Row<'a> {
+struct Row<K> {
     index: usize,
     following: Option<usize>,
     visited: bool,
-    replaces: &'a str,
-    replaced_by: &'a str,
+    replaces: K,
+    replaced_by: K,
 }
 
 pub(crate) struct MemoryHistory;
@@ -27,24 +27,59 @@ impl MemoryHistory {
         };
         let sparse = object.contains_key("sparse");
         let shared = object.contains_key("key_refs");
+        let packed = object.contains_key("packed");
         if object.len()
-            != 3 + usize::from(fields.is_some()) + usize::from(sparse) + usize::from(shared)
+            != 3 + usize::from(fields.is_some())
+                + usize::from(sparse)
+                + usize::from(shared)
+                + usize::from(packed)
+            || (packed && (!sparse || !object.get("packed")?.as_bool()?))
             || (shared && (!sparse || fields.is_none() || !object.get("key_refs")?.as_bool()?))
             || (sparse && !object.get("sparse")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
         {
             return None;
         }
-        let record_id = object.get("record_id")?.as_str()?;
+        let member = object.get("record_id")?;
         let records = object.get("records")?.as_array()?;
-        let indices = Self::chain(records, record_id, sparse)?;
+        let indices = if packed {
+            let links = records.iter().map(|value| {
+                let row = value.as_array()?;
+                if row.len() != 3 + usize::from(fields.is_some()) {
+                    return None;
+                }
+                Some((row[0].as_u64()?, row[1].as_u64()?, row[2].as_u64()?))
+            });
+            Self::walk(links, member.as_u64()?, false)?.0
+        } else {
+            Self::chain(records, member.as_str()?, sparse)?
+        };
+        Self::project(records, indices, fields, sparse, shared, packed)
+    }
+
+    fn project(
+        records: &[Value],
+        indices: Vec<usize>,
+        fields: Option<Vec<&str>>,
+        sparse: bool,
+        shared: bool,
+        packed: bool,
+    ) -> Option<Value> {
+        let keys_at = |index: usize| {
+            let row = records.get(index)?;
+            if packed {
+                row.get(3)
+            } else {
+                row.get("keys")
+            }
+        };
         let schema = |index: usize| {
-            let names = records.get(index)?.get("keys")?;
+            let names = keys_at(index)?;
             if names.is_array() {
                 return Some(index);
             }
             let first = usize::try_from(names.as_u64()?).ok()?;
-            (shared && first < index && records[first]["keys"].is_array()).then_some(first)
+            (shared && first < index && keys_at(first)?.is_array()).then_some(first)
         };
         // A selected row can reference an unselected or superseded row.
         // Plan only the distinct schemas needed by the bounded chain.
@@ -56,24 +91,20 @@ impl MemoryHistory {
         }
         let mut keys = HashSet::new();
         for (index, item) in records.iter().enumerate() {
-            let row = item.as_object()?;
-            // Only explicitly sparse packets inherit store_items link defaults.
-            let links = if sparse {
-                usize::from(row.contains_key("replaces"))
-                    + usize::from(row.contains_key("replaced_by"))
-            } else {
-                row.get("replaces")?;
-                row.get("replaced_by")?;
-                2
-            };
-            if row.len() != 1 + links + usize::from(fields.is_some()) {
-                return None;
+            if !packed {
+                let row = item.as_object()?;
+                let links = usize::from(row.contains_key("replaces"))
+                    + usize::from(row.contains_key("replaced_by"));
+                if (!sparse && links != 2) || row.len() != 1 + links + usize::from(fields.is_some())
+                {
+                    return None;
+                }
             }
             if let Some(fields) = &fields {
                 if schema(index)? != index {
                     continue;
                 }
-                let names = row.get("keys")?.as_array()?;
+                let names = keys_at(index)?.as_array()?;
                 // Reuse the validation set without keeping an unusually wide
                 // schema alive across many narrow rows.
                 if keys.capacity() > names.len().saturating_mul(4) {
@@ -154,36 +185,49 @@ impl MemoryHistory {
         sparse: bool,
         checked: bool,
     ) -> Option<(Vec<usize>, Option<usize>)> {
-        let mut ordered: Vec<Row<'_>> = Vec::with_capacity(records.len());
-        let mut by_id: HashMap<&str, usize> = HashMap::new();
-        for (index, item) in records.iter().enumerate() {
+        let links = records.iter().map(|item| {
             let id = item.get("id")?.as_str()?;
+            let next = match &item["replaced_by"] {
+                Value::Bool(false) if sparse => "",
+                value => Self::link(value)?,
+            };
+            Some((id, Self::link(&item["replaces"])?, next))
+        });
+        Self::walk(links, record_id, checked)
+    }
+
+    // Empty string and symbol zero both encode Python's false link.
+    fn walk<K: Copy + Default + Eq + std::hash::Hash>(
+        links: impl ExactSizeIterator<Item = Option<(K, K, K)>>,
+        record_id: K,
+        checked: bool,
+    ) -> Option<(Vec<usize>, Option<usize>)> {
+        let mut ordered: Vec<Row<K>> = Vec::with_capacity(links.len());
+        let mut by_id: HashMap<K, usize> = HashMap::new();
+        for (index, link) in links.enumerate() {
+            let (id, replaces, replaced_by) = link?;
             let entry = Row {
                 index,
                 following: None,
                 visited: false,
-                replaces: Self::link(&item["replaces"])?,
-                replaced_by: match &item["replaced_by"] {
-                    // A false forward link permits reverse lookup like Python's or.
-                    Value::Bool(false) if sparse => "",
-                    value => Self::link(value)?,
-                },
+                replaces,
+                replaced_by,
             };
-            if let Some(&slot) = by_id.get(id) {
+            if let Some(&slot) = by_id.get(&id) {
                 ordered[slot] = entry;
             } else {
                 by_id.insert(id, ordered.len());
                 ordered.push(entry);
             }
         }
-        let mut newest = *by_id.get(record_id)?;
+        let mut newest = *by_id.get(&record_id)?;
         let mut offset = checked.then_some(0usize);
         // Preserve first insertion order with the last value for each id.
         // Later claimants win, and only existing targets can be visited.
         for slot in 0..ordered.len() {
             let target = ordered[slot].replaces;
-            if !target.is_empty() {
-                if let Some(&prior) = by_id.get(target) {
+            if target != K::default() {
+                if let Some(&prior) = by_id.get(&target) {
                     ordered[prior].following = Some(slot);
                 }
             }
@@ -191,10 +235,10 @@ impl MemoryHistory {
         loop {
             let row = &mut ordered[newest];
             row.visited = true;
-            let later = if row.replaced_by.is_empty() {
+            let later = if row.replaced_by == K::default() {
                 row.following
             } else {
-                by_id.get(row.replaced_by).copied()
+                by_id.get(&row.replaced_by).copied()
             };
             let Some(next) = later else {
                 break;
@@ -207,7 +251,7 @@ impl MemoryHistory {
             // reciprocal edges, without walking or returning an unbounded tail.
             if let Some(distance) = offset {
                 offset =
-                    (by_id.get(ordered[next].replaces) == Some(&newest)).then_some(distance + 1);
+                    (by_id.get(&ordered[next].replaces) == Some(&newest)).then_some(distance + 1);
             }
             newest = next;
         }
@@ -220,7 +264,7 @@ impl MemoryHistory {
                 break;
             }
             indices.push(row.index);
-            current = by_id.get(row.replaces).copied();
+            current = by_id.get(&row.replaces).copied();
         }
         Some((indices, offset))
     }

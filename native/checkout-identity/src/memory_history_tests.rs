@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+fn packed_symbols_reuse_chain_and_projection_rules() {
+    let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
+        "sparse":true,"packed":true,"key_refs":true,"fields":["id","body"],
+        "records":[[2,9,0,["id"]],[3,1,0,["body","id"]],[2,1,0,1],[1,0,0,0]]});
+    // A duplicate replaces its value but retains its first slot. The
+    // inferred winner is still 3, unless an explicit successor overrides it.
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":[1,3],"fields":[[0,1],[0]]}))
+    );
+    packet["records"][3][2] = json!(2);
+    packet["records"][2][2] = json!(1);
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":[2,3],"fields":[[0,1],[0]]}))
+    );
+    packet["records"][3][2] = json!(9);
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":[3],"fields":[[0]]}))
+    );
+    for bad in [
+        json!([2, 1, 0]),
+        json!([2, 1, 0, 1, 1]),
+        json!([2, 1, 0, 2]),
+        json!([2, true, 0, 1]),
+        json!([2, 0, -1, 1]),
+        json!([2, 0, 0, ["id", "id"]]),
+        json!({"id":2}),
+    ] {
+        let mut invalid = packet.clone();
+        invalid["records"][2] = bad;
+        assert!(MemoryHistory::evaluate(&invalid).is_none());
+    }
+    for (key, value) in [
+        ("packed", json!(false)),
+        ("sparse", json!(false)),
+        ("record_id", json!("1")),
+    ] {
+        let mut invalid = packet.clone();
+        invalid[key] = value;
+        assert!(MemoryHistory::evaluate(&invalid).is_none());
+    }
+}
+
+#[test]
+fn packed_long_chain_preserves_twenty_row_window_and_missing_member_decline() {
+    let rows: Vec<_> = (1..=30_000).map(|i| json!([i, i - 1, 0])).collect();
+    let mut packet = json!({"unicode":MemoryTerms::version(),"packed":true,"sparse":true,
+        "record_id":1,"records":rows});
+    let expected: Vec<_> = (29_980..30_000).rev().collect();
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":expected}))
+    );
+    packet["record_id"] = json!(30_001);
+    assert!(MemoryHistory::evaluate(&packet).is_none());
+}
+
+#[test]
 fn wide_unselected_schemas_are_checked_without_leaking_keys_into_history() {
     let wide: Vec<_> = (0..512).map(|i| format!("field{i}")).collect();
     let mut packet = json!({"unicode":MemoryTerms::version(), "record_id":"a",

@@ -18,6 +18,57 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_oversize_bidirectional_history_keeps_original_values_and_fits_one_request(self):
+        marker = object()
+        count = 30000
+        records = [{"id": f"{i:016x}", "replaces": f"{i-1:016x}" if i else None,
+                    "replaced_by": f"{i+1:016x}" if i+1 < count else False, "body": marker}
+                   for i in range(count)]
+        start = records[0]["id"]
+        expected = source._history_reference(start, records)
+
+        def request(protocol, operation, packet):
+            self.assertEqual(("--memory-probe", "history"), (protocol, operation))
+            self.assertIs(packet["packed"], True)
+            self.assertIs(packet["key_refs"], True)
+            rows = packet["records"]
+            self.assertEqual([packet["record_id"], 0, rows[1][0], list(records[0])], rows[0])
+            self.assertEqual([count, count-1, 0, 0], rows[-1])
+            self.assertTrue(all(row[:3] == [i+1, i, i+2] for i, row in enumerate(rows[:-1])))
+            encoded = json.dumps(packet, ensure_ascii=True, allow_nan=False)
+            self.assertLess(len(encoded), 1024*1024)
+            self.assertNotIn(start, encoded)
+            self.assertGreater(sum(len(json.dumps({k: v for k, v in r.items() if k != "body"}))
+                                   for r in records), 1024*1024)
+            return {"indices": list(range(count-1, count-21, -1)), "fields": [[0, 2, 6]]*20}
+
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(records, 0)), \
+             patch.object(NativeProbe, "request", side_effect=request) as probe, \
+             patch.object(source, "_history_reference", side_effect=AssertionError("unexpected traversal")):
+            actual = source._history(Path("."), start)
+        probe.assert_called_once()
+        self.assertEqual(expected, actual)
+        self.assertIs(actual[0]["body"], marker)
+
+    def test_packed_duplicates_dangling_targets_and_bad_projection_retain_fallback(self):
+        records = [{"id": "a", "replaced_by": "missing"}, {"id": "b", "replaces": "a"},
+                   {"id": "a", "replaced_by": False}] + [{"id": "c"}]*12000
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(records, 0)), \
+             patch.object(NativeProbe, "request", return_value={"indices": [2, 0], "fields": [[0], [0]]}) as probe, \
+             patch.object(source, "_history_reference", wraps=source._history_reference) as fallback:
+            self.assertEqual(["b", "a"], [r["id"] for r in source._history(Path("."), "a")])
+            fallback.assert_called_once()
+            probe.assert_called_once()
+            first, second, last = probe.call_args.args[2]["records"][:3]
+            self.assertEqual(first[0], last[0])
+            self.assertEqual(first[0], second[1])
+            self.assertNotEqual(first[2], last[2])
+        with patch.object(NativeProbe, "request", return_value=None) as old:
+            self.assertIsNone(NativeMemoryHistory.select("absent", records))
+            packet = old.call_args.args[2]
+            self.assertNotIn(packet["record_id"], [r[0] for r in packet["records"]])
+            self.assertTrue(all(len(r) == 3 for r in packet["records"]))
+
     def test_checked_member_beyond_history_window_needs_only_one_store_read(self):
         records = [{"id":f"{i:016x}", "body":str(i), "status":"retired", "source":"fixture",
                     **({"replaces":f"{i-1:016x}"} if i else {})} for i in range(30)]
