@@ -33,6 +33,7 @@ fn merged_groups<K: Eq + Hash + DeserializeOwned>(
 #[serde(untagged)]
 enum Selection {
     Ranked(Vec<(usize, Vec<String>)>),
+    Recovery(DeferredScores),
     Weighted {
         weighted: Vec<(usize, Vec<String>, i64)>,
         titles: Vec<String>,
@@ -45,7 +46,18 @@ enum Selection {
     },
 }
 
-fn markdown_scores(deferred: &Value, bases: &[Value]) -> Option<Vec<(String, i64)>> {
+#[derive(Default, serde::Serialize)]
+struct DeferredScores {
+    scores: Vec<i64>,
+    titles: Vec<String>,
+    pending: Vec<(usize, Value)>,
+}
+
+fn markdown_scores(
+    deferred: &Value,
+    bases: &[Value],
+    result: &mut DeferredScores,
+) -> Option<Vec<i64>> {
     let mut texts = Vec::new();
     let mut metadata = Vec::new();
     let documents = deferred.get("document_pool");
@@ -78,23 +90,45 @@ fn markdown_scores(deferred: &Value, bases: &[Value]) -> Option<Vec<(String, i64
     if texts.is_empty() {
         return Some(Vec::new());
     }
-    let mut result = super::offline_fields::batch(&json!({
+    let mut extracted = super::offline_fields::batch(&json!({
         "texts": texts,
         "scoring": {
             "metadata": metadata, "unicode_version": deferred.get("unicode_version"),
+            "partial_fields": deferred.get("partial_fields").cloned().unwrap_or(Value::Bool(false)),
             "raw": deferred.get("raw")?, "expanded": deferred.get("expanded")?
         }
     }))?;
-    // A three-field row denotes unsupported casing or arithmetic. Ranking
-    // needs every score, so leave the entire selection to the caller then.
-    serde_json::from_value(result.get_mut("scored")?.take()).ok()
+    let mut scores = Vec::new();
+    for row in extracted.get_mut("scored")?.as_array_mut()? {
+        if let Some(fields) = row.as_object_mut() {
+            result
+                .pending
+                .push((result.titles.len(), fields.remove("pending")?));
+            result
+                .titles
+                .push(fields.get("title")?.as_str()?.to_owned());
+            scores.push(fields.get("score")?.as_i64()?);
+        } else {
+            // A three-field row cannot be partially recovered (e.g. overflow).
+            let (title, score): (String, i64) = serde_json::from_value(row.take()).ok()?;
+            result.titles.push(title);
+            scores.push(score);
+        }
+    }
+    Some(scores)
 }
 
 pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
-    let (scores, titles) = match payload.as_object_mut()?.remove("deferred") {
+    let result = match payload.as_object_mut()?.remove("deferred") {
         Some(deferred) => score_deferred(&mut payload, &deferred)?,
-        None => (Vec::new(), Vec::new()),
+        None => DeferredScores::default(),
     };
+    // Corrections may change eligibility and order even for a negative limit.
+    // Return pre-boost scores, never a ranking over incomplete columns.
+    if !result.pending.is_empty() {
+        return Some(Selection::Recovery(result));
+    }
+    let DeferredScores { scores, titles, .. } = result;
     if let Some(boosts) = payload.as_object_mut()?.remove("boosts") {
         return weighted_selection(payload, boosts, titles);
     }
@@ -144,13 +178,13 @@ fn weighted_selection(mut payload: Value, boosts: Value, titles: Vec<String>) ->
     Some(Selection::Weighted { weighted, titles })
 }
 
-fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<(Vec<i64>, Vec<String>)> {
+fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<DeferredScores> {
     let bases = payload.get_mut("ordered_scores")?.as_array_mut()?;
-    let documents = markdown_scores(deferred, bases)?;
+    let mut result = DeferredScores::default();
+    let documents = markdown_scores(deferred, bases, &mut result)?;
     let pooled = deferred.get("document_pool").is_some();
     let mut used = 0;
     let scorer = OfflineScore::prepare(deferred)?;
-    let mut scores = Vec::new();
     let mut previous = None;
     for row in deferred.get("fields")?.as_array()? {
         let [slot, fields] = row.as_array()?.as_slice() else {
@@ -172,7 +206,7 @@ fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<(Vec<i64>, Ve
             } else {
                 used
             };
-            let score = documents.get(slot)?.1;
+            let score = *documents.get(slot)?;
             if slot == used {
                 used += 1;
             }
@@ -189,15 +223,12 @@ fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<(Vec<i64>, Ve
             scorer.score(base.as_i64()?, fields)?
         };
         *base = Value::from(score);
-        scores.push(score);
+        result.scores.push(score);
     }
-    if scores.is_empty() || used != documents.len() {
+    if result.scores.is_empty() || used != documents.len() {
         return None;
     }
-    Some((
-        scores,
-        documents.into_iter().map(|(title, _)| title).collect(),
-    ))
+    Some(result)
 }
 
 fn select_scored(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
@@ -282,6 +313,30 @@ mod tests {
     fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
         let reply = super::select(payload)?;
         serde_json::from_value(json!(reply)).ok()
+    }
+
+    #[test]
+    fn incompatible_casing_returns_unranked_columns_once_per_document() {
+        let mut input = json!({
+            "ordered_scores":[-2,1,0,2],"facet_slots":[],"limit":-1,
+            "deferred":{"raw":[["x","ος"],2],"expanded":[["οσ"],1],
+                "unicode_version":"0.0.0","partial_fields":true,
+                "field_pool":["","x"],"document_pool":[
+                    {"description":"X","markdown":"# ΟΣ\n## X\nx"},
+                    {"description":"ΟΣ","markdown":"# X\n## ΟΣΑ\nΟΣ"}
+                ],
+                "fields":[[0,{"document":0}],[1,[0,1,0,0]],[2,{"document":1}],[3,{"document":0}]]}
+        });
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap()),
+            json!({"scores":[12,7,6,16],"titles":["ΟΣ","X"],
+                "pending":[[0,[false,true,null,null]],[1,[true,false,"ΟΣΑ","ΟΣ"]]]})
+        );
+        input["deferred"]["partial_fields"] = json!(false);
+        assert!(super::select(input.clone()).is_none());
+        input["deferred"]["partial_fields"] = json!(true);
+        input["ordered_scores"][3] = json!(i64::MAX);
+        assert!(super::select(input).is_none());
     }
 
     #[test]

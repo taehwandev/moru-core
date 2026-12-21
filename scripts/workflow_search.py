@@ -345,6 +345,7 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
         # Lower the whole field with the caller's tables before native scoring.
         payload["deferred"] = {
             **_offline_terms(raw_terms, expanded_terms),
+            **({"partial_fields": True} if documents else {}),
             "fields": [
                 (i, {"markdown": fields, "description": scored[i]["description"]}
                  if isinstance(fields, (str, dict)) else [s.lower() for s in fields])
@@ -354,6 +355,9 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
         title_slots = _pool_large_fields(payload)
     response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
     selected = response.get("selected") if isinstance(response, dict) else None
+    if documents and type(selected) is dict and "pending" in selected:
+        _resume_markdown_scores(selected, scored, deferred, documents, title_slots, raw_terms, expanded_terms)
+        return None
     if weighting:
         return _weighted_selection(selected, scored, documents, title_slots, limit)
     scores, titles = [], []
@@ -385,6 +389,38 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
             scored[index]["score"] = score
         return selected
     return None
+
+
+def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, raw_terms, expanded_terms):
+    if set(selected) != {"scores", "titles", "pending"} or "" in raw_terms or "" in expanded_terms:
+        return
+    scores, titles, pending = selected["scores"], selected["titles"], selected["pending"]
+    slots = range(len(documents)) if title_slots is None else title_slots
+    sources = dict(zip(slots, documents))
+    if (type(scores) is not list or len(scores) != len(deferred) or any(type(n) is not int for n in scores)
+            or type(titles) is not list or len(titles) != len(sources) or any(type(t) is not str for t in titles)
+            or type(pending) is not list or not pending):
+        return
+    unresolved = {}
+    previous = -1
+    for row in pending:
+        if type(row) is not list or len(row) != 2:
+            return
+        slot, fields = row
+        if type(slot) is not int or slot <= previous or slot not in sources or not _pending_columns(fields):
+            return
+        previous = slot
+        unresolved[slot] = _pending_values(scored[sources[slot]]["description"], titles[slot], fields)
+    # One correction per source/description pair, before local boosts and slicing.
+    corrections = {slot: _offline_field_score(fields, raw_terms, expanded_terms)
+                   for slot, fields in unresolved.items()}
+    for index, score in zip(deferred, scores):
+        scored[index]["score"] = score
+    for index, slot in zip(documents, slots):
+        scored[index]["title"] = titles[slot]
+        scored[index]["score"] += corrections.get(slot, 0)
+    # Only a fully validated reply consumes the fallback work.
+    deferred.clear()
 
 
 def _weighted_selection(selected, scored, documents, title_slots, limit):
@@ -511,7 +547,10 @@ def _partial_offline_row(row):
     if (type(row) is not dict or set(row) != {"title", "score", "pending"}
             or type(row["title"]) is not str or type(row["score"]) is not int):
         return False
-    fields = row["pending"]
+    return _pending_columns(row["pending"])
+
+
+def _pending_columns(fields):
     return (type(fields) is list and len(fields) == 4
             and all(type(flag) is bool for flag in fields[:2])
             and all(value is None or type(value) is str for value in fields[2:])
@@ -630,6 +669,11 @@ def _recover_markdown(item, text):
     return item["description"], title, headings, body
 
 
+def _pending_values(description, title, fields):
+    use_description, use_title, headings, body = fields
+    return description if use_description else "", title if use_title else "", headings or "", body or ""
+
+
 def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
     native = NativeProbe.available()
     batch = []
@@ -639,9 +683,7 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
         if isinstance(fields, dict):
             # The base now includes every resolved column. Lower only the
             # remaining whole fields before the existing rank request.
-            description, title, headings, body = fields["pending"]
-            fields = (item["description"] if description else "", item["title"] if title else "",
-                      headings or "", body or "")
+            fields = _pending_values(item["description"], item["title"], fields["pending"])
             seen_final = True
         if isinstance(fields, str):
             overhead = len(item["description"]) + 32

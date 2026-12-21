@@ -34,6 +34,61 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_deferred_markdown_reuses_other_scores_and_recovers_only_pending_columns(self):
+        import workflow_search as search
+
+        def rows(*_):
+            yield {"path": "a", "title": "", "score": -2, "description": "X"}, "# ΟΣ\n## X\nx"
+            yield {"path": "b", "title": "X", "score": 1}, ("", "X", "", "")
+            yield {"path": "c", "title": "", "score": 0, "description": "ΟΣ"}, "# X\n## ΟΣΑ\nΟΣ"
+            yield {"path": "d", "title": "", "score": 2, "description": ""}, "# X"
+
+        valid = {"scores": [12, 7, 6, 8], "titles": ["ΟΣ", "X", "X"],
+                 "pending": [[0, [False, True, None, None]], [1, [True, False, "ΟΣΑ", "ΟΣ"]]]}
+        bad = [dict(valid, scores=[100, 0, 0, True]), dict(valid, titles=["leak"]),
+               dict(valid, pending=[]), dict(valid, pending=valid["pending"] * 2)]
+        for slot, mask in ((True, [True, False, None, None]), (3, [False, True, None, None]),
+                           (1, [1, False, None, None]), (1, [False, False, None, None])):
+            bad.append(dict(valid, pending=[valid["pending"][0], [slot, mask]]))
+        for reply in [valid, None, *bad]:
+            with self.subTest(reply=reply), ExitStack() as stack:
+                stack.enter_context(patch.object(search, "_legacy_search_rows", side_effect=rows))
+                stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+                probe = stack.enter_context(patch.object(search.NativeProbe, "request",
+                                                         return_value={"selected": reply}))
+                score = stack.enter_context(patch.object(search, "_offline_field_score",
+                                                         wraps=search._offline_field_score))
+                results = search._legacy_search_docs(Path("."), ["x", "ος"], ["οσ"], [], {}, -1,
+                                                     weighting=([(20, {"b"})], []))
+                self.assertEqual([(r["path"], r["title"], r["score"]) for r in results],
+                                 [("b", "X", 27), ("a", "ΟΣ", 18), ("c", "X", 18)])
+                probe.assert_called_once()
+                if reply is valid:
+                    self.assertEqual([call.args[0] for call in score.call_args_list],
+                                     [("", "ΟΣ", "", ""), ("ΟΣ", "", "ΟΣΑ", "ΟΣ")])
+                else:
+                    self.assertEqual(score.call_count, 4)
+
+    def test_pooled_markdown_applies_one_unicode_correction_across_distinct_bases(self):
+        import workflow_search as search
+
+        source = "# ΟΣ\n" + "한😀" * 950
+        rows = [({"path": f"{i:03}", "title": "", "score": i, "description": ""}, source)
+                for i in range(80)]
+        reply = {"scores": [i + 2 for i in range(80)], "titles": ["ΟΣ"],
+                 "pending": [[0, [False, True, None, None]]]}
+        with patch.object(search, "_legacy_search_rows", return_value=rows), \
+                patch.object(search.NativeProbe, "available", return_value=True), \
+                patch.object(search.NativeProbe, "request", return_value={"selected": reply}) as probe, \
+                patch.object(search, "_offline_field_score", wraps=search._offline_field_score) as score:
+            result = search._legacy_search_docs(Path("."), ["ος", "😀"], [], [], {}, 2)
+        self.assertEqual([(r["title"], r["score"]) for r in result], [("ΟΣ", 87), ("ΟΣ", 86)])
+        score.assert_called_once_with(("", "ΟΣ", "", ""), ["ος", "😀"], [])
+        probe.assert_called_once()
+        query = probe.call_args.args[2]["deferred"]
+        self.assertIs(query["partial_fields"], True)
+        self.assertEqual(query["document_pool"], [{"markdown": source, "description": ""}])
+
     def test_partial_file_scores_send_only_declined_columns_to_selection(self):
         import workflow_search as search
 
