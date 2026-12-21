@@ -65,6 +65,11 @@ impl MemoryConsolidation {
         let mut plan = Self::plan_rows(records, review, "review_on", false)?;
         let mut report = Self::assemble(&mut plan, review)?;
         report["unreadable"] = Value::from(unreadable.as_u64()?);
+        // A formatted CLI response is larger still. Avoid rendering it when
+        // even the compact report needs to share repeated group members.
+        if !MemoryJson::projection_fits(&report) {
+            return Self::linked_report(report);
+        }
         if render {
             if let Some(text) = MemoryJson::command_output(&report) {
                 let escapes = text.bytes().filter(|&b| matches!(b, b'"' | b'\\')).count();
@@ -78,6 +83,30 @@ impl MemoryConsolidation {
         let mut packet = json!({});
         packet["report"] = report;
         Some(packet)
+    }
+
+    fn linked_report(mut report: Value) -> Option<Value> {
+        // Store scans bind each id to its unique filename. Only link to
+        // entries already present in a decision bucket, never to raw records.
+        let mut known = BTreeSet::new();
+        for key in ["expired", "expiring", "unfinished_replacements"] {
+            for entry in report.get(key)?.as_array()? {
+                known.insert(entry.get("id")?.as_str()?.to_owned());
+            }
+        }
+        for key in ["duplicate_groups", "shared_source_groups"] {
+            for group in report.get_mut(key)?.as_array_mut()? {
+                for entry in group.get_mut("records")?.as_array_mut()? {
+                    let id = entry.get("id")?.as_str()?.to_owned();
+                    if !known.insert(id.clone()) {
+                        *entry = Value::String(id);
+                    }
+                }
+            }
+        }
+        let mut packet = json!({});
+        packet["linked_report"] = report;
+        MemoryJson::projection_fits(&packet).then_some(packet)
     }
 
     fn assemble(plan: &mut Value, review: &Value) -> Option<Value> {

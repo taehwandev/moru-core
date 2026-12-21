@@ -21,6 +21,55 @@ TODAY = date(2026, 10, 7)
 
 
 class ConsolidateTests(unittest.TestCase):
+    def test_large_linked_report_crosses_transport_once_and_keeps_separate_entries(self):
+        from agent_project_memory_consolidate import findings
+        from support.native_probe_transport import NativeProbe
+        rows = [dict(id=f"{i:016x}", status="active", scope="task", body="한"*490,
+                     source="guide", review_on=TODAY.isoformat(), applies_when="here", not_when="there")
+                for i in range(260)]
+        rows[-1]["replaces"] = rows[0]["id"]
+        with mock.patch.object(NativeProbe, "available", return_value=False), \
+                mock.patch.object(NativeProbe, "request", return_value=None):
+            expected = findings(rows, 2, today=TODAY)
+
+        def transport(result):
+            raw = json.dumps({"schema_version":1, "result":result}, ensure_ascii=False, separators=(",", ":"))
+            return NativeProbe._result(raw.encode())
+
+        self.assertIsNone(transport({"report":expected}))
+        linked = dict(expected)
+        for key in ("duplicate_groups", "shared_source_groups"):
+            linked[key] = [dict(group, records=group["ids"]) for group in expected[key]]
+        reply = transport({"linked_report":linked})
+        self.assertIsNotNone(reply)
+        with mock.patch("support.native_memory.store_profile", return_value=reply) as probe, \
+                mock.patch("support.native_memory.NativeMemory.files", side_effect=AssertionError("second scan")):
+            actual = consolidate(self.project, today=TODAY)
+            probe.assert_called_once()
+        self.assertEqual(expected, actual)
+        actual["duplicate_groups"][0]["records"][0]["body"] = "changed"
+        self.assertEqual(expected["shared_source_groups"], actual["shared_source_groups"])
+        self.assertEqual(expected["expired"], actual["expired"])
+
+    def test_linked_group_requires_earlier_bound_ids_and_no_reuse_in_one_bucket(self):
+        from agent_project_memory_consolidate import findings
+        empty = findings([], 0, today=TODAY)
+        a = dict(id="a", scope="task", body="one", source="docs", review_on=TODAY.isoformat())
+        b = dict(a, id="b")
+        group = dict(ids=["a", "b"], reason="review", records=[a, b])
+        linked = dict(empty, duplicate_groups=[group], shared_source_groups=[dict(group, records=["a", "b"])])
+        with mock.patch("support.native_memory.store_profile") as probe:
+            probe.return_value = {"linked_report":linked}
+            self.assertEqual(consolidate(self.project, today=TODAY), dict(linked, shared_source_groups=[group]))
+            for records in (["b", "a"], ["a", "missing"], [True, "b"], [a, "b"], ["a", {}], None):
+                broken = dict(linked, shared_source_groups=[dict(group, records=records)])
+                probe.return_value = {"linked_report":broken}
+                self.assertEqual(consolidate(self.project, today=TODAY), empty)
+            for broken in (dict(linked, duplicate_groups=[]),
+                           dict(linked, shared_source_groups=linked["shared_source_groups"]*2)):
+                probe.return_value = {"linked_report":broken}
+                self.assertEqual(consolidate(self.project, today=TODAY), empty)
+
     def test_assembled_string_conditions_are_bound_to_original_row(self):
         from agent_project_memory_consolidate import findings
         row = dict(id="a", scope="task", status="active", body="first", source="one",
@@ -86,7 +135,11 @@ class ConsolidateTests(unittest.TestCase):
         empty = findings([], 0, today=date.today(), within_days=3)
         report = dict(empty, unreadable=2)
         text = json.dumps(report, ensure_ascii=False, sort_keys=True)
+        rows = [dict(id=k, scope="task", body="one", source="docs", review_on=TODAY.isoformat()) for k in "ab"]
+        group = dict(ids=["a", "b"], reason="review", records=rows)
+        linked = dict(report, duplicate_groups=[group], shared_source_groups=[dict(group, records=["a", "b"])])
         for packet, expected in (({"text": text}, report), ({"report": report}, report),
+                                 ({"linked_report": linked}, dict(linked, shared_source_groups=[group])),
                                  ({"text": '{"unreadable": 0, ' + text[1:]}, empty),
                                  ({"text": text + "\n"}, empty), ({"text": "{"}, empty)):
             with mock.patch("support.native_memory.store_profile", return_value=packet) as probe, \

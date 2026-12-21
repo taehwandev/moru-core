@@ -344,6 +344,44 @@ fn store_report_invalid_late_record_declines_without_partial_findings() {
 }
 
 #[test]
+fn oversized_store_reuses_date_entries_in_both_group_buckets() {
+    let rows = (0..260)
+        .map(|i| {
+            store_row(
+                &format!("{i:016x}"),
+                &"한".repeat(490),
+                "guide",
+                "2026-11-16",
+            )
+        })
+        .collect();
+    let mut input = store_packet(Value::Array(rows));
+    input["records"][259]["replaces"] = json!("0000000000000000");
+    input["records"][0]["not_when"] = json!("offline");
+    for render in [false, true] {
+        if render {
+            input["render"] = json!(true);
+        }
+        let result = MemoryConsolidation::store_report(&input, &json!(2)).unwrap();
+        assert!(MemoryJson::projection_fits(&result));
+        let report = &result["linked_report"];
+        assert_eq!(report["unreadable"], json!(2));
+        assert_eq!(report["expired"][0]["not_when"], json!("offline"));
+        assert_eq!(
+            report["unfinished_replacements"][0]["replaced_by"],
+            json!(["0000000000000103"])
+        );
+        for key in ["duplicate_groups", "shared_source_groups"] {
+            let group = &report[key][0];
+            assert_eq!(group["ids"].as_array().unwrap().len(), 260);
+            assert_eq!(group["ids"], group["records"]);
+        }
+    }
+    input["records"][0]["body"] = json!("x".repeat(1024 * 1024));
+    assert!(MemoryConsolidation::store_report(&input, &json!(0)).is_none());
+}
+
+#[test]
 fn oversized_consolidation_preserves_both_index_spaces_without_partial_buckets() {
     let rows: Vec<_> = (0..260)
         .rev()

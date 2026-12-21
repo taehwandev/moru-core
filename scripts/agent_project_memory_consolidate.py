@@ -444,6 +444,39 @@ def _store_buckets(report):
     return True
 
 
+def _expand_groups(report):
+    """Expand only backward links to decision fields, without sharing mutable rows."""
+    known = {}
+    for key in ("expired", "expiring", "unfinished_replacements"):
+        for row in report[key]:
+            if not _store_entry(row, replacement=key == "unfinished_replacements"):
+                return None
+            fields = {k:row[k] for k in _NATIVE_DECISION_FIELDS if k in row}
+            if known.setdefault(row["id"], fields) != fields:
+                return None
+    expanded = dict(report)
+    for key in ("duplicate_groups", "shared_source_groups"):
+        seen = set()
+        expanded[key] = []
+        for group in report[key]:
+            if type(group) is not dict or type(group.get("records")) is not list:
+                return None
+            members = []
+            for item in group["records"]:
+                if type(item) is str and item in known:
+                    row = dict(known[item])
+                elif _store_entry(item, reason=False) and item["id"] not in known:
+                    row = known[item["id"]] = item
+                else:
+                    return None
+                if row["id"] in seen:
+                    return None
+                seen.add(row["id"])
+                members.append(row)
+            expanded[key].append(dict(group, records=members))
+    return expanded
+
+
 def _read_report(project, today, within_days, *, render):
     if ((today is None or type(today) is _NATIVE_DATE) and type(within_days) is int and 0 <= within_days
             and date is _NATIVE_DATE and timedelta is _NATIVE_DELTA
@@ -470,16 +503,19 @@ def _read_report(project, today, within_days, *, render):
                         text = candidate
                     except (ValueError, RecursionError):
                         pass
-            if type(result) is dict and set(result) == {"report"} and type(result["report"]) is dict:
-                report = result["report"]
+            if type(result) is dict and set(result) in ({"report"}, {"linked_report"}):
+                linked = "linked_report" in result
+                report = result["linked_report" if linked else "report"]
                 buckets = ("expired", "expiring", "duplicate_groups", "shared_source_groups",
                            "unfinished_replacements")
-                if (report.get("today") == current.isoformat()
+                if (type(report) is dict and report.get("today") == current.isoformat()
                         and type(report.get("within_days")) is int and report["within_days"] == within_days
                         and type(report.get("unreadable")) is int and report["unreadable"] >= 0
-                        and len(report) == 8 and all(type(report.get(k)) is list for k in buckets)
-                        and _store_buckets(report)):
-                    return text if text is not None else report
+                        and len(report) == 8 and all(type(report.get(k)) is list for k in buckets)):
+                    if linked:
+                        report = _expand_groups(report)
+                    if report is not None and _store_buckets(report):
+                        return text if text is not None else report
     records, unreadable = scan_records(project)
     return findings(records, unreadable, today=today or date.today(), within_days=within_days)
 
