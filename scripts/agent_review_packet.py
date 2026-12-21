@@ -130,6 +130,9 @@ def _diff_request(old, new, before, after, spans):
     request = {"old": old, "new": new, "before": before, "after": after}
     if spans is not None:
         request["definition_spans"] = spans
+        # Ask for an exact single overlap before the full repeated-line match.
+        # The display diff still uses SequenceMatcher's popularity filter.
+        request["allow_definition_overlap"] = True
     # The matcher only needs equality. Retain original text locally when
     # escaping both snapshots would exceed the existing transport budget.
     if NativeProbe.available() and len(json.dumps(request)) > 1024 * 1024:

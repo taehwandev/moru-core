@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 const CONTEXT: usize = 3;
+type Blocks = Vec<(usize, usize, usize)>;
 
 pub(crate) fn render(request: &Value) -> Option<Value> {
     let indexed = request.get("line_ids").is_some();
@@ -19,10 +20,12 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
     let before = request["before"].as_str()?;
     let after = request["after"].as_str()?;
     let spans = &request["definition_spans"];
-    let (blocks, definitions) = match ordered_blocks(&old, &new) {
-        Some(ordered) => (ordered, None),
-        None => CompletionProcess::review_line_blocks(&old, &new, spans.is_array())?,
+    let overlap = match request.get("allow_definition_overlap") {
+        Some(flag) if spans.is_array() => flag.as_bool()?,
+        Some(_) => return None,
+        None => false,
     };
+    let (blocks, definitions) = matching_blocks(&old, &new, spans.is_array(), overlap)?;
     let gaps = |blocks| block_gaps(blocks, old.len(), new.len());
     let changes = gaps(blocks);
     if changes.is_empty() {
@@ -131,22 +134,44 @@ struct Change {
     new_end: usize,
 }
 
-// With unique, order-preserving common lines, SequenceMatcher must retain every
-// common line. Any selected matching block leaves all others on either side.
-fn ordered_blocks(old: &[&str], new: &[&str]) -> Option<Vec<(usize, usize, usize)>> {
+fn matching_blocks(
+    old: &[&str],
+    new: &[&str],
+    need_definitions: bool,
+    overlap: bool,
+) -> Option<(Blocks, Option<Blocks>)> {
     let indices: HashMap<_, _> = new.iter().copied().zip(0..).collect();
-    if indices.len() != new.len() || old.iter().collect::<HashSet<_>>().len() != old.len() {
-        return None;
+    let previous: HashSet<_> = old.iter().copied().collect();
+    if indices.len() == new.len() && previous.len() == old.len() {
+        // Unique, order-preserving common lines must all be retained.
+        let matches: Blocks = old
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| indices.get(*line).map(|&j| (i, j, 1)))
+            .collect();
+        if matches.windows(2).all(|pair| pair[0].1 < pair[1].1) {
+            return Some((matches, None));
+        }
+    } else if overlap && need_definitions {
+        // Bound all possible matches on both sides. When the entire windows
+        // agree, the full index has one unique longest block and no matches
+        // outside it. Popular lines can still produce a different display diff.
+        let left = shared_window(old, |line| indices.contains_key(line));
+        let right = shared_window(new, |line| previous.contains(line));
+        if let (Some(a), Some(b)) = (left, right) {
+            if old[a.clone()] == new[b.clone()] {
+                let (display, _) = CompletionProcess::review_line_blocks(old, new, false)?;
+                return Some((display, Some(vec![(a.start, b.start, a.len())])));
+            }
+        }
     }
-    let matches: Vec<_> = old
-        .iter()
-        .enumerate()
-        .filter_map(|(i, line)| indices.get(*line).map(|&j| (i, j, 1)))
-        .collect();
-    matches
-        .windows(2)
-        .all(|pair| pair[0].1 < pair[1].1)
-        .then_some(matches)
+    CompletionProcess::review_line_blocks(old, new, need_definitions)
+}
+
+fn shared_window(lines: &[&str], shared: impl Fn(&str) -> bool) -> Option<std::ops::Range<usize>> {
+    let start = lines.iter().position(|line| shared(line))?;
+    let last = lines.iter().rposition(|line| shared(line))?;
+    Some(start..last + 1)
 }
 
 fn block_gaps(
@@ -223,6 +248,41 @@ fn render_hunk(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn exact_overlap_keeps_popular_body_out_of_changed_definitions_only() {
+        let mut old = vec!["pass"; 2101];
+        let mut new = old.clone();
+        old[0] = "old";
+        new[0] = "new";
+        let mut request = json!({"old":old, "new":new, "before":"a", "after":"b",
+            "definition_spans":[[1,1],[2,2101]]});
+        assert!(render(&request).is_none());
+        request["allow_definition_overlap"] = json!(true);
+        let reply = render(&request).unwrap();
+        assert_eq!(reply["lines"].as_array().unwrap().len(), 4205);
+        assert_eq!(reply["definitions"], json!([0]));
+        assert_eq!(reply["unindexed"], false);
+        // A hole invalidates the proof. The ordinary work limit still applies.
+        request["new"][100] = json!("hole");
+        assert!(render(&request).is_none());
+        request["allow_definition_overlap"] = json!(1);
+        assert!(render(&request).is_none());
+    }
+
+    #[test]
+    fn shifted_overlap_preserves_anchors_and_checks_unmatched_edges() {
+        let old = ["old", "same", "same", "anchor", "same", "end"];
+        let new = ["new", "other", "same", "same", "anchor", "same"];
+        let (display, definitions) = matching_blocks(&old, &new, true, true).unwrap();
+        assert_eq!(display, [(1, 2, 4)]);
+        assert_eq!(definitions.unwrap(), [(1, 2, 4)]);
+        let unequal = ["new", "same", "anchor", "same"];
+        assert_eq!(
+            matching_blocks(&old, &unequal, true, true),
+            CompletionProcess::review_line_blocks(&old, &unequal, true)
+        );
+    }
 
     #[test]
     fn indexed_diff_preserves_matching_and_reports_runs_without_source_text() {

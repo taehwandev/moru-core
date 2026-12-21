@@ -282,6 +282,27 @@ class ReviewPacketTest(unittest.TestCase):
             self.assertEqual(sum(row.startswith("+") for row in diff[2:]), size if size == 200 else 1)
             self.assertEqual((names, unindexed), ([], True))
 
+    def test_shared_repeated_body_keeps_display_and_definition_matches_separate(self):
+        tail = ["    pass"] * 2100
+        old, new = ["def old():", *tail], ["def new():", *tail]
+        expected = list(packet_module.difflib.unified_diff(old, new, "a/p", "b/p", lineterm=""))
+        spans = [[1, 1], [2, len(new)]]
+        self.assertEqual(len(expected), 3 + 2 * len(new))
+        reference = packet_module.difflib.SequenceMatcher(None, old, new, autojunk=False)
+        self.assertEqual(reference.get_matching_blocks()[0], (1, 1, len(tail)))
+        valid = {"lines": expected, "definitions": [0], "unindexed": False}
+        for reply in (valid, None, {**valid, "definitions": [False]}, {**valid, "lines": []}):
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                    patch.object(packet_module.difflib, "unified_diff",
+                                 wraps=packet_module.difflib.unified_diff) as fallback:
+                lines, selection = packet_module._render_diff(old, new, "p", spans)
+                self.assertEqual(lines, expected)
+                self.assertEqual(selection, ([0], False) if reply is valid else None)
+                self.assertEqual(fallback.call_count, int(not reply or not reply["lines"]))
+                probe.assert_called_once()
+                self.assertIs(probe.call_args.args[2]["allow_definition_overlap"], True)
+
     def test_native_popular_line_selection_and_matching_budget(self):
         env = self.native_packet_environment()
         for count, admitted in ((198, True), (199, True), (2100, False)):
@@ -294,6 +315,13 @@ class ReviewPacketTest(unittest.TestCase):
                 })
             if not admitted:
                 self.assertIsNone(reply)
+                with patch.dict(os.environ, env, clear=True), patch.object(
+                    packet_module.difflib, "unified_diff", side_effect=AssertionError("unexpected Python diff"),
+                ):
+                    lines, selected = packet_module._render_diff(old, new, "p", [[1, 1], [2, count + 1]])
+                self.assertEqual(selected, ([0], False))
+                self.assertEqual(lines, list(packet_module.difflib.unified_diff(
+                    old, new, "a/p", "b/p", lineterm="")))
                 continue
             self.assertEqual(reply, {
                 "lines": list(packet_module.difflib.unified_diff(old, new, "a", "b", lineterm="")),
