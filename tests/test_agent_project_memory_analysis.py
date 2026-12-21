@@ -17,6 +17,70 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_bulk_analysis_columns_keep_ranking_criteria_and_costs_together(self):
+        from support import native_memory_analysis as owner
+        binding = {"question":"Q", "context":"C"}
+        base = dict(scope="analysis", status="active", review_on="2099-01-01", body="한😀",
+                    source="ref", digest="a"*16, applies_when="yes", not_when="no")
+        rows = [dict(base, id=f"{i:06d}"+'😀"\\'*8,
+                     analysis={"question":f"q{i}", "context":"C"}) for i in reversed(range(9000))]
+        for index in (1, 3, 4, 8):
+            rows[index]["analysis"] = binding
+        rows[3]["id"] = rows[4]["id"]
+        rows[8]["scope"] = "all"
+        rows[3]["body"] = "other"
+        rows.append(dict(base, id="old", status="retired", replaces=rows[1]["id"]))
+        selected = memory._analysis_candidates_reference("analysis", binding,
+            memory._recall_reference("analysis", date.today(), rows))
+        self.assertEqual([rows[3], rows[4]], selected)
+        expected = [dict(zip(("item","size"), memory._analysis_output_reference(row))) for row in selected]
+        plans = [[row["size"],list(row["item"])[:-1]] for row in expected]
+        with patch.object(memory, "scan_records", return_value=(rows,0)), \
+             patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request") as probe:
+            for output in (False, True):
+                probe.return_value = {"indices":[3,4], **({"plans":plans} if output else {})}
+                actual, projected = memory._analysis_read(Path("."), "analysis", binding, output=output)
+                self.assertEqual(list(map(id, selected)), list(map(id, actual)))
+                self.assertEqual(expected if output else None, projected)
+                self.assertEqual(["analysis-recall"], [call.args[1] for call in probe.call_args_list])
+                packet = probe.call_args.args[2]
+                self.assertTrue(packet["packed"])
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                sent = packet["records"]
+                self.assertEqual(len(rows), len(sent))
+                self.assertEqual(sent[1][0], sent[-1][4])
+                self.assertEqual(sent[3][0], sent[4][0])
+                self.assertIsNone(sent[-1][5])
+                self.assertEqual([packet["binding"][k] for k in ("question","context")], sent[3][5])
+                self.assertNotEqual(sent[0][5], sent[3][5])
+                self.assertEqual(12 if output else 6, len(sent[0]))
+                probe.reset_mock()
+            self.assertEqual(len(json.dumps(rows[3]["id"], ensure_ascii=False)), sent[3][6])
+            self.assertNotEqual(sent[3][8], sent[4][8])
+            probe.return_value = {"indices":[0]}
+            self.assertEqual((selected,None), memory._analysis_read(Path("."), "analysis", binding, output=True))
+            probe.assert_called_once()
+
+    def test_bulk_standalone_projection_restores_fields_and_rejects_wrong_width(self):
+        from support import native_memory_analysis as owner
+        rows = [dict(id=f"{i:08d}"+"한"*20, body="한😀", source="ref", digest="d",
+                     applies_when="yes", not_when="no") for i in range(11000)]
+        item, size = memory._analysis_output_reference(rows[0])
+        plan = [size, list(item)[:-1]]
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request", return_value={"plans":[plan]*len(rows)}) as probe:
+            result = owner.project_output(rows)
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertTrue(packet["packed"])
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual([30,3,4,5,5,4], packet["records"][0][1:])
+            self.assertEqual({"item":item,"size":size}, result[0])
+            self.assertEqual(rows[-1]["id"], result[-1]["item"]["id"])
+            plan[0] += 1
+            self.assertIsNone(owner.project_output(rows))
+
     def test_distinct_large_bindings_keep_case_null_scope_and_durable_replacements(self):
         from support import native_memory_analysis as owner
 

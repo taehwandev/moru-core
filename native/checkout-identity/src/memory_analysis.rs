@@ -9,6 +9,7 @@ use crate::{
 use serde_json::{json, Map, Value};
 
 const MAX_ANALYSIS_CHARS: usize = 300;
+const OUTPUT_FIELDS: [&str; 6] = ["id", "digest", "body", "source", "applies_when", "not_when"];
 
 pub(crate) struct MemoryAnalysis;
 
@@ -50,6 +51,13 @@ impl MemoryAnalysis {
     }
 
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
+        let expanded;
+        let payload = if payload.get("packed").is_some() {
+            expanded = Self::unpack(operation, payload)?;
+            &expanded
+        } else {
+            payload
+        };
         match operation {
             "analysis-binding" => Self::binding(payload),
             "analysis-candidates" => Self::candidates(payload),
@@ -57,6 +65,68 @@ impl MemoryAnalysis {
             "analysis-output" => Self::output(payload),
             _ => None,
         }
+    }
+
+    // Restore only the bounded private columns. Keep the existing ranking,
+    // binding and projection rules, including stable ties for duplicate ids.
+    fn unpack(operation: &str, payload: &Value) -> Option<Value> {
+        let listing = operation == "analysis-recall";
+        let widths = payload.get("widths").is_some();
+        if !payload.get("packed")?.as_bool()? {
+            return None;
+        }
+        if listing {
+            if !payload.get("binding_codes")?.as_bool()?
+                || widths != payload.get("output").is_some()
+            {
+                return None;
+            }
+        } else if operation != "analysis-output" || !widths {
+            return None;
+        }
+        let mut result = Map::new();
+        for (key, value) in payload.as_object()? {
+            if key != "records" && key != "packed" {
+                result.insert(key.clone(), value.clone());
+            }
+        }
+        let mut records = Vec::new();
+        for value in payload.get("records")?.as_array()? {
+            let cells = value.as_array()?;
+            let offset = if listing { 6 } else { 1 };
+            if cells.len() != offset + OUTPUT_FIELDS.len() * usize::from(widths) {
+                return None;
+            }
+            let mut row = json!({"id":cells[0].as_str()?});
+            if listing {
+                for (key, cell) in ["status", "scope", "review_on"].iter().zip(&cells[1..4]) {
+                    row[*key] = Value::from(cell.as_str()?);
+                }
+                if !cells[4].is_null() {
+                    row["replaces"] = Value::from(cells[4].as_str()?);
+                }
+                if !cells[5].is_null() {
+                    let [question, context] = cells[5].as_array()?.as_slice() else {
+                        return None;
+                    };
+                    if !Self::criterion(question, true) || !Self::criterion(context, true) {
+                        return None;
+                    }
+                    row["analysis"] = json!({"question":question,"context":context});
+                }
+            }
+            if widths {
+                for (key, cell) in OUTPUT_FIELDS.into_iter().zip(&cells[offset..]) {
+                    if key == "id" || !cell.is_null() {
+                        let field = if key == "id" { "id_width" } else { key };
+                        row[field] = Value::from(cell.as_u64().filter(|&n| n >= 2)?);
+                    }
+                }
+            }
+            records.push(row);
+        }
+        result.insert("records".into(), Value::Array(records));
+        Some(Value::Object(result))
     }
 
     fn output(payload: &Value) -> Option<Value> {
@@ -107,7 +177,7 @@ impl MemoryAnalysis {
             // Key quotes, colon-space and separator. Braces replace the final separator.
             let status = json!("candidate_only");
             let mut size = "analysis_status".len() + 6 + Self::quoted_width(&status)?;
-            for key in ["id", "digest", "body", "source", "applies_when", "not_when"] {
+            for key in OUTPUT_FIELDS {
                 if let Some(value) = row.get(key) {
                     let width = if widths && (key != "id" || id_width.is_some()) {
                         let raw = if key == "id" { id_width? } else { value };

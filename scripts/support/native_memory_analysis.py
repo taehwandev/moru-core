@@ -235,6 +235,7 @@ def _compact_projection(packet):
         _encode_ordered_ids(rows)
         if len(json.dumps(header)) > _MEMORY_PACKET_BYTES:
             _compact_bindings(packet)
+            _pack_analysis_rows(packet)
         return
     fields = _OUTPUT_FIELDS[1:]
     if any(type(row[k]) is not str for row in rows for k in fields if k in row):
@@ -254,6 +255,36 @@ def _compact_projection(packet):
                     row["id_width"] = width
         if "binding" in packet and len(json.dumps(header)) > _MEMORY_PACKET_BYTES:
             _compact_bindings(packet)
+        _pack_analysis_rows(packet)
+
+
+def _pack_analysis_rows(packet):
+    """Retain every position and replacement, even for rows without analysis."""
+    if len(json.dumps({"unicode": unicodedata.unidata_version, **packet})) <= _MEMORY_PACKET_BYTES:
+        return
+    listing = packet.get("sparse")
+    if listing and not packet.get("binding_codes"):
+        return
+    packed = []
+    for row in packet["records"]:
+        if type(row.get("id")) is not str:
+            return
+        cells = [row["id"]]
+        if listing:
+            if any(type(row.get(key)) is not str for key in ("status", "scope", "review_on")):
+                return
+            cells.extend((row["status"], row["scope"], row["review_on"], row.get("replaces")))
+            binding = row.get("analysis")
+            if "analysis" in row and type(binding) is not dict:
+                return
+            cells.append(None if binding is None else [binding.get("question"), binding.get("context")])
+        if packet.get("widths"):
+            if "id_width" not in row:
+                return
+            cells.append(row["id_width"])
+            cells.extend(row.get(key) for key in _OUTPUT_FIELDS[1:])
+        packed.append(cells)
+    packet.update(packed=True, records=packed)
 
 
 def _restore_plans(plans, records):

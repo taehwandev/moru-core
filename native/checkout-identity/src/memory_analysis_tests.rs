@@ -2,6 +2,76 @@ use super::*;
 use crate::memory_json::PROJECTION_BYTES;
 
 #[test]
+fn packed_shortlist_retains_non_analysis_edges_and_original_output_widths() {
+    let row = json!([
+        "2",
+        "active",
+        "analysis",
+        "2099-01-01",
+        null,
+        [0, 1],
+        3,
+        null,
+        12,
+        9,
+        null,
+        null
+    ]);
+    let mut packet = fused_request(json!([row, row, row, row]));
+    packet["records"][1][0] = json!("1");
+    packet["records"][2][0] = json!("0");
+    packet["records"][2][5] = json!([1, 0]);
+    packet["records"][3] = json!([
+        "3",
+        "retired",
+        "analysis",
+        "2099-01-01",
+        "1",
+        null,
+        3,
+        null,
+        null,
+        null,
+        null,
+        null
+    ]);
+    packet["binding"] = json!({"question":0,"context":1});
+    for key in ["sparse", "packed", "widths", "binding_codes", "output"] {
+        packet[key] = json!(true);
+    }
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-recall", p);
+    let rows = MemoryAnalysis::project_rows([&fused_row("z")].into_iter()).unwrap();
+    let plan = json!([rows[0]["size"], ["id", "body", "source"]]);
+    assert_eq!(run(&packet), Some(json!({"indices":[0],"plans":[plan]})));
+    assert!(MemoryAnalysis::selection(&packet).is_none());
+    for (path, bad) in [
+        ("/records/0/6", json!(false)),
+        ("/records/0/8", json!(1)),
+        ("/records/2/5", json!([null, "0"])),
+        ("/records/3/4", json!(0)),
+        ("/records/1", json!([])),
+        ("/packed", json!(false)),
+        ("/binding_codes", json!(false)),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    let output = json!({"unicode":MemoryTerms::version(),"widths":true,"packed":true,
+        "records":[["2",3,null,12,9,null,null]]});
+    assert_eq!(
+        MemoryAnalysis::evaluate("analysis-output", &output),
+        Some(json!({"plans":[plan]}))
+    );
+    packet.as_object_mut().unwrap().remove("widths");
+    packet.as_object_mut().unwrap().remove("output");
+    for row in packet["records"].as_array_mut().unwrap() {
+        row.as_array_mut().unwrap().truncate(6);
+    }
+    assert_eq!(run(&packet), Some(json!({"indices":[0]})));
+}
+
+#[test]
 fn binding_symbols_match_both_columns_only_in_preloaded_requests() {
     let mut input = fused_request(json!([fused_row("z"), fused_row("b"), fused_row("a")]));
     input["sparse"] = json!(true);
