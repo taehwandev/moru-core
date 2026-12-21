@@ -177,6 +177,37 @@ def _pack_identifier_column(candidate):
     return True
 
 
+def _pack_identifier_chunks(candidate):
+    """Intern four-scalar pieces in encounter order, leaving comparison to Rust."""
+    chunks = {}
+    remaining = _MEMORY_PACKET_BYTES
+    for cells in candidate["records"]:
+        for index in (0, 2):
+            value = cells[index]
+            if value is None:
+                continue
+            # At least a digit and a separator or bracket per reference.
+            remaining -= 3 * ((len(value) + 3) // 4)
+            if remaining < 0:
+                return False
+            refs = []
+            for start in range(0, len(value), 4):
+                chunk = value[start:start+4]
+                if chunk not in chunks:
+                    try:
+                        chunk.encode("utf-8")
+                    except UnicodeEncodeError:
+                        return False
+                    remaining -= len(chunk) + 4
+                    if remaining < 0:
+                        return False
+                    chunks[chunk] = len(chunks)
+                refs.append(chunks[chunk])
+            cells[index] = refs
+    candidate["id_chunks"] = list(chunks)
+    return True
+
+
 def _pack_ranking(packet, ranking, *, coded):
     """Try positional metadata before asking Python to sort and recode ids."""
     search = "lexical" in ranking
@@ -187,7 +218,8 @@ def _pack_ranking(packet, ranking, *, coded):
         if (any(type(row.get(key)) is not str for key in columns)
                 or (row.get("replaces") is not None and type(row["replaces"]) is not str)):
             return False
-        # Even as bytes, two hex digits need at least 4/3 base64 characters.
+        # Two hex digits need 4/3 base64 characters. Four-scalar chunks
+        # need at least three JSON characters, so this bounds both formats.
         id_chars += len(row["id"]) + len(row.get("replaces") or "")
         if (id_chars * 2 + 2) // 3 > _MEMORY_PACKET_BYTES:
             return False
@@ -205,7 +237,9 @@ def _pack_ranking(packet, ranking, *, coded):
     if not (raw_fits and fits(coded)):
         candidate["profiles"] = _share_profiles(packed)
         if not (raw_fits and fits(True)):
-            if coded or not _pack_identifier_column(candidate) or not fits(True):
+            if coded or not (_pack_identifier_column(candidate) or _pack_identifier_chunks(candidate)):
+                return False
+            if not fits(True):
                 return False
     ranking.update(candidate)
     return True

@@ -102,9 +102,12 @@ class ContextReplyTests(unittest.TestCase):
                      patch.object(source, "_recall_lines_reference", wraps=source._recall_lines_reference) as render:
                     self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request=query))
                     probe.assert_called_once()
-                    ranking = probe.call_args.args[2]["ranking"]["records"]
-                    self.assertNotEqual(parent, ranking[1]["id"])
-                    self.assertEqual(ranking[1]["id"], ranking[3]["replaces"])
+                    packet = probe.call_args.args[2]
+                    self.assertLess(len(json.dumps(packet)), 1024*1024)
+                    ranking = packet["ranking"]["records"]
+                    chunks = packet["ranking"]["id_chunks"]
+                    self.assertEqual(parent, "".join(chunks[i] for i in ranking[1][0]))
+                    self.assertEqual(ranking[1][0], ranking[3][2])
                     render.assert_called_once()
                     supplied = render.call_args.kwargs["records"]
                     self.assertEqual(1, len(supplied))

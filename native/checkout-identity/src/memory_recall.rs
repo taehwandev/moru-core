@@ -44,7 +44,14 @@ impl MemoryRecall {
             None => None,
         };
         let ids = result.as_object_mut()?.remove("id_bytes");
+        let chunks = result.as_object_mut()?.remove("id_chunks");
         let records = result.get_mut("records")?.as_array_mut()?;
+        if let Some(table) = chunks {
+            if ids.is_some() || profiles.is_none() {
+                return None;
+            }
+            Self::restore_chunks(&table, records.iter_mut())?;
+        }
         if let Some(encoded) = ids {
             profiles.as_ref()?;
             Self::restore_identifiers(&encoded, records.iter_mut())?;
@@ -62,6 +69,44 @@ impl MemoryRecall {
             *row = fields;
         }
         Some(Cow::Owned(result))
+    }
+
+    // Each explicit reference expands to at most four Unicode scalars.
+    // Rebuild exact strings so empty ids, prefix comparisons and duplicate
+    // scoring still use the ordinary ranking and predecessor rules.
+    pub(super) fn restore_chunks<'a>(
+        table: &Value,
+        records: impl IntoIterator<Item = &'a mut Value>,
+    ) -> Option<()> {
+        let parts = table
+            .as_array()?
+            .iter()
+            .map(|value| {
+                let text = value.as_str()?;
+                let length = text.chars().count();
+                (1..=4).contains(&length).then_some((text, length))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        for row in records {
+            let cells = row.as_array_mut()?;
+            for index in [0, 2] {
+                let cell = cells.get_mut(index)?;
+                if index == 2 && cell.is_null() {
+                    continue;
+                }
+                let slots = cell.as_array()?;
+                let mut text = String::new();
+                for (pos, slot) in slots.iter().enumerate() {
+                    let &(part, length) = parts.get(usize::try_from(slot.as_u64()?).ok()?)?;
+                    if length != 4 && pos + 1 != slots.len() {
+                        return None;
+                    }
+                    text.push_str(part);
+                }
+                *cell = Value::String(text);
+            }
+        }
+        Some(())
     }
 
     pub(super) fn restore_identifiers<'a>(
@@ -463,6 +508,41 @@ impl MemoryRecall {
 #[cfg(test)]
 #[path = "memory_tests.rs"]
 mod tests;
+
+#[test]
+fn chunk_order_uses_unicode_text_and_preserves_duplicate_links() {
+    let mut query = json!({"scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "profiles":[["active","task","2099-01-01"],["retired","task","2099-01-01"]],
+        "packed":true,"sparse":true,"context":["",""],"id_chunks":["한😀한😀","z","A","a"],
+        "records":[[[0,1],0,[2]],[[0],0,null],[[2],0,null],[[3],0,null],
+                   [[0],0,null],[[2],1,null]]});
+    let run = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(run(&query), Some(json!({"indices":[3,1,4,0]})));
+    let width = json!({"fields":{"id":7,"body":3,"source":3,"review_on":12},"sourced":false});
+    let packet = json!({"ranking":query, "widths":{"entries":[width],"slots":[0,0,0,0,0,0]},
+        "limits":{"items":4,"chars":900,"previous":4}});
+    assert_eq!(
+        crate::memory_context::MemoryContext::evaluate(&packet),
+        Some(json!({"candidates":[3,1,4,0],"parent_indices":[5]}))
+    );
+    for (path, bad) in [
+        ("/records/0/0", json!([1, 0])),
+        ("/records/0/2", json!([true])),
+        ("/records/5/0", json!([4])),
+        ("/id_chunks/0", json!("abcde")),
+        ("/id_chunks/3", json!("")),
+    ] {
+        let mut invalid = query.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    query["records"][3][0] = json!([]);
+    assert_eq!(run(&query), Some(json!({"indices":[3,1,4,0]})));
+    query["records"][0][2] = json!([]);
+    assert_eq!(run(&query), Some(json!({"indices":[2,1,4,0]})));
+    query["id_bytes"] = json!("");
+    assert!(run(&query).is_none());
+}
 
 #[test]
 fn binary_ids_keep_zero_links_and_last_parent_without_truncation() {

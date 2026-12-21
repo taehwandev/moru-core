@@ -143,16 +143,18 @@ class RecallPartsTests(unittest.TestCase):
         with patch.object(NativeProbe, "available", return_value=True), patch.object(source, "MAX_PREVIOUS_CHARS", 4):
             expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=[rows[7]])
             self.assertEqual("old…", json.loads(expected[1][2:])["previously"])
-            with patch.object(NativeProbe, "request", return_value={"candidates":[7],"parent_indices":[0]}) as probe:
+            with patch.object(NativeProbe, "request", return_value={"candidates":[7],"parent_indices":[0]}) as probe, \
+                 patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("Python ID sort")):
                 with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
                     self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request="retry"))
                 probe.assert_called_once()
                 packet = probe.call_args.args[2]
                 self.assertLess(len(json.dumps(packet)), 1024*1024)
                 packed = packet["ranking"]["records"]
-                self.assertEqual(packed[0][0], packed[7][4])
-                self.assertNotEqual(rows[7]["id"], packed[7][0])
-                self.assertEqual(["retry","s",""], list(packet["ranking"]["lexical"][packed[7][5]]))
+                self.assertEqual(packed[0][0], packed[7][2])
+                chunks = packet["ranking"]["id_chunks"]
+                self.assertEqual([r["id"] for r in rows], ["".join(chunks[i] for i in r[0]) for r in packed])
+                self.assertEqual(["retry","s",""], list(packet["ranking"]["lexical"][packed[7][3]]))
                 probe.reset_mock()
                 probe.return_value = {"candidates":[7],"parent_indices":[True]}
                 self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request="retry"))
@@ -294,18 +296,36 @@ class RecallPartsTests(unittest.TestCase):
         today = date(2026, 12, 22)
         row = dict(body="retry", source="guide", status="active", scope="task", review_on="2099-01-01")
         records = [dict(row, id=str(i)+"한"*20000) for i in reversed(range(11))]
+        records.extend([dict(row, id=""), dict(row, id='전😀"\\\n'*1000, replaces="missing")])
         records.append(dict(records[0], status="retired", replaces=records[1]["id"]))
         for request in ("", "retry"):
             expected = source._recall_reference("task", today, records, request)
             indices = [records.index(r) for r in expected]
-            with patch("support.native_memory.NativeProbe.request", return_value={"indices":indices}) as probe:
+            with patch("support.native_memory.NativeProbe.request", return_value={"indices":indices}) as probe, \
+                 patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("Python ID sort")):
                 self.assertEqual(expected, NativeMemory.recall("task", today, records, request, "", ()))
                 packet = probe.call_args.args[2]
                 self.assertLess(len(json.dumps(packet)), 1024 * 1024)
                 sent = packet["records"]
-                self.assertEqual(sent[1]["id"], sent[-1]["replaces"])
-                self.assertEqual(indices, sorted(indices, key=lambda i: sent[i]["id"]))
+                self.assertEqual(sent[1][0], sent[-1][2])
+                chunks = packet["id_chunks"]
+                for index, key in ((0, "id"), (2, "replaces")):
+                    decoded = [None if r[index] is None else "".join(chunks[j] for j in r[index]) for r in sent]
+                    self.assertEqual([r.get(key) for r in records], decoded)
+                    if key == "id":
+                        self.assertEqual(indices, sorted(indices, key=decoded.__getitem__))
                 self.assertEqual(bool(request), "lexical" in packet)
+
+    def test_unencodable_or_excessive_chunks_leave_ordered_id_fallback_intact(self):
+        row = dict(body="retry", source="guide", status="active", scope="task", review_on="2099-01-01")
+        for suffix in ("한"*1900000, "한"*180000 + "\ud800"):
+            records = [dict(row, id=suffix), dict(row, id="a", replaces=suffix)]
+            with patch("support.native_memory.NativeProbe.request", return_value={"indices":[1]}) as probe:
+                self.assertEqual(records[1:], NativeMemory.recall("task", date(2026,12,22), records, "", "", ()))
+                packet = probe.call_args.args[2]
+                self.assertNotIn("id_chunks", packet)
+                self.assertEqual(packet["records"][0]["id"], packet["records"][1]["replaces"])
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
 
     def test_large_listing_keeps_indices_and_replacement_edges_without_lexical_text(self):
         item = dict(id="a", body="한"*500, source="guide", status="active", scope="task",
