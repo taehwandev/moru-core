@@ -18,6 +18,37 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_oversized_report_reuses_compact_decisions_without_repeating_grouping(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = [dict(self.records()[0], id=f"{i:016x}", body="한"*490, review_on="2026-11-16",
+                     applies_when="use here") for i in range(260)]
+        rows[-1]["replaces"] = rows[0]["id"]
+        rows.reverse()
+        today = date(2026, 11, 16)
+        with patch.object(NativeProbe, "available", return_value=False), patch.object(
+                NativeProbe, "request", return_value=None):
+            expected = source.findings(rows, 2, today=today)
+        positions = list(range(len(rows)))
+        packet = {"review":{"live":positions[::-1], "expired":positions[::-1], "expiring":[]},
+                  "relations":{"duplicates":[positions], "shared_sources":[positions],
+                               "findings":[{"index":0, "replacements":[len(rows)-1]}]}}
+
+        def decode(result):
+            return NativeProbe._result(json.dumps({"schema_version":1, "result":result},
+                                                   separators=(",", ":"), ensure_ascii=False).encode())
+
+        report = {key:value for key, value in expected.items() if key != "unreadable"}
+        self.assertIsNone(decode(dict(packet, report=report)))
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=decode(packet)) as probe, \
+             patch.object(source, "sorted", create=True, side_effect=AssertionError("repeated grouping")):
+            self.assertEqual(expected, source.findings(rows, 2, today=today))
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertTrue(payload["assemble"])
+            self.assertLess(len(json.dumps(payload).encode()), 1024 * 1024)
+
     def test_live_indices_cover_all_active_rows_in_stable_order(self):
         from support.native_memory_review import NativeMemoryReview, NativeMemoryUpkeep
         records = self.records() + [{"id":"b", "status":"pending"}, {"id":"a", "status":"retired"}]

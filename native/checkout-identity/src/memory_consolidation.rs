@@ -21,20 +21,14 @@ impl MemoryConsolidation {
             return None;
         }
         let records = object.get("records")?.as_array()?;
-        if operation == "report-text-groups"
-            && object.len() == 4
-            && object.get("assemble")?.as_bool()?
-        {
-            let review = object.get("review")?;
-            let mut plan = Self::plan_rows(records, review, "review", true)?;
-            let report = Self::assemble(&mut plan, review)?;
-            plan["report"] = report;
-            return Some(plan);
-        }
-        if operation == "report-text-groups" && object.len() == 3 {
-            if let Some(review) = object.get("review") {
-                return Self::report_plan(records, review);
+        if operation == "report-text-groups" && object.contains_key("review") {
+            let assemble = object.contains_key("assemble");
+            if object.len() != 3 + usize::from(assemble)
+                || (assemble && !object.get("assemble")?.as_bool()?)
+            {
+                return None;
             }
+            return Self::report_plan(records, object.get("review")?, assemble);
         }
         if operation == "report-text-groups"
             && object.len() == 3
@@ -104,8 +98,19 @@ impl MemoryConsolidation {
         Some(report)
     }
 
-    fn report_plan(records: &[Value], review: &Value) -> Option<Value> {
-        Self::plan_rows(records, review, "review", false)
+    fn report_plan(records: &[Value], review: &Value, assemble: bool) -> Option<Value> {
+        let mut plan = Self::plan_rows(records, review, "review", assemble)?;
+        if assemble {
+            let report = Self::assemble(&mut plan, review)?;
+            plan["report"] = report;
+        }
+        // A record can occur in several buckets. Keep both index spaces so
+        // the caller can materialize large reports without regrouping pairs.
+        if review.get("render_days").is_some() && !MemoryJson::projection_fits(&plan) {
+            plan.as_object_mut()?
+                .retain(|key, _| matches!(key.as_str(), "review" | "relations"));
+        }
+        Some(plan)
     }
 
     fn plan_rows(

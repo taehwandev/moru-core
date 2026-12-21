@@ -1,11 +1,37 @@
-//! owner: MemoryJson; allowed imports: shared PythonJson, serde_json, SHA256;
-//! forbidden imports: IO/process/store authority; callers/tests: memory readers;
-//! verification: original byte decoder, metadata types and digest oracles.
+//! owner: MemoryJson; allowed imports: shared PythonJson, serde_json, SHA256, std::io::Write;
+//! forbidden imports: filesystem/process/store authority; callers/tests: memory readers and projections;
+//! verification: original byte decoder, metadata types, digest and projection byte limits.
 use crate::python_json::{Number, ParseOutcome, PythonJson, Value as Source};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::io::{self, Write};
+
+// Reserve the transport envelope and count compact UTF-8 without retaining
+// a second copy of a memory projection.
+pub(crate) const PROJECTION_BYTES: usize = 1024 * 1024 - 64;
+
+struct ProjectionBudget(usize);
+
+impl Write for ProjectionBudget {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or(io::ErrorKind::WriteZero)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub(crate) struct MemoryJson;
 impl MemoryJson {
+    pub(crate) fn projection_fits(packet: &Value) -> bool {
+        serde_json::to_writer(ProjectionBudget(PROJECTION_BYTES), packet).is_ok()
+    }
+
     pub(crate) fn decode(bytes: &[u8]) -> Option<Option<Value>> {
         let text = match std::str::from_utf8(bytes) {
             Ok(text) => text,

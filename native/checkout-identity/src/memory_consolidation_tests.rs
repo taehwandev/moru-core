@@ -344,6 +344,37 @@ fn store_report_invalid_late_record_declines_without_partial_findings() {
 }
 
 #[test]
+fn oversized_consolidation_preserves_both_index_spaces_without_partial_buckets() {
+    let rows: Vec<_> = (0..260)
+        .rev()
+        .map(|i| {
+            json!({"id":format!("{i:016x}"), "status":"active", "scope":"task",
+                "body":"한".repeat(490), "source":"Guide!", "review":"2026-11-16",
+                "replaces":null})
+        })
+        .collect();
+    let mut input = plan_payload(Value::Array(rows));
+    input["records"][0]["replaces"] = json!("0000000000000000");
+    let compact = MemoryConsolidation::evaluate("report-text-groups", &input).unwrap();
+    assert_eq!(compact["review"]["expired"][0], 259);
+    assert_eq!(
+        compact["relations"]["findings"][0],
+        json!({"index":0,"replacements":[259]})
+    );
+    assert!(MemoryJson::projection_fits(&compact));
+    input["review"]["render_days"] = json!(14);
+    for assemble in [false, true] {
+        if assemble {
+            input["assemble"] = json!(true);
+            input["records"][0]["applies_when"] = json!("use here");
+        }
+        assert!(MemoryJson::projection_fits(&input));
+        let result = MemoryConsolidation::evaluate("report-text-groups", &input).unwrap();
+        assert_eq!(result, compact);
+    }
+}
+
+#[test]
 fn complete_report_plan_keeps_original_and_live_relative_indices_separate() {
     let input = plan_payload(json!([
         {"id":"b","status":"active","scope":"task","body":"same","source":"S",

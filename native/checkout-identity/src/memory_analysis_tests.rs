@@ -1,4 +1,5 @@
 use super::*;
+use crate::memory_json::PROJECTION_BYTES;
 
 #[test]
 fn borrowed_projection_matches_the_output_packet_without_consuming_evidence() {
