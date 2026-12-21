@@ -225,6 +225,45 @@ class ReviewPacketTest(unittest.TestCase):
                 self.assertNotEqual(before[-1], after[-1])
                 self.assertEqual(len(set(before)), len(old))
 
+    def test_admitted_whole_file_uses_counts_and_selects_nested_definitions(self):
+        for size, separator in ((4097, "\n"), (10001, "\r")):
+            text = separator.join(["def outer():", "    def inner(): pass", "    return 1"]
+                                  + ["# unchanged syntax"] * (size - 3))
+            self.write("whole.py", text)
+            git(self.root, "add", "whole.py")
+            with patch.object(NativeProbe, "available", return_value=False):
+                expected = ReviewPacket.build(self.root, ["whole.py"])
+            self.assertEqual([row["symbol"] for row in expected["definitions"]], ["outer", "outer.inner"])
+            requests = []
+
+            def respond(_, operation, payload):
+                if operation == "unified-diff":
+                    requests.append(payload)
+                    return {"line_ops": ["--- a/whole.py", "+++ b/whole.py",
+                                         f"@@ -0,0 +1,{size} @@", ["+", size]],
+                            "definitions": [0, 1], "unindexed": True}
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(packet_module._Context, "changed_defs", side_effect=AssertionError),
+                  patch.object(packet_module.difflib, "unified_diff", side_effect=AssertionError)):
+                self.assertEqual(ReviewPacket.build(self.root, ["whole.py"]), expected)
+            self.assertEqual(requests, [{"before": "a/whole.py", "after": "b/whole.py",
+                                         "definition_spans": [(1, 3), (2, 2)], "whole_file": [0, size]}])
+
+    def test_whole_removal_rejects_partial_or_inconsistent_runs(self):
+        old = ["value"] * 10001
+        expected = list(packet_module.difflib.unified_diff(old, [], "a/p", "b/p", lineterm=""))
+        good = {"line_ops": [*expected[:3], ["-", len(old)]]}
+        for reply in (good, None, {"lines": expected}, {"line_ops": [*expected[:3], ["-", 10000]]},
+                      {"line_ops": [*expected[:3], ["+", len(old)]]}):
+            with patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                    patch.object(packet_module.difflib, "unified_diff",
+                                 wraps=packet_module.difflib.unified_diff) as fallback:
+                self.assertEqual(packet_module._render_diff(old, [], "p"), (expected, None))
+                self.assertEqual(fallback.call_count, int(reply is not good))
+                self.assertEqual(probe.call_args.args[2]["whole_file"], [len(old), 0])
+
     def test_range_expansion_checks_empty_sides_and_unchanged_gaps(self):
         headers = ["--- a/p", "+++ b/p"]
         base = [str(i) for i in range(15)]

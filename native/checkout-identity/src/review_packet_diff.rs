@@ -5,12 +5,16 @@
 //! verification: replacement, insertion, deletion, hunk separation and fallback.
 use crate::completion_process::CompletionProcess;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 
 const CONTEXT: usize = 3;
 type Blocks = Vec<(usize, usize, usize)>;
 
 pub(crate) fn render(request: &Value) -> Option<Value> {
+    if let Some(counts) = request.get("whole_file") {
+        return whole_file(request, counts);
+    }
     let indexed = request.get("line_ids").is_some();
     let (old, new) = if indexed {
         indexed_lines(request)?
@@ -45,11 +49,54 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
     let mut reply = json!({});
     reply[if indexed { "line_ops" } else { "lines" }] = Value::Array(output);
     let definition_changes = definitions.map(gaps);
-    if let Some((definitions, unindexed)) =
-        select_definitions(spans, definition_changes.as_deref().unwrap_or(&changes))
+    if let Some((definitions, unindexed)) = spans
+        .as_array()
+        .filter(|rows| rows.len() <= 4096)
+        .and_then(|_| select_definitions(spans, definition_changes.as_deref().unwrap_or(&changes)))
     {
         reply["definitions"] = json!(definitions);
         reply["unindexed"] = json!(unindexed);
+    }
+    Some(reply)
+}
+
+fn whole_file(request: &Value, counts: &Value) -> Option<Value> {
+    if ["old", "new", "line_ids", "allow_definition_overlap"]
+        .iter()
+        .any(|&key| request.get(key).is_some())
+    {
+        return None;
+    }
+    let [old, new] = counts.as_array()?.as_slice() else {
+        return None;
+    };
+    let old = usize::try_from(old.as_u64()?).ok()?;
+    let new = usize::try_from(new.as_u64()?).ok()?;
+    // A normalized line consumes at least one byte of the admitted snapshot.
+    if (old == 0) == (new == 0) || old.max(new) > 256 * 1024 {
+        return None;
+    }
+    let before = request.get("before")?.as_str()?;
+    let after = request.get("after")?.as_str()?;
+    let sign = if old == 0 { "+" } else { "-" };
+    let mut reply = json!({"line_ops": [
+        format!("--- {before}"), format!("+++ {after}"),
+        format!("@@ -{} +{} @@", range(0, old), range(0, new)),
+        [sign, old.max(new)]
+    ]});
+    if let Some(spans) = request.get("definition_spans") {
+        if spans.as_array()?.len() > new {
+            return None;
+        }
+        let change = Change {
+            old_start: 0,
+            old_end: old,
+            new_start: 0,
+            new_end: new,
+        };
+        let (selected, outside) = select_definitions(spans, &[change])?;
+        reply["definitions"] = json!(selected);
+        reply["unindexed"] = json!(outside);
     }
     Some(reply)
 }
@@ -78,10 +125,16 @@ fn indexed_lines(request: &Value) -> Option<(Vec<&str>, Vec<&str>)> {
 
 fn select_definitions(value: &Value, changes: &[Change]) -> Option<(Vec<usize>, bool)> {
     let rows = value.as_array()?;
-    if rows.len() > 4096 {
-        return None;
+    // Changes visit lines in ascending order. Keep the narrowest live span
+    // first, breaking equal widths by the caller's lexical symbol order.
+    let mut spans = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let (start, end) = span(row)?;
+        spans.push((start, end, index));
     }
-    let spans: Vec<_> = rows.iter().map(span).collect::<Option<_>>()?;
+    spans.sort_unstable();
+    let mut pending = spans.into_iter().peekable();
+    let mut active = BinaryHeap::new();
     let mut definitions = Vec::new();
     let mut seen = HashSet::new();
     let mut unindexed = false;
@@ -92,13 +145,16 @@ fn select_definitions(value: &Value, changes: &[Change]) -> Option<(Vec<usize>, 
             change.new_start + 1..=change.new_end
         };
         for line in lines {
-            let matched = spans
-                .iter()
-                .enumerate()
-                .filter(|(_, (start, end))| (*start..=*end).contains(&line))
-                .map(|(index, (start, end))| (end - start, index))
-                .min();
-            if let Some((_, index)) = matched {
+            while let Some((start, end, index)) = pending.next_if(|row| row.0 <= line) {
+                active.push(Reverse((end - start, index, end)));
+            }
+            while active
+                .peek()
+                .is_some_and(|Reverse((_, _, end))| *end < line)
+            {
+                active.pop();
+            }
+            if let Some(&Reverse((_, index, _))) = active.peek() {
                 if seen.insert(index) {
                     definitions.push(index);
                 }
@@ -248,6 +304,40 @@ fn render_hunk(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn whole_file_uses_one_run_and_lexical_ties_even_with_nested_intervals() {
+        let mut request = json!({"before":"a", "after":"b", "whole_file":[0, 10001],
+            "definition_spans":[[3,4],[1,10000],[3,4],[5,10],[10000,10000]]});
+        assert_eq!(
+            render(&request),
+            Some(json!({
+                "line_ops":["--- a","+++ b","@@ -0,0 +1,10001 @@",["+",10001]],
+                "definitions":[1,0,3,4],"unindexed":true
+            }))
+        );
+        request["definition_spans"] = json!([]);
+        request["whole_file"] = json!([4097, 0]);
+        assert_eq!(
+            render(&request),
+            Some(json!({
+                "line_ops":["--- a","+++ b","@@ -1,4097 +0,0 @@",["-",4097]],
+                "definitions":[],"unindexed":true
+            }))
+        );
+        for bad in [
+            json!([0, 0]),
+            json!([1, 1]),
+            json!([0, 262145]),
+            json!([true, 0]),
+        ] {
+            request["whole_file"] = bad;
+            assert!(render(&request).is_none());
+        }
+        request["whole_file"] = json!([0, 4097]);
+        request["line_ids"] = json!([[], []]);
+        assert!(render(&request).is_none());
+    }
 
     #[test]
     fn exact_overlap_keeps_popular_body_out_of_changed_definitions_only() {

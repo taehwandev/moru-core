@@ -130,6 +130,12 @@ def _diff_request(old, new, before, after, spans):
     request = {"old": old, "new": new, "before": before, "after": after}
     if spans is not None:
         request["definition_spans"] = spans
+    # The admission budget counts LF bytes, before CR normalization or an
+    # unterminated last row. A whole-file hunk needs no matching input.
+    if (not old or not new) and max(len(old), len(new)) > 4096:
+        request["whole_file"] = [len(request.pop("old")), len(request.pop("new"))]
+        return request
+    if spans is not None:
         # Ask for an exact single overlap before the full repeated-line match.
         # The display diff still uses SequenceMatcher's popularity filter.
         request["allow_definition_overlap"] = True
@@ -151,7 +157,8 @@ def _expand_line_ops(ops, old, new):
     left = right = left_end = right_end = 0
     for op in ops[2:]:
         if type(op) is str:
-            header = re.fullmatch(r"@@ -([0-9]{1,4})(?:,([0-9]{1,4}))? \+([0-9]{1,4})(?:,([0-9]{1,4}))? @@", op)
+            # A 256 KiB snapshot can contain up to 262144 normalized lines.
+            header = re.fullmatch(r"@@ -([0-9]{1,6})(?:,([0-9]{1,6}))? \+([0-9]{1,6})(?:,([0-9]{1,6}))? @@", op)
             if not header or (left, right) != (left_end, right_end):
                 return None
             # Nonempty unified ranges start at one. Empty ones use the preceding line.
@@ -186,7 +193,7 @@ def _render_diff(old, new, rel, spans=None):
     request = _diff_request(old, new, before, after, spans)
     reply = NativeProbe.request("--review-packet-probe", "unified-diff", request)
     lines = reply.get("lines") if reply is not None else None
-    if "line_ids" in request and reply is not None:
+    if ("line_ids" in request or "whole_file" in request) and reply is not None:
         lines = _expand_line_ops(reply.get("line_ops"), old, new) if "lines" not in reply else None
     if (isinstance(lines, list) and len(lines) >= 4
             and lines[:2] == [f"--- {before}", f"+++ {after}"]
