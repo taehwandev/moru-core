@@ -57,6 +57,48 @@ class ContractTests(unittest.TestCase):
                 self.assertNotIn('hidden', json.dumps(calls))
                 self.assertEqual(fallback.call_count, 0 if second is valid else 1)
 
+    def test_single_source_reuses_combined_diff_for_guarded_resolution_or_falls_back(self):
+        import agent_review_packet_contracts as contracts
+
+        self.write('api.py', 'class Box:\n    def run(self, arg="hidden"): pass\nA = 7\n')
+        fixture.git(self.root, 'add', 'api.py')
+        self.write('selected.py', 'from api import Box, A\r\ndef use():\r    return Box.run, A\n')
+        fixture.git(self.root, 'add', 'selected.py')
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = ReviewPacket.build(self.root, ['selected.py'])
+        self.assertEqual([row['symbol'] for row in expected['contracts']], ['Box.run', 'A'])
+        self.assertNotIn('hidden', ReviewPacket.render(expected))
+        ops = ['--- a/selected.py', '+++ b/selected.py', '@@ -0,0 +1,3 @@', ['+', 3]]
+        joint = {'line_ops': ops, 'definitions': [0], 'unindexed': True}
+        for change, positions in ((joint, [2, 0, 1]), (joint, [1, 0, 1]), (None, None),
+                                  ({**joint, 'line_ops': ops[:-1]}, None), ({**joint, 'definitions': [True]}, None)):
+            calls = []
+
+            def respond(_, op, payload):
+                if op == 'normalize-lines':
+                    calls.append(op)
+                    self.assertEqual(payload['change']['definition_spans'], [(2, 3)])
+                    return {'lines': [[], ['from api import Box, A', 'def use():', '    return Box.run, A']],
+                            'change': change}
+                if op == 'unified-diff':
+                    calls.append(op)
+                if op == 'review-packet-contracts-plan':
+                    if 'targets' in payload:
+                        calls.append('targets')
+                        self.assertEqual(payload['targets'][0]['symbols'], ['Box.run', 'A', 'Box'])
+                        return {'positions': [positions]}
+                    calls.append('plan')
+                    return {'actions': [dict(kind='imported', path='api.py', symbol=name)
+                                        for name in ('Box.run', 'A', 'Box')], 'omissions': []}
+
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=respond),
+                  patch.object(contracts, '_resolve_index', wraps=contracts._resolve_index) as fallback):
+                self.assertEqual(ReviewPacket.build(self.root, ['selected.py']), expected)
+            self.assertEqual(fallback.call_count, int(positions != [2, 0, 1]))
+            self.assertEqual(calls, ['normalize-lines', 'plan', 'targets'] if change is joint
+                             else ['normalize-lines', 'unified-diff', 'plan'])
+
     def test_large_import_tree_keeps_parent_identity_without_qualified_expansion(self):
         import agent_review_packet_contracts as contracts
 

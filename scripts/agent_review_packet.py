@@ -118,12 +118,19 @@ def _lines(text):
 
 
 def _source_lines(*texts):
-    reply = NativeProbe.request("--review-packet-probe", "normalize-lines", {"texts": texts})
-    rows = reply.get("lines") if reply is not None else None
+    return _normalized_rows(texts, None)[0]
+
+
+def _normalized_rows(texts, change):
+    request = {"texts": texts}
+    if change is not None:
+        request["change"] = change
+    reply = NativeProbe.request("--review-packet-probe", "normalize-lines", request)
+    rows = reply.get("lines") if isinstance(reply, dict) else None
     if (isinstance(rows, list) and len(rows) == len(texts)
             and all(isinstance(group, list) and all(isinstance(line, str) for line in group) for group in rows)):
-        return rows
-    return [_lines(text) for text in texts]
+        return rows, reply.get("change")
+    return [_lines(text) for text in texts], None
 
 
 def _diff_request(old, new, before, after, spans):
@@ -213,9 +220,35 @@ def _definition_selection(reply, spans):
     return None
 
 
-def _changed_context(rel, current, old, new):
+def _definition_inputs(rel, current):
     index = _Context.index(current) if rel.endswith(".py") else None
     symbols, spans = _Context.spans(index) if index is not None and NativeProbe.available() else ([], None)
+    return index, symbols, spans
+
+
+def _packet_change(rel, previous, current):
+    prepared = change = None
+    if rel.endswith(".py") and previous != current and NativeProbe.available():
+        prepared = _definition_inputs(rel, current)
+        index, symbols, spans = prepared
+        if spans is not None:
+            change = {"before": f"a/{rel}", "after": f"b/{rel}", "definition_spans": spans}
+    (old, new), reply = _normalized_rows((previous or "", current or ""), change)
+    if old == new:
+        return None
+    if change is not None and isinstance(reply, dict) and "lines" not in reply:
+        diff = _expand_line_ops(reply.get("line_ops"), old, new)
+        selection = _definition_selection(reply, spans)
+        if diff and diff[:2] == [f"--- a/{rel}", f"+++ b/{rel}"] and selection is not None:
+            selected, unindexed = selection
+            return new, (diff, index, [symbols[i] for i in selected], unindexed), True
+    # Older normalizers return just the line arrays. Reuse them and the
+    # syntax index for the independent diff, without a second normalization.
+    return new, _changed_context(rel, current, old, new, prepared), False
+
+
+def _changed_context(rel, current, old, new, prepared=None):
+    index, symbols, spans = prepared or _definition_inputs(rel, current)
     diff, selection = _render_diff(old, new, rel, spans)
     if index is None:
         return diff, None, [], False
@@ -392,17 +425,19 @@ class ReviewPacket:
         files, fixed, diffs, sources, selections = [], [], [], [], {}
         context_files = {rel for rel, _ in specs}
         context_rows, added_rows = {}, {}
+        combined_diff = False
         for rel in paths:
             entry, current, previous, reason = loaded[rel]
             files.append(dict(entry, role="selected"))
             if reason:
                 fixed.append(_omit("source", rel, reason))
                 continue
-            old, new = _source_lines(previous or "", current or "")
-            if old == new:
+            change = _packet_change(rel, previous, current)
+            if change is None:
                 fixed.append(_omit("diff", rel, "no_changes"))
                 continue
-            diff, index, names, unindexed = _changed_context(rel, current, old, new)
+            new, (diff, index, names, unindexed), combined = change
+            combined_diff |= combined
             diffs.append({"path": rel, "base": "HEAD", "lines": diff})
             if rel in context_files:
                 context_rows[rel] = (index, new)
@@ -413,7 +448,7 @@ class ReviewPacket:
                 fixed.append(_omit('definition', rel, 'outside_indexed_definition'))
             called = _Context.helpers(index, names)
             selections[rel] = [*names, *called]
-            if (entry["status"] == "added" and not old and NativeProbe.available()
+            if (entry["status"] == "added" and not previous and NativeProbe.available()
                     and _Context.full_addition(diff, new)):
                 added_rows[rel] = new
             rows = None if rel in added_rows else new
@@ -435,7 +470,7 @@ class ReviewPacket:
                     context_rows[rel] = (index, rows)
                 sources.append(_Context.section(rel, symbol, index[symbol],
                                                 None if rel in added_rows else rows, "context"))
-        contracts, gaps = _collect_contracts(root, head, loaded, files, selections)
+        contracts, gaps = _collect_contracts(root, head, loaded, files, selections, combined_diff)
         fixed += gaps
         finding_items, re_review, finding_omissions = _packet_findings(
             root, head, loaded, files, findings, {item["path"] for item in diffs}
@@ -498,7 +533,7 @@ def _fallback_groups(diffs, findings, sources, contracts, added_rows):
     return groups
 
 
-def _collect_contracts(root, head, loaded, files, selections):
+def _collect_contracts(root, head, loaded, files, selections, combined_diff):
     def read(rel):
         if rel not in loaded:
             if len(loaded) >= 50:
@@ -511,7 +546,7 @@ def _collect_contracts(root, head, loaded, files, selections):
             raise _PacketError('local contract source is unavailable')
         return text
     sources = [(rel, loaded[rel][1], symbols) for rel, symbols in selections.items()]
-    return _Contracts.collect_many(root, sources, read)
+    return _Contracts.collect_many(root, sources, read, combined_diff=combined_diff)
 
 
 def _group_contract_sections(sections):

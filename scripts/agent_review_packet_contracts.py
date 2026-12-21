@@ -381,8 +381,8 @@ def _imported_nodes(plans, read_source, resolve_targets):
                 modules[path][1].update(_target_fallback(index, facts, symbols))
             else:
                 targets.append((path, index, {'bindings': facts, 'symbols': list(symbols)}))
-    # Reuse the process saved by combining source plans. Never launch a
-    # per-import probe or spend an extra process on single-source packets.
+    # Only spend a process saved by a combined diff or source plan.
+    # Resolve every admitted target together after the guarded reads.
     positions = _target_positions(targets)
     for i, (path, index, target) in enumerate(targets):
         nodes = modules[path][1]
@@ -449,14 +449,14 @@ class ReviewContracts:
         return cls.collect_many(root, [(rel, text, symbols)], read_source)
 
     @classmethod
-    def collect_many(cls, root, sources, read_source):
+    def collect_many(cls, root, sources, read_source, *, combined_diff=False):
         inputs = ((rel, (text, *_contract_inputs(text, symbols))) for rel, text, symbols in sources)
         plans, resolve_targets = {}, False
         if sources and NativeProbe.available():
             prepared = dict(inputs)
             plans, resolve_targets = _native_contract_plans(root, prepared)
             inputs = prepared.items()
-        modules = _imported_nodes(plans, read_source, resolve_targets)
+        modules = _imported_nodes(plans, read_source, resolve_targets or combined_diff)
         sections, omissions = [], []
         for rel, (text, index, facts, declarations, candidates) in inputs:
             if '*' in index:

@@ -11,7 +11,7 @@ use crate::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     io::{self, Read, Write},
 };
@@ -499,7 +499,49 @@ fn normalize_lines(input: Value) -> Option<Value> {
             )
         })
         .collect::<Option<_>>()?;
-    Some(json!({"lines": lines}))
+    let mut reply = json!({});
+    if let Some(change) = input
+        .get("change")
+        .and_then(|request| normalized_change(&lines, request))
+    {
+        reply["change"] = change;
+    }
+    reply["lines"] = json!(lines);
+    Some(reply)
+}
+
+fn normalized_change(lines: &[Vec<String>], request: &Value) -> Option<Value> {
+    let [old, new] = lines else { return None };
+    if old == new || request.as_object()?.len() != 3 {
+        return None;
+    }
+    let mut diff = json!({
+        "before": request.get("before")?.as_str()?,
+        "after": request.get("after")?.as_str()?,
+        "definition_spans": request.get("definition_spans")?.as_array()?,
+    });
+    if old.len().max(new.len()) > 4096 {
+        if !old.is_empty() && !new.is_empty() {
+            return None;
+        }
+        diff["whole_file"] = json!([old.len(), new.len()]);
+    } else {
+        // Send only edit operations back alongside the already normalized
+        // snapshots. The diff engine shares equality classes across both sides.
+        let mut ids = HashMap::new();
+        let mut sides = Vec::new();
+        for side in lines {
+            let mut keys = Vec::with_capacity(side.len());
+            for line in side {
+                let next = ids.len();
+                keys.push(ids.entry(line.as_str()).or_insert(next).to_string());
+            }
+            sides.push(keys);
+        }
+        diff["line_ids"] = json!(sides);
+        diff["allow_definition_overlap"] = json!(true);
+    }
+    review_packet_diff::render(&diff)
 }
 
 fn parse_metadata(input: Value) -> Option<Value> {
@@ -514,6 +556,31 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalized_snapshots_share_line_ids_and_definition_changes() {
+        let mut input = json!({"texts":["def f():\r\n    pass\r","def f():\r    return 1\n"],
+            "change":{"before":"a/a.py","after":"b/a.py","definition_spans":[[1,2]]}});
+        let value = normalize_lines(input.clone()).unwrap();
+        assert_eq!(
+            value["lines"],
+            json!([["def f():", "    pass"], ["def f():", "    return 1"]])
+        );
+        assert_eq!(
+            value["change"],
+            json!({
+                "line_ops":["--- a/a.py","+++ b/a.py","@@ -1,2 +1,2 @@",[" ",1],["-",1],["+",1]],
+                "definitions":[0],"unindexed":false
+            })
+        );
+        input["change"]["definition_spans"] = json!(false);
+        assert_eq!(
+            normalize_lines(input.clone()),
+            Some(json!({"lines":value["lines"]}))
+        );
+        input["texts"] = json!(["a", false]);
+        assert!(normalize_lines(input).is_none());
+    }
 
     #[test]
     fn bounded_sections_preserve_priority_and_reject_unproven_omissions() {
