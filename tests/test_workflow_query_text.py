@@ -34,6 +34,54 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_large_declined_document_is_extracted_during_ranking_or_recovered_atomically(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md", "c.md")]
+            body = "---\n# hidden\n---\n# X\n" + "z" * (128 * 1024) + "x\n## X"
+            paths[1][1].write_bytes(body.replace("\n", "\r\n").encode() + b"\xff")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={"b.md": "X"}))
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            valid = {"ranked": [[1, []], [0, []]], "scores": [16, 6], "titles": ["X"]}
+            for reply in (valid, None, {"ranked": [], "scores": [99, 99]},
+                          {**valid, "titles": [True]}, {**valid, "titles": []},
+                          {**valid, "titles": ["leak"], "scores": [99, False]},
+                          {**valid, "titles": ["leak"], "ranked": [[3, []]]}):
+                first = {"scored": [["A", 6], None, ["X", "", ""]]}
+                with self.subTest(reply=reply), patch.object(
+                    search.NativeProbe, "request", side_effect=[first, {"selected": reply}],
+                ) as probe, patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields) as extract:
+                    rows = search._legacy_search_docs(root, ["x"], [], [], {"b.md": -2}, -1)
+                self.assertEqual([(row["title"], row["score"]) for row in rows], [("X", 16), ("A", 6)])
+                self.assertEqual(extract.call_count, int(reply is not valid))
+                self.assertEqual([call.args[1] for call in probe.call_args_list],
+                                 ["extract-offline-files", "select-offline"])
+                payload = probe.call_args.args[2]
+                self.assertEqual(payload["deferred"]["fields"], [
+                    (1, {"markdown": body, "description": "X"}), (2, ["", "x", "", ""]),
+                ])
+
+    def test_declined_markdown_respects_remaining_rank_budget(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md", "c.md")]
+            for _, path in paths:
+                path.write_text("# X\n" + "y" * (128 * 1024))
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={}))
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            probe = stack.enter_context(patch.object(search.NativeProbe, "request",
+                                                      side_effect=[{"scored": [None] * 3}, None]))
+            rows = search._legacy_search_docs(root, ["x"], [], [], {}, 3)
+            self.assertEqual([(r["path"], r["score"]) for r in rows], [(n, 6) for n, _ in paths])
+            fields = probe.call_args.args[2]["deferred"]["fields"]
+            self.assertEqual([i for i, row in fields if isinstance(row, dict)], [0])
+
     def test_python_read_text_scores_in_place_without_replaying_the_batch(self):
         import workflow_search as search
 

@@ -270,6 +270,8 @@ def _legacy_search_docs(
                 for index, names in selected
             ]
         for index, fields in deferred.items():
+            if isinstance(fields, str):
+                fields = _recover_markdown(scored[index], fields)
             scored[index]["score"] += _offline_field_score(fields, raw_terms, expanded_terms)
     facets = [(name, paths.union(CONCERNS.get(name, ()))) for name, paths in facets]
     results = [item for item in scored if item["score"] > 0]
@@ -309,6 +311,7 @@ def _offline_rank_payload(scored, facets, limit):
 
 def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expanded_terms):
     payload = _offline_rank_payload(scored, facets, limit)
+    documents = [i for i, fields in deferred.items() if isinstance(fields, str)]
     if deferred:
         if "ordered_scores" not in payload:
             return None
@@ -316,14 +319,24 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
         # Lower the whole field with the caller's tables before native scoring.
         payload["deferred"] = {
             **_offline_terms(raw_terms, expanded_terms),
-            "fields": [(i, [s.lower() for s in fields]) for i, fields in deferred.items()],
+            "fields": [
+                (i, {"markdown": fields, "description": scored[i]["description"]}
+                 if isinstance(fields, str) else [s.lower() for s in fields])
+                for i, fields in deferred.items()
+            ],
         }
-        _pool_large_fields(payload)
+        if not documents:
+            _pool_large_fields(payload)
     response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
     selected = response.get("selected") if response is not None else None
-    scores = []
+    scores, titles = [], []
     if deferred:
-        if type(selected) is not dict or set(selected) != {"ranked", "scores"}:
+        keys = {"ranked", "scores", "titles"} if documents else {"ranked", "scores"}
+        if type(selected) is not dict or set(selected) != keys:
+            return None
+        titles = selected.get("titles", [])
+        if (type(titles) is not list or len(titles) != len(documents)
+                or not all(type(title) is str for title in titles)):
             return None
         scores = selected["scores"]
         if (type(scores) is not list or len(scores) != len(deferred)
@@ -336,6 +349,8 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
         and type(row[1]) is list and all(type(name) is str for name in row[1])
         for row in selected
     ):
+        for index, title in zip(documents, titles):
+            scored[index]["title"] = title
         for index, score in zip(deferred, scores):
             scored[index]["score"] = score
         return selected
@@ -363,8 +378,11 @@ def _legacy_search_rows(root, doc_boosts, raw_terms, expanded_terms):
 
     for rel, row in _offline_fields(root, scoring):
         index_desc = descriptions.get(rel, "")
-        item = {"path": rel, "title": row[0], "description": index_desc}
-        if len(row) == 2:
+        item = {"path": rel, "title": "" if isinstance(row, str) else row[0], "description": index_desc}
+        if isinstance(row, str):
+            item["score"] = doc_boosts.get(rel, 0)
+            yield item, row
+        elif len(row) == 2:
             item["score"] = row[1]
             yield item, None
         else:
@@ -387,7 +405,7 @@ def _offline_fields(root, scoring=None):
         pending = batch[len(fields):]
         for entry, row in zip(batch, fields):
             if row is None:
-                yield from _offline_fields_from_python((entry,), native=False)
+                yield from _offline_fields_from_python((entry,), native=False, defer=scoring is not None)
             else:
                 yield entry[0], row
 
@@ -429,7 +447,7 @@ def _offline_fields_row(row):
             and all(type(field) is str for field in row))
 
 
-def _offline_fields_from_python(paths, *, native, scoring=None):
+def _offline_fields_from_python(paths, *, native, scoring=None, defer=False):
     batch = []
     size = 0
     for rel, path in paths:
@@ -445,6 +463,10 @@ def _offline_fields_from_python(paths, *, native, scoring=None):
         if native and len(text) <= _OFFLINE_EXTRACT_CHARS:
             batch.append((rel, text))
             size += len(text) + 4
+        elif defer or (native and scoring is not None):
+            # Retain decoded Markdown for the existing rank request, never
+            # a new extraction process per refused file.
+            yield rel, text
         else:
             yield rel, _python_offline_fields(text)
     if batch:
@@ -482,12 +504,32 @@ def _python_offline_fields(text):
     return title, " ".join(headings), " ".join(body_lines)[:2000]
 
 
+def _recover_markdown(item, text):
+    title, headings, body = _python_offline_fields(text)
+    item["title"] = title
+    return item["description"], title, headings, body
+
+
 def _scored_offline_rows(rows, raw_terms, expanded_terms, deferred=None):
     native = NativeProbe.available()
     batch = []
     size = held = 0
     seen_final = False
     for index, (item, fields) in enumerate(rows):
+        if isinstance(fields, str):
+            cost = len(fields) + len(item["description"]) + 32
+            if deferred is not None and held + size + cost <= _OFFLINE_BATCH_CHARS:
+                # Flush older slots first to keep ordinal and budget accounting.
+                if batch:
+                    yield from _hold_for_ranking(batch, index, deferred)
+                    batch = []
+                held += size + cost
+                size = 0
+                deferred[index] = fields
+                seen_final = True
+                yield item
+                continue
+            fields = _recover_markdown(item, fields)
         if fields is None:
             # Keep interrupted groups for the final rank request instead of
             # starting a process per gap. Preserve input ordinals and bound retention.

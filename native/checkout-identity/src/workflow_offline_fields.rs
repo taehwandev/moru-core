@@ -30,7 +30,9 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
 fn extract(text: &str) -> [String; 3] {
     let mut title = "";
     let mut headings = Vec::new();
-    let mut body = Vec::new();
+    let mut body = String::new();
+    let mut remaining = 2000;
+    let mut first_body = true;
     let mut frontmatter = false;
     for (index, line) in text.split('\n').enumerate() {
         if index == 0 && strip(line) == "---" {
@@ -41,15 +43,21 @@ fn extract(text: &str) -> [String; 3] {
             title = strip(&line[2..]);
         } else if line.starts_with("## ") || line.starts_with("### ") {
             headings.push(strip(line.trim_start_matches('#')));
-        } else {
-            body.push(line);
+        } else if remaining > 0 {
+            // Count separators for empty lines too. Later headings still
+            // participate even after the body prefix has filled.
+            if !first_body {
+                body.push(' ');
+                remaining -= 1;
+            }
+            first_body = false;
+            for ch in line.chars().take(remaining) {
+                body.push(ch);
+                remaining -= 1;
+            }
         }
     }
-    [
-        title.to_owned(),
-        headings.join(" "),
-        body.join(" ").chars().take(2000).collect(),
-    ]
+    [title.to_owned(), headings.join(" "), body]
 }
 
 fn strip(text: &str) -> &str {
@@ -94,5 +102,9 @@ mod tests {
         assert_eq!(headings, "Heading");
         assert_eq!(body, format!("# Body {}", "한".repeat(1993)));
         assert_eq!(extract("---\n# hidden"), ["", "", ""]);
+        let late = format!("\n{}\n## late\n# Last", "한".repeat(2000));
+        let [title, headings, body] = extract(&late);
+        assert_eq!((title.as_str(), headings.as_str()), ("Last", "late"));
+        assert_eq!(body, format!(" {}", "한".repeat(1999)));
     }
 }

@@ -1,11 +1,11 @@
 //! owner: offline workflow query result selection and facets.
-//! allowed imports: prepared JSON, offline scoring, in-memory ordering and membership.
+//! allowed imports: prepared JSON, offline extraction and scoring, in-memory ordering and membership.
 //! forbidden imports: filesystem access, retrieval, runtime and policy catalogs.
 //! callers/tests: WorkflowQueryProcess and test_workflow_query_text.
 //! verification: positive scores, global ordering, signed limits and facet parity.
 use crate::workflow_offline_score::OfflineScore;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::hash::Hash;
 
@@ -36,7 +36,41 @@ enum Selection {
     Mixed {
         ranked: Vec<(usize, Vec<String>)>,
         scores: Vec<i64>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        titles: Vec<String>,
     },
+}
+
+fn markdown_scores(deferred: &Value, bases: &[Value]) -> Option<Vec<(String, i64)>> {
+    let mut texts = Vec::new();
+    let mut metadata = Vec::new();
+    for row in deferred.get("fields")?.as_array()? {
+        let Some(doc) = row.get(1)?.as_object() else {
+            continue;
+        };
+        if doc.len() != 2 || deferred.get("field_pool").is_some() {
+            return None;
+        }
+        let index = usize::try_from(row.get(0)?.as_u64()?).ok()?;
+        texts.push(doc.get("markdown")?.as_str()?);
+        metadata.push((
+            doc.get("description")?.as_str()?,
+            bases.get(index)?.as_i64()?,
+        ));
+    }
+    if texts.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut result = super::offline_fields::batch(&json!({
+        "texts": texts,
+        "scoring": {
+            "metadata": metadata, "unicode_version": deferred.get("unicode_version"),
+            "raw": deferred.get("raw")?, "expanded": deferred.get("expanded")?
+        }
+    }))?;
+    // A three-field row denotes unsupported casing or arithmetic. Ranking
+    // needs every score, so leave the entire selection to the caller then.
+    serde_json::from_value(result.get_mut("scored")?.take()).ok()
 }
 
 pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
@@ -44,23 +78,32 @@ pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
         return select_scored(payload).map(Selection::Ranked);
     };
     let bases = payload.get_mut("ordered_scores")?.as_array_mut()?;
+    let mut documents = markdown_scores(&deferred, bases)?.into_iter();
     let scorer = OfflineScore::prepare(&deferred)?;
     let mut scores = Vec::new();
+    let mut titles = Vec::new();
     let mut previous = None;
     for row in deferred.get("fields")?.as_array()? {
         let [slot, fields] = row.as_array()?.as_slice() else {
             return None;
         };
         let index = usize::try_from(slot.as_u64()?).ok()?;
-        let fields = fields.as_array()?;
-        if previous.is_some_and(|last| index <= last)
-            || (deferred.get("field_pool").is_none() && !fields.iter().all(Value::is_string))
-        {
+        if previous.is_some_and(|last| index <= last) {
             return None;
         }
         previous = Some(index);
         let base = bases.get_mut(index)?;
-        let score = scorer.score(base.as_i64()?, fields)?;
+        let score = if fields.is_object() {
+            let (title, score) = documents.next()?;
+            titles.push(title);
+            score
+        } else {
+            let fields = fields.as_array()?;
+            if deferred.get("field_pool").is_none() && !fields.iter().all(Value::is_string) {
+                return None;
+            }
+            scorer.score(base.as_i64()?, fields)?
+        };
         *base = Value::from(score);
         scores.push(score);
     }
@@ -70,6 +113,7 @@ pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
     Some(Selection::Mixed {
         ranked: select_scored(payload)?,
         scores,
+        titles,
     })
 }
 
@@ -155,6 +199,31 @@ mod tests {
     fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
         let reply = super::select(payload)?;
         serde_json::from_value(json!(reply)).ok()
+    }
+
+    #[test]
+    fn markdown_and_lowered_fields_share_signed_selection() {
+        let text = format!("---\n# hidden\n---\n# X\n{}x\n## X", "z".repeat(128 * 1024));
+        let mut payload = json!({
+            "ordered_scores":[6,-2,0], "facet_slots":[["tag",[1],[]]], "limit":-1,
+            "deferred":{"raw":[["x"],2], "expanded":[[],1],
+                "fields":[[1,{"description":"X","markdown":text}], [2,["","x","",""]]]}
+        });
+        assert_eq!(
+            json!(super::select(payload.clone()).unwrap()),
+            json!({
+                "ranked":[[1,["tag"]],[0,[]]], "scores":[16,6], "titles":["X"]
+            })
+        );
+        for bad in [
+            json!({"markdown":"# X"}),
+            json!({"markdown":false,"description":""}),
+            json!({"markdown":"# Σ","description":""}),
+            json!({"markdown":"# X","description":"","other":null}),
+        ] {
+            payload["deferred"]["fields"][0][1] = bad;
+            assert!(super::select(payload.clone()).is_none());
+        }
     }
 
     #[test]
