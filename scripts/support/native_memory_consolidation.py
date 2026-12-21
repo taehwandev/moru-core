@@ -63,6 +63,8 @@ def _relation_result(records, result):
 
 
 _CONDITIONS = ("applies_when", "not_when")
+_BASE_FIELDS = ("id", "scope", "body", "source", "review_on")
+_DECISION_FIELDS = _BASE_FIELDS + _CONDITIONS
 
 
 def _portable_conditions(records):
@@ -238,11 +240,65 @@ _REPORT_PLAN_BINDING = (NativeMemoryConsolidation.report_plan, NativeMemoryConso
     NativeMemoryConsolidation.report_plan.__defaults__, dict(NativeMemoryConsolidation.report_plan.__kwdefaults__))
 
 
+def _store_entry(row, *, reason=True, replacement=False):
+    if type(row) is not dict:
+        return False
+    fields = set(_BASE_FIELDS)
+    fields.update(k for k in _CONDITIONS if k in row)
+    if reason:
+        fields.add("reason")
+        if not row.get("reason"):
+            return False
+    if any(type(row.get(key)) is not str for key in fields):
+        return False
+    if replacement:
+        links = row.get("replaced_by")
+        if type(links) is not list or not links or any(type(link) is not str for link in links):
+            return False
+        fields.add("replaced_by")
+    return fields == row.keys()
+
+
+def _expand_groups(report):
+    """Expand only backward links to decision fields, without sharing mutable rows."""
+    known = {}
+    for key in ("expired", "expiring", "unfinished_replacements"):
+        for row in report[key]:
+            if not _store_entry(row, replacement=key == "unfinished_replacements"):
+                return None
+            fields = {k:row[k] for k in _DECISION_FIELDS if k in row}
+            if known.setdefault(row["id"], fields) != fields:
+                return None
+    expanded = dict(report)
+    for key in ("duplicate_groups", "shared_source_groups"):
+        seen = set()
+        expanded[key] = []
+        for group in report[key]:
+            if type(group) is not dict or type(group.get("records")) is not list:
+                return None
+            members = []
+            for item in group["records"]:
+                if type(item) is str and item in known:
+                    row = dict(known[item])
+                elif _store_entry(item, reason=False) and item["id"] not in known:
+                    row = known[item["id"]] = item
+                else:
+                    return None
+                if row["id"] in seen:
+                    return None
+                seen.add(row["id"])
+                members.append(row)
+            expanded[key].append(dict(group, records=members))
+    return expanded
+
+
 def _decode_plan(result, records, today, within_days, statuses, render_dates):
     fields = {"review", "relations"}
     assembled = None
-    if render_dates and type(result) is dict and set(result) == fields | {"report"}:
-        assembled = result["report"]
+    if (render_dates and type(result) is dict
+            and set(result) in (fields | {"report"}, fields | {"linked_report"})):
+        linked = "linked_report" in result
+        assembled = result["linked_report" if linked else "report"]
         if (type(assembled) is not dict or tuple(assembled) != (
                 "today", "within_days", "expired", "expiring", "duplicate_groups",
                 "shared_source_groups", "unfinished_replacements")
@@ -250,6 +306,13 @@ def _decode_plan(result, records, today, within_days, statuses, render_dates):
                 or type(assembled["within_days"]) is not int or assembled["within_days"] != within_days
                 or not _portable_conditions(records)):
             return None
+        if linked:
+            if any(type(rows) is not list for key, rows in assembled.items()
+                   if key not in ("today", "within_days")):
+                return None
+            assembled = _expand_groups(assembled)
+            if assembled is None:
+                return None
         result = {"review":result["review"], "relations":result["relations"],
                   "date_entries":{key:assembled[key] for key in ("expired","expiring")},
                   "group_entries":{key:assembled[key] for key in ("duplicate_groups","shared_source_groups")},
@@ -313,9 +376,8 @@ def _group_entries(groups, value, conditions):
 def _valid_entries(rows, entries, replacements=None, *, with_reason=True, conditions=False):
     if type(entries) is not list or len(entries) != len(rows):
         return False
-    base = ("id", "scope", "body", "source", "review_on")
     for index, (row, entry) in enumerate(zip(rows, entries)):
-        keys = base + tuple(k for k in _CONDITIONS if conditions and k in row)
+        keys = _BASE_FIELDS + tuple(k for k in _CONDITIONS if conditions and k in row)
         order = (*keys, "reason") if with_reason else keys
         if replacements is not None:
             order = (*order, "replaced_by")

@@ -68,7 +68,9 @@ impl MemoryConsolidation {
         // A formatted CLI response is larger still. Avoid rendering it when
         // even the compact report needs to share repeated group members.
         if !MemoryJson::projection_fits(&report) {
-            return Self::linked_report(report);
+            let mut packet = json!({});
+            packet["linked_report"] = Self::linked_report(report)?;
+            return MemoryJson::projection_fits(&packet).then_some(packet);
         }
         if render {
             if let Some(text) = MemoryJson::command_output(&report) {
@@ -86,8 +88,8 @@ impl MemoryConsolidation {
     }
 
     fn linked_report(mut report: Value) -> Option<Value> {
-        // Store scans bind each id to its unique filename. Only link to
-        // entries already present in a decision bucket, never to raw records.
+        // Callers establish unique live ids. Only link to entries already
+        // present in a decision bucket, never to raw records.
         let mut known = BTreeSet::new();
         for key in ["expired", "expiring", "unfinished_replacements"] {
             for entry in report.get(key)?.as_array()? {
@@ -104,9 +106,7 @@ impl MemoryConsolidation {
                 }
             }
         }
-        let mut packet = json!({});
-        packet["linked_report"] = report;
-        MemoryJson::projection_fits(&packet).then_some(packet)
+        Some(report)
     }
 
     fn assemble(plan: &mut Value, review: &Value) -> Option<Value> {
@@ -136,10 +136,31 @@ impl MemoryConsolidation {
         // A record can occur in several buckets. Keep both index spaces so
         // the caller can materialize large reports without regrouping pairs.
         if review.get("render_days").is_some() && !MemoryJson::projection_fits(&plan) {
+            if assemble && Self::unique_live_ids(records, plan.get("review")?)? {
+                let report = plan.as_object_mut()?.remove("report")?;
+                plan["linked_report"] = Self::linked_report(report)?;
+                if MemoryJson::projection_fits(&plan) {
+                    return Some(plan);
+                }
+            }
             plan.as_object_mut()?
                 .retain(|key, _| matches!(key.as_str(), "review" | "relations"));
         }
         Some(plan)
+    }
+
+    fn unique_live_ids(records: &[Value], review: &Value) -> Option<bool> {
+        // Preloaded records have no filename binding and can contain tied ids.
+        let mut previous = None;
+        for index in review.get("live")?.as_array()? {
+            let row = records.get(usize::try_from(index.as_u64()?).ok()?)?;
+            let id = row.get("id")?.as_str()?;
+            if previous.is_some_and(|prior| prior >= id) {
+                return Some(false);
+            }
+            previous = Some(id);
+        }
+        Some(true)
     }
 
     fn plan_rows(

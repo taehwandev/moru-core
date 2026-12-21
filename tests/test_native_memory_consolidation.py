@@ -49,6 +49,45 @@ class ConsolidationReportGroupsTests(unittest.TestCase):
             self.assertTrue(payload["assemble"])
             self.assertLess(len(json.dumps(payload).encode()), 1024 * 1024)
 
+        linked = dict(report)
+        for key in ("duplicate_groups", "shared_source_groups"):
+            linked[key] = [dict(group, records=group["ids"]) for group in report[key]]
+        reply = decode(dict(packet, linked_report=linked))
+        self.assertIsNotNone(reply)
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=reply) as probe, \
+             patch.object(source, "_report_date_entries", side_effect=AssertionError("report replay")):
+            actual = source.findings(rows, 2, today=today)
+            probe.assert_called_once()
+        self.assertEqual(expected, actual)
+        first = actual["duplicate_groups"][0]["records"][0]
+        first["body"] = "changed"
+        self.assertEqual(rows[-1]["body"], actual["expired"][0]["body"])
+        self.assertEqual(rows[-1]["body"], actual["shared_source_groups"][0]["records"][0]["body"])
+
+    def test_preloaded_links_decline_bad_members_and_mismatched_text(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = self.records()
+        rows[1]["review_on"] = "2026-11-16"
+        today = date(2026, 11, 16)
+        with patch.object(NativeProbe, "available", return_value=False), \
+             patch.object(NativeProbe, "request", return_value=None):
+            expected = source.findings(rows, 2, today=today)
+        packet = {"review":{"live":[1,0],"expired":[1],"expiring":[]},
+                  "relations":{"duplicates":[[0,1]],"shared_sources":[[0,1]],"findings":[]}}
+        report = {key:value for key, value in expected.items() if key != "unreadable"}
+        duplicate = report["duplicate_groups"][0]
+        shared = report["shared_source_groups"][0]
+        other = duplicate["records"][1]
+        for members in (["a","b"], ["a","a"], [True,other], ["a",dict(other, body="wrong")]):
+            linked = dict(report, duplicate_groups=[dict(duplicate, records=members)],
+                          shared_source_groups=[dict(shared, records=["a","b"])])
+            with self.subTest(members=members), patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value=dict(packet, linked_report=linked)) as probe:
+                self.assertEqual(expected, source.findings(rows, 2, today=today))
+                probe.assert_called_once()
+
     def test_live_indices_cover_all_active_rows_in_stable_order(self):
         from support.native_memory_review import NativeMemoryReview, NativeMemoryUpkeep
         records = self.records() + [{"id":"b", "status":"pending"}, {"id":"a", "status":"retired"}]

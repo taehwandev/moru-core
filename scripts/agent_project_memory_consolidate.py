@@ -410,26 +410,9 @@ def _report_object(pairs):
     return obj
 
 
-def _store_entry(row, *, reason=True, replacement=False):
-    if type(row) is not dict:
-        return False
-    fields = set(_NATIVE_DECISION_FIELDS[:5])
-    fields.update(k for k in _NATIVE_DECISION_FIELDS[5:] if k in row)
-    if reason:
-        fields.add("reason")
-        if not row.get("reason"):
-            return False
-    if any(type(row.get(key)) is not str for key in fields):
-        return False
-    if replacement:
-        links = row.get("replaced_by")
-        if type(links) is not list or not links or any(type(link) is not str for link in links):
-            return False
-        fields.add("replaced_by")
-    return fields == row.keys()
-
-
 def _store_buckets(report):
+    from support.native_memory_consolidation import _store_entry
+
     for key in ("expired", "expiring", "unfinished_replacements"):
         if any(not _store_entry(row, replacement=key == "unfinished_replacements") for row in report[key]):
             return False
@@ -442,39 +425,6 @@ def _store_buckets(report):
                     or group["ids"] != [row["id"] for row in group["records"]]):
                 return False
     return True
-
-
-def _expand_groups(report):
-    """Expand only backward links to decision fields, without sharing mutable rows."""
-    known = {}
-    for key in ("expired", "expiring", "unfinished_replacements"):
-        for row in report[key]:
-            if not _store_entry(row, replacement=key == "unfinished_replacements"):
-                return None
-            fields = {k:row[k] for k in _NATIVE_DECISION_FIELDS if k in row}
-            if known.setdefault(row["id"], fields) != fields:
-                return None
-    expanded = dict(report)
-    for key in ("duplicate_groups", "shared_source_groups"):
-        seen = set()
-        expanded[key] = []
-        for group in report[key]:
-            if type(group) is not dict or type(group.get("records")) is not list:
-                return None
-            members = []
-            for item in group["records"]:
-                if type(item) is str and item in known:
-                    row = dict(known[item])
-                elif _store_entry(item, reason=False) and item["id"] not in known:
-                    row = known[item["id"]] = item
-                else:
-                    return None
-                if row["id"] in seen:
-                    return None
-                seen.add(row["id"])
-                members.append(row)
-            expanded[key].append(dict(group, records=members))
-    return expanded
 
 
 def _read_report(project, today, within_days, *, render):
@@ -513,6 +463,7 @@ def _read_report(project, today, within_days, *, render):
                         and type(report.get("unreadable")) is int and report["unreadable"] >= 0
                         and len(report) == 8 and all(type(report.get(k)) is list for k in buckets)):
                     if linked:
+                        from support.native_memory_consolidation import _expand_groups
                         report = _expand_groups(report)
                     if report is not None and _store_buckets(report):
                         return text if text is not None else report

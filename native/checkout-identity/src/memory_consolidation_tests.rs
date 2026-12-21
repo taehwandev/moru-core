@@ -408,7 +408,25 @@ fn oversized_consolidation_preserves_both_index_spaces_without_partial_buckets()
         }
         assert!(MemoryJson::projection_fits(&input));
         let result = MemoryConsolidation::evaluate("report-text-groups", &input).unwrap();
-        assert_eq!(result, compact);
+        if !assemble {
+            assert_eq!(result, compact);
+            continue;
+        }
+        assert!(MemoryJson::projection_fits(&result));
+        assert_eq!(result["review"], compact["review"]);
+        assert_eq!(result["relations"], compact["relations"]);
+        assert!(result.get("report").is_none());
+        let linked = &result["linked_report"];
+        assert_eq!(linked["expired"][259]["applies_when"], "use here");
+        for key in ["duplicate_groups", "shared_source_groups"] {
+            assert_eq!(linked[key][0]["records"], linked[key][0]["ids"]);
+            assert_eq!(linked[key][0]["records"][0], "0000000000000000");
+        }
+
+        input["records"][0]["id"] = input["records"][1]["id"].clone();
+        let tied = MemoryConsolidation::evaluate("report-text-groups", &input).unwrap();
+        assert!(tied.get("linked_report").is_none());
+        assert_eq!(tied["review"]["live"].as_array().unwrap().len(), 260);
     }
 }
 
