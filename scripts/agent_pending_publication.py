@@ -422,6 +422,43 @@ def pending_session_reason(project: Path, identity: dict[str, str]) -> str:
     return '\n'.join(reason for root in roots if (reason := _pending_checkout_reason(root, identity)))
 
 
+def record_external_block(project: Path, evidence: Path, identity: dict, reason: str) -> str:
+    """Record an explicit external blocker without settling any delivery debt."""
+    from agent_runtime_session import completed_session_evidence
+
+    reason = " ".join(reason.split())
+    if not reason or len(reason) > 300:
+        return "provide a concrete external failure reason (up to 300 characters)"
+    if identity.get("runtime") != "codex" or not any(
+            path.resolve() == evidence.resolve() for path in completed_session_evidence(project, identity)):
+        return "blocker requires this Codex session's completed run"
+    record, _ = _load(evidence)
+    owed = outstanding(project, evidence, declared_deferrable(project, evidence))
+    if (not record or not owed or any(kind(name) not in (PUSH, PULL_REQUEST) for name in owed)
+            or not set(owed) <= {i["checkpoint"] for i in record["items"] if i["state"] == "pending"}
+            or admitted_effect(json.loads(evidence.read_text(encoding="utf-8"))) != "external_write"):
+        return "only recorded, admitted external publication debt can be blocked"
+    atomic_write_json(evidence.with_name("publication-blocked.json"), {
+        "evidence_sha256": _sha(evidence), "receipt_sha256": _sha(_path(evidence)),
+        "checkpoints": owed, "reason": reason,
+    })
+    return ""
+
+
+def _external_block_recorded(evidence: Path, owed: list[str]) -> bool:
+    if not owed or any(kind(name) not in (PUSH, PULL_REQUEST) for name in owed):
+        return False
+    try:
+        marker = json.loads(evidence.with_name("publication-blocked.json").read_text(encoding="utf-8"))
+        return (isinstance(marker, dict) and marker.get("evidence_sha256") == _sha(evidence)
+                and marker.get("receipt_sha256") == _sha(_path(evidence))
+                and marker.get("checkpoints") == owed
+                and isinstance(marker.get("reason"), str) and bool(marker["reason"].strip())
+                and len(marker["reason"]) <= 300)
+    except (OSError, ValueError):
+        return False
+
+
 def _pending_checkout_reason(project: Path, identity: dict[str, str]) -> str:
     """Observe local Git facts only; preserve debt across completed session runs."""
     from agent_runtime_session import completed_session_evidence
@@ -438,6 +475,14 @@ def _pending_checkout_reason(project: Path, identity: dict[str, str]) -> str:
         reason = pending_reason(project, evidence)
         if reason:
             owed = outstanding(project, evidence)
+            if record and identity.get("runtime") == "codex" and _external_block_recorded(evidence, owed):
+                continue
+            if identity.get("runtime") == "codex" and owed and all(kind(name) in (PUSH, PULL_REQUEST) for name in owed):
+                reason += (
+                    " If every outstanding external publication is blocked by a failure that cannot be retried, "
+                    "record a concrete reason without credentials or raw provider output with python3 <MORU_ROOT>/scripts/codex_stop_gate.py "
+                    "--block-publication RUN_ID REASON from the original checkout, then report NOT PUBLISHED."
+                )
             local_owed = [name for name in owed if kind(name) in (
                 'publication.commit', LocalDeliveryProof.INTEGRATION)]
             if record and record.get("schema_version") == 2 and local_owed and len(local_owed) == len(owed):

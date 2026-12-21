@@ -143,6 +143,20 @@ class CodexStopGateTests(unittest.TestCase):
         self.assertFalse(payload["continue"])
         self.assertIn("incomplete", payload["stopReason"])
 
+    def test_legacy_approval_wait_allows_stop_but_plain_closeout_blocks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = _project(Path(directory))
+            evidence = project / ".moru" / "preflight.json"
+            with patch.object(gate, "resolve_runtime_evidence", return_value=evidence):
+                payload = {"cwd": str(project), "session_id": "codex-session"}
+                for signal in ("approval_pending", "waiting_for_approval"):
+                    for resumed in (False, True):
+                        self.assertEqual((0, ""), _decide({
+                            **payload, signal: True, "stop_hook_active": resumed,
+                        }))
+                self.assertEqual("block", json.loads(_decide(payload)[1])["decision"])
+                self.assertFalse(json.loads(_decide({**payload, "stop_hook_active": True})[1])["continue"])
+
     def test_missing_session_id_may_stop(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             project = _project(Path(directory))

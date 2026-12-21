@@ -159,6 +159,9 @@ def decide(payload: dict) -> int:
     if record_turn_boundary is not None and record_turn_boundary(root, "codex", session_id, evidence):
         return allow()
 
+    if not stop_signal_ready({**payload, "stop_hook_active": False},
+                             {"runtime": "codex", "session_id": session_id}):
+        return allow()
     reason = closeout_reason(root, evidence)
     if payload.get("stop_hook_active"):
         return stop_incomplete(
@@ -193,4 +196,16 @@ def _acknowledge_mailbox(payload: dict) -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--block-publication":
+        from agent_pending_publication import record_external_block
+        from agent_runtime_session import completed_session_evidence, runtime_session
+
+        project = Path.cwd().resolve()
+        identity = runtime_session()
+        evidence = next((path for path in completed_session_evidence(project, identity)
+                         if path.parent.name == sys.argv[2]), None)
+        failure = (record_external_block(project, evidence, identity, sys.argv[3])
+                   if evidence else "run is not completed in this checkout and session")
+        print(f"FAIL publication blocker: {failure}" if failure else "External publication remains pending; blocker recorded.")
+        sys.exit(2 if failure else 0)
     sys.exit(main())

@@ -892,10 +892,39 @@ class PullRequestWithoutTargetTests(FinishBase):
 class CodexFinishAndStopTests(FinishAndStopTests):
     RUNTIME = "codex"
 
+    def test_external_block_cannot_waive_local_commit(self):
+        self.assertEqual(0, self.finish()[0])
+        self.assertTrue(pending.record_external_block(
+            self.project, self.evidence, self.run.session, "remote denied access"))
+        self.assertEqual("block", self.stop()["decision"])
+
+
 
 class CodexPublishToPullRequestTests(PublishToPullRequestTests):
     RUNTIME = "codex"
 
+
+    def test_external_block_preserves_debt_and_releases_only_bound_codex_stop(self):
+        self.assertEqual(0, self.finish()[0])
+        identity = self.run.session
+        owed = pending.outstanding(self.project, self.evidence)
+        receipt = pending._path(self.evidence).read_bytes()
+        self.assertEqual("block", self.stop()["decision"])
+        self.assertFalse(self.stop(stop_hook_active=True)["continue"])
+        self.assertTrue(pending.record_external_block(self.project, self.evidence, identity, " "))
+        self.assertTrue(pending.record_external_block(
+            self.project, self.evidence, {**identity, "session_id": "other"}, "remote denied access"))
+        self.assertEqual("block", self.stop()["decision"])
+        self.assertEqual("", pending.record_external_block(
+            self.project, self.evidence, identity, "remote denied access, administrator required"))
+        self.assertEqual({}, self.stop())
+        self.assertEqual({}, self.stop(stop_hook_active=True))
+        self.assertEqual(owed, pending.outstanding(self.project, self.evidence))
+        self.assertEqual(receipt, pending._path(self.evidence).read_bytes())
+        self.assertTrue(pending.pending_reason(self.project, self.evidence))
+        marker = self.evidence.with_name("publication-blocked.json")
+        marker.write_text("{}")
+        self.assertEqual("block", self.stop()["decision"])
 
 class FinishedPretoolAdmissionTests(unittest.TestCase):
     """The deferred publication is admitted by the receipt's effect, never by its mere declaration."""
