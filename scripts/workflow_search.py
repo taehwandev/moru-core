@@ -345,7 +345,7 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
         # Lower the whole field with the caller's tables before native scoring.
         payload["deferred"] = {
             **_offline_terms(raw_terms, expanded_terms),
-            **({"partial_fields": True} if documents else {}),
+            **({"partial_fields": True, "rank_partial": True} if documents else {}),
             "fields": [
                 (i, {"markdown": fields, "description": scored[i]["description"]}
                  if isinstance(fields, (str, dict)) else [s.lower() for s in fields])
@@ -356,8 +356,7 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
     response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
     selected = response.get("selected") if isinstance(response, dict) else None
     if documents and type(selected) is dict and "pending" in selected:
-        _resume_markdown_scores(selected, scored, deferred, documents, title_slots, raw_terms, expanded_terms)
-        return None
+        return _resume_markdown_scores(selected, scored, deferred, documents, title_slots, raw_terms, expanded_terms, limit)
     if weighting:
         return _weighted_selection(selected, scored, documents, title_slots, limit)
     scores, titles = [], []
@@ -391,14 +390,16 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
     return None
 
 
-def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, raw_terms, expanded_terms):
-    if set(selected) != {"scores", "titles", "pending"} or "" in raw_terms or "" in expanded_terms:
+def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, raw_terms, expanded_terms, limit):
+    if "" in raw_terms or "" in expanded_terms:
         return
-    scores, titles, pending = selected["scores"], selected["titles"], selected["pending"]
+    ranked = set(selected) == {"fixed", "adjustable", "titles", "pending"}
+    if not ranked and set(selected) != {"scores", "titles", "pending"}:
+        return
+    titles, pending = selected["titles"], selected["pending"]
     slots = range(len(documents)) if title_slots is None else title_slots
     sources = dict(zip(slots, documents))
-    if (type(scores) is not list or len(scores) != len(deferred) or any(type(n) is not int for n in scores)
-            or type(titles) is not list or len(titles) != len(sources) or any(type(t) is not str for t in titles)
+    if (type(titles) is not list or len(titles) != len(sources) or any(type(t) is not str for t in titles)
             or type(pending) is not list or not pending):
         return
     unresolved = {}
@@ -411,9 +412,33 @@ def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, 
             return
         previous = slot
         unresolved[slot] = _pending_values(scored[sources[slot]]["description"], titles[slot], fields)
-    # One correction per source/description pair, before local boosts and slicing.
+    if ranked:
+        adjusted = {index: slot for index, slot in zip(documents, slots) if slot in unresolved}
+        fixed, rows = selected["fixed"], selected["adjustable"]
+        bound = len(scored) - len(adjusted)
+        if (not _valid_prefix(fixed, len(scored), bound if limit < 0 else min(limit, bound), adjusted)
+                or type(rows) is not list or len(rows) != len(adjusted)
+                or any(not _score_triple(row, len(scored)) or row[0] != index for row, index in zip(rows, adjusted))):
+            return
+    else:
+        scores = selected["scores"]
+        if type(scores) is not list or len(scores) != len(deferred) or any(type(n) is not int for n in scores):
+            return
+    # One correction per source/description pair. Earlier probes return only
+    # pre-boost scores and leave the entire ranking to the local fallback.
     corrections = {slot: _offline_field_score(fields, raw_terms, expanded_terms)
                    for slot, fields in unresolved.items()}
+    if ranked:
+        from heapq import merge
+
+        def order(row):
+            return -row[2], row[0]
+
+        changes = [[i, names, base + corrections[adjusted[i]]] for i, names, base in rows]
+        changes.sort(key=order)
+        merged = merge(fixed, (r for r in changes if r[2] > 0), key=order)
+        chosen = list(merged)[:limit] if limit < 0 else list(islice(merged, min(limit, len(scored))))
+        return _apply_weighted(chosen, scored, documents, title_slots, titles)
     for index, score in zip(deferred, scores):
         scored[index]["score"] = score
     for index, slot in zip(documents, slots):
@@ -429,28 +454,39 @@ def _weighted_selection(selected, scored, documents, title_slots, limit):
     rows, titles = selected["weighted"], selected["titles"]
     count = len(documents) if title_slots is None else len(set(title_slots))
     if (type(titles) is not list or len(titles) != count or any(type(t) is not str for t in titles)
-            or type(rows) is not list or len(rows) > len(range(len(scored))[:limit])):
+            or not _valid_prefix(rows, len(scored), len(range(len(scored))[:limit]), ())):
         return None
-    seen, ranked = set(), []
+    return _apply_weighted(rows, scored, documents, title_slots, titles)
+
+
+def _score_triple(row, count):
+    return (type(row) is list and len(row) == 3 and type(row[0]) is int and 0 <= row[0] < count
+            and type(row[1]) is list and all(type(name) is str for name in row[1]) and type(row[2]) is int)
+
+
+def _valid_prefix(rows, count, bound, excluded):
+    if type(rows) is not list or len(rows) > bound:
+        return False
+    seen = set(excluded)
     previous = None
     for row in rows:
-        if type(row) is not list or len(row) != 3:
-            return None
-        index, names, score = row
-        if (type(index) is not int or not 0 <= index < len(scored) or index in seen
-                or type(names) is not list or any(type(name) is not str for name in names)
-                or type(score) is not int or score <= 0
-                or (previous is not None and previous >= (-score, index))):
-            return None
+        if not _score_triple(row, count):
+            return False
+        index, _, score = row
+        if index in seen or score <= 0 or (previous is not None and previous >= (-score, index)):
+            return False
         seen.add(index)
-        ranked.append((index, names))
         previous = (-score, index)
+    return True
+
+
+def _apply_weighted(rows, scored, documents, title_slots, titles):
     # No partial mutation if an older or malformed reply needs Python recovery.
     for index, _, score in rows:
         scored[index]["score"] = score
     for i, slot in enumerate(documents):
         scored[slot]["title"] = titles[i if title_slots is None else title_slots[i]]
-    return ranked
+    return [(index, names) for index, names, _ in rows]
 
 
 def _offline_terms(raw_terms, expanded_terms):

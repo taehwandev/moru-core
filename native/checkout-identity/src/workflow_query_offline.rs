@@ -34,6 +34,12 @@ fn merged_groups<K: Eq + Hash + DeserializeOwned>(
 enum Selection {
     Ranked(Vec<(usize, Vec<String>)>),
     Recovery(DeferredScores),
+    Partial {
+        fixed: Vec<(usize, Vec<String>, i64)>,
+        adjustable: Vec<(usize, Vec<String>, i64)>,
+        titles: Vec<String>,
+        pending: Vec<(usize, Value)>,
+    },
     Weighted {
         weighted: Vec<(usize, Vec<String>, i64)>,
         titles: Vec<String>,
@@ -51,6 +57,8 @@ struct DeferredScores {
     scores: Vec<i64>,
     titles: Vec<String>,
     pending: Vec<(usize, Value)>,
+    #[serde(skip)]
+    adjustable: Vec<usize>,
 }
 
 fn markdown_scores(
@@ -119,19 +127,22 @@ fn markdown_scores(
 }
 
 pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
+    let rank_partial = match payload.pointer("/deferred/rank_partial") {
+        Some(flag) => flag.as_bool()?,
+        None => false,
+    };
     let result = match payload.as_object_mut()?.remove("deferred") {
         Some(deferred) => score_deferred(&mut payload, &deferred)?,
         None => DeferredScores::default(),
     };
-    // Corrections may change eligibility and order even for a negative limit.
-    // Return pre-boost scores, never a ranking over incomplete columns.
-    if !result.pending.is_empty() {
+    if !result.pending.is_empty() && !rank_partial {
         return Some(Selection::Recovery(result));
     }
-    let DeferredScores { scores, titles, .. } = result;
-    if let Some(boosts) = payload.as_object_mut()?.remove("boosts") {
-        return weighted_selection(payload, boosts, titles);
+    let boosts = payload.as_object_mut()?.remove("boosts");
+    if boosts.is_some() || !result.pending.is_empty() {
+        return weighted_selection(payload, boosts, result);
     }
+    let DeferredScores { scores, titles, .. } = result;
     let ranked = select_scored(payload)?;
     if scores.is_empty() {
         Some(Selection::Ranked(ranked))
@@ -144,7 +155,7 @@ pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
     }
 }
 
-fn weighted_selection(mut payload: Value, boosts: Value, titles: Vec<String>) -> Option<Selection> {
+fn apply_boosts(payload: &mut Value, boosts: Value) -> Option<()> {
     let plan = boosts.get("plan")?;
     if boosts.as_object()?.len() != 2 || plan.get("groups").is_none() {
         return None;
@@ -167,15 +178,46 @@ fn weighted_selection(mut payload: Value, boosts: Value, titles: Vec<String>) ->
         let base = bases.get_mut(index)?;
         *base = Value::from(base.as_i64()?.checked_add(*weights.get(slot)?)?);
     }
-    let scores = bases
-        .iter()
-        .map(Value::as_i64)
-        .collect::<Option<Vec<_>>>()?;
-    let weighted = select_scored(payload)?
+    Some(())
+}
+
+fn weighted_selection(
+    mut payload: Value,
+    boosts: Option<Value>,
+    result: DeferredScores,
+) -> Option<Selection> {
+    if let Some(boosts) = boosts {
+        apply_boosts(&mut payload, boosts)?;
+    }
+    let mut limit = slice_limit(payload.get("limit")?)?;
+    let (mut rows, facets) = ordered_inputs(payload.as_object_mut()?)?;
+    let mut adjustable = Vec::new();
+    for index in result.adjustable {
+        let (_, score) = rows.get_mut(index)?;
+        adjustable.push((index, facet_names(&facets, &index), *score));
+        // Retain ordinals for ties. Even a negative score can become positive.
+        *score = 0;
+    }
+    // A fixed top-k prefix is sufficient for a positive limit. A negative
+    // slice removes a suffix only once all corrections have been applied.
+    if !adjustable.is_empty() && limit < 0 {
+        limit = i64::MAX;
+    }
+    let weighted = rank(&rows, &facets, limit)?
         .into_iter()
-        .map(|(index, names)| (index, names, scores[index]))
+        .map(|(index, names)| (index, names, rows[index].1))
         .collect();
-    Some(Selection::Weighted { weighted, titles })
+    let titles = result.titles;
+    if adjustable.is_empty() {
+        Some(Selection::Weighted { weighted, titles })
+    } else {
+        Some(Selection::Partial {
+            fixed: weighted,
+            adjustable,
+            titles,
+            pending: result.pending,
+        })
+    }
 }
 
 fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<DeferredScores> {
@@ -207,6 +249,13 @@ fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<DeferredScore
                 used
             };
             let score = *documents.get(slot)?;
+            if result
+                .pending
+                .binary_search_by_key(&slot, |(id, _)| *id)
+                .is_ok()
+            {
+                result.adjustable.push(index);
+            }
             if slot == used {
                 used += 1;
             }
@@ -231,25 +280,31 @@ fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<DeferredScore
     Some(result)
 }
 
+type OrderedInputs = (Vec<(usize, i64)>, Vec<(String, HashSet<usize>)>);
+
+fn ordered_inputs(payload: &mut serde_json::Map<String, Value>) -> Option<OrderedInputs> {
+    if payload.len() != 3 {
+        return None;
+    }
+    let scores: Vec<i64> = serde_json::from_value(payload.remove("ordered_scores")?).ok()?;
+    let facets = merged_groups::<usize>(payload.remove("facet_slots")?)?;
+    if facets
+        .iter()
+        .any(|(_, slots)| slots.iter().any(|&i| i >= scores.len()))
+    {
+        return None;
+    }
+    // Path order is already known, including the stable order of duplicates.
+    Some((scores.into_iter().enumerate().collect(), facets))
+}
+
 fn select_scored(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
     let Value::Object(mut payload) = payload else {
         return None;
     };
     let limit = slice_limit(payload.get("limit")?)?;
     if payload.contains_key("ordered_scores") || payload.contains_key("facet_slots") {
-        if payload.len() != 3 {
-            return None;
-        }
-        let scores: Vec<i64> = serde_json::from_value(payload.remove("ordered_scores")?).ok()?;
-        let facets = merged_groups::<usize>(payload.remove("facet_slots")?)?;
-        if facets
-            .iter()
-            .any(|(_, slots)| slots.iter().any(|&i| i >= scores.len()))
-        {
-            return None;
-        }
-        // Path order is already known, including the stable order of duplicates.
-        let rows: Vec<_> = scores.into_iter().enumerate().collect();
+        let (rows, facets) = ordered_inputs(&mut payload)?;
         return rank(&rows, &facets, limit);
     }
     let rows: Vec<(String, i64)> = serde_json::from_value(payload.remove("rows")?).ok()?;
@@ -260,6 +315,14 @@ fn select_scored(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
             _ => return None,
         };
     rank(&rows, &facets, limit)
+}
+
+fn facet_names<K: Eq + Hash>(facets: &[(String, HashSet<K>)], path: &K) -> Vec<String> {
+    facets
+        .iter()
+        .filter(|(_, paths)| paths.contains(path))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 fn rank<K: Ord + Hash>(
@@ -294,14 +357,7 @@ fn rank<K: Ord + Hash>(
     Some(
         ranked
             .into_iter()
-            .map(|(index, (path, _))| {
-                let names = facets
-                    .iter()
-                    .filter(|(_, paths)| paths.contains(path))
-                    .map(|(name, _)| name.clone())
-                    .collect();
-                (index, names)
-            })
+            .map(|(index, (path, _))| (index, facet_names(facets, path)))
             .collect(),
     )
 }
@@ -313,6 +369,28 @@ mod tests {
     fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
         let reply = super::select(payload)?;
         serde_json::from_value(json!(reply)).ok()
+    }
+
+    #[test]
+    fn partial_rank_keeps_negative_candidates_and_defers_suffix_slicing() {
+        let mut input = json!({
+            "ordered_scores":[7,-6,3,8,-10], "facet_slots":[["topic",[1],[2]]], "limit":-1,
+            "boosts":{"plan":{"facets":[[3,[0]]],"groups":[],"rank_base":80,"rank_step":5},
+                      "members":[[1,0]]},
+            "deferred":{"raw":[["ος"],2],"expanded":[[],1],"unicode_version":"0.0.0",
+                "partial_fields":true,"rank_partial":true,"field_pool":[],
+                "document_pool":[{"markdown":"# ΟΣ","description":""}],
+                "fields":[[1,{"document":0}],[4,{"document":0}]]}
+        });
+        let mut expected = json!({"fixed":[[3,[],8],[0,[],7],[2,["topic"],3]],
+            "adjustable":[[1,["topic"],-3],[4,[],-10]],
+            "titles":["ΟΣ"],"pending":[[0,[false,true,null,null]]]});
+        assert_eq!(json!(super::select(input.clone()).unwrap()), expected);
+        input["limit"] = json!(1);
+        expected["fixed"] = json!([[3, [], 8]]);
+        assert_eq!(json!(super::select(input.clone()).unwrap()), expected);
+        input["facet_slots"][0][1] = json!([5]);
+        assert!(super::select(input).is_none());
     }
 
     #[test]

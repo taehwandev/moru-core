@@ -34,6 +34,39 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_partial_rank_merges_corrected_rows_before_signed_slice_or_recovers_all(self):
+        import workflow_search as search
+
+        def rows(*_):
+            for key, base in zip("abcde", (7, -6, 3, 8, -10)):
+                yield {"path": key, "score": base, "description": "", "title": ""}, (
+                    "# ΟΣ" if key in "be" else None)
+
+        fixed = [[3, [], 8], [0, [], 7], [2, ["topic"], 3]]
+        adjustable = [[1, ["topic"], -3], [4, [], -10]]
+        masks = [[i, [False, True, None, None]] for i in (0, 1)]
+        expected = [("d", 8, []), ("a", 7, []), ("b", 3, ["topic"]), ("c", 3, ["topic"])]
+        for limit in (0, 1, 3, 5, -1, -8):
+            valid = {"fixed": fixed if limit < 0 else fixed[:limit], "adjustable": adjustable,
+                     "pending": masks, "titles": ["ΟΣ", "ΟΣ"]}
+            bad = [dict(valid, adjustable=adjustable[:1]), dict(valid, adjustable=adjustable[::-1]),
+                   dict(valid, adjustable=[adjustable[0], [4, [], True]]), dict(valid, fixed=[adjustable[0]]),
+                   dict(valid, fixed=fixed[::-1]), dict(valid, fixed=[[3, [], 8], [3, [], 8]])]
+            for reply in [valid, *bad]:
+                with self.subTest(limit=limit, reply=reply), ExitStack() as stack:
+                    stack.enter_context(patch.object(search, "_legacy_search_rows", side_effect=rows))
+                    stack.enter_context(patch.object(search, "facet_docs", return_value={"b", "c"}))
+                    stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+                    probe = stack.enter_context(patch.object(search.NativeProbe, "request",
+                                                             return_value={"selected": reply}))
+                    local = stack.enter_context(patch.object(search, "_local_boosts", wraps=search._local_boosts))
+                    result = search._legacy_search_docs(Path("."), ["ος"], [], ["topic"], {}, limit,
+                                                        weighting=([(3, {"b"})], []))
+                    self.assertEqual([(r["path"], r["score"], r["matched_facets"]) for r in result], expected[:limit])
+                    self.assertEqual(local.call_count, int(reply is not valid))
+                    probe.assert_called_once()
+                    self.assertTrue(probe.call_args.args[2]["deferred"]["rank_partial"])
+
     def test_deferred_markdown_reuses_other_scores_and_recovers_only_pending_columns(self):
         import workflow_search as search
 
