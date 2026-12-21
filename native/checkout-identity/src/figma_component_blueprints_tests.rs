@@ -2,6 +2,56 @@ use super::summarize;
 use serde_json::{json, Value};
 
 #[test]
+fn repeated_blueprint_fields_preserve_included_sizes_and_nested_asset_bindings() {
+    let card = json!({"type":"INSTANCE","componentId":"4-2","absoluteBoundingBox":{"width":80,"height":56}});
+    let label = json!({"type":"TEXT","characters":" Label "});
+    let nested = json!({"type":"INSTANCE","componentId":"8-1"});
+    let mut packet = json!({"components":[{"componentId":"4:2","componentSetName":"Cards"}],
+        "asset_dedup_by_id":[["2:2","icon"]],"max_nodes":80,
+        "forest":{"roots":2,"blueprintTemplates":[card,label,nested],
+        "preorder":[[1,0,"1-1"],[0,1,"2:1"],[2,0,"1:2"],[1,2,"2-2"],[0,1,"3:1"],[0,1,"2:3"]]}});
+    let mut full = packet.clone();
+    full["forest"] =
+        json!({"roots":2,"preorder":[[1,card],[0,label],[2,card],[1,nested],[0,label],[0,label]]});
+    for record in 0..6 {
+        full["forest"]["preorder"][record][1]["id"] =
+            packet["forest"]["preorder"][record][2].clone();
+    }
+    for ids in [json!(null), json!(["1:1", "1:2", "2:1", "2:3"]), json!([])] {
+        full["included"] = ids.clone();
+        packet["included"] = ids;
+        assert_eq!(
+            summarize(&packet.to_string()).unwrap(),
+            summarize(&full.to_string()).unwrap()
+        );
+    }
+}
+
+#[test]
+fn malformed_and_overexpanded_blueprint_templates_decline() {
+    let mut packet = json!({"max_nodes":80,"components":[],"forest":{"roots":2,
+        "blueprintTemplates":[{}],"preorder":[[0,0,"a"],[0,0,"b"]]}});
+    for bad in [
+        json!([0, 1, "b"]),
+        json!([0, true, "b"]),
+        json!([0, 0]),
+        json!([1, 0, "b"]),
+    ] {
+        let mut invalid = packet.clone();
+        invalid["forest"]["preorder"][1] = bad;
+        assert!(summarize(&invalid.to_string()).is_none());
+    }
+    for template in [
+        json!({"id":"x"}),
+        json!({"children":[]}),
+        json!({"name":"x".repeat(524288)}),
+    ] {
+        packet["forest"]["blueprintTemplates"] = json!([template]);
+        assert!(summarize(&packet.to_string()).is_none());
+    }
+}
+
+#[test]
 fn forest_counts_duplicates_in_size_but_keeps_first_instance_on_ties() {
     let first = json!({"id":"1-1","type":"INSTANCE","componentId":"5-1"});
     let second = json!({"id":"1:2","type":"INSTANCE","componentId":"5:1"});

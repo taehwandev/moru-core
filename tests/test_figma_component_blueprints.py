@@ -160,6 +160,79 @@ class ComponentBlueprintTests(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
         self.assertEqual(len(nested["fills"]), 1000)
 
+    def test_repeated_blueprints_keep_first_visible_tie_across_input_encodings(self):
+        from figma_native_probe import _summary_text
+
+        build = comp.ComponentAnalysis.summarize_component_blueprints
+        for count in (1000, 2000, 3000):
+            cards = [dict(type="INSTANCE", componentId="10:1", id=f"1-{i}", name="Card",
+                          absoluteBoundingBox={"x": i * 80, "y": 0, "width": 80, "height": 56},
+                          children=[dict(id=f"2:{i}", type="TEXT", name="Label", characters="Title")])
+                     for i in range(count)]
+            docs = {"s": {"id": "3:1", "children": cards}}
+            included = {"3:1"} | {f"{x}:{i}" for x in (1, 2) for i in range(count)}
+            included.remove("2:0")
+            included.remove("1:1")
+            components = comp._summarize_components(docs, None, included)
+            expected = comp._summarize_component_blueprints(docs, components, {"2:2": "asset"},
+                                                            included_node_ids=included)
+            self.assertEqual(expected[0]["representativeInstanceId"], "1:2")
+            self.assertEqual(expected[0]["usageCount"], count - 1)
+            self.assertEqual(expected[0]["structure"][0]["assetDedupKey"], "asset")
+
+            def reply(command, **kwargs):
+                self.assertEqual(command[-1], "figma-component-blueprints")
+                packet = json.loads(json.loads(kwargs["input"])["text"])
+                forest = packet["forest"]
+                templates = forest["blueprintTemplates"]
+                self.assertEqual(len(templates), 3)
+                self.assertEqual(templates[1]["absoluteBoundingBox"], {"width": 80, "height": 56})
+                self.assertNotIn("instanceNodeIds", packet["components"][0])
+                records = iter(forest["preorder"])
+
+                def read():
+                    size, slot, node_id = next(records)
+                    node = dict(templates[slot], id=node_id)
+                    if size:
+                        node["children"] = [read() for _ in range(size)]
+                    return node
+
+                restored = {str(i): read() for i in range(forest["roots"])}
+                self.assertIsNone(next(records, None))
+                result = comp._summarize_component_blueprints(
+                    restored, packet["components"], dict(packet["asset_dedup_by_id"]),
+                    packet["max_nodes"], set(packet["included"]))
+                self.assertEqual(result, expected)
+                body = json.dumps({"schema_version": 1, "result": {"rows_json": json.dumps(result)}})
+                return subprocess.CompletedProcess(command, 0, body.encode(), b"")
+
+            with self.subTest(count=count), patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+                    patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+                self.assertIsNone(_summary_text(dict(comp._blueprint_documents(docs), components=components,
+                                                     included=list(included))))
+                result = build(docs, components, included_node_ids=included,
+                               asset_candidates=[{"id": "2:2", "dedupKey": "asset"}])
+                self.assertEqual(result, expected)
+                run.assert_called_once()
+                self.assertEqual(cards[1]["absoluteBoundingBox"]["x"], 80)
+
+    def test_declined_template_request_and_over_budget_forest_use_original_instances(self):
+        build = comp.ComponentAnalysis.summarize_component_blueprints
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch("subprocess.run") as run:
+            for count in (1800, 4100):
+                cards = [dict(self.small, id=f"5:{i}") for i in range(count)]
+                docs = {"s": {"children": cards}}
+                expected = comp._summarize_component_blueprints(docs, self.components)
+                run.reset_mock()
+                run.return_value = subprocess.CompletedProcess([], 0, b'{"schema_version":1,"result":{"rows_json":"[1]"}}', b"")
+                self.assertEqual(build(docs, self.components), expected)
+                if count == 1800:
+                    run.assert_called_once()
+                    self.assertIn(b"blueprintTemplates", run.call_args.kwargs["input"])
+                else:
+                    run.assert_not_called()
+
     def test_native_receipt_and_fallbacks(self) -> None:
         native_rows = [{"componentId": "10:1", "name": "Cards", "usageCount": 2, "structure": []}]
         with patch.object(comp, "_probe", return_value={"rows_json": json.dumps(native_rows)}) as probe, patch.object(

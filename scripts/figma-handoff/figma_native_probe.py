@@ -531,16 +531,12 @@ def _paint_templates(nodes):
     return ["paint-templates", *shared]
 
 
-def _referenced_style_text(value):
-    """Preserve preorder and reference field order, including unsuccessful samples."""
-    if type(value) is not dict or set(value) != {"file_styles", "documents"}:
-        return None
-    documents = value["documents"]
+def _document_rows(documents):
+    """Bound raw traversal before projecting style sources or blueprint fields."""
     if type(documents) is not dict or len(documents) > 32000:
         return None
-    fields = ("styles", "fills", "strokes", "background", "backgroundColor", "effects", "style")
     remaining = 32000
-    sources = []
+    rows = []
     for root in documents.values():
         pending = [(root, 0)]
         while pending:
@@ -551,18 +547,35 @@ def _referenced_style_text(value):
             if type(node) is not dict:
                 if isinstance(node, dict):
                     return None
+                rows.append((0, None))
                 continue
             children = node.get("children")
             if children is not None:
                 if type(children) is not list or len(children) + len(pending) > remaining:
                     return None
                 pending.extend((child, depth + 1) for child in reversed(children))
-            refs = node.get("styles")
-            if isinstance(refs, dict):
-                if type(refs) is not dict:
-                    return None
-                if refs:
-                    sources.append({key: node[key] for key in fields if key in node})
+            rows.append((len(children) if children else 0, node))
+    return rows
+
+
+def _referenced_style_text(value):
+    """Preserve preorder and reference field order, including unsuccessful samples."""
+    if type(value) is not dict or set(value) != {"file_styles", "documents"}:
+        return None
+    rows = _document_rows(value["documents"])
+    if rows is None:
+        return None
+    fields = ("styles", "fills", "strokes", "background", "backgroundColor", "effects", "style")
+    sources = []
+    for _, node in rows:
+        if node is None:
+            continue
+        refs = node.get("styles")
+        if isinstance(refs, dict):
+            if type(refs) is not dict:
+                return None
+            if refs:
+                sources.append({key: node[key] for key in fields if key in node})
     packet = {"file_styles": value["file_styles"], "styleSources": sources}
     text = _summary_text(packet)
     if text is not None:
@@ -571,6 +584,70 @@ def _referenced_style_text(value):
     if shared is None:
         return None
     packet["styleSources"] = shared
+    return _summary_text(packet)
+
+
+def _blueprint_rows(value):
+    if "forest" not in value:
+        docs = value.get("documents")
+        return (len(docs), _document_rows(docs)) if type(docs) is dict else (0, None)
+    forest = value["forest"]
+    if "documents" in value or type(forest) is not dict:
+        return 0, None
+    shapes = forest.get("shapes")
+    records = forest.get("preorder")
+    if type(records) is not list or 4 * len(records) > 32000:
+        return 0, None
+    rows = []
+    for record in records:
+        if type(record) is not list or len(record) < 2:
+            return 0, None
+        size, node, *cells = record
+        if shapes is not None and node is not None:
+            if (type(shapes) is not list or type(node) is not int or not 0 <= node < len(shapes)
+                    or type(shapes[node]) is not list or len(shapes[node]) != len(cells)):
+                return 0, None
+            node = dict(zip(shapes[node], cells))
+        elif cells:
+            return 0, None
+        rows.append((size, node))
+    return forest.get("roots"), rows
+
+
+def _blueprint_text(value):
+    """Share repeated structure without deciding visibility or representative size."""
+    if type(value) is not dict or type(value.get("components")) is not list:
+        return None
+    roots, rows = _blueprint_rows(value)
+    if not rows or 4 * len(rows) + len(value["components"]) > 32000:
+        return None
+    definitions, records = [], []
+    for size, node in rows:
+        if type(node) is not dict:
+            return None
+        detail = {k: node[k] for k in ("name", "type", "characters", "componentId") if k in node}
+        bounds = node.get("absoluteBoundingBox")
+        if bounds is not None:
+            if type(bounds) is not dict:
+                return None
+            detail["absoluteBoundingBox"] = {k: bounds[k] for k in ("width", "height") if k in bounds}
+        definitions.append(detail)
+        records.append([size, None, node.get("id", "")])
+    shared = _intern_templates(definitions)
+    if shared is None:
+        return None
+    templates, order = shared
+    for record, slot in zip(records, order):
+        record[1] = slot
+    catalog = []
+    for item in value["components"]:
+        if type(item) is not dict:
+            return None
+        catalog.append({k: item[k] for k in ("componentId", "name", "componentSetName", "variantProperties")
+                        if k in item})
+    packet = {k: v for k, v in value.items() if k not in ("documents", "forest", "components")}
+    packet["components"] = catalog
+    packet["forest"] = {"roots": roots, "preorder": records, "blueprintTemplates": templates}
     return _summary_text(packet)
 
 
@@ -718,6 +795,8 @@ def request(operation, value, source_file):
             text = _inventory_text(value)
         if text is None and operation == "figma-component-catalog":
             text = _catalog_text(value)
+        if text is None and operation == "figma-component-blueprints":
+            text = _blueprint_text(value)
         if text is None and operation == "figma-referenced-styles":
             text = _referenced_style_text(value)
         if text is None and operation.startswith("figma-named-") and type(value) is dict:

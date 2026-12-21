@@ -153,6 +153,50 @@ fn emit_structure(
     Some(())
 }
 
+fn blueprint_roots(forest: &Value) -> Option<Vec<Value>> {
+    use super::layout_nodes::forest::restore;
+    let Some(templates) = forest.get("blueprintTemplates") else {
+        return restore(forest);
+    };
+    let templates = templates.as_array()?;
+    let records = forest["preorder"].as_array()?;
+    if forest.as_object()?.len() != 3
+        || records.len() > 32000 / 4
+        || templates.len() >= records.len()
+    {
+        return None;
+    }
+    // Preserve the ordinary forest decoder's topology and depth checks.
+    // Charge every occurrence before copying any shared fields into a node.
+    let mut remaining = 1024 * 1024_usize;
+    let mut costs = Vec::new();
+    let mut expanded = Vec::new();
+    for record in records {
+        let [size, Value::Number(Number::Integer(slot)), id] = record.as_array()?.as_slice() else {
+            return None;
+        };
+        let index = slot.parse::<usize>().ok()?;
+        let template = templates.get(index)?;
+        if index == costs.len() {
+            if template.get("id").is_some() || template.get("children").is_some() {
+                return None;
+            }
+            costs.push(PythonJson::render(template, false, false)?.len());
+        }
+        remaining = remaining.checked_sub(*costs.get(index)?)?;
+        let mut node = template.as_object()?.clone();
+        node.insert("id".into(), id.clone());
+        expanded.push(Value::Array(vec![size.clone(), Value::Object(node)]));
+    }
+    if costs.len() != templates.len() {
+        return None;
+    }
+    let mut input = Object::new();
+    input.insert("roots".into(), forest.get("roots")?.clone());
+    input.insert("preorder".into(), Value::Array(expanded));
+    restore(&Value::Object(input))
+}
+
 pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
     let max_nodes = match &input["max_nodes"] {
@@ -202,7 +246,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
             .map(|(_, node)| node)
             .collect(),
         (None, Some(forest)) => {
-            restored = super::layout_nodes::forest::restore(forest)?;
+            restored = blueprint_roots(forest)?;
             restored.iter().collect()
         }
         _ => return None,
