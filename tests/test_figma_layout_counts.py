@@ -112,6 +112,49 @@ class LayoutCountTests(unittest.TestCase):
         rows[-1]["itemSpacing"] = []
         self.assertIs(layout._metric_batch(rows), rows)
 
+    def test_sparse_samples_keep_independent_order_and_paired_radii(self):
+        fields = ("itemSpacing", "paddingLeft", "paddingRight", "maxWidth", "maxHeight")
+        rows = [{fields[i % 5]: i} for i in range(12000)]
+        rows[0].update(cornerRadius=2.675, layoutMode="V")
+        rows[3].update(rectangleCornerRadii=[2, 1, True, 1], layoutMode="H")
+        rows[-1].update(cornerRadius=100, rectangleCornerRadii=[2, 2, 1, False])
+        expected = layout._summarize_layout_metrics_reference(rows)
+        self.assertEqual(expected["cornerRadius"], [{"value": "2", "count": 3},
+                         {"value": "1", "count": 3}, {"value": "2.67", "count": 1}])
+        self.assertIsNone(_summary_text(rows))
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-layout-metrics")
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertEqual(packet["observations"], len(rows))
+            samples = packet["samples"]
+            self.assertEqual(samples["cornerRadius"], [2.675, None, 100])
+            self.assertEqual(samples["rectangleCornerRadii"], [None, [2, 1, True, 1], [2, 2, 1, False]])
+            self.assertEqual(samples["layoutMode"], ["V", "H"])
+            for i, key in enumerate(fields):
+                self.assertEqual(samples[key], list(range(i, len(rows), 5)))
+            result = {"metrics_json": json.dumps(expected), "observations": len(rows)}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(layout, "_summarize_layout_metrics_reference", side_effect=AssertionError):
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_metrics(rows), expected)
+            run.assert_called_once()
+        self.assertNotIn("cornerRadius", rows[3])
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}), \
+             patch.object(layout, "_probe", return_value={"metrics_json": "{}", "observations": 3}):
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_metrics(rows), expected)
+
+    def test_sparse_samples_reject_bad_late_values_and_charge_corner_padding(self):
+        rows = [{"itemSpacing": i} for i in range(15999)]
+        rows[-1].update(rectangleCornerRadii=[1, 2, 3])
+        self.assertIs(layout._metric_batch(rows), rows)
+        rows = [{"cornerRadius": i} for i in range(15995)]
+        rows.append({"rectangleCornerRadii": [1, 2, 3, 4]})
+        self.assertIs(layout._metric_batch(rows), rows)
+
     def test_malformed_or_missing_counts_restore_the_whole_reference(self):
         receipt = {"observations": len(self.rows), "metrics_json": json.dumps(self.expected)}
         for invalid in (None, {"metrics": {}}, dict(receipt, observations=True),

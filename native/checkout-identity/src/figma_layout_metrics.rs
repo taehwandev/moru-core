@@ -73,12 +73,13 @@ fn batch(input: &Value) -> Option<serde_json::Value> {
     if input.as_object()?.len() != 2 {
         return None;
     }
-    if let Some(columns) = input.get("columns") {
+    if let Some(columns) = input.get("columns").or_else(|| input.get("samples")) {
         let Value::Number(Number::Integer(count)) = &input["observations"] else {
             return None;
         };
         let count = count.parse::<usize>().ok()?;
-        return receipt(column_metrics(columns, count)?, count);
+        let sparse = input.get("samples").is_some();
+        return receipt(column_metrics(columns, count, sparse)?, count);
     }
     let templates = input["templates"].as_array()?;
     let order = input["order"].as_array()?;
@@ -129,21 +130,23 @@ fn record<'a>(
     Some(())
 }
 
-fn column_metrics(input: &Value, count: usize) -> Option<serde_json::Value> {
+fn column_metrics(input: &Value, count: usize, sparse: bool) -> Option<serde_json::Value> {
     let columns = input.as_object()?;
-    if count == 0 || columns.is_empty() {
+    if count == 0 || count > 32000 || columns.is_empty() {
         return None;
     }
     let mut remaining = 32000_usize - 5;
     for (name, column) in columns.iter() {
         let values = column.as_array()?;
         let radii = name == "rectangleCornerRadii";
-        if values.len() != count
+        if values.is_empty()
+            || values.len() > count
+            || (!sparse && values.len() != count)
             || !(radii || NUMERIC.contains(&name.as_str()) || ENUMS.contains(&name.as_str()))
         {
             return None;
         }
-        remaining = remaining.checked_sub(2)?.checked_sub(count)?;
+        remaining = remaining.checked_sub(2)?.checked_sub(values.len())?;
         for value in values {
             if let Some(items) = value.as_array() {
                 if !radii || items.len() != 4 || items.iter().any(|v| v.is_array() || v.is_object())
@@ -164,10 +167,15 @@ fn column_metrics(input: &Value, count: usize) -> Option<serde_json::Value> {
         let corners = (key == "cornerRadius")
             .then(|| input["rectangleCornerRadii"].as_array())
             .flatten();
-        if values.is_none() && corners.is_none() {
+        let Some(column) = values.or(corners) else {
             continue;
+        };
+        // Missing observations contribute nothing. Individual radii still
+        // override a scalar on the same node, in original encounter order.
+        if corners.is_some_and(|v| v.len() != column.len()) {
+            return None;
         }
-        let samples = (0..count).map(|i| {
+        let samples = (0..column.len()).map(|i| {
             let value = values.map_or(&Value::Null, |v| &v[i]);
             (value, corners.map(|v| &v[i]), 1)
         });
@@ -183,3 +191,30 @@ fn receipt(result: serde_json::Value, count: usize) -> Option<serde_json::Value>
 
 #[path = "figma_layout_distribution.rs"]
 pub(super) mod distribution;
+
+#[test]
+fn sparse_samples_preserve_corner_precedence_and_first_seen_ties() {
+    let samples = json!({"observations":5, "samples":{
+        "layoutMode":["V","H"], "itemSpacing":[2.675,true,2.67],
+        "cornerRadius":[1,null,9], "rectangleCornerRadii":[null,[2,3,1,true],[3,2,1,2]]
+    }});
+    let expanded = json!([
+        {"layoutMode":"V","cornerRadius":1}, {"itemSpacing":2.675},
+        {"layoutMode":"H","rectangleCornerRadii":[2,3,1,true]}, {"itemSpacing":true},
+        {"itemSpacing":2.67,"cornerRadius":9,"rectangleCornerRadii":[3,2,1,2]}
+    ]);
+    let expected = summarize(&expanded.to_string()).unwrap();
+    let result = summarize(&samples.to_string()).unwrap();
+    assert_eq!(result["observations"], 5);
+    assert_eq!(result["metrics_json"], expected["metrics"].to_string());
+    for bad in [
+        json!({"cornerRadius":[9], "rectangleCornerRadii":[null,null]}),
+        json!({"cornerRadius":[1,2], "rectangleCornerRadii":[null]}),
+        json!({"layoutMode":[]}),
+        json!({"itemSpacing":[1,2,3]}),
+        json!({"itemSpacing":[[1,2,3,4]]}),
+    ] {
+        let packet = json!({"observations":2, "samples":bad});
+        assert!(summarize(&packet.to_string()).is_none());
+    }
+}

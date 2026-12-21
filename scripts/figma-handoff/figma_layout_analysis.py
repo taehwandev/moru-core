@@ -59,11 +59,16 @@ def _metric_columns(rows):
     # Distinct combinations can still fit by sharing the field names. Null
     # padding keeps the corner-radius override aligned with its source row.
     keys = dict.fromkeys(key for row in rows for key in row)
-    remaining = 32000 - 5 - len(keys) * (2 + len(rows))
-    if remaining < 0 or not keys:
+    remaining = 32000 - 5 - 2 * len(keys)
+    if not keys or len(rows) > 32000:
         return rows
+    columns = {key: [] for key in keys}
+    paired = "cornerRadius" in keys and "rectangleCornerRadii" in keys
     for row in rows:
         for key, value in row.items():
+            remaining -= 1
+            if remaining < 0:
+                return rows
             if key == "rectangleCornerRadii" and type(value) is list:
                 remaining -= len(value)
                 if remaining < 0 or len(value) != 4:
@@ -73,7 +78,20 @@ def _metric_columns(rows):
                 values = (value,)
             if any(type(v) not in (int, float, str, bool, type(None)) for v in values):
                 return rows
-    return {"observations": len(rows), "columns": {key: [row.get(key) for row in rows] for key in keys}}
+            columns[key].append(value)
+        # Only the two corner fields interact. Keep their samples aligned even
+        # when the other distributions can omit missing values independently.
+        if paired and ("cornerRadius" in row) != ("rectangleCornerRadii" in row):
+            if remaining < 1:
+                return rows
+            columns["rectangleCornerRadii" if "cornerRadius" in row else "cornerRadius"].append(None)
+            remaining -= 1
+    gaps = sum(len(rows) - len(column) for column in columns.values())
+    if gaps > remaining:
+        return {"observations": len(rows), "samples": columns}
+    if gaps:
+        columns = {key: [row.get(key) for row in rows] for key in keys}
+    return {"observations": len(rows), "columns": columns}
 
 
 def _summarize_layout_metrics(nodes: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
