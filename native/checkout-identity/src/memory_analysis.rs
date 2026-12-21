@@ -18,20 +18,49 @@ impl MemoryAnalysis {
         if MemoryJson::projection_fits(packet) {
             return Some(());
         }
-        if packet.as_object_mut()?.remove("plans").is_some() {
-            return Some(());
-        }
         // All three callers retain the selected records, either in the
         // reply or at the original input positions. Preserve field order
         // and character costs without returning their text a second time.
-        let rows = packet.as_object_mut()?.remove("rows")?;
-        if let Some(plans) = Self::plans(&rows) {
+        if packet.get("plans").is_none() {
+            let rows = packet.as_object_mut()?.remove("rows")?;
+            let Some(plans) = Self::plans(&rows) else {
+                return Some(());
+            };
             packet["plans"] = plans;
+            if MemoryJson::projection_fits(packet) {
+                return Some(());
+            }
+        }
+        let plans = packet.as_object_mut()?.remove("plans")?;
+        if let Some(shared) = Self::share_layouts(&plans) {
+            packet["plans"] = shared;
             if !MemoryJson::projection_fits(packet) {
                 packet.as_object_mut()?.remove("plans");
             }
         }
         Some(())
+    }
+
+    // Output keys are ordered subsets of OUTPUT_FIELDS. Reuse those layouts
+    // while keeping exact costs positional, even for duplicate identifiers.
+    fn share_layouts(plans: &Value) -> Option<Value> {
+        let mut layouts = Vec::new();
+        let mut rows = Vec::with_capacity(plans.as_array()?.len());
+        for plan in plans.as_array()? {
+            let [size, fields] = plan.as_array()?.as_slice() else {
+                return None;
+            };
+            fields.as_array()?;
+            let slot = layouts
+                .iter()
+                .position(|&keys| keys == fields)
+                .unwrap_or_else(|| {
+                    layouts.push(fields);
+                    layouts.len() - 1
+                });
+            rows.push(json!([size.as_u64()?, slot]));
+        }
+        Some(json!({"layouts":layouts, "rows":rows}))
     }
 
     fn plans(rows: &Value) -> Option<Value> {

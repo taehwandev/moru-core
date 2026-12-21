@@ -288,15 +288,35 @@ def _pack_analysis_rows(packet):
 
 
 def _restore_plans(plans, records):
+    layouts = None
+    if type(plans) is dict:
+        if set(plans) != {"layouts", "rows"} or type(plans["layouts"]) is not list:
+            return None
+        layouts, plans = plans["layouts"], plans["rows"]
+        if not 0 < len(layouts) <= min(len(records), 1 << len(_OUTPUT_FIELDS)):
+            return None
+        seen = set()
+        for keys in layouts:
+            if (type(keys) is not list or len(keys) > len(_OUTPUT_FIELDS)
+                    or keys != [key for key in _OUTPUT_FIELDS if key in keys]
+                    or tuple(keys) in seen):
+                return None
+            seen.add(tuple(keys))
     if type(plans) is not list or len(plans) != len(records):
         return None
     rows = []
     for plan, record in zip(plans, records):
         if (type(plan) is not list or len(plan) != 2 or type(plan[0]) is not int
-                or type(plan[1]) is not list or type(record) is not dict
-                or plan[1] != [key for key in _OUTPUT_FIELDS if key in record]):
+                or type(record) is not dict):
             return None
-        item = {key: record[key] for key in plan[1]}
+        keys = plan[1]
+        if layouts is not None:
+            if type(keys) is not int or not 0 <= keys < len(layouts):
+                return None
+            keys = layouts[keys]
+        if type(keys) is not list or keys != [key for key in _OUTPUT_FIELDS if key in record]:
+            return None
+        item = {key: record[key] for key in keys}
         item["analysis_status"] = "candidate_only"
         rows.append({"item": item, "size": plan[0]})
     return rows

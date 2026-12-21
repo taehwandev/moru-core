@@ -245,6 +245,37 @@ fn compact_analysis_reuses_ordered_fields_for_store_indices_and_output_only() {
 }
 
 #[test]
+fn large_width_reply_shares_layouts_without_collapsing_costs_or_row_positions() {
+    let mut records = vec![json!(["0", 34, 3, 4, 5, 5, 4]); 18_000];
+    records[1][1] = json!(35);
+    records[2][6] = Value::Null;
+    let request = json!({"unicode":MemoryTerms::version(),"packed":true,
+        "widths":true,"records":records});
+    assert!(MemoryJson::projection_fits(&request));
+    let output = MemoryAnalysis::evaluate("analysis-output", &request).unwrap();
+    assert!(MemoryJson::projection_fits(&output));
+    let shared = &output["plans"];
+    assert_eq!(
+        shared["layouts"],
+        json!([OUTPUT_FIELDS, &OUTPUT_FIELDS[..5]])
+    );
+    let rows = shared["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 18_000);
+    assert_eq!(rows[0][1], 0);
+    assert_eq!(rows[1][1], 0);
+    assert_eq!(rows[1][0].as_u64(), rows[0][0].as_u64().map(|n| n + 1));
+    assert_eq!(rows[2][1], 1);
+    assert_eq!(rows[0], rows[17_999]);
+    let mut full = json!({"indices":[2,0,1],"rows":[]});
+    let mut row = fused_row("x");
+    row["body"] = json!("x".repeat(PROJECTION_BYTES));
+    full["rows"] = MemoryAnalysis::project_rows([&row, &row, &row].into_iter()).unwrap();
+    MemoryAnalysis::bound_projection(&mut full).unwrap();
+    assert_eq!(full["indices"], json!([2, 0, 1]));
+    assert_eq!(full["plans"].as_array().unwrap().len(), 3);
+}
+
+#[test]
 fn still_oversized_plan_preserves_selection_without_a_partial_projection() {
     let mut row = fused_row("a");
     row["extra"] = json!("");

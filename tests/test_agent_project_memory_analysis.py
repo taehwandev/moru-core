@@ -17,6 +17,41 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_large_output_layouts_keep_duplicate_id_widths_and_fit_reply_limit(self):
+        from support import native_memory_analysis as owner
+
+        records = [dict(id=f"{i:08d}"+"한"*24, digest="d", body="한😀", source="ref",
+                        applies_when="yes", not_when="no") for i in range(18000)]
+        records[1].update(id=records[0]["id"], body='한😀"')
+        records[2].pop("not_when")
+        expected = [memory._analysis_output_reference(r) for r in records[:3]]
+        layouts = [list(expected[i][0])[:-1] for i in (0,2)]
+        rows = [[expected[0][1],0] for _ in records]
+        rows[1:3] = [[expected[1][1],0], [expected[2][1],1]]
+        def decode(plans):
+            wire = json.dumps({"schema_version":1, "result":{"plans":plans}}, separators=(",", ":"))
+            return owner.NativeProbe._result(wire.encode())
+
+        self.assertIsNone(decode([[cost, layouts[slot]] for cost, slot in rows]))
+        reply = decode({"layouts":layouts, "rows":rows})
+        self.assertIsNotNone(reply)
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request", return_value=reply) as probe:
+            projected = owner.project_output(records)
+            probe.assert_called_once()
+            self.assertLess(len(json.dumps(probe.call_args.args[2])), 1024*1024)
+            self.assertEqual(len(records), len(projected))
+            self.assertEqual([{"item":item, "size":size} for item, size in expected], projected[:3])
+            self.assertEqual(records[-1]["id"], projected[-1]["item"]["id"])
+            invalid = ({"layouts":layouts, "rows":rows[:2]}, {"layouts":layouts[::-1], "rows":rows[:3]},
+                       {"layouts":[layouts[0]]*2, "rows":rows[:3]})
+            for plans in invalid:
+                probe.return_value = {"plans":plans}
+                self.assertIsNone(owner.project_output(records[:3]))
+            for bad in ([rows[0][0],False], [rows[0][0],2], [rows[0][0],-1], [rows[1][0],0]):
+                probe.return_value = {"plans":{"layouts":layouts, "rows":[bad,*rows[1:3]]}}
+                self.assertIsNone(owner.project_output(records[:3]))
+
     def test_bulk_analysis_columns_keep_ranking_criteria_and_costs_together(self):
         from support import native_memory_analysis as owner
         binding = {"question":"Q", "context":"C"}
