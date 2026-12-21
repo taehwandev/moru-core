@@ -68,28 +68,44 @@ def _module_import_bindings(tree):
     return names, wildcard
 
 
-def _contract_facts(text):
+def _definitions(tree, leaves):
+    # Module is position zero. Every named parent precedes its children,
+    # including declarations nested in control flow and async functions.
+    defined, index = [], {}
+    queue = [(tree, '' if leaves is None else 0)]
+    for node, parent in queue:
+        for child in ast.iter_child_nodes(node):
+            owner = parent
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                if leaves is None:
+                    key = parent + child.name
+                    defined.append(key)
+                    index[key] = child
+                    owner = key + '.'
+                else:
+                    defined.append((parent, child.name))
+                    owner = len(defined)
+                    if child.name in leaves:
+                        index[owner] = child
+            queue.append((child, owner))
+    return defined, index
+
+
+def _contract_facts(text, *, leaves=None):
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
         return None, {}, {}
-    defined, assigned, stored = [], [], []
-    index, queue = {}, [(tree, '')]
-    for node, prefix in queue:
-        for child in ast.iter_child_nodes(node):
-            named = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            if named:
-                key = prefix + child.name
-                defined.append(key)
-                index[key] = child
-            queue.append((child, prefix + child.name + '.' if named else prefix))
+    defined, index = _definitions(tree, leaves)
+    assigned, stored = [], []
     for node in tree.body:
         targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
         for target in targets:
             for name in ast.walk(target) if isinstance(target, (ast.Name, ast.Tuple, ast.List)) else ():
                 if isinstance(name, ast.Name):
                     assigned.append(name.id)
-                    index[name.id] = node
+                    if leaves is None or name.id in leaves:
+                        index[name.id] = node
     for root in tree.body:
         if isinstance(root, (ast.Assign, ast.AnnAssign, ast.FunctionDef, ast.AsyncFunctionDef,
                              ast.ClassDef, ast.Import, ast.ImportFrom)):
@@ -101,7 +117,9 @@ def _contract_facts(text):
     imports, wildcard = _module_import_bindings(tree)
     if wildcard:
         return tree, {'*': None}, {}
-    return tree, index, dict(defined=defined, assigned=assigned, stored=stored, imports=sorted(imports))
+    facts = dict(assigned=assigned, stored=stored, imports=sorted(imports))
+    facts['defined' if leaves is None else 'tree'] = defined
+    return tree, index, facts
 
 
 def _resolve_index(index, facts):
@@ -302,6 +320,45 @@ def _qualified_node(index, symbol):
     return None
 
 
+def _target_positions(targets):
+    if not targets:
+        return None
+    payload = {'targets': [row for _, _, row in targets]}
+    reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
+    rows = reply['positions'] if isinstance(reply, dict) and set(reply) == {'positions'} else None
+    if type(rows) is not list or len(rows) != len(targets):
+        return None
+    for positions, (_, index, target) in zip(rows, targets):
+        if type(positions) is not list or len(positions) != len(target['symbols']):
+            return None
+        tree = target['bindings']['tree']
+        for name, pos in zip(target['symbols'], positions):
+            if pos is None:
+                continue
+            if type(pos) is not int or (pos or name) not in index:
+                return None
+            if pos:
+                for part in reversed(name.split('.')):
+                    if not pos or tree[pos - 1][1] != part:
+                        return None
+                    pos = tree[pos - 1][0]
+                if pos:
+                    return None
+    return rows
+
+
+def _target_fallback(index, facts, symbols):
+    if 'tree' in facts:
+        names = ['']
+        for i, (parent, name) in enumerate(facts['tree'], 1):
+            key = names[parent] + '.' + name if parent else name
+            names.append(key)
+            index[key] = index.get(i, True)
+        facts = dict(facts, defined=names[1:])
+    _resolve_index(index, facts)
+    return {name: _qualified_node(index, name) for name in symbols}
+
+
 def _imported_nodes(plans, read_source, resolve_targets):
     # Read only after action selection. Keep all AST nodes local and share a
     # guarded snapshot across symbols, including duplicate requests by callers.
@@ -316,32 +373,24 @@ def _imported_nodes(plans, read_source, resolve_targets):
             source = read_source(path)
         except (OSError, ValueError):
             continue
-        _, index, facts = _contract_facts(source)
+        leaves = {name.rsplit('.', 1)[-1] for name in symbols} if resolve_targets else None
+        _, index, facts = _contract_facts(source, leaves=leaves)
         modules[path] = source, {}
         if facts:
-            # Retain nodes only for requested excerpts. Qualifiers need
-            # presence for the Python resolver but no unrequested class body.
-            selected = {key: node if key in symbols else True for key, node in index.items()}
-            targets.append((path, selected, {'bindings': facts, 'symbols': list(symbols)}))
+            if not resolve_targets:
+                modules[path][1].update(_target_fallback(index, facts, symbols))
+            else:
+                targets.append((path, index, {'bindings': facts, 'symbols': list(symbols)}))
     # Reuse the process saved by combining source plans. Never launch a
     # per-import probe or spend an extra process on single-source packets.
-    flags = None
-    if resolve_targets and targets:
-        payload = {'targets': [row for _, _, row in targets]}
-        reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
-        rows = reply['resolved'] if isinstance(reply, dict) and set(reply) == {'resolved'} else None
-        if (type(rows) is list and len(rows) == len(targets)
-                and all(type(row) is list and len(row) == len(target['symbols'])
-                        and all(type(flag) is bool for flag in row)
-                        for row, (_, _, target) in zip(rows, targets))):
-            flags = rows
+    positions = _target_positions(targets)
     for i, (path, index, target) in enumerate(targets):
         nodes = modules[path][1]
-        if flags is None:
-            _resolve_index(index, target['bindings'])
-            nodes.update((name, _qualified_node(index, name)) for name in target['symbols'])
+        if positions is None:
+            nodes.update(_target_fallback(index, target['bindings'], target['symbols']))
         else:
-            nodes.update((name, index.get(name)) for name, ok in zip(target['symbols'], flags[i]) if ok)
+            nodes.update((name, index[pos or name]) for name, pos in zip(target['symbols'], positions[i])
+                         if pos is not None)
     return modules
 
 

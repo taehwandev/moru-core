@@ -32,9 +32,10 @@ class ContractTests(unittest.TestCase):
                                     symbol=name) for name in names], 'omissions': []}
 
         plans = {'plans': [plan(['A', 'B', 'C', 'valid']), plan(['Box.run', 'C', 'D', 'Box'])]}
-        valid = {'resolved': [[False, False, True, True, False, False]]}
+        valid = {'positions': [[None, None, 0, 3, None, None]]}
         for first, second in ((plans, valid), (plans, None), (plans, {'resolved': [[True]]}),
-                              (plans, {'resolved': [[True, True, True, True, 1, True]]}),
+                              (plans, {'positions': [[0, 0, 0, True, 4, 1]]}),
+                              (plans, {'positions': [[0, 0, 0, 1, 4, 1]]}),
                               (None, None), ({'plans': [plans['plans'][0]]}, None)):
             calls = []
 
@@ -55,6 +56,33 @@ class ContractTests(unittest.TestCase):
                 self.assertEqual(calls[1]['targets'][0]['symbols'], ['A', 'B', 'C', 'valid', 'Box.run', 'Box'])
                 self.assertNotIn('hidden', json.dumps(calls))
                 self.assertEqual(fallback.call_count, 0 if second is valid else 1)
+
+    def test_large_import_tree_keeps_parent_identity_without_qualified_expansion(self):
+        import agent_review_packet_contracts as contracts
+
+        parent = '한' * 128
+        source = f'class {parent}:\n' + ''.join(f'    def f{i}(self): pass\n' for i in range(1600))
+        self.assertLess(len(source.encode()), 256 * 1024)
+        symbol = f'{parent}.f1599'
+        sources = [(f'{i}.py', f'from api import {parent}\ndef use(): return {symbol}\n', ['use'])
+                   for i in range(2)]
+        self.write('api.py', source)
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect_many(self.root, sources, lambda _: source)
+        self.assertEqual([row['symbol'] for row in expected[0]], [symbol, symbol])
+        actions = [dict(kind='imported', path='api.py', symbol=n) for n in (symbol, parent)]
+        plan = {'plans': [{'actions': actions, 'omissions': []}] * 2}
+        for position in (1601, 1602, 1600, False, -1):
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=[
+                      plan, {'positions': [[position, 1]]}]) as probe,
+                  patch.object(contracts, '_resolve_index', wraps=contracts._resolve_index) as fallback):
+                actual = contracts.ReviewContracts.collect_many(self.root, sources, lambda _: source)
+            self.assertEqual(actual, expected)
+            self.assertEqual(fallback.call_count, int(position != 1601))
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), contracts._PROBE_BYTES)
+            self.assertEqual(payload['targets'][0]['bindings']['tree'][-1], (1, 'f1599'))
 
     def test_local_collisions_are_planned_before_selecting_scopes_and_constants(self):
         import agent_review_packet_contracts as contracts

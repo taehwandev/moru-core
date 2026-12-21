@@ -88,6 +88,52 @@ impl<'a> LocalBindings<'a> {
         Some(results)
     }
 
+    fn positions(target: &'a Value) -> Option<Vec<Option<usize>>> {
+        let facts = target.get("bindings")?;
+        if facts.get("defined").is_some() {
+            return None;
+        }
+        // Position zero is the module and, for a final result, a top-level
+        // assignment. A duplicate at any level blocks its whole subtree.
+        let mut nodes = HashMap::new();
+        for (i, row) in facts.get("tree")?.as_array()?.iter().enumerate() {
+            let [parent, name] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            let parent = usize::try_from(parent.as_u64()?).ok()?;
+            let name = name.as_str()?;
+            if parent > i || name.is_empty() || name.contains('.') {
+                return None;
+            }
+            nodes
+                .entry((parent, name))
+                .and_modify(|p| *p = None)
+                .or_insert(Some(i + 1));
+        }
+        for name in facts.get("assigned")?.as_array()? {
+            nodes
+                .entry((0, name.as_str()?))
+                .and_modify(|p| *p = None)
+                .or_insert(Some(0));
+        }
+        for group in ["stored", "imports"] {
+            for name in facts.get(group)?.as_array()? {
+                nodes.insert((0, name.as_str()?), None);
+            }
+        }
+        let mut results = Vec::new();
+        for symbol in target.get("symbols")?.as_array()? {
+            let mut pos = Some(0);
+            for (depth, part) in symbol.as_str()?.split('.').enumerate() {
+                pos = pos
+                    .filter(|&p| depth == 0 || p != 0)
+                    .and_then(|p| nodes.get(&(p, part)).copied().flatten());
+            }
+            results.push(pos);
+        }
+        Some(results)
+    }
+
     fn names(value: &'a Value) -> Option<HashSet<&'a str>> {
         value.as_array()?.iter().map(Value::as_str).collect()
     }
@@ -107,6 +153,16 @@ impl ReviewPacketContractsPlan {
             let rows = targets.as_array()?;
             if payload.as_object()?.len() != 1 || rows.is_empty() {
                 return None;
+            }
+            if rows
+                .iter()
+                .any(|row| row.pointer("/bindings/tree").is_some())
+            {
+                let positions = rows
+                    .iter()
+                    .map(LocalBindings::positions)
+                    .collect::<Option<Vec<_>>>()?;
+                return Some(json!({"positions":positions}));
             }
             let resolved = rows
                 .iter()
@@ -364,6 +420,28 @@ impl ReviewPacketContractsPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_import_tree_requires_unique_ancestors_and_backward_edges() {
+        let mut target = json!({"bindings":{
+            "tree":[[0,"Box"],[0,"Box"],[1,"run"],[0,"한"],[4,"Inner"],[5,"run"],
+                    [4,"dupe"],[4,"dupe"],[0,"run"],[0,"other"],[10,"run"]],
+            "assigned":["A","A","B","C","D","other"], "stored":["B"], "imports":["D"]
+        }, "symbols":["A","B","C","D","Box.run","한.Inner.run","한.dupe","run","C.run","other.run","한"]});
+        assert_eq!(
+            ReviewPacketContractsPlan::plan(&json!({"targets":[target]})),
+            Some(json!({"positions":[[null,null,0,null,null,6,null,9,null,null,4]]}))
+        );
+        for bad in [
+            json!([6, "x"]),
+            json!([true, "x"]),
+            json!([5, "x.y"]),
+            json!([0]),
+        ] {
+            target["bindings"]["tree"][5] = bad;
+            assert!(ReviewPacketContractsPlan::plan(&json!({"targets":[target]})).is_none());
+        }
+    }
 
     #[test]
     fn source_batches_have_independent_budgets_and_target_prefixes() {
