@@ -9,7 +9,7 @@ from json.encoder import encode_basestring
 from datetime import date
 from types import FunctionType
 
-from support.native_memory import NativeMemory, _ranking_rows, store_items as _store_items
+from support.native_memory import NativeMemory, _encode_ordered_ids, _ranking_rows, store_items as _store_items
 from support.native_probe_transport import NativeProbe
 
 
@@ -138,8 +138,8 @@ def _shortlist_packet(scope, today, binding, records, output):
         packet["sparse"] = True
     if output:
         packet["output"] = True
-        if rows is not None:
-            _compact_projection(packet)
+    if rows is not None:
+        _compact_projection(packet)
     return packet
 
 
@@ -207,8 +207,7 @@ _OUTPUT_FIELDS = ("id", "digest", "body", "source", "applies_when", "not_when")
 
 
 def _compact_projection(packet):
-    # Only the id is needed for ranking. Send quoted character widths for
-    # display fields if the ASCII JSON request would exceed the probe budget.
+    # Compact only copies prepared for sparse ranking or output projection.
     rows = packet["records"]
     if not rows:
         return
@@ -235,6 +234,9 @@ def _compact_projection(packet):
             return
     except (TypeError, ValueError):
         return
+    if packet.get("sparse") and not packet.get("output"):
+        _encode_ordered_ids(rows)
+        return
     fields = _OUTPUT_FIELDS[1:]
     if any(type(row[k]) is not str for row in rows for k in fields if k in row):
         return
@@ -243,6 +245,13 @@ def _compact_projection(packet):
             if key in row:
                 row[key] = len(encode_basestring(row[key]))
     packet["widths"] = True
+    if len(json.dumps({**header, "widths": True})) > limit:
+        widths = [len(encode_basestring(row["id"])) if type(row.get("id")) is str else None
+                  for row in rows]
+        if _encode_ordered_ids(rows):
+            for row, width in zip(rows, widths):
+                if width is not None:
+                    row["id_width"] = width
 
 
 def _restore_plans(plans, records):

@@ -11,6 +11,27 @@ import unicodedata
 from support.native_probe_transport import NativeProbe
 
 
+def _encode_ordered_ids(rows):
+    """Encode equality and lexical order on transport copies, including dangling links."""
+    values = set()
+    for row in rows:
+        for key in ("id", "replaces"):
+            value = row.get(key)
+            if value is not None:
+                if type(value) is not str:
+                    return False
+                values.add(value)
+    # Fixed-width codes preserve string comparison across decimal boundaries.
+    # Keep the empty identifier distinct from both missing and null links.
+    width = len(str(len(values)))
+    codes = {value: str(i).zfill(width) if value else "" for i, value in enumerate(sorted(values))}
+    for row in rows:
+        for key in ("id", "replaces"):
+            if row.get(key) is not None:
+                row[key] = codes[row[key]]
+    return True
+
+
 def _ranking_rows(records, *, listing):
     """Keep positions and durable replacement edges, including those of retired rows."""
     rows = []

@@ -95,14 +95,23 @@ impl MemoryAnalysis {
         let mut projected = Vec::with_capacity(records.size_hint().0);
         for row in records {
             let row = row.as_object()?;
+            // A compact id still orders and links records, but only the
+            // original quoted character count can charge the display budget.
+            let id_width = if widths && row.contains_key("id_width") {
+                row.get("id")?.as_str()?;
+                Some(row.get("id_width")?)
+            } else {
+                None
+            };
             let mut item = Map::new();
             // Key quotes, colon-space and separator. Braces replace the final separator.
             let status = json!("candidate_only");
             let mut size = "analysis_status".len() + 6 + Self::quoted_width(&status)?;
             for key in ["id", "digest", "body", "source", "applies_when", "not_when"] {
                 if let Some(value) = row.get(key) {
-                    let width = if widths && key != "id" {
-                        usize::try_from(value.as_u64()?).ok().filter(|&n| n >= 2)?
+                    let width = if widths && (key != "id" || id_width.is_some()) {
+                        let raw = if key == "id" { id_width? } else { value };
+                        usize::try_from(raw.as_u64()?).ok().filter(|&n| n >= 2)?
                     } else {
                         Self::quoted_width(value)?
                     };

@@ -2,6 +2,46 @@ use super::*;
 use crate::memory_json::PROJECTION_BYTES;
 
 #[test]
+fn compact_ids_rank_by_code_and_charge_original_quoted_width() {
+    let mut original = fused_row("한😀\n\"");
+    let rows = MemoryAnalysis::project_rows([&original].into_iter()).unwrap();
+    let plan = json!([rows[0]["size"], ["id", "body", "source"]]);
+    original["id"] = json!("02");
+    original["id_width"] = json!(8);
+    original["source"] = json!(9);
+    original["body"] = json!(12);
+    let mut request = fused_request(json!([original, original, original, original]));
+    request["sparse"] = json!(true);
+    request["output"] = json!(true);
+    request["widths"] = json!(true);
+    request["records"][1]["id"] = json!("01");
+    request["records"][3]["id"] = json!("03");
+    request["records"][3]["replaces"] = json!("03");
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-recall", p);
+    assert_eq!(
+        run(&request),
+        Some(json!({"indices":[1,0,2], "plans":[plan,plan,plan]}))
+    );
+    let mut output = json!({"unicode":MemoryTerms::version(), "widths":true, "records":[original]});
+    assert_eq!(
+        MemoryAnalysis::evaluate("analysis-output", &output),
+        Some(json!({"plans":[plan]}))
+    );
+    for bad in [
+        json!(1),
+        json!(false),
+        json!("8"),
+        Value::Null,
+        json!(u64::MAX),
+    ] {
+        output["records"][0]["id_width"] = bad.clone();
+        request["records"][2]["id_width"] = bad;
+        assert!(run(&request).is_none());
+        assert!(MemoryAnalysis::evaluate("analysis-output", &output).is_none());
+    }
+}
+
+#[test]
 fn width_plans_keep_exact_cost_after_eligibility_and_identity_selection() {
     let mut row = fused_row("a\n");
     row["body"] = json!("한😀\u{0}");
