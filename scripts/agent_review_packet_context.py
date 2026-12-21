@@ -104,7 +104,9 @@ def _direct_calls(node):
 def _helper_plan(func_names, calls):
     payload = {"mode": "helpers", "func_names": func_names, "calls": calls}
     limit = 1024 * 1024
-    if sum(map(len, func_names)) > limit or len(json.dumps(payload)) > limit:
+    # Each call takes at least the bytes of [true, "a"] plus its separator.
+    large_calls = sum(len(targets) for _, targets in calls) * 13 > limit
+    if large_calls or sum(map(len, func_names)) > limit or len(json.dumps(payload)) > limit:
         # Preserve equality of enclosing names without repeating full prefixes.
         # Zero denotes the module. Rust selects member versus bare callees.
         slots = {name: i for i, name in enumerate(func_names)}
@@ -116,6 +118,13 @@ def _helper_plan(func_names, calls):
             keys.append((owners.setdefault(owner, len(owners)), leaf))
         payload = {"mode": "helpers", "func_keys": keys,
                    "calls": [[slots[name], targets] for name, targets in calls]}
+        if large_calls or len(json.dumps(payload)) > limit:
+            # A nested call can occur in every changed ancestor's AST walk.
+            # Share only its spelling and receiver, never its resolved owner.
+            table = {}
+            for group in payload["calls"]:
+                group[1] = [table.setdefault(tuple(target), len(table)) for target in group[1]]
+            payload["call_targets"] = list(table)
     reply = NativeProbe.request("--completion-probe", "review-packet-context-plan", payload)
     if not isinstance(reply, dict):
         return None
