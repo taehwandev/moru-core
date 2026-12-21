@@ -240,6 +240,23 @@ def _screen_rows(documents, image_paths):
     ]
 
 
+def _selected_links(rows, mask, edges, names):
+    linked = visible = None
+    fields = {"fromNodeId", "fromName", "triggerType", "actionType", "navigation", "toNodeId",
+              "destinationSource", "transition", "rawTrigger", "rawAction", "toName"}
+    if type(rows) is list and all(
+        type(row) is dict and row.keys() == fields and row["toName"] == ""
+        and type(row["fromNodeId"]) is str and type(row["transition"]) is dict
+        and type(row["toNodeId"]) in (str, type(None)) for row in rows
+    ):
+        linked = [{**row, "toName": names.get(row["toNodeId"], "")} for row in rows]
+    if type(mask) is str and len(mask) == len(edges) and set(mask) <= {"0", "1"}:
+        selected = [edge for edge, bit in zip(edges, mask) if bit == "1"]
+        if all(type(edge) is dict and "toNodeId" in edge for edge in selected):
+            visible = [{**edge, "toName": names.get(edge["toNodeId"], "")} for edge in selected]
+    return linked, visible
+
+
 def _flow_links(nodes, edges, names, rendered):
     fields = ("id", "name", "transitionNodeID", "transitionDuration", "transitionEasing", "interactions")
     sources = [{key: node[key] for key in fields if key in node}
@@ -247,7 +264,10 @@ def _flow_links(nodes, edges, names, rendered):
     if not sources and not edges:
         return [], []
     native = bundle_projection("prototype-links", [sources, edges, names, list(rendered)], __file__)
-    linked, visible = native if type(native) is list and len(native) == 2 else (None, None)
+    if type(native) is list and len(native) == 3 and native[0] == "prototype-selection":
+        linked, visible = _selected_links(native[1], native[2], edges, names)
+    else:
+        linked, visible = native if type(native) is list and len(native) == 2 else (None, None)
 
     def valid(rows):
         return type(rows) is list and all(type(row) is dict and type(row.get("toName")) is str for row in rows)

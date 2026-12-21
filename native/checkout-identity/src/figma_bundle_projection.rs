@@ -8,6 +8,8 @@ use std::collections::HashSet;
 
 #[path = "figma_coverage_rows.rs"]
 mod coverage_rows;
+#[path = "figma_prototype_selection.rs"]
+mod prototype_selection;
 
 pub(super) fn compute(text: &str) -> Option<String> {
     let input = Py::parse(text)?;
@@ -26,6 +28,12 @@ pub(super) fn compute(text: &str) -> Option<String> {
         "unique-nodes" => node_indices(data, false)?,
         "visible-nodes" => node_indices(data, true)?,
         "screen-rows" => screens(data)?,
+        "prototype-selection" => {
+            let [sources, ids, rendered] = data.as_array()?.as_slice() else {
+                return None;
+            };
+            prototype_selection::selection(sources, ids, &string_set(rendered)?)?
+        }
         mode @ ("flow-links" | "prototype-links") => {
             let [interactions, edges, names, rendered] = data.as_array()?.as_slice() else {
                 return None;

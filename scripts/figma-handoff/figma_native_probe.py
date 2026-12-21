@@ -153,11 +153,25 @@ def _blocked_text(value):
     return _summary_text({"blockedNodes": projected}) if changed else None
 
 
-def _coverage_text(value):
-    """Only the fields observed by coverage, in figma_coverage_rows.rs order."""
+def _compact_bundle_text(value):
     if type(value) is not list or len(value) != 2 or type(value[0]) is not str:
         return None
     kind, payload = value
+    if kind == "prototype-links":
+        if type(payload) is not list or len(payload) != 4:
+            return None
+        nodes, edges, _, rendered = payload
+        if type(edges) is not list or len(edges) > 32000 or any(type(e) is not dict for e in edges):
+            return None
+        # Only sources participate in visibility. Keep destinations and
+        # arbitrary edge metadata in the original summary.
+        ids = [edge.get("fromNodeId", "") for edge in edges]
+        return _summary_text(["prototype-selection", [nodes, ids, rendered if ids else []]])
+    return _coverage_text(kind, payload)
+
+
+def _coverage_text(kind, payload):
+    """Only the fields observed by coverage, in figma_coverage_rows.rs order."""
     sections = payload if kind == "coverage-batch" else {kind: payload}
     if type(sections) is not dict or not 1 <= len(sections) <= 5:
         return None
@@ -244,7 +258,7 @@ def request(operation, value, source_file):
                      "figma-asset-signature", "figma-retry-delay", "figma-render-node-id"):
         text = _summary_text(value)
         if text is None and operation == "figma-bundle-projection":
-            text = _coverage_text(value)
+            text = _compact_bundle_text(value)
         if text is None and (operation == "figma-text-runs" or (
                 operation == "figma-text-styles" and type(value) is dict)):
             text = _blocked_text(value)
