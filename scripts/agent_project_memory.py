@@ -566,21 +566,22 @@ def _analysis_recall(project: Path, scope: str, question: str, context: str) -> 
         projected = None
     elif projected is None:
         projected = owner.project_output(candidates)
-    from support.native_memory_status import fresh_analysis
+    from support.native_memory_status import analysis_charge, fresh_analysis
     result, used = [], 2
     batch = (projected is not None and type(MAX_RECALL_ITEMS) is int
              and _context_bound(_source_status, _CONTEXT_BINDINGS["_source_status"]))
-    slots = (lambda: MAX_RECALL_ITEMS - len(result)) if batch else None
-    for record, index in fresh_analysis(project, candidates, inputs, _source_status, slots):
+    budget = (lambda: (MAX_RECALL_ITEMS - len(result), used, MAX_RECALL_CHARS)) if batch else None
+    for record, index, charge in fresh_analysis(project, candidates, inputs, _source_status, budget, projected):
         if projected is None:
             item, size = _analysis_output_reference(record)
         else:
             item, size = projected[index]["item"], projected[index]["size"]
-        size += 2 if result else 0
-        if used + size > MAX_RECALL_CHARS:
-            continue
+        if charge is None:
+            charge = analysis_charge(size, used, MAX_RECALL_CHARS)
+            if charge is None:
+                continue
         result.append(item)
-        used += size
+        used += charge
         if len(result) == MAX_RECALL_ITEMS:
             break
     return result

@@ -25,7 +25,7 @@ class AnalysisSourceBatchTests(unittest.TestCase):
         def request(protocol, operation, payload):
             self.assertEqual("source-status", operation)
             self.calls.append(payload)
-            return reply if "sizes" in payload else None
+            return (reply(payload) if callable(reply) else reply) if "sizes" in payload else None
 
         def read(project, path):
             self.reads.append(path)
@@ -39,40 +39,80 @@ class AnalysisSourceBatchTests(unittest.TestCase):
              patch.object(memory, "_source_blob", side_effect=read):
             return memory._analysis_recall(Path.cwd(), "analysis", "Q", "C")
 
+    def charges(self, payload):
+        plan = payload["budget"]
+        self.assertEqual([1, 2, 1, 1], payload["sizes"])
+        self.assertEqual(2, plan["used"])
+        a, _, d, e = plan["lengths"]
+        costs = [a, 0, d + 2, e + 2] if a <= plan["limit"] - 2 else [0, 0, d, e + 2]
+        count = {1: 1, 2: 3, 3: 4}[plan["slots"]]
+        return {"blobs": {key: key * 40 for key in "acde"[:count]}, "result": costs[:count]}
+
     def test_freshness_respects_input_identity_shared_hashes_and_remaining_slots(self):
         expected = self.recall(None, admitted=False)
         self.assertEqual(["a", "d", "e"], [row["id"] for row in expected])
         self.assertEqual(list("acde"), self.reads)
-        reply = {"blobs": {key: key * 40 for key in "acd"}, "result": [True, False, True]}
+        reply = self.charges
         self.assertEqual(expected, self.recall(reply))
-        self.assertEqual(["e"], self.reads)
-        self.assertEqual([1, 2, 1], self.calls[0]["sizes"])
+        self.assertEqual([], self.reads)
+        self.assertEqual(1, len(self.calls))
         self.assertIs(self.calls[0]["unchanged_only"], True)
         self.assertNotIn("current", str(self.calls))
         self.assertEqual(["a"], [row["id"] for row in self.recall(reply, limit=1)])
-        self.assertEqual(["a"], self.reads)
-        self.assertNotIn("sizes", self.calls[0])
+        self.assertEqual([], self.reads)
+        self.assertEqual(1, len(self.calls))
+        self.assertEqual(["a", "d"], [row["id"] for row in self.recall(reply, limit=2)])
+        self.assertEqual([], self.reads)
+        self.assertEqual(1, len(self.calls))
+
+    def test_wrong_cost_early_stop_overread_and_stale_admission_decline_without_caching(self):
+        expected = self.recall(None, admitted=False, limit=2)
+        for kind in ("missing", "extra", "early", "stale", "separator", "boolean"):
+            def bad(payload):
+                response = self.charges(payload)
+                charges = response["result"]
+                if kind == "missing":
+                    del response["blobs"]["d"]
+                elif kind == "extra":
+                    response["blobs"]["e"] = "e" * 40
+                elif kind == "early":
+                    charges.pop()
+                    del response["blobs"]["d"]
+                elif kind == "stale":
+                    charges[1] = charges[2]
+                elif kind == "separator":
+                    charges[2] -= 2
+                else:
+                    charges[1] = False
+                return response
+
+            with self.subTest(kind=kind):
+                self.assertEqual(expected, self.recall(bad, limit=2))
+                self.assertEqual(list("acd"), self.reads)
 
     def test_partial_batch_and_untrusted_flags_cannot_admit_changed_evidence(self):
         expected = self.recall(None, admitted=False)
         for result in (None, [True, True, True], [1, False, True], [True], []):
             with self.subTest(result=result):
-                reply = {"blobs": {key: key * 40 for key in "acd"}, "result": result}
+                reply = {"blobs": {key: key * 40 for key in "acde"}, "result": result}
                 self.assertEqual(expected, self.recall(reply))
                 self.assertEqual(list("acde"), self.reads)
                 self.assertEqual(1, sum("sizes" in call for call in self.calls))
         self.assertEqual(expected, self.recall({"blobs": {"a": "a" * 40}, "result": None}))
         self.assertEqual(list("cde"), self.reads)
+        for suffix in ({"decode_error": [255]}, {"result": None}):
+            self.recall({"blobs": {"a": "a" * 40}, **suffix}, limit=1)
+            self.assertEqual(["a"], self.reads)
         with self.assertRaises(UnicodeDecodeError):
             self.recall({"blobs": {"a": "a" * 40}, "decode_error": [255]})
         self.assertEqual([], self.reads)
 
     def test_oversized_items_still_check_sources_and_custom_status_is_lazy(self):
         expected = self.recall(None, admitted=False, oversized=True)
-        reply = {"blobs": {key: key * 40 for key in "acd"}, "result": [True, False, True]}
+        reply = self.charges
         self.assertEqual(expected, self.recall(reply, oversized=True))
         self.assertEqual(["d", "e", "f"], [row["id"] for row in expected])
-        self.assertEqual(["e", "f"], self.reads)
+        self.assertEqual(["f"], self.reads)
         with patch.object(memory, "_source_status", return_value={"source_status": "unchanged"}) as custom:
             self.assertEqual(["a", "c"], [row["id"] for row in self.recall(reply, limit=2)])
             self.assertEqual(2, custom.call_count)
