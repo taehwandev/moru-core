@@ -67,11 +67,22 @@ impl MemoryRecall {
         {
             return None;
         }
-        let records = payload.get("records")?.as_array()?;
+        const LIMIT: usize = 500 + 200 + 160 + 4 * 300 + 6;
+        let query = MemoryTerms::terms(&context);
+        if let Some(encoded) = table.as_str() {
+            // Distinct rows retain the exact body/source/applicability/path
+            // separators. Score the joined text directly, once per live slot.
+            let texts = MemoryJson::utf8_texts(encoded, LIMIT)?;
+            if texts.iter().any(|s| s.match_indices(' ').nth(1).is_none()) {
+                return None;
+            }
+            return Self::rank_slots(payload, texts.len(), |i| {
+                MemoryTerms::score(&texts[i], &query)
+            });
+        }
         let fragmented = table.is_object();
         let entries = if fragmented {
-            // Body, source, applicability, four paths and six separators.
-            MemoryJson::text_fragments(table, 500 + 200 + 160 + 4 * 300 + 6)?
+            MemoryJson::text_fragments(table, LIMIT)?
         } else {
             table
                 .as_array()?
@@ -88,10 +99,36 @@ impl MemoryRecall {
         if entries.iter().any(|parts| parts.len() < 3) {
             return None;
         }
+        let mut terms = BTreeMap::new();
+        Self::rank_slots(payload, entries.len(), |slot| {
+            if !fragmented {
+                return MemoryTerms::score(&entries[slot].join(" "), &query);
+            }
+            // A path, module, word or Korean suffix cannot span a
+            // space. Union before weighting to count each hit once.
+            let mut row = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+            for part in entries[slot].iter().copied().collect::<BTreeSet<_>>() {
+                let cached = terms
+                    .entry(part)
+                    .or_insert_with(|| MemoryTerms::terms(part));
+                row.0.extend(cached.0.iter().cloned());
+                row.1.extend(cached.1.iter().cloned());
+                row.2.extend(cached.2.iter().cloned());
+            }
+            MemoryTerms::overlap(&row, &query)
+        })
+    }
+
+    fn rank_slots(
+        payload: &Value,
+        count: usize,
+        mut score: impl FnMut(usize) -> usize,
+    ) -> Option<Vec<usize>> {
+        let records = payload.get("records")?.as_array()?;
         let mut slots = Vec::with_capacity(records.len());
         for record in records {
             let slot = usize::try_from(record.get("slot")?.as_u64()?).ok()?;
-            if slot >= entries.len()
+            if slot >= count
                 || record.as_object()?.keys().any(|key| {
                     !matches!(
                         key.as_str(),
@@ -103,9 +140,7 @@ impl MemoryRecall {
             }
             slots.push(slot);
         }
-        let query = MemoryTerms::terms(&context);
-        let mut terms = BTreeMap::new();
-        let mut scores = vec![None; entries.len()];
+        let mut scores = vec![None; count];
         Self::scored(
             payload.get("scope")?.as_str()?,
             payload.get("today")?.as_str()?,
@@ -116,23 +151,7 @@ impl MemoryRecall {
                     return cached;
                 }
                 let slot = slots[index];
-                Some(*scores[slot].get_or_insert_with(|| {
-                    if !fragmented {
-                        return MemoryTerms::score(&entries[slot].join(" "), &query);
-                    }
-                    // A path, module, word or Korean suffix cannot span a
-                    // space. Union before weighting to count each hit once.
-                    let mut row = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-                    for part in entries[slot].iter().copied().collect::<BTreeSet<_>>() {
-                        let cached = terms
-                            .entry(part)
-                            .or_insert_with(|| MemoryTerms::terms(part));
-                        row.0.extend(cached.0.iter().cloned());
-                        row.1.extend(cached.1.iter().cloned());
-                        row.2.extend(cached.2.iter().cloned());
-                    }
-                    MemoryTerms::overlap(&row, &query)
-                }))
+                Some(*scores[slot].get_or_insert_with(|| score(slot)))
             },
         )
     }
@@ -374,6 +393,40 @@ fn shared_search_keeps_last_eligible_score_and_checks_every_slot() {
     }
     packet["records"][0]["body"] = json!("mixed");
     assert!(evaluate(&packet).is_none());
+}
+
+#[test]
+fn distinct_utf8_slots_preserve_scores_and_refuse_invalid_tables() {
+    let row = json!({"id":"a","scope":"task","review_on":"2099-01-01","status":"active","slot":0});
+    let mut packet = json!({"scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "records":[row,row], "context":"한글", "lexical":[["한글에서는","","a/x.rs"], ["other","",""]]});
+    packet["records"][1]["id"] = json!("b");
+    packet["records"][1]["slot"] = json!(1);
+    for query in ["한글", "a/x.rs", "other", "nothing"] {
+        packet["context"] = json!(query);
+        let mut compact = packet.clone();
+        compact["lexical"] = json!("WyLtlZzquIDsl5DshJzripQgIGEveC5ycyIsIm90aGVyICAiXQ");
+        let expected = MemoryRecall::preloaded(&packet).unwrap();
+        assert_eq!(MemoryRecall::preloaded(&compact), Some(expected));
+    }
+    for invalid in [
+        "WyJvbmx5Il0",
+        "WzFd",
+        "W1sieCJdXQ",
+        "eyJhIjoxfQ",
+        "WyJhICAiXR",
+        "WyJhICAiXQ=",
+        "/w",
+        "A",
+    ] {
+        assert!(MemoryJson::utf8_texts(invalid, 3).is_none());
+    }
+    assert_eq!(
+        MemoryJson::utf8_texts("WyJhICAiXQ", 3).unwrap(),
+        vec!["a  "]
+    );
+    packet["lexical"] = json!("WyJvbmx5Il0");
+    assert!(MemoryRecall::preloaded(&packet).is_none());
 }
 
 #[test]

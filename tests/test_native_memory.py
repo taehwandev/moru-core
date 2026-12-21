@@ -16,6 +16,56 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_distinct_unicode_search_and_lazy_selection_keep_exact_lexical_text(self):
+        import base64
+        from support.native_probe_transport import NativeProbe
+
+        today = date(2026, 12, 22)
+        rows = [dict(id=f"{i:016x}", body=chr(0xac00+i)*470 + '😀"\n' + str(i),
+                     source=f"source {i}", scope="task", review_on="2099-01-01", status="active")
+                for i in range(400)]
+        rows[4]["replaces"] = rows[1]["id"]
+        rows[1]["applies_when"] = rows[4]["applies_when"] = "recovery"
+        rows[6]["source_files"] = [{"path":"one/path.md", "blob":"a"*40}]
+        query = "recovery"
+        selected = source._recall_reference("task", today, rows, query)
+        self.assertEqual([rows[4]], selected)
+        self.assertGreater(len(json.dumps([r["body"] for r in rows])), 1024*1024)
+        lines = source._recall_lines_reference(Path("."), "task", records=rows, _selected=selected)
+        for context in (False, True):
+            def invoke():
+                if context:
+                    return source.recall_lines(Path("."), "task", records=rows, request=query)
+                return source._recall(Path("."), "task", today=today, records=rows, request=query)
+            key = "candidates" if context else "indices"
+            expected = lines if context else selected
+            with patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value={key:[4]}) as probe:
+                with patch.object(source, "_recall_reference", side_effect=AssertionError("replayed")):
+                    self.assertEqual(expected, invoke())
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                ranking = packet.get("ranking", packet)
+                encoded = ranking["lexical"]
+                texts = json.loads(base64.b64decode(encoded + "="*(-len(encoded)%4), validate=True))
+                for row, sent in zip(rows, ranking["records"]):
+                    parts = [row["body"], row["source"], row.get("applies_when", ""),
+                             *(f["path"] for f in row.get("source_files", []))]
+                    self.assertEqual(" ".join(parts), texts[sent["slot"]])
+                probe.reset_mock()
+                probe.return_value = {key:[False]}
+                self.assertEqual(expected, invoke())
+                probe.assert_called_once()
+
+    def test_text_table_refuses_unencodable_or_unbounded_transport(self):
+        from support.native_memory import _bounded_text_table
+        self.assertIsNone(_bounded_text_table(["\ud800"], 30))
+        self.assertIsNone(_bounded_text_table(["😀"*80], 300))
+        table = _bounded_text_table(["한글"], 30)
+        self.assertEqual(table, _bounded_text_table(["한글"], len(json.dumps(table))))
+        self.assertIsNone(_bounded_text_table(["한글"], len(json.dumps(table))-1))
+
     def test_unique_large_rows_share_fragments_in_search_and_context(self):
         from support.native_probe_transport import NativeProbe
 

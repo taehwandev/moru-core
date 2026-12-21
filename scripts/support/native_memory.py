@@ -3,6 +3,7 @@
 Owner: NativeMemory. Allowed: stdlib/NativeProbe. Forbidden: ranking, store
 reads/writes, providers. Callers/tests: project-memory recall, native oracles.
 """
+import base64
 from datetime import date
 import json
 from pathlib import Path
@@ -114,6 +115,29 @@ def _fragment_table(texts):
     return {"parts": list(parts), "entries": entries}
 
 
+def _bounded_text_table(texts, budget):
+    """Prefer shared fragments. Distinct Unicode rows may fit as UTF-8 instead."""
+    if budget <= 2:
+        return None
+    fragments = _fragment_table(texts)
+    if fragments is not None and len(json.dumps(fragments)) <= budget:
+        return fragments
+    # The outer transport is ASCII JSON. Use unpadded base64 for an inner
+    # UTF-8 string array, retaining whitespace and embedded delimiters.
+    limit = (budget - 2) * 3 // 4
+    data = bytearray()
+    try:
+        for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(texts):
+            if len(data) + len(chunk) > limit:
+                return None
+            data.extend(chunk.encode("utf-8"))
+            if len(data) > limit:
+                return None
+    except UnicodeEncodeError:
+        return None
+    return base64.b64encode(data).rstrip(b"=").decode("ascii")
+
+
 def _compact_recall(packet):
     """Share whole lexical tuples. Retain each row and every replacement edge."""
     if not _oversized_ranking(packet):
@@ -130,9 +154,12 @@ def _compact_recall(packet):
     if "lexical" not in ranking or len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
         _encode_ordered_ids(rows)
         if "lexical" in ranking and len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
-            fragments = _fragment_table(" ".join(parts) for parts in ranking["lexical"])
-            if fragments is not None:
-                ranking["lexical"] = fragments
+            empty = {**ranking, "lexical": []}
+            envelope = empty if packet is ranking else {**packet, "ranking": empty}
+            budget = _MEMORY_PACKET_BYTES - len(json.dumps(envelope)) + 2
+            table = _bounded_text_table([" ".join(parts) for parts in ranking["lexical"]], budget)
+            if table is not None:
+                ranking["lexical"] = table
 
 
 class NativeMemory:

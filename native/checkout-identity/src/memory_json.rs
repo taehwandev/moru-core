@@ -28,6 +28,38 @@ impl Write for ProjectionBudget {
 
 pub(crate) struct MemoryJson;
 impl MemoryJson {
+    // Unpadded base64 is a single ASCII JSON string. Only accept canonical
+    // trailing bits and a flat UTF-8 array, never a nested probe or profile.
+    pub(super) fn utf8_texts(encoded: &str, limit: usize) -> Option<Vec<String>> {
+        let mut bytes = Vec::with_capacity(encoded.len() * 3 / 4);
+        let (mut buffer, mut bits) = (0u16, 0);
+        for c in encoded.bytes() {
+            let digit = match c {
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            buffer = (buffer << 6) | u16::from(digit);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push((buffer >> bits) as u8);
+                buffer &= (1 << bits) - 1;
+            }
+        }
+        if bits == 6 || buffer != 0 {
+            return None;
+        }
+        let texts: Vec<String> = serde_json::from_slice(&bytes).ok()?;
+        texts
+            .iter()
+            .all(|s| s.chars().count() <= limit)
+            .then_some(texts)
+    }
+
     // Only ASCII spaces are factored out. An empty part retains a leading,
     // trailing or repeated separator. Check expansion before joining or scoring.
     pub(super) fn text_fragments(value: &Value, limit: usize) -> Option<Vec<Vec<&str>>> {
