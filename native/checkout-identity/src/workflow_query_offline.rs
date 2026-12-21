@@ -241,7 +241,7 @@ fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<DeferredScore
         let score = if let Some(doc) = fields.as_object() {
             let slot = if pooled {
                 let slot = usize::try_from(doc.get("document")?.as_u64()?).ok()?;
-                if slot > used || doc.len() != 1 {
+                if slot > used || doc.len() != 1 + usize::from(doc.contains_key("description")) {
                     return None;
                 }
                 slot
@@ -260,7 +260,15 @@ fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<DeferredScore
                 used += 1;
             }
             if pooled {
-                base.as_i64()?.checked_add(score)?
+                let mut total = base.as_i64()?.checked_add(score)?;
+                if let Some(description) = doc.get("description") {
+                    let source = deferred.get("document_pool")?.get(slot)?;
+                    if !source.get("description")?.as_str()?.is_empty() {
+                        return None;
+                    }
+                    total = total.checked_add(scorer.pooled_description(description)?)?;
+                }
+                total
             } else {
                 score
             }
@@ -447,6 +455,35 @@ mod tests {
             assert!(super::select(invalid).is_none());
         }
         input["ordered_scores"][0] = json!(i64::MAX);
+        assert!(super::select(input).is_none());
+    }
+
+    #[test]
+    fn shared_source_applies_each_description_once_and_keeps_one_pending_title() {
+        let mut input = json!({
+            "ordered_scores":[-1,2,3], "facet_slots":[], "limit":2,
+            "deferred":{"raw":[["ος","😀"],2], "expanded":[[],1], "partial_fields":true,
+                "field_pool":["0 ος","1 other"],
+                "document_pool":[{"markdown":"# ΟΣ\n한😀","description":""}],
+                "fields":[[0,{"document":0,"description":0}], [1,{"document":0,"description":1}],
+                          [2,{"document":0,"description":0}]]}
+        });
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap()),
+            json!({"scores":[9,4,13],"titles":["ΟΣ"],"pending":[[0,[false,true,null,null]]]})
+        );
+        for bad in [json!(-1), json!(2), json!(true), Value::Null] {
+            let mut invalid = input.clone();
+            invalid["deferred"]["fields"][1][1]["description"] = bad;
+            assert!(super::select(invalid).is_none());
+        }
+        let mut invalid = input.clone();
+        invalid["deferred"]["document_pool"][0]["description"] = json!("x");
+        assert!(super::select(invalid).is_none());
+        let mut invalid = input.clone();
+        invalid["deferred"]["raw"][0][0] = json!("");
+        assert!(super::select(invalid).is_none());
+        input["ordered_scores"][0] = json!(i64::MAX - 2);
         assert!(super::select(input).is_none());
     }
 

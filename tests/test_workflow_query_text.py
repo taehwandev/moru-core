@@ -34,6 +34,33 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_shared_markdown_ranks_distinct_descriptions_and_recovers_one_title(self):
+        import workflow_search as search
+
+        source = "# ΟΣ\n" + "한😀" * 950
+        descriptions = [f"{i} {'ΟΣ' if i % 2 == 0 else 'other'}" for i in range(80)]
+        scores = [i + 2 + (8 if i % 2 == 0 else 0) for i in range(80)]
+        valid = {"scores": scores, "titles": ["ΟΣ"], "pending": [[0, [False, True, None, None]]]}
+        for reply in (valid, None, dict(valid, titles=["X", "Y"]),
+                      dict(valid, pending=[[0, [True, True, None, None]]])):
+            rows = [({"path": f"{i:03}", "title": "", "score": i, "description": desc}, source)
+                    for i, desc in enumerate(descriptions)]
+            with patch.object(search, "_legacy_search_rows", return_value=rows), \
+                    patch.object(search.NativeProbe, "available", return_value=True), \
+                    patch.object(search.NativeProbe, "request", return_value={"selected": reply}) as probe, \
+                    patch.object(search, "_offline_field_score", wraps=search._offline_field_score) as local:
+                result = search._legacy_search_docs(Path("."), ["ος", "😀"], [], [], {}, 2)
+            self.assertEqual([(r["path"], r["title"], r["score"]) for r in result],
+                             [("078", "ΟΣ", 94), ("076", "ΟΣ", 92)])
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            query = payload["deferred"]
+            self.assertEqual(query["document_pool"], [{"markdown": source, "description": ""}])
+            self.assertEqual(query["field_pool"], [desc.lower() for desc in descriptions])
+            self.assertEqual(query["fields"], [(i, {"document": 0, "description": i}) for i in range(80)])
+            self.assertEqual(local.call_count, 1 if reply is valid else 80)
+
     def test_partial_rank_merges_corrected_rows_before_signed_slice_or_recovers_all(self):
         import workflow_search as search
 

@@ -399,6 +399,7 @@ def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, 
     titles, pending = selected["titles"], selected["pending"]
     slots = range(len(documents)) if title_slots is None else title_slots
     sources = dict(zip(slots, documents))
+    varied = {s for s, i in zip(slots, documents) if scored[i]["description"] != scored[sources[s]]["description"]}
     if (type(titles) is not list or len(titles) != len(sources) or any(type(t) is not str for t in titles)
             or type(pending) is not list or not pending):
         return
@@ -409,6 +410,8 @@ def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, 
             return
         slot, fields = row
         if type(slot) is not int or slot <= previous or slot not in sources or not _pending_columns(fields):
+            return
+        if fields[0] and slot in varied:
             return
         previous = slot
         unresolved[slot] = _pending_values(scored[sources[slot]]["description"], titles[slot], fields)
@@ -424,7 +427,7 @@ def _resume_markdown_scores(selected, scored, deferred, documents, title_slots, 
         scores = selected["scores"]
         if type(scores) is not list or len(scores) != len(deferred) or any(type(n) is not int for n in scores):
             return
-    # One correction per source/description pair. Earlier probes return only
+    # One correction per shared document. Earlier probes return only
     # pre-boost scores and leave the entire ranking to the local fallback.
     corrections = {slot: _offline_field_score(fields, raw_terms, expanded_terms)
                    for slot, fields in unresolved.items()}
@@ -785,11 +788,11 @@ def _pool_large_fields(payload):
         return
     pool = {}
     document_ids, documents, title_slots = {}, [], []
+    sources = {}
     indexed = []
     for base, fields in query[key]:
         if isinstance(fields, dict):
-            # Markdown needs original case and structure. Share only exact
-            # source/description pairs; rank boosts stay on their input rows.
+            # Keep the existing pair format when each source has one description.
             source = fields["markdown"]
             if isinstance(source, dict):
                 source = (tuple(source["segments"]) if "segments" in source
@@ -798,12 +801,23 @@ def _pool_large_fields(payload):
             slot = document_ids.setdefault(identity, len(documents))
             if slot == len(documents):
                 documents.append(fields)
+                sources.setdefault(source, slot)
             title_slots.append(slot)
             indexed.append((base, {"document": slot}))
             continue
         if key == "rows":
             fields = (item["raw"].lower() for item in fields)
         indexed.append((base, [pool.setdefault(field, len(pool)) for field in fields]))
+    if len(sources) < len(documents) and "" not in query["raw"][0] and "" not in query["expanded"][0]:
+        # Score each Markdown source once. The separate description column
+        # uses the same whole-field casing and pool as other deferred rows.
+        slots = {source: i for i, source in enumerate(sources)}
+        pairs = [(slots[source], pool.setdefault(desc.lower(), len(pool))) for source, desc in document_ids]
+        for _, ref in indexed:
+            if isinstance(ref, dict):
+                ref["document"], ref["description"] = pairs[ref["document"]]
+        title_slots = [pairs[i][0] for i in title_slots]
+        documents = [{"markdown": documents[i]["markdown"], "description": ""} for i in sources.values()]
     query[key] = indexed
     query["field_pool"] = list(pool)
     if documents:

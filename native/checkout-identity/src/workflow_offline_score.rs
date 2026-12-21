@@ -6,6 +6,8 @@
 use serde_json::{json, Value};
 use std::borrow::Cow;
 
+const DESCRIPTION_POINTS: i64 = 4;
+
 fn normalized(field: &Value, matching_unicode: bool) -> Option<Cow<'_, str>> {
     if let Some(text) = field.as_str() {
         return Some(Cow::Borrowed(text));
@@ -240,11 +242,23 @@ impl<'a> OfflineScore<'a> {
         }))
     }
 
+    pub(crate) fn pooled_description(&self, slot: &Value) -> Option<i64> {
+        // The shared Markdown score already includes an empty description.
+        if self.groups.iter().any(|(terms, _)| terms.contains(&"")) {
+            return None;
+        }
+        let index = usize::try_from(slot.as_u64()?).ok()?;
+        self.pooled
+            .as_ref()?
+            .get(index)?
+            .checked_mul(DESCRIPTION_POINTS)
+    }
+
     pub(crate) fn score(&self, score: i64, fields: &[Value]) -> Option<i64> {
         let [description, title, headings, body] = fields else {
             return None;
         };
-        let points = [4, 3, 2, 1];
+        let points = [DESCRIPTION_POINTS, 3, 2, 1];
         if let Some(scores) = &self.pooled {
             return fields
                 .iter()
