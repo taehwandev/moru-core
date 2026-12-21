@@ -808,6 +808,14 @@ def _pool_large_fields(payload):
     query["field_pool"] = list(pool)
     if documents:
         query["document_pool"] = documents
+    if pool and len(json.dumps(payload)) > 1024 * 1024 and sum(map(len, pool)) <= _OFFLINE_BATCH_CHARS:
+        # A document-specific prefix can defeat whole-field sharing. Preserve
+        # empty words, including leading/trailing spaces, for substring queries.
+        words = {}
+        query["field_pool"] = [[words.setdefault(word, len(words)) for word in field.split(" ")]
+                               for field in pool]
+        query["field_words"] = list(words)
+    if documents:
         return title_slots
 
 

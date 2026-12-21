@@ -679,6 +679,48 @@ class WorkflowOfflineFileTests(unittest.TestCase):
             self.assertEqual(query["fields"][1:4], [(1, {"document": 0}), (2, {"document": 0}),
                                                     (3, {"document": 1})])
 
+    def test_distinct_unicode_fields_preserve_phrase_boundaries_after_pool_overflow(self):
+        import workflow_search as search
+
+        body = " 한😀😀😀 " * 300
+        fields = [("", "ΟΣ", "", f"{i}{body}  END ") for i in range(80)]
+        self.assertLess(sum(sum(map(len, row)) + 32 for row in fields), search._OFFLINE_BATCH_CHARS)
+        self.assertGreater(len(json.dumps([row[3] for row in fields])), 1024 * 1024)
+        for deferred in (False, True):
+            for mode in ("ok", "declined", "invalid"):
+                rows = [({"path": f"{i:03}", "score": -1}, row) for i, row in enumerate(fields)]
+                if deferred:
+                    rows.append(({"path": "last", "score": 0}, None))
+                calls = []
+
+                def probe(_, operation, payload):
+                    calls.append(operation)
+                    if operation == "select-offline" and not deferred:
+                        return None
+                    self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                    query = payload["deferred"] if deferred else payload
+                    words = query["field_words"]
+                    table = [" ".join(words[i] for i in parts) for parts in query["field_pool"]]
+                    restored = [[table[i] for i in refs] for _, refs in query["fields" if deferred else "rows"]]
+                    self.assertEqual(restored, [[s.lower() for s in row] for row in fields])
+                    if mode == "declined":
+                        return None
+                    scores = [8] * 80 if mode == "ok" else [99] * 79 + [True]
+                    if deferred:
+                        return {"selected": {"ranked": [[0, []]], "scores": scores}}
+                    return {"scores": scores}
+
+                with self.subTest(mode=mode, deferred=deferred), ExitStack() as stack:
+                    stack.enter_context(patch.object(search, "_legacy_search_rows", return_value=rows))
+                    stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+                    stack.enter_context(patch.object(search.NativeProbe, "request", side_effect=probe))
+                    local = stack.enter_context(patch.object(search, "_offline_field_score",
+                                                           wraps=search._offline_field_score))
+                    result = search._legacy_search_docs(Path("."), ["ος", "😀  한"], ["😀   end "], [], {}, 1)
+                    self.assertEqual([(r["path"], r["score"]) for r in result], [("000", 8)])
+                    self.assertEqual(local.call_count, 0 if mode == "ok" else 80)
+                    self.assertEqual(calls, ["select-offline"] if deferred else ["score-offline", "select-offline"])
+
     def test_escaped_unicode_fields_share_one_pool_in_scoring_and_deferred_ranking(self):
         import workflow_search as search
 
