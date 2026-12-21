@@ -548,6 +548,44 @@ def _source_prefix(batch, prior=0):
     return text, prior + used
 
 
+def _source_line_plan(batch, prior):
+    """Keep wide source local. Only line counts and content lengths cross the wire."""
+    lines = [file["text"].splitlines() for file in batch]
+    rows = [[len(group), sum(map(len, group))] for group in lines]
+    reply = NativeProbe.request("--completion-probe", "page-verify-source-packet", {
+        "rows": rows, "prefix": True, **({"prior": prior} if prior else {}),
+    })
+    if type(reply) is not dict or set(reply) != {"numbers", "included", "used"}:
+        return None
+    numbers, indices, used = reply["numbers"], reply["included"], reply["used"]
+    if (type(used) is not int or not 0 <= used <= SOURCE_LIMIT - prior
+            or type(numbers) is not list or len(numbers) > max(map(len, lines))
+            or type(indices) is not list or not indices or len(indices) > len(batch)
+            or any(type(i) is not int or not 0 <= i < len(batch) for i in indices)
+            or indices != sorted(set(indices))):
+        return None
+    costs = [0]
+    for index, number in enumerate(numbers, 1):
+        if type(number) is not str or number != f"{index}: ":
+            return None
+        costs.append(costs[-1] + len(number) + 1)
+    included = set(indices)
+    chunks, total = [], 0
+    for index, (count, content) in enumerate(rows):
+        # A truncated prefix table must prove even its available part overflows.
+        charge = content + max(0, costs[min(count, len(numbers))] - 1)
+        if index not in included:
+            if prior + total + charge <= SOURCE_LIMIT:
+                return None
+            continue
+        if count > len(numbers) or total + charge > used:
+            return None
+        body = "\n".join(number + line for number, line in zip(numbers, lines[index]))
+        chunks.append(f"=== {batch[index]['name']}\n{body}")
+        total += charge
+    return ("\n".join(chunks), prior + used) if total == used else None
+
+
 def _source_wire_cost(file) -> tuple[int, int]:
     # Rust checks compact UTF-8. The launcher serializes ASCII escapes first,
     # including two surrogate escapes per supplementary character.
@@ -597,31 +635,46 @@ def collect_source(project: Path) -> str:
         # Reserve the largest continuation envelope, including the prior charge.
         envelope = len(json.dumps({"rows": [], "prefix": True, "prior": SOURCE_LIMIT})) - 2
         batch, size, wire = [], 1, envelope
+        compact = False
         for file in files:
-            cost, escaped = _source_wire_cost(file)
-            overflow = size + cost > 400_000 or wire + escaped > 1024 * 1024
+            length = len(file["text"])
+            if compact and len(batch) < 1024 and size + length <= 400_000:
+                batch.append(file)
+                size += length
+                continue
+            raw, escaped = _source_wire_cost(file)
+            wide = raw + 1 > 400_000 or envelope + escaped > 1024 * 1024
+            if not compact and wide and length <= SOURCE_LIMIT - total and len(batch) < 1024:
+                # Bound retained local text separately from the small plan.
+                compact = True
+                size, wire = 1 + sum(len(row["text"]) for row in batch), envelope
+            cost = length if compact else raw
+            escaped_cost = 0 if compact else escaped
+            overflow = size + cost > 400_000 or wire + escaped_cost > 1024 * 1024
             # A large leading file has no pending packet to flush. Charge it
             # locally and let the next packet continue from the exact balance.
             if not batch and overflow:
                 append_local(file)
                 continue
             if len(batch) == 1024 or overflow:
-                prefix = _source_prefix(batch, total)
+                prefix = _source_line_plan(batch, total) if compact else _source_prefix(batch, total)
                 if prefix is None:
                     files = chain(batch, (file,), files)
                     break
                 packet, total = prefix
                 chunks.append(packet)
-                if cost + 1 > 400_000 or envelope + escaped > 1024 * 1024 or total == SOURCE_LIMIT:
+                if (wide and length > SOURCE_LIMIT - total) or total == SOURCE_LIMIT:
                     files = chain((file,), files)
                     break
+                compact = wide
+                cost, escaped_cost = (length, 0) if compact else (raw, escaped)
                 batch, size, wire = [], 1, envelope
             batch.append(file)
             size += cost
-            wire += escaped
+            wire += escaped_cost
         else:
-            if chunks:
-                tail = _source_prefix(batch, total)
+            if chunks or compact:
+                tail = _source_line_plan(batch, total) if compact else _source_prefix(batch, total)
                 if tail is not None:
                     chunks.append(tail[0])
                     return "\n".join(chunks)

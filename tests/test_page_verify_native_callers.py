@@ -191,14 +191,55 @@ class OfflineProbeCallerTests(unittest.TestCase):
                 with patch.object(verify.NativeProbe, "available", return_value=False):
                     expected = verify.collect_source(root)
                 self.assertEqual(expected, "=== wide.ts\n1: " + "界" * 140000 + "\n" + tail)
-                for used in (5, 10000, True):
-                    reply = {"text": tail, "included": [0], "used": used}
+                for used in (140008, 10000, True):
+                    reply = {"numbers": ["1: "], "included": [0, 1], "used": used}
                     with (patch.object(verify.NativeProbe, "available", return_value=True),
                           patch.object(verify.NativeProbe, "request", return_value=reply) as send):
                         self.assertEqual(verify.collect_source(root), expected)
                         send.assert_called_once_with("--completion-probe", "page-verify-source-packet", {
-                            "rows": [{"name": "end.js", "text": "ok"}], "prefix": True, "prior": 140003,
+                            "rows": [[1, 140000], [1, 2]], "prefix": True,
                         })
+
+    def test_wide_source_uses_local_lines_and_one_shared_number_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root / name for name in ("a.js", "wide.ts", "skip.ts", "empty.js", "end.js")]
+            for token, length in (("界", 140000), ("🧪", 90000), ("\x01", 70000)):
+                bodies = ("a", token * length + "\u2028\n끝\x85", "x" * (150000 - length), "", "ok")
+                for path, body in zip(paths, bodies):
+                    path.write_text(body, encoding="utf-8")
+                with (patch.object(verify_judging, "source_candidates", return_value=paths),
+                      patch.object(verify.NativeProbe, "available", return_value=False)):
+                    expected = verify.collect_source(root)
+                self.assertNotIn("skip.ts", expected)
+                self.assertTrue(expected.endswith("2: \n3: 끝\n=== empty.js\n\n=== end.js\n1: ok"))
+                plan = dict(included=[0, 1, 3, 4], numbers=["1: ", "2: ", "3: "], used=length + 21)
+                with (patch.object(verify_judging, "source_candidates", return_value=paths),
+                      patch.object(verify.NativeProbe, "available", return_value=True),
+                      patch.object(verify.NativeProbe, "request", return_value=plan) as send):
+                    self.assertEqual(verify.collect_source(root), expected)
+                    send.assert_called_once_with("--completion-probe", "page-verify-source-packet", {
+                        "rows": [[1, 1], [3, length + 1], [1, 150000 - length], [0, 0], [1, 2]], "prefix": True,
+                    })
+                    for bad in (None, dict(plan, included=[0, 3, 4]), dict(plan, used=True),
+                                dict(plan, numbers=["1: ", "3: ", "2: "]), dict(plan, included=[0, True, 3, 4])):
+                        send.return_value = bad
+                        self.assertEqual(verify.collect_source(root), expected)
+
+    def test_local_line_plan_checks_prior_and_rejects_unproven_omissions(self):
+        rows = [{"name": "long", "text": "\n" * 10}, {"name": "fits", "text": "끝"},
+                {"name": "empty", "text": ""}]
+        plan = dict(included=[1, 2], numbers=["1: ", "2: "], used=4)
+        with patch.object(verify.NativeProbe, "request", return_value=plan) as send:
+            self.assertEqual(verify_judging._source_line_plan(rows, 149996),
+                             ("=== fits\n1: 끝\n=== empty\n", 150000))
+            self.assertEqual(send.call_args.args[-1], {
+                "rows": [[10, 0], [1, 1], [0, 0]], "prefix": True, "prior": 149996,
+            })
+            for bad in (dict(plan, used=3), dict(plan, numbers=["1: "]), dict(plan, numbers=["1: ", "9: "]),
+                        dict(plan, included=[1]), dict(plan, included=[2, 1]), dict(plan, included=[True, 2])):
+                send.return_value = bad
+                self.assertIsNone(verify_judging._source_line_plan(rows, 149996))
 
     def test_source_prefix_retains_later_files_and_checks_body_cost(self):
         with tempfile.TemporaryDirectory() as tmp:

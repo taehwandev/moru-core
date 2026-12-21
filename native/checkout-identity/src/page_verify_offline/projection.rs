@@ -51,6 +51,9 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
     {
         return None;
     }
+    if prefix && rows.first().is_some_and(Value::is_array) {
+        return source_line_plan(rows, prior);
+    }
     let text = match operation {
         "page-verify-source-packet" => return source_packet(rows, prefix, prior),
         "page-verify-evidence-view" => return Some(json!({"frames": step_frames(rows)?})),
@@ -63,6 +66,48 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
         _ => return None,
     };
     Some(json!({"text": text}))
+}
+
+// A file can fit the character budget even when UTF-8 or ASCII escaping
+// exceeds the transport. Share line numbers and cumulative charges across
+// those files, stopping at the first prefix that proves a file cannot fit.
+fn source_line_plan(rows: &[Value], prior: usize) -> Option<Value> {
+    let mut remaining = SOURCE_LIMIT.checked_sub(prior)?;
+    let mut retained = MAX_INPUT;
+    let mut numbers = Vec::new();
+    let mut costs = vec![0usize];
+    let mut included = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let [lines, content] = row.as_array()?.as_slice() else {
+            return None;
+        };
+        let lines = usize::try_from(lines.as_u64()?).ok()?;
+        let content = usize::try_from(content.as_u64()?).ok()?;
+        if lines == 0 && content != 0 {
+            return None;
+        }
+        retained = retained.checked_sub(content.checked_add(lines.saturating_sub(1))?)?;
+        if content > remaining {
+            continue;
+        }
+        while numbers.len() < lines {
+            let n = numbers.len() + 1;
+            let prefix = format!("{n}: ");
+            let cost = costs[n - 1] + prefix.len() + usize::from(n > 1);
+            numbers.push(prefix);
+            costs.push(cost);
+            if cost > remaining - content {
+                break;
+            }
+        }
+        if let Some(&cost) = costs.get(lines) {
+            if let Some(left) = remaining.checked_sub(cost + content) {
+                remaining = left;
+                included.push(index);
+            }
+        }
+    }
+    Some(json!({"numbers":numbers, "included":included, "used":SOURCE_LIMIT-prior-remaining}))
 }
 
 fn source_packet(rows: &[Value], prefix: bool, prior: usize) -> Option<Value> {

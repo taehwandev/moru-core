@@ -157,3 +157,32 @@ fn continuation_charges_only_new_bodies_and_skips_oversized_rows() {
         assert!(render(op, &input).is_none());
     }
 }
+
+#[test]
+fn width_plan_shares_numbering_without_charging_skipped_files_or_headers() {
+    let op = "page-verify-source-packet";
+    let mut payload = json!({"prefix":true,"prior":SOURCE_LIMIT-44,"rows":[
+        [10,5], [10,0], [1,2], [0,0], [1,1]
+    ]});
+    let numbers: Vec<_> = (1..=10).map(|n| format!("{n}: ")).collect();
+    assert_eq!(
+        render(op, &payload),
+        Some(json!({"numbers":numbers,"included":[1,3,4],"used":44}))
+    );
+    for invalid in [
+        json!([0, 1]),
+        json!([true, 3]),
+        json!([2, -1]),
+        json!([1, 2, 3]),
+        json!([MAX_INPUT, 2]),
+        json!({"name":"x","text":"not a count"}),
+    ] {
+        payload["rows"][2] = invalid;
+        assert!(render(op, &payload).is_none());
+    }
+    assert!(packet(json!([[2, 3]])).is_none());
+    let full = json!({"prefix":true,"rows":[[SOURCE_LIMIT,0],[1,2]]});
+    let result = render(op, &full).unwrap();
+    assert_eq!(result["included"], json!([1]));
+    assert!(result["numbers"].as_array().unwrap().len() < SOURCE_LIMIT / 3);
+}
