@@ -382,7 +382,7 @@ class WorkflowQueryMetadataTests(unittest.TestCase):
                      "rank_base": 80, "rank_step": 5}, {"scores": [80, 90, 70]},
                 ),
                 "project-wikimap-facets": (
-                    {"row_count": 3, "members": [[1], [0, 1], [0, 1]]},
+                    {"row_count": 3, "members": [[1], [1, 0], [0, 1]], "merge_memberships": True},
                     {"slots": [[1, 2], [0, 1, 2], []]},
                 ),
             }
@@ -442,7 +442,10 @@ class WorkflowWikimapBatchTests(unittest.TestCase):
             (self.root / path).write_text("# Title\nBody", encoding="utf-8")
         stack = ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch.object(search, "CONCERNS", {"policy": ("가.md", "b.md", "missing.md")}))
+        stack.enter_context(patch.object(search, "CONCERNS", {
+            "policy": ("가.md", "b.md", "missing.md", "가.md"),
+            "facet": ("b.md", "scripts/excluded.md"),
+        }))
         stack.enter_context(patch.object(search, "facet_docs", side_effect=lambda name: (
             {"b.md", "last.md", "scripts/excluded.md"} if name == "facet" else set()
         )))
@@ -469,13 +472,24 @@ class WorkflowWikimapBatchTests(unittest.TestCase):
                 request.assert_called_once()
                 protocol, operation, payload = request.call_args.args
                 self.assertEqual((protocol, operation), ("--workflow-query-probe", "rank-wikimap"))
-                self.assertEqual(payload["facet_paths"], [
-                    ["b.md", "last.md"], ["b.md", "가.md"], ["b.md", "last.md"],
-                ])
+                self.assertIs(payload["merge_memberships"], True)
+                for group in (0, 2):
+                    self.assertCountEqual(payload["facet_paths"][group], ["b.md", "last.md", "b.md"])
+                self.assertEqual(payload["facet_paths"][1], ["가.md", "b.md", "가.md"])
                 self.assertEqual(result, [
                     {**row, "matched_facets": [self.args[2][i] for i in ids]}
                     for row, ids in zip(self.expected, slots)
                 ])
+
+    def test_legacy_rank_projects_only_surviving_ordinals_with_overlapping_memberships(self):
+        for slots in ([[1], [0, 1, 2]], [[1, 1], [0]], [[True], []], None):
+            replies = [{"results": [dict(row) for row in self.rows]}, {"slots": slots}]
+            with self.subTest(slots=slots), patch.object(self.search.NativeProbe, "request", side_effect=replies) as probe:
+                self.assertEqual(self.search._wikimap_results(*self.args), self.expected)
+                self.assertEqual(probe.call_count, 2)
+                self.assertEqual(probe.call_args.args[1:], ("project-wikimap-facets", {
+                    "row_count": 2, "members": [[1, 1], [0, 1, 0], [1, 1]], "merge_memberships": True,
+                }))
 
     def test_rank_declines_legacy_replies_and_invalid_slots_keep_python_result(self):
         for reply in (

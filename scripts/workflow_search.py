@@ -513,21 +513,31 @@ def _wikimap_results(
     return results
 
 
+def _wikimap_memberships(names, admitted, *, ordinals=False):
+    # Preserve overlap for the ranker. Only admitted paths or result positions leave Python.
+    return [
+        [admitted[path] if ordinals else path
+         for path in chain(facet_docs(name), CONCERNS.get(name, ())) if path in admitted]
+        for name in names
+    ]
+
+
 def _project_wikimap_facets(results, names):
     if not results or not names:
         return
-    facets = [facet_docs(name).union(CONCERNS.get(name, ())) for name in names]
     positions = {row["path"]: index for index, row in enumerate(results)}
-    members = [sorted(positions[path] for path in paths if path in positions) for paths in facets]
+    members = _wikimap_memberships(names, positions, ordinals=True)
     reply = NativeProbe.request("--workflow-query-probe", "project-wikimap-facets", {
         "row_count": len(results),
         "members": members,
+        "merge_memberships": True,
     })
     slots = reply["slots"] if reply is not None and set(reply) == {"slots"} else None
     if _apply_facet_slots(results, names, slots):
         return
-    for row in results:
-        row["matched_facets"] = [name for name, paths in zip(names, facets) if row["path"] in paths]
+    facets = [(name, set(indices)) for name, indices in zip(names, members)]
+    for index, row in enumerate(results):
+        row["matched_facets"] = [name for name, indices in facets if index in indices]
 
 
 def _apply_facet_slots(results, names, slots):
@@ -567,10 +577,8 @@ def _native_wikimap_results(root, matches, doc_boosts, max_results, descriptions
         "limit": max_results,
     }
     if matched_facets:
-        payload["facet_paths"] = [
-            sorted(facet_docs(name).union(CONCERNS.get(name, ())).intersection(documents))
-            for name in matched_facets
-        ]
+        payload["facet_paths"] = _wikimap_memberships(matched_facets, documents)
+        payload["merge_memberships"] = True
     native = NativeProbe.request("--workflow-query-probe", "rank-wikimap", payload)
     if native is None or set(native) not in ({"results"}, {"results", "slots"}):
         return None

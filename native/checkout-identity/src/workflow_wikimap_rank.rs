@@ -51,17 +51,13 @@ impl WikimapRank {
             count
         };
         rows.truncate(end);
-        let slots = if let Some(facets) = payload.get("facet_paths") {
-            // Keep the same row bound as the standalone facet projection.
-            if rows.len() > 16_384 {
-                return None;
-            }
+        let slots = if payload.get("facet_paths").is_some() {
             let positions: HashMap<_, _> = rows
                 .iter()
                 .enumerate()
                 .map(|(index, (path, _))| (*path, index))
                 .collect();
-            Some(Self::facet_slots(&positions, facets)?)
+            Some(Self::facet_slots(payload, rows.len(), Some(&positions))?)
         } else {
             None
         };
@@ -74,16 +70,40 @@ impl WikimapRank {
         Some(reply)
     }
 
-    fn facet_slots(positions: &HashMap<&str, usize>, facets: &Value) -> Option<Vec<Vec<usize>>> {
-        let mut slots = vec![Vec::new(); positions.len()];
+    pub(crate) fn facet_slots(
+        payload: &Value,
+        count: usize,
+        positions: Option<&HashMap<&str, usize>>,
+    ) -> Option<Vec<Vec<usize>>> {
+        // Standalone projections can request empty rows with a tiny payload.
+        if count > 16_384 {
+            return None;
+        }
+        let merge = match payload.get("merge_memberships") {
+            Some(value) => value.as_bool()?,
+            None => false,
+        };
+        let facets = payload.get(if positions.is_some() {
+            "facet_paths"
+        } else {
+            "members"
+        })?;
+        let mut slots = vec![Vec::new(); count];
         for (facet, paths) in facets.as_array()?.iter().enumerate() {
             for path in paths.as_array()? {
-                if let Some(&index) = positions.get(path.as_str()?) {
-                    let row = slots.get_mut(index)?;
-                    if row.last() == Some(&facet) {
-                        return None;
-                    }
+                let index = match positions {
+                    Some(map) => match map.get(path.as_str()?) {
+                        Some(&index) => index,
+                        None => continue, // outside the ranked slice
+                    },
+                    None => usize::try_from(path.as_u64()?).ok()?,
+                };
+                // Visit facets in declaration order, so overlaps never need a separate set.
+                let row = slots.get_mut(index)?;
+                if row.last() != Some(&facet) {
                     row.push(facet);
+                } else if !merge {
+                    return None;
                 }
             }
         }
@@ -123,6 +143,24 @@ fn string(value: Option<&Value>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combines_overlapping_sources_only_with_explicit_opt_in() {
+        let mut data = json!({
+            "documents": {"a": {"path":"a"}, "b": {"path":"b"}, "c": {"path":"c"}},
+            "matches": [{"path":"a"},{"path":"b"},{"path":"c"}],
+            "boosts": {}, "rank_base":500, "policy_base":1000, "limit":-1,
+            "facet_paths": [["a","b","a","c"],["b","b"],["a"]]
+        });
+        assert!(WikimapRank::rank(&data).is_none());
+        data["merge_memberships"] = json!(true);
+        assert_eq!(
+            WikimapRank::rank(&data).unwrap()["slots"],
+            json!([[0, 2], [0, 1]])
+        );
+        data["merge_memberships"] = json!(1);
+        assert!(WikimapRank::rank(&data).is_none());
+    }
 
     #[test]
     fn facets_follow_sliced_ranking_and_preserve_repeated_names() {

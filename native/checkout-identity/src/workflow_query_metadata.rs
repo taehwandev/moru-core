@@ -3,6 +3,7 @@
 //! forbidden imports: document text, filesystem, retrieval and access decisions.
 //! callers/tests: WorkflowQueryProcess and WorkflowQueryMetadataTests.
 //! verification: checked facet sums, signed boost maxima, ordered ordinals and malformed input rejection.
+use crate::workflow_wikimap_rank::WikimapRank;
 use serde_json::Value;
 
 pub(super) struct WorkflowQueryMetadata;
@@ -83,22 +84,7 @@ impl WorkflowQueryMetadata {
 
     pub(super) fn project_wikimap_facets(payload: &Value) -> Option<Vec<Vec<usize>>> {
         let row_count = usize::try_from(payload.get("row_count")?.as_u64()?).ok()?;
-        // Bound the empty rows that can be allocated from a small request.
-        if row_count > 16_384 {
-            return None;
-        }
-        let mut slots = vec![Vec::new(); row_count];
-        for (facet, members) in payload.get("members")?.as_array()?.iter().enumerate() {
-            for member in members.as_array()? {
-                let index = usize::try_from(member.as_u64()?).ok()?;
-                let row = slots.get_mut(index)?;
-                if row.last() == Some(&facet) {
-                    return None;
-                }
-                row.push(facet);
-            }
-        }
-        Some(slots)
+        WikimapRank::facet_slots(payload, row_count, None)
     }
 }
 
@@ -180,6 +166,17 @@ mod tests {
 
     #[test]
     fn projects_facet_ordinals_in_order() {
+        let mut input = json!({
+            "row_count": 2, "members": [[1,1], [0,1,0], [1,1]], "merge_memberships": true
+        });
+        assert_eq!(
+            WorkflowQueryMetadata::project_wikimap_facets(&input),
+            Some(vec![vec![1], vec![0, 1, 2]])
+        );
+        for bad in [json!(true), json!(2), json!(-1)] {
+            input["members"] = json!([[0, 0, bad]]);
+            assert!(WorkflowQueryMetadata::project_wikimap_facets(&input).is_none());
+        }
         assert_eq!(
             WorkflowQueryMetadata::project_wikimap_facets(
                 &json!({"row_count": 3, "members": [[1, 0], [], [1]]})
