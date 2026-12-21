@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn dense_graph_reuses_duplicate_fork_rules_and_projects_by_schema() {
+    let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
+        "width":1,"columns":"2900310121011000",
+        "fields":[10,11],"schemas":[[10],[11,10]]});
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":[1,3],"fields":[[0,1],[0]]}))
+    );
+    for (key, bad) in [
+        ("width", json!(0)),
+        ("width", json!(17)),
+        ("width", json!(true)),
+        ("columns", json!("290031012101100")),
+        ("columns", json!("290031012101100+")),
+        ("columns", json!("2902310121011000")),
+        ("columns", json!("2f00310121011000")),
+        ("schemas", json!([[10], [11, 11]])),
+        ("fields", json!([false])),
+        ("deltas", json!(true)),
+        ("unicode", json!("0.0.0")),
+    ] {
+        let mut invalid = packet.clone();
+        invalid[key] = bad;
+        assert!(MemoryHistory::evaluate(&invalid).is_none(), "{key}");
+    }
+    packet.as_object_mut().unwrap().remove("schemas");
+    assert!(MemoryHistory::evaluate(&packet).is_none());
+    packet.as_object_mut().unwrap().remove("fields");
+    packet["width"] = json!(2);
+    packet["columns"] = json!("020900030100020100010002");
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":[2,3]}))
+    );
+}
+
+#[test]
 fn delta_columns_keep_absolute_schemas_duplicate_order_and_forward_link_precedence() {
     let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
         "sparse":true,"packed":true,"deltas":true,"key_codes":true,"key_refs":true,

@@ -43,6 +43,31 @@ def _encode_link_deltas(packet):
             previous[column] = value
 
 
+def _dense_history(packet, schemas, records, packed_link, symbol_count):
+    # Shuffled chains can have large deltas in every column. Preserve the
+    # input order and encode each schema only once, even for interleaved rows.
+    width = len(format(max(len(schemas), symbol_count - 1), "x"))
+    columns = 4 if schemas else 3
+    if width * columns * len(records) > _MEMORY_PACKET_BYTES:
+        return None
+    dense = {"unicode": packet["unicode"], "record_id": packet["record_id"], "width": width}
+    table = {first: slot for slot, first in enumerate(schemas.values())}
+    if schemas:
+        dense["fields"] = packet["fields"]
+        dense["schemas"] = [packet["records"][first][3] for first in table]
+    cell = f"{{:0{width}x}}"
+    encode = (cell * columns).format
+    stream = []
+    for index, record in enumerate(records):
+        row = packed_link(record)
+        if schemas:
+            reference = packet["records"][index][3]
+            row.append(table[reference if type(reference) is int else index])
+        stream.append(encode(*row))
+    dense["columns"] = "".join(stream)
+    return dense
+
+
 class NativeMemoryHistory:
     @staticmethod
     def select(record_id, records, *, fields=None):
@@ -119,6 +144,8 @@ class NativeMemoryHistory:
                     links[index][3] = list(map(symbol, links[index][3]))
             if (packed and fields is None) or _oversized_history(packet, schemas):
                 _encode_link_deltas(packet)
+                if _oversized_history(packet, schemas):
+                    return _dense_history(packet, schemas, records, packed_link, len(symbols))
         return packet
 
     @staticmethod

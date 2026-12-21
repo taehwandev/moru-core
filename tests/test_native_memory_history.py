@@ -18,6 +18,58 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_dense_history_floor_above_budget_declines_before_probe(self):
+        rows = [{"id":str(i), "replaces":str(i-1)} for i in range(70000)]
+        random.Random(812).shuffle(rows)
+        with patch.object(NativeProbe, "request", side_effect=AssertionError("above budget")):
+            self.assertIsNone(NativeMemoryHistory.select("1", rows, fields=("id",)))
+
+    def test_shuffled_links_and_interleaved_schemas_keep_one_bounded_request(self):
+        count = 60000
+        marker = object()
+        rows = [dict(id=str(i), replaces=str(i-1) if i else None,
+                     replaced_by=str(i+1) if i+1 < count else False,
+                     **({"body":marker} if i % 2 else {})) for i in range(count)]
+        random.Random(812).shuffle(rows)
+        member = str(count // 2)
+        expected = source._history_reference(member, rows)
+        positions = {r["id"]:i for i,r in enumerate(rows)}
+        indices = [positions[r["id"]] for r in expected]
+
+        def request(protocol, operation, packet):
+            self.assertEqual(("--memory-probe", "history"), (protocol, operation))
+            self.assertLess(len(json.dumps(packet)), 1024 * 1024)
+            width, stream = packet["width"], packet["columns"]
+            stride = width * (4 if "fields" in packet else 3)
+            self.assertEqual(count * stride, len(stream))
+            ids = {row["id"]:int(stream[i:i+width], 16)
+                   for row,i in zip(rows, range(0, len(stream), stride))}
+            self.assertEqual(count, len(set(ids.values())))
+            self.assertEqual(ids[member], packet["record_id"])
+            for row, start in zip(rows, range(0, len(stream), stride)):
+                values = [int(stream[i:i+width], 16) for i in range(start, start+stride, width)]
+                self.assertEqual([ids.get(row[k], 0) for k in ("id", "replaces", "replaced_by")], values[:3])
+                if "fields" in packet:
+                    keys = packet["schemas"][values[3]]
+                    self.assertEqual("body" in row, packet["fields"][2] in keys)
+            if "fields" in packet:
+                return {"indices":indices, "fields":[[0,2,6] if "body" in r else [0,6] for r in expected]}
+            return {"indices":indices}
+
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows,0)), \
+             patch.object(NativeProbe, "request", side_effect=request) as probe, \
+             patch.object(source, "_history_reference", side_effect=AssertionError("unexpected replay")):
+            self.assertEqual(expected, source._history(Path("."), member))
+            probe.assert_called_once()
+            probe.reset_mock()
+            actual = NativeMemoryHistory.select(member, rows)
+            self.assertEqual(indices, [positions[r["id"]] for r in actual])
+            probe.assert_called_once()
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows,0)), \
+             patch.object(NativeProbe, "request", return_value={"indices":indices,"fields":[]}) as probe:
+            self.assertEqual(expected, source._history(Path("."), member))
+            probe.assert_called_once()
+
     def test_long_bidirectional_chain_keeps_one_native_walk_after_packed_overflow(self):
         count = 60000
         marker = object()

@@ -21,6 +21,9 @@ pub(crate) struct MemoryHistory;
 impl MemoryHistory {
     pub(crate) fn evaluate(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
+        if object.contains_key("columns") {
+            return Self::dense(payload);
+        }
         let fields = object.get("fields");
         let coded = object.contains_key("key_codes");
         let sparse = object.contains_key("sparse");
@@ -102,18 +105,42 @@ impl MemoryHistory {
         packed: bool,
         decode: fn(&'a Value) -> Option<K>,
     ) -> Option<Value> {
-        let fields = match fields {
-            Some(value) => Some(Self::field_names(value, decode)?),
-            None => None,
-        };
-        let keys_at = |index: usize| {
-            let row = records.get(index)?;
-            if packed {
-                row.get(3)
-            } else {
-                row.get("keys")
+        if !packed {
+            for item in records {
+                let row = item.as_object()?;
+                let links = usize::from(row.contains_key("replaces"))
+                    + usize::from(row.contains_key("replaced_by"));
+                if (!sparse && links != 2) || row.len() != 1 + links + usize::from(fields.is_some())
+                {
+                    return None;
+                }
             }
-        };
+        }
+        let mut result = json!({"indices":indices});
+        if let Some(fields) = fields {
+            let keys_at = |index: usize| {
+                let row = records.get(index)?;
+                if packed {
+                    row.get(3)
+                } else {
+                    row.get("keys")
+                }
+            };
+            result["fields"] =
+                Self::positions(records.len(), &indices, fields, shared, keys_at, decode)?;
+        }
+        Some(result)
+    }
+
+    fn positions<'a, K: Eq + std::hash::Hash>(
+        count: usize,
+        indices: &[usize],
+        fields: &'a Value,
+        shared: bool,
+        keys_at: impl Fn(usize) -> Option<&'a Value>,
+        decode: fn(&'a Value) -> Option<K>,
+    ) -> Option<Value> {
+        let fields = Self::field_names(fields, decode)?;
         let schema = |index: usize| {
             let names = keys_at(index)?;
             if names.is_array() {
@@ -125,55 +152,91 @@ impl MemoryHistory {
         // A selected row can reference an unselected or superseded row.
         // Plan only the distinct schemas needed by the bounded chain.
         let mut projection = HashMap::new();
-        if fields.is_some() {
-            for &index in &indices {
-                projection.entry(schema(index)?).or_insert_with(Vec::new);
-            }
+        for &index in indices {
+            projection.entry(schema(index)?).or_insert_with(Vec::new);
         }
         let mut keys = HashSet::new();
-        for (index, item) in records.iter().enumerate() {
-            if !packed {
-                let row = item.as_object()?;
-                let links = usize::from(row.contains_key("replaces"))
-                    + usize::from(row.contains_key("replaced_by"));
-                if (!sparse && links != 2) || row.len() != 1 + links + usize::from(fields.is_some())
-                {
+        for index in 0..count {
+            if schema(index)? != index {
+                continue;
+            }
+            let names = keys_at(index)?.as_array()?;
+            // Reuse the validation set without keeping an unusually wide
+            // schema alive across many narrow rows.
+            if keys.capacity() > names.len().saturating_mul(4) {
+                keys = HashSet::with_capacity(names.len());
+            } else {
+                keys.clear();
+            }
+            for name in names {
+                if !keys.insert(decode(name)?) {
                     return None;
                 }
             }
-            if let Some(fields) = &fields {
-                if schema(index)? != index {
-                    continue;
-                }
-                let names = keys_at(index)?.as_array()?;
-                // Reuse the validation set without keeping an unusually wide
-                // schema alive across many narrow rows.
-                if keys.capacity() > names.len().saturating_mul(4) {
-                    keys = HashSet::with_capacity(names.len());
-                } else {
-                    keys.clear();
-                }
-                for name in names {
-                    if !keys.insert(decode(name)?) {
-                        return None;
-                    }
-                }
-                if let Some(positions) = projection.get_mut(&index) {
-                    for (position, key) in fields.iter().enumerate() {
-                        if keys.contains(key) {
-                            positions.push(position);
-                        }
+            if let Some(positions) = projection.get_mut(&index) {
+                for (position, key) in fields.iter().enumerate() {
+                    if keys.contains(key) {
+                        positions.push(position);
                     }
                 }
             }
         }
-        let mut result = json!({"indices":indices});
-        if fields.is_some() {
-            let mut rows = Vec::with_capacity(indices.len());
-            for index in indices {
-                rows.push(json!(projection.get(&schema(index)?)?));
+        let mut rows = Vec::with_capacity(indices.len());
+        for &index in indices {
+            rows.push(json!(projection.get(&schema(index)?)?));
+        }
+        Some(Value::Array(rows))
+    }
+
+    fn dense(payload: &Value) -> Option<Value> {
+        let fields = payload.get("fields");
+        let width = usize::try_from(payload.get("width")?.as_u64()?).ok()?;
+        let text = payload.get("columns")?.as_str()?;
+        if payload.as_object()?.len() != 4 + 2 * usize::from(fields.is_some())
+            || payload.get("unicode")?.as_str()? != MemoryTerms::version()
+            || !(1..=16).contains(&width)
+            || !text.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return None;
+        }
+        let stride = width * (3 + usize::from(fields.is_some()));
+        let rows = text.as_bytes().chunks_exact(stride);
+        if !rows.remainder().is_empty() {
+            return None;
+        }
+        let schemas = match fields {
+            Some(_) => payload.get("schemas")?.as_array()?.as_slice(),
+            None => &[],
+        };
+        let maximum = u64::try_from(rows.len()).ok()?.checked_mul(3)?;
+        let mut slots = Vec::new();
+        let links = rows.map(|row| {
+            let mut cells = row
+                .chunks_exact(width)
+                .map(|cell| u64::from_str_radix(std::str::from_utf8(cell).ok()?, 16).ok());
+            let (id, prior, next) = (cells.next()??, cells.next()??, cells.next()??);
+            if id.max(prior).max(next) > maximum {
+                return None;
             }
-            result["fields"] = Value::Array(rows);
+            if fields.is_some() {
+                let slot = usize::try_from(cells.next()??).ok()?;
+                schemas.get(slot)?;
+                slots.push(slot);
+            }
+            Some((id, prior, next))
+        });
+        let indices = Self::walk(links, payload.get("record_id")?.as_u64()?, false)?.0;
+        let mut result = json!({"indices":indices});
+        if let Some(fields) = fields {
+            let selected: Vec<_> = indices.iter().map(|&i| slots[i]).collect();
+            result["fields"] = Self::positions(
+                schemas.len(),
+                &selected,
+                fields,
+                false,
+                |i| schemas.get(i),
+                Value::as_u64,
+            )?;
         }
         Some(result)
     }
