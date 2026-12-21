@@ -1,4 +1,4 @@
-//! owner: MemoryConsolidation; allowed imports: serde_json, std::collections, MemoryTerms, MemoryUpkeep, MemoryReview, MemoryJson;
+//! owner: MemoryConsolidation; allowed imports: serde_json, std::collections, std::cell::OnceCell, MemoryTerms, MemoryUpkeep, MemoryReview, MemoryJson;
 //! forbidden imports: filesystem, processes, stores, writes, providers, clock, authority;
 //! callers/tests: MemoryProcess consolidation dispatch and memory_consolidation_tests;
 //! verification: Python _duplicate_groups and _shared_source_groups parity.
@@ -7,6 +7,7 @@ use crate::{
     memory_upkeep::MemoryUpkeep,
 };
 use serde_json::{json, Value};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 const MISMATCH_DENOMINATOR: usize = 5;
@@ -429,6 +430,19 @@ impl MemoryConsolidation {
         table: &Value,
         links: bool,
     ) -> Option<Value> {
+        if let Some(encoded) = table.as_str() {
+            // Each distinct whole text already owns one slot. Normalize it
+            // once without indexing every string as a reusable fragment.
+            let mut texts = MemoryJson::utf8_texts(encoded, 500)?;
+            for text in &mut texts {
+                *text = MemoryTerms::normalize(text);
+            }
+            let ordered = texts
+                .iter()
+                .map(|s| s.split_ascii_whitespace().collect())
+                .collect();
+            return Self::slot_groups(operation, live, ids, ordered, links);
+        }
         let slots = Self::text_slots(table)?;
         let mut normalized = BTreeMap::new();
         for &part in slots.iter().flatten() {
@@ -450,6 +464,16 @@ impl MemoryConsolidation {
             }
             ordered.push(words);
         }
+        Self::slot_groups(operation, live, ids, ordered, links)
+    }
+
+    fn slot_groups(
+        operation: &str,
+        live: &[&Value],
+        ids: &[&str],
+        ordered: Vec<Vec<&str>>,
+        links: bool,
+    ) -> Option<Value> {
         let sources = || {
             let values = live
                 .iter()
@@ -459,16 +483,16 @@ impl MemoryConsolidation {
         if operation == "shared-source-text-groups" {
             return sources();
         }
-        let tokens = ordered
-            .iter()
-            .map(|words| words.iter().copied().collect::<BTreeSet<_>>())
-            .collect::<Vec<_>>();
+        // Source order and repeated words matter. Only body comparisons
+        // need token sets, even when a slot is shared by both columns.
+        let tokens = vec![OnceCell::<BTreeSet<&str>>::new(); ordered.len()];
         let mut scopes = Vec::with_capacity(live.len());
         let mut bodies = Vec::with_capacity(live.len());
         for row in live {
             scopes.push(row.get("scope")?.as_str()?);
             let index = usize::try_from(row.get("body")?.as_u64()?).ok()?;
-            bodies.push(tokens.get(index)?);
+            let words = ordered.get(index)?;
+            bodies.push(tokens[index].get_or_init(|| words.iter().copied().collect()));
         }
         let mut duplicates = Self::components(ids, &scopes, |index| bodies[index]);
         if operation == "duplicate-text-groups" {

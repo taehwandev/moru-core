@@ -214,6 +214,19 @@ fn fragments_preserve_ordered_sources_across_punctuation_whitespace_and_case() {
         "guide ΟΣ!"
     ]);
     assert_eq!(evaluate(&input), evaluate(&full));
+    let mut dense = input.clone();
+    dense["texts"] = json!(concat!(
+        "WyLtlZwgdHdvIHRocmVlIGZvdXIgZml2ZSIsIu2VnCB0d28gdGhyZWUgZm91ciBmb3VyIiw",
+        "izp/OoyEgICEgZ3VpZGUiLCLOv8+CXHRHdWlkZSIsImd1aWRlIM6fzqMhIl0"
+    ));
+    assert_eq!(evaluate(&dense), evaluate(&full));
+    dense["records"][2]["source"] = json!(0);
+    full["records"][2]["source"] = json!(0);
+    assert_eq!(evaluate(&dense), evaluate(&full));
+    for value in [json!("WyJhIiwiYiJd"), json!("WzFd"), json!("4===")] {
+        dense["texts"] = value;
+        assert!(evaluate(&dense).is_none());
+    }
     for (pointer, value) in [
         ("/texts/entries/2/0", json!(10)),
         ("/texts/entries/0", json!([])),

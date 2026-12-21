@@ -8,7 +8,7 @@ import json
 import unicodedata
 
 from support.native_probe_transport import NativeProbe
-from support.native_memory import _MEMORY_PACKET_BYTES, _encode_ordered_ids, _fragment_table, _oversized_ranking
+from support.native_memory import _MEMORY_PACKET_BYTES, _bounded_text_table, _encode_ordered_ids, _oversized_ranking
 from support import native_memory_upkeep as upkeep
 from support import native_memory_review as review
 
@@ -101,9 +101,10 @@ def _share_group_text(packet):
     if len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
         _encode_ordered_ids(packet["records"])
         if len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
-            fragments = _fragment_table(packet["texts"])
-            if fragments is not None:
-                packet["texts"] = fragments
+            budget = _MEMORY_PACKET_BYTES - len(json.dumps({**packet, "texts": []})) + 2
+            compact = _bounded_text_table(packet["texts"], budget)
+            if compact is not None:
+                packet["texts"] = compact
 
 
 def _plan_packet(records, today, within_days, statuses, threshold, *, render_dates=False):

@@ -18,6 +18,51 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_distinct_unicode_slots_match_group_and_report_index_spaces(self):
+        import base64
+        from support.native_probe_transport import NativeProbe
+
+        rows = [dict(self.records()[0], id=f"{i:016x}", body=chr(0xac00+i)*470 + " 😀",
+                     source=f"ref {i}", not_when=f"except {i}") for i in range(400)]
+        rows[1].update(body=rows[0]["body"]+"!", source="ΟΣ!  guide guide",
+                       replaces=rows[0]["id"], review_on="2026-12-22")
+        rows[2].update(source="ος\tGuide guide", review_on="2026-12-23")
+        rows[3]["source"] = "guide ος guide"
+        groups = {"duplicates":[[0,1]], "shared_sources":[[1,2]]}
+        relations = dict(groups, findings=[{"index":0, "replacements":[1]}])
+        plan = {"review":{"live":list(range(len(rows))), "expired":[1], "expiring":[2]},
+                "relations":relations}
+        sources = [dict(rows[0], id=str(i), source=chr(0xac00+i)*190) for i in range(950)]
+        sources[1]["source"] = sources[0]["source"] + "!"
+        for records, invoke, reply, field in (
+            (rows, source._duplicate_groups, {"groups":[[0,1]]}, "body"),
+            (sources, source._shared_source_groups, {"groups":[[0,1]]}, "source"),
+            (rows, source._report_groups, groups, "body"),
+            (rows, source._report_relations, relations, "body"),
+            (rows, lambda r: source.findings(r, 1, today=date(2026,12,22)), plan, "body"),
+        ):
+            self.assertGreater(len(json.dumps([r[field] for r in records])), 1024*1024)
+            with patch.object(NativeProbe, "available", return_value=False), \
+                 patch.object(NativeProbe, "request", return_value=None):
+                expected = invoke(records)
+            with patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value=reply) as probe:
+                with patch.object(source, "sorted", create=True, side_effect=AssertionError("replayed")):
+                    self.assertEqual(expected, invoke(records))
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                encoded = packet["texts"]
+                texts = json.loads(base64.b64decode(encoded + "="*(-len(encoded)%4), validate=True))
+                for row, sent in zip(records, packet["records"]):
+                    for key in ("body", "source"):
+                        if key in sent:
+                            self.assertEqual(row[key], texts[sent[key]])
+                probe.reset_mock()
+                probe.return_value = {"groups":[[0,len(records)]]}
+                self.assertEqual(expected, invoke(records))
+                probe.assert_called_once()
+
     def test_unique_text_plan_preserves_source_order_dates_and_replacements(self):
         from support.native_probe_transport import NativeProbe
 
