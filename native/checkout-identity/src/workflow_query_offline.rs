@@ -53,7 +53,9 @@ pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
         };
         let index = usize::try_from(slot.as_u64()?).ok()?;
         let fields = fields.as_array()?;
-        if previous.is_some_and(|last| index <= last) || !fields.iter().all(Value::is_string) {
+        if previous.is_some_and(|last| index <= last)
+            || (deferred.get("field_pool").is_none() && !fields.iter().all(Value::is_string))
+        {
             return None;
         }
         previous = Some(index);
@@ -167,6 +169,12 @@ mod tests {
             json!(reply),
             json!({"ranked": [[0,["tag"]],[1,[]]], "scores": [6,6]})
         );
+        let mut pooled = input.clone();
+        pooled["deferred"]["field_pool"] = json!(["", "ος", "x"]);
+        pooled["deferred"]["fields"] = json!([[0, [0, 1, 0, 2]], [2, [0, 0, 2, 2]]]);
+        assert_eq!(json!(super::select(pooled.clone()).unwrap()), json!(reply));
+        pooled["deferred"]["fields"][1][1][3] = json!(3);
+        assert!(super::select(pooled).is_none());
         for bad in [json!(0), json!(4), json!(false), json!(-1)] {
             input["deferred"]["fields"][1][0] = bad;
             assert!(super::select(input.clone()).is_none());

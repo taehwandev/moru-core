@@ -65,6 +65,7 @@ fn normalized(field: &Value, matching_unicode: bool) -> Option<Cow<'_, str>> {
 pub(crate) struct OfflineScore<'a> {
     groups: [(Vec<&'a str>, i64); 2],
     matching_unicode: bool,
+    pooled: Option<Vec<i64>>,
 }
 
 impl<'a> OfflineScore<'a> {
@@ -74,10 +75,22 @@ impl<'a> OfflineScore<'a> {
             .get("unicode_version")
             .and_then(Value::as_str)
             .is_some_and(|version| version == format!("{major}.{minor}.{patch}"));
-        Some(Self {
+        let mut scorer = Self {
             groups: [terms(payload, "raw")?, terms(payload, "expanded")?],
             matching_unicode,
-        })
+            pooled: None,
+        };
+        if let Some(pool) = payload.get("field_pool") {
+            // The caller lowercases each whole field before interning it.
+            // Match terms once per distinct string, independent of its column.
+            let scores = pool
+                .as_array()?
+                .iter()
+                .map(|field| scorer.weighted(0, &[(field.as_str()?, 1)]))
+                .collect::<Option<Vec<_>>>()?;
+            scorer.pooled = Some(scores);
+        }
+        Some(scorer)
     }
 
     pub(crate) fn batch(payload: &'a Value) -> Option<Vec<Option<i64>>> {
@@ -101,7 +114,7 @@ impl<'a> OfflineScore<'a> {
                 }
                 // Only well-formed raw fields may defer a single row for
                 // unsupported casing or checked arithmetic.
-                if !partial || fields.len() != 4 {
+                if !partial || fields.len() != 4 || scorer.pooled.is_some() {
                     return None;
                 }
                 for field in fields {
@@ -152,19 +165,35 @@ impl<'a> OfflineScore<'a> {
         Some(json!({"scored": rows}))
     }
 
-    pub(crate) fn score(&self, mut score: i64, fields: &[Value]) -> Option<i64> {
+    pub(crate) fn score(&self, score: i64, fields: &[Value]) -> Option<i64> {
         let [description, title, headings, body] = fields else {
             return None;
         };
-        let fields = [
-            (normalized(description, self.matching_unicode)?, 4),
-            (normalized(title, self.matching_unicode)?, 3),
-            (normalized(headings, self.matching_unicode)?, 2),
-            (normalized(body, self.matching_unicode)?, 1),
-        ];
+        let points = [4, 3, 2, 1];
+        if let Some(scores) = &self.pooled {
+            return fields
+                .iter()
+                .zip(points)
+                .try_fold(score, |sum, (field, weight)| {
+                    let index = usize::try_from(field.as_u64()?).ok()?;
+                    sum.checked_add(scores.get(index)?.checked_mul(weight)?)
+                });
+        }
+        self.weighted(
+            score,
+            &[
+                (&normalized(description, self.matching_unicode)?, points[0]),
+                (&normalized(title, self.matching_unicode)?, points[1]),
+                (&normalized(headings, self.matching_unicode)?, points[2]),
+                (&normalized(body, self.matching_unicode)?, points[3]),
+            ],
+        )
+    }
+
+    fn weighted(&self, mut score: i64, fields: &[(&str, i64)]) -> Option<i64> {
         for (terms, weight) in &self.groups {
             for term in terms {
-                for (field, points) in &fields {
+                for (field, points) in fields {
                     if field.contains(*term) {
                         score = score.checked_add(weight.checked_mul(*points)?)?;
                     }
@@ -185,6 +214,31 @@ fn terms<'a>(payload: &'a Value, key: &str) -> Option<(Vec<&'a str>, i64)> {
         .map(Value::as_str)
         .collect::<Option<_>>()?;
     Some((words, weight.as_i64()?))
+}
+
+#[test]
+fn pooled_matches_reuse_fields_across_columns_and_validate_each_reference() {
+    let mut input = json!({
+        "raw": [["ος", "ος"], 2], "expanded": [["한"], 1], "allow_partial":true,
+        "field_pool":["ος 한", "", "한"],
+        "rows":[[-2,[0,1,2,0]], [1,[1,0,0,2]]]
+    });
+    let expected = Some(vec![Some(25), Some(27)]);
+    assert_eq!(OfflineScore::batch(&input), expected);
+    let mut direct = input.clone();
+    direct.as_object_mut().unwrap().remove("field_pool");
+    direct["rows"] = json!([
+        [-2, ["ος 한", "", "한", "ος 한"]],
+        [1, ["", "ος 한", "ος 한", "한"]]
+    ]);
+    assert_eq!(OfflineScore::batch(&direct), expected);
+    for bad in [json!(-1), json!(3), json!(true), json!("0")] {
+        input["rows"][1][1][2] = bad;
+        assert!(OfflineScore::batch(&input).is_none());
+    }
+    input["rows"][1][1][2] = json!(0);
+    input["rows"][1][0] = json!(i64::MAX);
+    assert!(OfflineScore::batch(&input).is_none());
 }
 
 #[test]

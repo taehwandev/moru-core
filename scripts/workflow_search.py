@@ -318,6 +318,7 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
             **_offline_terms(raw_terms, expanded_terms),
             "fields": [(i, [s.lower() for s in fields]) for i, fields in deferred.items()],
         }
+        _pool_large_fields(payload)
     response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
     selected = response.get("selected") if response is not None else None
     scores = []
@@ -525,11 +526,28 @@ def _hold_for_ranking(batch, end, deferred):
         yield pending
 
 
+def _pool_large_fields(payload):
+    # Escaped Unicode can exceed the probe limit inside the character budget.
+    # Older scorers reject integer fields. Keep the original rows for fallback.
+    query = payload.get("deferred", payload)
+    key = "fields" if query is not payload else "rows"
+    if len(json.dumps(payload)) <= 1024 * 1024:
+        return
+    pool = {}
+    indexed = []
+    for base, fields in query[key]:
+        if key == "rows":
+            fields = (item["raw"].lower() for item in fields)
+        indexed.append((base, [pool.setdefault(field, len(pool)) for field in fields]))
+    query[key] = indexed
+    query["field_pool"] = list(pool)
+
+
 def _score_offline_batch(batch, raw_terms, expanded_terms, native):
     scores = None
     if native:
         partial = len(batch) > 1
-        response = NativeProbe.request("--workflow-query-probe", "score-offline", {
+        payload = {
             "allow_partial": partial,
             # Older probes decline tagged fields instead of scoring mixed case.
             "rows": [
@@ -537,7 +555,9 @@ def _score_offline_batch(batch, raw_terms, expanded_terms, native):
                 for item, fields in batch
             ],
             **_offline_terms(raw_terms, expanded_terms),
-        })
+        }
+        _pool_large_fields(payload)
+        response = NativeProbe.request("--workflow-query-probe", "score-offline", payload)
         if response is not None and set(response) == {"scores"}:
             values = response["scores"]
             if type(values) is list and len(values) == len(batch) and all(
