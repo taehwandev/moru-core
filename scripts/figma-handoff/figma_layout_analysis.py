@@ -76,12 +76,16 @@ def _layout_documents(documents):
     if os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(documents) is not list:
         return documents
     remaining = 32000
+    deep = False
 
     def project(nodes, depth):
-        nonlocal remaining
+        nonlocal remaining, deep
         remaining -= len(nodes)
-        if depth > 24 or remaining < 0:
+        if depth > 128 or remaining < 0:
             raise ValueError
+        # Each children array consumes two levels of the 48-level JSON budget.
+        if depth >= 23 and nodes:
+            deep = True
         rows = []
         for node in nodes:
             if type(node) is not dict:
@@ -98,9 +102,29 @@ def _layout_documents(documents):
         return rows
 
     try:
-        return project(documents, 0)
+        rows = project(documents, 0)
+        return _layout_preorder(rows) if deep else rows
     except (ValueError, RecursionError):
         return documents
+
+
+def _layout_preorder(rows):
+    """Consume projected copies only. Null slots preserve original source paths."""
+    pending = list(reversed(rows))
+    records = []
+    while pending:
+        node = pending.pop()
+        if type(node) is not dict:
+            if isinstance(node, dict):
+                raise ValueError
+            records.append([0, None])
+            continue
+        children = node.pop("children", [])
+        if type(children) is not list:
+            raise ValueError
+        records.append([len(children), node])
+        pending.extend(reversed(children))
+    return {"roots": len(rows), "preorder": records}
 
 
 def _summarize_layout_nodes(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
