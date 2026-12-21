@@ -48,18 +48,17 @@ impl MemoryConsolidation {
             Some(_) => return None,
             None => None,
         };
-        let ids = object.get("id_bytes");
+        let bytes = object.get("id_bytes");
+        let chunks = object.get("id_chunks");
+        let encoded = bytes.is_some() || chunks.is_some();
         let restored;
-        let records = if let Some(encoded) = ids {
+        let records = if encoded {
             let review = object.contains_key("review");
-            if !packed
-                || operation != "report-text-groups"
-                || review != profiles.is_some()
-                || review == object.contains_key("relations")
-            {
+            let links = object.contains_key("relations");
+            if !packed || review != profiles.is_some() || (review && links) {
                 return None;
             }
-            restored = Self::linked_records(encoded, records, review)?;
+            restored = Self::decoded_records(records, bytes, chunks, review, links)?;
             &restored
         } else {
             records
@@ -85,7 +84,7 @@ impl MemoryConsolidation {
                 if object.len()
                     != 4 + usize::from(packed)
                         + usize::from(profiles.is_some())
-                        + usize::from(ids.is_some())
+                        + usize::from(encoded)
                     || object.get("review")?.get("render_days").is_some()
                 {
                     return None;
@@ -108,8 +107,7 @@ impl MemoryConsolidation {
         }
         if let Some(table) = object.get("texts") {
             let links = object.contains_key("relations");
-            if object.len()
-                != 3 + usize::from(links) + usize::from(packed) + usize::from(ids.is_some())
+            if object.len() != 3 + usize::from(links) + usize::from(packed) + usize::from(encoded)
                 || (links
                     && (!object.get("relations")?.as_bool()?
                         || operation != "report-text-groups"
@@ -146,14 +144,23 @@ impl MemoryConsolidation {
         }
     }
 
-    fn linked_records(encoded: &Value, records: &[Value], review: bool) -> Option<Vec<Value>> {
+    fn decoded_records(
+        records: &[Value],
+        bytes: Option<&Value>,
+        chunks: Option<&Value>,
+        review: bool,
+        links: bool,
+    ) -> Option<Vec<Value>> {
         let mut rows = records.to_vec();
         // Status-only review positions have no identifier in the stream.
-        MemoryRecall::restore_identifiers(
-            encoded,
-            rows.iter_mut().filter(|row| !review || !row.is_string()),
-        )?;
-        if !review {
+        let live = rows.iter_mut().filter(|row| !review || !row.is_string());
+        match (bytes, chunks) {
+            (Some(data), None) if review || links => MemoryRecall::restore_identifiers(data, live)?,
+            (None, Some(parts)) if review || links => MemoryRecall::restore_chunks(parts, live)?,
+            (None, Some(parts)) => MemoryRecall::restore_chunk_columns(parts, live, &[0])?,
+            _ => return None,
+        }
+        if links {
             // Plain relation rows keep their link after the two text slots.
             for row in &mut rows {
                 row.as_array_mut()?.get_mut(2..5)?.rotate_left(1);

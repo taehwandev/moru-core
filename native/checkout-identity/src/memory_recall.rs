@@ -78,6 +78,14 @@ impl MemoryRecall {
         table: &Value,
         records: impl IntoIterator<Item = &'a mut Value>,
     ) -> Option<()> {
+        Self::restore_chunk_columns(table, records, &[0, 2])
+    }
+
+    pub(super) fn restore_chunk_columns<'a>(
+        table: &Value,
+        records: impl IntoIterator<Item = &'a mut Value>,
+        columns: &[usize],
+    ) -> Option<()> {
         let parts = table
             .as_array()?
             .iter()
@@ -89,7 +97,7 @@ impl MemoryRecall {
             .collect::<Option<Vec<_>>>()?;
         for row in records {
             let cells = row.as_array_mut()?;
-            for index in [0, 2] {
+            for &index in columns {
                 let cell = cells.get_mut(index)?;
                 if index == 2 && cell.is_null() {
                     continue;

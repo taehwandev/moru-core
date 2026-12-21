@@ -177,12 +177,12 @@ def _pack_identifier_column(candidate):
     return True
 
 
-def _pack_identifier_chunks(candidate):
+def _pack_identifier_chunks(candidate, *, linked=True):
     """Intern four-scalar pieces in encounter order, leaving comparison to Rust."""
     chunks = {}
     remaining = _MEMORY_PACKET_BYTES
     for cells in candidate["records"]:
-        for index in (0, 2):
+        for index in ((0, 2) if linked else (0,)):
             value = cells[index]
             if value is None:
                 continue

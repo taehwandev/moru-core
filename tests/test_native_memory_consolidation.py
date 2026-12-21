@@ -321,6 +321,8 @@ class ConsolidationReportGroupsTests(unittest.TestCase):
                 expected = invoke(rows)
             with patch.object(NativeProbe, "available", return_value=True), \
                     patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                    patch("support.native_memory_consolidation._encode_ordered_ids",
+                          side_effect=AssertionError("Python ID sort")), \
                     patch.object(source, "sorted", create=True, side_effect=AssertionError("group replay")):
                 self.assertEqual(expected, invoke(rows))
                 probe.assert_called_once()
@@ -328,18 +330,40 @@ class ConsolidationReportGroupsTests(unittest.TestCase):
                 self.assertEqual(operation, name)
                 self.assertLess(len(json.dumps(packet)), 1024 * 1024)
                 sent = packet["records"]
-                self.assertEqual(order, sorted(order, key=lambda i: sent[i]["id"]))
+                chunks = packet["id_chunks"]
+                decoded = ["".join(chunks[i] for i in row[0]) for row in sent]
+                self.assertEqual([r["id"] for r in rows], decoded)
+                self.assertEqual(order, sorted(range(len(rows)), key=decoded.__getitem__))
                 if reply is plan or reply is relations:
-                    self.assertEqual(sent[-1]["id"], sent[0]["replaces"])
-                for key in ("body", "source"):
-                    if key in sent[0]:
-                        self.assertEqual(rows[0][key], packet["texts"][sent[0][key]])
+                    self.assertEqual(sent[-1][0], sent[0][2])
+                keys = {"duplicate-text-groups":("body",), "shared-source-text-groups":("source",),
+                        "report-text-groups":("body","source")}[operation]
+                self.assertEqual([rows[0][key] for key in keys],
+                                 [packet["texts"][i] for i in sent[0][-len(keys):]])
             for bad in (None, {"groups": [[True, 0]]}):
                 with patch.object(NativeProbe, "available", return_value=True), \
                         patch.object(NativeProbe, "request", return_value=bad) as probe:
                     self.assertEqual(expected, invoke(rows))
                     probe.assert_called_once()
         self.assertTrue(rows[-1]["id"].endswith("한"*18000))
+
+    def test_group_chunk_overflow_retries_with_original_ids_and_links(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = self.records()
+        rows[1]["id"] = rows[0]["replaces"] = "한" * 710000
+        result = {"duplicates":[[0,1]], "shared_sources":[[0,1]],
+                  "findings":[{"index":1, "replacements":[0]}]}
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=result) as probe:
+            (_, links), attempted = NativeMemoryConsolidation.report_relations(rows)
+            self.assertTrue(attempted)
+            self.assertEqual([(rows[1], ["b"])], links)
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertNotIn("id_chunks", packet)
+            self.assertEqual(packet["records"][1]["id"], packet["records"][0]["replaces"])
 
     def test_oversized_input_shares_text_without_regrouping_or_dropping_conditions(self):
         from support.native_probe_transport import NativeProbe
