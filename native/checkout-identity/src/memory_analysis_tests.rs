@@ -53,6 +53,47 @@ fn fused_selection_maps_ranked_positions_back_to_original_duplicate_indices() {
 }
 
 #[test]
+fn sparse_analysis_ranks_by_original_position_and_keeps_non_analysis_replacements() {
+    let mut successor = fused_row("new");
+    successor["replaces"] = json!("old");
+    successor["status"] = json!("retired");
+    successor.as_object_mut().unwrap().remove("analysis");
+    let mut ordinary = fused_row("guide");
+    ordinary.as_object_mut().unwrap().remove("analysis");
+    let mut input = fused_request(json!([
+        fused_row("old"),
+        successor,
+        ordinary,
+        fused_row("z"),
+        fused_row("a"),
+        fused_row("a")
+    ]));
+    input["output"] = json!(true);
+    let run = |value: &Value| MemoryAnalysis::evaluate("analysis-recall", value);
+    let expected = run(&input).unwrap();
+    assert_eq!(expected["indices"], json!([4, 5, 3]));
+    for row in &mut input["records"].as_array_mut().unwrap()[1..3] {
+        row.as_object_mut().unwrap().remove("body");
+        row.as_object_mut().unwrap().remove("source");
+    }
+    assert!(run(&input).is_none());
+    input["sparse"] = json!(true);
+    assert_eq!(run(&input), Some(expected));
+    assert!(MemoryAnalysis::selection(&input).is_none());
+    input.as_object_mut().unwrap().remove("output");
+    for row in input["records"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("body");
+        row.as_object_mut().unwrap().remove("source");
+    }
+    assert_eq!(run(&input), Some(json!({"indices":[4,5,3]})));
+    input["sparse"] = json!(false);
+    assert!(run(&input).is_none());
+    input["sparse"] = json!(true);
+    input["records"][2]["review_on"] = json!("bad");
+    assert!(run(&input).is_none());
+}
+
+#[test]
 fn fused_selection_preserves_eligibility_before_exact_analysis_matching() {
     let mut old = fused_row("old");
     old["analysis"] = Value::Null;

@@ -45,9 +45,11 @@ class NativeMemoryAnalysis:
                     return None, False
         if not NativeMemory._ordinary(records):
             return None, False
+        sparse = _listing_rows(records, output_rows is not None)
         try:
             result = NativeMemoryAnalysis._request("analysis-recall", {
-                "scope":scope, "today":today.isoformat(), "records":records, "binding":binding,
+                "scope":scope, "today":today.isoformat(), "binding":binding,
+                **({"sparse":True, "records":sparse} if sparse is not None else {"records":records}),
                 **({"output":True} if output_rows is not None else {})})
         except (OSError, ValueError, RuntimeError):
             return None, True
@@ -128,6 +130,27 @@ class NativeMemoryAnalysis:
             return NativeProbe.request("--memory-probe", operation, {"unicode":unicodedata.unidata_version, **payload})
         except (OSError, ValueError, RuntimeError):
             return None
+
+
+def _listing_rows(records, output):
+    """Keep positions and replacement links even for rows without analysis."""
+    rows = []
+    for record in records:
+        # The reference still evaluates lexical inputs on an empty query.
+        # If they could raise, retain the full profile and validation order.
+        files = record.get("source_files", [])
+        if (type(record.get("body")) is not str or type(record.get("source")) is not str
+                or type(record.get("applies_when", "")) is not str or type(files) is not list
+                or any(type(item) is not dict or type(item.get("path")) is not str for item in files)):
+            return None
+        row = {k:record[k] for k in ("id", "status", "scope", "review_on", "replaces") if k in record}
+        if "analysis" in record:
+            row["analysis"] = _candidate_fields(record["analysis"])
+            if output:
+                row.update((k, record[k]) for k in ("digest", "body", "source", "applies_when", "not_when")
+                           if k in record)
+        rows.append(row)
+    return rows
 
 
 def project_output(records):

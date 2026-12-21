@@ -73,13 +73,19 @@ impl MemoryAnalysis {
     }
 
     pub(crate) fn selection(payload: &Value) -> Option<(Vec<usize>, bool)> {
+        Self::select(payload, false)
+    }
+
+    fn select(payload: &Value, sparse: bool) -> Option<(Vec<usize>, bool)> {
         let object = payload.as_object()?;
         let output = match object.get("output") {
             None => false,
             Some(Value::Bool(true)) => true,
             _ => return None,
         };
-        if object.len() != 5 + usize::from(output) {
+        if object.len() != 5 + usize::from(output) + usize::from(sparse)
+            || (sparse && !object.get("sparse")?.as_bool()?)
+        {
             return None;
         }
         if object.get("unicode")?.as_str()? != MemoryTerms::version() {
@@ -87,7 +93,12 @@ impl MemoryAnalysis {
         }
         let scope = object.get("scope")?.as_str()?;
         let records = object.get("records")?.as_array()?;
-        let indices = MemoryRecall::rank(scope, object.get("today")?.as_str()?, "", records)?;
+        let today = object.get("today")?.as_str()?;
+        let indices = if sparse {
+            MemoryRecall::analysis_listing(scope, today, records)?
+        } else {
+            MemoryRecall::rank(scope, today, "", records)?
+        };
         let (question, context) = Self::target(object.get("binding")?)?;
         let mut result = Vec::new();
         for index in indices {
@@ -104,7 +115,7 @@ impl MemoryAnalysis {
     }
 
     fn shortlist(payload: &Value) -> Option<Value> {
-        let (result, output) = Self::selection(payload)?;
+        let (result, output) = Self::select(payload, payload.get("sparse").is_some())?;
         let records = payload.get("records")?.as_array()?;
         let mut packet = json!({"indices":result});
         if output && !result.is_empty() {

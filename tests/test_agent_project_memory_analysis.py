@@ -17,6 +17,55 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_scanned_listing_keeps_replacements_without_shipping_unrelated_text_or_evidence(self):
+        from support import native_memory_analysis as owner
+        binding = {"question":"Q", "context":"C"}
+        plain = dict(id="other", status="active", scope="all", review_on="2099-01-01",
+                     body="한"*500, source="reference", source_files=[{"path":"file", "blob":"a"*40}])
+        candidate = dict(plain, id="a", scope="analysis", analysis=dict(binding, inputs="snapshot"),
+                         digest="b"*64, applies_when="yes", not_when="except")
+        rows = [dict(plain, id=str(i)) for i in range(500)]
+        rows += [dict(candidate, id="old"), dict(plain, status="retired", replaces="old"), candidate]
+        self.assertGreater(len(json.dumps(rows).encode()), 1024 * 1024)
+        item, size = memory._analysis_output_reference(candidate)
+        with patch.object(memory, "scan_records", return_value=(rows, 0)), \
+                patch.object(owner.NativeProbe, "available", return_value=True), \
+                patch.object(owner.NativeProbe, "request") as probe:
+            for output in (True, False):
+                probe.return_value = {"indices":[502], **({"rows":[{"item":item, "size":size}]} if output else {})}
+                selected, projected = memory._analysis_read(Path("."), "analysis", binding, output=output)
+                self.assertEqual([candidate], selected)
+                self.assertIs(candidate, selected[0])
+                self.assertEqual(probe.return_value.get("rows"), projected)
+                payload = probe.call_args.args[2]
+                self.assertIs(payload["sparse"], True)
+                self.assertLess(len(json.dumps(payload).encode()), 1024 * 1024)
+                sent = payload["records"]
+                self.assertNotIn("body", sent[0])
+                self.assertEqual("old", sent[501]["replaces"])
+                self.assertEqual(binding, sent[502]["analysis"])
+                self.assertNotIn("source_files", sent[502])
+                self.assertEqual(output, "body" in sent[502])
+                probe.assert_called_once()
+                probe.reset_mock()
+
+    def test_scanned_listing_keeps_malformed_path_errors_and_rejects_crossed_identity(self):
+        from support import native_memory_analysis as owner
+        binding = {"question":"Q", "context":"C"}
+        record = dict(id="a", status="active", scope="analysis", body="x", source="s",
+                      review_on="2099-01-01", analysis=dict(binding, question="q"))
+        with patch.object(memory, "scan_records") as scan, patch.object(owner.NativeProbe, "available", return_value=True), \
+                patch.object(owner.NativeProbe, "request") as probe:
+            scan.return_value = ([record], 0)
+            probe.return_value = {"indices":[0]}
+            self.assertEqual([], memory._analysis_selection(Path("."), "analysis", binding))
+            self.assertIs(probe.call_args.args[2]["sparse"], True)
+            scan.return_value = ([dict(record, source_files=[{}])], 0)
+            probe.return_value = None
+            with self.assertRaisesRegex(KeyError, "path"):
+                memory._analysis_selection(Path("."), "analysis", binding)
+            self.assertNotIn("sparse", probe.call_args.args[2])
+
     def test_projection_rejects_wrong_budget_or_order_with_matching_values(self):
         from support import native_memory_analysis as owner
         record = {"id": "a", "body": "한😀\n" + "".join(map(chr, range(32))), "not_when": 'a"b'}

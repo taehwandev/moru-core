@@ -98,6 +98,59 @@ impl MemoryRecall {
         listing: bool,
         mut score: impl FnMut(usize, &[&str]) -> Option<usize>,
     ) -> Option<Vec<usize>> {
+        let mut scores = BTreeMap::new();
+        Self::ordered(scope, today, records, listing, |index, id| {
+            let record = &records[index];
+            let fields = [
+                record.get("body")?.as_str()?,
+                record.get("source")?.as_str()?,
+                record.get("applies_when").map_or(Some(""), Value::as_str)?,
+            ];
+            let files = match record.get("source_files") {
+                Some(value) => value.as_array()?.as_slice(),
+                None => &[],
+            };
+            let mut paths = files.iter().map(|file| file.get("path")?.as_str());
+            let cached = if listing {
+                Some(0)
+            } else {
+                scores.get(id).copied()
+            };
+            if let Some(value) = cached {
+                // Earlier copies still have to pass the full input profile.
+                paths.try_for_each(|path| path.map(|_| ()))?;
+                return Some(value);
+            }
+            let value = if files.is_empty() {
+                score(index, &fields)?
+            } else {
+                let mut parts = Vec::with_capacity(fields.len() + files.len());
+                parts.extend(fields);
+                for path in paths {
+                    parts.push(path?);
+                }
+                score(index, &parts)?
+            };
+            scores.insert(id, value);
+            Some(value)
+        })
+    }
+
+    pub(super) fn analysis_listing(
+        scope: &str,
+        today: &str,
+        records: &[Value],
+    ) -> Option<Vec<usize>> {
+        Self::ordered(scope, today, records, true, |_, _| Some(0))
+    }
+
+    fn ordered<'a>(
+        scope: &str,
+        today: &str,
+        records: &'a [Value],
+        listing: bool,
+        mut score: impl FnMut(usize, &'a str) -> Option<usize>,
+    ) -> Option<Vec<usize>> {
         if !MemoryRecord::scope(scope) || !MemoryRecord::date(today) {
             return None;
         }
@@ -113,7 +166,6 @@ impl MemoryRecall {
             }
         }
         let mut eligible = Vec::new();
-        let mut scores = BTreeMap::new();
         // Only the last eligible occurrence determines the score of an id.
         for (index, record) in records.iter().enumerate().rev() {
             let status = record.get("status")?.as_str()?;
@@ -135,37 +187,7 @@ impl MemoryRecall {
             if review <= today {
                 continue;
             }
-            let fields = [
-                record.get("body")?.as_str()?,
-                record.get("source")?.as_str()?,
-                record.get("applies_when").map_or(Some(""), Value::as_str)?,
-            ];
-            let files = match record.get("source_files") {
-                Some(value) => value.as_array()?.as_slice(),
-                None => &[],
-            };
-            let mut paths = files.iter().map(|file| file.get("path")?.as_str());
-            let value = if listing {
-                paths.try_for_each(|path| path.map(|_| ()))?;
-                0
-            } else if let Some(&value) = scores.get(id) {
-                // Earlier copies still have to pass the full input profile.
-                paths.try_for_each(|path| path.map(|_| ()))?;
-                value
-            } else {
-                let value = if files.is_empty() {
-                    score(index, &fields)?
-                } else {
-                    let mut parts = Vec::with_capacity(fields.len() + files.len());
-                    parts.extend(fields);
-                    for path in paths {
-                        parts.push(path?);
-                    }
-                    score(index, &parts)?
-                };
-                scores.insert(id, value);
-                value
-            };
+            let value = score(index, id)?;
             if listing || value > 0 {
                 eligible.push((index, id, record_scope != scope, review, value));
             }
