@@ -154,29 +154,23 @@ def _numeric_runs(text):
     return re.findall(r"\b\d+(?:[,.]\d+)*\b", text)
 
 
-def _wire_runs(rows, slots):
-    """Keep separators attached to digit groups. Rust decides token boundaries."""
-    packed = []
+def _needs_groups(run):
+    return len(run) > 42 or (len(run) > 32 and len(run) - run.count(",") > 32)
+
+
+def _runs_fit(rows, slots):
+    """Bound raw numeric input without constructing a Python list of groups."""
     for runs in rows:
-        row = []
         for run in runs:
-            if len(run) <= 42:
+            if _needs_groups(run):
+                slots -= 1 + run.count(",") + run.count(".")
+                if slots < 0 or _NUMBER.fullmatch(run) or re.search(r"\d{33}", run):
+                    return False
+            else:
                 slots -= 1 + (len(run) > 32)
-                if slots < 0 or len(run) - run.count(",") > 32:
-                    return None
-                row.append(run)
-                continue
-            # A single oversized claim cannot be made valid by chunking it.
-            groups = 1 + run.count(",") + run.count(".")
-            if groups > slots or groups < 2 or _NUMBER.fullmatch(run):
-                return None
-            parts = re.findall(r"\d+[,.]?", run)
-            if len(parts) != groups or any(len(p.rstrip(".,")) > 32 for p in parts):
-                return None
-            slots -= groups
-            row.append(parts)
-        packed.append(row)
-    return packed
+                if slots < 0:
+                    return False
+    return True
 
 
 def _run_tokens(runs, widths):
@@ -185,8 +179,6 @@ def _run_tokens(runs, widths):
         return None
     tokens = []
     for run in runs:
-        if type(run) is list:
-            run = "".join(run)
         start = 0
         while start < len(run):
             if len(tokens) >= len(widths):
@@ -196,7 +188,7 @@ def _run_tokens(runs, widths):
                 return None
             end = start + width
             token = run[start:end]
-            if len(token) > 42 or len(token) - token.count(",") > 32 or not _NUMBER.fullmatch(token):
+            if _needs_groups(token) or not _NUMBER.fullmatch(token):
                 return None
             if end < len(run):
                 if run[end] not in ".,":
@@ -216,7 +208,7 @@ def _ledger_fits(defaults, tokens, *, layout=False):
         fits = len(tokens) <= 4096 and len(tokens) + sum(len(n) > 32 for n in tokens) <= 4096
     return (fits and type(defaults) is list and 0 < len(defaults) <= 60
             and all(type(v) is str and re.fullmatch(r"[0-9.]{1,32}", v) for v in defaults)
-            and all(len(n) <= 32 or (len(n) <= 42 and len(n) - n.count(",") <= 32) for n in tokens))
+            and not any(_needs_groups(n) for n in tokens))
 
 
 def _ledger_values(defaults, tokens, selected):
@@ -244,10 +236,10 @@ def _local_ledger(defaults, tokens):
 def _ledger_input(defaults, runs, *, layout=False):
     # Previous readers require tokens, so cannot mistake a run for one claim.
     if not _ledger_fits(defaults, runs, layout=layout):
-        if not _ledger_fits(defaults, []) or not any(len(n) > 42 for n in runs):
+        if not _ledger_fits(defaults, []) or not any(_needs_groups(n) for n in runs):
             return None
-        packed = _wire_runs([runs], 4096)
-        return {"defaults": defaults, "runs": packed[0]} if packed else None
+        if not _runs_fit([runs], 16_384 if layout else 4096):
+            return None
     key = "runs" if any("." in n or "," in n for n in runs) else "tokens"
     return {"defaults": defaults, key: runs}
 
@@ -255,7 +247,11 @@ def _ledger_input(defaults, runs, *, layout=False):
 def _layout_ledger(defaults, text, dense):
     runs = _numeric_runs(text)
     if runs and (ledger := _ledger_input(defaults, runs, layout=True)):
-        return ledger, None, dense or len(runs) > 4096
+        # A single series can expand past the ordinary layout frame. The
+        # existing dense reader independently charges every resulting token.
+        dense = dense or len(runs) > 4096 or (
+            "runs" in ledger and sum(1 + n.count(",") + n.count(".") for n in runs) > 4096)
+        return ledger, None, dense
     return None, _local_ledger(defaults, _ledger_tokens(text) if runs else []), dense
 
 
@@ -276,7 +272,7 @@ def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
     runs = _numeric_runs(text)
     ledger = _ledger_input(defaults, runs)
     if ledger and (len(defaults) + len(runs) > 60
-                   or any("," in n or len(n) > 42 or not n.isascii() for n in runs)):
+                   or any("," in n or _needs_groups(n) or not n.isascii() for n in runs)):
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", ledger)
         keys = {"selected", "widths"} if "runs" in ledger else {"selected"}
         if type(reply) is dict and set(reply) == keys:

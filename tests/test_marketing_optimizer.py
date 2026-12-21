@@ -592,8 +592,6 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         from support import marketing_catalog as catalog
         series = ",".join(["1,234.50,٦٧"] * 5)
         text = "Private " + series
-        pieces = ["1,", "234.", "50,", "٦٧,"] * 5
-        pieces[-1] = "٦٧"
         widths = [8, 2] * 5
         allowed = ["1234.50"]
         variant = {"headline": text, "cta": "Try"}
@@ -605,14 +603,14 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError("lost copy batch")):
                 self.assertEqual(self.mod.validate_copy_variant(variant, allowed), expected)
             probe.assert_called_once()
-            self.assertEqual(probe.call_args.args[-1]["claims"], [[pieces]])
+            self.assertEqual(probe.call_args.args[-1]["claims"], [[series]])
             self.assertNotIn("Private", str(probe.call_args))
             probe.return_value = {"selected": [0, 2], "widths": widths}
             with patch.object(catalog, "_ledger_tokens", side_effect=AssertionError("lost ledger batch")):
                 self.assertEqual(catalog._profile_ledger(text, allowed), [*allowed, "٦٧"])
                 layout, local, _ = catalog._layout_ledger(allowed, text, False)
                 self.assertIsNone(local)
-                self.assertEqual(layout, {"defaults": allowed, "runs": [pieces]})
+                self.assertEqual(layout, {"defaults": allowed, "runs": [series]})
                 self.assertEqual(catalog._ranked_values(layout, probe.return_value), [*allowed, "٦٧"])
             self.assertEqual(probe.call_args.args[-1], layout)
             for bad in (None, dict(reply, widths=[[1, 6, 2] * 5]), dict(reply, rejected=[[]])):
@@ -622,6 +620,57 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             self.assertEqual(self.mod.validate_copy_variant(variant, allowed * 4333), expected)
             self.assertEqual(catalog._profile_ledger("1," * 4096 + "2", allowed), ["1", "1234.50", "2"])
             probe.assert_not_called()
+
+    def test_medium_series_keeps_exact_rejections_and_validates_the_group_budget(self):
+        from support import marketing_catalog as catalog
+        series = ".".join(["١٢"] * 13)
+        self.assertEqual(len(series), 38)
+        widths = [5] * 6 + [2]
+        variant = {"headline": "Private " + series, "cta": "Try"}
+        ledger = ["١٢.١٢"]
+        expected = self.mod._local_copy_variant(variant, ledger)
+        self.assertEqual(expected["issues"], ["unverified_number:١٢"])
+        reply = {"issues": [0], "rejected": [[6]], "widths": [widths]}
+        with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+              patch.object(self.mod.NativeProbe, "request", return_value=reply) as send):
+            with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError):
+                self.assertEqual(self.mod.validate_copy_variant(variant, ledger), expected)
+            self.assertEqual(send.call_args.args[-1]["claims"], [[series]])
+            send.return_value = {"selected": [0, 7, 1], "widths": widths}
+            with patch.object(catalog, "_ledger_tokens", side_effect=AssertionError):
+                self.assertEqual(catalog._profile_ledger(series, ["8"]), ["8", "١٢", "١٢.١٢"])
+            send.reset_mock()
+            self.assertEqual(catalog._profile_ledger(series, ledger), ["١٢", "١٢.١٢"])
+            self.assertEqual(self.mod.validate_copy_variant(variant, ledger * 4340), expected)
+            for bad in ["9" * 33, "1," + "9" * 33, "9" * 30 + ",000"]:
+                row = dict(variant, headline=bad)
+                self.assertEqual(self.mod.validate_copy_variant(row, ledger),
+                                 self.mod._local_copy_variant(row, ledger))
+            send.assert_not_called()
+
+    def test_dense_profile_charges_expanded_series_and_declines_stale_widths(self):
+        from support import marketing_catalog as catalog
+        base = ["8"]
+        defaults = dict(catalog.ARCHETYPES["saas"]["defaults"], verified_numbers=base)
+        series = "7," * 4096 + "٣"
+        text = "Private\n|---| " + series + "\n```"
+        reply = dict(primary=0, intro=0, signals=[True, False, True, False],
+                     evidence=[False, False], selected=[1, 0, 4097], widths=[1] * 4097)
+        with tempfile.TemporaryDirectory() as tmp:
+            for response in (reply, None, dict(reply, widths=[1] * 4096), dict(reply, selected=[1, 0])):
+                with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                      patch.object(self.mod.NativeProbe, "request", return_value=response) as send,
+                      patch.object(catalog, "_ledger_tokens", wraps=catalog._ledger_tokens) as local):
+                    data = catalog._profile_evidence(Path(tmp), {}, text, text.lower(), defaults)
+                    self.assertEqual(data["verified_numbers"], ["7", "8", "٣"])
+                    self.assertTrue(data["signals"]["verifiable_numeric_table"])
+                    self.assertEqual(local.call_count, int(response is not reply))
+                    send.assert_called_once()
+                    packet = send.call_args.args[-1]
+                    self.assertEqual(packet["version"], 7)
+                    self.assertEqual(packet["ledger"], {"defaults": base, "runs": [series]})
+                    self.assertNotIn("Private", str(packet))
+        self.assertIsNone(catalog._ledger_input(base, ["7," * 16384 + "٣"], layout=True))
 
     def test_grouped_claims_match_scalar_with_legacy_probe(self):
         variants = [{"headline": "1,000.50 1000.5 1,000.50", "cta": "Go"}]

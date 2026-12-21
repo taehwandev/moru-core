@@ -11,26 +11,53 @@ fn segment(
     tokens: &mut Vec<Value>,
     widths: &mut Vec<usize>,
 ) -> Option<()> {
-    // The wire budget is separate from the expanded token budget. A long
-    // series spends one slot per digit group before any grouping decisions.
-    let parts: Vec<&str> = if let Some(raw) = run.as_str() {
+    // Keep the compact single-claim charge. Wider series pay per group
+    // as we read them, without a Python list or an intermediate split Vec.
+    if let Some(raw) = run.as_str() {
         let len = raw.chars().take(43).count();
-        if len == 0 || len > 42 {
+        if len == 0 {
             return None;
         }
-        *wire_remaining = wire_remaining.checked_sub(1 + usize::from(len > 32))?;
-        raw.split_inclusive([',', '.']).collect()
-    } else {
-        let groups = run.as_array()?;
-        if groups.len() < 2 {
-            return None;
+        let series = len > 42 || (len > 32 && raw.chars().filter(|&c| c != ',').count() > 32);
+        if !series {
+            *wire_remaining = wire_remaining.checked_sub(1 + usize::from(len > 32))?;
         }
-        *wire_remaining = wire_remaining.checked_sub(groups.len())?;
-        groups.iter().map(Value::as_str).collect::<Option<_>>()?
-    };
+        return segment_parts(
+            raw.split_inclusive([',', '.']).map(Some),
+            series.then_some(wire_remaining),
+            remaining,
+            tokens,
+            widths,
+        );
+    }
+    // Earlier bridges send one fragment per group with its separator attached.
+    let groups = run.as_array()?;
+    if groups.len() < 2 {
+        return None;
+    }
+    segment_parts(
+        groups.iter().map(Value::as_str),
+        Some(wire_remaining),
+        remaining,
+        tokens,
+        widths,
+    )
+}
+
+fn segment_parts<'a>(
+    parts: impl Iterator<Item = Option<&'a str>>,
+    mut group_budget: Option<&mut usize>,
+    remaining: &mut usize,
+    tokens: &mut Vec<Value>,
+    widths: &mut Vec<usize>,
+) -> Option<()> {
     let mut token = String::new();
     let mut separator = None;
     for part in parts {
+        if let Some(left) = group_budget.as_deref_mut() {
+            *left = left.checked_sub(1)?;
+        }
+        let part = part?;
         let suffix = part.chars().next_back().filter(|&c| matches!(c, ',' | '.'));
         let digits = &part[..part.len() - usize::from(suffix.is_some())];
         let width = digits.chars().take(33).count();
@@ -124,6 +151,44 @@ impl NumericRuns {
 mod tests {
     use super::super::probe;
     use serde_json::json;
+
+    #[test]
+    fn raw_series_and_legacy_groups_share_the_same_checked_stream() {
+        let raw = ["١٢"; 13].join(".");
+        let mut groups = vec!["١٢."; 12];
+        groups.push("١٢");
+        let op = "marketing-copy-claims";
+        let mut data = json!({"version":5,"verified":["١٢.١٢"],"claims":[[raw]],
+            "fields":[[38,3,-1,-1,-1,-1,-1,-1]]});
+        let expected = json!({"issues":[0],"rejected":[[6]],"widths":[[5,5,5,5,5,5,2]]});
+        assert_eq!(probe(op, &data).unwrap(), expected);
+        data["verified"] = json!(vec!["١٢.١٢"; 4340]);
+        assert!(probe(op, &data).is_none());
+        data["claims"] = json!([[groups]]);
+        assert!(probe(op, &data).is_none());
+        data["verified"] = json!(["١٢.١٢"]);
+        assert_eq!(probe(op, &data).unwrap(), expected);
+        for tail in ["", "²", "1..2", "1,", "123456789012345678901234567890123"] {
+            data["claims"] = json!([[format!("{raw}.{tail}")]]);
+            assert!(probe(op, &data).is_none());
+        }
+    }
+
+    #[test]
+    fn dense_numeric_table_counts_expanded_tokens_and_refuses_the_last_excess_group() {
+        let op = "marketing-profile-ledger";
+        let ledger = json!({"defaults":["8"],"runs":[format!("{}٣","7,".repeat(4096))]});
+        assert!(probe(op, &ledger).is_none());
+        let mut data = json!({"version":7,"prefixes":".|","url_masks":"",
+            "markers":[true,true,false,false,false,false,false,false,true,false,false],
+            "evidence":vec![false;12],"ledger":ledger});
+        let result = probe(op, &data).unwrap();
+        assert_eq!(result["selected"], json!([1, 0, 4097]));
+        assert_eq!(result["widths"], json!(vec![1; 4097]));
+        assert_eq!(result["signals"][0], true);
+        data["ledger"]["runs"] = json!([format!("{}٣", "7,".repeat(16384))]);
+        assert!(probe(op, &data).is_none());
+    }
 
     #[test]
     fn grouped_series_crosses_decimal_and_thousands_boundaries_in_both_consumers() {

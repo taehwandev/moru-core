@@ -27,7 +27,7 @@ from support.marketing_catalog import (  # noqa: E402
     _ledger_tokens,
     _numeric_runs,
     _run_tokens,
-    _wire_runs,
+    _runs_fit,
     build_demo_funnel_variants,
     build_utm_url,
     keyword_template_indices,
@@ -289,15 +289,14 @@ def _validate_copy_batch(variants, allowed_numbers):
     capacity = 4352 - 8 * max(0, len(fields) - 64)
     if count:
         slots = min(4096, capacity - len(allowed_numbers))
-        packed = _wire_runs(claims, slots) if count <= slots else None
-        if packed is None:
+        if count > slots or not _runs_fit(claims, slots):
             return [_local_copy_variant(v, allowed_numbers) for v in variants]
         # Only strings can equal normalized claims. Mask impossible matches
         # without dropping their slots or disclosing unrelated ledger text.
         ledger = [n if _is_bounded_number(n) else None for n in allowed_numbers]
         punctuated = any("." in n or "," in n for row in claims for n in row)
         version = 5 if punctuated else (4 if None in ledger else 3)
-        payload.update(version=version, claims=packed, verified=ledger)
+        payload.update(version=version, claims=claims, verified=ledger)
     reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
     keys = {"issues", "rejected"} if count else {"issues"}
     if payload["version"] == 5:
