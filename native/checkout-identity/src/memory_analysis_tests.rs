@@ -2,6 +2,48 @@ use super::*;
 use crate::memory_json::PROJECTION_BYTES;
 
 #[test]
+fn profiled_shortlist_ranks_raw_ids_and_charges_their_quoted_width() {
+    let id = "한\"😀";
+    let mut packet = fused_request(json!([
+        [id, 0, null, [0, 1]],
+        ["a", 0, null, [0, 1]],
+        [id, 0, null, [0, 1]],
+        ["b", 0, null, [0, 1]],
+        ["old", 1, "a", null]
+    ]));
+    packet["profiles"] = json!([
+        ["active", "analysis", "2099-01-01"],
+        ["retired", "all", "2099-01-01"]
+    ]);
+    packet["binding"] = json!({"question":0,"context":1});
+    for key in ["sparse", "packed", "binding_codes"] {
+        packet[key] = json!(true);
+    }
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-recall", p);
+    assert_eq!(run(&packet), Some(json!({"indices":[3,0,2]})));
+    packet["output"] = json!(true);
+    packet["widths"] = json!(true);
+    for row in packet["records"].as_array_mut().unwrap() {
+        row.as_array_mut().unwrap().extend(vec![Value::Null; 6]);
+    }
+    let expected = json!([{"id":"b"},{"id":id},{"id":id}]);
+    let rows = MemoryAnalysis::project_rows(expected.as_array().unwrap().iter()).unwrap();
+    let plans = MemoryAnalysis::plans(&rows).unwrap();
+    assert_eq!(run(&packet), Some(json!({"indices":[3,0,2],"plans":plans})));
+    for (path, bad) in [
+        ("/records/1/1", json!(false)),
+        ("/records/4/1", json!(2)),
+        ("/records/2/4", json!(1)),
+        ("/profiles/1/2", json!("2099-02-29")),
+        ("/profiles/0/1", json!("")),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+}
+
+#[test]
 fn packed_shortlist_retains_non_analysis_edges_and_original_output_widths() {
     let row = json!([
         "2",

@@ -120,29 +120,29 @@ impl MemoryAnalysis {
         } else if operation != "analysis-output" || !widths {
             return None;
         }
+        let profiles = match payload.get("profiles") {
+            Some(value) if listing => Some(MemoryRecall::profiles(value)?),
+            Some(_) => return None,
+            None => None,
+        };
         let mut result = Map::new();
         for (key, value) in payload.as_object()? {
-            if key != "records" && key != "packed" {
+            if !matches!(key.as_str(), "records" | "packed" | "profiles") {
                 result.insert(key.clone(), value.clone());
             }
         }
         let mut records = Vec::new();
+        let link = if profiles.is_some() { 2 } else { 4 };
+        let offset = if listing { link + 2 } else { 1 };
         for value in payload.get("records")?.as_array()? {
             let cells = value.as_array()?;
-            let offset = if listing { 6 } else { 1 };
             if cells.len() != offset + OUTPUT_FIELDS.len() * usize::from(widths) {
                 return None;
             }
-            let mut row = json!({"id":cells[0].as_str()?});
-            if listing {
-                for (key, cell) in ["status", "scope", "review_on"].iter().zip(&cells[1..4]) {
-                    row[*key] = Value::from(cell.as_str()?);
-                }
-                if !cells[4].is_null() {
-                    row["replaces"] = Value::from(cells[4].as_str()?);
-                }
-                if !cells[5].is_null() {
-                    let [question, context] = cells[5].as_array()?.as_slice() else {
+            let mut row = if listing {
+                let mut row = MemoryRecall::ranking_fields(&cells[..=link], profiles.as_deref())?;
+                if !cells[link + 1].is_null() {
+                    let [question, context] = cells[link + 1].as_array()?.as_slice() else {
                         return None;
                     };
                     if !Self::criterion(question, true) || !Self::criterion(context, true) {
@@ -150,10 +150,15 @@ impl MemoryAnalysis {
                     }
                     row["analysis"] = json!({"question":question,"context":context});
                 }
-            }
+                row
+            } else {
+                json!({"id":cells[0].as_str()?})
+            };
             if widths {
                 for (key, cell) in OUTPUT_FIELDS.into_iter().zip(&cells[offset..]) {
-                    if key == "id" || !cell.is_null() {
+                    // A profiled row can carry the original id. In that case
+                    // projection computes its quoted width after selection.
+                    if (key == "id" && profiles.is_none()) || !cell.is_null() {
                         let field = if key == "id" { "id_width" } else { key };
                         row[field] = Value::from(cell.as_u64().filter(|&n| n >= 2)?);
                     }

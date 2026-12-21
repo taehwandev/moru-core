@@ -17,6 +17,45 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_profiled_shortlist_keeps_raw_ids_for_rust_ranking_and_costs(self):
+        from support import native_memory_analysis as owner
+
+        binding = {"question":"Q", "context":"C"}
+        base = dict(scope="analysis", status="active", review_on="2099-01-01", body="one",
+                    source="src", analysis=dict(binding, question="q"))
+        rows = [dict(base, id=f"r{i:05d}") for i in reversed(range(17000))]
+        for index in (0, 1, 2, 3):
+            rows[index]["analysis"] = binding
+        rows[2].update(id='한"😀', body="different")
+        rows[3]["id"] = rows[2]["id"]
+        rows.append(dict(base, id="old", status="retired", replaces=rows[0]["id"]))
+        rows[-1].pop("analysis")
+        expected = [rows[1], rows[2], rows[3]]
+        costs = [memory._analysis_output_reference(row) for row in expected]
+        plans = [[size, list(item)[:-1]] for item, size in costs]
+        with patch.object(memory, "scan_records", return_value=(rows,0)), \
+             patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
+             patch.object(owner.NativeProbe, "request") as probe:
+            for output in (False, True):
+                probe.return_value = {"indices":[1,2,3], **({"plans":plans} if output else {})}
+                selected, projected = memory._analysis_read(Path("."), "analysis", binding, output=output)
+                self.assertEqual(list(map(id, expected)), list(map(id, selected)))
+                self.assertEqual([dict(item=k, size=v) for k,v in costs] if output else None, projected)
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                self.assertEqual(2, len(packet["profiles"]))
+                sent = packet["records"]
+                self.assertEqual([r["id"] for r in rows], [r[0] for r in sent])
+                self.assertEqual(["old", 1, rows[0]["id"], None], sent[-1][:4])
+                self.assertNotEqual(sent[0][3], sent[4][3])
+                probe.reset_mock()
+            self.assertEqual([None, None, 11, 5, None, None], sent[2][4:])
+            probe.return_value = {"indices":[4]}
+            self.assertEqual((expected, None), memory._analysis_read(Path("."), "analysis", binding, output=True))
+            probe.assert_called_once()
+
     def test_large_output_layouts_keep_duplicate_id_widths_and_fit_reply_limit(self):
         from support import native_memory_analysis as owner
 

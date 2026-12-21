@@ -10,7 +10,7 @@ from datetime import date
 from types import FunctionType
 
 from support.native_memory import (NativeMemory, _MEMORY_PACKET_BYTES, _encode_ordered_ids, _oversized_ranking,
-                                   _ranking_rows, store_items as _store_items)
+                                   _ranking_rows, _share_profiles, store_items as _store_items)
 from support.native_probe_transport import NativeProbe
 
 
@@ -239,55 +239,54 @@ def _compact_projection(packet):
                 [len(encode_basestring(row[key])) if key in row else None for key in _OUTPUT_FIELDS]
                 for row in rows])
         return
-    if not packet.get("output"):
-        _encode_ordered_ids(rows)
-        if len(json.dumps(header)) > _MEMORY_PACKET_BYTES:
-            _compact_bindings(packet)
-            _pack_analysis_rows(packet)
+    if packet.get("output"):
+        fields = _OUTPUT_FIELDS[1:]
+        if any(type(row[k]) is not str for row in rows for k in fields if k in row):
+            return
+        for row in rows:
+            for key in fields:
+                if key in row:
+                    row[key] = len(encode_basestring(row[key]))
+        packet["widths"] = True
+        if len(json.dumps({**header, "widths": True})) <= _MEMORY_PACKET_BYTES:
+            return
+    _compact_bindings(packet)
+    if _pack_analysis_rows(packet, coded=False):
         return
-    fields = _OUTPUT_FIELDS[1:]
-    if any(type(row[k]) is not str for row in rows for k in fields if k in row):
-        return
-    for row in rows:
-        for key in fields:
-            if key in row:
-                row[key] = len(encode_basestring(row[key]))
-    packet["widths"] = True
-    header["widths"] = True
-    if len(json.dumps(header)) > _MEMORY_PACKET_BYTES:
-        widths = [len(encode_basestring(row["id"])) if type(row.get("id")) is str else None
-                  for row in rows]
-        if _encode_ordered_ids(rows):
-            for row, width in zip(rows, widths):
-                if width is not None:
-                    row["id_width"] = width
-        if "binding" in packet and len(json.dumps(header)) > _MEMORY_PACKET_BYTES:
-            _compact_bindings(packet)
-        _pack_analysis_rows(packet)
+    # Only the last resort needs order-preserving codes and explicit id costs.
+    ids = [row.get("id") for row in rows] if packet.get("widths") else ()
+    if _encode_ordered_ids(rows):
+        for row, value in zip(rows, ids):
+            if value is not None:
+                row["id_width"] = len(encode_basestring(value))
+        _pack_analysis_rows(packet, coded=True)
 
 
-def _pack_analysis_rows(packet):
+def _pack_analysis_rows(packet, *, coded):
     """Retain every position and replacement, even for rows without analysis."""
     if len(json.dumps({"unicode": unicodedata.unidata_version, **packet})) <= _MEMORY_PACKET_BYTES:
-        return
-    if not packet.get("binding_codes"):
-        return
+        return True
     packed = []
     for row in packet["records"]:
         if any(type(row.get(key)) is not str for key in ("id", "status", "scope", "review_on")):
-            return
+            return False
         cells = [row["id"], row["status"], row["scope"], row["review_on"], row.get("replaces")]
         binding = row.get("analysis")
         if "analysis" in row and type(binding) is not dict:
-            return
+            return False
         cells.append(None if binding is None else [binding.get("question"), binding.get("context")])
         if packet.get("widths"):
-            if "id_width" not in row:
-                return
-            cells.append(row["id_width"])
+            cells.append(row.get("id_width"))
             cells.extend(row.get(key) for key in _OUTPUT_FIELDS[1:])
         packed.append(cells)
+    candidate = {"unicode": unicodedata.unidata_version, **packet, "packed": True, "records": packed}
+    if not coded or len(json.dumps(candidate)) > _MEMORY_PACKET_BYTES:
+        candidate["profiles"] = _share_profiles(packed)
+        if len(json.dumps(candidate)) > _MEMORY_PACKET_BYTES:
+            return False
+        packet["profiles"] = candidate["profiles"]
     packet.update(packed=True, records=packed)
+    return True
 
 
 def _restore_plans(plans, records):

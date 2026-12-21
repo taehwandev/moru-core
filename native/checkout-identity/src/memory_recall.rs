@@ -49,29 +49,36 @@ impl MemoryRecall {
             if cells.len() != link + 1 + usize::from(search) {
                 return None;
             }
-            let mut fields = serde_json::Map::new();
-            fields.insert("id".into(), Value::from(cells[0].as_str()?));
-            let profile = match &profiles {
-                Some(table) => *table.get(usize::try_from(cells[1].as_u64()?).ok()?)?,
-                None => &cells[1..4],
-            };
-            for (key, value) in ["status", "scope", "review_on"].into_iter().zip(profile) {
-                fields.insert(key.into(), Value::from(value.as_str()?));
-            }
-            if !cells[link].is_null() {
-                fields.insert("replaces".into(), Value::from(cells[link].as_str()?));
-            }
+            let mut fields = Self::ranking_fields(&cells[..=link], profiles.as_deref())?;
             if search {
-                fields.insert("slot".into(), Value::from(cells[link + 1].as_u64()?));
+                fields["slot"] = Value::from(cells[link + 1].as_u64()?);
             }
-            *row = Value::Object(fields);
+            *row = fields;
         }
         Some(Cow::Owned(result))
     }
 
+    pub(super) fn ranking_fields(cells: &[Value], profiles: Option<&[&[Value]]>) -> Option<Value> {
+        let (id, tail) = cells.split_first()?;
+        let (link, profile) = tail.split_last()?;
+        let profile = match (profiles, profile) {
+            (Some(table), [slot]) => *table.get(usize::try_from(slot.as_u64()?).ok()?)?,
+            (None, [_, _, _]) => profile,
+            _ => return None,
+        };
+        let mut row = json!({"id":id.as_str()?});
+        for (key, value) in ["status", "scope", "review_on"].into_iter().zip(profile) {
+            row[key] = Value::from(value.as_str()?);
+        }
+        if !link.is_null() {
+            row["replaces"] = Value::from(link.as_str()?);
+        }
+        Some(row)
+    }
+
     // Check even unused entries and bound expansion before copying a profile
     // to many positions. Eligibility still runs against the original rows.
-    fn profiles(value: &Value) -> Option<Vec<&[Value]>> {
+    pub(super) fn profiles(value: &Value) -> Option<Vec<&[Value]>> {
         let mut profiles = Vec::new();
         for entry in value.as_array()? {
             let cells = entry.as_array()?.as_slice();
