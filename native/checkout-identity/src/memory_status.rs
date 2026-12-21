@@ -9,7 +9,10 @@ pub(crate) struct MemoryStatus;
 impl MemoryStatus {
     pub(crate) fn evaluate(payload: &Value) -> Option<Value> {
         let sizes = payload.get("sizes");
-        if payload.as_object()?.len() != 6 + usize::from(sizes.is_some())
+        let unchanged_only = payload.get("unchanged_only");
+        if payload.as_object()?.len()
+            != 6 + usize::from(sizes.is_some()) + usize::from(unchanged_only.is_some())
+            || unchanged_only.is_some_and(|v| sizes.is_none() || v.as_bool() != Some(true))
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
             || payload.get("stdin_eof")?.as_bool()? != true
             || payload.get("encoding")?.as_str()? != "utf-8"
@@ -69,10 +72,10 @@ impl MemoryStatus {
         let result = match groups {
             Some(rows) => Value::Array(
                 rows.into_iter()
-                    .map(|row| Self::aggregate(row, cache, &added))
+                    .map(|row| Self::aggregate(row, cache, &added, unchanged_only.is_some()))
                     .collect::<Option<_>>()?,
             ),
-            None => Self::aggregate(files, cache, &added)?,
+            None => Self::aggregate(files, cache, &added, false)?,
         };
         Some(json!({"blobs":added,"result":result}))
     }
@@ -99,6 +102,7 @@ impl MemoryStatus {
         files: &[Value],
         cache: &Map<String, Value>,
         added: &Map<String, Value>,
+        unchanged_only: bool,
     ) -> Option<Value> {
         let mut unavailable = false;
         let mut changed = false;
@@ -106,13 +110,18 @@ impl MemoryStatus {
         for file in files {
             let path = file["path"].as_str()?;
             let blob = cache.get(path).or_else(|| added.get(path))?.as_str()?;
-            if blob.is_empty() {
-                unavailable = true;
-                unverified.push(path);
-            } else if blob != file["blob"].as_str()? {
-                changed = true;
+            if blob.is_empty() || blob != file["blob"].as_str()? {
+                // Analysis needs every hash in the cache but no warning payload.
+                if unchanged_only {
+                    return Some(Value::Bool(false));
+                }
+                unavailable |= blob.is_empty();
+                changed |= !blob.is_empty();
                 unverified.push(path);
             }
+        }
+        if unchanged_only {
+            return Some(Value::Bool(true));
         }
         let status = if changed {
             "changed"
@@ -146,12 +155,31 @@ mod tests {
         let rows = files.as_array().unwrap();
         let cache = json!({"a":""});
         let cache = cache.as_object().unwrap();
-        assert!(MemoryStatus::aggregate(rows, cache, &Map::new()).is_none());
+        assert!(MemoryStatus::aggregate(rows, cache, &Map::new(), false).is_none());
         let added = json!({"b":"new"});
-        let result = MemoryStatus::aggregate(rows, cache, added.as_object().unwrap()).unwrap();
+        let result =
+            MemoryStatus::aggregate(rows, cache, added.as_object().unwrap(), false).unwrap();
         assert_eq!(result["source_status"], "changed");
         assert_eq!(result["unverified_sources"], json!(["a", "b", "a"]));
         assert!(!cache.contains_key("b"));
+    }
+
+    #[test]
+    fn analysis_batches_return_only_freshness_for_each_source_group() {
+        let files = json!([{"path":"a","blob":"now"},{"path":"a","blob":"old"},
+            {"path":"b","blob":"expected"},{"path":"a","blob":"now"}]);
+        let mut request = payload(files, json!({"a":"now","b":""}));
+        request["unchanged_only"] = json!(true);
+        assert!(MemoryStatus::evaluate(&request).is_none());
+        request["sizes"] = json!([1, 1, 2]);
+        assert_eq!(
+            MemoryStatus::evaluate(&request),
+            Some(json!({"blobs":{}, "result":[true,false,false]}))
+        );
+        for bad in [json!(false), json!(1), Value::Null] {
+            request["unchanged_only"] = bad;
+            assert!(MemoryStatus::evaluate(&request).is_none());
+        }
     }
 
     #[test]
