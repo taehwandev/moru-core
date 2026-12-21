@@ -44,19 +44,32 @@ enum Selection {
 fn markdown_scores(deferred: &Value, bases: &[Value]) -> Option<Vec<(String, i64)>> {
     let mut texts = Vec::new();
     let mut metadata = Vec::new();
-    for row in deferred.get("fields")?.as_array()? {
-        let Some(doc) = row.get(1)?.as_object() else {
-            continue;
+    let documents = deferred.get("document_pool");
+    let rows = match documents {
+        Some(pool) if deferred.get("field_pool").is_some() && !pool.as_array()?.is_empty() => pool,
+        Some(_) => return None,
+        None => deferred.get("fields")?,
+    };
+    for row in rows.as_array()? {
+        let (doc, boost) = if documents.is_some() {
+            // A shared source has one unboosted score, independent of its
+            // positions in the ranking and of the pre-folded field table.
+            (row.as_object()?, 0)
+        } else {
+            let Some(doc) = row.get(1)?.as_object() else {
+                continue;
+            };
+            if deferred.get("field_pool").is_some() {
+                return None;
+            }
+            let index = usize::try_from(row.get(0)?.as_u64()?).ok()?;
+            (doc, bases.get(index)?.as_i64()?)
         };
-        if doc.len() != 2 || deferred.get("field_pool").is_some() {
+        if doc.len() != 2 {
             return None;
         }
-        let index = usize::try_from(row.get(0)?.as_u64()?).ok()?;
         texts.push(doc.get("markdown")?);
-        metadata.push((
-            doc.get("description")?.as_str()?,
-            bases.get(index)?.as_i64()?,
-        ));
+        metadata.push((doc.get("description")?.as_str()?, boost));
     }
     if texts.is_empty() {
         return Some(Vec::new());
@@ -78,10 +91,11 @@ pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
         return select_scored(payload).map(Selection::Ranked);
     };
     let bases = payload.get_mut("ordered_scores")?.as_array_mut()?;
-    let mut documents = markdown_scores(&deferred, bases)?.into_iter();
+    let documents = markdown_scores(&deferred, bases)?;
+    let pooled = deferred.get("document_pool").is_some();
+    let mut used = 0;
     let scorer = OfflineScore::prepare(&deferred)?;
     let mut scores = Vec::new();
-    let mut titles = Vec::new();
     let mut previous = None;
     for row in deferred.get("fields")?.as_array()? {
         let [slot, fields] = row.as_array()?.as_slice() else {
@@ -93,10 +107,25 @@ pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
         }
         previous = Some(index);
         let base = bases.get_mut(index)?;
-        let score = if fields.is_object() {
-            let (title, score) = documents.next()?;
-            titles.push(title);
-            score
+        let score = if let Some(doc) = fields.as_object() {
+            let slot = if pooled {
+                let slot = usize::try_from(doc.get("document")?.as_u64()?).ok()?;
+                if slot > used || doc.len() != 1 {
+                    return None;
+                }
+                slot
+            } else {
+                used
+            };
+            let score = documents.get(slot)?.1;
+            if slot == used {
+                used += 1;
+            }
+            if pooled {
+                base.as_i64()?.checked_add(score)?
+            } else {
+                score
+            }
         } else {
             let fields = fields.as_array()?;
             if deferred.get("field_pool").is_none() && !fields.iter().all(Value::is_string) {
@@ -107,13 +136,13 @@ pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
         *base = Value::from(score);
         scores.push(score);
     }
-    if scores.is_empty() {
+    if scores.is_empty() || used != documents.len() {
         return None;
     }
     Some(Selection::Mixed {
         ranked: select_scored(payload)?,
         scores,
-        titles,
+        titles: documents.into_iter().map(|(title, _)| title).collect(),
     })
 }
 
@@ -199,6 +228,37 @@ mod tests {
     fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
         let reply = super::select(payload)?;
         serde_json::from_value(json!(reply)).ok()
+    }
+
+    #[test]
+    fn pooled_markdown_reuses_scores_but_keeps_row_boosts_and_unique_titles() {
+        let input = json!({
+            "ordered_scores":[-1,2,3,2], "facet_slots":[], "limit":4,
+            "deferred":{"raw":[["ος","😀","x"],2], "expanded":[["i̇"],1],
+                "field_pool":["","ος","i̇","한😀"],
+                "document_pool":[
+                    {"markdown":"# X\n한😀","description":""},
+                    {"markdown":{"segments":["# X","한😀"]},"description":"X"}
+                ],
+                "fields":[[0,[0,1,2,3]], [1,{"document":0}], [2,{"document":0}], [3,{"document":1}]]}
+        });
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap()),
+            json!({
+                "ranked":[[3,[]],[2,[]],[1,[]],[0,[]]], "scores":[9,10,11,18], "titles":["X","X"]
+            })
+        );
+        for bad in [json!(1), json!(2), json!(-1), json!(false)] {
+            let mut invalid = input.clone();
+            invalid["deferred"]["fields"][1][1]["document"] = bad;
+            assert!(super::select(invalid).is_none());
+        }
+        let mut unused = input.clone();
+        unused["deferred"]["fields"][3][1]["document"] = json!(0);
+        assert!(super::select(unused).is_none());
+        let mut overflow = input;
+        overflow["ordered_scores"][2] = json!(i64::MAX);
+        assert!(super::select(overflow).is_none());
     }
 
     #[test]

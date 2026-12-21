@@ -476,6 +476,40 @@ class WorkflowOfflineFileTests(unittest.TestCase):
             self.assertEqual(payload["deferred"]["fields"], [(0, ["", "x", "", ""])])
             self.assertEqual(payload["ordered_scores"], [1, 1, 7, 1])
 
+    def test_mixed_unicode_documents_keep_distinct_boosts_and_atomic_titles(self):
+        import workflow_search as search
+
+        body = "한😀" * 950
+        fields = ("", "ΟΣ", "İ", body)
+        document = "# X\n" + body
+        other = "# Other\n" + body
+        valid = {"scores": [9, 10, 11, 18] + [9] * 79, "titles": ["X", "Other"],
+                 "ranked": [[3, []], [2, []], [1, []], [0, []]]}
+        for reply in (valid, None, {**valid, "titles": ["partial"]},
+                      {**valid, "titles": ["bad", "bad"], "scores": [False] + [99] * 82}):
+            rows = [({"path": f"{i:03}.md", "score": -1, "title": "ΟΣ"}, fields) for i in range(80)]
+            inputs = [(2, "", document), (3, "", document), (8, "X", other)]
+            rows[1:1] = [({"path": f"000{n}.md", "score": boost, "title": "", "description": desc}, source)
+                         for n, (boost, desc, source) in enumerate(inputs)]
+            with self.subTest(reply=reply), patch.object(search, "_legacy_search_rows", return_value=rows), \
+                    patch.object(search.NativeProbe, "available", return_value=True), \
+                    patch.object(search.NativeProbe, "request", return_value={"selected": reply}) as probe, \
+                    patch.object(search, "_offline_field_score", wraps=search._offline_field_score) as fallback:
+                result = search._legacy_search_docs(Path("."), ["ος", "😀", "x"], ["i̇"], [], {}, 4)
+            self.assertEqual([(r["title"], r["score"]) for r in result],
+                             [("Other", 18), ("X", 11), ("X", 10), ("ΟΣ", 9)])
+            self.assertEqual(fallback.call_count, 0 if reply is valid else len(rows))
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            query = payload["deferred"]
+            self.assertEqual(query["field_pool"], ["", "ος", "i̇", body])
+            self.assertEqual(query["document_pool"], [
+                {"markdown": document, "description": ""}, {"markdown": other, "description": "X"},
+            ])
+            self.assertEqual(query["fields"][1:4], [(1, {"document": 0}), (2, {"document": 0}),
+                                                    (3, {"document": 1})])
+
     def test_escaped_unicode_fields_share_one_pool_in_scoring_and_deferred_ranking(self):
         import workflow_search as search
 

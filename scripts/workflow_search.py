@@ -313,6 +313,7 @@ def _offline_rank_payload(scored, facets, limit):
 def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expanded_terms):
     payload = _offline_rank_payload(scored, facets, limit)
     documents = [i for i, fields in deferred.items() if isinstance(fields, (str, dict))]
+    title_slots = None
     if deferred:
         if "ordered_scores" not in payload:
             return None
@@ -326,8 +327,7 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
                 for i, fields in deferred.items()
             ],
         }
-        if not documents:
-            _pool_large_fields(payload)
+        title_slots = _pool_large_fields(payload)
     response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
     selected = response.get("selected") if response is not None else None
     scores, titles = [], []
@@ -336,9 +336,12 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
         if type(selected) is not dict or set(selected) != keys:
             return None
         titles = selected.get("titles", [])
-        if (type(titles) is not list or len(titles) != len(documents)
+        title_count = len(payload["deferred"].get("document_pool", documents))
+        if (type(titles) is not list or len(titles) != title_count
                 or not all(type(title) is str for title in titles)):
             return None
+        if title_slots is not None:
+            titles = [titles[i] for i in title_slots]
         scores = selected["scores"]
         if (type(scores) is not list or len(scores) != len(deferred)
                 or not all(type(value) is int for value in scores)):
@@ -607,13 +610,29 @@ def _pool_large_fields(payload):
     if len(json.dumps(payload)) <= 1024 * 1024:
         return
     pool = {}
+    document_ids, documents, title_slots = {}, [], []
     indexed = []
     for base, fields in query[key]:
+        if isinstance(fields, dict):
+            # Markdown needs original case and structure. Share only exact
+            # source/description pairs; rank boosts stay on their input rows.
+            source = fields["markdown"]
+            identity = (source if isinstance(source, str) else tuple(source["segments"]),
+                        fields["description"])
+            slot = document_ids.setdefault(identity, len(documents))
+            if slot == len(documents):
+                documents.append(fields)
+            title_slots.append(slot)
+            indexed.append((base, {"document": slot}))
+            continue
         if key == "rows":
             fields = (item["raw"].lower() for item in fields)
         indexed.append((base, [pool.setdefault(field, len(pool)) for field in fields]))
     query[key] = indexed
     query["field_pool"] = list(pool)
+    if documents:
+        query["document_pool"] = documents
+        return title_slots
 
 
 def _score_offline_batch(batch, raw_terms, expanded_terms, native):
