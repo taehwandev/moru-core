@@ -58,40 +58,76 @@ impl Styles {
         }
         Some(indices)
     }
-    fn observe(&mut self, indices: &[usize], sample: &str) {
-        let sample = sample.replace('\n', " ");
+    fn observe(&mut self, indices: &[usize], sample: &str, weight: usize) {
+        let mut chars = sample.chars();
+        let prefix = chars
+            .by_ref()
+            .take(80)
+            .collect::<String>()
+            .replace('\n', " ");
+        let longer = chars.next().is_some();
         for &index in indices {
             let group = &mut self.groups[index];
-            group.count += 1;
-            // Compare the full sample to stored prefixes, even for duplicate overrides.
-            if !sample.is_empty() && group.samples.len() < 5 && !group.samples.contains(&sample) {
-                group.samples.push(sample.chars().take(80).collect());
+            group.count += weight;
+            // Python compares the original sample to stored prefixes. A long
+            // sample can never equal one, even for duplicate style overrides.
+            if !prefix.is_empty()
+                && group.samples.len() < 5
+                && (longer || !group.samples.contains(&prefix))
+            {
+                let copies = if longer {
+                    weight.min(5 - group.samples.len())
+                } else {
+                    1
+                };
+                group.samples.extend((0..copies).map(|_| prefix.clone()));
             }
         }
     }
     fn repeated(&mut self, input: &Value, templates: &[Value]) -> Option<()> {
         let order = input["order"].as_array()?;
         let samples = input["samples"].as_array()?;
-        if order.len() > 32000 || order.len() != samples.len() || templates.len() >= order.len() {
+        let weights = match input.get("weights") {
+            Some(values) if values.as_array()?.len() == order.len() => Some(values.as_array()?),
+            Some(_) => return None,
+            None => None,
+        };
+        if order.len() > 32000 || order.len() != samples.len() || templates.len() > order.len() {
             return None;
         }
+        let mut observations = 0usize;
         let mut cache: Vec<(Vec<usize>, usize)> = Vec::new();
-        for (slot, sample) in order.iter().zip(samples) {
+        for (position, (slot, sample)) in order.iter().zip(samples).enumerate() {
+            let weight = match weights {
+                Some(values) => {
+                    let Value::Number(Number::Integer(n)) = &values[position] else {
+                        return None;
+                    };
+                    n.parse::<usize>().ok()?
+                }
+                None => 1,
+            };
+            observations = observations.checked_add(weight)?;
+            if weight == 0 || observations > 32000 {
+                return None;
+            }
             let Value::Number(Number::Integer(slot)) = slot else {
                 return None;
             };
             let index = slot.parse::<usize>().ok()?;
-            if index == cache.len() {
+            let fresh = index == cache.len();
+            if fresh {
                 let before = self.remaining;
                 let indices = self.definitions(templates.get(index)?)?;
                 cache.push((indices, before - self.remaining));
-            } else {
-                // Keep the original expanded projection limit even on cache hits.
-                self.remaining = self.remaining.checked_sub(cache.get(index)?.1)?;
             }
-            self.observe(&cache[index].0, sample.as_str()?);
+            // The first definition was charged once by intern.
+            let (indices, cost) = cache.get(index)?;
+            let additional = weight - usize::from(fresh);
+            self.remaining = self.remaining.checked_sub(cost.checked_mul(additional)?)?;
+            self.observe(indices, sample.as_str()?, weight);
         }
-        (cache.len() == templates.len()).then_some(())
+        (cache.len() == templates.len() && templates.len() < observations).then_some(())
     }
     fn node(&mut self, node: &Value) -> Option<()> {
         node.as_object()?;
@@ -102,7 +138,7 @@ impl Styles {
                 .or_else(|| node.get("name"))
                 .map(PythonJson::string)
                 .unwrap_or_default();
-            self.observe(&indices, &sample);
+            self.observe(&indices, &sample, 1);
         }
         Some(())
     }
@@ -120,7 +156,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let blocked = input.get("blockedNodes");
     let run_nodes = if let Some(templates) = input.get("styleTemplates") {
         let runs = input.get("runNodes");
-        if input.as_object()?.len() != 3 + usize::from(runs.is_some()) {
+        if input.as_object()?.len()
+            != 3 + usize::from(runs.is_some()) + usize::from(input.get("weights").is_some())
+        {
             return None;
         }
         styles.repeated(&input, templates.as_array()?)?;
@@ -191,6 +229,43 @@ fn repeated_definitions_preserve_first_seen_groups_and_duplicate_prefixes() {
         packet["order"] = order;
         assert!(summarize(&packet.to_string()).is_none());
     }
+}
+
+#[test]
+fn weighted_samples_match_duplicate_and_short_prefix_behavior_with_bounded_expansion() {
+    use serde_json::json;
+    let long = "🙂".repeat(81);
+    let prefix = "🙂".repeat(80);
+    let mut first = json!({"style":{"fontSize":14},"styleOverrideTable":{"1":{}}});
+    let mut packet = json!({"styleTemplates":[first],"order":[0,0,0],
+        "samples":[long,prefix,"a\nb"],"weights":[2,1,4]});
+    first["type"] = json!("TEXT");
+    let mut plain = Vec::new();
+    for (sample, weight) in [(long, 2), (prefix, 1), ("a\nb".to_owned(), 4)] {
+        first["characters"] = json!(sample);
+        plain.extend(vec![first.clone(); weight]);
+    }
+    let result = summarize(&packet.to_string()).unwrap();
+    assert_eq!(result, summarize(&json!(plain).to_string()).unwrap());
+    for weights in [
+        json!([]),
+        json!([2, true, 1]),
+        json!([1, 0, 3]),
+        json!([1, 1, 31999]),
+        json!([1, -1, 1]),
+    ] {
+        packet["weights"] = weights;
+        assert!(summarize(&packet.to_string()).is_none());
+    }
+    let mut single = json!({"styleTemplates":[{"style":{"fontSize":20}}],"order":[0],"samples":["short"],"weights":[16000]});
+    assert!(summarize(&single.to_string()).is_some());
+    single["styleTemplates"][0]["style"]["fontFamily"] = json!("x".repeat(500));
+    assert!(summarize(&single.to_string()).is_none());
+    single["styleTemplates"][0] = json!({});
+    single["weights"] = json!([32000]);
+    assert!(summarize(&single.to_string()).is_some());
+    single["weights"] = json!([32001]);
+    assert!(summarize(&single.to_string()).is_none());
 }
 
 #[test]

@@ -732,12 +732,26 @@ def _style_text(value):
     if paired:
         packet["runNodes"] = runs
     text = _summary_text(packet)
-    if text is not None or not runs:
+    if text is None and runs:
+        batch = _run_templates(runs)
+        if batch is not None:
+            packet["runNodes"] = batch
+            text = _summary_text(packet)
+    if text is not None:
         return text
-    batch = _run_templates(runs)
-    if batch is None:
+    # Only coalesce adjacent identical observations. Standalone run labels
+    # and override ranges still belong to their original nodes.
+    slots, values, weights = [], [], []
+    for slot, sample in zip(shared[1], samples):
+        if slots and slots[-1] == slot and values[-1] == sample:
+            weights[-1] += 1
+        else:
+            slots.append(slot)
+            values.append(sample)
+            weights.append(1)
+    if len(slots) == len(samples):
         return None
-    packet["runNodes"] = batch
+    packet.update(order=slots, samples=values, weights=weights)
     return _summary_text(packet)
 
 

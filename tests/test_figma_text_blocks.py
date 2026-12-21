@@ -14,6 +14,50 @@ from figma_summary import _summary_text_rows
 
 
 class RepeatedTextTests(unittest.TestCase):
+    def test_weighted_samples_keep_duplicate_prefixes_counts_and_sparse_run_identity(self):
+        long = "🙂" * 81
+        first = dict(type="TEXT", style={"fontSize": 14}, styleOverrideTable={"1": {}})
+        short = dict(type="TEXT", style={"fontSize": 14}, characters="a\nb")
+        other = dict(type="TEXT", style={"fontSize": 21}, characters="other" * 32)
+        nodes = [dict(first, characters=long, id="2-3", characterStyleOverrides=[1]),
+                 dict(first, characters=long), dict(first, characters=long[:80])]
+        nodes += [short] * 7997 + [other] * 8000
+        styles = color._summarize_text_styles_reference(nodes)
+        runs = layout._summarize_text_runs_reference(nodes)
+        self.assertEqual([(r["fontSize"], r["count"]) for r in styles], [(14, 8003), (21, 8000)])
+        # Separate the transport limit from the expanded style budget.
+        self.assertGreater(sum(len(n["characters"]) for n in nodes), 1024 * 1024)
+        self.assertLess(sum(r["count"] * len(json.dumps({k: v for k, v in r.items()
+                                                        if k not in ("count", "samples")}))
+                            for r in styles), 8 * 1024 * 1024)
+        self.assertEqual(styles[0]["samples"], [long[:80]] * 4 + ["a b"])
+        self.assertEqual(runs[0]["nodeId"], "2:3")
+
+        def reply(command, **kwargs):
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertEqual(packet["weights"], [2, 1, 7997, 8000])
+            self.assertEqual(packet["samples"], [long, long[:80], "a\nb", other["characters"]])
+            self.assertEqual(packet["order"], [0, 0, 1, 2])
+            result = {"rows_json": json.dumps(styles)}
+            if "runNodes" in packet:
+                self.assertEqual(packet["runNodes"], nodes[:1])
+                result["runs_json"] = json.dumps(runs)
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            with patch.object(color, "_summarize_text_styles_reference", side_effect=AssertionError("fallback")), \
+                 patch.object(layout, "_summarize_text_runs_reference", side_effect=AssertionError("fallback")):
+                self.assertEqual(_summary_text_rows(nodes), (styles, runs))
+                run.assert_called_once()
+                self.assertEqual(color.ColorAnalysis.summarize_text_styles(nodes), styles)
+                self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 0, b'{"schema_version":1,"result":{"rows_json":"[0]"}}', b"")
+            self.assertEqual(color.ColorAnalysis.summarize_text_styles(nodes), styles)
+            self.assertEqual(run.call_count, 3)
+
     def test_cross_node_blocks_share_boundaries_without_sharing_fonts_or_text(self):
         ids = [0] * 126 + [1] * 4 + [0] * 126 + [2]
         nodes = [dict(type="TEXT", id=f"2-{i}", characters="x" * 126 + "한🙂글!" + "y" * 126 + str(i % 10),
