@@ -64,6 +64,48 @@ fn original_fields_preserve_dictionary_order_and_duplicate_key_position() {
 }
 
 #[test]
+fn indexed_checklist_preserves_repetitions_and_validates_all_definitions() {
+    let mut data = input("hover and mouse");
+    let definitions = json!([null,
+        {"id":"Loads Clean","claim":{"z":1,"a":false},"evidence":{"text":0,"code":1}},
+        {"id":"input-reaches-controls","claim":"pitch"}]);
+    let mut order = vec![0; 2500];
+    order.extend([1; 10]);
+    order.push(2);
+    data["kind"] = json!("checklist-indexed");
+    data["answer"] = json!(definitions.to_string());
+    data["order"] = json!(order);
+    let plan = probe(&data).unwrap();
+    assert_eq!(plan["generic"], json!([1]));
+    assert_eq!(plan["flags"], json!([true, false]));
+    let items = plan["derived"].as_array().unwrap();
+    assert_eq!(items.len(), 10);
+    assert!(items
+        .iter()
+        .all(|row| row["claim"] == "{'z': 1, 'a': False}"
+            && row["evidence"] == json!(["text", "code"])));
+    for bad in [
+        json!([]),
+        json!([0, 1]),
+        json!([1, 0, 2]),
+        json!([0, 1, 2, 3]),
+        json!([0, 1, 2, false]),
+        json!(vec![0; 4097]),
+    ] {
+        data["order"] = bad;
+        assert!(probe(&data).is_none());
+    }
+    data["order"] = json!(order);
+    let mut malformed = definitions;
+    malformed[2]["evidence"] = json!([{}]);
+    data["answer"] = json!(malformed.to_string());
+    assert!(probe(&data).is_none());
+    data["answer"] = json!(json!([{"id":"a","claim":"x","phase":"p".repeat(41000)}]).to_string());
+    data["order"] = json!([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(probe(&data).is_none());
+}
+
+#[test]
 fn dense_checklist_counts_valid_rows_but_validates_the_tail() {
     let mut data = input("hover");
     let mut rows = vec![Value::Null; 1500];

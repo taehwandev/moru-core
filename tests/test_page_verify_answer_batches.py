@@ -8,6 +8,54 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_long_checklist_keeps_ordered_claims_repeated_items_and_late_failures(self):
+        import verify_checklist
+        first = {"id": "Loads Clean", "claim": {"z": 1, "a": False}, "evidence": {"text": 0, "code": 1}}
+        second = dict(first, claim={"a": False, "z": 1}, evidence={"code": 1, "text": 0})
+        raw = [None] * 500 + [dict(item, unused=i) for i, item in enumerate([first, second] * 1000)]
+        raw.append({"id": "input-reaches-controls", "claim": "pitch"})
+        answer = json.dumps(raw)
+        self.assertGreater(len(answer), 65_536)
+        with (patch.object(verify.NativeProbe, "available", return_value=False),
+              patch.object(verify.NativeProbe, "request", return_value=None)):
+            expected = verify.derive_checklist("hover", ask=Mock(return_value=answer))
+        self.assertEqual(expected[2]["claim"], "{'z': 1, 'a': False}")
+        self.assertEqual(expected[3]["evidence"], ["code", "text"])
+        self.assertEqual(expected[-1]["source"], "menu")
+        plan = {"generic": [1, 2], "derived": expected[2:-1], "flags": [True, False]}
+        for reply in (plan, dict(plan, generic=[0, 1, 2]), dict(plan, flags=[1, False]), None):
+            ask = Mock(return_value=answer)
+            with (patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                               reply if op == "page-verify-answers" else None) as send,
+                  patch.object(verify_checklist, "_clean_reference", wraps=verify_checklist._clean_reference) as local):
+                result = verify.derive_checklist("hover", ask=ask)
+                self.assertEqual(result, expected)
+                self.assertIs(result[0], verify.GENERIC_ITEMS[1])
+                ask.assert_called_once()
+                self.assertEqual(local.call_count, int(reply is not plan))
+                if reply is plan:
+                    send.assert_called_once()
+                wire, = [c.args[-1] for c in send.call_args_list if c.args[1] == "page-verify-answers"]
+                self.assertEqual(wire["kind"], "checklist-indexed")
+                self.assertEqual(wire["order"], [0] * 500 + [1, 2] * 1000 + [3])
+                self.assertEqual(wire["answer"], json.dumps([None, first, second, raw[-1]], separators=(",", ":")))
+                self.assertFalse(any(c.args[1] == "page-verify-checklist-items" for c in send.call_args_list))
+        raw[-1]["evidence"] = [{}]
+        ask = Mock(return_value=json.dumps(raw))
+        with patch.object(verify.NativeProbe, "request", return_value=None) as send, self.assertRaises(TypeError):
+            verify.derive_checklist("hover", ask=ask)
+        ask.assert_called_once()
+        self.assertEqual(json.loads(send.call_args.args[-1]["answer"])[-1], raw[-1])
+
+    def test_indexed_checklist_budget_counts_definitions_and_all_positions(self):
+        from verify_checklist import _indexed_checklist
+        self.assertIsNone(_indexed_checklist([None] * 4097))
+        self.assertIsNone(_indexed_checklist([{"claim": "x" * 65536}]))
+        self.assertIsNone(_indexed_checklist([{"phase": float("inf")}]))
+        row = {"id": "a", "claim": "한" * 40000}
+        self.assertEqual(_indexed_checklist([row] * 2)[1], [0, 0])
+        self.assertIsNone(_indexed_checklist([row, dict(row, id="b")]))
+
     def test_dense_verdicts_use_the_last_requested_answer_or_replay_locally(self):
         stale = [{"id": "a", "verdict": []}] + [{"id": "other", "verdict": {}}] * 1500
         last = {"id": "a", "verdict": "fail", "evidence": "a.rs:4", "reason": "broken"}

@@ -80,6 +80,10 @@ def clean_items(raw: list) -> list[dict]:
         native = native_rows("page-verify-checklist-items", {"items": raw})
         if _valid_derived(native):
             return native
+    return _clean_reference(raw)
+
+
+def _clean_reference(raw: list) -> list[dict]:
     items = []
     for entry in raw:
         if not isinstance(entry, dict) or not entry.get("id") or not entry.get("claim"):
@@ -150,11 +154,35 @@ def _planned_items(plan: dict) -> list[dict] | None:
     return [*(GENERIC_ITEMS[i] for i in keep), *derived]
 
 
-def _native_checklist(request: str, answer: str) -> list[dict] | None:
+def _indexed_checklist(raw: list) -> tuple[str, list[int]] | None:
+    """Intern only observed fields of parsed JSON, keeping nested object order."""
+    if not 0 < len(raw) <= 4096:
+        return None
+    slots, order = {}, []
+    remaining = 65_536 - 2
+    fields = ("id", "claim", "phase", "evidence")
+    for entry in raw:
+        row = {k: entry[k] for k in fields if k in entry} if type(entry) is dict else None
+        try:
+            key = json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        except (ValueError, RecursionError):
+            return None
+        if key not in slots:
+            remaining -= len(key) + bool(slots)
+            if remaining < 0:
+                return None
+            slots[key] = len(slots)
+        order.append(slots[key])
+    return "[" + ",".join(slots) + "]", order
+
+
+def _native_checklist(request: str, answer: str, *, order: list[int] | None = None) -> list[dict] | None:
     data = {"answer": answer, "ids": [item["id"] for item in GENERIC_ITEMS]}
     if type(request) is str and len(request) <= 65_536:
+        mode = ({"kind": "checklist-menu"} if order is None else
+                {"kind": "checklist-indexed", "order": order})
         plan = NativeProbe.request("--completion-probe", "page-verify-answers", {
-            **data, "kind": "checklist-menu", "request": request, "rules": _menu_rules(),
+            **data, **mode, "request": request, "rules": _menu_rules(),
             "claims": [item["claim"] for item in GENERIC_ITEMS],
         })
         if type(plan) is dict and set(plan) == {"generic", "derived", "flags"}:
@@ -163,6 +191,9 @@ def _native_checklist(request: str, answer: str) -> list[dict] | None:
                 items = _planned_items(plan)
                 if items is not None:
                     return _with_menu(items, flags)
+    if order is not None:
+        # A legacy probe would treat the definitions as the complete checklist.
+        return None
     # Older probes can still clean the same answer without menu coverage.
     plan = NativeProbe.request("--completion-probe", "page-verify-answers", {**data, "kind": "checklist"})
     if type(plan) is dict and set(plan) == {"generic", "derived"}:
@@ -178,6 +209,15 @@ def derive_checklist(request: str, *, ask=chat) -> list[dict]:
         planned = _native_checklist(request, answer)
         if planned is not None:
             return planned
-    derived = clean_items(parse_array(answer))
+    raw = parse_array(answer)
+    if (type(answer) is str and 65_536 < len(answer) <= 1024 * 1024
+            and type(request) is str and len(request) <= 65_536 and NativeProbe.available()
+            and (batch := _indexed_checklist(raw)) is not None):
+        planned = _native_checklist(request, batch[0], order=batch[1])
+        if planned is not None:
+            return planned
+        derived = _clean_reference(raw)
+    else:
+        derived = clean_items(raw)
     seen = {item["id"] for item in derived}
     return ensure_menu_items(request, [*(item for item in GENERIC_ITEMS if item["id"] not in seen), *derived])

@@ -63,8 +63,11 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     }
     let fields = payload.as_object()?.len() - usize::from(expanded);
     let result = match (payload.get("kind")?.as_str()?, fields) {
-        ("checklist", 3) => checklist(ids, block),
-        ("checklist-menu", 6) => checklist_menu(payload, ids, block),
+        ("checklist", 3) => checklist(ids, block, None),
+        ("checklist-menu", 6) => checklist_menu(payload, ids, block, None),
+        ("checklist-indexed", 7) if block == answer => {
+            checklist_menu(payload, ids, block, Some(payload.get("order")?.as_array()?))
+        }
         ("code", 3) => adjudicate(ids, block, None),
         (kind @ ("code-combined" | "code-repeated"), count @ (4 | 5)) => combine_code(
             ids,
@@ -155,10 +158,50 @@ fn combine_code<'a>(
     Some(merged)
 }
 
-fn checklist(ids: &[Value], block: &str) -> Option<Value> {
-    let mut items = page_verify_offline::DerivedItems::new(Original);
-    AnswerArray(block).visit(|row| items.push(&row))?;
-    let derived = items.into_rows();
+fn indexed_items(block: &str, order: &[Value]) -> Option<Vec<serde_json::Map<String, Value>>> {
+    if !(1..=4096).contains(&order.len()) {
+        return None;
+    }
+    // Dictionary order is part of claim spelling and evidence iteration.
+    // Validate every definition, including those first used past item ten.
+    let mut slots = Vec::new();
+    AnswerArray(block).visit(|row| {
+        if slots.len() >= order.len() {
+            return None;
+        }
+        let mut item = page_verify_offline::DerivedItems::new(Original);
+        item.push(&row)?;
+        slots.push(item.into_rows().pop());
+        Some(())
+    })?;
+    let mut derived = Vec::new();
+    let mut next = 0;
+    let mut remaining = 400_000usize;
+    for index in order {
+        let index = usize::try_from(index.as_u64()?).ok()?;
+        if index > next {
+            return None;
+        }
+        next += usize::from(index == next);
+        if let Some(row) = slots.get(index)? {
+            if derived.len() < 10 {
+                // A small template can carry a long phase or evidence list.
+                remaining = remaining.checked_sub(serde_json::to_vec(row).ok()?.len())?;
+                derived.push(row.clone());
+            }
+        }
+    }
+    (next == slots.len()).then_some(derived)
+}
+
+fn checklist(ids: &[Value], block: &str, order: Option<&[Value]>) -> Option<Value> {
+    let derived = if let Some(order) = order {
+        indexed_items(block, order)?
+    } else {
+        let mut items = page_verify_offline::DerivedItems::new(Original);
+        AnswerArray(block).visit(|row| items.push(&row))?;
+        items.into_rows()
+    };
     let seen: HashSet<_> = derived
         .iter()
         .filter_map(|row| row["id"].as_str())
@@ -171,14 +214,19 @@ fn checklist(ids: &[Value], block: &str) -> Option<Value> {
     Some(json!({"generic": generic, "derived": derived}))
 }
 
-fn checklist_menu(payload: &Value, ids: &[Value], block: &str) -> Option<Value> {
+fn checklist_menu(
+    payload: &Value,
+    ids: &[Value],
+    block: &str,
+    order: Option<&[Value]>,
+) -> Option<Value> {
     let request = payload.get("request")?.as_str()?;
     let claims = payload.get("claims")?.as_array()?;
     // The shared menu matcher checks the request limit for both entry points.
     if claims.len() != ids.len() || !claims.iter().all(Value::is_string) {
         return None;
     }
-    let mut plan = checklist(ids, block)?;
+    let mut plan = checklist(ids, block, order)?;
     // Only the retained generic claims count towards coverage. A derived
     // replacement can discard the sole mention of a pointer or pitch.
     let mut parts = Vec::new();
