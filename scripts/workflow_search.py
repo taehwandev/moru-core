@@ -297,7 +297,7 @@ def _legacy_search_docs(
     ]
 
 
-def _offline_rank_payload(scored, facets, limit):
+def _offline_rank_payload(scored, facets, limit, weighting):
     from bisect import bisect_left, bisect_right
 
     paths = [item["path"] for item in scored]
@@ -310,12 +310,27 @@ def _offline_rank_payload(scored, facets, limit):
                 for i in range(bisect_left(paths, path), bisect_right(paths, path))
             ]
 
-        return {
-            "ordered_scores": [item["score"] for item in scored],
-            "facet_slots": [(name, slots(docs), slots(CONCERNS.get(name, ())))
-                            for name, docs in facets],
-            "limit": limit,
-        }
+        payload = {"ordered_scores": [item["score"] for item in scored], "limit": limit}
+        if weighting:
+            keys, plan = _boost_plan(*weighting)
+            payload["boosts"] = {
+                "plan": plan,
+                "members": [(i, keys[path]) for i, path in enumerate(paths) if path in keys],
+            }
+            # Reuse the boost join for both fixed and adjustable rows. A
+            # display-only membership outside the plan needs the row format.
+            if facets:
+                try:
+                    payload["facet_keys"] = [
+                        (name, [keys[path] for path in docs],
+                         [keys[path] for path in dict.fromkeys(CONCERNS.get(name, ()))])
+                        for name, docs in facets
+                    ]
+                    return payload
+                except KeyError:
+                    pass
+        payload["facet_slots"] = [(name, slots(docs), slots(CONCERNS.get(name, ()))) for name, docs in facets]
+        return payload
     return {
         "rows": [(item["path"], item["score"]) for item in scored],
         "facet_groups": [(name, sorted(paths), sorted(CONCERNS.get(name, ())))
@@ -325,17 +340,9 @@ def _offline_rank_payload(scored, facets, limit):
 
 
 def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expanded_terms, weighting):
-    payload = _offline_rank_payload(scored, facets, limit)
-    if weighting:
-        if "ordered_scores" not in payload:
-            return None
-        slots, plan = _boost_plan(*weighting)
-        # Missing documents still occupy their concern rank. Only eligible
-        # documents need a join from score rows to boost ordinals.
-        payload["boosts"] = {
-            "plan": plan,
-            "members": [(i, slots[row["path"]]) for i, row in enumerate(scored) if row["path"] in slots],
-        }
+    payload = _offline_rank_payload(scored, facets, limit, weighting)
+    if weighting and "ordered_scores" not in payload:
+        return None
     documents = [i for i, fields in deferred.items() if isinstance(fields, (str, dict))]
     title_slots = None
     if deferred:

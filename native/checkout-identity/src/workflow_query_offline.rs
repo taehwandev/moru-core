@@ -155,12 +155,22 @@ pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
     }
 }
 
-fn apply_boosts(payload: &mut Value, boosts: Value) -> Option<()> {
+#[derive(Default)]
+struct FacetKeys {
+    count: Option<usize>,
+    members: Vec<(usize, usize)>,
+}
+
+fn apply_boosts(payload: &mut Value, boosts: Value) -> Option<FacetKeys> {
     let plan = boosts.get("plan")?;
     if boosts.as_object()?.len() != 2 || plan.get("groups").is_none() {
         return None;
     }
     let weights = super::metadata::WorkflowQueryMetadata::merge_concern_boosts(plan)?;
+    let mut keys = FacetKeys {
+        count: payload.get("facet_keys").map(|_| weights.len()),
+        members: Vec::new(),
+    };
     let bases = payload.get_mut("ordered_scores")?.as_array_mut()?;
     let mut previous = None;
     // Keep repeated paths as separate score rows, but reject a second
@@ -177,8 +187,11 @@ fn apply_boosts(payload: &mut Value, boosts: Value) -> Option<()> {
         previous = Some(index);
         let base = bases.get_mut(index)?;
         *base = Value::from(base.as_i64()?.checked_add(*weights.get(slot)?)?);
+        if keys.count.is_some() {
+            keys.members.push((index, slot));
+        }
     }
-    Some(())
+    Some(keys)
 }
 
 fn weighted_selection(
@@ -186,15 +199,27 @@ fn weighted_selection(
     boosts: Option<Value>,
     result: DeferredScores,
 ) -> Option<Selection> {
-    if let Some(boosts) = boosts {
-        apply_boosts(&mut payload, boosts)?;
-    }
+    let keys = match boosts {
+        Some(boosts) => apply_boosts(&mut payload, boosts)?,
+        None => FacetKeys::default(),
+    };
     let mut limit = slice_limit(payload.get("limit")?)?;
-    let (mut rows, facets) = ordered_inputs(payload.as_object_mut()?)?;
+    let (mut rows, facets) = ordered_inputs(payload.as_object_mut()?, keys.count)?;
+    // Project names only for surviving rows. Repeated paths share a key
+    // without expanding their memberships across the full inventory.
+    let names = |index: usize| {
+        if keys.count.is_none() {
+            return facet_names(&facets, &index);
+        }
+        match keys.members.binary_search_by_key(&index, |&(row, _)| row) {
+            Ok(i) => facet_names(&facets, &keys.members[i].1),
+            Err(_) => Vec::new(),
+        }
+    };
     let mut adjustable = Vec::new();
     for index in result.adjustable {
         let (_, score) = rows.get_mut(index)?;
-        adjustable.push((index, facet_names(&facets, &index), *score));
+        adjustable.push((index, names(index), *score));
         // Retain ordinals for ties. Even a negative score can become positive.
         *score = 0;
     }
@@ -203,9 +228,9 @@ fn weighted_selection(
     if !adjustable.is_empty() && limit < 0 {
         limit = i64::MAX;
     }
-    let weighted = rank(&rows, &facets, limit)?
+    let weighted = rank(&rows, &[], limit)?
         .into_iter()
-        .map(|(index, names)| (index, names, rows[index].1))
+        .map(|(index, _)| (index, names(index), rows[index].1))
         .collect();
     let titles = result.titles;
     if adjustable.is_empty() {
@@ -290,15 +315,24 @@ fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<DeferredScore
 
 type OrderedInputs = (Vec<(usize, i64)>, Vec<(String, HashSet<usize>)>);
 
-fn ordered_inputs(payload: &mut serde_json::Map<String, Value>) -> Option<OrderedInputs> {
+fn ordered_inputs(
+    payload: &mut serde_json::Map<String, Value>,
+    key_count: Option<usize>,
+) -> Option<OrderedInputs> {
     if payload.len() != 3 {
         return None;
     }
     let scores: Vec<i64> = serde_json::from_value(payload.remove("ordered_scores")?).ok()?;
-    let facets = merged_groups::<usize>(payload.remove("facet_slots")?)?;
+    let field = if key_count.is_some() {
+        "facet_keys"
+    } else {
+        "facet_slots"
+    };
+    let facets = merged_groups::<usize>(payload.remove(field)?)?;
+    let bound = key_count.unwrap_or(scores.len());
     if facets
         .iter()
-        .any(|(_, slots)| slots.iter().any(|&i| i >= scores.len()))
+        .any(|(_, slots)| slots.iter().any(|&i| i >= bound))
     {
         return None;
     }
@@ -312,7 +346,7 @@ fn select_scored(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
     };
     let limit = slice_limit(payload.get("limit")?)?;
     if payload.contains_key("ordered_scores") || payload.contains_key("facet_slots") {
-        let (rows, facets) = ordered_inputs(&mut payload)?;
+        let (rows, facets) = ordered_inputs(&mut payload, None)?;
         return rank(&rows, &facets, limit);
     }
     let rows: Vec<(String, i64)> = serde_json::from_value(payload.remove("rows")?).ok()?;
@@ -422,6 +456,43 @@ mod tests {
         assert!(super::select(input.clone()).is_none());
         input["deferred"]["partial_fields"] = json!(true);
         input["ordered_scores"][3] = json!(i64::MAX);
+        assert!(super::select(input).is_none());
+    }
+
+    #[test]
+    fn weighted_keys_preserve_duplicate_paths_and_do_not_name_unbound_rows() {
+        let mut input = json!({
+            "ordered_scores":[0,0,0,1],
+            "facet_keys":[["facet",[0],[]],["topic",[],[1,0,0,2]]],
+            "limit":4, "boosts":{
+                "plan":{"facets":[[30,[0]]],"groups":[[1,0,0,2]],"rank_base":80,"rank_step":5},
+                "members":[[0,0],[1,0],[2,2]]}
+        });
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap()),
+            json!({"weighted":[[0,["facet","topic"],75],[1,["facet","topic"],75],
+                               [2,["topic"],65],[3,[],1]],"titles":[]})
+        );
+        for bad in [json!(3), json!(true), json!(-1)] {
+            let mut invalid = input.clone();
+            invalid["facet_keys"][0][1][0] = bad;
+            assert!(super::select(invalid).is_none());
+        }
+        let mut invalid = input.clone();
+        invalid["facet_slots"] = json!([]);
+        assert!(super::select(invalid).is_none());
+        input["deferred"] = json!({
+            "raw":[["ος"],2],"expanded":[[],1],"partial_fields":true,"rank_partial":true,
+            "fields":[[1,{"markdown":"# ΟΣ","description":""}]]
+        });
+        input["limit"] = json!(-1);
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap()),
+            json!({"fixed":[[0,["facet","topic"],75],[2,["topic"],65],[3,[],1]],
+                   "adjustable":[[1,["facet","topic"],75]], "titles":["ΟΣ"],
+                   "pending":[[0,[false,true,null,null]]]})
+        );
+        input.as_object_mut().unwrap().remove("boosts");
         assert!(super::select(input).is_none());
     }
 

@@ -917,6 +917,35 @@ class WorkflowOfflineFileTests(unittest.TestCase):
 
 
 class WorkflowQueryMetadataTests(unittest.TestCase):
+    def test_weighted_facet_join_reuses_document_keys_for_repeated_rows(self):
+        import workflow_search as search
+
+        paths = ["a.md"] * 1200 + ["b.md", "z.md"]
+        docs = {"facet": {"a.md"}, "topic": set()}
+        concerns = {"topic": ("missing", "a.md", "a.md", "b.md")}
+        expected = [("a.md", 75, ["facet", "topic"])] * 2 + [("b.md", 65, ["topic"]), ("z.md", 1, [])]
+        weighted = [[0, expected[0][2], 75], [1, expected[1][2], 75],
+                    [1200, ["topic"], 65], [1201, [], 1]]
+        valid = {"weighted": weighted, "titles": []}
+        for reply in (valid, None, {"weighted": weighted + [[0, [], 1]], "titles": []}):
+            bases = [0, 0] + [-100] * 1198 + [0, 1]
+            rows = [({"path": path, "score": score}, None) for path, score in zip(paths, bases)]
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(search, "_legacy_search_rows", return_value=rows))
+                stack.enter_context(patch.object(search, "CONCERNS", concerns))
+                stack.enter_context(patch.object(search, "facet_docs", side_effect=docs.__getitem__))
+                stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+                probe = stack.enter_context(patch.object(search.NativeProbe, "request", return_value={"selected": reply}))
+                result = search._legacy_search_docs(Path("."), [], [], list(docs), {}, 4,
+                                                     weighting=([(30, docs["facet"])], [concerns["topic"]]))
+            self.assertEqual([(r["path"], r["score"], r["matched_facets"]) for r in result], expected)
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertNotIn("facet_slots", payload.keys())
+            self.assertEqual(payload["facet_keys"], [("facet", [0], []), ("topic", [], [1, 0, 2])])
+            self.assertEqual(payload["boosts"]["plan"]["groups"], [[1, 0, 0, 2]])
+            self.assertEqual(payload["boosts"]["members"], [(i, 0) for i in range(1200)] + [(1200, 2)])
+
     def test_offline_boosts_join_deferred_rows_before_ranking_in_one_selection(self):
         import workflow_search as search
         from workflow_wikimap import WikimapSearchResult
