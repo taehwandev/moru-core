@@ -75,13 +75,24 @@ fn string_set(value: &Value) -> Option<HashSet<&str>> {
 }
 
 fn summary_index(data: &Value) -> Option<Vec<Value>> {
-    let [ids, rendered] = data.as_array()?.as_slice() else {
-        return None;
+    let (ids, rendered) = match data.as_array()?.as_slice() {
+        [ids, rendered] => (ids.as_array()?, string_set(rendered)?),
+        [Value::String(tag), Value::Array(ids), Value::String(lines)]
+            if tag == "rendered-lines" && ids.len() <= 32000 =>
+        {
+            let mut rendered = HashSet::new();
+            for id in lines.split('\n') {
+                if id.is_empty() || rendered.len() >= ids.len() || !rendered.insert(id) {
+                    return None;
+                }
+            }
+            (ids, rendered)
+        }
+        _ => return None,
     };
-    let rendered = string_set(rendered)?;
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
-    for (position, id) in ids.as_array()?.iter().enumerate() {
+    for (position, id) in ids.iter().enumerate() {
         let key = Target::offline_id(id.as_str()?)?;
         if !key.is_empty() && seen.insert(key.clone()) {
             let visible = Value::Bool(rendered.contains(key.as_str()));
@@ -93,6 +104,23 @@ fn summary_index(data: &Value) -> Option<Vec<Value>> {
         }
     }
     Some(rows)
+}
+
+#[test]
+fn wide_index_filters_after_normalization_and_keeps_hidden_names() {
+    let raw = r#"["summary-index",[["1%2D2","1:2","","3:4","I١-２"],["I١:２","1:2"]]]"#;
+    let packed =
+        r#"["summary-index",["rendered-lines",["1%2D2","1:2","","3:4","I١-２"],"I١:２\n1:2"]]"#;
+    assert_eq!(compute(packed).unwrap(), compute(raw).unwrap());
+    for invalid in [
+        r#"["rendered-lines",["x"],"x\ny"]"#,
+        r#"["rendered-lines",["x","y"],"x\nx"]"#,
+        r#"["rendered-lines",["x","y"],"x\n"]"#,
+        r#"["rendered-lines",[null],"x"]"#,
+        r#"["unknown",["x"],"x"]"#,
+    ] {
+        assert!(compute(&format!(r#"["summary-index",{invalid}]"#)).is_none());
+    }
 }
 
 #[test]

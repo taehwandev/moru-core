@@ -762,10 +762,32 @@ def _screen_text(payload):
     return _summary_text(["screen-rows", ["screen-cells", cells, paths]])
 
 
+def _summary_index_text(payload):
+    """Keep source positions intact and send the rendered set as one column."""
+    if type(payload) is not list or len(payload) != 2:
+        return None
+    ids, rendered = payload
+    if (type(ids) is not list or type(rendered) is not list
+            or not 0 < len(rendered) <= len(ids) <= 32000
+            or any(type(key) is not str for key in ids)):
+        return None
+    # IDs are opaque here. Rust normalizes source IDs before testing membership.
+    remaining = 1024 * 1024
+    for key in rendered:
+        if type(key) is not str or not key:
+            return None
+        remaining -= len(key) + 1
+        if remaining < 0 or "\n" in key:
+            return None
+    return _summary_text(["summary-index", ["rendered-lines", ids, "\n".join(rendered)]])
+
+
 def _compact_bundle_text(value):
     if type(value) is not list or len(value) != 2 or type(value[0]) is not str:
         return None
     kind, payload = value
+    if kind == "summary-index":
+        return _summary_index_text(payload)
     if kind == "screen-rows":
         return _screen_text(payload)
     if kind == "named-style-groups":
