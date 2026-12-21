@@ -361,11 +361,11 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 expected = search.search_docs_outcome(root, "one")
             self.assertEqual([row["score"] for row in expected.results], [12, 7, 1])
             stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
-            complete = {"scored": [["One", 12], ["One", 7], ["Σ", 1]]}
+            complete = {"scored": [["One", 15], ["One", 7], ["Σ", 1]]}
             for reply in (
                 complete,
                 {"scored": [None, ["One", 7], ["Σ", "", "private"]]},
-                {"scored": [["One", 12], None, ["Σ", "", "private"]]},
+                {"scored": [["One", 15], None, ["Σ", "", "private"]]},
                 {"fields": [["One", "", "private"], None, ["Σ", "", "private"]]},
                 {"scored": [["Bad", 55], ["Bad", False], None]},
                 {"scored": [["Bad", 55]]},
@@ -383,7 +383,7 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                         "partial_fields": True,
                         "unicode_version": unicodedata.unidata_version,
                         "raw": [["one"], 2], "expanded": [["private"], 1],
-                        "metadata": [["One", -3], ["", 0], ["", 0]],
+                        "metadata": [["One", 0], ["", 0], ["", 0]],
                     })
                     if reply is complete:
                         self.assertEqual([call.args[1] for call in probe.call_args_list],
@@ -392,7 +392,7 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 {"scored": [["Accepted", 40], None, ["Σ", "", "private"]]}, None, None,
             ]):
                 first = search.search_docs_outcome(root, "one").results[0]
-                self.assertEqual((first["title"], first["score"]), ("Accepted", 40))
+                self.assertEqual((first["title"], first["score"]), ("Accepted", 37))
 
     def test_candidate_order_and_invalid_replies(self):
         import workflow_search as search
@@ -730,6 +730,55 @@ class WorkflowOfflineFileTests(unittest.TestCase):
 
 
 class WorkflowQueryMetadataTests(unittest.TestCase):
+    def test_offline_boosts_join_deferred_rows_before_ranking_in_one_selection(self):
+        import workflow_search as search
+        from workflow_wikimap import WikimapSearchResult
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md", "c.md", "d.md")]
+            for name, path in paths:
+                path.write_text("# X" if name == "b.md" else "# Title", encoding="utf-8")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={}))
+            stack.enter_context(patch.object(search, "query_groups", side_effect=lambda _: (
+                ["x"], [], ["facet"], [(30, {"a.md"})] * 3,
+            )))
+            stack.enter_context(patch.object(search, "facet_docs", side_effect=lambda n: {"a.md"} if n == "facet" else set()))
+            stack.enter_context(patch.object(search, "infer_concerns_from_request", return_value=["topic"]))
+            stack.enter_context(patch.object(search, "CONCERNS", {"topic": ("c.md", "c.md", "missing", "b.md")}))
+            offline = WikimapSearchResult(results=[], error="offline")
+            stack.enter_context(patch.object(search, "search_wikimap", return_value=offline))
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search.search_docs_outcome(root, "fixture", -1)
+            self.assertEqual([(r["path"], r["score"]) for r in expected.results], [("a.md", 90), ("c.md", 80)])
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            valid = {"weighted": [[0, ["facet"], 90], [2, ["topic"], 80]], "titles": ["X"]}
+            for result in (valid, None, [[0, []]], {**valid, "titles": []},
+                           {**valid, "weighted": [[0, [], 99], [2, [], True]]},
+                           {**valid, "weighted": [[2, [], 81], [2, [], 80]]}):
+                with patch.object(search.NativeProbe, "request", side_effect=[
+                    {"scored": [["Title", 0], None, ["Title", 0], ["Title", 0]]},
+                    {"selected": result},
+                ]) as probe, patch.object(search, "facet_boosts", wraps=search.facet_boosts) as fallback:
+                    self.assertEqual(search.search_docs_outcome(root, "fixture", -1), expected)
+                self.assertEqual(fallback.call_count, int(result is not valid))
+                first, second = probe.call_args_list
+                self.assertEqual([first.args[1], second.args[1]], ["extract-offline-files", "select-offline"])
+                self.assertEqual(first.args[2]["scoring"]["metadata"], [["", 0]] * 4)
+                self.assertEqual(second.args[2]["boosts"], {
+                    "plan": {"facets": [(30, [0])] * 3, "groups": [[1, 1, 2, 3]],
+                             "rank_base": 80, "rank_step": 5},
+                    "members": [(0, 0), (1, 3), (2, 1)],
+                })
+            valid["weighted"].append([1, ["topic"], 71])
+            with patch.object(search.NativeProbe, "request", side_effect=[
+                {"scored": [["Title", 0], None, ["Title", 0], ["Title", 0]]},
+                {"selected": valid},
+            ]):
+                last = search.search_docs_outcome(root, "fixture", 4).results[-1]
+                self.assertEqual((last["path"], last["title"], last["score"]), ("b.md", "X", 71))
+
     def test_single_source_boosts_need_no_new_process_or_protocol(self):
         import workflow_search as search
 

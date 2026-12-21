@@ -1,5 +1,5 @@
 //! owner: offline workflow query result selection and facets.
-//! allowed imports: prepared JSON, offline extraction and scoring, in-memory ordering and membership.
+//! allowed imports: prepared JSON, workflow metadata scores, offline extraction and in-memory ordering.
 //! forbidden imports: filesystem access, retrieval, runtime and policy catalogs.
 //! callers/tests: WorkflowQueryProcess and test_workflow_query_text.
 //! verification: positive scores, global ordering, signed limits and facet parity.
@@ -33,6 +33,10 @@ fn merged_groups<K: Eq + Hash + DeserializeOwned>(
 #[serde(untagged)]
 enum Selection {
     Ranked(Vec<(usize, Vec<String>)>),
+    Weighted {
+        weighted: Vec<(usize, Vec<String>, i64)>,
+        titles: Vec<String>,
+    },
     Mixed {
         ranked: Vec<(usize, Vec<String>)>,
         scores: Vec<i64>,
@@ -87,14 +91,65 @@ fn markdown_scores(deferred: &Value, bases: &[Value]) -> Option<Vec<(String, i64
 }
 
 pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
-    let Some(deferred) = payload.as_object_mut()?.remove("deferred") else {
-        return select_scored(payload).map(Selection::Ranked);
+    let (scores, titles) = match payload.as_object_mut()?.remove("deferred") {
+        Some(deferred) => score_deferred(&mut payload, &deferred)?,
+        None => (Vec::new(), Vec::new()),
     };
+    if let Some(boosts) = payload.as_object_mut()?.remove("boosts") {
+        return weighted_selection(payload, boosts, titles);
+    }
+    let ranked = select_scored(payload)?;
+    if scores.is_empty() {
+        Some(Selection::Ranked(ranked))
+    } else {
+        Some(Selection::Mixed {
+            ranked,
+            scores,
+            titles,
+        })
+    }
+}
+
+fn weighted_selection(mut payload: Value, boosts: Value, titles: Vec<String>) -> Option<Selection> {
+    let plan = boosts.get("plan")?;
+    if boosts.as_object()?.len() != 2 || plan.get("groups").is_none() {
+        return None;
+    }
+    let weights = super::metadata::WorkflowQueryMetadata::merge_concern_boosts(plan)?;
     let bases = payload.get_mut("ordered_scores")?.as_array_mut()?;
-    let documents = markdown_scores(&deferred, bases)?;
+    let mut previous = None;
+    // Keep repeated paths as separate score rows, but reject a second
+    // contribution to the same row. Concern duplicates are handled above.
+    for member in boosts.get("members")?.as_array()? {
+        let [index, slot] = member.as_array()?.as_slice() else {
+            return None;
+        };
+        let index = usize::try_from(index.as_u64()?).ok()?;
+        let slot = usize::try_from(slot.as_u64()?).ok()?;
+        if previous.is_some_and(|last| last >= index) {
+            return None;
+        }
+        previous = Some(index);
+        let base = bases.get_mut(index)?;
+        *base = Value::from(base.as_i64()?.checked_add(*weights.get(slot)?)?);
+    }
+    let scores = bases
+        .iter()
+        .map(Value::as_i64)
+        .collect::<Option<Vec<_>>>()?;
+    let weighted = select_scored(payload)?
+        .into_iter()
+        .map(|(index, names)| (index, names, scores[index]))
+        .collect();
+    Some(Selection::Weighted { weighted, titles })
+}
+
+fn score_deferred(payload: &mut Value, deferred: &Value) -> Option<(Vec<i64>, Vec<String>)> {
+    let bases = payload.get_mut("ordered_scores")?.as_array_mut()?;
+    let documents = markdown_scores(deferred, bases)?;
     let pooled = deferred.get("document_pool").is_some();
     let mut used = 0;
-    let scorer = OfflineScore::prepare(&deferred)?;
+    let scorer = OfflineScore::prepare(deferred)?;
     let mut scores = Vec::new();
     let mut previous = None;
     for row in deferred.get("fields")?.as_array()? {
@@ -139,11 +194,10 @@ pub(super) fn select(mut payload: Value) -> Option<impl serde::Serialize> {
     if scores.is_empty() || used != documents.len() {
         return None;
     }
-    Some(Selection::Mixed {
-        ranked: select_scored(payload)?,
+    Some((
         scores,
-        titles: documents.into_iter().map(|(title, _)| title).collect(),
-    })
+        documents.into_iter().map(|(title, _)| title).collect(),
+    ))
 }
 
 fn select_scored(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
@@ -228,6 +282,39 @@ mod tests {
     fn select(payload: Value) -> Option<Vec<(usize, Vec<String>)>> {
         let reply = super::select(payload)?;
         serde_json::from_value(json!(reply)).ok()
+    }
+
+    #[test]
+    fn boosts_apply_after_markdown_before_signed_slicing() {
+        let mut input = json!({
+            "ordered_scores":[0,0,0,0], "facet_slots":[["facet",[0],[]],["topic",[],[1,2]]],
+            "limit":-1, "boosts":{
+                "plan":{"facets":[[30,[0]],[30,[0]],[30,[0]]],"groups":[[1,1,2,3]],"rank_base":80,"rank_step":5},
+                "members":[[0,0],[1,3],[2,1]]},
+            "deferred":{"raw":[["x"],2], "expanded":[[],1],
+                "fields":[[1,{"markdown":"# X","description":""}]]}
+        });
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap()),
+            json!({"weighted":[[0,["facet"],90],[2,["topic"],80]],"titles":["X"]})
+        );
+        input["limit"] = json!(4);
+        assert_eq!(
+            json!(super::select(input.clone()).unwrap())["weighted"][2],
+            json!([1, ["topic"], 71])
+        );
+        for bad in [
+            json!([1, 0]),
+            json!([4, 0]),
+            json!([2, 4]),
+            json!([true, 0]),
+        ] {
+            let mut invalid = input.clone();
+            invalid["boosts"]["members"][2] = bad;
+            assert!(super::select(invalid).is_none());
+        }
+        input["ordered_scores"][0] = json!(i64::MAX);
+        assert!(super::select(input).is_none());
     }
 
     #[test]

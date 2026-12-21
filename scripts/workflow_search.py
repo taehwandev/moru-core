@@ -120,9 +120,9 @@ def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> Search
             if part and part not in raw_terms and part not in expanded_terms:
                 expanded_terms.append(part)
         concern_docs.append(CONCERNS.get(concern, ()))
-    doc_boosts = _merge_concern_boosts(facets, concern_docs)
+    has_boosts = any(concern_docs) or any(paths for _, paths in facets)
 
-    if not raw_terms and not expanded_terms and not doc_boosts:
+    if not raw_terms and not expanded_terms and not has_boosts:
         return SearchOutcome(
             results=[],
             backend="wikimap",
@@ -138,7 +138,7 @@ def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> Search
             root,
             wikimap.results,
             matched_facets,
-            doc_boosts,
+            _merge_concern_boosts(facets, concern_docs),
             max_results,
         )
         return SearchOutcome(
@@ -150,13 +150,15 @@ def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> Search
             fused=wikimap.fused,
         )
 
+    weighting = (facets, concern_docs) if has_boosts and NativeProbe.available() else None
     results = _legacy_search_docs(
         root,
         raw_terms,
         expanded_terms,
         matched_facets,
-        doc_boosts,
+        {} if weighting else _merge_concern_boosts(facets, concern_docs),
         max_results,
+        weighting=weighting,
     )
     for item in results:
         item["search_backend"] = "legacy"
@@ -167,24 +169,31 @@ def _search_docs_outcome(root: Path, query: str, max_results: int = 8) -> Search
     )
 
 
-def _merge_concern_boosts(
-    facets: Sequence[tuple[int, set[str]]], concerns: Sequence[Sequence[str]],
-) -> dict[str, int]:
-    # Do not launch a separate process for a facet-only lookup.
-    if not any(concerns):
-        return facet_boosts(facets)
+def _boost_plan(facets, concerns):
     # Each facet is a set. Repeated paths in a concern still occupy a rank.
     slots: dict[str, int] = {}
     weighted = [(weight, [slots.setdefault(path, len(slots)) for path in paths]) for weight, paths in facets]
     groups = [[slots.setdefault(path, len(slots)) for path in paths] for paths in concerns]
-    reply = NativeProbe.request("--workflow-query-probe", "merge-concern-boosts", {
+    return slots, {
         **({"facets": weighted} if weighted else {"bases": [0] * len(slots)}),
         "groups": groups,
         "rank_base": _CONCERN_RANK_BASE, "rank_step": _CONCERN_RANK_STEP,
-    })
-    scores = reply["scores"] if reply is not None and set(reply) == {"scores"} else None
-    if type(scores) is list and len(scores) == len(slots) and all(type(score) is int for score in scores):
-        return dict(zip(slots, scores))
+    }
+
+
+def _merge_concern_boosts(
+    facets: Sequence[tuple[int, set[str]]], concerns: Sequence[Sequence[str]],
+) -> dict[str, int]:
+    if any(concerns):
+        slots, plan = _boost_plan(facets, concerns)
+        reply = NativeProbe.request("--workflow-query-probe", "merge-concern-boosts", plan)
+        scores = reply["scores"] if reply is not None and set(reply) == {"scores"} else None
+        if type(scores) is list and len(scores) == len(slots) and all(type(score) is int for score in scores):
+            return dict(zip(slots, scores))
+    return _local_boosts(facets, concerns)
+
+
+def _local_boosts(facets, concerns):
     boosts = facet_boosts(facets)
     for paths in concerns:
         for rank, path in enumerate(paths):
@@ -254,6 +263,8 @@ def _legacy_search_docs(
     matched_facets: Sequence[str],
     doc_boosts: dict[str, int],
     max_results: int,
+    *,
+    weighting=None,
 ) -> List[Dict[str, object]]:
     """Preserve the previous in-process scorer as an offline recovery path."""
 
@@ -264,7 +275,7 @@ def _legacy_search_docs(
     facets = [(name, facet_docs(name)) for name in matched_facets]
     if native:
         scored = list(scored)
-        selected = _native_offline_selection(scored, facets, max_results, deferred, raw_terms, expanded_terms)
+        selected = _native_offline_selection(scored, facets, max_results, deferred, raw_terms, expanded_terms, weighting)
         if selected is not None:
             return [
                 {**scored[index], "matched_facets": names}
@@ -274,6 +285,9 @@ def _legacy_search_docs(
             if isinstance(fields, (str, dict)):
                 fields = _recover_markdown(scored[index], fields)
             scored[index]["score"] += _offline_field_score(fields, raw_terms, expanded_terms)
+    if weighting:
+        boosts = _local_boosts(*weighting)
+        scored = ({**item, "score": item["score"] + boosts.get(item["path"], 0)} for item in scored)
     facets = [(name, paths.union(CONCERNS.get(name, ()))) for name, paths in facets]
     results = [item for item in scored if item["score"] > 0]
     results.sort(key=lambda item: (-int(item["score"]), str(item["path"])))
@@ -310,8 +324,18 @@ def _offline_rank_payload(scored, facets, limit):
     }
 
 
-def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expanded_terms):
+def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expanded_terms, weighting):
     payload = _offline_rank_payload(scored, facets, limit)
+    if weighting:
+        if "ordered_scores" not in payload:
+            return None
+        slots, plan = _boost_plan(*weighting)
+        # Missing documents still occupy their concern rank. Only eligible
+        # documents need a join from score rows to boost ordinals.
+        payload["boosts"] = {
+            "plan": plan,
+            "members": [(i, slots[row["path"]]) for i, row in enumerate(scored) if row["path"] in slots],
+        }
     documents = [i for i, fields in deferred.items() if isinstance(fields, (str, dict))]
     title_slots = None
     if deferred:
@@ -329,7 +353,9 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
         }
         title_slots = _pool_large_fields(payload)
     response = NativeProbe.request("--workflow-query-probe", "select-offline", payload)
-    selected = response.get("selected") if response is not None else None
+    selected = response.get("selected") if isinstance(response, dict) else None
+    if weighting:
+        return _weighted_selection(selected, scored, documents, title_slots, limit)
     scores, titles = [], []
     if deferred:
         keys = {"ranked", "scores", "titles"} if documents else {"ranked", "scores"}
@@ -359,6 +385,36 @@ def _native_offline_selection(scored, facets, limit, deferred, raw_terms, expand
             scored[index]["score"] = score
         return selected
     return None
+
+
+def _weighted_selection(selected, scored, documents, title_slots, limit):
+    if type(selected) is not dict or set(selected) != {"weighted", "titles"}:
+        return None
+    rows, titles = selected["weighted"], selected["titles"]
+    count = len(documents) if title_slots is None else len(set(title_slots))
+    if (type(titles) is not list or len(titles) != count or any(type(t) is not str for t in titles)
+            or type(rows) is not list or len(rows) > len(range(len(scored))[:limit])):
+        return None
+    seen, ranked = set(), []
+    previous = None
+    for row in rows:
+        if type(row) is not list or len(row) != 3:
+            return None
+        index, names, score = row
+        if (type(index) is not int or not 0 <= index < len(scored) or index in seen
+                or type(names) is not list or any(type(name) is not str for name in names)
+                or type(score) is not int or score <= 0
+                or (previous is not None and previous >= (-score, index))):
+            return None
+        seen.add(index)
+        ranked.append((index, names))
+        previous = (-score, index)
+    # No partial mutation if an older or malformed reply needs Python recovery.
+    for index, _, score in rows:
+        scored[index]["score"] = score
+    for i, slot in enumerate(documents):
+        scored[slot]["title"] = titles[i if title_slots is None else title_slots[i]]
+    return ranked
 
 
 def _offline_terms(raw_terms, expanded_terms):
