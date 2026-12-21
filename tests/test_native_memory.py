@@ -16,6 +16,46 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_large_listing_keeps_indices_and_replacement_edges_without_lexical_text(self):
+        item = dict(id="a", body="한"*500, source="guide", status="active", scope="task",
+                    review_on="2099-01-01", source_files=[{"path":"p", "blob":"b"*40}])
+        rows = [dict(item, id=f"z{i:03}", scope="other") for i in range(350)]
+        rows.extend((dict(item, id="old"), dict(item, status="retired", replaces="old"),
+                     dict(item, scope="all"), item, dict(item, status="approved")))
+        today = date(2026, 12, 22)
+        expected = source._recall_reference("task", today, rows, "\x1c", "　")
+        self.assertEqual([rows[353], rows[354], rows[352]], expected)
+        self.assertGreater(len(json.dumps(rows).encode()), 1024 * 1024)
+        with patch("support.native_memory.NativeProbe.request", return_value={"indices":[353,354,352]}) as probe, \
+             patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+            result = source._recall(Path("."), "task", today=today, records=rows, request="\x1c", target_summary="　")
+        self.assertEqual(expected, result)
+        for selected, original in zip(result, expected):
+            self.assertIs(selected, original)
+        probe.assert_called_once()
+        packet = probe.call_args.args[2]
+        self.assertLess(len(json.dumps(packet).encode()), 1024 * 1024)
+        self.assertIs(packet["sparse"], True)
+        self.assertEqual("old", packet["records"][351]["replaces"])
+        self.assertEqual({"id","scope","status","review_on"}, set(packet["records"][353]))
+
+    def test_search_preserves_scoring_fields_and_malformed_listing_uses_original_errors(self):
+        item = dict(id="a", body="retry", source="guide", status="active", scope="task",
+                    review_on="2099-01-01", applies_when="yes", not_when="never",
+                    source_files=[{"path":"src/queue.py", "blob":"b"*40}], analysis={"inputs":"unused"})
+        with patch("support.native_memory.NativeProbe.request", return_value={"indices":[0]}) as probe:
+            for parts in (("retry","",()), ("","guide",()), ("","",[Path("src/queue.py")])):
+                self.assertIs(item, NativeMemory.recall("task", date.today(), [item], *parts)[0])
+                packet = probe.call_args.args[2]
+                self.assertNotIn("sparse", packet)
+                row = dict(packet["records"][0])
+                self.assertEqual([{"path":"src/queue.py"}], row.pop("source_files"))
+                self.assertEqual({k:v for k,v in item.items() if k not in ("analysis","source_files","not_when")}, row)
+            probe.return_value = None
+            with self.assertRaisesRegex(KeyError, "path"):
+                source._recall(Path("."), "task", records=[dict(item, source_files=[{}])])
+            self.assertNotIn("sparse", probe.call_args.args[2])
+
     def test_store_and_cli_preserve_parts_and_fallback(self):
         from argparse import Namespace
         args = Namespace(scope="task", request="", target_summary="한 글", target_path=["x y", ""])

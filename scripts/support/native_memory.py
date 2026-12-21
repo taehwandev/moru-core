@@ -11,6 +11,26 @@ import unicodedata
 from support.native_probe_transport import NativeProbe
 
 
+def _ranking_rows(records, *, listing):
+    """Keep positions and durable replacement edges, including those of retired rows."""
+    rows = []
+    for record in records:
+        # Even a blank query evaluates the lexical inputs in Python. Leave
+        # malformed rows to the full profile to preserve error ordering.
+        files = record.get("source_files", [])
+        if (type(record.get("body")) is not str or type(record.get("source")) is not str
+                or type(record.get("applies_when", "")) is not str or type(files) is not list
+                or any(type(item) is not dict or type(item.get("path")) is not str for item in files)):
+            return None
+        row = {k:record[k] for k in ("id", "status", "scope", "review_on", "replaces") if k in record}
+        if not listing:
+            row.update((k, record[k]) for k in ("body", "source", "applies_when") if k in record)
+            if files:
+                row["source_files"] = [{"path":item["path"]} for item in files]
+        rows.append(row)
+    return rows
+
+
 class NativeMemory:
     @staticmethod
     def _source_profile():
@@ -95,9 +115,14 @@ class NativeMemory:
         # Reject customized/malformed values before serialization can execute them.
         if not NativeMemory._ordinary(records):
             return None
+        context = [request, summary, *map(str, paths)]
+        listing = not any(part.strip() for part in context)
+        rows = _ranking_rows(records, listing=listing)
         payload = {"unicode":unicodedata.unidata_version, "scope":scope,
-                   "today":today.isoformat(), "records":records,
-                   "context":[request,summary,*map(str,paths)]}
+                   "today":today.isoformat(), "records":records if rows is None else rows,
+                   "context":context}
+        if listing and rows is not None:
+            payload["sparse"] = True
         try:
             result = NativeProbe.request("--memory-probe", "recall", payload)
         except (OSError, ValueError, RuntimeError):

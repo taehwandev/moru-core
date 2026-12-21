@@ -95,7 +95,7 @@ impl MemoryAnalysis {
         let records = object.get("records")?.as_array()?;
         let today = object.get("today")?.as_str()?;
         let indices = if sparse {
-            MemoryRecall::analysis_listing(scope, today, records)?
+            MemoryRecall::sparse_listing(scope, today, records)?
         } else {
             MemoryRecall::rank(scope, today, "", records)?
         };

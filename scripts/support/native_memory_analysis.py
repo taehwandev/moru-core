@@ -8,7 +8,7 @@ from json.encoder import encode_basestring
 from datetime import date
 from types import FunctionType
 
-from support.native_memory import NativeMemory, store_items as _store_items
+from support.native_memory import NativeMemory, _ranking_rows, store_items as _store_items
 from support.native_probe_transport import NativeProbe
 
 
@@ -134,22 +134,15 @@ class NativeMemoryAnalysis:
 
 def _listing_rows(records, output):
     """Keep positions and replacement links even for rows without analysis."""
-    rows = []
-    for record in records:
-        # The reference still evaluates lexical inputs on an empty query.
-        # If they could raise, retain the full profile and validation order.
-        files = record.get("source_files", [])
-        if (type(record.get("body")) is not str or type(record.get("source")) is not str
-                or type(record.get("applies_when", "")) is not str or type(files) is not list
-                or any(type(item) is not dict or type(item.get("path")) is not str for item in files)):
-            return None
-        row = {k:record[k] for k in ("id", "status", "scope", "review_on", "replaces") if k in record}
+    rows = _ranking_rows(records, listing=True)
+    if rows is None:
+        return None
+    for record, row in zip(records, rows):
         if "analysis" in record:
             row["analysis"] = _candidate_fields(record["analysis"])
             if output:
                 row.update((k, record[k]) for k in ("digest", "body", "source", "applies_when", "not_when")
                            if k in record)
-        rows.append(row)
     return rows
 
 

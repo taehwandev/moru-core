@@ -10,7 +10,8 @@ pub(crate) struct MemoryRecall;
 impl MemoryRecall {
     pub(crate) fn evaluate(operation: &str, payload: &Value) -> Option<Value> {
         if operation == "recall" {
-            return Some(json!({"indices":Self::rank_payload(payload)?}));
+            let sparse = payload.get("sparse").is_some();
+            return Some(json!({"indices":Self::rank_packet(payload, sparse)?}));
         }
         let object = payload.as_object()?;
         if object.get("unicode")?.as_str()? != MemoryTerms::version() {
@@ -43,16 +44,42 @@ impl MemoryRecall {
     }
 
     pub(crate) fn rank_payload(payload: &Value) -> Option<Vec<usize>> {
+        // Store profiles must never accept a caller-supplied sparse flag.
+        Self::rank_packet(payload, false)
+    }
+
+    fn rank_packet(payload: &Value, sparse: bool) -> Option<Vec<usize>> {
         let object = payload.as_object()?;
-        if object.len() != 5 || object.get("unicode")?.as_str()? != MemoryTerms::version() {
+        if object.len() != 5 + usize::from(sparse)
+            || object.get("unicode")?.as_str()? != MemoryTerms::version()
+        {
             return None;
         }
-        Self::rank(
-            object.get("scope")?.as_str()?,
-            object.get("today")?.as_str()?,
-            &Self::query_text(object.get("context")?, true)?,
-            object.get("records")?.as_array()?,
-        )
+        let scope = object.get("scope")?.as_str()?;
+        let today = object.get("today")?.as_str()?;
+        let context = Self::query_text(object.get("context")?, true)?;
+        let records = object.get("records")?.as_array()?;
+        if !sparse {
+            return Self::rank(scope, today, &context, records);
+        }
+        if !object.get("sparse")?.as_bool()?
+            || !context
+                .chars()
+                .all(crate::python_text::PythonText::whitespace)
+        {
+            return None;
+        }
+        for row in records {
+            if row.as_object()?.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "id" | "status" | "scope" | "review_on" | "replaces"
+                )
+            }) {
+                return None;
+            }
+        }
+        Self::sparse_listing(scope, today, records)
     }
 
     pub(crate) fn rank(
@@ -136,7 +163,7 @@ impl MemoryRecall {
         })
     }
 
-    pub(super) fn analysis_listing(
+    pub(super) fn sparse_listing(
         scope: &str,
         today: &str,
         records: &[Value],
@@ -240,6 +267,34 @@ fn query_parts_keep_empty_segments_and_decline_malformed_input() {
         MemoryRecall::query_text(&json!("legacy"), false).unwrap(),
         "legacy"
     );
+}
+
+#[test]
+fn sparse_listing_requires_blank_context_and_preserves_live_order() {
+    let row = json!({"id":"a","status":"active","scope":"task","review_on":"2099-01-01"});
+    let mut packet = json!({"unicode":MemoryTerms::version(),"scope":"task","today":"2026-12-22",
+        "sparse":true, "context":["\u{1c}", "\u{3000}"],
+        "records":[row.clone(),row.clone(),row.clone(),row.clone(),row.clone(),row]});
+    packet["records"][0]["scope"] = json!("all");
+    packet["records"][1]["status"] = json!("approved");
+    packet["records"][2]["id"] = json!("old");
+    packet["records"][3] = json!({"status":"retired","replaces":"old"});
+    packet["records"][4]["review_on"] = json!("2026-12-22");
+    let evaluate = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(evaluate(&packet), Some(json!({"indices":[1,5,0]})));
+    assert!(MemoryRecall::rank_payload(&packet).is_none());
+    for (field, bad) in [
+        ("context", json!(["", "", "target"])),
+        ("context", json!(["-", ""])),
+        ("sparse", json!(false)),
+        ("extra", json!(true)),
+    ] {
+        let mut invalid = packet.clone();
+        invalid[field] = bad;
+        assert!(evaluate(&invalid).is_none());
+    }
+    packet["records"][0]["body"] = json!("not a listing field");
+    assert!(evaluate(&packet).is_none());
 }
 
 #[test]
