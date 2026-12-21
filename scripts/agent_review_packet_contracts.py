@@ -66,25 +66,28 @@ def _module_import_bindings(tree):
     return names, wildcard
 
 
-def _contract_index(text):
+def _contract_facts(text):
     try:
         tree = ast.parse(text)
     except (SyntaxError, ValueError, RecursionError):
-        return None, {}
+        return None, {}, {}
+    defined, assigned, stored = [], [], []
     index, queue = {}, [(tree, '')]
     for node, prefix in queue:
         for child in ast.iter_child_nodes(node):
             named = isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             if named:
                 key = prefix + child.name
-                index[key] = child if key not in index else None
+                defined.append(key)
+                index[key] = child
             queue.append((child, prefix + child.name + '.' if named else prefix))
     for node in tree.body:
         targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
         for target in targets:
             for name in ast.walk(target) if isinstance(target, (ast.Name, ast.Tuple, ast.List)) else ():
                 if isinstance(name, ast.Name):
-                    index[name.id] = node if name.id not in index else None
+                    assigned.append(name.id)
+                    index[name.id] = node
     for root in tree.body:
         if isinstance(root, (ast.Assign, ast.AnnAssign, ast.FunctionDef, ast.AsyncFunctionDef,
                              ast.ClassDef, ast.Import, ast.ImportFrom)):
@@ -92,14 +95,27 @@ def _contract_index(text):
         for node in ast.walk(root):
             names = ([node.id] if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
                      else [node.name] if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else [])
-            for name in names:
-                index[name] = None
+            stored.extend(names)
     imports, wildcard = _module_import_bindings(tree)
     if wildcard:
-        return tree, {'*': None}
-    for name in imports.intersection(index):
-        index[name] = None
-    return tree, index
+        return tree, {'*': None}, {}
+    return tree, index, dict(defined=defined, assigned=assigned, stored=stored, imports=sorted(imports))
+
+
+def _resolve_index(index, facts):
+    seen = set(facts['imports'])
+    for group in ('defined', 'assigned'):
+        for name in facts[group]:
+            if name in seen:
+                index[name] = None
+            seen.add(name)
+    index.update(dict.fromkeys(facts['stored']))
+    return index
+
+
+def _contract_index(text):
+    tree, index, facts = _contract_facts(text)
+    return tree, _resolve_index(index, facts) if facts else index
 
 
 def _reference_scope(definition):
@@ -174,19 +190,16 @@ def _local_imports(declarations):
     }
 
 
-def _native_contract_plan(root, rel, declarations, scopes, index):
-    if not scopes:
-        return None
-    constants = sorted(name for name, node in index.items() if isinstance(node, (ast.Assign, ast.AnnAssign)))
-    if not declarations and not constants:
+def _native_contract_plan(root, rel, declarations, candidates, facts):
+    if not candidates or not (declarations or facts['assigned']):
         return None
     reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', _scope_request({
         'root': str(Path(root).resolve()),
         'rel': rel,
         **({'import_declarations': declarations} if declarations else {'imports': {}}),
-        'scopes': scopes,
-        'local_index': sorted(index.keys()),
-        'local_consts': constants,
+        'scopes': [scope for _, scope in candidates],
+        'scope_names': [name for name, _ in candidates],
+        'local_bindings': facts,
     }))
     if not isinstance(reply, dict) or not {'actions', 'omissions'}.issubset(reply):
         return None
@@ -262,8 +275,8 @@ class ReviewContracts:
 
     @classmethod
     def collect(cls, root, rel, text, symbols, read_source):
-        tree, index = _contract_index(text)
-        sections, omissions, scopes, seen = [], [], [], set()
+        tree, index, facts = _contract_facts(text)
+        sections, omissions, candidates, seen = [], [], [], set()
         if tree is None:
             return sections, omissions
         if '*' in index:
@@ -274,11 +287,13 @@ class ReviewContracts:
                 continue
             scope = _reference_scope(index[name])
             if scope['loads']:
-                scopes.append(scope)
+                candidates.append((name, scope))
         if NativeProbe.available():
-            native_plan = _native_contract_plan(root, rel, declarations, scopes, index)
+            native_plan = _native_contract_plan(root, rel, declarations, candidates, facts)
             if native_plan is not None:
                 return _apply_native_contract_plan(cls._section, rel, text, index, read_source, *native_plan)
+        index = _resolve_index(index, facts)
+        scopes = (scope for name, scope in candidates if index[name] is not None)
         imports = _local_imports(declarations)
         for name, attribute in dict.fromkeys(_local_references(scopes)):
             if len(seen) >= 32:

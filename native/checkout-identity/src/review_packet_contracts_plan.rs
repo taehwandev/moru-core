@@ -15,6 +15,65 @@ const SENSITIVE_TOKENS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "CRED
 
 pub(super) struct ReviewPacketContractsPlan;
 
+#[derive(Default)]
+struct LocalBindings<'a> {
+    index: HashSet<&'a str>,
+    constants: HashSet<&'a str>,
+    excluded_scopes: HashSet<usize>,
+}
+
+impl<'a> LocalBindings<'a> {
+    fn resolve(payload: &'a Value) -> Option<Self> {
+        let Some(facts) = payload.get("local_bindings") else {
+            if payload.get("scope_names").is_some() {
+                return None;
+            }
+            return Some(Self {
+                index: Self::names(payload.get("local_index")?)?,
+                constants: Self::names(payload.get("local_consts")?)?,
+                ..Self::default()
+            });
+        };
+        if payload.get("local_index").is_some() || payload.get("local_consts").is_some() {
+            return None;
+        }
+        let mut bindings = Self::default();
+        let mut blocked = Self::names(facts.get("imports")?)?;
+        for group in ["defined", "assigned", "stored"] {
+            for entry in facts.get(group)?.as_array()? {
+                let name = entry.as_str()?;
+                // Conditional stores also block imported actions when there
+                // was no direct declaration for the name.
+                if !bindings.index.insert(name) || group == "stored" {
+                    blocked.insert(name);
+                }
+                if group == "assigned" {
+                    bindings.constants.insert(name);
+                }
+            }
+        }
+        bindings.constants.retain(|name| !blocked.contains(name));
+        let owners = payload.get("scope_names")?.as_array()?;
+        if owners.len() != payload.get("scopes")?.as_array()?.len() {
+            return None;
+        }
+        for (i, owner) in owners.iter().enumerate() {
+            let name = owner.as_str()?;
+            if !bindings.index.contains(name) {
+                return None;
+            }
+            if blocked.contains(name) {
+                bindings.excluded_scopes.insert(i);
+            }
+        }
+        Some(bindings)
+    }
+
+    fn names(value: &'a Value) -> Option<HashSet<&'a str>> {
+        value.as_array()?.iter().map(Value::as_str).collect()
+    }
+}
+
 impl ReviewPacketContractsPlan {
     pub(super) fn plan(payload: &Value) -> Option<Value> {
         let root = Path::new(payload.get("root")?.as_str()?);
@@ -23,19 +82,8 @@ impl ReviewPacketContractsPlan {
         }
         let rel = payload.get("rel")?.as_str()?;
         let imports = Self::imports(payload)?;
-        let references = Self::references(payload)?;
-        let local_index: HashSet<&str> = payload
-            .get("local_index")?
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<_>>()?;
-        let local_consts: HashSet<&str> = payload
-            .get("local_consts")?
-            .as_array()?
-            .iter()
-            .map(Value::as_str)
-            .collect::<Option<_>>()?;
+        let local = LocalBindings::resolve(payload)?;
+        let references = Self::references(payload, &local.excluded_scopes)?;
 
         let mut actions = Vec::new();
         let mut omissions = Vec::new();
@@ -49,7 +97,7 @@ impl ReviewPacketContractsPlan {
                 break;
             }
             if let Some(&(module, imported, level)) = imports.get(name) {
-                if local_index.contains(name) {
+                if local.index.contains(name) {
                     continue;
                 }
                 if imported.is_empty() && attribute.is_empty() {
@@ -78,7 +126,7 @@ impl ReviewPacketContractsPlan {
                 }
                 actions.push(json!({"kind": "imported", "path": target_rel, "symbol": symbol}));
             } else {
-                if !local_consts.contains(name) {
+                if !local.constants.contains(name) {
                     continue;
                 }
                 if !seen_ids.insert((rel.to_owned(), name.to_owned())) {
@@ -88,7 +136,7 @@ impl ReviewPacketContractsPlan {
             }
         }
         let mut sensitive = Map::new();
-        for name in local_consts {
+        for name in local.constants {
             sensitive.insert(name.to_owned(), json!(Self::is_sensitive(name)));
         }
         Some(json!({"actions": actions, "omissions": omissions, "sensitive": sensitive}))
@@ -138,7 +186,10 @@ impl ReviewPacketContractsPlan {
         Some(bindings)
     }
 
-    fn references(payload: &Value) -> Option<Vec<(&str, &str)>> {
+    fn references<'a>(
+        payload: &'a Value,
+        excluded: &HashSet<usize>,
+    ) -> Option<Vec<(&'a str, &'a str)>> {
         let mut seen = HashSet::new();
         let mut references = Vec::new();
         let words = match payload.get("scope_words") {
@@ -170,7 +221,7 @@ impl ReviewPacketContractsPlan {
             (None, Some(rows)) => vec![(HashSet::new(), rows.as_array()?)],
             _ => return None,
         };
-        for (bindings, loads) in scopes {
+        for (i, (bindings, loads)) in scopes.into_iter().enumerate() {
             for row in loads {
                 let [name, attr] = row.as_array()?.as_slice() else {
                     return None;
@@ -180,7 +231,7 @@ impl ReviewPacketContractsPlan {
                     Self::word(attr, words.as_deref())?,
                 );
                 // A shadowed use cannot consume a later definition's first visible reference.
-                if !bindings.contains(pair.0) && seen.insert(pair) {
+                if !excluded.contains(&i) && !bindings.contains(pair.0) && seen.insert(pair) {
                     references.push(pair);
                 }
             }
@@ -256,6 +307,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn collision_filter_precedes_visible_use_order_and_import_lookup() {
+        let mut payload = json!({
+            "root":"/", "rel":"app.py", "imports":{},
+            "local_bindings":{
+                "defined":["dup","dup","Box.run","clash"],
+                "assigned":["A","A","B","C","D","E","clash"],
+                "stored":["B","only_store"], "imports":["C"]
+            },
+            "scope_names":["dup","Box.run"],
+            "scopes":[
+                {"bindings":[], "loads":[["E",""]]},
+                {"bindings":[], "loads":[["A",""],["B",""],["C",""],["clash",""],["D",""],["E",""]]}
+            ]
+        });
+        let actual = ReviewPacketContractsPlan::plan(&payload).unwrap();
+        assert_eq!(
+            actual["actions"],
+            json!([
+                {"kind":"local","path":"app.py","symbol":"D"},
+                {"kind":"local","path":"app.py","symbol":"E"}
+            ])
+        );
+        assert_eq!(actual["sensitive"], json!({"D":false,"E":false}));
+        assert!(LocalBindings::resolve(&payload)
+            .unwrap()
+            .index
+            .contains("only_store"));
+        for bad in [
+            json!(["dup"]),
+            json!(["dup", false]),
+            json!(["dup", "missing"]),
+        ] {
+            payload["scope_names"] = bad;
+            assert!(ReviewPacketContractsPlan::plan(&payload).is_none());
+        }
+        payload["scope_names"] = json!(["dup", "Box.run"]);
+        payload["local_index"] = json!([]);
+        assert!(ReviewPacketContractsPlan::plan(&payload).is_none());
+    }
+
+    #[test]
     fn later_imports_bind_before_reference_resolution_and_preserve_relative_levels() {
         let mut payload = json!({"import_declarations":[
             [null,0,[["old","call"],["pkg.core","core"],["tools",null]]],
@@ -294,13 +386,13 @@ mod tests {
         ]});
         let expected = vec![("LIMIT", ""), ("api", "fetch"), ("api", "send")];
         assert_eq!(
-            ReviewPacketContractsPlan::references(&request).unwrap(),
+            ReviewPacketContractsPlan::references(&request, &HashSet::new()).unwrap(),
             expected
         );
         let legacy =
             json!({"references": [["LIMIT",""], ["api","fetch"], ["api","send"], ["LIMIT",""]]});
         assert_eq!(
-            ReviewPacketContractsPlan::references(&legacy).unwrap(),
+            ReviewPacketContractsPlan::references(&legacy, &HashSet::new()).unwrap(),
             expected
         );
         for invalid in [
@@ -308,7 +400,7 @@ mod tests {
             json!({"scopes":[{"bindings":[false], "loads":[]}]}),
             json!({"scopes":[{"bindings":[], "loads":[["api"]]}]}),
         ] {
-            assert!(ReviewPacketContractsPlan::references(&invalid).is_none());
+            assert!(ReviewPacketContractsPlan::references(&invalid, &HashSet::new()).is_none());
         }
     }
 
@@ -322,18 +414,19 @@ mod tests {
             ]
         });
         assert_eq!(
-            ReviewPacketContractsPlan::references(&request).unwrap(),
+            ReviewPacketContractsPlan::references(&request, &HashSet::new()).unwrap(),
             vec![("상한", ""), ("api", "fetch"), ("api", "send")]
         );
         for bad in [json!(5), json!(-1), json!(false), json!("1")] {
             request["scopes"][0]["loads"][0][1] = bad;
-            assert!(ReviewPacketContractsPlan::references(&request).is_none());
+            assert!(ReviewPacketContractsPlan::references(&request, &HashSet::new()).is_none());
         }
         request["scopes"][0]["loads"][0][1] = json!(1);
         request["scopes"][1]["bindings"] = json!([7]);
-        assert!(ReviewPacketContractsPlan::references(&request).is_none());
+        assert!(ReviewPacketContractsPlan::references(&request, &HashSet::new()).is_none());
         assert!(ReviewPacketContractsPlan::references(
-            &json!({"references": [], "scope_words": []})
+            &json!({"references": [], "scope_words": []}),
+            &HashSet::new()
         )
         .is_none());
     }

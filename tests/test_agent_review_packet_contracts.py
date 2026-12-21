@@ -10,6 +10,35 @@ class ContractTests(unittest.TestCase):
     setUp = fixture.ReviewPacketTest.setUp
     write = fixture.ReviewPacketTest.write
 
+    def test_local_collisions_are_planned_before_selecting_scopes_and_constants(self):
+        import agent_review_packet_contracts as contracts
+
+        source = ('A = 1\nA = 2\nB = 3\nB += 4\nC = 5\nif flag: import other as C\n'
+                  'D, E = 6, 7\nF: int = 8\nif flag: E = 9\n'
+                  'def duplicate(): return F\ndef duplicate(): return F\n'
+                  'class Box:\n    def run(self): return A, B, C, D, E\n')
+        args = (self.root, 'app.py', source, ['duplicate', 'Box.run'], None)
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect(*args)
+        self.assertEqual([row['symbol'] for row in expected[0]], ['D'])
+        plan = {'actions': [dict(kind='local', path='app.py', symbol='D')], 'omissions': []}
+        for reply in (plan, None, {'actions': [False], 'omissions': []}):
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', return_value=reply) as probe,
+                  patch.object(contracts, '_resolve_index', wraps=contracts._resolve_index) as fallback):
+                self.assertEqual(contracts.ReviewContracts.collect(*args), expected)
+            self.assertEqual(fallback.call_count, int(reply is not plan))
+            probe.assert_called_once()
+            request = probe.call_args.args[2]
+            self.assertNotIn('local_index', request)
+            self.assertNotIn('local_consts', request)
+            self.assertEqual(request['scope_names'], ['duplicate', 'Box.run'])
+            self.assertEqual(request['local_bindings'], {
+                'defined': ['duplicate', 'duplicate', 'Box', 'Box.run'],
+                'assigned': ['A', 'A', 'B', 'C', 'D', 'E', 'F'],
+                'stored': ['B', 'E'], 'imports': ['C'],
+            })
+
     def test_import_alias_overwrites_are_planned_from_ordered_declarations(self):
         import agent_review_packet_contracts as contracts
 
