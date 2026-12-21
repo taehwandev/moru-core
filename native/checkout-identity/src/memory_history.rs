@@ -188,47 +188,81 @@ impl MemoryHistory {
         Some(Value::Array(rows))
     }
 
+    fn dense_widths(value: &Value, schemas: Option<usize>) -> Option<[usize; 4]> {
+        let count = 3 + usize::from(schemas.is_some());
+        let mut widths = [0; 4];
+        if let Some(cells) = value.as_array() {
+            if cells.len() != count {
+                return None;
+            }
+            for (width, cell) in widths.iter_mut().zip(cells) {
+                *width = usize::try_from(cell.as_u64()?).ok()?;
+            }
+            if widths[3] == 0 && schemas.is_some_and(|n| n != 1) {
+                return None;
+            }
+        } else {
+            widths[..count].fill(usize::try_from(value.as_u64()?).ok()?);
+        }
+        (widths[0] > 0 && widths.iter().all(|&n| n <= 16)).then_some(widths)
+    }
+
     fn dense(payload: &Value) -> Option<Value> {
         let fields = payload.get("fields");
-        let width = usize::try_from(payload.get("width")?.as_u64()?).ok()?;
         let text = payload.get("columns")?.as_str()?;
         if payload.as_object()?.len() != 4 + 2 * usize::from(fields.is_some())
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
-            || !(1..=16).contains(&width)
             || !text.bytes().all(|c| c.is_ascii_hexdigit())
         {
-            return None;
-        }
-        let stride = width * (3 + usize::from(fields.is_some()));
-        let rows = text.as_bytes().chunks_exact(stride);
-        if !rows.remainder().is_empty() {
             return None;
         }
         let schemas = match fields {
             Some(_) => payload.get("schemas")?.as_array()?.as_slice(),
             None => &[],
         };
+        let widths = Self::dense_widths(payload.get("width")?, fields.map(|_| schemas.len()))?;
+        let stride = widths.iter().sum();
+        let rows = text.as_bytes().chunks_exact(stride);
+        if !rows.remainder().is_empty() {
+            return None;
+        }
         let maximum = u64::try_from(rows.len()).ok()?.checked_mul(3)?;
-        let mut slots = Vec::new();
+        // Check all schema references, but retain only the at most twenty
+        // positions requested after traversal. Zero width implies slot zero.
+        let schema_at = |row: &[u8]| {
+            if widths[3] == 0 {
+                return Some(0);
+            }
+            let cell = row.get(stride - widths[3]..)?;
+            let slot = usize::from_str_radix(std::str::from_utf8(cell).ok()?, 16).ok()?;
+            schemas.get(slot).map(|_| slot)
+        };
         let links = rows.map(|row| {
-            let mut cells = row
-                .chunks_exact(width)
-                .map(|cell| u64::from_str_radix(std::str::from_utf8(cell).ok()?, 16).ok());
-            let (id, prior, next) = (cells.next()??, cells.next()??, cells.next()??);
+            let mut offset = 0;
+            let mut read = |width: usize| {
+                if width == 0 {
+                    return Some(0);
+                }
+                let cell = row.get(offset..offset + width)?;
+                offset += width;
+                u64::from_str_radix(std::str::from_utf8(cell).ok()?, 16).ok()
+            };
+            let (id, prior, next) = (read(widths[0])?, read(widths[1])?, read(widths[2])?);
             if id.max(prior).max(next) > maximum {
                 return None;
             }
             if fields.is_some() {
-                let slot = usize::try_from(cells.next()??).ok()?;
-                schemas.get(slot)?;
-                slots.push(slot);
+                schema_at(row)?;
             }
             Some((id, prior, next))
         });
         let indices = Self::walk(links, payload.get("record_id")?.as_u64()?, false)?.0;
         let mut result = json!({"indices":indices});
         if let Some(fields) = fields {
-            let selected: Vec<_> = indices.iter().map(|&i| slots[i]).collect();
+            let selected = indices
+                .iter()
+                .map(|&i| schema_at(text.as_bytes().get(i * stride..(i + 1) * stride)?))
+                .collect::<Option<Vec<_>>>()?;
             result["fields"] = Self::positions(
                 schemas.len(),
                 &selected,

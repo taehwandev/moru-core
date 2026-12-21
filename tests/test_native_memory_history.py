@@ -18,11 +18,44 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
-    def test_dense_history_floor_above_budget_declines_before_probe(self):
+    def test_shuffled_one_way_history_omits_only_zero_columns_and_keeps_all_links(self):
         rows = [{"id":str(i), "replaces":str(i-1)} for i in range(70000)]
+        random.Random(812).shuffle(rows)
+        expected = source._history_reference("1", rows)
+        positions = {row["id"]:i for i,row in enumerate(rows)}
+        indices = [positions[item["id"]] for item in expected]
+        with patch.object(NativeProbe, "request", return_value={"indices":indices, "fields":[[0]]*20}) as probe:
+            projected = NativeMemoryHistory.select("1", rows, fields=("id",))
+            self.assertEqual([{"id":item["id"]} for item in expected], projected)
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertEqual([5,5,0,0], packet["width"])
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual(1, len(packet["schemas"]))
+            stream = packet["columns"]
+            self.assertEqual(10*len(rows), len(stream))
+            codes = {row["id"]:int(stream[start:start+5], 16)
+                     for row,start in zip(rows, range(0, len(stream), 10))}
+            self.assertEqual(packet["record_id"], codes["1"])
+            for row,start in zip(rows, range(0, len(stream), 10)):
+                prior = int(stream[start+5:start+10], 16)
+                if row["id"] == "0":
+                    self.assertNotEqual(0, prior)
+                    self.assertNotIn(prior, codes.values())
+                else:
+                    self.assertEqual(codes[row["replaces"]], prior)
+            probe.return_value = {"indices":indices}
+            self.assertEqual([rows[i] for i in indices], NativeMemoryHistory.select("1", rows))
+            self.assertEqual([5,5,0], probe.call_args.args[2]["width"])
+
+    def test_dense_history_floor_above_budget_declines_before_probe(self):
+        # Even one explicit forward target precludes omitting that column.
+        rows = [{"id":str(i), "replaces":str(i-1)} for i in range(70000)]
+        rows[-1]["replaced_by"] = "missing"
         random.Random(812).shuffle(rows)
         with patch.object(NativeProbe, "request", side_effect=AssertionError("above budget")):
             self.assertIsNone(NativeMemoryHistory.select("1", rows, fields=("id",)))
+            self.assertIsNone(NativeMemoryHistory.select("1", rows))
 
     def test_shuffled_links_and_interleaved_schemas_keep_one_bounded_request(self):
         count = 60000

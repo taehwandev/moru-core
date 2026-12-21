@@ -38,6 +38,41 @@ fn dense_graph_reuses_duplicate_fork_rules_and_projects_by_schema() {
 }
 
 #[test]
+fn zero_width_links_and_single_schema_still_walk_original_positions() {
+    let packet = json!({"unicode":MemoryTerms::version(), "record_id":1,
+        "width":[1,1,0,0], "columns":"322110", "fields":[10,11], "schemas":[[11,10]]});
+    let run = |input: &Value| MemoryHistory::evaluate(input);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1,2],"fields":[[0,1],[0,1],[0,1]]}))
+    );
+    let mut multiple = packet.clone();
+    multiple["schemas"] = json!([[10], [11]]);
+    assert!(run(&multiple).is_none());
+    multiple["width"] = json!([2, 2, 0, 1]);
+    multiple["columns"] = json!("030210201001001");
+    assert_eq!(
+        run(&multiple),
+        Some(json!({"indices":[0,1,2],"fields":[[1],[0],[1]]}))
+    );
+    for bad in [
+        json!([0, 1, 0, 0]),
+        json!([1, 1, 0]),
+        json!([1, 1, 0, false]),
+        json!([1, 17, 0, 0]),
+        json!([1, 1, 0, -1]),
+        json!([1, 1, 0, 0, 0]),
+    ] {
+        let mut invalid = packet.clone();
+        invalid["width"] = bad;
+        assert!(run(&invalid).is_none());
+    }
+    let forward = json!({"unicode":MemoryTerms::version(), "record_id":1,
+        "width":[1,0,1], "columns":"302312"});
+    assert_eq!(run(&forward), Some(json!({"indices":[0]})));
+}
+
+#[test]
 fn delta_columns_keep_absolute_schemas_duplicate_order_and_forward_link_precedence() {
     let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
         "sparse":true,"packed":true,"deltas":true,"key_codes":true,"key_refs":true,
