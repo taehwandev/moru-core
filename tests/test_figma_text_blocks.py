@@ -198,6 +198,56 @@ class RepeatedTextTests(unittest.TestCase):
 
 
 class TextBlockTests(unittest.TestCase):
+    def test_irregular_overrides_share_one_palette_and_preserve_unicode_ranges(self):
+        # Each 128-character block has a distinct pair of accent positions.
+        accent = 2**32 - 1
+        ids = [accent if j in (i // 64, 64 + i % 64) else 0
+               for i in range(270) for j in range(128)]
+        text = ("한🙂x" * (len(ids) // 3))[:-2]
+        node = dict(type="TEXT", id="7-1", characters=text, characterStyleOverrides=ids,
+                    style={"fontSize": 12}, styleOverrideTable={str(accent): {"fontWeight": 800}})
+        nodes = [node, dict(type="TEXT", characters="x", style={"fontSize": 10})]
+        expected = layout._summarize_text_runs_reference(nodes)
+        styles = color._summarize_text_styles_reference(nodes)
+        self.assertEqual(expected[0]["text"], "한")
+        self.assertEqual(expected[1]["text"], "🙂")
+        self.assertIsNone(bridge._blocked_text(nodes))
+
+        def reply(command, **kwargs):
+            packed = json.loads(json.loads(kwargs["input"])["text"])["blockedNodes"]
+            row = packed[0]["characterStyleOverrides"]
+            self.assertEqual(row["palette"], [accent, 0])
+            self.assertEqual(row["count"], len(ids))
+            packed[0]["characterStyleOverrides"] = [row["palette"][ord(code) - 33] for code in row["indices"]]
+            self.assertEqual(packed, nodes)
+            result = {"rows_json": json.dumps(expected)}
+            if command[-1] == "figma-text-styles":
+                result = {"rows_json": json.dumps(styles), "runs_json": json.dumps(expected)}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            with patch.object(layout, "_summarize_text_runs_reference", side_effect=AssertionError("fallback")):
+                self.assertEqual(_summary_text_rows(nodes), (styles, expected))
+                run.assert_called_once()
+                self.assertEqual(layout.LayoutAnalysis.summarize_text_runs(nodes), expected)
+                self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 125, b"", b"")
+            self.assertEqual(layout.LayoutAnalysis.summarize_text_runs(nodes), expected)
+            self.assertEqual(run.call_count, 3)
+        self.assertIs(node["characterStyleOverrides"], ids)
+
+    def test_palette_declines_mixed_ids_excess_keys_and_wire_overflow(self):
+        node = dict(type="TEXT", characters="한", styleOverrideTable={"1": {}})
+        for ids in ([True], [-1], [1.0], [2**32], ["1"], {}, list(range(95)), [1] * (1024 * 1024 + 1)):
+            self.assertIsNone(bridge._indexed_text([dict(node, characterStyleOverrides=ids)]))
+        node.update(characterStyleOverrides=list(range(94)))
+        self.assertIsNotNone(bridge._indexed_text([node]))
+        node["characters"] = "🙂" * 100000
+        self.assertIsNone(bridge._indexed_text([node]))
+
     def setUp(self):
         text = "a" * 125 + "한🙂" * 16500 + "end"
         ids = [0] * 125 + [1] * 33000 + [2] * 3
