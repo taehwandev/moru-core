@@ -128,10 +128,9 @@ def _fit_group_identifiers(candidate):
     elif candidate.get("relations"):
         for cells in packed:
             cells.insert(2, cells.pop())
-    else:
-        return _pack_identifier_chunks(candidate, linked=False) and _fit_group_text(candidate)
+    linked = "review" in candidate or bool(candidate.get("relations"))
     column = {"records": packed}
-    if not (_pack_identifier_column(column) or _pack_identifier_chunks(column)):
+    if not (_pack_identifier_column(column, linked=linked) or _pack_identifier_chunks(column, linked=linked)):
         return False
     column.pop("records")
     candidate.update(column)

@@ -152,6 +152,23 @@ impl MemoryConsolidation {
         links: bool,
     ) -> Option<Vec<Value>> {
         let mut rows = records.to_vec();
+        if let (Some(data), None, false, false) = (bytes, chunks, review, links) {
+            // Standalone groups have no replacement column. Require exactly
+            // one complete canonical id for every original text-slot row.
+            if data.as_object()?.len() != 1 || rows.is_empty() {
+                return None;
+            }
+            let raw = MemoryJson::base64_bytes(data.get("unlinked")?.as_str()?)?;
+            if raw.len() != rows.len().checked_mul(8)? {
+                return None;
+            }
+            for (row, bytes) in rows.iter_mut().zip(raw.chunks_exact(8)) {
+                let id = u64::from_be_bytes(bytes.try_into().ok()?);
+                row.as_array_mut()?
+                    .insert(0, Value::String(format!("{id:016x}")));
+            }
+            return Some(rows);
+        }
         // Status-only review positions have no identifier in the stream.
         let live = rows.iter_mut().filter(|row| !review || !row.is_string());
         match (bytes, chunks) {

@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn unlinked_canonical_ids_sort_all_group_shapes_and_reject_crossed_modes() {
+    let mut packet = payload(json!([[0], [0]]));
+    packet["packed"] = json!(true);
+    packet["texts"] = json!(["one two", "Guide!"]);
+    packet["id_bytes"] = json!({"unlinked":"AAAAAAAAAAIAAAAAAAAAAA"});
+    let run = |op, p: &Value| MemoryConsolidation::evaluate(op, p);
+    let group = Some(json!({"groups":[[1,0]]}));
+    assert_eq!(run("shared-source-text-groups", &packet), group);
+    packet["records"] = json!([["all", 0], ["task", 0]]);
+    assert_eq!(run("duplicate-text-groups", &packet), group);
+    let report = |p: &Value| run("report-text-groups", p);
+    packet["records"] = json!([["all", 0, 1], ["task", 0, 1]]);
+    assert_eq!(
+        report(&packet),
+        Some(json!({"duplicates":[[1,0]],"shared_sources":[[1,0]]}))
+    );
+    for (key, bad) in [
+        ("id_bytes", json!({"unlinked":"AAAAAAAAAAI"})),
+        ("id_bytes", json!({"unlinked":"AAAAAAAAAAIAAAAAAAAAAAAA"})),
+        (
+            "id_bytes",
+            json!({"unlinked":"AAAAAAAAAAIAAAAAAAAAAA","extra":1}),
+        ),
+        ("id_bytes", json!({"unlinked":true})),
+        ("records", json!([["all", 0, 1], "retired"])),
+        ("relations", json!(true)),
+        ("id_chunks", json!([])),
+    ] {
+        let mut invalid = packet.clone();
+        invalid[key] = bad;
+        assert!(report(&invalid).is_none(), "{key}");
+    }
+}
+
+#[test]
 fn chunked_ids_order_every_text_group_and_preserve_sparse_links() {
     let mut packet = payload(json!([[[0, 1], 0], [[0], 0]]));
     packet["packed"] = json!(true);

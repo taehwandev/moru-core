@@ -178,17 +178,23 @@ def _identifier_pool(rows, original_size):
             "refs": base64.b64encode(refs).rstrip(b"=").decode("ascii")}
 
 
-def _pack_identifier_column(candidate):
+def _pack_identifier_column(candidate, *, linked=True):
     """Encode canonical store ids losslessly, keeping zero distinct from a missing link."""
     raw = bytearray()
     rows = candidate["records"]
     for cells in rows:
-        identifier, link = cells[0], cells[2]
-        raw.append(link is not None)
+        identifier, link = cells[0], cells[2] if linked else None
+        if linked:
+            raw.append(link is not None)
         for value in (identifier,) if link is None else (identifier, link):
             if re.fullmatch("[0-9a-f]{16}", value) is None:
                 return False
             raw.extend(bytes.fromhex(value))
+    if not linked:
+        for cells in rows:
+            del cells[0]
+        candidate["id_bytes"] = {"unlinked": base64.b64encode(raw).rstrip(b"=").decode("ascii")}
+        return True
     # Only allocate the dictionary if the old column and the remaining cells
     # alone would overflow. Noncanonical text still uses the chunk path.
     pooled = None

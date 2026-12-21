@@ -121,18 +121,26 @@ class ConsolidationReportGroupsTests(unittest.TestCase):
             probe.assert_called_once()
 
     def test_dense_individual_and_combined_groups_share_exact_text_slots_before_id_coding(self):
+        self.check_group_columns([26000]*3, binary=False)
+
+    def test_unlinked_columns_preserve_original_group_ids_beyond_text_limit(self):
+        self.check_group_columns([40000,45000,38000], binary=True)
+
+    def check_group_columns(self, counts, *, binary):
+        import base64
         from support import native_memory_consolidation as owner
 
-        rows = [dict(self.records()[0], id=f"{i:016x}") for i in reversed(range(26000))]
-        group = [list(reversed(range(len(rows))))]
+        base = self.records()[0]
         with patch.object(owner.NativeProbe, "available", return_value=True), \
              patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("id sort")), \
              patch.object(owner.NativeProbe, "request") as probe:
-            for op, cells, texts in (
+            for count, (op, cells, texts) in zip(counts, (
                 ("duplicate-groups", ["task",0], ["one two"]),
                 ("shared-source-groups", [0], ["Guide!"]),
                 ("report", ["task",0,1], ["one two","Guide!"]),
-            ):
+            )):
+                rows = [dict(base, id=f"{i:016x}") for i in reversed(range(count))]
+                group = [list(reversed(range(count)))]
                 if op == "report":
                     probe.return_value = {"duplicates":group,"shared_sources":group}
                     groups, attempted = owner.NativeMemoryConsolidation.report_groups(rows)
@@ -147,7 +155,18 @@ class ConsolidationReportGroupsTests(unittest.TestCase):
                 packet = probe.call_args.args[2]
                 self.assertLess(len(json.dumps(packet)), 1024*1024)
                 self.assertEqual(texts, packet["texts"])
-                self.assertEqual([rows[0]["id"], *cells], packet["records"][0])
+                if binary:
+                    self.assertEqual([cells]*count, packet["records"])
+                    self.assertNotIn("id_chunks", packet)
+                    raw = base64.b64decode(packet["id_bytes"]["unlinked"] + "==")
+                    self.assertEqual(b"".join(i.to_bytes(8, "big") for i in reversed(range(count))), raw)
+                    group[0][-1] = count
+                    if op == "report":
+                        self.assertEqual((None, True), owner.NativeMemoryConsolidation.report_groups(rows))
+                    else:
+                        self.assertEqual((None, True), owner.NativeMemoryConsolidation.raw_groups(op, rows))
+                else:
+                    self.assertEqual([rows[0]["id"], *cells], packet["records"][0])
                 probe.reset_mock()
 
     def test_dense_review_and_relations_keep_original_ids_and_both_index_spaces(self):
