@@ -350,10 +350,28 @@ def _qualified_node(index, symbol):
     return None
 
 
+def _sparse_target(target):
+    # Only components of a requested path can participate in its lookup.
+    # Keep every occurrence, even under an omitted parent. Original slots
+    # prevent those children from attaching to a different ancestor.
+    parts = {part for name in target['symbols'] for part in name.split('.')}
+    facts = target['bindings']
+    bindings = {key: [name for name in facts[key] if name in parts]
+                for key in ('assigned', 'stored', 'imports')}
+    bindings['sparse_tree'] = [(slot, parent, name)
+                               for slot, (parent, name) in enumerate(facts['tree'], 1)
+                               if name in parts]
+    return dict(target, bindings=bindings)
+
+
 def _target_positions(targets):
     if not targets:
         return None
     payload = {'targets': [row for _, _, row in targets]}
+    if len(json.dumps(payload)) > _PROBE_BYTES:
+        payload = {'targets': [_sparse_target(row) for row in payload['targets']]}
+        if len(json.dumps(payload)) > _PROBE_BYTES:
+            return None
     reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
     rows = reply['positions'] if isinstance(reply, dict) and set(reply) == {'positions'} else None
     if type(rows) is not list or len(rows) != len(targets):

@@ -128,20 +128,31 @@ impl<'a> LocalBindings<'a> {
         }
         // Position zero is the module and, for a final result, a top-level
         // assignment. A duplicate at any level blocks its whole subtree.
+        let (tree, sparse) = match (facts.get("tree"), facts.get("sparse_tree")) {
+            (Some(rows), None) => (rows, false),
+            (None, Some(rows)) => (rows, true),
+            _ => return None,
+        };
         let mut nodes = HashMap::new();
-        for (i, row) in facts.get("tree")?.as_array()?.iter().enumerate() {
-            let [parent, name] = row.as_array()?.as_slice() else {
-                return None;
+        let mut previous = 0;
+        for (i, row) in tree.as_array()?.iter().enumerate() {
+            let (slot, parent, name) = match (sparse, row.as_array()?.as_slice()) {
+                (true, [slot, parent, name]) => {
+                    (usize::try_from(slot.as_u64()?).ok()?, parent, name)
+                }
+                (false, [parent, name]) => (i + 1, parent, name),
+                _ => return None,
             };
             let parent = usize::try_from(parent.as_u64()?).ok()?;
             let name = name.as_str()?;
-            if parent > i || name.is_empty() || name.contains('.') {
+            if slot <= previous || parent >= slot || name.is_empty() || name.contains('.') {
                 return None;
             }
+            previous = slot;
             nodes
                 .entry((parent, name))
                 .and_modify(|p| *p = None)
-                .or_insert(Some(i + 1));
+                .or_insert(Some(slot));
         }
         for name in facts.get("assigned")?.as_array()? {
             nodes
@@ -187,10 +198,10 @@ impl ReviewPacketContractsPlan {
             if payload.as_object()?.len() != 1 || rows.is_empty() {
                 return None;
             }
-            if rows
-                .iter()
-                .any(|row| row.pointer("/bindings/tree").is_some())
-            {
+            if rows.iter().any(|row| {
+                row.pointer("/bindings/tree").is_some()
+                    || row.pointer("/bindings/sparse_tree").is_some()
+            }) {
                 let positions = rows
                     .iter()
                     .map(LocalBindings::positions)
@@ -510,6 +521,32 @@ mod tests {
             target["bindings"]["tree"][5] = bad;
             assert!(ReviewPacketContractsPlan::plan(&json!({"targets":[target]})).is_none());
         }
+    }
+
+    #[test]
+    fn sparse_targets_keep_gaps_and_reject_reused_or_forward_slots() {
+        let mut target = json!({"bindings":{
+            "sparse_tree":[[202,0,"Box"],[203,201,"run"],[204,202,"run"],
+                           [206,0,"D"],[207,0,"D"],[208,206,"run"]],
+            "assigned":["A","B","C"], "stored":["B"], "imports":["C"]
+        }, "symbols":["Box.run","Box","run","D.run","A","B","C"]});
+        assert_eq!(
+            ReviewPacketContractsPlan::plan(&json!({"targets":[target]})),
+            Some(json!({"positions":[[204,202,null,null,0,null,null]]}))
+        );
+        for bad in [
+            json!([203, 202, "run"]),
+            json!([204, 204, "run"]),
+            json!([0, 0, "run"]),
+            json!([false, 202, "run"]),
+            json!([202, "run"]),
+        ] {
+            let mut broken = target.clone();
+            broken["bindings"]["sparse_tree"][2] = bad;
+            assert!(LocalBindings::positions(&broken).is_none());
+        }
+        target["bindings"]["tree"] = json!([]);
+        assert!(LocalBindings::positions(&target).is_none());
     }
 
     #[test]
