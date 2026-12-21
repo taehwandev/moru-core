@@ -246,12 +246,22 @@ def _ledger_input(defaults, runs, *, layout=False):
 
 def _layout_ledger(defaults, text, dense):
     runs = _numeric_runs(text)
-    if runs and (ledger := _ledger_input(defaults, runs, layout=True)):
+    # Mixed layouts bind the numeric inventory only after precedence is settled.
+    catalog = None
+    if defaults is None:
+        catalog = [ARCHETYPES[k]["defaults"]["verified_numbers"] for k in _KINDS]
+        if not all(_ledger_fits(row, []) for row in catalog):
+            return None, None, dense
+    if (runs or catalog) and (ledger := _ledger_input(catalog[0] if catalog else defaults, runs, layout=True)):
+        if catalog:
+            ledger["defaults"] = catalog
         # A single series can expand past the ordinary layout frame. The
         # existing dense reader independently charges every resulting token.
         dense = dense or len(runs) > 4096 or (
             "runs" in ledger and sum(1 + n.count(",") + n.count(".") for n in runs) > 4096)
         return ledger, None, dense
+    if catalog:
+        return None, None, dense
     return None, _local_ledger(defaults, _ledger_tokens(text) if runs else []), dense
 
 
@@ -283,7 +293,10 @@ def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
     return _local_ledger(defaults, tokens)
 
 
-def _content_archetype(lower: str) -> str:
+_KINDS = ("game", "ecommerce", "mobile_app", "saas", "devtool")
+
+
+def _archetype_signals(lower: str) -> List[bool]:
     groups = (
         ("tycoon", "gameplay", "unity", "godot", "city-builder"),
         ("add to cart", "storefront", "shopify", "ecommerce"),
@@ -292,20 +305,17 @@ def _content_archetype(lower: str) -> str:
         ("cli", "mcp", "sdk", "coding agent", "open-source", "developer"),
     )
     hits = [any(term in lower for term in group) for group in groups]
-    cli = "cli" in lower
-    kinds = ("game", "ecommerce", "mobile_app", "saas", "devtool")
-    # Only mixed evidence needs precedence resolution. Never send source text.
-    reply = None
-    if sum(hits) > 1:
-        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
-            "version": 2, "signals": [*hits, cli],
-        })
-    hits[2] &= not cli
-    if isinstance(reply, dict) and set(reply) == {"kind"}:
-        index = reply["kind"]
-        if type(index) is int and 0 <= index < len(kinds) and hits[index] and not any(hits[:index]):
-            return kinds[index]
-    return next((kind for kind, hit in zip(kinds, hits) if hit), "saas")
+    return [*hits, "cli" in lower]
+
+
+def _content_archetype(signals, reply):
+    hits = signals[:5]
+    hits[2] &= not signals[5]
+    if isinstance(reply, dict):
+        index = reply.get("kind")
+        if type(index) is int and 0 <= index < len(_KINDS) and hits[index] and not any(hits[:index]):
+            return _KINDS[index]
+    return next((kind for kind, hit in zip(_KINDS, hits) if hit), "saas")
 
 
 def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
@@ -328,8 +338,9 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         except Exception:
             pkg_json = {}
     lower = readme_text.lower()
-    archetype = _content_archetype(lower)
-    defaults = dict(ARCHETYPES[archetype]["defaults"])
+    profile = _profile_evidence(root, pkg_json, readme_text, lower)
+    archetype = profile.pop("archetype")
+    defaults = ARCHETYPES[archetype]["defaults"]
     heading_match = re.search(r"^#\s+(.+)$", readme_text, flags=re.MULTILINE)
     name = heading_match.group(1).strip() if heading_match else str(pkg_json.get("name") or root.name)
     return {
@@ -338,7 +349,7 @@ def discover_project_profile(project_dir: Path) -> Dict[str, Any]:
         "schema_type": ARCHETYPES[archetype]["schema_type"],
         "category": str(pkg_json.get("description") or defaults["category"])[:120],
         "pain": defaults["pain"],
-        **_profile_evidence(root, pkg_json, readme_text, lower, defaults),
+        **profile,
     }
 
 
@@ -354,13 +365,38 @@ def _valid_profile_selection(index, masks, signals, nums, markers):
     ]
 
 
-def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
-    candidates = re.findall(r"https?://[^\s)>\"'`]+", readme_text)
-    exclusions = ("127.0.0.1", "localhost", "schema.org", "nodejs.org")
-    base = defaults["verified_numbers"]
-    lines = [line for raw in readme_text.splitlines() if (line := raw.strip())]
-    markup = "#-|`>[!"
-    intro = None
+def _layout_decision(layout, masks, dense, markers, nums):
+    ledger = layout.get("ledger")
+    hints = layout.get("archetypes")
+    archetype = None
+    reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
+        "version": 7 if dense else 6 if layout else 4,
+        "url_masks": "".join(format(mask, "x") for mask in masks) if dense else masks, **layout,
+        "markers": markers,
+    })
+    keys = {"primary", "signals", "intro", "evidence"} if layout else {"primary", "signals"}
+    if hints:
+        archetype = _content_archetype(hints, reply)
+        keys.add("kind")
+        if (type(reply) is not dict or type(reply.get("kind")) is not int
+                or reply["kind"] != _KINDS.index(archetype)):
+            reply = None
+        if ledger:
+            ledger = dict(ledger, defaults=ARCHETYPES[archetype]["defaults"]["verified_numbers"])
+    if ledger:
+        keys.add("selected")
+        if "runs" in ledger:
+            keys.add("widths")
+        if type(reply) is dict and set(reply) == keys:
+            nums = _ranked_values(ledger, reply, dense=dense)
+            if nums is None:
+                reply = None
+    if type(reply) is not dict or set(reply) != keys:
+        return archetype, nums, None
+    return archetype, nums, reply
+
+
+def _profile_indicators(root, pkg_json, lower):
     boundaries = [
         k in lower for k in (
             "what it is not", "not for", "do not use", "do not recommend when",
@@ -374,12 +410,22 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
     )
     tests = [(root / "tests").is_dir(), (root / "test").is_dir()]
     tests.append(not any(tests) and "test" in pkg_json.get("scripts", {}))
-    evidence = None
     sitemap = (
         (root / "public" / "sitemap.xml").is_file()
         or (root / "src" / "app" / "sitemap.ts").is_file()
         or (root / "src" / "seo" / "siteFiles.ts").is_file()
     )
+    return boundaries, tests, llms, sitemap
+
+
+def _profile_evidence(root, pkg_json, readme_text, lower, defaults=None):
+    candidates = re.findall(r"https?://[^\s)>\"'`]+", readme_text)
+    exclusions = ("127.0.0.1", "localhost", "schema.org", "nodejs.org")
+    lines = [line for raw in readme_text.splitlines() if (line := raw.strip())]
+    markup = "#-|`>[!"
+    intro = None
+    boundaries, tests, llms, sitemap = _profile_indicators(root, pkg_json, lower)
+    evidence = None
     selected = None
     # URL-free guides can still carry executable examples and structured evidence.
     # Leave standalone number inventories on the single ledger path.
@@ -394,6 +440,17 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
         offline or len(candidates) == 1 or (bool(candidates) and (dense or lines[0][0] in markup)))
     project_layout = (len(candidates) <= 16_384 and (use_layout or (not dense and len(candidates) >= 2))
                       and NativeProbe.available())
+    hints = _archetype_signals(lower) if defaults is None else None
+    mixed = hints is not None and sum(hints[:5]) > 1
+    combined = mixed and project_layout and use_layout
+    archetype = None
+    if hints and not combined:
+        choice = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
+            "version": 2, "signals": hints,
+        }) if mixed else None
+        archetype = _content_archetype(hints, choice)
+        defaults = ARCHETYPES[archetype]["defaults"]
+    base = None if combined else defaults["verified_numbers"]
     ledger = None
     if use_layout and project_layout:
         ledger, nums, dense = _layout_ledger(base, readme_text, dense)
@@ -408,25 +465,18 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
         if use_layout:
             layout["prefixes"] = "".join(line[0] if line[0] in markup else "." for line in lines)
             layout["evidence"] = boundaries + tests
+            if combined:
+                layout["archetypes"] = hints
             if ledger:
                 layout["ledger"] = ledger
         markers = [pipe, rule, table, listing, nums is not None and len(nums) >= 3,
                    llms, schema, json_ld, fence, sitemap, github]
-        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
-            "version": 7 if dense else 6 if layout else 4,
-            "url_masks": "".join(format(mask, "x") for mask in masks) if dense else masks, **layout,
-            "markers": markers,
-        })
-        keys = {"primary", "signals", "intro", "evidence"} if layout else {"primary", "signals"}
-        if ledger:
-            keys.add("selected")
-            if "runs" in ledger:
-                keys.add("widths")
-            if type(reply) is dict and set(reply) == keys:
-                nums = _ranked_values(ledger, reply, dense=dense)
-                if nums is None:
-                    reply = None
-        if type(reply) is dict and set(reply) == keys:
+        kind, nums, reply = _layout_decision(layout, masks, dense, markers, nums)
+        if combined:
+            archetype = kind
+            defaults = ARCHETYPES[kind]["defaults"]
+            base = defaults["verified_numbers"]
+        if reply is not None:
             index, signals = reply["primary"], reply["signals"]
             if layout:
                 pos = reply["intro"]
@@ -456,6 +506,7 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
         has_canonical_graph = sitemap or github
     primary_url = candidates[selected].rstrip(".,;)") if selected < len(candidates) else defaults["url"]
     return {
+        **({"archetype": archetype} if archetype else {}),
         "benefit": lines[intro][:180] if intro < len(lines) else defaults["benefit"],
         "competitor": defaults["competitor"], "not_for": defaults["not_for"],
         "url": primary_url,

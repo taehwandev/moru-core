@@ -231,12 +231,44 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 expected = self.mod.resolve_profile(project=tmp)
             self.assertEqual(expected["archetype"], "game")
             for kind, pair in ((0, [True, False]), (3, [False, False])):
-                reply = dict(primary=0, intro=0, evidence=pair, signals=[False] * 4)
+                reply = dict(primary=0, intro=0, evidence=pair, signals=[False] * 4,
+                             kind=kind, selected=[0, 2, 1])
                 with (patch.object(self.mod.NativeProbe, "available", return_value=True),
-                      patch.object(self.mod.NativeProbe, "request", side_effect=[{"kind": kind}, reply]) as probe):
+                      patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe):
                     self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                    probe.assert_called_once()
                     self.assertEqual(probe.call_args.args[-1]["prefixes"], "..")
                     self.assertNotIn("private", str(probe.call_args_list))
+
+    def test_mixed_layout_ranks_the_selected_catalog_and_rejects_stale_choices(self):
+        from support import marketing_catalog as catalog
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "README.md"
+            for prefix, hits, kind in (("", "Android CLI", 4), ("#\n" * 4096, "Shopify Android SDK", 1)):
+                path.write_text(prefix + hits + " private\n|---| 1,234 ٣\nhttps://hidden.example")
+                with (patch.object(self.mod.NativeProbe, "available", return_value=False),
+                      patch.object(self.mod.NativeProbe, "request", return_value=None)):
+                    expected = self.mod.resolve_profile(project=tmp)
+                base = self.mod.ARCHETYPES[expected["archetype"]]["defaults"]["verified_numbers"]
+                values = base + ["1234", "٣"]
+                reply = dict(kind=kind, selected=[values.index(n) for n in expected["verified_numbers"]],
+                             primary=0, intro=4096 if prefix else 0, evidence=[False, False],
+                             signals=[True, False, True, False], widths=[5, 1])
+                for result in (reply, dict(reply, kind=2), dict(reply, kind=True),
+                               dict(reply, selected=[0]), {"kind": kind}, None):
+                    with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+                          patch.object(self.mod.NativeProbe, "request", return_value=result) as send,
+                          patch.object(catalog, "_local_ledger", wraps=catalog._local_ledger) as local):
+                        self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
+                        self.assertEqual(local.call_count, int(result is not reply))
+                    send.assert_called_once()
+                    packet = send.call_args.args[-1]
+                    self.assertEqual(packet["version"], 7 if prefix else 6)
+                    self.assertEqual(packet["archetypes"][-1], not prefix)
+                    self.assertEqual(packet["ledger"]["defaults"][kind], base)
+                    self.assertEqual(packet["ledger"]["runs"], ["1,234", "٣"])
+                    self.assertNotIn("private", str(packet))
+                    self.assertNotIn("hidden", str(packet))
 
     def test_seo_mixed_signals_keep_cli_exception_and_private_text_local(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -24,6 +24,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 6 || version == 7 => {
             5 + usize::from(payload.get("ledger").is_some())
+                + usize::from(payload.get("archetypes").is_some())
         }
         _ => 2,
     };
@@ -151,93 +152,107 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         }
         "marketing-copy-claims" => copy_claims(payload),
         "marketing-profile-ledger" if payload.get("version") == Some(&json!(2)) => {
-            let [game, store, mobile, saas, dev, cli]: [bool; 6] =
-                serde_json::from_value(payload.get("signals")?.clone()).ok()?;
-            if cli && !dev {
-                return None;
-            }
-            let kind = [game, store, mobile && !cli, saas, dev]
-                .iter()
-                .position(|hit| *hit)
-                .unwrap_or(3);
-            Some(json!({"kind": kind}))
+            Some(json!({"kind":profile_kind(payload.get("signals")?)?}))
         }
         "marketing-profile-ledger" if matches!(payload["version"].as_u64(), Some(3..=7)) => {
-            let dense = payload["version"] == 7;
-            let minimum = match payload["version"].as_u64()? {
-                6 | 7 => 0,
-                5 => 1,
-                _ => 2,
-            };
-            let (primary, count) = if dense {
-                let packed = payload.get("url_masks")?.as_str()?;
-                if packed.len() > 16_384 || !packed.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return None;
-                }
-                (packed.find('0').unwrap_or(packed.len()), packed.len())
-            } else {
-                let masks = payload.get("url_masks")?.as_array()?;
-                if !(minimum..=512).contains(&masks.len()) {
-                    return None;
-                }
-                let mut first = masks.len();
-                for (index, mask) in masks.iter().enumerate() {
-                    match mask.as_u64()? {
-                        0 => first = first.min(index),
-                        1..=15 => (),
-                        _ => return None,
-                    }
-                }
-                (first, masks.len())
-            };
-            if payload["version"] == 3 {
-                return Some(json!({"primary": primary}));
-            }
-            let [pipe, rule, table, list, numeric, llms, schema, json_ld, fence, sitemap, github]:
-                [bool; 11] = serde_json::from_value(payload.get("markers")?.clone()).ok()?;
-            let mut signals = [
-                numeric && ((pipe && rule) || table || list),
-                llms || schema || json_ld,
-                fence || primary < count,
-                sitemap || github,
-            ];
-            let mut result = json!({"primary": primary, "signals":signals});
-            if payload["version"] == 6 || dense {
-                if let Some(ledger) = payload.get("ledger") {
-                    if ledger.as_object()?.len() != 2 || numeric {
-                        return None;
-                    }
-                    let mut ranked = rank_ledger(ledger, dense)?;
-                    let selected = ranked.get_mut("selected")?.take();
-                    signals[0] =
-                        selected.as_array()?.len() >= 3 && ((pipe && rule) || table || list);
-                    result["signals"] = json!(signals);
-                    result["selected"] = selected;
-                    if let Some(widths) = ranked.get_mut("widths") {
-                        result["widths"] = widths.take();
-                    }
-                }
-                let evidence: [bool; 12] =
-                    serde_json::from_value(payload.get("evidence")?.clone()).ok()?;
-                let (boundaries, tests) = evidence.split_at(9);
-                result["evidence"] = json!([boundaries.contains(&true), tests.contains(&true)]);
-            }
-            if minimum < 2 {
-                let prefixes = payload.get("prefixes")?.as_str()?;
-                let limit = if dense { 72_000 } else { 4096 };
-                if !(1..=limit).contains(&prefixes.len())
-                    || !prefixes.bytes().all(|b| b"#-|`>[!.".contains(&b))
-                {
-                    return None;
-                }
-                result["intro"] = json!(prefixes.find('.').unwrap_or(prefixes.len()));
-            }
-            Some(result)
+            profile_layout(payload)
         }
         "marketing-profile-ledger" => profile_ledger(payload),
         "marketing-keyword-templates" => keyword_templates(payload),
         _ => None,
     }
+}
+
+fn profile_kind(signals: &Value) -> Option<usize> {
+    let [game, store, mobile, saas, dev, cli]: [bool; 6] =
+        serde_json::from_value(signals.clone()).ok()?;
+    if cli && !dev {
+        return None;
+    }
+    Some(
+        [game, store, mobile && !cli, saas, dev]
+            .iter()
+            .position(|hit| *hit)
+            .unwrap_or(3),
+    )
+}
+
+fn profile_layout(payload: &Value) -> Option<Value> {
+    let dense = payload["version"] == 7;
+    let minimum = match payload["version"].as_u64()? {
+        6 | 7 => 0,
+        5 => 1,
+        _ => 2,
+    };
+    let (primary, count) = if dense {
+        let packed = payload.get("url_masks")?.as_str()?;
+        if packed.len() > 16_384 || !packed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        (packed.find('0').unwrap_or(packed.len()), packed.len())
+    } else {
+        let masks = payload.get("url_masks")?.as_array()?;
+        if !(minimum..=512).contains(&masks.len()) {
+            return None;
+        }
+        let mut first = masks.len();
+        for (index, mask) in masks.iter().enumerate() {
+            match mask.as_u64()? {
+                0 => first = first.min(index),
+                1..=15 => (),
+                _ => return None,
+            }
+        }
+        (first, masks.len())
+    };
+    if payload["version"] == 3 {
+        return Some(json!({"primary": primary}));
+    }
+    let markers: [bool; 11] = serde_json::from_value(payload.get("markers")?.clone()).ok()?;
+    let [pipe, rule, table, list, numeric, llms, schema, json_ld, fence, sitemap, github] = markers;
+    let mut signals = [
+        numeric && ((pipe && rule) || table || list),
+        llms || schema || json_ld,
+        fence || primary < count,
+        sitemap || github,
+    ];
+    let mut result = json!({"primary": primary, "signals":signals});
+    if payload["version"] == 6 || dense {
+        let kind = if let Some(hits) = payload.get("archetypes") {
+            let index = profile_kind(hits)?;
+            result["kind"] = json!(index);
+            Some(index)
+        } else {
+            None
+        };
+        if let Some(ledger) = payload.get("ledger") {
+            if ledger.as_object()?.len() != 2 || numeric {
+                return None;
+            }
+            let mut ranked = rank_ledger(ledger, dense, kind)?;
+            let selected = ranked.get_mut("selected")?.take();
+            signals[0] = selected.as_array()?.len() >= 3 && ((pipe && rule) || table || list);
+            result["signals"] = json!(signals);
+            result["selected"] = selected;
+            if let Some(widths) = ranked.get_mut("widths") {
+                result["widths"] = widths.take();
+            }
+        }
+        let evidence: [bool; 12] = serde_json::from_value(payload.get("evidence")?.clone()).ok()?;
+        let (boundaries, tests) = evidence.split_at(9);
+        result["evidence"] = json!([boundaries.contains(&true), tests.contains(&true)]);
+    }
+    if minimum < 2 {
+        let prefixes = payload.get("prefixes")?.as_str()?;
+        let limit = if dense { 72_000 } else { 4096 };
+        if !(1..=limit).contains(&prefixes.len())
+            || !prefixes.bytes().all(|b| b"#-|`>[!.".contains(&b))
+        {
+            return None;
+        }
+        result["intro"] = json!(prefixes.find('.').unwrap_or(prefixes.len()));
+    }
+    Some(result)
 }
 
 fn funnel_stage_projection(payload: &Value) -> Option<Value> {
@@ -358,11 +373,20 @@ fn number_token(value: &Value) -> Option<&str> {
 }
 
 fn profile_ledger(payload: &Value) -> Option<Value> {
-    rank_ledger(payload, false)
+    rank_ledger(payload, false, None)
 }
 
-fn rank_ledger(payload: &Value, dense: bool) -> Option<Value> {
+fn rank_ledger(payload: &Value, dense: bool, kind: Option<usize>) -> Option<Value> {
     let defaults = payload.get("defaults")?.as_array()?;
+    // Bind positions to the winning archetype before adding document numbers.
+    let defaults = if let Some(index) = kind {
+        if defaults.len() != 5 {
+            return None;
+        }
+        defaults.get(index)?.as_array()?
+    } else {
+        defaults
+    };
     let expanded;
     let (tokens, widths) = match (payload.get("runs"), payload.get("tokens")) {
         (None, Some(tokens)) => (tokens.as_array()?, None),
@@ -745,6 +769,33 @@ mod tests {
     }
 
     #[test]
+    fn mixed_layout_uses_winning_catalog_before_ranking() {
+        let project = |data: &Value| probe("marketing-profile-ledger", data);
+        let mut data = json!({"version":6,"prefixes":"#.","url_masks":[2,0],
+            "archetypes":[false,false,true,false,true,true],
+            "markers":[true,true,false,false,false,false,false,false,false,false,false],
+            "evidence":vec![false;12],"ledger":{"runs":["1,234","٣"],
+                "defaults":[["1"],["2"],["9"],["3"],["1234","0"]]}});
+        let result = project(&data).unwrap();
+        assert_eq!(result["kind"], 4);
+        assert_eq!(result["selected"], json!([1, 0, 3]));
+        assert_eq!(result["widths"], json!([5, 1]));
+        assert_eq!(result["signals"], json!([true, false, true, false]));
+        data["version"] = json!(7);
+        data["url_masks"] = json!("20");
+        data["archetypes"][5] = json!(false);
+        let result = project(&data).unwrap();
+        assert_eq!(result["kind"], 2);
+        assert_eq!(result["selected"], json!([1, 0, 2]));
+        data["archetypes"][5] = json!(true);
+        data["archetypes"][4] = json!(false);
+        assert!(project(&data).is_none());
+        data["archetypes"][4] = json!(true);
+        data["ledger"]["defaults"] = json!(["1", "2", "3", "4", "5"]);
+        assert!(project(&data).is_none());
+    }
+
+    #[test]
     fn profile_precedence() {
         let classify = |signals: Value| {
             probe(
@@ -912,12 +963,12 @@ mod tests {
         let mut data = json!({"defaults":["9"], "tokens":vec!["7777"; 16384]});
         data["tokens"][16383] = json!("٠");
         assert_eq!(
-            rank_ledger(&data, true).unwrap()["selected"],
+            rank_ledger(&data, true, None).unwrap()["selected"],
             json!([1, 0, 16384])
         );
         data["tokens"][16383] = json!("1,234");
-        assert!(rank_ledger(&data, true).is_none());
-        assert!(rank_ledger(&data, false).is_none());
+        assert!(rank_ledger(&data, true, None).is_none());
+        assert!(rank_ledger(&data, false, None).is_none());
     }
 
     #[test]
