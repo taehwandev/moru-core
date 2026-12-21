@@ -40,6 +40,38 @@ fn dense_schema_masks_validate_hidden_rows_and_project_in_requested_order() {
 }
 
 #[test]
+fn positional_rows_restore_one_based_ids_before_walking_links() {
+    // Row one replaces two. Row two links to one, then to a dangling three.
+    let mut packet = json!({"unicode":MemoryTerms::version(), "record_id":2,
+        "binary":true,"bits":true,"positional":true, "width":[0,3,3,1], "columns":"IQI",
+        "fields":[10,11], "schemas":[[11],[10]]});
+    let run = |p: &Value| MemoryHistory::evaluate(p);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1],"fields":[[0],[1]]}))
+    );
+    packet["columns"] = json!("IQY");
+    assert_eq!(run(&packet), Some(json!({"indices":[1],"fields":[[1]]})));
+    for (key, bad) in [
+        ("positional", json!(false)),
+        ("positional", json!(1)),
+        ("bits", json!(false)),
+        ("record_id", json!(0)),
+        ("record_id", json!(3)),
+        ("width", json!([1, 3, 3, 1])),
+        ("width", json!([0, 1, 3, 1])),
+        ("width", json!([0, 0, 0, 1])),
+        ("columns", json!("IQ4")),
+        ("columns", json!("oQY")),
+        ("schemas", json!([[11]])),
+    ] {
+        let mut bad_packet = packet.clone();
+        bad_packet[key] = bad;
+        assert!(run(&bad_packet).is_none(), "{key}");
+    }
+}
+
+#[test]
 fn bit_rows_validate_high_padding_links_and_schema_positions() {
     let mut packet = json!({"unicode":MemoryTerms::version(), "record_id":1,
         "binary":true,"bits":true, "width":[17,17,17,1], "columns":"AAAQAAQAAQAACAAAAAQ",

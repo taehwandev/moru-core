@@ -58,12 +58,24 @@ def _schema_masks(schemas):
     return {"keys":list(keys), "masks":masks}
 
 
+def _history_positions(records, packed_link):
+    """Only unique, nonempty ids can be inferred from one-based row positions."""
+    positions = {0: 0}
+    for index, record in enumerate(records, 1):
+        identifier = packed_link(record)[0]
+        if identifier in positions:
+            return None
+        positions[identifier] = index
+    return positions
+
+
 def _dense_history(packet, schemas, records, packed_link, symbol_count):
     # Shuffled chains can have large deltas in every column. Preserve the
     # input order and encode each schema only once, even for interleaved rows.
     width = len(format(max(len(schemas), symbol_count - 1), "x"))
     widths = [width] * (4 if schemas else 3)
     stride = 0
+    positions = None
     dense = {"unicode": packet["unicode"], "record_id": packet["record_id"], "width": width,
              "columns": ""}
     table = {first: slot for slot, first in enumerate(schemas.values())}
@@ -105,7 +117,21 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
                 dense.update(bits=True, width=widths)
                 size = (4 * stride * len(records) + 2) // 3
                 if stride > 8 or size + len(json.dumps(dense)) > budget:
-                    return None
+                    # If the id column is redundant, remap the member and
+                    # both links to the same namespace. Reserve zero for
+                    # absent links and keep dangling targets beyond the rows.
+                    widths[0] = 0
+                    dense["positional"] = True
+                    stride = (sum(widths) + 7) // 8
+                    size = (4 * stride * len(records) + 2) // 3
+                    if not 1 <= stride <= 8 or not any(widths[1:3]) or size > budget:
+                        return None
+                    positions = _history_positions(records, packed_link)
+                    if positions is None:
+                        return None
+                    dense["record_id"] = positions.setdefault(packet["record_id"], len(positions))
+                    if size + len(json.dumps(dense)) > budget:
+                        return None
     if schemas:
         dense["schemas"] = entries
     encode = "".join(f"{{{i}:0{n}x}}" for i, n in enumerate(widths) if n).format
@@ -113,6 +139,8 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
     raw = bytearray()
     for index, record in enumerate(records):
         row = packed_link(record)
+        if positions is not None:
+            row = [0, *(positions.setdefault(link, len(positions)) for link in row[1:])]
         if schemas:
             reference = packet["records"][index][3]
             row.append(table[reference if type(reference) is int else index])

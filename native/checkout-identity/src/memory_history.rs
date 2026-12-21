@@ -189,7 +189,12 @@ impl MemoryHistory {
         Some(Value::Array(rows))
     }
 
-    fn dense_widths(value: &Value, schemas: Option<usize>, bits: bool) -> Option<[usize; 4]> {
+    fn dense_widths(
+        value: &Value,
+        schemas: Option<usize>,
+        bits: bool,
+        positional: bool,
+    ) -> Option<[usize; 4]> {
         let count = 3 + usize::from(schemas.is_some());
         let mut widths = [0; 4];
         if let Some(cells) = value.as_array() {
@@ -206,7 +211,12 @@ impl MemoryHistory {
             widths[..count].fill(usize::try_from(value.as_u64()?).ok()?);
         }
         let limit = if bits { 64 } else { 16 };
-        (widths[0] > 0 && widths.iter().all(|&n| n <= limit)).then_some(widths)
+        let valid_id = if positional {
+            widths[0] == 0 && (widths[1] > 0 || widths[2] > 0)
+        } else {
+            widths[0] > 0
+        };
+        (valid_id && widths.iter().all(|&n| n <= limit)).then_some(widths)
     }
 
     fn dense_cells(row: &[u8], widths: &[usize; 4], binary: bool, bits: bool) -> Option<[u64; 4]> {
@@ -280,8 +290,16 @@ impl MemoryHistory {
             None => false,
             _ => return None,
         };
+        let positional = match payload.get("positional") {
+            Some(Value::Bool(true)) if bits => true,
+            None => false,
+            _ => return None,
+        };
         if payload.as_object()?.len()
-            != 4 + usize::from(binary) + usize::from(bits) + 2 * usize::from(fields.is_some())
+            != 4 + usize::from(binary)
+                + usize::from(bits)
+                + usize::from(positional)
+                + 2 * usize::from(fields.is_some())
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
         {
             return None;
@@ -294,8 +312,12 @@ impl MemoryHistory {
             (None, None) => (&[], None),
             _ => return None,
         };
-        let widths =
-            Self::dense_widths(payload.get("width")?, fields.map(|_| schemas.len()), bits)?;
+        let widths = Self::dense_widths(
+            payload.get("width")?,
+            fields.map(|_| schemas.len()),
+            bits,
+            positional,
+        )?;
         let units: usize = widths.iter().sum();
         let stride = if bits { units.div_ceil(8) } else { units };
         let decoded;
@@ -319,6 +341,13 @@ impl MemoryHistory {
         if !rows.remainder().is_empty() {
             return None;
         }
+        if positional
+            && widths[1..3]
+                .iter()
+                .any(|&n| n > 0 && rows.len() as u128 >= 1u128 << n)
+        {
+            return None;
+        }
         let maximum = u64::try_from(rows.len()).ok()?.checked_mul(3)?;
         // Check all schema references, but retain only the at most twenty
         // positions requested after traversal. Zero width implies slot zero.
@@ -326,8 +355,11 @@ impl MemoryHistory {
             let slot = usize::try_from(index).ok()?;
             schemas.get(slot).map(|_| slot)
         };
-        let links = rows.map(|row| {
+        let links = rows.enumerate().map(|(index, row)| {
             let [id, prior, next, schema] = cells(row)?;
+            // Only the unique nonempty profile uses implicit identifiers.
+            // Out-of-range link symbols remain distinct dangling targets.
+            let id = if positional { index as u64 + 1 } else { id };
             if id.max(prior).max(next) > maximum {
                 return None;
             }
