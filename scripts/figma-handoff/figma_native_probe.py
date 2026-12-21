@@ -307,7 +307,7 @@ def _inventory_text(rows):
     return _summary_text({"templates": templates, "order": order, "ids": ids})
 
 
-def _paint_templates(nodes):
+def _intern_templates(nodes):
     """Share identical ordered JSON, including names and numeric types."""
     if type(nodes) is not list or not nodes or len(nodes) > 32000:
         return None
@@ -328,8 +328,42 @@ def _paint_templates(nodes):
         order.append(index)
     if len(templates) == len(nodes):
         return None
+    return templates, order
+
+
+def _style_text(value):
+    """Separate repeated style definitions from ordered samples and sparse runs."""
+    paired = type(value) is dict
+    nodes = value.get("nodes") if paired else value
+    if type(nodes) is not list or len(nodes) > 32000:
+        return None
+    definitions, samples, runs = [], [], []
+    for node in nodes:
+        if type(node) is not dict or node.get("type") != "TEXT":
+            return None
+        sample = node.get("characters", node.get("name", ""))
+        if type(sample) is not str:
+            return None
+        samples.append(sample)
+        definitions.append({k: node[k] for k in ("style", "styleOverrideTable") if k in node})
+        ids = node.get("characterStyleOverrides")
+        if paired and isinstance(ids, list) and ids:
+            runs.append(node)
+    shared = _intern_templates(definitions)
+    if shared is None:
+        return None
+    packet = {"styleTemplates": shared[0], "order": shared[1], "samples": samples}
+    if paired:
+        packet["runNodes"] = runs
+    return _summary_text(packet)
+
+
+def _paint_templates(nodes):
+    shared = _intern_templates(nodes)
+    if shared is None:
+        return None
     # Older readers require every node to be an object and decline this tag.
-    return ["paint-templates", templates, order]
+    return ["paint-templates", *shared]
 
 
 def _paint_text(value, section=None):
@@ -458,6 +492,8 @@ def request(operation, value, source_file):
         if text is None and (operation == "figma-text-runs" or (
                 operation == "figma-text-styles" and type(value) is dict)):
             text = _blocked_text(value)
+        if text is None and operation == "figma-text-styles":
+            text = _style_text(value)
         if text is None:
             return None
         payload = {"text": text}

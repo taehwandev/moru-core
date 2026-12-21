@@ -13,6 +13,59 @@ import figma_native_probe as bridge
 from figma_summary import _summary_text_rows
 
 
+class RepeatedTextTests(unittest.TestCase):
+    def test_shared_styles_preserve_sample_prefixes_ties_and_sparse_runs(self):
+        long = "🙂" * 81
+        first = {"type": "TEXT", "style": {"fontSize": 15},
+                 "styleOverrideTable": {"2": {"fontSize": 18}, "1": {}, "3": None}}
+        nodes = [dict(first, characters=long, id="1-1", characterStyleOverrides=[2]),
+                 dict(first, name="a\nb")]
+        nodes += [dict(first, characters=str(i)) for i in range(2000)]
+        nodes += [{"type": "TEXT", "style": {"fontSize": 20}}] * len(nodes)
+        expected = color._summarize_text_styles_reference(nodes)
+        runs = layout._summarize_text_runs_reference(nodes)
+        self.assertEqual([(r["fontSize"], r["count"]) for r in expected],
+                         [(15, 4004), (18, 2002), (20, 2002)])
+        self.assertEqual(expected[0]["samples"], [long[:80], long[:80], "a b", "0", "1"])
+        self.assertEqual(runs[0]["text"], "🙂")
+
+        def reply(command, **kwargs):
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertEqual(command[-1], "figma-text-styles")
+            templates = packet["styleTemplates"]
+            self.assertEqual(len(templates), 2)
+            self.assertEqual(list(templates[0]["styleOverrideTable"]), ["2", "1", "3"])
+            self.assertEqual(packet["order"], [0] * 2002 + [1] * 2002)
+            self.assertEqual(packet["samples"], [n.get("characters", n.get("name", "")) for n in nodes])
+            result = {"rows_json": json.dumps(expected)}
+            if "runNodes" in packet:
+                self.assertEqual(packet["runNodes"], nodes[:1])
+                result["runs_json"] = json.dumps(runs)
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(color, "_summarize_text_styles_reference", side_effect=AssertionError), \
+             patch.object(layout, "_summarize_text_runs_reference", side_effect=AssertionError):
+            self.assertEqual(_summary_text_rows(nodes), (expected, runs))
+            run.assert_called_once()
+            self.assertEqual(color.ColorAnalysis.summarize_text_styles(nodes), expected)
+            self.assertEqual(run.call_count, 2)
+
+    def test_style_decline_or_unrepresentable_sample_preserves_python(self):
+        nodes = [{"type": "TEXT", "style": {"fontFamily": "A", "fontSize": 14},
+                  "characters": "abc"}] * 3000
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), \
+             patch("subprocess.run", return_value=subprocess.CompletedProcess([], 125, b"", b"")) as run:
+            for sample in ("abc", None, "a" * 1048576):
+                nodes[0] = dict(nodes[1], characters=sample)
+                self.assertEqual(color.ColorAnalysis.summarize_text_styles(nodes),
+                                 color._summarize_text_styles_reference(nodes))
+            run.assert_called_once()
+
+
 class TextBlockTests(unittest.TestCase):
     def setUp(self):
         text = "a" * 125 + "한🙂" * 16500 + "end"
