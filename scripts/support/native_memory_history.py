@@ -49,6 +49,7 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
     # input order and encode each schema only once, even for interleaved rows.
     width = len(format(max(len(schemas), symbol_count - 1), "x"))
     widths = [width] * (4 if schemas else 3)
+    stride = 0
     dense = {"unicode": packet["unicode"], "record_id": packet["record_id"], "width": width,
              "columns": ""}
     table = {first: slot for slot, first in enumerate(schemas.values())}
@@ -71,7 +72,17 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
             dense.update(binary=True, width=widths)
             size = (4 * sum(widths) * len(records) + 2) // 3
             if size + len(json.dumps(dense)) > _MEMORY_PACKET_BYTES:
-                return None
+                # Round once per row. Three 17-bit links need seven bytes,
+                # leaving five spare bits for an interleaved schema index.
+                bits = max(1, (symbol_count - 1).bit_length())
+                widths = [bits if n else 0 for n in widths[:3]]
+                if schemas:
+                    widths.append((len(schemas) - 1).bit_length())
+                stride = (sum(widths) + 7) // 8
+                dense.update(bits=True, width=widths)
+                size = (4 * stride * len(records) + 2) // 3
+                if stride > 8 or size + len(json.dumps(dense)) > _MEMORY_PACKET_BYTES:
+                    return None
     encode = "".join(f"{{{i}:0{n}x}}" for i, n in enumerate(widths) if n).format
     stream = []
     raw = bytearray()
@@ -80,7 +91,12 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
         if schemas:
             reference = packet["records"][index][3]
             row.append(table[reference if type(reference) is int else index])
-        if "binary" in dense:
+        if stride:
+            value = 0
+            for cell, size in zip(row, widths):
+                value = (value << size) | cell
+            raw.extend(value.to_bytes(stride, "big"))
+        elif "binary" in dense:
             for cell, size in zip(row, widths):
                 raw.extend(cell.to_bytes(size, "big"))
         else:

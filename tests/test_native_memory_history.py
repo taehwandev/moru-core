@@ -93,8 +93,51 @@ class HistoryProjectionContractTests(unittest.TestCase):
             probe.return_value = {"indices":selected, "fields":[]}
             self.assertEqual(expected, source._history(Path("."), "1"))
 
+    def test_bit_rows_preserve_shuffled_history_and_interleaved_fields(self):
+        rows = [dict(id=str(i), replaces=str(i-1), replaced_by=str(i+1),
+                     **({"body":None} if i % 2 else {})) for i in range(90000)]
+        rows[43]["replaced_by"] = "missing"
+        random.Random(812).shuffle(rows)
+        expected = source._history_reference("1", rows)
+        self.assertEqual("43", expected[0]["id"])
+        positions = {row["id"]:i for i,row in enumerate(rows)}
+        selected = [positions[item["id"]] for item in expected]
+        fields = [[0,2,6] if "body" in item else [0,6] for item in expected]
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows,0)), \
+             patch.object(NativeProbe, "request", return_value={"indices":selected,"fields":fields}) as probe:
+            with patch.object(source, "_history_reference", side_effect=AssertionError("Python walk")):
+                self.assertEqual(expected, source._history(Path("."), "1"))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertIs(packet["bits"], True)
+            self.assertEqual([17,17,17,1], packet["width"])
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            raw = base64.b64decode(packet["columns"], validate=True)
+            self.assertEqual(7*len(rows), len(raw))
+            packed = [int.from_bytes(raw[i:i+7], "big") for i in range(0,len(raw),7)]
+            ids = {row["id"]:n >> 35 for row,n in zip(rows,packed)}
+            self.assertEqual(len(rows), len(set(ids.values())))
+            self.assertEqual(ids["1"], packet["record_id"])
+            mask = (1 << 17) - 1
+            known = {0, *ids.values()}
+            for row, n in zip(rows, packed):
+                self.assertEqual("body" in row, packet["fields"][2] in packet["schemas"][n & 1])
+                for key, shift in (("replaces",18), ("replaced_by",1)):
+                    symbol = (n >> shift) & mask
+                    if row[key] in ids:
+                        self.assertEqual(ids[row[key]], symbol)
+                    else:
+                        self.assertNotIn(symbol, known)
+            probe.return_value = {"indices":selected}
+            self.assertEqual([rows[i] for i in selected], NativeMemoryHistory.select("1", rows))
+            self.assertEqual([17,17,17], probe.call_args.args[2]["width"])
+            probe.return_value = {"indices":selected,"fields":[]}
+            self.assertEqual(expected, source._history(Path("."), "1"))
+
     def test_dense_history_floor_above_budget_declines_before_probe(self):
-        rows = [{"id":str(i), "replaces":str(i-1), "replaced_by":str(i+1)} for i in range(90000)]
+        # Three 17-bit links take seven bytes even without a schema or header.
+        count = (1024 * 1024 * 3 // 4) // 7 + 1
+        rows = [{"id":str(i), "replaces":str(i-1), "replaced_by":str(i+1)} for i in range(count)]
         random.Random(812).shuffle(rows)
         with patch.object(NativeProbe, "request", side_effect=AssertionError("above budget")):
             self.assertIsNone(NativeMemoryHistory.select("1", rows, fields=("id",)))

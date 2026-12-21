@@ -189,7 +189,7 @@ impl MemoryHistory {
         Some(Value::Array(rows))
     }
 
-    fn dense_widths(value: &Value, schemas: Option<usize>) -> Option<[usize; 4]> {
+    fn dense_widths(value: &Value, schemas: Option<usize>, bits: bool) -> Option<[usize; 4]> {
         let count = 3 + usize::from(schemas.is_some());
         let mut widths = [0; 4];
         if let Some(cells) = value.as_array() {
@@ -205,7 +205,36 @@ impl MemoryHistory {
         } else {
             widths[..count].fill(usize::try_from(value.as_u64()?).ok()?);
         }
-        (widths[0] > 0 && widths.iter().all(|&n| n <= 16)).then_some(widths)
+        let limit = if bits { 64 } else { 16 };
+        (widths[0] > 0 && widths.iter().all(|&n| n <= limit)).then_some(widths)
+    }
+
+    fn dense_cells(row: &[u8], widths: &[usize; 4], binary: bool, bits: bool) -> Option<[u64; 4]> {
+        let mut cells = [0; 4];
+        let number = |bytes: &[u8]| bytes.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b));
+        if bits {
+            // At most eight bytes per row. Leave room for a full-width mask
+            // and reject nonzero padding above the first symbol.
+            let mut value = u128::from(number(row));
+            for (cell, &width) in cells.iter_mut().zip(widths).rev() {
+                *cell = (value & ((1u128 << width) - 1)) as u64;
+                value >>= width;
+            }
+            return (value == 0).then_some(cells);
+        }
+        let mut offset = 0;
+        for (cell, &width) in cells.iter_mut().zip(widths) {
+            if width != 0 {
+                let bytes = row.get(offset..offset + width)?;
+                offset += width;
+                *cell = if binary {
+                    number(bytes)
+                } else {
+                    u64::from_str_radix(std::str::from_utf8(bytes).ok()?, 16).ok()?
+                };
+            }
+        }
+        Some(cells)
     }
 
     fn dense(payload: &Value) -> Option<Value> {
@@ -216,7 +245,13 @@ impl MemoryHistory {
             None => false,
             _ => return None,
         };
-        if payload.as_object()?.len() != 4 + usize::from(binary) + 2 * usize::from(fields.is_some())
+        let bits = match payload.get("bits") {
+            Some(Value::Bool(true)) if binary => true,
+            None => false,
+            _ => return None,
+        };
+        if payload.as_object()?.len()
+            != 4 + usize::from(binary) + usize::from(bits) + 2 * usize::from(fields.is_some())
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
         {
             return None;
@@ -225,10 +260,16 @@ impl MemoryHistory {
             Some(_) => payload.get("schemas")?.as_array()?.as_slice(),
             None => &[],
         };
-        let widths = Self::dense_widths(payload.get("width")?, fields.map(|_| schemas.len()))?;
+        let widths =
+            Self::dense_widths(payload.get("width")?, fields.map(|_| schemas.len()), bits)?;
+        let units: usize = widths.iter().sum();
+        let stride = if bits { units.div_ceil(8) } else { units };
         let decoded;
         let bytes = if binary {
-            if widths.iter().any(|&n| n > 8) || !payload.get("width")?.is_array() {
+            if !payload.get("width")?.is_array()
+                || (bits && stride > 8)
+                || (!bits && widths.iter().any(|&n| n > 8))
+            {
                 return None;
             }
             decoded = MemoryJson::base64_bytes(text)?;
@@ -239,14 +280,7 @@ impl MemoryHistory {
             }
             text.as_bytes()
         };
-        let number = |cell: &[u8]| {
-            if binary {
-                Some(cell.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b)))
-            } else {
-                u64::from_str_radix(std::str::from_utf8(cell).ok()?, 16).ok()
-            }
-        };
-        let stride = widths.iter().sum();
+        let cells = |row: &[u8]| Self::dense_cells(row, &widths, binary, bits);
         let rows = bytes.chunks_exact(stride);
         if !rows.remainder().is_empty() {
             return None;
@@ -254,30 +288,17 @@ impl MemoryHistory {
         let maximum = u64::try_from(rows.len()).ok()?.checked_mul(3)?;
         // Check all schema references, but retain only the at most twenty
         // positions requested after traversal. Zero width implies slot zero.
-        let schema_at = |row: &[u8]| {
-            if widths[3] == 0 {
-                return Some(0);
-            }
-            let cell = row.get(stride - widths[3]..)?;
-            let slot = usize::try_from(number(cell)?).ok()?;
+        let schema_at = |index: u64| {
+            let slot = usize::try_from(index).ok()?;
             schemas.get(slot).map(|_| slot)
         };
         let links = rows.map(|row| {
-            let mut offset = 0;
-            let mut read = |width: usize| {
-                if width == 0 {
-                    return Some(0);
-                }
-                let cell = row.get(offset..offset + width)?;
-                offset += width;
-                number(cell)
-            };
-            let (id, prior, next) = (read(widths[0])?, read(widths[1])?, read(widths[2])?);
+            let [id, prior, next, schema] = cells(row)?;
             if id.max(prior).max(next) > maximum {
                 return None;
             }
             if fields.is_some() {
-                schema_at(row)?;
+                schema_at(schema)?;
             }
             Some((id, prior, next))
         });
@@ -286,7 +307,7 @@ impl MemoryHistory {
         if let Some(fields) = fields {
             let selected = indices
                 .iter()
-                .map(|&i| schema_at(bytes.get(i * stride..(i + 1) * stride)?))
+                .map(|&i| schema_at(cells(bytes.get(i * stride..(i + 1) * stride)?)?[3]))
                 .collect::<Option<Vec<_>>>()?;
             result["fields"] = Self::positions(
                 schemas.len(),

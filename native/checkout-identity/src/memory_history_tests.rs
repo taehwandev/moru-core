@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn bit_rows_validate_high_padding_links_and_schema_positions() {
+    let mut packet = json!({"unicode":MemoryTerms::version(), "record_id":1,
+        "binary":true,"bits":true, "width":[17,17,17,1], "columns":"AAAQAAQAAQAACAAAAAQ",
+        "fields":[10,11], "schemas":[[11],[10]]});
+    let run = |p: &Value| MemoryHistory::evaluate(p);
+    let expected = json!({"indices":[0,1],"fields":[[0],[1]]});
+    assert_eq!(run(&packet), Some(expected.clone()));
+    packet["width"] = json!([3, 3, 3, 1]);
+    packet["columns"] = json!("AREAhA");
+    assert_eq!(run(&packet), Some(expected));
+    packet["columns"] = json!("AREAhg");
+    assert_eq!(run(&packet), Some(json!({"indices":[1],"fields":[[1]]})));
+    for (key, bad) in [
+        ("bits", json!(false)),
+        ("bits", json!(1)),
+        ("binary", json!(false)),
+        ("width", json!([62, 1, 1, 1])),
+        ("width", json!([3, 3, 3, 0])),
+        ("schemas", json!([[11]])),
+        ("columns", json!("AREAjg")),
+        ("columns", json!("AREEhA")),
+        ("columns", json!("AREA")),
+    ] {
+        let mut invalid = packet.clone();
+        invalid[key] = bad;
+        assert!(run(&invalid).is_none(), "{key}");
+    }
+    packet.as_object_mut().unwrap().remove("schemas");
+    packet.as_object_mut().unwrap().remove("fields");
+    packet["columns"] = json!("AAAIAAIAAAAABAAAAAI");
+    packet["width"] = json!([17, 17, 17]);
+    assert_eq!(run(&packet), Some(json!({"indices":[0,1]})));
+}
+
+#[test]
 fn binary_rows_preserve_explicit_links_and_validate_every_cell() {
     // [2, 1, 0, 1], [1, 0, 2, 0], with two-byte id and predecessor.
     let mut packet = json!({"unicode":MemoryTerms::version(), "record_id":1,
