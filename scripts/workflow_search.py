@@ -444,7 +444,9 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms):
 def _score_offline_batch(batch, raw_terms, expanded_terms, native):
     scores = None
     if native:
+        partial = len(batch) > 1
         response = NativeProbe.request("--workflow-query-probe", "score-offline", {
+            "allow_partial": partial,
             # Older probes decline tagged fields instead of scoring mixed case.
             "rows": [
                 (item["score"], [{"raw": field} for field in fields])
@@ -454,10 +456,12 @@ def _score_offline_batch(batch, raw_terms, expanded_terms, native):
         })
         if response is not None and set(response) == {"scores"}:
             values = response["scores"]
-            if type(values) is list and len(values) == len(batch) and all(type(value) is int for value in values):
+            if type(values) is list and len(values) == len(batch) and all(
+                type(value) is int or (partial and value is None) for value in values
+            ):
                 scores = values
     for index, (item, fields) in enumerate(batch):
-        if scores is None:
+        if scores is None or scores[index] is None:
             fields = tuple(field.lower() for field in fields)
             item["score"] += _score_terms(raw_terms, RAW_TERM_WEIGHT, *fields)
             item["score"] += _score_terms(expanded_terms, EXPANDED_TERM_WEIGHT, *fields)

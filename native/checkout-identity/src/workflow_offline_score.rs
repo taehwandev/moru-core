@@ -80,8 +80,12 @@ impl<'a> OfflineScore<'a> {
         })
     }
 
-    pub(crate) fn batch(payload: &'a Value) -> Option<Vec<i64>> {
+    pub(crate) fn batch(payload: &'a Value) -> Option<Vec<Option<i64>>> {
         let scorer = Self::prepare(payload)?;
+        let partial = match payload.get("allow_partial") {
+            None => false,
+            Some(flag) => flag.as_bool()?,
+        };
         payload
             .get("rows")?
             .as_array()?
@@ -90,7 +94,22 @@ impl<'a> OfflineScore<'a> {
                 let [boost, fields] = row.as_array()?.as_slice() else {
                     return None;
                 };
-                scorer.score(boost.as_i64()?, fields.as_array()?)
+                let fields = fields.as_array()?;
+                let score = scorer.score(boost.as_i64()?, fields);
+                if score.is_some() {
+                    return Some(score);
+                }
+                // Only well-formed raw fields may defer a single row for
+                // unsupported casing or checked arithmetic.
+                if !partial || fields.len() != 4 {
+                    return None;
+                }
+                for field in fields {
+                    if field.as_object()?.len() != 1 || !field.get("raw")?.is_string() {
+                        return None;
+                    }
+                }
+                Some(None)
             })
             .collect()
     }
@@ -169,6 +188,32 @@ fn terms<'a>(payload: &'a Value, key: &str) -> Option<(Vec<&'a str>, i64)> {
 }
 
 #[test]
+fn partial_scores_isolate_casing_and_overflow_but_reject_bad_shapes() {
+    let mut input = json!({
+        "raw": [["x", "ος"], 2], "expanded": [[], 1],
+        "rows": [
+            [-1, [{"raw":"X"}, {"raw":""}, {"raw":""}, {"raw":""}]],
+            [1, [{"raw":""}, {"raw":"ΟΣ"}, {"raw":""}, {"raw":""}]],
+            [i64::MAX, [{"raw":""}, {"raw":""}, {"raw":"x"}, {"raw":""}]],
+            [5, [{"raw":""}, {"raw":""}, {"raw":""}, {"raw":"X"}]]
+        ]
+    });
+    assert!(OfflineScore::batch(&input).is_none());
+    input["allow_partial"] = json!(1);
+    assert!(OfflineScore::batch(&input).is_none());
+    input["allow_partial"] = json!(true);
+    assert_eq!(
+        OfflineScore::batch(&input),
+        Some(vec![Some(7), None, None, Some(7)])
+    );
+    let mut bad = input.clone();
+    bad["rows"][1][1] = json!([]);
+    assert!(OfflineScore::batch(&bad).is_none());
+    input["rows"][1][1][1] = json!({"raw":"ΟΣ", "extra":1});
+    assert!(OfflineScore::batch(&input).is_none());
+}
+
+#[test]
 fn contextual_lowercase_requires_matching_unicode_data() {
     let (major, minor, patch) = char::UNICODE_VERSION;
     let mut input = json!({
@@ -186,7 +231,7 @@ fn contextual_lowercase_requires_matching_unicode_data() {
         );
     }
     input["unicode_version"] = json!(format!("{major}.{minor}.{patch}"));
-    assert_eq!(OfflineScore::batch(&input), Some(vec![15]));
+    assert_eq!(OfflineScore::batch(&input), Some(vec![Some(15)]));
     assert_eq!(
         OfflineScore::score_rows(&input, fields, 1),
         Some(json!({"scored": [["ΟΣΑ", 15]]}))
@@ -204,7 +249,7 @@ fn ascii_fields_and_prepared_unicode() {
         "rows": [[-1, [{"ascii":"ABC"}, "abc", "한", ""]]],
         "raw": [["abc"], 2], "expanded": [["한"], 1]
     });
-    assert_eq!(OfflineScore::batch(&input), Some(vec![15]));
+    assert_eq!(OfflineScore::batch(&input), Some(vec![Some(15)]));
     input["rows"][0][1][0] = serde_json::json!({"hangul":"한ABC"});
     assert_eq!(legacy(&input["rows"][0][1][0]).as_deref(), Some("한abc"));
     assert_eq!(legacy(&serde_json::json!({"hangul":"한İ"})), None);
@@ -221,10 +266,10 @@ fn ascii_fields_and_prepared_unicode() {
         Some("i\u{307}ёé한…ａ→✅️🦀")
     );
     input["rows"][0][1][0] = serde_json::json!({"raw":"한ㄱABCꥠퟰ"});
-    assert_eq!(OfflineScore::batch(&input), Some(vec![15]));
+    assert_eq!(OfflineScore::batch(&input), Some(vec![Some(15)]));
     input["rows"][0][1][0] = serde_json::json!({"raw":"ABC Cafe\u{301} שלום عربي हिन्दी ไทย 㐀豈"});
     input["expanded"] = serde_json::json!([["cafe\u{301}", "café"], 1]);
-    assert_eq!(OfflineScore::batch(&input), Some(vec![17]));
+    assert_eq!(OfflineScore::batch(&input), Some(vec![Some(17)]));
     input["rows"][0][1][0] = serde_json::json!({"raw":"ㄱΣ"});
     assert_eq!(OfflineScore::batch(&input), None);
     assert_eq!(legacy(&serde_json::json!({"raw":"ΟΣ"})), None);

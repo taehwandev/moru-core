@@ -233,6 +233,39 @@ class WorkflowOfflineFileTests(unittest.TestCase):
             self.assertEqual(rows, [{"score": 4 * search.RAW_TERM_WEIGHT}])
             self.assertEqual(probe.call_args.args[2]["rows"][0][1][0], {"raw": "É한ß"})
 
+    def test_mixed_batch_keeps_native_neighbors_and_ranks_recovered_scores(self):
+        import workflow_search as search
+
+        def rows():
+            return [
+                ({"path": "z.md", "score": -1}, ("X", "", "", "")),
+                ({"path": "b.md", "score": 1}, ("", "ΟΣ", "", "")),
+                ({"path": "a.md", "score": 5}, ("", "", "", "X")),
+                ({"path": "zero.md", "score": 0}, ("", "", "", "")),
+            ]
+
+        for scores, rescored in (
+            ([7, None, 7, 0], 1), ([7, 7, 7, 0], 0),
+            ([99, None, 7, False], 4), ([99, None], 4), (None, 4),
+        ):
+            def probe(_, operation, payload):
+                if operation == "score-offline":
+                    self.assertIs(payload.get("allow_partial"), True)
+                    return {"scores": scores} if scores is not None else None
+                self.assertEqual(operation, "select-offline")
+                self.assertEqual(payload["rows"], [("z.md", 7), ("b.md", 7), ("a.md", 7), ("zero.md", 0)])
+                return None
+
+            with self.subTest(scores=scores), patch.object(
+                search, "_legacy_search_rows", return_value=rows(),
+            ), patch.object(search.NativeProbe, "available", return_value=True), patch.object(
+                search.NativeProbe, "request", side_effect=probe,
+            ) as request, patch.object(search, "_score_terms", wraps=search._score_terms) as fallback:
+                result = search._legacy_search_docs(Path("."), ["x", "ος"], [], [], {}, 2)
+                self.assertEqual([item["path"] for item in result], ["a.md", "b.md"])
+                self.assertEqual(fallback.call_count, 2 * rescored)
+                self.assertEqual(request.call_count, 2)
+
     def test_signed_limit_preserves_duplicate_order_on_invalid_selection(self):
         import workflow_search as search
 
