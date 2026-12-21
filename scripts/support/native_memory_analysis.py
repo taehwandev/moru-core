@@ -3,6 +3,7 @@
 Owner: NativeMemoryAnalysis. Allowed: stdlib/NativeMemory profile/NativeProbe. Forbidden: matching,
 normalization, freshness checks, store writes/providers. Tests: native analysis.
 """
+import json
 import unicodedata
 from json.encoder import encode_basestring
 from datetime import date
@@ -45,12 +46,9 @@ class NativeMemoryAnalysis:
                     return None, False
         if not NativeMemory._ordinary(records):
             return None, False
-        sparse = _listing_rows(records, output_rows is not None)
         try:
-            result = NativeMemoryAnalysis._request("analysis-recall", {
-                "scope":scope, "today":today.isoformat(), "binding":binding,
-                **({"sparse":True, "records":sparse} if sparse is not None else {"records":records}),
-                **({"output":True} if output_rows is not None else {})})
+            packet = _shortlist_packet(scope, today, binding, records, output_rows is not None)
+            result = NativeMemoryAnalysis._request("analysis-recall", packet)
         except (OSError, ValueError, RuntimeError):
             return None, True
         shapes = ({"indices"}, {"indices", "rows"}, {"indices", "plans"}) if output_rows is not None else ({"indices"},)
@@ -132,6 +130,19 @@ class NativeMemoryAnalysis:
             return None
 
 
+def _shortlist_packet(scope, today, binding, records, output):
+    rows = _listing_rows(records, output)
+    packet = {"scope": scope, "today": today.isoformat(), "binding": binding,
+              "records": records if rows is None else rows}
+    if rows is not None:
+        packet["sparse"] = True
+    if output:
+        packet["output"] = True
+        if rows is not None:
+            _compact_projection(packet)
+    return packet
+
+
 def _listing_rows(records, output):
     """Keep positions and replacement links even for rows without analysis."""
     rows = _ranking_rows(records, listing=True)
@@ -152,8 +163,11 @@ def project_output(records):
             return None
     except (OSError, ValueError, RuntimeError):
         return None
-    packet = NativeMemoryAnalysis._request("analysis-output", {"records": records})
-    return _matching_rows(packet, records)
+    if type(records) is not list or any(type(row) is not dict for row in records):
+        return None
+    request = {"records": [{k: row[k] for k in _OUTPUT_FIELDS if k in row} for row in records]}
+    _compact_projection(request)
+    return _matching_rows(NativeMemoryAnalysis._request("analysis-output", request), records)
 
 
 def _candidate_fields(value):
@@ -190,6 +204,45 @@ def store_output(path, scope, today, binding, *, query=False):
 
 
 _OUTPUT_FIELDS = ("id", "digest", "body", "source", "applies_when", "not_when")
+
+
+def _compact_projection(packet):
+    # Only the id is needed for ranking. Send quoted character widths for
+    # display fields if the ASCII JSON request would exceed the probe budget.
+    rows = packet["records"]
+    if not rows:
+        return
+    limit = 1024 * 1024
+    header = {"unicode": unicodedata.unidata_version, **packet}
+    upper = len(json.dumps({**header, "records": []}))
+    for row in rows:
+        # Fixed ASCII keys, nullable strings and an optional analysis pair.
+        for key, value in row.items():
+            if key == "analysis" and type(value) is dict:
+                upper += 2 + sum(len(k)+10+12*len(v or "") for k, v in value.items())
+            elif value is not None and type(value) is not str:
+                return
+            else:
+                upper += 12*len(value or "")
+            upper += len(key)+10
+        upper += 2
+        if upper > limit:
+            break
+    else:
+        return
+    try:
+        if len(json.dumps(header, allow_nan=False)) <= limit:
+            return
+    except (TypeError, ValueError):
+        return
+    fields = _OUTPUT_FIELDS[1:]
+    if any(type(row[k]) is not str for row in rows for k in fields if k in row):
+        return
+    for row in rows:
+        for key in fields:
+            if key in row:
+                row[key] = len(encode_basestring(row[key]))
+    packet["widths"] = True
 
 
 def _restore_plans(plans, records):

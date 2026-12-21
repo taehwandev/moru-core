@@ -17,6 +17,48 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_long_unique_text_keeps_selection_and_budget_in_one_bounded_request(self):
+        from support import native_memory_analysis as owner
+        binding = {"question": "Q", "context": "C"}
+        rows = [dict(id=str(i), scope="analysis", status="active", review_on="2099-01-01",
+                     body=str(i)+"한😀"*250, source='s"\\\n', analysis=dict(binding, inputs="private"))
+                for i in range(250)]
+        rows.append(dict(rows[0], id="new", status="retired", replaces="0"))
+        rows[1]["analysis"]["question"] = "q"
+        rows[2]["not_when"] = "except"
+        selected = memory._analysis_candidates_reference("analysis", binding,
+            memory._recall_reference("analysis", date.today(), rows))
+        expected = [dict(zip(("item", "size"), memory._analysis_output_reference(row))) for row in selected]
+        plans = [[r["size"], list(r["item"])[:-1]] for r in expected]
+        self.assertGreater(len(json.dumps(selected)), 1024*1024)
+        with patch.object(memory, "scan_records", return_value=(rows, 0)), \
+             patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request") as probe:
+            probe.return_value = {"indices": [int(r["id"]) for r in selected], "plans": plans}
+            actual, projected = memory._analysis_read(Path("."), "analysis", binding, output=True)
+            self.assertEqual(expected, projected)
+            self.assertTrue(all(a is b for a, b in zip(actual, selected)))
+            probe.assert_called_once()
+            request = probe.call_args.args[2]
+            self.assertTrue(request.get("widths"))
+            self.assertLess(len(json.dumps(request)), 1024*1024)
+            self.assertEqual("0", request["records"][-1]["replaces"])
+            self.assertEqual({"question": "q", "context": "C"}, request["records"][1]["analysis"])
+            self.assertEqual(len(json.dumps(rows[0]["source"], ensure_ascii=False)),
+                             request["records"][0]["source"])
+            self.assertEqual(len(rows[0]["body"])+2, request["records"][0]["body"])
+            probe.return_value = {"plans": plans}
+            self.assertEqual(expected, owner.project_output(selected))
+            payload = probe.call_args.args[2]
+            self.assertTrue(payload["widths"])
+            self.assertNotIn("analysis", payload["records"][0])
+            self.assertLess(len(json.dumps(payload)), 1024*1024)
+            plans[0][0] += 1
+            self.assertIsNone(owner.project_output(selected))
+            probe.return_value = None
+            self.assertIsNone(owner.project_output(selected))
+        self.assertIsInstance(rows[0]["body"], str)
+
     def test_store_plans_skip_reprojection_but_still_check_inputs_sources_and_budget(self):
         from support import native_memory_analysis as owner
         binding = {"question": "Q", "context": "C", "inputs": "current"}

@@ -2,6 +2,47 @@ use super::*;
 use crate::memory_json::PROJECTION_BYTES;
 
 #[test]
+fn width_plans_keep_exact_cost_after_eligibility_and_identity_selection() {
+    let mut row = fused_row("a\n");
+    row["body"] = json!("한😀\u{0}");
+    row["not_when"] = json!("\\");
+    let expected = MemoryAnalysis::project_rows([&row].into_iter()).unwrap();
+    let plan = json!([expected[0]["size"], ["id", "body", "source", "not_when"]]);
+    row["body"] = json!(10);
+    row["source"] = json!(9);
+    row["not_when"] = json!(4);
+    let mut request = fused_request(json!([row, row, row]));
+    request["sparse"] = json!(true);
+    request["output"] = json!(true);
+    request["widths"] = json!(true);
+    request["records"][0]["analysis"]["question"] = json!("q");
+    request["records"][1]["status"] = json!("retired");
+    let run = |input: &Value| MemoryAnalysis::evaluate("analysis-recall", input);
+    assert_eq!(run(&request), Some(json!({"indices":[2], "plans":[plan]})));
+    assert!(MemoryAnalysis::selection(&request).is_none());
+    for key in ["sparse", "output", "widths"] {
+        let mut bad = request.clone();
+        bad[key] = json!(false);
+        assert!(run(&bad).is_none());
+    }
+    let mut output = json!({"unicode":MemoryTerms::version(), "widths":true, "records":[row]});
+    assert_eq!(
+        MemoryAnalysis::evaluate("analysis-output", &output),
+        Some(json!({"plans":[plan]}))
+    );
+    for bad in [
+        json!(1),
+        json!(-1),
+        json!(false),
+        json!("10"),
+        json!(u64::MAX),
+    ] {
+        output["records"][0]["body"] = bad;
+        assert!(MemoryAnalysis::evaluate("analysis-output", &output).is_none());
+    }
+}
+
+#[test]
 fn borrowed_projection_matches_the_output_packet_without_consuming_evidence() {
     let mut records = vec![fused_row("a"), fused_row("b"), fused_row("c")];
     records[0]["body"] = json!("한글😀\n");

@@ -17,6 +17,9 @@ impl MemoryAnalysis {
         if MemoryJson::projection_fits(packet) {
             return Some(());
         }
+        if packet.as_object_mut()?.remove("plans").is_some() {
+            return Some(());
+        }
         // All three callers retain the selected records, either in the
         // reply or at the original input positions. Preserve field order
         // and character costs without returning their text a second time.
@@ -58,43 +61,63 @@ impl MemoryAnalysis {
 
     fn output(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
-        if object.len() != 2 || object.get("unicode")?.as_str()? != MemoryTerms::version() {
+        let widths = object.contains_key("widths");
+        if object.len() != 2 + usize::from(widths)
+            || (widths && !object.get("widths")?.as_bool()?)
+            || object.get("unicode")?.as_str()? != MemoryTerms::version()
+        {
             return None;
         }
         let mut packet = json!({});
-        packet["rows"] = Self::project_rows(object.get("records")?.as_array()?.iter())?;
+        packet[if widths { "plans" } else { "rows" }] =
+            Self::projection(object.get("records")?.as_array()?.iter(), widths)?;
         Self::bound_projection(&mut packet)?;
         (!packet.as_object()?.is_empty()).then_some(packet)
     }
 
     pub(crate) fn project_rows<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Value> {
+        Self::projection(records, false)
+    }
+
+    fn quoted_width(value: &Value) -> Option<usize> {
+        let mut size = 2;
+        for c in value.as_str()?.chars() {
+            size += match c {
+                '"' | '\\' | '\u{08}' | '\t' | '\n' | '\u{0c}' | '\r' => 2,
+                '\0'..='\u{1f}' => 6,
+                _ => 1,
+            };
+        }
+        Some(size)
+    }
+
+    fn projection<'a>(records: impl Iterator<Item = &'a Value>, widths: bool) -> Option<Value> {
         let mut projected = Vec::with_capacity(records.size_hint().0);
         for row in records {
             let row = row.as_object()?;
             let mut item = Map::new();
+            // Key quotes, colon-space and separator. Braces replace the final separator.
+            let status = json!("candidate_only");
+            let mut size = "analysis_status".len() + 6 + Self::quoted_width(&status)?;
             for key in ["id", "digest", "body", "source", "applies_when", "not_when"] {
                 if let Some(value) = row.get(key) {
-                    value.as_str()?;
+                    let width = if widths && key != "id" {
+                        usize::try_from(value.as_u64()?).ok().filter(|&n| n >= 2)?
+                    } else {
+                        Self::quoted_width(value)?
+                    };
+                    size = size.checked_add(key.len() + 6)?.checked_add(width)?;
                     item.insert(key.to_owned(), value.clone());
                 }
             }
-            item.insert("analysis_status".to_owned(), json!("candidate_only"));
-            // All keys are ASCII literals. Per field count four quotes, ": "
-            // and ", ". The braces replace the final separator.
-            let mut size = 0usize;
-            for (key, value) in &item {
-                size += key.len() + 8;
-                for c in value.as_str()?.chars() {
-                    size += match c {
-                        '"' | '\\' | '\u{08}' | '\t' | '\n' | '\u{0c}' | '\r' => 2,
-                        '\0'..='\u{1f}' => 6,
-                        _ => 1,
-                    };
-                }
+            if widths {
+                projected.push(json!([size, item.keys().collect::<Vec<_>>()]));
+            } else {
+                item.insert("analysis_status".to_owned(), status);
+                let mut entry = json!({"item":null,"size":size});
+                entry["item"] = Value::Object(item);
+                projected.push(entry);
             }
-            let mut entry = json!({"item":null,"size":size});
-            entry["item"] = Value::Object(item);
-            projected.push(entry);
         }
         Some(Value::Array(projected))
     }
@@ -110,7 +133,9 @@ impl MemoryAnalysis {
             Some(Value::Bool(true)) => true,
             _ => return None,
         };
-        if object.len() != 5 + usize::from(output) + usize::from(sparse)
+        let widths = object.contains_key("widths");
+        if object.len() != 5 + usize::from(output) + usize::from(sparse) + usize::from(widths)
+            || (widths && !(sparse && output && object.get("widths")?.as_bool()?))
             || (sparse && !object.get("sparse")?.as_bool()?)
         {
             return None;
@@ -146,7 +171,11 @@ impl MemoryAnalysis {
         let records = payload.get("records")?.as_array()?;
         let mut packet = json!({"indices":result});
         if output && !result.is_empty() {
-            if let Some(rows) = Self::project_rows(result.iter().map(|&i| &records[i])) {
+            let selected = result.iter().map(|&i| &records[i]);
+            if payload.get("widths").is_some() {
+                packet["plans"] = Self::projection(selected, true)?;
+                Self::bound_projection(&mut packet)?;
+            } else if let Some(rows) = Self::project_rows(selected) {
                 packet["rows"] = rows;
                 Self::bound_projection(&mut packet)?;
             }
