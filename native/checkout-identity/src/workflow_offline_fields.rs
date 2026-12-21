@@ -28,13 +28,31 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
                 // Charge every occurrence and separator across the batch.
                 // Feed borrowed lines through the same Markdown state machine.
                 let mut ordered = Vec::with_capacity(order.len());
-                for index in order {
+                for entry in order {
+                    let (index, count) = if let Some(run) = entry.as_array() {
+                        let [index, repetitions] = run.as_slice() else {
+                            return None;
+                        };
+                        let count = usize::try_from(repetitions.as_u64()?).ok()?;
+                        if count < 2 {
+                            return None;
+                        }
+                        (index, count)
+                    } else {
+                        (entry, 1)
+                    };
                     let line = *table.get(usize::try_from(index.as_u64()?).ok()?)?;
-                    expanded =
-                        expanded.checked_sub(line.len() + usize::from(!ordered.is_empty()))?;
-                    ordered.push(line);
+                    let separators = count - usize::from(ordered.is_empty());
+                    expanded = expanded
+                        .checked_sub(separators)?
+                        .checked_sub(line.len().checked_mul(count)?)?;
+                    ordered.push((line, count));
                 }
-                extract(ordered)
+                extract(
+                    ordered
+                        .into_iter()
+                        .flat_map(|(line, count)| std::iter::repeat(line).take(count)),
+                )
             } else {
                 let parts = text.get("segments")?.as_array()?;
                 if text.as_object()?.len() != 1 || parts.is_empty() {
@@ -104,6 +122,37 @@ fn strip(text: &str) -> &str {
 mod tests {
     use super::extract;
     use serde_json::json;
+
+    #[test]
+    fn runs_charge_separators_and_preserve_markdown_state_across_boundaries() {
+        let mut doc = json!({
+            "lines":["---","# hidden","## Alpha","# Last","body",""],
+            "order":[0,[1,3],0,[2,3],[3,2],4,5]
+        });
+        assert_eq!(
+            super::batch(&json!({"texts":[doc]})),
+            Some(json!({"fields":[["Last","Alpha Alpha Alpha","# Last body "]]}))
+        );
+        for bad in [
+            json!([]),
+            json!([0]),
+            json!([0, 2, 3]),
+            json!([0, true]),
+            json!([0, 1]),
+            json!([0, 0]),
+            json!([0, -1]),
+            json!([6, 2]),
+            json!([true, 2]),
+            json!([2, u64::MAX]),
+        ] {
+            doc["order"] = json!([bad]);
+            assert!(super::batch(&json!({"texts":[doc]})).is_none());
+        }
+        let half = json!({"lines":["한",""], "order":[[0,131072],1]});
+        assert!(super::batch(&json!({"texts":[half,half]})).is_some());
+        let extra = json!({"lines":[""],"order":[[0,2]]});
+        assert!(super::batch(&json!({"texts":[half,half,extra]})).is_none());
+    }
 
     #[test]
     fn indexed_lines_preserve_occurrences_and_share_an_expansion_limit() {

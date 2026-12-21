@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import chain, islice
+from itertools import chain, groupby, islice, repeat
 from pathlib import Path
 from typing import Dict, List, Sequence
 
@@ -666,14 +666,25 @@ def _python_offline_fields(text):
 
 
 def _indexed_markdown(text, budget):
-    # Every ordinal takes at least three JSON characters. Bound the expanded
-    # source too, using the same byte limit as the workflow query reader.
-    if (len(text) > 1024 * 1024 or 3 * (text.count("\n") + 1) > budget
-            or len(text.encode("utf-8")) > 1024 * 1024):
+    if budget <= 0 or len(text) > 1024 * 1024 or len(text.encode("utf-8")) > 1024 * 1024:
         return None
+    # Keep flat ordinals for older readers when they fit. Otherwise count
+    # adjacent equal lines without constructing an oversized ordinal list.
+    source = text.split("\n")
+    if 3 * len(source) <= budget:
+        lines = {}
+        order = [lines.setdefault(line, len(lines)) for line in source]
+        document = {"lines": list(lines), "order": order}
+        cost = len(json.dumps(document))
+        if cost <= budget:
+            return document, cost
     lines, order = {}, []
-    for line in text.split("\n"):
-        order.append(lines.setdefault(line, len(lines)))
+    for line, group in groupby(source):
+        slot = lines.setdefault(line, len(lines))
+        count = sum(1 for _ in group)
+        order.append(slot if count == 1 else (slot, count))
+        if 3 * len(order) > budget:
+            return None
     document = {"lines": list(lines), "order": order}
     cost = len(json.dumps(document))
     return (document, cost) if cost <= budget else None
@@ -707,9 +718,16 @@ def _rank_markdown(text, budget):
 
 
 def _recover_markdown(item, text):
+    def indexed_lines(document):
+        for entry in document["order"]:
+            if isinstance(entry, int):
+                yield document["lines"][entry]
+            else:
+                slot, count = entry
+                yield from repeat(document["lines"][slot], count)
+
     if isinstance(text, dict):
-        lines = text["segments"] if "segments" in text else (text["lines"][i] for i in text["order"])
-        text = "\n".join(lines)
+        text = "\n".join(text["segments"] if "segments" in text else indexed_lines(text))
     title, headings, body = _python_offline_fields(text)
     item["title"] = title
     return item["description"], title, headings, body

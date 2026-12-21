@@ -189,6 +189,35 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 with patch.object(search.NativeProbe, "request", side_effect=[invalid, None, None, None]):
                     self.assertEqual(search._legacy_search_docs(*args), expected)
 
+    def test_dense_heading_runs_rank_once_or_recover_exact_source_on_decline(self):
+        import workflow_search as search
+
+        text = "---\n# hidden\n---\n" + "## Alpha\n" * 100000 + "# Last\n# Last\nbody\n"
+        self.assertGreater(3 * text.count("\n"), search._OFFLINE_BATCH_CHARS)
+        args = (Path("."), ["alpha alpha", "last", "hidden"], ["body"], [], {}, 1)
+        valid = {"ranked": [[0, []]], "scores": [11], "titles": ["Last"]}
+        for reply in (valid, None, dict(valid, scores=[False], titles=["wrong"])):
+            rows = [({"path": "large.md", "description": "", "title": "", "score": -2}, text)]
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(search, "_legacy_search_rows", return_value=rows))
+                stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+                probe = stack.enter_context(patch.object(search.NativeProbe, "request", return_value={"selected": reply}))
+                local = stack.enter_context(patch.object(search, "_python_offline_fields", wraps=search._python_offline_fields))
+                result = search._legacy_search_docs(*args)
+            self.assertEqual([(r["title"], r["score"]) for r in result], [("Last", 11)])
+            self.assertEqual(probe.call_count, 1)
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024)
+            doc = payload["deferred"]["fields"][0][1]["markdown"]
+            self.assertIn((doc["lines"].index("## Alpha"), 100000), doc["order"])
+            if reply is valid:
+                local.assert_not_called()
+            else:
+                local.assert_called_once_with(text)
+        size = len(json.dumps(doc))
+        self.assertEqual(search._rank_markdown(text, size), (doc, size))
+        self.assertIsNone(search._rank_markdown(text, size - 1))
+
     def test_repeated_lines_keep_order_across_frontmatter_title_and_heading_matches(self):
         import workflow_search as search
 
