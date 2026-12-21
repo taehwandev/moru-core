@@ -23,6 +23,56 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_wide_screen_list_keeps_id_errors_metadata_and_coverage(self):
+        large = "x" * 1048576
+        screens = [{"id": str(i), "name": "A", "width": 20, "height": 10} for i in range(4000)]
+        screens.extend([False, {}, {"id": []}, {"id": 1}, {"id": "0"}])
+        data = {"layoutNodes": [], "screens": screens, "layoutMetrics": {"details": large},
+                "meta": {"fileKey": "k", "startNodeId": 0, "extra": large}}
+        self.assertIsNone(_summary_text(screens))
+        expected = schema._validate_summary_reference(data)
+        self.assertEqual([p for p in expected if p.startswith(("screens[", "meta."))], [
+            "meta.startNodeId missing", "meta.generatedAt missing", "screens[4000] is not an object",
+            "screens[4001].id missing", "screens[4002].id missing"])
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+
+        def reply(command, **kwargs):
+            rest, rows, sections = json.loads(json.loads(kwargs["input"])["layout_text"])
+            self.assertEqual(rest, {"layoutMetrics": {}, "meta": {
+                "fileKey": "k", "startNodeId": 0, "generatedAt": None}})
+            cells = sections["screens"]
+            self.assertEqual(cells[-5:], [None, [None], [[]], [1], ["0"]])
+            reduced = dict(rest, layoutNodes=rows, screens=[
+                None if cell is None else {"id": cell[0]} for cell in cells])
+            self.assertEqual(schema._validate_summary_reference(reduced), expected)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(reduced), coverage)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            data["effects"] = [None] * 28000
+            self.assertEqual(schema.validate_summary(data), schema._validate_summary_reference(data))
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 2)
+        self.assertIs(data["layoutMetrics"]["details"], large)
+
+    def test_screen_columns_do_not_mask_invalid_top_level_types_or_drop_large_ids(self):
+        data = {"layoutNodes": [], "screens": [{"name": "x" * 1048576}], "meta": 0, "layoutMetrics": []}
+        rest, _, sections = json.loads(_validation_payload(data)["layout_text"])
+        self.assertEqual(rest, {"meta": 0, "layoutMetrics": []})
+        self.assertEqual(sections, {"screens": [[None]]})
+        data["screens"][0]["id"] = "y" * 1048576
+        self.assertIsNone(_validation_payload(data))
+
     def test_large_layout_bounds_keep_coordinates_and_coverage_in_both_callers(self):
         box = dict(x=-1.25, y=2, width=120, height=32)
         nodes = [dict(id=str(i), type="TEXT", absoluteBoundingBox=box, rotation=0,

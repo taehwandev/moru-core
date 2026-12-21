@@ -107,10 +107,20 @@ def _validation_payload(summary):
         rows.append(row)
     rest = dict(summary)
     del rest["layoutNodes"]
+    # Only the metadata operands and layoutMetrics object type are observed
+    # by schema validation. Neither contributes additional coverage fields.
+    meta = rest.get("meta")
+    if type(meta) is dict:
+        rest["meta"] = {key: meta.get(key) for key in ("fileKey", "startNodeId", "generatedAt")}
+    if type(rest.get("layoutMetrics")) is dict:
+        rest["layoutMetrics"] = {}
     text = _summary_text([rest, rows]) if rows else None
     if text is None:
         text = _validation_sections(rest, rows, remaining)
     return {"layout_text": text} if text is not None else None
+
+
+_VALIDATION_OPERANDS = {"screens": "id", "textStyles": "fontSize", "colors": "hex"}
 
 
 def _validation_sections(rest, rows, remaining):
@@ -139,8 +149,8 @@ def _validation_sections(rest, rows, remaining):
         "assetInventory": (("dedupKey", "usageCount"), ("nameUnclear", "nearestComponentName")),
         "components": (("componentId", "usageCount", "instanceNodeIds"), ("variantProperties",)),
     }
-    for key in ("textRuns", "effects", "flowEdges", "flowInteractions", "textStyles", "componentBlueprints",
-                "colors", "gradients", *inventories):
+    for key in ("textRuns", "effects", "flowEdges", "flowInteractions", "componentBlueprints",
+                *_VALIDATION_OPERANDS, "gradients", *inventories):
         items = rest.get(key)
         if type(items) is not list or not items:
             continue
@@ -169,9 +179,9 @@ def _validation_sections(rest, rows, remaining):
                 column.append([*(item.get(field) for field in fields), bits])
             elif key == "componentBlueprints":
                 column.append([item.get("componentId"), isinstance(item.get("structure"), list)])
-            elif key in ("textStyles", "colors"):
+            elif key in _VALIDATION_OPERANDS:
                 # Null marks a malformed row, [null] a missing or null value.
-                column.append([item.get("fontSize" if key == "textStyles" else "hex")])
+                column.append([item.get(_VALIDATION_OPERANDS[key])])
             elif key == "gradients":
                 stops = item.get("stops", [])
                 if not isinstance(stops, list):

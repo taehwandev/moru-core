@@ -300,6 +300,7 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
         key,
         "flowEdges"
             | "flowInteractions"
+            | "screens"
             | "textStyles"
             | "colors"
             | "gradients"
@@ -321,11 +322,15 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
         let mut row = Object::new();
         match key {
             "flowEdges" | "flowInteractions" => row.insert("fromNodeId".into(), cell.clone()),
-            "textStyles" | "colors" => {
+            "screens" | "textStyles" | "colors" => {
                 let [value] = cell.as_array()?.as_slice() else {
                     return None;
                 };
-                let field = if key == "colors" { "hex" } else { "fontSize" };
+                let field = match key {
+                    "screens" => "id",
+                    "colors" => "hex",
+                    _ => "fontSize",
+                };
                 row.insert(field.into(), value.clone());
             }
             "gradients" => row.insert("stops".into(), gradient_stops(cell, remaining)?),
@@ -350,6 +355,28 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn screen_diagnostics_and_coverage_keep_positions_and_python_truthiness() {
+        let original = json!({"layoutNodes":[],"screens":[false,{},{"id":[]},
+            {"id":"s","name":"screen"},{"id":1},{"id":null},{"id":"s"}]});
+        let packet = json!([{},[],{"screens":[null,[null],[[]],["s"],[1],[null],["s"]]}]);
+        let expected = PythonJson::parse(&original.to_string()).unwrap();
+        let actual = restore(&packet.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+        for bad in [json!([[]]), json!([false]), json!([["s", 0]])] {
+            assert!(restore(&json!([{},[],{"screens":bad}]).to_string()).is_none());
+        }
+        assert!(restore(r#"[{},[],{"screens":[null],"effects":32000}]"#).is_none());
+        assert!(restore(r#"[{"screens":[]},[],{"screens":[null]}]"#).is_none());
+    }
 
     #[test]
     fn geometry_preserves_coordinate_errors_and_layout_coverage() {
