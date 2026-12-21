@@ -51,6 +51,7 @@ impl MemoryContext {
         let limits = object.get("limits")?;
         let mut has_source = false;
         let mut rendered = None;
+        let mut parent_indices = None;
         if evidence {
             let mut budget = Self::limit(limits.get("chars")?, 1_000_000)?;
             let items = Self::limit(limits.get("items")?, 256)?;
@@ -79,48 +80,42 @@ impl MemoryContext {
             }
             // With an empty id even an absent link can add previous text.
             // Keep the legacy handoff unless plain rows have exact sizes.
-            let mut bounds = if prepared
-                && indexed
-                && prefix_end.is_some()
-                && records
-                    .iter()
-                    .all(|row| row["id"].as_str().is_some_and(|id| !id.is_empty()))
-            {
+            if prefix_end.is_some() {
+                if parents
+                    && records
+                        .iter()
+                        .all(|row| row["id"].as_str().is_some_and(|id| !id.is_empty()))
+                {
+                    let targets = Self::targets(records, &indices);
+                    parent_indices =
+                        Some(Self::predecessor_map(records, targets, |index, _| index));
+                }
                 let emitted = rendered.as_ref().map_or(0, |(_, lines)| lines.len());
-                let mut slots = vec![0; items.checked_sub(emitted)?];
-                if let Some(first) = slots.first_mut() {
-                    *first = budget;
-                }
-                slots
-            } else {
-                Vec::new()
-            };
-            indices.retain(|&index| {
-                let row = &records[index];
-                let sourced = sourced(index);
-                // After the first source the caller renders every remaining
-                // candidate. Skip impossible rows but retain their originals
-                // for predecessor lookup. Ranking already validated links.
-                if (sourced || has_source) && REQUIRED.iter().all(|key| row.get(*key).is_some()) {
-                    let fields = Self::base_fields(row, None);
-                    if let Some((_, size)) = Self::measure(fields) {
-                        let variable = sourced || row.get("replaces").is_some_and(Value::is_string);
-                        if size > budget
-                            || (!bounds.is_empty() && !Self::reachable(&mut bounds, size, variable))
-                        {
-                            return false;
-                        }
+                let previous = Self::limit(limits.get("previous")?, 1_000_000)?;
+                let checked = parent_indices.as_ref().filter(|_| prepared);
+                let mut fits = Self::candidate_filter(
+                    records,
+                    checked,
+                    items.checked_sub(emitted)?,
+                    budget,
+                    previous,
+                );
+                indices.retain(|&index| {
+                    let source = sourced(index);
+                    if (source || has_source) && !fits(&records[index], source) {
+                        return false;
                     }
-                }
-                has_source |= sourced;
-                true
-            });
+                    has_source |= source;
+                    true
+                });
+            }
         }
         if has_source {
             // The filter above never drops a row before the first source.
             // Drop the entire processed span, including oversized plain rows.
             let start = rendered.as_ref().map_or(0, |(end, _)| *end);
-            let mut packet = Self::handoff(records, &indices[start..], limits, indexed, parents)?;
+            let mut packet =
+                Self::handoff(records, &indices[start..], limits, indexed, parent_indices)?;
             if let Some((_, lines)) = rendered {
                 packet["prefix"] = Value::Array(lines);
             }
@@ -280,6 +275,60 @@ impl MemoryContext {
         MemoryJson::projection_fits(&result).then_some(result)
     }
 
+    fn targets<'a>(records: &'a [Value], indices: &[usize]) -> HashSet<&'a str> {
+        indices
+            .iter()
+            .filter_map(|&i| records[i]["replaces"].as_str())
+            .filter(|id| !id.is_empty())
+            .collect()
+    }
+
+    fn candidate_filter<'a>(
+        records: &'a [Value],
+        parents: Option<&'a HashMap<&'a str, usize>>,
+        slots: usize,
+        budget: usize,
+        previous: usize,
+    ) -> impl FnMut(&Value, bool) -> bool + 'a {
+        let mut bounds = vec![0; if parents.is_some() { slots } else { 0 }];
+        if let Some(first) = bounds.first_mut() {
+            *first = budget;
+        }
+        let mut charges = HashMap::new();
+        move |row, sourced| {
+            if REQUIRED.iter().any(|key| row.get(*key).is_none()) {
+                return true;
+            }
+            let Some((_, size)) = Self::measure(Self::base_fields(row, None)) else {
+                return true;
+            };
+            if size > budget {
+                return false;
+            }
+            let Some(parents) = parents else {
+                return true;
+            };
+            // Charge the last predecessor once across multiple successors.
+            let target = row.get("replaces").and_then(Value::as_str).unwrap_or("");
+            let cost = if target.is_empty() {
+                Some(0)
+            } else {
+                parents.get(target).and_then(|&index| {
+                    *charges.entry(index).or_insert_with(|| {
+                        let prior = Self::previous_body(records.get(index)?, previous)?;
+                        Some(Self::measure([("previously", &prior)].into_iter())?.1)
+                    })
+                })
+            };
+            // Missing links retain the conservative Python handoff.
+            Self::reachable(
+                &mut bounds,
+                size + cost.unwrap_or(0),
+                sourced || cost.is_none(),
+            )
+        }
+    }
+
     // Only the caller can check workspace state. Reuse this ranking and send
     // the predecessor bodies needed for the bounded renderer.
     fn handoff(
@@ -287,7 +336,7 @@ impl MemoryContext {
         indices: &[usize],
         limits: &Value,
         indexed: bool,
-        parents: bool,
+        parents: Option<HashMap<&str, usize>>,
     ) -> Option<Value> {
         let previous_limit = Self::limit(limits.get("previous")?, 1_000_000)?;
         if limits.as_object()?.len() != 3 || previous_limit == 0 {
@@ -296,20 +345,11 @@ impl MemoryContext {
         // Preloaded callers already own every row and predecessor.
         // Return positions so duplicate ids retain their original evidence.
         if indexed {
-            if parents
-                && records
-                    .iter()
-                    .all(|row| row["id"].as_str().is_some_and(|id| !id.is_empty()))
-            {
-                let targets: HashSet<_> = indices
-                    .iter()
-                    .filter_map(|&i| records[i]["replaces"].as_str())
-                    .filter(|id| !id.is_empty())
-                    .collect();
-                let count = targets.len();
-                let prior = Self::predecessor_map(records, targets, |index, _| index);
+            if let Some(mut prior) = parents {
+                let targets = Self::targets(records, indices);
+                prior.retain(|id, _| targets.contains(*id));
                 // Keep the full Python lookup for incomplete chains.
-                if prior.len() == count {
+                if prior.len() == targets.len() {
                     return Some(json!({"indices":indices, "parents":prior}));
                 }
             }

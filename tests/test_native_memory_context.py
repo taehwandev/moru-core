@@ -25,6 +25,44 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_preloaded_clipped_parent_skips_status_only_below_exact_fit(self):
+        files = [{"path":"first", "blob":"a"*40}]
+        records = [row("a", body="prefix"), row("b", body="now", replaces="old", source_files=files),
+                   row("c", body="tail"), row("old", body="x"), row("old", body='😀"\nabc', status="retired")]
+        def base(current, **extra):
+            fields = {key:current[key] for key in ("id", "body", "source", "review_on")}
+            return json.dumps({**fields, **extra}, ensure_ascii=False)
+
+        prefix = ["- " + base(records[0])]
+        current = base(records[1], previously='😀"\n…')
+        tail = base(records[2])
+        exact = len(prefix[0]) - 2 + len(current)
+        for sourced_tail in (False, True):
+            if sourced_tail:
+                records[2]["source_files"] = [{"path":"second", "blob":"b"*40}]
+            for budget in (exact - 1, exact):
+                if budget == exact:
+                    packet = {"indices":[1,2], "parents":{"old":4}, "prefix":prefix, "bases":[current,tail]}
+                elif sourced_tail:
+                    packet = {"indices":[2], "parents":{}, "prefix":prefix, "bases":[tail]}
+                else:
+                    packet = {"lines":[*prefix, "- " + tail]}
+                with self.subTest(budget=budget, sourced_tail=sourced_tail), \
+                     patch.object(source, "MAX_PREVIOUS_CHARS", 4), patch.object(source, "MAX_RECALL_CHARS", budget), \
+                     patch.object(NativeMemoryStatus, "evaluate", return_value=None), \
+                     patch.object(source, "_source_blob", return_value="") as read, \
+                     patch.object(NativeProbe, "available", return_value=True):
+                    expected = source._recall_lines_reference(Path("."), "task", records=records, _selected=records[:3])
+                    reads = read.call_args_list
+                    self.assertEqual(budget == exact, any(c.args[1] == "first" for c in reads))
+                    read.reset_mock()
+                    with patch.object(NativeProbe, "request", return_value=packet) as probe, \
+                         patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                        self.assertEqual(expected, source.recall_lines(Path("."), "task", records=records))
+                        self.assertEqual(reads, read.call_args_list)
+                        probe.assert_called_once()
+                        self.assertEqual(4, probe.call_args.args[2]["limits"]["previous"])
+
     def test_store_discards_outsize_predecessor_before_reading_the_next_source(self):
         def evidence(path):
             return [{"path":path, "blob":"a"*40}]

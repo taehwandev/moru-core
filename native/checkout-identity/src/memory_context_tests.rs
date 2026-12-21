@@ -416,6 +416,52 @@ fn indexed_parent_positions_choose_last_duplicate_and_defer_missing_links() {
 }
 
 #[test]
+fn prepared_positions_charge_last_clipped_predecessor_before_handoff() {
+    let mut current = row("b", "now");
+    current["replaces"] = json!("old");
+    current["source_files"] = json!([{"path":"checked","blob":"a".repeat(40)}]);
+    let mut last = row("old", "😀\"\nabc");
+    last["status"] = json!("retired");
+    let mut input = payload(json!([
+        row("a", "prefix"),
+        current,
+        row("c", "tail"),
+        row("old", "x"),
+        last
+    ]));
+    for key in [
+        "render", "evidence", "indexed", "parents", "prefix", "prepared",
+    ] {
+        input[key] = json!(true);
+    }
+    input["limits"]["previous"] = json!(4);
+    let records = input["records"].as_array().unwrap();
+    let lines = MemoryContext::project(records, &[0, 2], &input["limits"], true).unwrap();
+    let base = MemoryContext::base(&records[1], Some(&json!("😀\"\n…"))).unwrap();
+    let exact = lines[0].as_str().unwrap().chars().count() - 2 + base.chars().count();
+    input["limits"]["chars"] = json!(exact);
+    let packet = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(packet["indices"], json!([1, 2]));
+    assert_eq!(packet["parents"], json!({"old":4}));
+    assert_eq!(packet["bases"][0], base);
+    input["limits"]["chars"] = json!(exact - 1);
+    assert_eq!(
+        MemoryContext::evaluate(&input),
+        Some(json!({"lines":lines}))
+    );
+    // The next source still needs status. A skipped parent must not leak
+    // into the Python validation set or force a full lookup.
+    input["records"][2]["source_files"] = json!([{"path":"next","blob":"b".repeat(40)}]);
+    let packet = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(packet["indices"], json!([2]));
+    assert_eq!(packet["parents"], json!({}));
+    input["records"][1]["replaces"] = json!("missing");
+    let packet = MemoryContext::evaluate(&input).unwrap();
+    assert!(packet.get("parents").is_none());
+    assert!(packet.get("bases").is_none());
+}
+
+#[test]
 fn store_context_charges_previous_before_source_and_emits_new_plain_prefix() {
     let mut skipped = row("b", "skip");
     skipped["replaces"] = json!("old");
