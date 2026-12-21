@@ -4,9 +4,12 @@
 use super::{number::round_number, target::Target};
 use crate::python_json::{Number, Object, PythonJson, Value};
 use std::collections::{HashMap, HashSet};
+#[path = "figma_layout_forest.rs"]
+mod forest;
 #[path = "figma_rendered_paints.rs"]
 mod paints;
 
+const MAX_DEPTH: usize = 128;
 const FIELDS: &[&str] = &[
     "layoutMode",
     "layoutWrap",
@@ -172,7 +175,7 @@ impl<'a> Layout<'a> {
         if !node.is_object() {
             return Some(());
         }
-        if depth > 128 {
+        if depth > MAX_DEPTH {
             return None;
         }
         let raw = node.get("id").map(PythonJson::string).unwrap_or_default();
@@ -280,13 +283,20 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         source_paths: matches!(input.get("sourcePaths"), Some(Value::Bool(true))).then(Vec::new),
         remaining_indices: 65536,
     };
-    let combined = input.is_object();
+    let combined = input.get("documents").is_some();
     let documents = if combined {
         &input["documents"]
     } else {
         &input
     };
-    for (index, document) in documents.as_array()?.iter().enumerate() {
+    let restored;
+    let roots = if let Some(rows) = documents.as_array() {
+        rows
+    } else {
+        restored = forest::restore(documents)?;
+        &restored
+    };
+    for (index, document) in roots.iter().enumerate() {
         if layout.source_paths.is_some() {
             layout.path.clear();
             layout.path.push(index);
