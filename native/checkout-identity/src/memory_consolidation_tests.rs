@@ -176,6 +176,59 @@ fn plan_payload(records: Value) -> Value {
 }
 
 #[test]
+fn fragments_preserve_ordered_sources_across_punctuation_whitespace_and_case() {
+    let mut input = plan_payload(json!([
+        {"id":"b","status":"active","scope":"review","body":0,"source":2,
+         "review":"2026-11-16","replaces":"a"},
+        {"status":"retired"},
+        {"id":"c","status":"approved","scope":"all","body":1,"source":3,
+         "review":"2026-11-17","replaces":null},
+        {"id":"a","status":"pending","scope":"task","body":0,"source":4,
+         "review":"2026-11-15","replaces":null}
+    ]));
+    let parts = [
+        "",
+        "한",
+        "two",
+        "three",
+        "four",
+        "five",
+        "ΟΣ!",
+        "!",
+        "guide",
+        "ος\tGuide",
+    ];
+    let entries = json!([[1, 2, 3, 4, 5], [1, 2, 3, 4, 4], [6, 0, 7, 8], [9], [8, 6]]);
+    input["texts"] = json!({"parts":parts,"entries":entries});
+    let evaluate = |p: &Value| MemoryConsolidation::evaluate("report-text-groups", p);
+    let expected = json!({"review":{"live":[3,0,2],"expired":[3,0],"expiring":[2]},
+        "relations":{"duplicates":[[0,1,2]],"shared_sources":[[1,2]],
+                     "findings":[{"index":0,"replacements":[1]}]}});
+    assert_eq!(evaluate(&input), Some(expected));
+    let mut full = input.clone();
+    full["texts"] = json!([
+        "한 two three four five",
+        "한 two three four four",
+        "ΟΣ!  ! guide",
+        "ος\tGuide",
+        "guide ΟΣ!"
+    ]);
+    assert_eq!(evaluate(&input), evaluate(&full));
+    for (pointer, value) in [
+        ("/texts/entries/2/0", json!(10)),
+        ("/texts/entries/0", json!([])),
+        ("/texts/parts/4", json!("한".repeat(250))),
+        ("/records/0/body", json!(5)),
+        ("/records/2/source", json!(true)),
+        ("/review/render_days", json!(14)),
+    ] {
+        let mut bad = input.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        assert!(evaluate(&bad).is_none(), "{pointer}");
+    }
+}
+
+#[test]
 fn shared_text_plan_matches_inline_scope_bridges_dates_and_replacements() {
     let mut input = plan_payload(json!([
         {"id":"b","status":"active","scope":"review","body":0,"source":2,

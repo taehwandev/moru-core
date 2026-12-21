@@ -31,7 +31,7 @@ impl MemoryConsolidation {
                     object.get("review")?,
                     "review",
                     false,
-                    Some(texts.as_array()?),
+                    Some(texts),
                 );
             }
             let assemble = object.contains_key("assemble");
@@ -60,7 +60,7 @@ impl MemoryConsolidation {
             };
             let ids = Self::row_ids(records, width)?;
             let live = records.iter().collect::<Vec<_>>();
-            return Self::indexed_groups(operation, &live, &ids, table.as_array()?, links);
+            return Self::indexed_groups(operation, &live, &ids, table, links);
         }
         if operation == "report-text-groups"
             && object.len() == 3
@@ -209,7 +209,7 @@ impl MemoryConsolidation {
         review: &Value,
         date_key: &str,
         conditions: bool,
-        texts: Option<&[Value]>,
+        texts: Option<&Value>,
     ) -> Option<Value> {
         let review = review.as_object()?;
         let render_days = review.get("render_days").map(Value::as_u64);
@@ -245,7 +245,8 @@ impl MemoryConsolidation {
             for key in ["body", "source"] {
                 let value = row.get(key)?;
                 if let Some(table) = texts {
-                    table.get(usize::try_from(value.as_u64()?).ok()?)?;
+                    let slots = table.get("entries").unwrap_or(table).as_array()?;
+                    slots.get(usize::try_from(value.as_u64()?).ok()?)?;
                 } else {
                     value.as_str()?;
                 }
@@ -404,35 +405,63 @@ impl MemoryConsolidation {
         Some(result)
     }
 
-    // Only indices are returned. Normalize and tokenize each distinct
-    // text once without expanding repeated values back into JSON rows.
+    fn text_slots(table: &Value) -> Option<Vec<Vec<&str>>> {
+        // Bound reuse to the largest validated text field, the body.
+        if table.is_object() {
+            return MemoryJson::text_fragments(table, 500);
+        }
+        table
+            .as_array()?
+            .iter()
+            .map(|value| {
+                let text = value.as_str()?;
+                (text.chars().count() <= 500).then_some(vec![text])
+            })
+            .collect()
+    }
+
+    // ASCII spaces end both word and final-sigma context. Normalize a shared
+    // fragment once, retaining ordered tokens for sources and sets for bodies.
     fn indexed_groups(
         operation: &str,
         live: &[&Value],
         ids: &[&str],
-        table: &[Value],
+        table: &Value,
         links: bool,
     ) -> Option<Value> {
-        let normalized = table
-            .iter()
-            .map(|v| {
-                let text = v.as_str()?;
-                // Bound reuse to the largest validated text field, the body.
-                (text.chars().count() <= 500).then(|| MemoryTerms::normalize(text))
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let slots = Self::text_slots(table)?;
+        let mut normalized = BTreeMap::new();
+        for &part in slots.iter().flatten() {
+            normalized
+                .entry(part)
+                .or_insert_with(|| MemoryTerms::normalize(part));
+        }
+        let mut ordered = Vec::with_capacity(slots.len());
+        // Non-ASCII whitespace within one part can produce many tokens.
+        // Bound their combined expansion before building the matching index.
+        let mut remaining = crate::memory_json::PROJECTION_BYTES;
+        for parts in slots {
+            let mut words = Vec::new();
+            for part in parts {
+                for token in normalized.get(part)?.split_ascii_whitespace() {
+                    remaining = remaining.checked_sub(1)?;
+                    words.push(token);
+                }
+            }
+            ordered.push(words);
+        }
         let sources = || {
             let values = live
                 .iter()
-                .map(|row| normalized.get(usize::try_from(row.get("source")?.as_u64()?).ok()?));
+                .map(|row| ordered.get(usize::try_from(row.get("source")?.as_u64()?).ok()?));
             Self::source_components(ids, values)
         };
         if operation == "shared-source-text-groups" {
             return sources();
         }
-        let tokens = normalized
+        let tokens = ordered
             .iter()
-            .map(|text| Self::tokens(text))
+            .map(|words| words.iter().copied().collect::<BTreeSet<_>>())
             .collect::<Vec<_>>();
         let mut scopes = Vec::with_capacity(live.len());
         let mut bodies = Vec::with_capacity(live.len());

@@ -18,6 +18,50 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_unique_text_plan_preserves_source_order_dates_and_replacements(self):
+        from support.native_probe_transport import NativeProbe
+
+        count = 550
+        body = "한글 자료 분류 확인 문서 비교 점검 버전 작업 기준 " * 15
+        rows = [dict(self.records()[0], id=f"{i:016x}", body=body + str(i),
+                     source="Guide!  file" if i < 2 else f"file Guide {i}",
+                     not_when=f"exception {i}") for i in range(count)]
+        rows[1].update(review_on="2026-12-22", replaces=rows[0]["id"], source="guide FILE")
+        rows[2]["review_on"] = "2026-12-23"
+        rows.reverse()
+        rows.insert(0, {"status":"retired", "body":object()})
+        live = list(reversed(range(1, count+1)))
+        plan = {"review":{"live":live, "expired":[live[1]], "expiring":[live[2]]},
+                "relations":{"duplicates":[list(range(count))], "shared_sources":[[0,1]],
+                             "findings":[{"index":0, "replacements":[1]}]}}
+        def report():
+            return source.findings(rows, 1, today=date(2026,12,22))
+
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = report()
+        self.assertEqual(1, len(expected["duplicate_groups"]))
+        self.assertEqual("exception 0", expected["unfinished_replacements"][0]["not_when"])
+        self.assertGreater(len(json.dumps([r["body"] for r in rows[1:]])), 1024*1024)
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(NativeProbe, "request", return_value=plan) as probe:
+            with patch.object(source, "sorted", create=True, side_effect=AssertionError("repeated sort")):
+                self.assertEqual(expected, report())
+            probe.assert_called_once()
+            wire = json.dumps(probe.call_args.args[2])
+            self.assertLess(len(wire), 1024*1024)
+            packet = json.loads(wire)
+            table = packet["texts"]
+            self.assertEqual({"status":"retired"}, packet["records"][0])
+            for row, sent in zip(rows[1:], packet["records"][1:]):
+                for key in ("body", "source"):
+                    refs = table["entries"][sent[key]]
+                    self.assertEqual(row[key], " ".join(table["parts"][i] for i in refs))
+            for invalid in (None, dict(plan, relations=dict(plan["relations"], shared_sources=[[0,count]]))):
+                probe.reset_mock()
+                probe.return_value = invalid
+                self.assertEqual(expected, report())
+                probe.assert_called_once()
+
     def test_oversized_offline_groups_and_relations_keep_original_index_spaces(self):
         from support.native_probe_transport import NativeProbe
 
