@@ -47,7 +47,7 @@ impl MemoryRecall {
         let records = result.get_mut("records")?.as_array_mut()?;
         if let Some(encoded) = ids {
             profiles.as_ref()?;
-            Self::restore_identifiers(&encoded, records)?;
+            Self::restore_identifiers(&encoded, records.iter_mut())?;
         }
         for row in records {
             let cells = row.as_array()?;
@@ -64,7 +64,10 @@ impl MemoryRecall {
         Some(Cow::Owned(result))
     }
 
-    pub(super) fn restore_identifiers(encoded: &Value, records: &mut [Value]) -> Option<()> {
+    pub(super) fn restore_identifiers<'a>(
+        encoded: &Value,
+        records: impl IntoIterator<Item = &'a mut Value>,
+    ) -> Option<()> {
         fn next_id(stream: &mut &[u8]) -> Option<Value> {
             let id = u64::from_be_bytes(stream.get(..8)?.try_into().ok()?);
             *stream = &stream[8..];

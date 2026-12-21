@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn binary_links_preserve_zero_parent_across_separate_index_spaces() {
+    // 2 replaces 0, then 0 with no link.
+    let ids = json!("AQAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAA");
+    let mut packet = plan_payload(json!([[0, 0, 1], "retired", [1, 0, 1]]));
+    packet["packed"] = json!(true);
+    packet["id_bytes"] = ids;
+    packet["texts"] = json!(["one two", "Guide!"]);
+    packet["profiles"] = json!([
+        ["active", "task", "2026-11-17"],
+        ["pending", "all", "2026-11-16"]
+    ]);
+    let run = |p: &Value| MemoryConsolidation::evaluate("report-text-groups", p);
+    assert_eq!(
+        run(&packet),
+        Some(json!({
+            "review":{"live":[2,0],"expired":[2],"expiring":[0]},
+            "relations":{"duplicates":[[0,1]],"shared_sources":[[0,1]],
+                         "findings":[{"index":0,"replacements":[1]}]}
+        }))
+    );
+    for (path, bad) in [
+        ("/id_bytes", json!("AQAAAAAAAAAC")),
+        ("/id_bytes", json!("AQAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAA")),
+        ("/records/1", json!("active")),
+        ("/records/0", json!([0, 0, 1, 1])),
+        ("/packed", json!(false)),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    packet.as_object_mut().unwrap().remove("profiles");
+    assert!(run(&packet).is_none());
+    packet.as_object_mut().unwrap().remove("review");
+    packet["relations"] = json!(true);
+    packet["records"] = json!([["task", 0, 1], ["all", 0, 1]]);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"duplicates":[[1,0]],"shared_sources":[[1,0]],
+                    "findings":[{"index":1,"replacements":[0]}]}))
+    );
+    packet.as_object_mut().unwrap().remove("relations");
+    assert!(run(&packet).is_none());
+}
+
+#[test]
 fn profiled_report_keeps_retired_positions_and_live_relative_replacements() {
     let mut packet = plan_payload(json!([
         ["z", 0, "a", 0, 1],

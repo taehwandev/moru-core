@@ -18,6 +18,48 @@ from support.native_memory_consolidation import NativeMemoryConsolidation
 
 
 class ConsolidationReportGroupsTests(unittest.TestCase):
+    def test_dense_links_keep_zero_target_and_retired_position_without_id_sort(self):
+        import base64
+        from support import native_memory_consolidation as owner
+
+        count = 24000
+        base = self.records()[0]
+        rows = [dict(base, id=f"{i:016x}", replaces="0"*16) for i in reversed(range(count))]
+        rows[-1].pop("replaces")
+        indices = list(reversed(range(count)))
+        relations = {"duplicates":[indices], "shared_sources":[indices],
+                     "findings":[{"index":count-1, "replacements":indices[1:]}]}
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
+             patch.object(owner.NativeProbe, "request", return_value=relations) as probe:
+            (_, links), attempted = NativeMemoryConsolidation.report_relations(rows)
+            self.assertTrue(attempted)
+            self.assertIs(rows[-1], links[0][0])
+            self.assertEqual([rows[i]["id"] for i in indices[1:]], links[0][1])
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual(["task",0,1], packet["records"][0])
+            raw = base64.b64decode(packet["id_bytes"] + "==")
+            self.assertEqual(b"".join(b"\x01" + i.to_bytes(8, "big") + bytes(8)
+                                      for i in indices[:-1]) + bytes(9), raw)
+            probe.reset_mock()
+            rows.insert(1, {"status":"retired", "body":object()})
+            probe.return_value = {
+                "review":{"live":list(range(count,1,-1)) + [0], "expired":[], "expiring":[]},
+                "relations":{**relations, "duplicates":[indices[::-1]], "shared_sources":[indices[::-1]],
+                             "findings":[{"index":0, "replacements":list(range(1,count))}]}}
+            result = source.findings(rows, 2, today=date(2026,12,22))
+            probe.assert_called_once()
+            plan = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(plan)), 1024*1024)
+            self.assertEqual(packet["id_bytes"], plan["id_bytes"])
+            self.assertEqual([[0,0,1],"retired"], plan["records"][:2])
+            self.assertEqual(links[0][1], result["unfinished_replacements"][0]["replaced_by"])
+            probe.return_value["relations"]["findings"][0]["replacements"] = [0]
+            self.assertEqual((None, True), NativeMemoryConsolidation.report_plan(
+                rows, date(2026,12,22), 2, memory.RECALLABLE_STATUSES))
+
     def test_profiled_report_keeps_original_ids_and_all_positions_without_python_sort(self):
         from support import native_memory_consolidation as owner
 

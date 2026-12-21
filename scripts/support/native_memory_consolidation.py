@@ -9,7 +9,7 @@ import unicodedata
 
 from support.native_probe_transport import NativeProbe
 from support.native_memory import (_MEMORY_PACKET_BYTES, _bounded_text_table, _encode_ordered_ids,
-                                   _oversized_ranking, _share_profiles)
+                                   _oversized_ranking, _pack_identifier_column, _share_profiles)
 from support import native_memory_upkeep as upkeep
 from support import native_memory_review as review
 
@@ -106,20 +106,34 @@ def _fit_group_rows(packet):
     packed = [[row[k] for k in keys if k in row] if "id" in row else row["status"]
               for row in packet["records"]]
     candidate = {**packet, "packed": True, "records": packed}
-    if not _fit_group_text(candidate):
-        if "review" not in packet:
-            return False
-        # Use the same id/profile/link prefix as recall. Inactive positions
-        # still contain just their status and have no text or profile slots.
-        for cells in packed:
-            if type(cells) is list:
-                identifier, scope, body, source, link, status, review_on = cells
-                cells[:] = [identifier, status, scope, review_on, link, body, source]
-        candidate["profiles"] = _share_profiles(cells for cells in packed if type(cells) is list)
-        if not _fit_group_text(candidate):
-            return False
+    if not _fit_group_text(candidate) and not _fit_linked_groups(candidate):
+        return False
     packet.update(candidate)
     return True
+
+
+def _fit_linked_groups(candidate):
+    packed = candidate["records"]
+    if "review" in candidate:
+        # Use the same id/profile/link prefix as recall. Inactive positions
+        # still contain just their status and have no text or profile slots.
+        packed = [cells for cells in packed if type(cells) is list]
+        for cells in packed:
+            identifier, scope, body, source, link, status, review_on = cells
+            cells[:] = [identifier, status, scope, review_on, link, body, source]
+        candidate["profiles"] = _share_profiles(packed)
+        if _fit_group_text(candidate):
+            return True
+    elif candidate.get("relations"):
+        for cells in packed:
+            cells.insert(2, cells.pop())
+    else:
+        return False
+    column = {"records": packed}
+    if not _pack_identifier_column(column):
+        return False
+    candidate["id_bytes"] = column["id_bytes"]
+    return _fit_group_text(candidate)
 
 
 def _share_group_text(packet):

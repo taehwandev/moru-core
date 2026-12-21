@@ -48,6 +48,22 @@ impl MemoryConsolidation {
             Some(_) => return None,
             None => None,
         };
+        let ids = object.get("id_bytes");
+        let restored;
+        let records = if let Some(encoded) = ids {
+            let review = object.contains_key("review");
+            if !packed
+                || operation != "report-text-groups"
+                || review != profiles.is_some()
+                || review == object.contains_key("relations")
+            {
+                return None;
+            }
+            restored = Self::linked_records(encoded, records, review)?;
+            &restored
+        } else {
+            records
+        };
         let expanded;
         let records = if packed {
             if !object.get("packed")?.as_bool()? || !object.contains_key("texts") {
@@ -66,7 +82,10 @@ impl MemoryConsolidation {
         };
         if operation == "report-text-groups" && object.contains_key("review") {
             if let Some(texts) = object.get("texts") {
-                if object.len() != 4 + usize::from(packed) + usize::from(profiles.is_some())
+                if object.len()
+                    != 4 + usize::from(packed)
+                        + usize::from(profiles.is_some())
+                        + usize::from(ids.is_some())
                     || object.get("review")?.get("render_days").is_some()
                 {
                     return None;
@@ -89,7 +108,8 @@ impl MemoryConsolidation {
         }
         if let Some(table) = object.get("texts") {
             let links = object.contains_key("relations");
-            if object.len() != 3 + usize::from(links) + usize::from(packed)
+            if object.len()
+                != 3 + usize::from(links) + usize::from(packed) + usize::from(ids.is_some())
                 || (links
                     && (!object.get("relations")?.as_bool()?
                         || operation != "report-text-groups"
@@ -124,6 +144,22 @@ impl MemoryConsolidation {
             "report-text-groups" => Self::report_groups(records),
             _ => None,
         }
+    }
+
+    fn linked_records(encoded: &Value, records: &[Value], review: bool) -> Option<Vec<Value>> {
+        let mut rows = records.to_vec();
+        // Status-only review positions have no identifier in the stream.
+        MemoryRecall::restore_identifiers(
+            encoded,
+            rows.iter_mut().filter(|row| !review || !row.is_string()),
+        )?;
+        if !review {
+            // Plain relation rows keep their link after the two text slots.
+            for row in &mut rows {
+                row.as_array_mut()?.get_mut(2..5)?.rotate_left(1);
+            }
+        }
+        Some(rows)
     }
 
     // Only preloaded text requests can supply columns. Reconstruct the same
