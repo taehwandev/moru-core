@@ -93,6 +93,27 @@ def _rows_over_limit(rows, header, upper):
     return False
 
 
+def _fragment_table(texts):
+    """Preserve every ASCII space, including the separators between empty fields."""
+    parts, entries = {}, []
+    remaining = _MEMORY_PACKET_BYTES
+    for text in texts:
+        # Each reference costs at least one digit and a separator or bracket.
+        remaining -= 3 * (text.count(" ") + 1)
+        if remaining < 0:
+            return None
+        entry = []
+        for part in text.split(" "):
+            if part not in parts:
+                remaining -= len(part) + 4
+                if remaining < 0:
+                    return None
+                parts[part] = len(parts)
+            entry.append(parts[part])
+        entries.append(entry)
+    return {"parts": list(parts), "entries": entries}
+
+
 def _compact_recall(packet):
     """Share whole lexical tuples. Retain each row and every replacement edge."""
     if not _oversized_ranking(packet):
@@ -108,6 +129,10 @@ def _compact_recall(packet):
         ranking["lexical"] = list(table)
     if "lexical" not in ranking or len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
         _encode_ordered_ids(rows)
+        if "lexical" in ranking and len(json.dumps(packet, allow_nan=False)) > _MEMORY_PACKET_BYTES:
+            fragments = _fragment_table(" ".join(parts) for parts in ranking["lexical"])
+            if fragments is not None:
+                ranking["lexical"] = fragments
 
 
 class NativeMemory:

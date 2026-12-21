@@ -16,6 +16,52 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_unique_large_rows_share_fragments_in_search_and_context(self):
+        from support.native_probe_transport import NativeProbe
+
+        today = date(2026, 12, 22)
+        common = "한글에서  Σίσυφος fooBar " + "근거자료 " * 88
+        rows = [dict(id=f"{i:016x}", body=f"{common}item_{i}", source="docs/base.md",
+                     scope="task", review_on="9999-12-31", status="active") for i in range(550)]
+        rows[2]["body"] = "retry target"
+        rows[4]["body"] = "retry target"
+        rows[4]["replaces"] = rows[2]["id"]
+        rows[6]["body"] = "other"
+        rows[6]["source_files"] = [{"path":"src/fooBar.py", "blob":"c"*40}]
+        rows[8]["applies_when"] = "retry target"
+        self.assertGreater(len(json.dumps([r["body"] for r in rows])), 1024 * 1024)
+        query = "retry target"
+        expected = source._recall_reference("task", today, rows, query)
+        self.assertEqual([rows[4], rows[8]], expected)
+        lines = source._recall_lines_reference(Path("."), "task", records=rows, _selected=expected)
+        for context in (False, True):
+            def invoke():
+                if context:
+                    return source.recall_lines(Path("."), "task", records=rows, request=query)
+                return source._recall(Path("."), "task", today=today, records=rows, request=query)
+            key = "candidates" if context else "indices"
+            with patch.object(NativeProbe, "available", return_value=True), \
+                 patch.object(NativeProbe, "request", return_value={key:[4,8]}) as probe:
+                with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                    self.assertEqual(lines if context else expected, invoke())
+                probe.assert_called_once()
+                wire = json.dumps(probe.call_args.args[2])
+                self.assertLess(len(wire), 1024 * 1024)
+                packet = json.loads(wire)
+                ranking = packet["ranking"] if context else packet
+                table = ranking["lexical"]
+                self.assertEqual(1, table["parts"].count("근거자료"))
+                for row, sent in zip(rows, ranking["records"]):
+                    fragments = table["entries"][sent["slot"]]
+                    original = [row["body"], row["source"], row.get("applies_when", ""),
+                                *(f["path"] for f in row.get("source_files", []))]
+                    self.assertEqual(" ".join(original), " ".join(table["parts"][i] for i in fragments))
+                self.assertEqual(ranking["records"][2]["id"], ranking["records"][4]["replaces"])
+                probe.reset_mock()
+                probe.return_value = {key:[4,4]}
+                self.assertEqual(lines if context else expected, invoke())
+                probe.assert_called_once()
+
     def test_oversized_search_shares_only_exact_lexical_inputs(self):
         today = date(2026, 12, 22)
         row = dict(id="z", body="한"*500, source="guide", status="active", scope="task",

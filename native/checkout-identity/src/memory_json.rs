@@ -28,6 +28,41 @@ impl Write for ProjectionBudget {
 
 pub(crate) struct MemoryJson;
 impl MemoryJson {
+    // Only ASCII spaces are factored out. An empty part retains a leading,
+    // trailing or repeated separator. Check expansion before joining or scoring.
+    pub(super) fn text_fragments(value: &Value, limit: usize) -> Option<Vec<Vec<&str>>> {
+        if value.as_object()?.len() != 2 {
+            return None;
+        }
+        let parts = value
+            .get("parts")?
+            .as_array()?
+            .iter()
+            .map(|part| {
+                let text = part.as_str()?;
+                let size = text.chars().count();
+                (size <= limit && !text.contains(' ')).then_some((text, size))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        value
+            .get("entries")?
+            .as_array()?
+            .iter()
+            .map(|entry| {
+                let indices = entry.as_array()?;
+                let mut remaining = limit.checked_sub(indices.len().checked_sub(1)?)?;
+                indices
+                    .iter()
+                    .map(|index| {
+                        let &(text, size) = parts.get(usize::try_from(index.as_u64()?).ok()?)?;
+                        remaining = remaining.checked_sub(size)?;
+                        Some(text)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     pub(crate) fn projection_fits(packet: &Value) -> bool {
         serde_json::to_writer(ProjectionBudget(PROJECTION_BYTES), packet).is_ok()
     }

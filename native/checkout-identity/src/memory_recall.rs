@@ -1,7 +1,7 @@
-//! owner: MemoryRecall; allowed imports: JSON/std/MemoryTerms; forbidden imports:
+//! owner: MemoryRecall; allowed imports: JSON/std/MemoryTerms/MemoryRecord/MemoryJson; forbidden imports:
 //! filesystem, writes, provider and lifecycle authority; callers/tests: private
 //! recall process; verification: source eligibility/rank/negative-input oracles.
-use crate::{memory_record::MemoryRecord, memory_terms::MemoryTerms};
+use crate::{memory_json::MemoryJson, memory_record::MemoryRecord, memory_terms::MemoryTerms};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,18 +68,25 @@ impl MemoryRecall {
             return None;
         }
         let records = payload.get("records")?.as_array()?;
-        let mut entries = Vec::new();
-        for entry in table.as_array()? {
-            let parts = entry.as_array()?;
-            if parts.len() < 3 {
-                return None;
-            }
-            entries.push(
-                parts
-                    .iter()
-                    .map(Value::as_str)
-                    .collect::<Option<Vec<_>>>()?,
-            );
+        let fragmented = table.is_object();
+        let entries = if fragmented {
+            // Body, source, applicability, four paths and six separators.
+            MemoryJson::text_fragments(table, 500 + 200 + 160 + 4 * 300 + 6)?
+        } else {
+            table
+                .as_array()?
+                .iter()
+                .map(|entry| {
+                    entry
+                        .as_array()?
+                        .iter()
+                        .map(Value::as_str)
+                        .collect::<Option<Vec<_>>>()
+                })
+                .collect::<Option<Vec<_>>>()?
+        };
+        if entries.iter().any(|parts| parts.len() < 3) {
+            return None;
         }
         let mut slots = Vec::with_capacity(records.len());
         for record in records {
@@ -97,6 +104,7 @@ impl MemoryRecall {
             slots.push(slot);
         }
         let query = MemoryTerms::terms(&context);
+        let mut terms = BTreeMap::new();
         let mut scores = vec![None; entries.len()];
         Self::scored(
             payload.get("scope")?.as_str()?,
@@ -108,11 +116,23 @@ impl MemoryRecall {
                     return cached;
                 }
                 let slot = slots[index];
-                Some(
-                    *scores[slot].get_or_insert_with(|| {
-                        MemoryTerms::score(&entries[slot].join(" "), &query)
-                    }),
-                )
+                Some(*scores[slot].get_or_insert_with(|| {
+                    if !fragmented {
+                        return MemoryTerms::score(&entries[slot].join(" "), &query);
+                    }
+                    // A path, module, word or Korean suffix cannot span a
+                    // space. Union before weighting to count each hit once.
+                    let mut row = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+                    for part in entries[slot].iter().copied().collect::<BTreeSet<_>>() {
+                        let cached = terms
+                            .entry(part)
+                            .or_insert_with(|| MemoryTerms::terms(part));
+                        row.0.extend(cached.0.iter().cloned());
+                        row.1.extend(cached.1.iter().cloned());
+                        row.2.extend(cached.2.iter().cloned());
+                    }
+                    MemoryTerms::overlap(&row, &query)
+                }))
             },
         )
     }
@@ -354,6 +374,48 @@ fn shared_search_keeps_last_eligible_score_and_checks_every_slot() {
     }
     packet["records"][0]["body"] = json!("mixed");
     assert!(evaluate(&packet).is_none());
+}
+
+#[test]
+fn fragment_union_preserves_path_module_particle_and_duplicate_scores() {
+    let row = json!({"id":"c","scope":"task","review_on":"2099-01-01","status":"active","slot":0});
+    let mut packet = json!({"scope":"task", "today":"2026-12-22", "unicode":MemoryTerms::version(),
+        "records":[row,row,row,row], "context":"",
+        "lexical":[["other","",""],["프로필에서는  fooBar","a/x.rs","fooBar","a/x.rs"],
+                   ["프로필","fooBar","a/x.rs"],["a/x.rs","",""]]});
+    for i in 1..=3 {
+        packet["records"][i]["slot"] = json!(i);
+    }
+    packet["records"][2]["id"] = json!("b");
+    packet["records"][3]["id"] = json!("a");
+    let table = json!({"parts":["","other","프로필에서는","fooBar","a/x.rs","프로필"],
+                       "entries":[[1,0,0],[2,0,3,4,3,4],[5,3,4],[4,0,0]]});
+    for query in [
+        "프로필",
+        "fooBar",
+        "/root/a/x.rs",
+        "프로필 fooBar /root/a/x.rs",
+        "other",
+    ] {
+        packet["context"] = json!(query);
+        let mut compact = packet.clone();
+        compact["lexical"] = table.clone();
+        let expected = MemoryRecall::preloaded(&packet).unwrap();
+        assert_eq!(MemoryRecall::preloaded(&compact), Some(expected), "{query}");
+    }
+    packet["lexical"] = table;
+    for (pointer, bad) in [
+        ("/lexical/entries/0/0", json!(true)),
+        ("/lexical/entries/0/0", json!(6)),
+        ("/lexical/entries/0", json!([])),
+        ("/lexical/parts/0", json!("a b")),
+        ("/lexical/parts/3", json!("x".repeat(1100))),
+        ("/lexical/parts/4", json!(null)),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(pointer).unwrap() = bad;
+        assert!(MemoryRecall::preloaded(&invalid).is_none(), "{pointer}");
+    }
 }
 
 #[test]
