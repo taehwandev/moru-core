@@ -64,7 +64,7 @@ impl MemoryRecall {
         Some(Cow::Owned(result))
     }
 
-    fn restore_identifiers(encoded: &Value, records: &mut [Value]) -> Option<()> {
+    pub(super) fn restore_identifiers(encoded: &Value, records: &mut [Value]) -> Option<()> {
         fn next_id(stream: &mut &[u8]) -> Option<Value> {
             let id = u64::from_be_bytes(stream.get(..8)?.try_into().ok()?);
             *stream = &stream[8..];

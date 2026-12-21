@@ -10,7 +10,7 @@ from datetime import date
 from types import FunctionType
 
 from support.native_memory import (NativeMemory, _MEMORY_PACKET_BYTES, _encode_ordered_ids, _oversized_ranking,
-                                   _ranking_rows, _share_profiles, store_items as _store_items)
+                                   _pack_identifier_column, _ranking_rows, _share_profiles, store_items as _store_items)
 from support.native_probe_transport import NativeProbe
 
 
@@ -268,7 +268,8 @@ def _pack_analysis_rows(packet, *, coded):
         return True
     packed = []
     for row in packet["records"]:
-        if any(type(row.get(key)) is not str for key in ("id", "status", "scope", "review_on")):
+        if (any(type(row.get(key)) is not str for key in ("id", "status", "scope", "review_on"))
+                or (row.get("replaces") is not None and type(row["replaces"]) is not str)):
             return False
         cells = [row["id"], row["status"], row["scope"], row["review_on"], row.get("replaces")]
         binding = row.get("analysis")
@@ -283,10 +284,25 @@ def _pack_analysis_rows(packet, *, coded):
     if not coded or len(json.dumps(candidate)) > _MEMORY_PACKET_BYTES:
         candidate["profiles"] = _share_profiles(packed)
         if len(json.dumps(candidate)) > _MEMORY_PACKET_BYTES:
-            return False
+            if coded or not _pack_analysis_details(candidate):
+                return False
+            packet.update(id_bytes=candidate["id_bytes"], details=candidate["details"])
         packet["profiles"] = candidate["profiles"]
     packet.update(packed=True, records=packed)
     return True
+
+
+def _pack_analysis_details(candidate):
+    """Keep the binding and cost of each position independent of its identifier."""
+    if not _pack_identifier_column(candidate):
+        return False
+    details = {}
+    for cells in candidate["records"]:
+        binding = tuple(cells[1]) if cells[1] is not None else None
+        key = (binding, *cells[2:])
+        cells[1:] = [details.setdefault(key, len(details))]
+    candidate["details"] = list(details)
+    return len(json.dumps(candidate)) <= _MEMORY_PACKET_BYTES
 
 
 def _restore_plans(plans, records):

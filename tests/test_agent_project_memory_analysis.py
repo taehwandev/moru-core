@@ -17,6 +17,49 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_dense_chain_keeps_exact_binding_and_selected_costs_without_id_sort(self):
+        import base64
+        from support import native_memory_analysis as owner
+
+        binding = {"question":"Q", "context":"C"}
+        rows = [dict(scope="analysis", status="active", review_on="2099-01-01", body="one",
+                     source="src", id=f"{i:016x}", replaces=f"{i-1:016x}", analysis=binding)
+                for i in range(1, 31001)]
+        rows[-3].pop("analysis")
+        rows[-2].update(analysis=dict(binding, context="c"), replaces=None)
+        rows[-1].update(body='한"😀', replaces=None)
+        rows.append(dict(rows[-1], body="same id"))
+        expected = memory._analysis_candidates_reference("analysis", binding,
+            memory._recall_reference("analysis", date.today(), rows))
+        self.assertEqual(rows[-2:], expected)
+        costs = [memory._analysis_output_reference(row) for row in expected]
+        plans = [[size, list(item)[:-1]] for item, size in costs]
+        with patch.object(memory, "scan_records", return_value=(rows,0)), \
+             patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
+             patch.object(owner.NativeProbe, "request") as probe:
+            for output in (False, True):
+                probe.return_value = {"indices":[30999,31000], **({"plans":plans} if output else {})}
+                selected, projected = memory._analysis_read(Path("."), "analysis", binding, output=output)
+                self.assertEqual(list(map(id, expected)), list(map(id, selected)))
+                self.assertEqual([dict(item=k, size=v) for k,v in costs] if output else None, projected)
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                stream = base64.b64decode(packet["id_bytes"]+"==")
+                self.assertEqual(b"\1" + bytes.fromhex(rows[0]["id"]) + b"\0"*8, stream[:17])
+                self.assertEqual((b"\0" + bytes.fromhex(rows[-1]["id"]))*2, stream[-18:])
+                details = [packet["details"][slot] for profile, slot in packet["records"]]
+                self.assertEqual(len(rows), len(details))
+                self.assertIsNone(details[-4][0])
+                self.assertNotEqual(details[-3][0], details[-2][0])
+                self.assertEqual(5 if output else 3, len(packet["details"]))
+                probe.reset_mock()
+            self.assertEqual([6,9], [d[3] for d in details[-2:]])
+            probe.return_value = {"indices":[30998]}
+            self.assertEqual((expected,None), memory._analysis_read(Path("."), "analysis", binding, output=True))
+            probe.assert_called_once()
+
     def test_profiled_shortlist_keeps_raw_ids_for_rust_ranking_and_costs(self):
         from support import native_memory_analysis as owner
 

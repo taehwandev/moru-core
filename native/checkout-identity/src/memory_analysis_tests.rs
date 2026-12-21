@@ -2,6 +2,55 @@ use super::*;
 use crate::memory_json::PROJECTION_BYTES;
 
 #[test]
+fn dense_shortlist_keeps_equal_ids_with_distinct_costs_and_checks_hidden_slots() {
+    // 15 replaces 0, the second 15 is a stable tie, retired 4 replaces 7.
+    let mut packet = fused_request(json!([[0, 0], [0, 0], [0, 1], [0, 0], [1, 2]]));
+    packet["id_bytes"] =
+        json!("AAAAAAAAAAAAAQAAAAAAAAAPAAAAAAAAAAAAAAAAAAAAAA8AAAAAAAAAAAcBAAAAAAAAAAQAAAAAAAAABw");
+    packet["profiles"] = json!([
+        ["active", "analysis", "2099-01-01"],
+        ["retired", "analysis", "2099-01-01"]
+    ]);
+    packet["binding"] = json!({"question":0,"context":1});
+    for key in ["sparse", "packed", "binding_codes"] {
+        packet[key] = json!(true);
+    }
+    packet["details"] = json!([[[0, 1]], [[0, 1]], [null]]);
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-recall", p);
+    assert_eq!(run(&packet), Some(json!({"indices":[1,2]})));
+    packet["output"] = json!(true);
+    packet["widths"] = json!(true);
+    packet["details"] = json!([
+        [[0, 1], null, null, 3, null, null, null],
+        [[0, 1], null, null, 5, null, null, null],
+        [null, null, null, null, null, null, null]
+    ]);
+    let id = "000000000000000f";
+    let expected = json!([{"id":id,"body":"x"},{"id":id,"body":"xyz"}]);
+    let rows = MemoryAnalysis::project_rows(expected.as_array().unwrap().iter()).unwrap();
+    let plans = MemoryAnalysis::plans(&rows).unwrap();
+    assert_eq!(run(&packet), Some(json!({"indices":[1,2],"plans":plans})));
+    for (path, bad) in [
+        ("/records/0/1", json!(true)),
+        ("/records/4/1", json!(3)),
+        ("/records/4/1", json!(0)),
+        ("/details/0/1", json!(18)),
+        ("/details/1/3", json!(1)),
+        ("/details/2/0", json!(["0", 1])),
+        ("/id_bytes", json!("AAAA")),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    for key in ["details", "id_bytes", "profiles"] {
+        let mut invalid = packet.clone();
+        invalid.as_object_mut().unwrap().remove(key);
+        assert!(run(&invalid).is_none(), "{key}");
+    }
+}
+
+#[test]
 fn profiled_shortlist_ranks_raw_ids_and_charges_their_quoted_width() {
     let id = "한\"😀";
     let mut packet = fused_request(json!([

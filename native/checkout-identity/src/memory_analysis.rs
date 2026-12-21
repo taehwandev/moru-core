@@ -127,22 +127,62 @@ impl MemoryAnalysis {
         };
         let mut result = Map::new();
         for (key, value) in payload.as_object()? {
-            if !matches!(key.as_str(), "records" | "packed" | "profiles") {
+            if !matches!(
+                key.as_str(),
+                "records" | "packed" | "profiles" | "id_bytes" | "details"
+            ) {
                 result.insert(key.clone(), value.clone());
             }
         }
-        let mut records = Vec::new();
-        let link = if profiles.is_some() { 2 } else { 4 };
-        let offset = if listing { link + 2 } else { 1 };
-        for value in payload.get("records")?.as_array()? {
+        let records = Self::unpack_rows(payload, listing, widths, profiles.as_deref())?;
+        result.insert("records".into(), Value::Array(records));
+        Some(Value::Object(result))
+    }
+
+    fn unpack_rows(
+        payload: &Value,
+        listing: bool,
+        widths: bool,
+        profiles: Option<&[&[Value]]>,
+    ) -> Option<Vec<Value>> {
+        let source = payload.get("records")?.as_array()?;
+        let mut restored;
+        let (rows, details) = match (payload.get("id_bytes"), payload.get("details")) {
+            (None, None) => (source, None),
+            (Some(ids), Some(table)) if profiles.is_some() => {
+                restored = source.clone();
+                MemoryRecall::restore_identifiers(ids, &mut restored)?;
+                (&restored, Some(table.as_array()?))
+            }
+            _ => return None,
+        };
+        let mut used = vec![false; details.map_or(0, Vec::len)];
+        let mut records = Vec::with_capacity(rows.len());
+        let prefix = match (listing, profiles.is_some()) {
+            (false, _) => 1,
+            (true, false) => 5,
+            (true, true) => 3,
+        };
+        for value in rows {
             let cells = value.as_array()?;
-            if cells.len() != offset + OUTPUT_FIELDS.len() * usize::from(widths) {
+            let tail = cells.get(prefix..)?;
+            // Borrow shared metadata. Validate every referenced value before
+            // copying scalars, including those on unselected positions.
+            let tail = if let Some(table) = details {
+                let [slot] = tail else { return None };
+                let slot = usize::try_from(slot.as_u64()?).ok()?;
+                *used.get_mut(slot)? = true;
+                table[slot].as_array()?.as_slice()
+            } else {
+                tail
+            };
+            if tail.len() != usize::from(listing) + OUTPUT_FIELDS.len() * usize::from(widths) {
                 return None;
             }
             let mut row = if listing {
-                let mut row = MemoryRecall::ranking_fields(&cells[..=link], profiles.as_deref())?;
-                if !cells[link + 1].is_null() {
-                    let [question, context] = cells[link + 1].as_array()?.as_slice() else {
+                let mut row = MemoryRecall::ranking_fields(&cells[..prefix], profiles)?;
+                if !tail[0].is_null() {
+                    let [question, context] = tail[0].as_array()?.as_slice() else {
                         return None;
                     };
                     if !Self::criterion(question, true) || !Self::criterion(context, true) {
@@ -155,7 +195,11 @@ impl MemoryAnalysis {
                 json!({"id":cells[0].as_str()?})
             };
             if widths {
-                for (key, cell) in OUTPUT_FIELDS.into_iter().zip(&cells[offset..]) {
+                let costs = &tail[usize::from(listing)..];
+                if details.is_some() && !costs[0].is_null() {
+                    return None;
+                }
+                for (key, cell) in OUTPUT_FIELDS.into_iter().zip(costs) {
                     // A profiled row can carry the original id. In that case
                     // projection computes its quoted width after selection.
                     if (key == "id" && profiles.is_none()) || !cell.is_null() {
@@ -166,8 +210,7 @@ impl MemoryAnalysis {
             }
             records.push(row);
         }
-        result.insert("records".into(), Value::Array(records));
-        Some(Value::Object(result))
+        used.into_iter().all(|seen| seen).then_some(records)
     }
 
     fn output(payload: &Value) -> Option<Value> {
