@@ -26,12 +26,15 @@ impl MemoryHistory {
         let sparse = object.contains_key("sparse");
         let shared = object.contains_key("key_refs");
         let packed = object.contains_key("packed");
+        let deltas = object.contains_key("deltas");
         if object.len()
             != 3 + usize::from(fields.is_some())
                 + usize::from(sparse)
                 + usize::from(shared)
                 + usize::from(packed)
                 + usize::from(coded)
+                + usize::from(deltas)
+            || (deltas && (!packed || !object.get("deltas")?.as_bool()?))
             || (coded && (!packed || fields.is_none() || !object.get("key_codes")?.as_bool()?))
             || (packed && (!sparse || !object.get("packed")?.as_bool()?))
             || (shared && (!sparse || fields.is_none() || !object.get("key_refs")?.as_bool()?))
@@ -43,12 +46,25 @@ impl MemoryHistory {
         let member = object.get("record_id")?;
         let records = object.get("records")?.as_array()?;
         let indices = if packed {
+            // Only the three link columns allocate symbols before the query
+            // and schema keys. Restore them while building the existing index.
+            let maximum = u64::try_from(records.len()).ok()?.checked_mul(3)?;
+            let mut previous = [0u64; 3];
             let links = records.iter().map(|value| {
                 let row = value.as_array()?;
                 if row.len() != 3 + usize::from(fields.is_some()) {
                     return None;
                 }
-                Some((row[0].as_u64()?, row[1].as_u64()?, row[2].as_u64()?))
+                if !deltas {
+                    return Some((row[0].as_u64()?, row[1].as_u64()?, row[2].as_u64()?));
+                }
+                for (symbol, delta) in previous.iter_mut().zip(row) {
+                    *symbol = symbol.checked_add_signed(delta.as_i64()?)?;
+                    if *symbol > maximum {
+                        return None;
+                    }
+                }
+                Some((previous[0], previous[1], previous[2]))
             });
             Self::walk(links, member.as_u64()?, false)?.0
         } else {

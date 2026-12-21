@@ -18,6 +18,47 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_long_bidirectional_chain_keeps_one_native_walk_after_packed_overflow(self):
+        count = 60000
+        marker = object()
+        rows = [dict(id=str(i), replaces=str(i-1) if i else None,
+                     replaced_by=str(i+1) if i+1 < count else False, body=marker)
+                for i in range(count)]
+        member = rows[count//2]["id"]
+        expected = source._history_reference(member, rows)
+        indices = list(range(count-1, count-21, -1))
+        self.assertEqual([rows[i]["id"] for i in indices], [r["id"] for r in expected])
+
+        def request(protocol, operation, packet):
+            self.assertEqual(("--memory-probe", "history"), (protocol, operation))
+            self.assertLess(len(json.dumps(packet)), 1024 * 1024)
+            self.assertIs(packet["deltas"], True)
+            self.assertEqual(count//2 + 1, packet["record_id"])
+            values = [0, 0, 0]
+            self.assertEqual(count, len(packet["records"]))
+            for i, link in enumerate(packet["records"]):
+                values = [x+y for x,y in zip(values, link)]
+                self.assertEqual([i+1, i, i+2 if i+1 < count else 0], values)
+            if "fields" in packet:
+                self.assertEqual(0, packet["records"][-1][3])
+                return {"indices":indices, "fields":[[0,2,6]]*20}
+            return {"indices":indices}
+
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows, 0)), \
+             patch.object(NativeProbe, "request", side_effect=request) as probe, \
+             patch.object(source, "_history_reference", side_effect=AssertionError("traversal replay")):
+            self.assertEqual(expected, source._history(Path("."), member))
+            probe.assert_called_once()
+            probe.reset_mock()
+            actual = NativeMemoryHistory.select(member, rows)
+            self.assertEqual(20, len(actual))
+            self.assertTrue(all(item is rows[i] for item, i in zip(actual, indices)))
+            probe.assert_called_once()
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows, 0)), \
+             patch.object(NativeProbe, "request", return_value={"indices":indices,"fields":[]}) as probe:
+            self.assertEqual(expected, source._history(Path("."), member))
+            probe.assert_called_once()
+
     def test_small_chain_with_oversized_names_or_identifiers_still_uses_one_projection(self):
         marker = object()
         wide = "한😀"*60000

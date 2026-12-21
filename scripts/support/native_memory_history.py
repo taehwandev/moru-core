@@ -31,6 +31,18 @@ def _oversized_history(packet, schemas):
     return _rows_over_limit(rows, header, upper)
 
 
+def _encode_link_deltas(packet):
+    # Adjacent links often share a run of consecutive symbols.
+    # Keep one row per input and leave schema references absolute.
+    packet["deltas"] = True
+    previous = [0, 0, 0]
+    for link in packet["records"]:
+        for column in range(3):
+            value = link[column]
+            link[column] = value - previous[column]
+            previous[column] = value
+
+
 class NativeMemoryHistory:
     @staticmethod
     def select(record_id, records, *, fields=None):
@@ -105,6 +117,8 @@ class NativeMemoryHistory:
                 packet["fields"] = list(map(symbol, fields))
                 for index in schemas.values():
                     links[index][3] = list(map(symbol, links[index][3]))
+            if (packed and fields is None) or _oversized_history(packet, schemas):
+                _encode_link_deltas(packet)
         return packet
 
     @staticmethod

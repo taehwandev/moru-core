@@ -1,6 +1,40 @@
 use super::*;
 
 #[test]
+fn delta_columns_keep_absolute_schemas_duplicate_order_and_forward_link_precedence() {
+    let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
+        "sparse":true,"packed":true,"deltas":true,"key_codes":true,"key_refs":true,
+        "fields":[10,11], "records":[[2,9,0,[10]],[1,-8,0,[11,10]],[-1,0,0,1],[-1,-1,0,0]]});
+    // The decoded rows are [2,9,0], [3,1,0], [2,1,0], [1,0,0].
+    // The last duplicate keeps its original slot, so id 3 wins the fork.
+    let run = |p: &Value| MemoryHistory::evaluate(p);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[1,3],"fields":[[0,1],[0]]}))
+    );
+    packet["records"][3][2] = json!(2);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[2,3],"fields":[[0,1],[0]]}))
+    );
+    packet["records"][3][2] = json!(9);
+    assert_eq!(run(&packet), Some(json!({"indices":[3],"fields":[[0]]})));
+    for (path, bad) in [
+        ("/deltas", json!(false)),
+        ("/packed", json!(false)),
+        ("/records/1/1", json!(-10)),
+        ("/records/0/2", json!(13)),
+        ("/records/2/0", json!(true)),
+        ("/records/2/0", json!(u64::MAX)),
+        ("/records/3/3", json!(2)),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+}
+
+#[test]
 fn coded_schemas_bind_original_field_order_and_reject_mixed_or_aliased_names() {
     let packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
         "sparse":true,"packed":true,"key_codes":true,"key_refs":true,
