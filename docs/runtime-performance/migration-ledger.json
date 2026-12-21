@@ -87,7 +87,13 @@
       63,
       65,
       66,
-      71
+      71,
+      78,
+      79,
+      80,
+      81,
+      82,
+      83
     ],
     "external_boundary": [
       53
@@ -1055,9 +1061,81 @@
       "entry_aliases": "Direct Python CLI",
       "remaining": "Port worker process lifecycle and receipts while reusing the shared launcher resolver.",
       "verification": {}
+    },
+    {
+      "id": "scripts/agent_aux_worktrees.py",
+      "inventory_id": 78,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Create and reclaim detached worktrees with ownership, liveness and integration checks.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_context_budget.py",
+      "inventory_id": 79,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Measure UTF-8 context bytes while preserving the source file.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_exhaustive_record.py",
+      "inventory_id": 80,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Record per-item outcomes in the exhaustive manifest for finish verification.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_hq_archive.py",
+      "inventory_id": 81,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Preview, archive and restore HQ history while protecting active continuations.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_retire_archives.py",
+      "inventory_id": 82,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Check integration or explicit discard authority before retiring recovery archives.",
+      "verification": {}
+    },
+    {
+      "id": "scripts/agent_retire_delivery.py",
+      "inventory_id": 83,
+      "kind": "ancillary",
+      "status": "planned",
+      "entry_aliases": "Direct Python CLI",
+      "remaining": "Verify delivery, archive evidence and retire only the approved checkout and branch.",
+      "verification": {}
     }
   ],
   "unmigrated_python_sources": [
+    "scripts/adapter_gate_policy.py",
+    "scripts/agent_aux_worktrees.py",
+    "scripts/agent_checkout_archive.py",
+    "scripts/agent_checkout_judgment.py",
+    "scripts/agent_checkout_owner_message.py",
+    "scripts/agent_checkout_retirement.py",
+    "scripts/agent_context_budget.py",
+    "scripts/agent_exhaustive_record.py",
+    "scripts/agent_finish_evidence.py",
+    "scripts/agent_hq_archive.py",
+    "scripts/agent_land_commit.py",
+    "scripts/agent_leader_quota.py",
+    "scripts/agent_owner_wait.py",
+    "scripts/agent_published_checkout.py",
+    "scripts/agent_retire_archives.py",
+    "scripts/agent_retire_delivery.py",
+    "scripts/agent_sub_run_recovery.py",
+    "scripts/claude_hq_lead_command.py",
     "scripts/agent_compaction_user_words.py",
     "scripts/agent_shell_run.py",
     "scripts/agent_sub_run_preflight.py",

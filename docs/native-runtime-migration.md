@@ -6,7 +6,7 @@ type: ai-generated
 
 # Native runtime migration inventory
 
-Track **77 execution units**: **33 primary runtime units plus 44 ancillary
+Track **83 execution units** across **33 primary runtime units and 50 ancillary
 direct CLIs**. Preserve the original 56 row IDs. Units 65 and 66 track the app
 worker and headless sub-run CLIs. The exact current main-guard
 coverage check found additional owned entrypoints, now appended as 57–64;
@@ -14,6 +14,7 @@ their Python sources were already included in the full migration Goal.
 Units 67–72 cover the Grok hook and status line, context bundle and finish
 status, visible worker-terminal CLI, and Claude scope firewall. Unit 73 covers the unified Claude prompt hook.
 Units 74–77 cover the Muse hook, shell-run supervisor, HQ sub-run preflight, and background worker CLI.
+Units 78–83 cover worktrees, context budgets, manifest outcomes, HQ history and delivery cleanup.
 At baseline
 `1a61f4be`, the stable launcher exposed 45 alias names backed by 28 distinct
 Python entry scripts. Add one common launcher and the checkout-identity unit:
@@ -76,8 +77,8 @@ The latest native extensions add no new timing claim; earlier measurements remai
 The ancillary manifest checker and offline Figma validator engines add
 implementation coverage for units 36–37 and 40. The native session aggregation
 used by the overhead reporter adds partial supporting coverage for unit 46.
-The ledger records native implementation coverage for 53 of 77 units. Fifty-two
-are partial and one needs revalidation. Another 23 are planned and one has an
+The ledger records native implementation coverage for 53 of 83 units. Fifty-two
+are partial and one needs revalidation. Another 29 are planned and one has an
 unresolved external ownership boundary. The earlier
 [startup batch](runtime-performance/startup-paths.md) remains below the frequent-path
 20% target. The [mailbox batch](runtime-performance/mailbox-paths.md) reaches that
@@ -257,6 +258,12 @@ evidence is reused; no per-unit profiling prerequisite is imposed.
 | 75 | `scripts/agent_shell_run.py` | Direct shell-run CLI; private native supervisor | Partial native | Rust supervises supported shell runs and publishes phases. Python retains CLI setup, compatibility, and notification. |
 | 76 | `scripts/agent_sub_run_preflight.py` | Direct HQ sub-run preflight CLI | Python retained | Prepare session-bound Moru evidence before launching an HQ sub-run. |
 | 77 | `scripts/support/bg_worker.py` | Direct tracked background worker CLI | Python retained | Manage worker process lifecycle and receipts; shared launcher selection has native support. |
+| 78 | `scripts/agent_aux_worktrees.py` | Direct Python CLI | Python retained | Create and reclaim detached worktrees with ownership, liveness and integration checks. |
+| 79 | `scripts/agent_context_budget.py` | Direct Python CLI | Python retained | Measure UTF-8 context bytes while preserving the source file. |
+| 80 | `scripts/agent_exhaustive_record.py` | Direct Python CLI | Python retained | Record per-item outcomes in the exhaustive manifest for finish verification. |
+| 81 | `scripts/agent_hq_archive.py` | Direct Python CLI | Python retained | Preview, archive and restore HQ history while protecting active continuations. |
+| 82 | `scripts/agent_retire_archives.py` | Direct Python CLI | Python retained | Check integration or explicit discard authority before retiring recovery archives. |
+| 83 | `scripts/agent_retire_delivery.py` | Direct Python CLI | Python retained | Verify delivery, archive evidence and retire only the approved checkout and branch. |
 
 ## Delivery order
 

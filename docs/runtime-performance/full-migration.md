@@ -10,11 +10,13 @@ type: ai-generated
 
 On 2026-11-06 the user explicitly requested a Goal covering all remaining
 migration work. The [execution inventory](../native-runtime-migration.md)
-currently contains 77 units: 33 primary entry boundaries and 44 ancillary CLIs.
+currently contains 83 units across 33 primary entry boundaries and 50 ancillary CLIs.
 Units 65 and 66 cover the app worker and headless sub-run CLIs.
 Units 67–72 cover the Grok hook and status line, context bundle, finish status,
 Lab worker CLI, and Claude scope firewall. Unit 73 covers the Claude prompt hook.
 Units 74–77 cover the Muse hook, shell-run supervisor, HQ sub-run preflight, and background worker CLI.
+Units 78–83 cover auxiliary worktrees, context byte counts, exhaustive manifest records,
+HQ archive management, recovery archive retirement and delivery cleanup.
 Exact main-guard checks found owners absent from the 56-row
 snapshot; they are appended as 57–64 without changing existing IDs or excluding
 their already-owned Python responsibilities.
@@ -23,6 +25,7 @@ and every Python source under the owned runtime/build roots. Its initial
 snapshot contains 345 owned Python files and one external dependency file.
 The reconciled inventory at `378c0cb3` contains 422 owned Python files and
 one external dependency file.
+At `36000b83` the corresponding counts are 467 owned Python files and one external dependency.
 Entry units and supporting files overlap; these are not additive task counts.
 
 Earlier implementation coverage remains useful evidence. It does not establish
@@ -70,10 +73,10 @@ the Wikimap search path still requires the upstream Python interpreter.
 
 | Wave | Units | Work |
 | --- | ---: | --- |
-| Frequent callbacks | 15 | Pretool, prompt/mailbox, Stop, continuation, status lines and ingress paths |
-| State and observability | 12 | Mailboxes, cards, memory, snapshots, recovery, context bundles, finish status and HQ reports |
-| Lifecycle and dispatch | 14 | Admission, hooks, finish, loops, routing, discovery and setup |
-| Owned tooling | 30 | Remaining direct CLIs and their owned supporting code |
+| Frequent callbacks | 17 | Pretool, prompt/mailbox, Stop, continuation, status lines and ingress paths |
+| State and observability | 13 | Mailboxes, cards, memory, snapshots, recovery, context bundles, finish status and HQ reports |
+| Lifecycle and dispatch | 16 | Admission, hooks, finish, loops, routing, discovery and setup |
+| Owned tooling | 36 | Remaining direct CLIs and their owned supporting code |
 | External boundary | 1 | Wikimap ownership and native replacement/adapter decision |
 
 These waves partition the current inventory and order investigation; they do
