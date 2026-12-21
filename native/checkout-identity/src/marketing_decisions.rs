@@ -7,6 +7,9 @@ use crate::python_text::PythonText;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
+#[path = "marketing_numbers.rs"]
+mod numbers;
+
 // Eight fields per extra row are charged against the numeric frame below.
 const COPY_ROWS: usize = 512;
 
@@ -15,7 +18,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
         ("marketing-bot-score", None) if payload.get("cohorts").is_some() => 3,
         ("marketing-funnel-stage", None) if payload.get("allocation").is_some() => 3,
         ("marketing-funnel-stage", Some(version)) if version == 4 => 3,
-        ("marketing-copy-claims", Some(version)) if version == 3 || version == 4 => 4,
+        ("marketing-copy-claims", Some(version)) if matches!(version.as_u64(), Some(3..=5)) => 4,
         ("marketing-profile-ledger", Some(version)) if version == 4 => 3,
         ("marketing-profile-ledger", Some(version)) if version == 5 => 4,
         ("marketing-profile-ledger", Some(version)) if version == 6 || version == 7 => {
@@ -105,7 +108,7 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             }
             Some(json!({"scores": [on_score, off_score]}))
         }
-        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=4)) => {
+        "marketing-copy-claims" if matches!(payload["version"].as_u64(), Some(2..=5)) => {
             let rows = payload.get("fields")?.as_array()?;
             if !(1..=COPY_ROWS).contains(&rows.len()) {
                 return None;
@@ -135,7 +138,11 @@ pub(super) fn probe(operation: &str, payload: &Value) -> Option<Value> {
                 if payload.get("claims")?.as_array()?.len() != rows.len() {
                     return None;
                 }
-                let mut result = copy_claims(payload)?;
+                let mut result = if payload["version"] == 5 {
+                    numbers::check_copy(payload)?
+                } else {
+                    copy_claims(payload)?
+                };
                 result["issues"] = json!(issues);
                 return Some(result);
             }

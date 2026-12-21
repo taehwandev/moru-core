@@ -24,6 +24,9 @@ from support.marketing_bot_lane import (  # noqa: E402
 from support.marketing_catalog import (  # noqa: E402
     ARCHETYPES,
     DEFAULT_FORBIDDEN_JARGON,
+    _ledger_tokens,
+    _numeric_runs,
+    _run_tokens,
     build_demo_funnel_variants,
     build_utm_url,
     keyword_template_indices,
@@ -242,7 +245,7 @@ def _copy_variant_evidence(variant: Dict[str, str]) -> Tuple[List[str], List[str
     for term in DEFAULT_FORBIDDEN_JARGON:
         if term in lowered:
             issues.append(f"forbidden_internal_jargon:{term}")
-    return issues, re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text)
+    return issues, _ledger_tokens(text)
 
 
 def _is_bounded_number(value: Any) -> bool:
@@ -276,7 +279,7 @@ def _validate_copy_batch(variants, allowed_numbers):
                         *(lowered.find(term) for term in DEFAULT_FORBIDDEN_JARGON)])
     labels = ["missing_headline", "missing_cta",
               *(f"forbidden_internal_jargon:{term}" for term in DEFAULT_FORBIDDEN_JARGON)]
-    claims = [re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", " ".join(row)) for row in fields]
+    claims = [_numeric_runs(" ".join(row)) for row in fields]
     payload = {"version": 2, "fields": signals}
     # Only numeric tokens and field signals cross the boundary.
     # Share unused claim space with larger ledgers without growing the frame.
@@ -287,14 +290,25 @@ def _validate_copy_batch(variants, allowed_numbers):
         slots = min(4096, capacity - len(allowed_numbers))
         # Charge a second slot only for grouping separators beyond the ledger width.
         wide = [n for row in claims for n in row if len(n) > 32] if count <= slots else []
-        if count + len(wide) > slots or any(len(n) - n.count(",") > 32 for n in wide):
+        if count + len(wide) > slots or any(len(n) > 42 or len(n) - n.count(",") > 32 for n in wide):
             return [_local_copy_variant(v, allowed_numbers) for v in variants]
         # Only strings can equal normalized claims. Mask impossible matches
         # without dropping their slots or disclosing unrelated ledger text.
         ledger = [n if _is_bounded_number(n) else None for n in allowed_numbers]
-        payload.update(version=4 if None in ledger else 3, claims=claims, verified=ledger)
+        punctuated = any("." in n or "," in n for row in claims for n in row)
+        version = 5 if punctuated else (4 if None in ledger else 3)
+        payload.update(version=version, claims=claims, verified=ledger)
     reply = NativeProbe.request("--completion-probe", "marketing-copy-claims", payload)
     keys = {"issues", "rejected"} if count else {"issues"}
+    if payload["version"] == 5:
+        keys.add("widths")
+        widths = reply.get("widths") if type(reply) is dict else None
+        if type(widths) is not list or len(widths) != len(claims):
+            return [_local_copy_variant(v, allowed_numbers) for v in variants]
+        claims = [_run_tokens(row, sizes) for row, sizes in zip(claims, widths)]
+        if (any(row is None for row in claims)
+                or sum(1 + (len(n) > 32) for row in claims for n in row) > slots):
+            return [_local_copy_variant(v, allowed_numbers) for v in variants]
     if type(reply) is dict and set(reply) == keys:
         # An in-range mask or ordered subset alone cannot certify a valid claim.
         verified = set(ledger) if count else set()

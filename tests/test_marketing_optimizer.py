@@ -514,7 +514,8 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
 
         for rejected in ([[1, 2], [1, 2]], [[True], []], [[2, 1], []], [[3], []], [[]]):
             with self.subTest(rejected=rejected):
-                result = {"schema_version": 1, "result": {"issues": [4, 4], "rejected": rejected}}
+                result = {"schema_version": 1, "result": {"issues": [4, 4], "rejected": rejected,
+                                                          "widths": [[1, 8, 8]] * 2}}
                 receipt = subprocess.CompletedProcess([], 0, json.dumps(result).encode(), b"")
                 with patch.dict("os.environ", {"OPENROUTER_API_KEY": "synthetic-key"}, clear=True), \
                      patch.object(self.mod.NativeProbe, "available", return_value=True), \
@@ -527,10 +528,33 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(command[-2:], ["--completion-probe", "marketing-copy-claims"])
                 self.assertNotIn("OPENROUTER_API_KEY", run.call_args.kwargs["env"])
                 self.assertEqual(json.loads(run.call_args.kwargs["input"]), {
-                    "version": 3, "fields": [[54, 21, 43] + [-1]*5, [46, 18, 57] + [-1]*5],
+                    "version": 5, "fields": [[54, 21, 43] + [-1]*5, [46, 18, 57] + [-1]*5],
                     "claims": [["5", "1,234.50", "1,234.50"]] * 2,
                     "verified": ["5"],
                 })
+
+    def test_numeric_runs_preserve_word_boundaries_and_reject_invalid_partitions(self):
+        variants = [{"headline": "Private 1,234.50,٦٧ 1.2.3 42x x11 9_2 ١,٢٣٤", "cta": "Go"},
+                    {"headline": "3,12,345 3,12,345", "cta": ""}]
+        ledger = ["1234.50", "3", "١٢٣٤"]
+        expected = [self.mod._local_copy_variant(v, ledger) for v in variants]
+        self.assertEqual(expected[0]["issues"], ["unverified_number:٦٧", "unverified_number:1.2"])
+        self.assertEqual(expected[1]["issues"], ["missing_cta"] + ["unverified_number:12,345"] * 2)
+        widths = [[8, 2, 3, 1, 5], [1, 6, 1, 6]]
+        receipt = {"issues": [0, 2], "rejected": [[1, 2], [1, 3]], "widths": widths}
+        with patch.object(self.mod.NativeProbe, "request", return_value=receipt) as send:
+            with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError("lost batch")):
+                self.assertEqual(self.mod._validate_copy_batch(variants, ledger), expected)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[-1]["claims"],
+                             [["1,234.50,٦٧", "1.2.3", "١,٢٣٤"], ["3,12,345"] * 2])
+            self.assertNotIn("Private", str(send.call_args))
+            for invalid in (None, [], [True], [8, 2, 1, 1, 1, 5], [1, 6, 2, 3, 1, 5],
+                            [8, 2, 5, 5], widths[0] + [1], [8, 2, 3, 1, 0]):
+                send.return_value = dict(receipt, widths=[invalid, widths[1]])
+                with patch.object(self.mod, "_local_copy_variant", wraps=self.mod._local_copy_variant) as local:
+                    self.assertEqual(self.mod._validate_copy_batch(variants, ledger), expected)
+                    self.assertEqual(local.call_count, 2)
 
     def test_grouped_claims_match_scalar_with_legacy_probe(self):
         variants = [{"headline": "1,000.50 1000.5 1,000.50", "cta": "Go"}]
@@ -591,7 +615,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     {"headline": 0, "subhead": 1.25, "cta": False},
                     {"headline": None, "subhead": "GATE-BATCH", "cta": True}]
         expected = [self.mod._local_copy_variant(v, ["0"]) for v in variants]
-        reply = {"issues": [2, 0, 4], "rejected": [[], [1], []]}
+        reply = {"issues": [2, 0, 4], "rejected": [[], [1], []], "widths": [[], [1, 4], []]}
         with patch.object(self.mod.NativeProbe, "request", return_value=reply) as send:
             with patch.object(self.mod, "_local_copy_variant", side_effect=AssertionError("fallback")):
                 actual = self.mod._validate_copy_batch(variants, ["0"])
@@ -614,7 +638,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             expected = self.mod._local_copy_variant(variant, ledger)
             with patch.object(self.mod.NativeProbe, "request") as probe:
                 for mask, positions in ((2, [2, 3]), (0, [2, 3]), (2, []), (2, [2]), (2, [0, 2, 3])):
-                    probe.return_value = {"issues": [mask], "rejected": [positions]}
+                    probe.return_value = {"issues": [mask], "rejected": [positions], "widths": [[5, 2, 2, 2]]}
                     self.assertEqual(self.mod.validate_copy_variant(variant, ledger), expected)
                 self.assertEqual(probe.call_count, 5)
                 payload = probe.call_args.args[-1]
@@ -627,10 +651,11 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
         variant = {"headline": "42 ٤٢ 1,234 1", "cta": "Try"}
         ledger = [42, "٤٢", "1,234", True, None, 1.0, "private", "5" * 33]
         expected = self.mod._local_copy_variant(variant, ledger)
-        with patch.object(self.mod.NativeProbe, "request", return_value={"issues": [0], "rejected": [[0, 2, 3]]}) as probe:
+        reply = {"issues": [0], "rejected": [[0, 2, 3]], "widths": [[2, 2, 5, 1]]}
+        with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
             self.assertEqual(self.mod.validate_copy_variant(variant, ledger), expected)
             payload = probe.call_args.args[-1]
-            self.assertEqual(payload["version"], 4)
+            self.assertEqual(payload["version"], 5)
             self.assertEqual(payload["verified"], [None, "٤٢"] + [None] * 6)
             probe.return_value = None
             self.assertEqual(self.mod.validate_copy_variant(variant, tuple(ledger)), expected)
@@ -642,12 +667,13 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
     def test_single_copy_reuses_claim_probe_and_keeps_iterators_local(self):
         variant = {"headline": "Private ١,٢٣٤ 7 7", "cta": "Try"}
         check = self.mod.validate_copy_variant
-        with patch.object(self.mod.NativeProbe, "request", return_value={"issues": [0], "rejected": [[1, 2]]}) as probe:
+        reply = {"issues": [0], "rejected": [[1, 2]], "widths": [[5, 1, 1]]}
+        with patch.object(self.mod.NativeProbe, "request", return_value=reply) as probe:
             expected = check(variant, iter(["١٢٣٤"]))
             probe.assert_not_called()
             self.assertEqual(check(variant, ["١٢٣٤"]), expected)
             probe.assert_called_once_with("--completion-probe", "marketing-copy-claims", {
-                "version": 3, "fields": [[len(variant["headline"]), 3] + [-1]*6],
+                "version": 5, "fields": [[len(variant["headline"]), 3] + [-1]*6],
                 "claims": [["١,٢٣٤", "7", "7"]], "verified": ["١٢٣٤"],
             })
             probe.return_value = {"issues": [True], "rejected": [[]]}

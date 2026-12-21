@@ -140,8 +140,45 @@ def build_demo_funnel_variants(archetype: str = "saas") -> List[Dict[str, Any]]:
     ]
 
 
+_NUMBER = re.compile(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b")
+
+
 def _ledger_tokens(text):
-    return re.findall(r"\b\d+(?:,\d{3})*(?:\.\d+)?\b", text)
+    return _NUMBER.findall(text)
+
+
+def _numeric_runs(text):
+    # Discard words and their embedded digits before crossing the boundary.
+    # Rust determines which punctuation joins groups versus separating claims.
+    return re.findall(r"\b\d+(?:[,.]\d+)*\b", text)
+
+
+def _run_tokens(runs, widths):
+    """Bind a partition to the original spellings, refusing gaps or short matches."""
+    if type(widths) is not list:
+        return None
+    tokens = []
+    for run in runs:
+        start = 0
+        while start < len(run):
+            if len(tokens) >= len(widths):
+                return None
+            width = widths[len(tokens)]
+            if type(width) is not int or not 1 <= width <= len(run) - start:
+                return None
+            end = start + width
+            token = run[start:end]
+            if not _NUMBER.fullmatch(token):
+                return None
+            if end < len(run):
+                if run[end] not in ".,":
+                    return None
+                # A fraction or an exact next thousands group must be consumed.
+                if "." not in token and (run[end] == "." or re.match(r",\d{3}(?!\d)", run[end:])):
+                    return None
+            tokens.append(token)
+            start = end + 1
+    return tokens if len(tokens) == len(widths) else None
 
 
 def _ledger_fits(defaults, tokens, *, layout=False):
