@@ -20,6 +20,7 @@ use std::{
 mod review_contract_groups;
 
 const MAX_MESSAGE: usize = 1024 * 1024;
+const MAX_SECTIONS: usize = 128;
 const BUCKETS: [&str; 5] = ["diffs", "definitions", "contexts", "contracts", "findings"];
 
 struct Section<'a> {
@@ -148,12 +149,8 @@ impl ReviewPacketAssembly {
         if !(2048..=MAX_MESSAGE).contains(&max_bytes) {
             return None;
         }
-        let pending = input.get("pending")?.as_array()?;
-        if pending.len() > 128 {
-            return None;
-        }
-        let pending: Vec<_> = pending.iter().map(section).collect::<Option<_>>()?;
         let mut fixed = input.get("fixed")?.as_array()?.clone();
+        let pending = prioritize(&input, &mut fixed)?;
         let added: HashSet<_> = packet["files"]
             .as_array()?
             .iter()
@@ -200,6 +197,55 @@ impl ReviewPacketAssembly {
             Some(json!({"packet": packet}))
         }
     }
+}
+
+fn prioritize<'a>(input: &'a Value, fixed: &mut Vec<Value>) -> Option<Vec<Section<'a>>> {
+    // Previously the Python caller supplied an already ordered, bounded list.
+    let Some(groups) = input.get("groups") else {
+        let rows = input.get("pending")?.as_array()?;
+        if rows.len() > MAX_SECTIONS {
+            return None;
+        }
+        return rows.iter().map(section).collect();
+    };
+    if input.get("pending").is_some() || groups.as_object()?.len() != 6 {
+        return None;
+    }
+    let mut pending = Vec::new();
+    let mut resolved = Vec::new();
+    for key in [
+        "diffs",
+        "findings",
+        "contexts",
+        "contracts",
+        "changed",
+        "helpers",
+    ] {
+        let bucket = match key {
+            "changed" | "helpers" => "definitions",
+            other => other,
+        };
+        for row in groups.get(key)?.as_array()? {
+            let item = section(row)?;
+            if item.bucket != bucket {
+                return None;
+            }
+            if bucket == "findings" && item.body.get("state")?.as_str()? == "resolved" {
+                resolved.push(item);
+            } else {
+                pending.push(item);
+            }
+        }
+    }
+    pending.extend(resolved);
+    if pending.len() > MAX_SECTIONS {
+        for item in pending.drain(MAX_SECTIONS..) {
+            let mut omission = item.omission.clone();
+            omission["reason"] = json!("section_count_budget");
+            fixed.push(omission);
+        }
+    }
+    Some(pending)
 }
 
 fn section(row: &Value) -> Option<Section<'_>> {
@@ -285,4 +331,49 @@ fn parse_metadata(input: Value) -> Option<Value> {
     }
     let value = serde_json::from_str(text).ok()?;
     integral_json(&value).then(|| json!({"value": value}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prioritize_before_counting_and_keep_stable_omissions() {
+        let mut input = json!({"groups": {
+            "diffs": [["diffs", {"path":"diff"}, {}]],
+            "findings": [
+                ["findings", {"file":"a", "state":"resolved"}, {"symbol":"a"}],
+                ["findings", {"file":"b", "state":"stale"}, {}],
+                ["findings", {"file":"c", "state":"open"}, {}],
+                ["findings", {"file":"d", "state":"resolved"}, {"symbol":"d"}]
+            ],
+            "contexts": [["contexts", {"path":"extra"}, {}]],
+            "contracts": [["contracts", {"path":"api"}, {}]],
+            "changed": vec![json!(["definitions", {"path":"new"}, {}]); 123],
+            "helpers": [["definitions", {"path":"helper"}, {"symbol":"helper"}]]
+        }});
+        let mut fixed = vec![json!({"reason":"earlier"})];
+        let rows = prioritize(&input, &mut fixed).unwrap();
+        assert_eq!(rows.len(), 128);
+        let first: Vec<_> = rows.iter().take(6).map(|s| s.path).collect();
+        assert_eq!(first, ["diff", "b", "c", "extra", "api", "new"]);
+        assert_eq!(fixed[0]["reason"], "earlier");
+        assert_eq!(
+            fixed[1..],
+            ["helper", "a", "d"]
+                .map(|symbol| { json!({"symbol":symbol, "reason":"section_count_budget"}) })
+        );
+        input["groups"]["helpers"] = json!([["diffs", {"path":"invalid"}, {}]]);
+        assert!(prioritize(&input, &mut vec![]).is_none());
+    }
+
+    #[test]
+    fn legacy_pending_stays_bounded_and_cannot_override_groups() {
+        let row = json!(["diffs", {"path":"source"}, {}]);
+        let mut input = json!({"pending": vec![row.clone(); 128]});
+        assert_eq!(prioritize(&input, &mut vec![]).unwrap().len(), 128);
+        input["pending"].as_array_mut().unwrap().push(row);
+        assert!(prioritize(&input, &mut vec![]).is_none());
+        assert!(prioritize(&json!({"pending": [], "groups": {}}), &mut vec![]).is_none());
+    }
 }

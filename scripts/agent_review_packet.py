@@ -368,15 +368,12 @@ class ReviewPacket:
             root, head, loaded, files, findings, {item[1]["path"] for item in diffs}
         )
         fixed += finding_omissions
-        unresolved_findings = [item for item in finding_items if item[1]["state"] != "resolved"]
-        resolved_findings = [item for item in finding_items if item[1]["state"] == "resolved"]
-        pending = (
-            diffs + unresolved_findings + extra
-            + [('contracts', section, _omit('contract', section['path'], _TOO_BIG, section['symbol'])) for section in contracts]
-            + changed + helpers + resolved_findings
-        )
-        fixed += [dict(item[2], reason='section_count_budget') for item in pending[128:]]
-        pending = pending[:128]
+        groups = {
+            "diffs": diffs, "findings": finding_items, "contexts": extra,
+            "contracts": [('contracts', section, _omit('contract', section['path'], _TOO_BIG, section['symbol']))
+                          for section in contracts],
+            "changed": changed, "helpers": helpers,
+        }
         packet = {"schema_version": _SCHEMA_VERSION, "kind": "review_packet", "context_only": True, "no_execution": True,
                   "notice": _NOTICE, "head": head, "max_bytes": max_bytes, "files": files, "diffs": [], "definitions": [],
                   "contexts": [], 'contracts': [], "findings": [], "checks": {"provenance": _RECORDED, "items": recorded},
@@ -385,8 +382,9 @@ class ReviewPacket:
             packet["re_review"] = re_review
 
         try:
-            result = _Assembly.build_native(packet, pending, fixed, render_output=render_output)
+            result = _Assembly.build_native(packet, groups, fixed, render_output=render_output)
             if result is None:
+                pending = _Assembly.prioritize(groups, fixed)
                 result = _Assembly.build(packet, pending, fixed, ReviewPacket.render)
             if render_output and isinstance(result, dict):
                 return ReviewPacket.render(result)
