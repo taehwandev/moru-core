@@ -504,6 +504,41 @@ def _blocked_text(value, *, shared=False):
     return _summary_text({"blockedNodes": projected}) if changed else None
 
 
+def _indexed_text(value):
+    """Encode irregular override IDs as printable ASCII slots in first-use order."""
+    nodes = value.get("nodes") if type(value) is dict else value
+    if type(nodes) is not list or len(nodes) > 32000:
+        return None
+    remaining = 1024 * 1024
+    projected = []
+    for node in nodes:
+        if type(node) is not dict or node.get("type") != "TEXT":
+            return None
+        ids = node.get("characterStyleOverrides")
+        if isinstance(ids, dict):
+            return None
+        if not isinstance(ids, list) or not ids:
+            projected.append(node)
+            continue
+        remaining -= len(ids)
+        if (remaining < 0 or type(ids) is not list or type(node.get("characters")) is not str
+                or type(node.get("styleOverrideTable")) is not dict):
+            return None
+        slots, indices = {}, bytearray()
+        for key in ids:
+            if type(key) is not int or not 0 <= key <= 0xffffffff:
+                return None
+            code = slots.setdefault(key, 33 + len(slots))
+            if code > 126:
+                return None
+            indices.append(code)
+        encoded = {"palette": list(slots), "indices": indices.decode("ascii"), "count": len(ids)}
+        projected.append({**node, "characterStyleOverrides": encoded})
+    if remaining == 1024 * 1024:
+        return None
+    return _summary_text({"blockedNodes": projected})
+
+
 def _visibility_text(nodes):
     """Only excluded rows can contribute names, types and visibility reasons."""
     if type(nodes) is not list or not nodes or 3 + 3 * len(nodes) > 32000:
@@ -1214,6 +1249,8 @@ def request(operation, value, source_file):
             text = _summary_text(batch) if batch else None
         if text is None and with_runs:
             text = _blocked_text(value, shared=True)
+        if text is None and with_runs:
+            text = _indexed_text(value)
         if text is None:
             return None
         payload = {"text": text}

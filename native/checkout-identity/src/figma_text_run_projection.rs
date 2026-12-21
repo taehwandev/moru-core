@@ -12,6 +12,46 @@ fn integer(value: &Value) -> Option<u32> {
     text.parse().ok()
 }
 
+fn indexed<'a>(
+    value: &'a Value,
+    text_len: usize,
+    remaining: &mut usize,
+    emit: impl FnMut(usize, usize, &'a Value) -> Option<()>,
+) -> Option<()> {
+    let palette = value["palette"].as_array()?;
+    let codes = value["indices"].as_str()?.as_bytes();
+    let count = integer(&value["count"])? as usize;
+    *remaining = remaining.checked_sub(count)?;
+    if value.as_object()?.len() != 3
+        || count == 0
+        || count != codes.len()
+        || !(1..=94).contains(&palette.len())
+    {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for id in palette {
+        if !seen.insert(integer(id)?) {
+            return None;
+        }
+    }
+    // Printable ASCII from ! through ~ gives one byte per override. Validate
+    // first-use order before borrowing the original IDs for range extraction.
+    let mut next = 0;
+    for &code in codes {
+        let slot = code.checked_sub(b'!')? as usize;
+        if slot > next || slot >= palette.len() {
+            return None;
+        }
+        next += usize::from(slot == next);
+    }
+    if next != palette.len() {
+        return None;
+    }
+    let entries = codes.iter().map(|&c| &palette[(c - b'!') as usize]);
+    segments(entries.enumerate(), count.min(text_len), emit)
+}
+
 struct Block<'a> {
     width: usize,
     starts: Vec<(usize, &'a Value)>,
@@ -214,7 +254,11 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
         };
         if compressed {
             node["characters"].as_str()?;
-            blocks(ids, length, &mut remaining, &mut shared, emit)?;
+            if ids.get("palette").is_some() {
+                indexed(ids, length, &mut remaining, emit)?;
+            } else {
+                blocks(ids, length, &mut remaining, &mut shared, emit)?;
+            }
         } else {
             let keys = ids.as_array()?;
             segments(keys.iter().enumerate(), length.min(keys.len()), emit)?;
@@ -228,6 +272,34 @@ pub(in super::super) fn project(nodes: &[Value], blocked: bool) -> Option<String
 mod tests {
     use super::super::summarize;
     use serde_json::json;
+
+    #[test]
+    fn indexed_overrides_preserve_uneven_unicode_runs_and_decline_invalid_palettes() {
+        let mut node = json!({"type":"TEXT","characters":"한🙂x","style":{"fontSize":14},
+            "styleOverrideTable":{"4294967295":{"fontWeight":600},"7":{}},
+            "characterStyleOverrides":[4294967295u32,4294967295u32,0,7,0]});
+        let raw = json!([node]);
+        let paired = super::super::super::text_styles::summarize;
+        let expected = paired(&json!({"nodes":raw}).to_string()).unwrap();
+        node["characterStyleOverrides"] =
+            json!({"palette":[4294967295u32,0,7],"indices":"!!\"#\"","count":5});
+        let packet = json!({"blockedNodes":[node]}).to_string();
+        assert_eq!(paired(&packet).unwrap(), expected);
+        assert_eq!(summarize(&packet), summarize(&raw.to_string()));
+        for bad in [
+            json!({"palette":[1],"indices":"!","count":2}),
+            json!({"palette":[1],"indices":" ","count":1}),
+            json!({"palette":[1],"indices":"!~","count":2}),
+            json!({"palette":[1,2],"indices":"\"!","count":2}),
+            json!({"palette":[1,2],"indices":"!!","count":2}),
+            json!({"palette":[1,1],"indices":"!\"","count":2}),
+            json!({"palette":[false],"indices":"!","count":1}),
+            json!({"palette":[1],"indices":"!","count":1,"blocks":[]}),
+        ] {
+            node["characterStyleOverrides"] = bad;
+            assert!(summarize(&json!({"blockedNodes":[node]}).to_string()).is_none());
+        }
+    }
 
     #[test]
     fn uneven_sequences_only_clip_the_final_range() {
