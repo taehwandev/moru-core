@@ -265,7 +265,8 @@ fn visible_metrics(sources: &[&Value], rows: &[Object]) -> Option<String> {
         // Read original values: rounding the flattened rows again changes 0.0 to 0.
         visible.push(node);
     }
-    let metrics = super::layout_metrics::distribution::metrics(&visible)?;
+    let metrics =
+        super::layout_metrics::distribution::metrics(visible.iter().map(|&node| (node, 1)))?;
     serde_json::to_string(&metrics).ok()
 }
 

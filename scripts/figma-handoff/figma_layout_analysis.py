@@ -21,13 +21,56 @@ _ENUM_KEYS = (
 )
 
 
+def _metric_batch(rows):
+    # Avoid interning small requests. Each key and its value take two visits.
+    visits = 1 + len(rows)
+    for row in rows:
+        radii = row.get("rectangleCornerRadii")
+        visits += 2 * len(row) + (len(radii) if type(radii) is list else 0)
+    if visits <= 32000:
+        return rows
+    indices, unique, order = {}, [], []
+    remaining = 32000 - len(rows) - 5  # envelope, two keys and two lists
+    for row in rows:
+        signature = []
+        for key, value in row.items():
+            if type(value) is list and key == "rectangleCornerRadii" and len(value) == 4:
+                values = value
+            else:
+                values = [value]
+            if any(type(v) not in (bool, int, float, str, type(None))
+                   or (type(v) is int and v.bit_length() > 1024)
+                   or (type(v) is str and len(v) > 1024 * 1024) for v in values):
+                return rows
+            # Python equates True with 1 and can round large integers differently
+            # from floats. Only share exactly typed observations.
+            signature.append((key, type(value), tuple((type(v), v) for v in values)))
+        index = indices.setdefault(tuple(signature), len(unique))
+        if index == len(unique):
+            remaining -= 1 + 2 * len(row) + (4 if type(row.get("rectangleCornerRadii")) is list else 0)
+            if remaining < 0:
+                return rows
+            unique.append(row)
+        order.append(index)
+    return {"templates": unique, "order": order} if len(unique) < len(rows) else rows
+
+
 def _summarize_layout_metrics(nodes: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    if type(nodes) is list and nodes and len(nodes) <= 32000 and all(type(node) is dict for node in nodes):
+    if (type(nodes) is list and nodes and len(nodes) <= 32000
+            and os.environ.get("MORU_LAUNCHER_BACKEND") != "python"
+            and all(type(node) is dict for node in nodes)):
         fields = (*_NUMERIC_KEYS, *_ENUM_KEYS, "rectangleCornerRadii")
         selected = [{key: node[key] for key in fields if key in node} for node in nodes]
-        receipt = _probe("figma-layout-metrics", selected, __file__)
-        if type(receipt) is dict and set(receipt) == {"metrics"} and type(receipt["metrics"]) is dict:
+        batch = _metric_batch(selected)
+        receipt = _probe("figma-layout-metrics", batch, __file__)
+        if (batch is selected and type(receipt) is dict and set(receipt) == {"metrics"}
+                and type(receipt["metrics"]) is dict):
             return receipt["metrics"]
+        if (batch is not selected and type(receipt) is dict and set(receipt) == {"metrics_json", "observations"}
+                and type(receipt["observations"]) is int and receipt["observations"] == len(nodes)):
+            metrics = _metric_rows(receipt["metrics_json"], len(nodes))
+            if metrics:
+                return metrics
     return _summarize_layout_metrics_reference(nodes)
 
 
