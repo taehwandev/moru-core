@@ -23,6 +23,53 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_repeated_layout_shapes_keep_ids_geometry_paints_and_diagnostics(self):
+        ids = [str(i) for i in range(5200)]
+        nodes = [dict(id=key, type="FRAME", effectiveVisible=True, opacity=1,
+                      absoluteBoundingBox=dict(x=i, y=0, width=30, height=10),
+                      rotation=0, constraints={}, renderedPaints={"fills": [{"type": "SOLID"}]})
+                 for i, key in enumerate(ids)]
+        nodes[1]["opacity"] = True
+        nodes[-2]["absoluteBoundingBox"]["width"] = False
+        nodes[-1].update(id="1", effectiveVisible=False, visibilityReasons=["hidden"], strokeWeight=-1)
+        data = {"schemaVersion": 4, "layoutNodes": nodes,
+                "implementationInventory": {"renderedNodeIds": ids, "excludedNodes": []}}
+        expected = schema._validate_summary_reference(data)
+        self.assertIn("layoutNodes[1].opacity out of [0,1]: True", expected)
+        self.assertIn("layoutNodes[5198].absoluteBoundingBox malformed", expected)
+        self.assertIn("layoutNodes[5199].strokeWeight invalid: -1", expected)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+
+        def reply(command, **kwargs):
+            rest, batch = json.loads(json.loads(kwargs["input"])["layout_text"])
+            self.assertEqual(len(batch["shapes"]), 4)
+            self.assertEqual(batch["ids"], ids[:-1] + ["1"])
+            rest["layoutNodes"] = [dict(batch["shapes"][slot], id=key)
+                                   for key, slot in zip(batch["ids"], batch["order"])]
+            self.assertEqual(schema._validate_summary_reference(rest), expected)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(rest), coverage)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 1, b"", b"")
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(run.call_count, 3)
+            nodes[1]["absoluteBoundingBox"]["x"] = float("inf")
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 3)
+        self.assertEqual(nodes[-1]["absoluteBoundingBox"]["x"], 5199)
+
     def test_dense_inventories_keep_diagnostics_first_asset_and_shared_limits(self):
         data = {"schemaVersion": 4, "layoutNodes": [],
                 "implementationInventory": {"renderedNodeIds": [], "excludedNodes": [

@@ -35,6 +35,9 @@ fn restore(text: &str) -> Option<Value> {
         return None;
     }
     let input = PythonJson::parse(text)?;
+    if let [Value::Object(rest), batch @ Value::Object(_)] = input.as_array()?.as_slice() {
+        return shaped_layout(rest, batch);
+    }
     let [Value::Object(rest), Value::Array(rows), extra @ ..] = input.as_array()?.as_slice() else {
         return None;
     };
@@ -72,6 +75,47 @@ fn restore(text: &str) -> Option<Value> {
         }
         _ => return None,
     }
+    Some(Value::Object(summary))
+}
+
+fn shaped_layout(rest: &Object, batch: &Value) -> Option<Value> {
+    if rest.contains_key("layoutNodes") || batch.as_object()?.len() != 3 {
+        return None;
+    }
+    let ids = batch["ids"].as_array()?;
+    let order = batch["order"].as_array()?;
+    let shapes = batch["shapes"].as_array()?;
+    if ids.len() != order.len()
+        || ids.len() + order.len() + shapes.len() > 32000
+        || shapes.len() >= ids.len()
+    {
+        return None;
+    }
+    // Charge repeated JSON before cloning, even for a tiny packet referencing
+    // a single large paint stack many times.
+    let mut widths = Vec::with_capacity(shapes.len());
+    for shape in shapes {
+        for (field, _) in shape.as_object()?.iter() {
+            if !FIELDS[1..].contains(&field.as_str()) {
+                return None;
+            }
+        }
+        widths.push(PythonJson::render(shape, false, true)?.len());
+    }
+    let mut remaining = 1024usize * 1024;
+    let mut nodes = Vec::with_capacity(ids.len());
+    for (id, slot) in ids.iter().zip(order) {
+        let (Value::String(_), Value::Number(Number::Integer(index))) = (id, slot) else {
+            return None;
+        };
+        let index = index.parse::<usize>().ok()?;
+        remaining = remaining.checked_sub(*widths.get(index)?)?;
+        let mut node = shapes[index].as_object()?.clone();
+        node.insert("id".into(), id.clone());
+        nodes.push(Value::Object(node));
+    }
+    let mut summary = rest.clone();
+    summary.insert("layoutNodes".into(), Value::Array(nodes));
     Some(Value::Object(summary))
 }
 
@@ -318,6 +362,27 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn repeated_shapes_validate_each_position_and_reject_bad_references() {
+        let shape = json!({"type":null,"opacity":true,"effectiveVisible":true,
+            "absoluteBoundingBox":{"x":0,"y":0,"width":false,"height":0}});
+        let rest = json!({"schemaVersion":4});
+        let mut batch = json!({"ids":["a","b"],"order":[0,0],"shapes":[shape]});
+        let actual = restore(&json!([rest, batch]).to_string()).unwrap();
+        let errors = FigmaValidation::validate(&actual).unwrap();
+        assert!(errors.contains(&"layoutNodes[1].opacity out of [0,1]: True".into()));
+        assert!(errors.contains(&"layoutNodes[0].absoluteBoundingBox malformed".into()));
+        for order in [json!([0]), json!([0, 1]), json!([false, 0]), json!([-1, 0])] {
+            batch["order"] = order;
+            assert!(restore(&json!([rest, batch]).to_string()).is_none());
+        }
+        batch["order"] = json!([0, 0]);
+        batch["shapes"][0]["id"] = json!("forged");
+        assert!(restore(&json!([rest, batch]).to_string()).is_none());
+        batch["shapes"] = json!([{"type":"x".repeat(530000)}]);
+        assert!(restore(&json!([rest, batch]).to_string()).is_none());
+    }
 
     #[test]
     fn screen_diagnostics_and_coverage_keep_positions_and_python_truthiness() {

@@ -103,7 +103,7 @@ def _validation_payload(summary):
                 row.append(node[key])
         remaining -= len(row)
         if remaining < 0:
-            return None
+            return _layout_shapes(summary, nodes, fields)
         rows.append(row)
     rest = dict(summary)
     del rest["layoutNodes"]
@@ -117,6 +117,45 @@ def _validation_payload(summary):
     text = _summary_text([rest, rows]) if rows else None
     if text is None:
         text = _validation_sections(rest, rows, remaining)
+    if text is None and len(nodes) > 1:
+        return _layout_shapes(summary, nodes, fields)
+    return {"layout_text": text} if text is not None else None
+
+
+def _layout_shapes(summary, nodes, fields):
+    """Share repeated validation operands independently of ID and position."""
+    if 2 * len(nodes) >= 32000:
+        return None
+    ids, definitions = [], []
+    for node in nodes:
+        if type(node) is not dict or type(node.get("id")) is not str:
+            return None
+        shape = {key: node[key] for key in fields[1:] if key in node}
+        # Bounds diagnostics observe the four coordinate types, never magnitudes.
+        # Coverage only counts non-null values for the three trailing fields.
+        bounds = shape.get("absoluteBoundingBox")
+        if type(bounds) is dict:
+            coords = {}
+            for key in ("x", "y", "width", "height"):
+                value = bounds.get(key)
+                if type(value) is float and math.isfinite(value):
+                    value = 0.0
+                elif type(value) is int and value.bit_length() <= 1024:
+                    value = 0
+                coords[key] = value
+            shape["absoluteBoundingBox"] = coords
+        for key in fields[9:]:
+            if shape.get(key) is not None:
+                shape[key] = True
+        definitions.append(shape)
+        ids.append(node["id"])
+    shared = _intern_templates(definitions, charge_repeats=True)
+    if shared is None:
+        return None
+    shapes, order = shared
+    rest = dict(summary)
+    del rest["layoutNodes"]
+    text = _summary_text([rest, {"shapes": shapes, "ids": ids, "order": order}])
     return {"layout_text": text} if text is not None else None
 
 
@@ -447,7 +486,7 @@ def _inventory_text(rows):
     return _summary_text({"templates": templates, "order": order, "ids": ids})
 
 
-def _intern_templates(nodes):
+def _intern_templates(nodes, *, charge_repeats=False):
     """Share identical ordered JSON, including names and numeric types."""
     if type(nodes) is not list or not nodes or len(nodes) > 32000:
         return None
@@ -460,10 +499,11 @@ def _intern_templates(nodes):
         if signature is None:
             return None
         index = slots.setdefault(signature, len(templates))
-        if index == len(templates):
+        if charge_repeats or index == len(templates):
             remaining -= len(signature)
             if remaining < 0:
                 return None
+        if index == len(templates):
             templates.append(node)
         order.append(index)
     if len(templates) == len(nodes):
