@@ -109,11 +109,50 @@ fn catalog_row(
     Some(Value::Object(row))
 }
 
+fn instance_cell<'a>(
+    row: &'a Value,
+    named: bool,
+    templates: &[Value],
+    slots: &mut Vec<Option<usize>>,
+) -> Option<(&'a Value, usize, Option<&'a str>)> {
+    let [raw, Value::Number(Number::Integer(slot)), tail @ ..] = row.as_array()?.as_slice() else {
+        return None;
+    };
+    let name = match (named, tail) {
+        (false, []) => None,
+        (true, [Value::String(name)]) => Some(name.as_str()),
+        _ => return None,
+    };
+    let slot = slot.parse::<usize>().ok()?;
+    if slot == slots.len() {
+        let node = templates.get(slot)?;
+        if node["type"].as_str() != Some("INSTANCE")
+            || node.get("id").is_some()
+            || node.get("children").is_some()
+            || (named && node.get("name").is_some())
+        {
+            return None;
+        }
+        slots.push(None);
+    }
+    Some((raw, slot, name))
+}
+
 fn repeated_usage<'a>(
     input: &'a Value,
     included: Option<&HashSet<&str>>,
 ) -> Option<(BTreeMap<String, Usage<'a>>, Option<usize>)> {
-    let screens = input["instanceScreens"].as_object()?;
+    if input.get("documents").is_some() || input.get("screenRows").is_some() {
+        return None;
+    }
+    let (screens, named) = match (
+        input.get("instanceScreens"),
+        input.get("namedInstanceScreens"),
+    ) {
+        (Some(rows), None) => (rows.as_object()?, false),
+        (None, Some(rows)) => (rows.as_object()?, true),
+        _ => return None,
+    };
     let templates = input["instanceTemplates"].as_array()?;
     if templates.is_empty() || templates.len() > 32000 || screens.len() > 32000 {
         return None;
@@ -136,21 +175,8 @@ fn repeated_usage<'a>(
                 }
                 continue;
             }
-            remaining = remaining.checked_sub(2)?;
-            let [raw, Value::Number(Number::Integer(slot))] = row.as_array()?.as_slice() else {
-                return None;
-            };
-            let slot = slot.parse::<usize>().ok()?;
-            if slot == slots.len() {
-                let node = templates.get(slot)?;
-                if node["type"].as_str() != Some("INSTANCE")
-                    || node.get("id").is_some()
-                    || node.get("children").is_some()
-                {
-                    return None;
-                }
-                slots.push(None);
-            }
+            remaining = remaining.checked_sub(if named { 3 } else { 2 })?;
+            let (raw, slot, name) = instance_cell(row, named, templates, &mut slots)?;
             let position = slots.get_mut(slot)?;
             let id = Target::offline_id(&PythonJson::string(raw))?;
             if (!id.is_empty() && !seen.insert(id.clone()))
@@ -174,7 +200,11 @@ fn repeated_usage<'a>(
             } else {
                 None
             };
-            add_instance(groups.get_mut((*position)?)?, screen, details, id);
+            let entry = groups.get_mut((*position)?)?;
+            add_instance(entry, screen, details, id);
+            if let Some(name) = name.filter(|_| entry.name.is_empty()) {
+                entry.name = name.to_owned();
+            }
         }
     }
     if slots.len() != templates.len() {
@@ -191,10 +221,10 @@ fn collect_usage<'a>(
     input: &'a Value,
     included: Option<&HashSet<&str>>,
 ) -> Option<(BTreeMap<String, Usage<'a>>, Option<usize>)> {
-    if input.get("instanceScreens").is_some() || input.get("instanceTemplates").is_some() {
-        if input.get("documents").is_some() || input.get("screenRows").is_some() {
-            return None;
-        }
+    if input.get("instanceScreens").is_some()
+        || input.get("instanceTemplates").is_some()
+        || input.get("namedInstanceScreens").is_some()
+    {
         return repeated_usage(input, included);
     }
     let (documents, flat) = match (input.get("documents"), input.get("screenRows")) {
@@ -400,6 +430,34 @@ mod tests {
                 summarize(&flat.to_string()).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn renamed_instances_keep_first_eligible_name_independent_of_variants() {
+        let template = json!({"type":"INSTANCE","componentId":"9:1",
+            "componentProperties":{"Mode":{"type":"VARIANT","value":"On"}}});
+        let mut input = json!({"instanceTemplates":[template],"includeLabels":true,
+            "included":["1:1","1:2","1:4","1:5"],"namedInstanceScreens":{
+            "Z":["1:1",["1-1",0,"duplicate"],["1:2",0,""]],
+            "A":[["1:3",0,"hidden"],["1:4",0,"카드"],["1:5",0,"later"]]}});
+        let result = summarize(&input.to_string()).unwrap();
+        let rows: Value = serde_json::from_str(result["rows_json"].as_str().unwrap()).unwrap();
+        assert_eq!(result["observations"], 6);
+        assert_eq!(rows[0]["name"], "카드");
+        assert_eq!(rows[0]["variantProperties"]["Mode"], "On");
+        assert_eq!(rows[0]["instanceNodeIds"], json!(["1:2", "1:4", "1:5"]));
+        assert_eq!(rows[0]["usedInScreens"], json!(["Z", "A"]));
+        for cell in [
+            json!(["1:2", 0]),
+            json!(["1:2", 0, null]),
+            json!(["1:2", 1, "x"]),
+        ] {
+            input["namedInstanceScreens"]["Z"][2] = cell;
+            assert!(summarize(&input.to_string()).is_none());
+        }
+        input["namedInstanceScreens"]["Z"][2] = json!(["1:2", 0, "ok"]);
+        input["instanceTemplates"][0]["name"] = json!("conflict");
+        assert!(summarize(&input.to_string()).is_none());
     }
 
     #[test]

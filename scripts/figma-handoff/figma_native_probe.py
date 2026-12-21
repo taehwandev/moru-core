@@ -489,14 +489,29 @@ def _catalog_text(value):
             references.append(cell)
             cells.append(cell)
         projected[screen] = cells
+    packet = {key: item for key, item in value.items() if key != "screenRows"}
+    shared = _intern_templates(definitions)
+    if shared is not None:
+        templates, order = shared
+        for cell, slot in zip(references, order):
+            cell.append(slot)
+        text = _summary_text(dict(packet, instanceScreens=projected, instanceTemplates=templates))
+        if text is not None:
+            return text
+    # Locally renamed instances can still share their component and variants.
+    # Keep each name on its occurrence until Rust has applied overlap and visibility.
+    if len(references) > remaining:
+        return None
+    names = [definition.pop("name", "") for definition in definitions]
+    if any(type(name) is not str for name in names):
+        return None
     shared = _intern_templates(definitions)
     if shared is None:
         return None
     templates, order = shared
-    for cell, slot in zip(references, order):
-        cell.append(slot)
-    packet = {key: item for key, item in value.items() if key != "screenRows"}
-    return _summary_text(dict(packet, instanceScreens=projected, instanceTemplates=templates))
+    for cell, slot, name in zip(references, order, names):
+        cell[1:] = [slot, name]
+    return _summary_text(dict(packet, namedInstanceScreens=projected, instanceTemplates=templates))
 
 
 def _style_text(value):
