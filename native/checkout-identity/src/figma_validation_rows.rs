@@ -53,30 +53,7 @@ fn restore(text: &str) -> Option<Value> {
             return None;
         };
         let bits = bits.parse::<usize>().ok()?;
-        let compact = bits & (1 << FIELDS.len()) != 0;
-        let mask = bits & !(1 << FIELDS.len());
-        if mask >> FIELDS.len() != 0
-            || mask.count_ones() as usize != values.len()
-            || (compact && mask & (1 << 6) == 0)
-        {
-            return None;
-        }
-        let mut node = Object::new();
-        let mut values = values.iter();
-        for (index, key) in FIELDS.iter().enumerate() {
-            if mask & (1 << index) != 0 {
-                let value = values.next()?;
-                let value = if compact && *key == "renderedPaints" {
-                    paint_stack(value, &mut remaining)?
-                } else if compact_reasons && *key == "visibilityReasons" {
-                    reason_list(value, &mut remaining)?
-                } else {
-                    value.clone()
-                };
-                node.insert((*key).into(), value);
-            }
-        }
-        nodes.push(Value::Object(node));
+        nodes.push(layout_node(bits, values, compact_reasons, &mut remaining)?);
     }
     let mut summary = rest.clone();
     summary.insert("layoutNodes".into(), Value::Array(nodes));
@@ -93,6 +70,59 @@ fn restore(text: &str) -> Option<Value> {
         _ => return None,
     }
     Some(Value::Object(summary))
+}
+
+fn layout_node(
+    bits: usize,
+    values: &[Value],
+    compact_reasons: bool,
+    remaining: &mut usize,
+) -> Option<Value> {
+    let compact_paints = bits & (1 << 12) != 0;
+    let geometry = bits & (1 << 13) != 0;
+    let mask = bits & !(3 << 12);
+    if mask >> FIELDS.len() != 0
+        || (compact_paints && mask & (1 << 6) == 0)
+        || (geometry && mask & (15 << 8) == 0)
+    {
+        return None;
+    }
+    let mut node = Object::new();
+    let mut values = values.iter();
+    for (index, key) in FIELDS.iter().enumerate() {
+        if mask & (1 << index) == 0 {
+            continue;
+        }
+        let value = match *key {
+            "renderedPaints" if compact_paints => paint_stack(values.next()?, remaining)?,
+            "visibilityReasons" if compact_reasons => reason_list(values.next()?, remaining)?,
+            "absoluteBoundingBox" if geometry => bounds(values.next()?, remaining)?,
+            "rotation" | "absoluteRenderBounds" | "constraints" if geometry => {
+                *remaining = remaining.checked_sub(1)?;
+                Value::Bool(true)
+            }
+            _ => values.next()?.clone(),
+        };
+        node.insert((*key).into(), value);
+    }
+    values.next().is_none().then_some(Value::Object(node))
+}
+
+fn bounds(cell: &Value, remaining: &mut usize) -> Option<Value> {
+    if matches!(cell, Value::Null | Value::Bool(false)) {
+        return Some(cell.clone());
+    }
+    let coords = cell.as_array()?;
+    let fields = ["x", "y", "width", "height"];
+    if coords.len() != fields.len() {
+        return None;
+    }
+    *remaining = remaining.checked_sub(fields.len())?;
+    let mut result = Object::new();
+    for (field, value) in fields.into_iter().zip(coords) {
+        result.insert(field.into(), value.clone());
+    }
+    Some(Value::Object(result))
 }
 
 fn paint_stack(value: &Value, remaining: &mut usize) -> Option<Value> {
@@ -320,6 +350,43 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn geometry_preserves_coordinate_errors_and_layout_coverage() {
+        let original = json!({"layoutNodes":[
+            {"absoluteBoundingBox":{"x":-2,"y":0,"width":1.5,"height":8},
+                "rotation":0,"constraints":false,"absoluteRenderBounds":{}},
+            {"absoluteBoundingBox":{"x":1,"y":false,"height":0},"rotation":null},
+            {"absoluteBoundingBox":[]},{"absoluteBoundingBox":null},
+            {"renderedPaints":{"fills":[{}]},"constraints":[]}
+        ]});
+        let packet = json!([{}, [
+            [12032, [-2, 0, 1.5, 8]], [8448, [1, false, null, 0]],
+            [8448, false], [8448, null], [14400, {"fills":[[null,null]]}]
+        ]]);
+        let expected = PythonJson::parse(&original.to_string()).unwrap();
+        let actual = restore(&packet.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        let coverage = |value| crate::figma_coverage::FigmaCoverage::compute(value).unwrap();
+        assert_eq!(
+            PythonJson::render(&coverage(&actual), false, false),
+            PythonJson::render(&coverage(&expected), false, false)
+        );
+        for row in [
+            json!([8192]),
+            json!([8448, true]),
+            json!([8448, [0, 0, 1]]),
+            json!([8448, [0, 0, 1, 2, 3]]),
+            json!([8704, 0]),
+            json!([16384]),
+        ] {
+            assert!(restore(&json!([{}, [row]]).to_string()).is_none());
+        }
+        assert!(restore(r#"[{},[[12032,[0,0,1,1]]],{"effects":31991}]"#).is_none());
+    }
 
     #[test]
     fn compact_visibility_keeps_strict_partition_diagnostics_and_coverage() {

@@ -23,6 +23,65 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_large_layout_bounds_keep_coordinates_and_coverage_in_both_callers(self):
+        box = dict(x=-1.25, y=2, width=120, height=32)
+        nodes = [dict(id=str(i), type="TEXT", absoluteBoundingBox=box, rotation=0,
+                      absoluteRenderBounds=box, constraints={"vertical": "TOP"}, effectiveVisible=True)
+                 for i in range(1600)]
+        nodes[-3].update(absoluteBoundingBox=[], constraints=None, rotation=False)
+        nodes[-2].update(absoluteBoundingBox=None, absoluteRenderBounds=None, constraints=False)
+        nodes[-1].update(absoluteBoundingBox=dict(box, width=False), rotation=None)
+        ids = [node["id"] for node in nodes]
+        data = {"schemaVersion": 4, "layoutNodes": nodes,
+                "implementationInventory": {"renderedNodeIds": ids, "excludedNodes": []}}
+        expected = schema._validate_summary_reference(data)
+        self.assertEqual([p for p in expected if "BoundingBox" in p], [
+            "layoutNodes[1597].absoluteBoundingBox malformed",
+            "layoutNodes[1599].absoluteBoundingBox malformed"])
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+
+        def reply(command, **kwargs):
+            rest, rows, columns = json.loads(json.loads(kwargs["input"])["layout_text"])
+            self.assertEqual(columns["implementationInventory"], [ids, []])
+            self.assertEqual(rows[0], [12051, "0", "TEXT", True, [-1.25, 2, 120, 32]])
+            self.assertIs(rows[-3][-1], False)
+            self.assertIsNone(rows[-2][-1])
+            self.assertIs(rows[-1][-1][2], False)
+            decoded = []
+            for bits, node_id, kind, visible, bounds in rows:
+                if isinstance(bounds, list):
+                    bounds = dict(zip(("x", "y", "width", "height"), bounds))
+                decoded.append(dict(id=node_id, type=kind, effectiveVisible=visible,
+                                    absoluteBoundingBox=bounds, rotation=bits & 512 or None,
+                                    absoluteRenderBounds=bits & 1024 or None, constraints=bits & 2048 or None))
+            rest.update(layoutNodes=decoded, implementationInventory=data["implementationInventory"])
+            self.assertEqual(schema._validate_summary_reference(rest), expected)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(rest), coverage)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+        self.assertIs(nodes[0]["absoluteBoundingBox"], box)
+
+    def test_geometry_shares_budget_and_declines_unsupported_coordinates(self):
+        box = {"x": 0, "y": 0, "height": 1, "extra": "x" * 1048576}
+        data = {"layoutNodes": [{"absoluteBoundingBox": box}]}
+        self.assertEqual(json.loads(_validation_payload(data)["layout_text"])[1], [[8448, [0, 0, None, 1]]])
+        data["effects"] = [None] * 31994
+        self.assertIsNone(_validation_payload(data))
+        data["effects"] = []
+        box["x"] = float("inf")
+        self.assertIsNone(_validation_payload(data))
+
     def test_visibility_partition_keeps_overlap_leaks_and_reason_errors(self):
         large = "inherited" * 120000
         hidden = {"id": "h", "type": "TEXT", "effectiveVisible": False,

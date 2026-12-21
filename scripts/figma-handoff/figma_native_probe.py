@@ -236,14 +236,44 @@ def _validation_paints(rest, rows, sections, remaining):
     return _validation_visibility(rest, rows, sections, remaining)
 
 
+def _validation_geometry(rest, rows, sections, remaining):
+    """Send x/y/width/height for Rust validation and non-null coverage bits."""
+    changed = False
+    bounds_bit = 1 << 8
+    for row in rows:
+        if not row or not row[0] & (15 << 8):
+            continue
+        mask = row[0]
+        # Last three fields are counted only. Drop nulls, keep zero/false/empty.
+        for bit in (1 << 11, 1 << 10, 1 << 9):
+            if mask & bit and row.pop() is None:
+                mask &= ~bit
+        if mask & bounds_bit:
+            box = row[-1]
+            if isinstance(box, dict):
+                if type(box) is not dict or remaining < 4:
+                    return None
+                remaining -= 4
+                row[-1] = [box.get(key) for key in ("x", "y", "width", "height")]
+            elif box is not None:
+                row[-1] = False  # Non-object bounds must still fail validation.
+        if mask & (15 << 8):
+            mask |= 1 << 13  # Older decoders decline this layout.
+        row[0] = mask
+        changed = True
+    if changed:
+        return _summary_text([rest, rows, sections] if sections else [rest, rows])
+    return None
+
+
 def _validation_visibility(rest, rows, sections, remaining):
     """Keep IDs verbatim. Reason diagnostics only observe type and emptiness."""
     inventory = rest.get("implementationInventory")
     if type(inventory) is not dict:
-        return None
+        return _validation_geometry(rest, rows, sections, remaining)
     rendered, excluded = inventory.get("renderedNodeIds"), inventory.get("excludedNodes")
     if type(rendered) is not list or type(excluded) is not list:
-        return None
+        return _validation_geometry(rest, rows, sections, remaining)
     remaining -= len(rendered) + len(excluded)
     if remaining < 0:
         return None
@@ -281,7 +311,7 @@ def _validation_visibility(rest, rows, sections, remaining):
             return None
     del rest["implementationInventory"]
     sections["implementationInventory"] = [rendered, cells]
-    return _summary_text([rest, rows, sections])
+    return _summary_text([rest, rows, sections]) or _validation_geometry(rest, rows, sections, remaining)
 
 
 def _blocked_text(value):
