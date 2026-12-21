@@ -7,7 +7,7 @@ from typing import Any
 from figma_asset_analysis import AssetAnalysis, _native_asset_candidates
 from figma_color_analysis import ColorAnalysis
 from figma_component_analysis import ComponentAnalysis
-from figma_interaction_analysis import summarize_flow_interactions
+from figma_interaction_analysis import _restore_interactions, summarize_flow_interactions
 from figma_layout_analysis import LayoutAnalysis
 from figma_native_probe import bundle_projection, request as _probe
 from figma_style_parse import StyleParser
@@ -238,39 +238,6 @@ def _screen_rows(documents, image_paths):
                           *dimensions[node_id], image_paths.get(node_id))))
         for node_id, document in documents.items()
     ]
-
-
-def _restore_interactions(rows, sources):
-    """Accept only a complete in-order plan before attaching original objects."""
-    if type(rows) is not list:
-        return None
-    restored = []
-    for n, node in enumerate(sources):
-        groups = node.get("interactions", [])
-        if type(groups) is not list:
-            return None
-        for i, group in enumerate(groups or [{}], start=1 if groups else 0):
-            if type(group) is not dict:
-                return None
-            trigger = group.get("trigger", {}) if i else None
-            actions = group.get("actions", [])
-            if type(actions) is not list:
-                return None
-            for a, action in enumerate(actions or [None], start=1 if actions else 0):
-                if len(restored) >= len(rows):
-                    return None
-                entry = rows[len(restored)]
-                if type(entry) is not list or len(entry) != 2:
-                    return None
-                slot, result = entry
-                if (type(slot) is not list or slot != [n, i, a] or any(type(x) is not int for x in slot)
-                        or type(result) is not dict or set(result) != {
-                            "fromNodeId", "triggerType", "actionType", "navigation", "toNodeId",
-                            "destinationSource", "transition"}):
-                    return None
-                restored.append({"fromNodeId": result["fromNodeId"], "fromName": str(node.get("name", "")),
-                                 **result, "rawTrigger": trigger, "rawAction": action, "toName": ""})
-    return restored if len(restored) == len(rows) else None
 
 
 def _selected_links(rows, mask, edges, names):

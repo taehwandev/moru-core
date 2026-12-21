@@ -139,8 +139,83 @@ fn append(output: &mut String, row: Value) -> Option<()> {
     Some(())
 }
 
+fn indexed_fields(row: Value) -> Option<Value> {
+    let mut fields = Object::new();
+    for (key, value) in row.as_object()?.iter() {
+        if !matches!(key.as_str(), "rawAction" | "rawTrigger" | "fromName") {
+            fields.insert(key.clone(), value.clone());
+        }
+    }
+    Some(Value::Object(fields))
+}
+
+/// Keep original raw objects at the caller. A repeated resolved transition
+/// needs one definition even when every action has different raw metadata.
+fn plan(nodes: &Value) -> Option<String> {
+    let mut indices = std::collections::HashMap::new();
+    let mut definitions = String::from("[");
+    let mut order = Vec::new();
+    let mut remaining = 1024usize * 1024;
+    visit(nodes, |slot, row| {
+        if order.len() >= 32000 {
+            return None;
+        }
+        let key = PythonJson::render(&indexed_fields(row)?, false, true)?;
+        // Bound expanded metadata too, e.g. a large legacy easing on each row.
+        remaining = remaining.checked_sub(key.len() + 1)?;
+        let index = match indices.get(&key) {
+            Some(&index) => index,
+            None => {
+                let index = indices.len();
+                if index > 0 {
+                    definitions.push(',');
+                }
+                definitions.push_str(&key);
+                indices.insert(key, index);
+                index
+            }
+        };
+        order.push((slot, index));
+        Some(())
+    })?;
+    definitions.push(']');
+    let refs = serde_json::to_string(&order).ok()?;
+    let text = format!("[{definitions},{refs}]");
+    (text.len() <= 1024 * 1024).then_some(text)
+}
+
+#[test]
+fn standalone_plan_interns_resolved_actions_without_losing_source_slots() {
+    let nodes = PythonJson::parse(r#"[{"id":"unused"},{"id":"1-2","transitionNodeID":"7-8",
+        "interactions":[{"actions":[{"destinationID":"3-4","extra":1},{"destinationID":"3-4","extra":2},{}]},{}]}]"#).unwrap();
+    let result: serde_json::Value = serde_json::from_str(&plan(&nodes).unwrap()).unwrap();
+    assert_eq!(result[0].as_array().unwrap().len(), 3);
+    assert_eq!(result[0][0]["toNodeId"], "3:4");
+    assert_eq!(result[0][1]["toNodeId"], "7:8");
+    assert!(result[0][0].get("rawAction").is_none());
+    assert_eq!(
+        result[1],
+        serde_json::json!([
+            [[1, 1, 1], 0],
+            [[1, 1, 2], 0],
+            [[1, 1, 3], 1],
+            [[1, 2, 0], 2]
+        ])
+    );
+    assert!(plan(&PythonJson::parse("[false]").unwrap()).is_none());
+    let amplified = json!([{"id":"a","transitionEasing":"x".repeat(530000),
+        "interactions":[{},{}]}]);
+    assert!(plan(&PythonJson::parse(&amplified.to_string()).unwrap()).is_none());
+}
+
 pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
+    if let Some(nodes) = input.get("indexed") {
+        if input.as_object()?.len() != 1 {
+            return None;
+        }
+        return Some(json!({"plan": plan(nodes)?}));
+    }
     let mut output = String::from("[");
     visit(&input, |_, row| append(&mut output, row))?;
     output.push(']');

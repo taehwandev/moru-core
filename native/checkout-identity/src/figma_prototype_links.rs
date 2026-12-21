@@ -1,19 +1,13 @@
 //! owner: bounded prototype interaction labels; allowed imports: parent visitor and ordered JSON;
 //! forbidden imports: I/O and provider APIs; callers/tests: flow bundle projection and offline fixtures;
 //! verification: legacy targets, explicit actions, blank labels and bounded expansion.
-use super::{visit, Number, Object, PythonJson, Value};
+use super::{indexed_fields, visit, Number, Object, PythonJson, Value};
 
 fn indexed_link(position: [usize; 3], row: Value) -> Option<Value> {
-    let mut fields = Object::new();
-    for (key, value) in row.as_object()?.iter() {
-        if !matches!(key.as_str(), "rawAction" | "rawTrigger" | "fromName") {
-            fields.insert(key.clone(), value.clone());
-        }
-    }
     let slot = position.map(|n| Value::Number(Number::Integer(n.to_string())));
     Some(Value::Array(vec![
         Value::Array(slot.into()),
-        Value::Object(fields),
+        indexed_fields(row)?,
     ]))
 }
 

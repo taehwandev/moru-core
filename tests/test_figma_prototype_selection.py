@@ -8,11 +8,67 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "figma-handoff"))
 import figma_summary as summary
+import figma_interaction_analysis as analysis
 from figma_native_probe import _summary_text
 from figma_interaction_analysis import _summarize_flow_interactions_reference
 
 
 class PrototypeSelectionTests(unittest.TestCase):
+    def test_standalone_repeated_actions_use_one_plan_and_keep_raw_objects(self):
+        trigger = {"type": "CLICK", "condition": "x" * 1100000}
+        actions = [{"destinationId": "3-4", "tag": n, "transition": {"duration": 125}}
+                   for n in range(3400)]
+        nodes = [{"id": "u"}, {"id": "1-2", "name": "Card", "interactions": [
+            {"trigger": trigger, "actions": actions}, {}]}, {"id": "5-6", "transitionNodeID": "7-8"}]
+        expected = _summarize_flow_interactions_reference(nodes)
+        refs = [[[1, 1, i + 1], 0] for i in range(len(actions))] + [[[1, 2, 0], 1], [[2, 0, 0], 2]]
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-prototype-interactions")
+            text = json.loads(kwargs["input"])["text"]
+            self.assertNotIn("condition", text)
+            self.assertNotIn("tag", text)
+            projected = json.loads(text)["indexed"]
+            values = _summarize_flow_interactions_reference(projected)
+            self.assertEqual(len(values), len(refs))
+            definitions = [{k: v for k, v in row.items() if k not in ("rawTrigger", "rawAction", "fromName")}
+                           for row in (values[0], *values[-2:])]
+            result = {"plan": json.dumps([definitions, refs])}
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run, \
+             patch.object(analysis, "_summarize_flow_interactions_reference", side_effect=AssertionError("fallback")):
+            rows = analysis.summarize_flow_interactions(nodes)
+        run.assert_called_once()
+        self.assertEqual(rows, expected)
+        self.assertEqual(list(rows[0]), list(expected[0]))
+        self.assertIs(rows[1]["rawTrigger"], trigger)
+        self.assertIs(rows[-3]["rawAction"], actions[-1])
+        self.assertIsNot(rows[0]["transition"], rows[1]["transition"])
+
+    def test_standalone_bad_plan_cannot_return_partial_or_reordered_results(self):
+        nodes = [{"id": "1-1", "interactions": [{"actions": [{"type": "NODE"}]}]}]
+        expected = _summarize_flow_interactions_reference(nodes)
+        row = {k: v for k, v in expected[0].items() if k not in ("rawTrigger", "rawAction", "fromName")}
+        for refs in ([], [[[0, 1, 1], True]], [[[0, 1, 1], -1]], [[[0, 1, 1], 1]],
+                     [[[0, 1, 0], 0]], [[[0, 1, 1], 0]] * 2, [False]):
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}), \
+                 patch.object(analysis, "_probe", return_value={"plan": json.dumps([[row], refs])}), \
+                 patch.object(analysis, "_summarize_flow_interactions_reference",
+                              wraps=_summarize_flow_interactions_reference) as fallback:
+                self.assertEqual(analysis.summarize_flow_interactions(nodes), expected)
+                fallback.assert_called_once_with(nodes)
+
+    def test_compact_plan_cannot_amplify_large_transition_metadata(self):
+        nodes = [{"id": "1-1", "interactions": [{"actions": [{}, {}]}]}]
+        row = _summarize_flow_interactions_reference(nodes)[0]
+        fields = {k: v for k, v in row.items() if k not in ("rawTrigger", "rawAction", "fromName")}
+        fields["transition"]["easingType"] = "x" * 530000
+        refs = [[[0, 1, 1], 0], [[0, 1, 2], 0]]
+        self.assertIsNone(analysis._interaction_plan(json.dumps([[fields], refs]), nodes))
+
     def test_oversized_actions_restore_original_slots_and_decline_bad_indices(self):
         large = "offline-only" * 100000
         trigger = {"type": "ON_CLICK", "details": large}

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import os
 from typing import Any
 
-from figma_native_probe import request as _probe
+from figma_native_probe import _indexed_prototype_sources, request as _probe
 from figma_util import normalize_node_id, round_number
 
 __all__ = ["summarize_flow_interactions"]
@@ -23,7 +24,16 @@ def summarize_flow_interactions(nodes: list[dict[str, Any]]) -> list[dict[str, A
 
 
 def _native_interactions(nodes: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    receipt = _probe("figma-prototype-interactions", nodes, __file__)
+    # A repeated trigger can overflow the response even when the input fits.
+    # Unsupported group shapes retain the original permissive visitor.
+    projected = None
+    if len(nodes) > 1 or (nodes and nodes[0].get("interactions")):
+        projected = _indexed_prototype_sources(nodes)
+    receipt = _probe("figma-prototype-interactions", projected or nodes, __file__)
+    if projected is not None:
+        if type(receipt) is not dict or set(receipt) != {"plan"}:
+            return None
+        return _interaction_plan(receipt["plan"], nodes)
     if type(receipt) is not dict or set(receipt) != {"interactions"} or type(receipt["interactions"]) is not str:
         return None
     try:
@@ -31,6 +41,86 @@ def _native_interactions(nodes: list[dict[str, Any]]) -> list[dict[str, Any]] | 
     except (ValueError, RecursionError):
         return None
     return rows if type(rows) is list and all(type(row) is dict for row in rows) else None
+
+
+def _interaction_plan(text, nodes):
+    if type(text) is not str:
+        return None
+    try:
+        plan = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if type(plan) is not list or len(plan) != 2 or not all(type(v) is list for v in plan):
+        return None
+    templates, order = plan
+    if len(order) > 32000 or len(templates) > len(order):
+        return None
+    widths = {}
+    remaining = 1024 * 1024
+    rows = []
+    for ref in order:
+        if type(ref) is not list or len(ref) != 2:
+            return None
+        slot, index = ref
+        if type(index) is not int or not 0 <= index < len(templates):
+            return None
+        fields = templates[index]
+        if type(fields) is not dict or type(fields.get("transition")) is not dict:
+            return None
+        if index not in widths:
+            try:
+                widths[index] = len(json.dumps(fields, separators=(",", ":"), allow_nan=False))
+            except (ValueError, RecursionError):
+                return None
+        remaining -= widths[index] + 1
+        if remaining < 0:
+            return None
+        try:
+            rows.append([slot, deepcopy(fields)])
+        except RecursionError:
+            return None
+    return _restore_interactions(rows, nodes, standalone=True)
+
+
+def _restore_interactions(rows, sources, *, standalone=False):
+    """Accept only a complete in-order plan before attaching original objects."""
+    if type(rows) is not list:
+        return None
+    restored = []
+    for n, node in enumerate(sources):
+        groups = node.get("interactions", [])
+        if type(groups) is not list:
+            return None
+        if standalone and not groups and not node.get("transitionNodeID"):
+            continue
+        for i, group in enumerate(groups or [{}], start=1 if groups else 0):
+            if type(group) is not dict:
+                return None
+            trigger = group.get("trigger", {}) if i else None
+            actions = group.get("actions", [])
+            if type(actions) is not list:
+                return None
+            for a, action in enumerate(actions or [None], start=1 if actions else 0):
+                if len(restored) >= len(rows):
+                    return None
+                entry = rows[len(restored)]
+                if type(entry) is not list or len(entry) != 2:
+                    return None
+                slot, result = entry
+                if (type(slot) is not list or slot != [n, i, a] or any(type(x) is not int for x in slot)
+                        or type(result) is not dict or set(result) != {
+                            "fromNodeId", "triggerType", "actionType", "navigation", "toNodeId",
+                            "destinationSource", "transition"}):
+                    return None
+                if (type(result["fromNodeId"]) is not str or type(result["transition"]) is not dict
+                        or type(result["toNodeId"]) not in (str, type(None))):
+                    return None
+                item = {"fromNodeId": result["fromNodeId"], "fromName": str(node.get("name", "")),
+                        **result, "rawTrigger": trigger, "rawAction": action}
+                if not standalone:
+                    item["toName"] = ""
+                restored.append(item)
+    return restored if len(restored) == len(rows) else None
 
 
 def _split_interaction_node(node: dict[str, Any]) -> list[dict[str, Any]]:
