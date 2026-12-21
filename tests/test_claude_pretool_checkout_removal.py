@@ -180,6 +180,48 @@ class UnsettledRunIsKeptTests(_Repository):
 
 
 class FinishedCleanCheckoutIsRemovableTests(_Repository):
+    def test_worker_literal_cleanup(self):
+        worker = self.main / ".moru/worktrees/worker"
+        target = worker.parent / "finished"
+        _git(self.main, "worktree", "add", "-qb", "worker", str(worker))
+        _git(self.main, "worktree", "add", "-qb", "finished", str(target))
+        _write_preflight(worker, "cleanup-worker", command="cleanup")
+        evidence, = (worker / ".moru/runs").glob("*/preflight.json")
+        record = json.loads(evidence.read_text())
+
+        def check(command, expected):
+            _, out = _decide({"tool_name": "Bash", "cwd": str(worker), "session_id": "cleanup-worker",
+                              "tool_input": {"command": command}})
+            verdict = json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "silent"
+            self.assertEqual(expected, verdict, command)
+
+        git = f'git -C "{self.main}"'
+        remove = f'{git} worktree remove "{target}"'
+        check(remove, "deny")
+        check(f"{git} branch -D finished", "deny")
+        record["route"]["request_classification"] = {"intent_envelope": {
+            "authority": "envelope", "effective_effect": "destructive", "schema_valid": True, "failures": []}}
+        evidence.write_text(json.dumps(record))
+        foreign = self.base / "foreign"
+        _git(self.base, "clone", "-q", str(self.main), str(foreign))
+        other = foreign / ".moru/worktrees/finished"
+        _git(foreign, "worktree", "add", "-qb", "finished", str(other))
+        for bad in (f"git -C {foreign} worktree remove {other}", f"git -C {foreign} branch -D finished",
+                    f"{remove} && echo unsafe", f"{remove}; echo unsafe", f"{remove} $(echo unsafe)",
+                    f"{git} branch -D main"):
+            check(bad, "deny")
+        (target / "module.py").write_text("unpublished\n")
+        check(f"{git} worktree remove --force {target}", "deny")
+        (target / "module.py").write_text("value = 1\n")
+        check(f"git worktree remove {target}", "allow")
+        check(remove, "allow")
+        _git(self.main, "worktree", "remove", str(target))
+        for flag in ("-d", "-D"):
+            check(f"{git} branch {flag} finished", "allow")
+        _git(self.main, "branch", "-d", "finished")
+        self.assertFalse(target.exists())
+        self.assertFalse(_git(self.main, "branch", "--list", "finished"))
+
     def test_published_squash_uses_same_judgment_at_removal(self) -> None:
         for name in ("first", "second"):
             (self.task / name).write_text(name + "\n")

@@ -195,6 +195,10 @@ class SubRunPreflightTests(unittest.TestCase):
             with self.subTest(effect=effect):
                 prompt = preflight.format_worker_prompt("Brief", dict(handoff, approvedEffect=effect))
                 self.assertNotIn("publication.push", prompt)
+                cleanup = preflight.format_worker_prompt(
+                    "Brief", dict(handoff, route="cleanup", approvedEffect=effect))
+                self.assertEqual(effect == "destructive", "worktree remove" in cleanup)
+                self.assertEqual(effect == "destructive", "branch -d" in cleanup)
                 self.assertEqual(effect == "git_write", "merge --ff-only" in prompt)
                 if effect == "git_write":
                     self.assertIn("owner-approved local main integration", prompt)

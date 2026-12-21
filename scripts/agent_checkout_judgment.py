@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 from pathlib import Path
@@ -21,6 +22,72 @@ def _read_git(root: Path, *args: str) -> str | None:
         return (result.stdout if '-z' in args else result.stdout.strip()) if result.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def cleanup_command_verdict(cwd: Path, session: dict, command: str, tokens: list[str],
+                            simple: bool) -> str:
+    """Scope an active cleanup run after the ordinary checkout loss checks."""
+    from agent_runtime_session import resolve_runtime_evidence
+    from agent_run_states import ACTIVE_RUN_STATES
+
+    top = _read_git(cwd, "rev-parse", "--show-toplevel")
+    if not top or not session.get("session_id"):
+        return ""
+    try:
+        evidence = resolve_runtime_evidence(Path(top), session, ACTIVE_RUN_STATES)
+        if not evidence:
+            return ""
+        record = json.loads(evidence.read_text(encoding="utf-8"))
+        route = record["route"]
+        if route.get("command") != "cleanup":
+            return ""
+        envelope = route["request_classification"]["intent_envelope"]
+        if (record.get("execution_mode", {}).get("read_only")
+                or envelope.get("authority") != "envelope"
+                or envelope.get("effective_effect") != "destructive"
+                or envelope.get("schema_valid") is not True or envelope.get("failures") != []):
+            return "deny"
+        if (not simple or not re.fullmatch(r"""[\w./@+: '"-]+""", command)
+                or shlex.split(command) != tokens or tokens[0] != "git"):
+            return "deny"
+        common = _read_git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not common:
+            return "deny"
+        main = Path(common).parent
+        args = tokens[1:]
+        here = cwd
+        if args[:1] == ["-C"]:
+            here = (cwd / args[1]).resolve(strict=True)
+            args = args[2:]
+        if here not in (main, Path(top)) or _read_git(
+                here, "rev-parse", "--path-format=absolute", "--git-common-dir") != common:
+            return "deny"
+        if args[:2] == ["worktree", "remove"]:
+            if len(args) != 3 and not (len(args) == 4 and args[2] in ("-f", "--force", "--")):
+                return "deny"
+            if not args[-1] or args[-1].startswith("-"):
+                return "deny"
+            target = here / args[-1]
+            if (target.resolve(strict=True) != target or target.parent != main / ".moru/worktrees"
+                    or target == Path(top) or not (target / ".git").is_file()
+                    or _read_git(target, "rev-parse", "--path-format=absolute", "--git-common-dir") != common):
+                return "deny"
+            listing = _read_git(main, "worktree", "list", "--porcelain", "-z")
+            if listing and f"worktree {target}" in listing.split("\0"):
+                return "allow"
+            return "deny"
+        if len(args) == 3 and args[0] == "branch" and args[1] in ("-d", "-D"):
+            branch = args[2]
+            base = default_integration_ref(main)
+            tip = _read_git(main, "show-ref", "--verify", "--hash", "refs/heads/" + branch)
+            if (not branch.startswith("-") and tip and base and not protected_branch(main, branch, base)
+                    and (args[1] == "-d" or retirement_allowed(
+                        main, tip, base, branch=branch, session=session, run_cwd=cwd,
+                        branch_delete=True, excluded=frozenset({branch})))):
+                return "allow"
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, RuntimeError):
+        return "deny"
+    return "deny"
 
 
 def default_integration_ref(root: Path) -> str | None:

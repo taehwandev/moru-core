@@ -3336,6 +3336,33 @@ def _isolated_no_workflow_verdict(
     return allow()
 
 
+def _cleanup_verdict(payload: dict, cwd: Path, scope: _CallScope) -> int | None:
+    """Apply cleanup authority only after checkout loss and read-only guards."""
+    command = (payload.get("tool_input") or {}).get("command")
+    if not isinstance(command, str) or _BROKEN_INSTALL:
+        return None
+    tokens = scope.tokens
+    if tokens:
+        if not (("worktree" in tokens and "remove" in tokens)
+                or ("branch" in tokens and {"-d", "-D", "--delete"}.intersection(tokens))):
+            return None
+    elif not re.search(r"\b(?:worktree\s+remove|branch\s+-(?:d|D|-delete))\b", command):
+        return None
+    from agent_checkout_judgment import cleanup_command_verdict
+
+    cleanup = cleanup_command_verdict(
+        cwd, {"runtime": runtime_name(), "session_id": str(payload.get("session_id") or "")},
+        command, tokens, scope.syntax_is_simple,
+    )
+    if cleanup == "deny":
+        return deny("Cleanup requires destructive approval and one literal Git command in the same "
+                    "repository. Remove a verified .moru/worktrees checkout, then delete its branch "
+                    "in a separate call.", code="cleanup_scope")
+    if cleanup == "allow":
+        return _approve("Verified local Git cleanup in the session's approved repository.")
+    return None
+
+
 def _decide(payload: dict) -> int:
     if not gate_enabled():
         return allow()
@@ -3377,6 +3404,8 @@ def _decide(payload: dict) -> int:
     )
     if read_denial:
         return _read_only_verdict(read_denial, scope.unknown_reason)
+    if tool in BASH_TOOLS and (verdict := _cleanup_verdict(payload, cwd, scope)) is not None:
+        return verdict
     if not _BROKEN_INSTALL and bash_kind in HQ_RECEIPT_KINDS:
         return allow()
     if (held := _foreground_cli_worker_verdict(tool, payload)) is not None:

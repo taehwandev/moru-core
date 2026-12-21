@@ -167,6 +167,16 @@ def format_worker_prompt(prompt: str, handoff: dict[str, Any]) -> str:
             f'git -C {shlex.quote(handoff["targetRepo"])} merge --ff-only <full-reviewed-SHA>',
             "Verify main afterwards. A commit alone does not authorize merging. No push or deployment.",
         ])
+    if handoff.get("route") == "cleanup" and handoff["approvedEffect"] == "destructive":
+        lines.extend([
+            "For each authorized, clean, settled and integrated .moru/worktrees entry, "
+            "issue separate literal commands from this worker. Never use a shell loop, chain or substitution.",
+            'git -C "<target repo>" worktree remove "<absolute registered path>"',
+            'git -C "<target repo>" branch -d "<verified branch>"',
+            "Substitute actual values before calling. Recheck the branch tip after successful removal. "
+            "Preserve dirty, active, locked or unverified work and required recovery evidence. "
+            "Continue independent targets and verify both listings.",
+        ])
     if handoff["approvedEffect"] == "external_write":
         from agent_pending_publication import PUSH_CLOSEOUT_GUIDANCE
 
