@@ -10,7 +10,8 @@ from datetime import date
 from types import FunctionType
 
 from support.native_memory import (NativeMemory, _MEMORY_PACKET_BYTES, _encode_ordered_ids, _oversized_ranking,
-                                   _pack_identifier_column, _ranking_rows, _share_profiles, store_items as _store_items)
+                                   _pack_identifier_chunks, _pack_identifier_column, _ranking_rows,
+                                   _share_profiles, store_items as _store_items)
 from support.native_probe_transport import NativeProbe
 
 
@@ -286,21 +287,21 @@ def _pack_analysis_rows(packet, *, coded):
         if len(json.dumps(candidate)) > _MEMORY_PACKET_BYTES:
             if coded or not _pack_analysis_details(candidate):
                 return False
-            packet.update(id_bytes=candidate["id_bytes"], details=candidate["details"])
-        packet["profiles"] = candidate["profiles"]
-    packet.update(packed=True, records=packed)
+    packet.update(candidate)
     return True
 
 
 def _pack_analysis_details(candidate):
     """Keep the binding and cost of each position independent of its identifier."""
-    if not _pack_identifier_column(candidate):
-        return False
     details = {}
     for cells in candidate["records"]:
-        binding = tuple(cells[1]) if cells[1] is not None else None
-        key = (binding, *cells[2:])
-        cells[1:] = [details.setdefault(key, len(details))]
+        # Keep the same id/profile/link prefix until both private encodings
+        # can reuse a single table of bindings and non-id costs.
+        binding = tuple(cells[3]) if cells[3] is not None else None
+        key = (binding, *cells[4:])
+        cells[3:] = [details.setdefault(key, len(details))]
+    if not (_pack_identifier_column(candidate) or _pack_identifier_chunks(candidate)):
+        return False
     candidate["details"] = list(details)
     return len(json.dumps(candidate)) <= _MEMORY_PACKET_BYTES
 

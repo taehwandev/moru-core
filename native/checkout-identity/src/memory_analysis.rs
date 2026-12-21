@@ -129,7 +129,7 @@ impl MemoryAnalysis {
         for (key, value) in payload.as_object()? {
             if !matches!(
                 key.as_str(),
-                "records" | "packed" | "profiles" | "id_bytes" | "details"
+                "records" | "packed" | "profiles" | "id_bytes" | "id_chunks" | "details"
             ) {
                 result.insert(key.clone(), value.clone());
             }
@@ -147,11 +147,16 @@ impl MemoryAnalysis {
     ) -> Option<Vec<Value>> {
         let source = payload.get("records")?.as_array()?;
         let mut restored;
-        let (rows, details) = match (payload.get("id_bytes"), payload.get("details")) {
-            (None, None) => (source, None),
-            (Some(ids), Some(table)) if profiles.is_some() => {
+        let ids = (payload.get("id_bytes"), payload.get("id_chunks"));
+        let (rows, details) = match (ids, payload.get("details")) {
+            ((None, None), None) => (source, None),
+            (encoding, Some(table)) if profiles.is_some() => {
                 restored = source.clone();
-                MemoryRecall::restore_identifiers(ids, &mut restored)?;
+                match encoding {
+                    (Some(bytes), None) => MemoryRecall::restore_identifiers(bytes, &mut restored)?,
+                    (None, Some(parts)) => MemoryRecall::restore_chunks(parts, &mut restored)?,
+                    _ => return None,
+                }
                 (&restored, Some(table.as_array()?))
             }
             _ => return None,

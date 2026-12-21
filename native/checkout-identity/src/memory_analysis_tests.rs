@@ -2,6 +2,49 @@ use super::*;
 use crate::memory_json::PROJECTION_BYTES;
 
 #[test]
+fn chunked_shortlist_charges_original_escapes_and_keeps_positions() {
+    let mut packet = fused_request(json!([
+        [[0, 1], 0, null, 0],
+        [[2], 0, null, 0],
+        [[0, 1], 0, null, 1],
+        [[], 0, null, 0],
+        [[3], 1, [2], 2]
+    ]));
+    packet["id_chunks"] = json!(["😀\"\\\n", "한", "a", "old"]);
+    packet["profiles"] = json!([
+        ["active", "analysis", "2099-01-01"],
+        ["retired", "analysis", "2099-01-01"]
+    ]);
+    packet["binding"] = json!({"question":0,"context":1});
+    for key in ["sparse", "packed", "binding_codes", "output", "widths"] {
+        packet[key] = json!(true);
+    }
+    packet["details"] = json!([
+        [[0, 1], null, null, 3, null, null, null],
+        [[0, 1], null, null, 5, null, null, null],
+        [null, null, null, null, null, null, null]
+    ]);
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-recall", p);
+    let id = "😀\"\\\n한";
+    let expected = json!([{"id":"","body":"x"},{"id":id,"body":"x"},{"id":id,"body":"xyz"}]);
+    let rows = MemoryAnalysis::project_rows(expected.as_array().unwrap().iter()).unwrap();
+    let plans = MemoryAnalysis::plans(&rows).unwrap();
+    assert_eq!(run(&packet), Some(json!({"indices":[3,0,2],"plans":plans})));
+    for (path, bad) in [
+        ("/details/0/1", json!(2)),
+        ("/records/4/2", json!([4])),
+        ("/records/1/0", json!(false)),
+        ("/records/2/3", json!(2)),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    packet["id_bytes"] = json!("");
+    assert!(run(&packet).is_none());
+}
+
+#[test]
 fn dense_shortlist_keeps_equal_ids_with_distinct_costs_and_checks_hidden_slots() {
     // 15 replaces 0, the second 15 is a stable tie, retired 4 replaces 7.
     let mut packet = fused_request(json!([[0, 0], [0, 0], [0, 1], [0, 0], [1, 2]]));

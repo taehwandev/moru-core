@@ -139,7 +139,8 @@ class AnalysisProjectionTests(unittest.TestCase):
         binding = {"question":"Q", "context":"C"}
         base = dict(scope="analysis", status="active", review_on="2099-01-01", body="한😀",
                     source="ref", digest="a"*16, applies_when="yes", not_when="no")
-        rows = [dict(base, id=f"{i:06d}"+'😀"\\'*8,
+        # Force the ordered-code fallback even after sharing identifier chunks.
+        rows = [dict(base, id=f"{i:06d}"+'😀"\\'*60,
                      analysis={"question":f"q{i}", "context":"C"}) for i in reversed(range(9000))]
         for index in (1, 3, 4, 8):
             rows[index]["analysis"] = binding
@@ -284,6 +285,7 @@ class AnalysisProjectionTests(unittest.TestCase):
         self.assertGreater(len(json.dumps(rows)), 1024 * 1024)
         with patch.object(memory, "scan_records", return_value=(rows, 0)), \
              patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner, "_encode_ordered_ids", side_effect=AssertionError("Python ID sort")), \
              patch.object(owner.NativeProbe, "request") as probe:
             for output in (False, True):
                 probe.return_value = {"indices": indices, **({"plans": plans} if output else {})}
@@ -294,14 +296,17 @@ class AnalysisProjectionTests(unittest.TestCase):
                 payload = probe.call_args.args[2]
                 self.assertLess(len(json.dumps(payload)), 1024 * 1024)
                 sent = payload["records"]
-                self.assertEqual(sent[1]["id"], sent[-2]["replaces"])
-                self.assertIsNone(sent[-1]["replaces"])
-                self.assertEqual(sent[3]["id"], sent[-3]["id"])
+                self.assertEqual(sent[1][0], sent[-2][2])
+                self.assertIsNone(sent[-1][2])
+                self.assertEqual(sent[3][0], sent[-3][0])
+                ids = ["".join(payload["id_chunks"][part] for part in row[0]) for row in sent]
+                self.assertEqual([row["id"] for row in rows], ids)
                 self.assertEqual(indices, sorted((i for i in range(len(rows)) if i not in (1, 17)),
-                                                key=lambda i: sent[i]["id"]))
-                self.assertEqual(output, "id_width" in sent[0])
+                                                key=ids.__getitem__))
+                if output:
+                    self.assertTrue(all(detail[1] is None for detail in payload["details"]))
+                    self.assertNotEqual(sent[3][3], sent[-3][3])
                 probe.reset_mock()
-            self.assertEqual(len(json.dumps(rows[0]["id"], ensure_ascii=False)), sent[0]["id_width"])
             probe.return_value = {"plans": plans}
             self.assertEqual(expected, owner.project_output(selected))
             self.assertLess(len(json.dumps(probe.call_args.args[2])), 1024 * 1024)
@@ -311,6 +316,25 @@ class AnalysisProjectionTests(unittest.TestCase):
             self.assertEqual((selected, None), memory._analysis_read(Path("."), "analysis", binding, output=True))
         self.assertTrue(rows[0]["id"].endswith(suffix))
         self.assertNotIn("id_width", rows[0])
+
+    def test_chunk_overflow_still_charges_original_identifier_before_projection(self):
+        from support import native_memory_analysis as owner
+        binding = {"question":"Q", "context":"C"}
+        row = dict(id="한"*710000, scope="analysis", status="active", review_on="2099-01-01",
+                   body="candidate", source="ref", analysis=binding)
+        rows = [row, dict(row, id="a", replaces=row["id"])]
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request", return_value={"indices":[1]}) as probe:
+            result, attempted = owner.NativeMemoryAnalysis.shortlist(
+                "analysis", date.today(), rows, binding, output_rows=[])
+            self.assertTrue(attempted)
+            self.assertIs(rows[1], result[0])
+            packet = probe.call_args.args[2]
+            self.assertNotIn("id_chunks", packet)
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            first, last = packet["records"]
+            self.assertEqual(first["id"], last["replaces"])
+            self.assertEqual(len(json.dumps(row["id"], ensure_ascii=False)), first["id_width"])
 
     def test_long_unique_text_keeps_selection_and_budget_in_one_bounded_request(self):
         from support import native_memory_analysis as owner
