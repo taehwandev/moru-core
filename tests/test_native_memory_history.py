@@ -1,4 +1,5 @@
 """Native replacement chains match original history and preserve store admission."""
+import base64
 import copy
 import io
 import json
@@ -48,10 +49,52 @@ class HistoryProjectionContractTests(unittest.TestCase):
             self.assertEqual([rows[i] for i in indices], NativeMemoryHistory.select("1", rows))
             self.assertEqual([5,5,0], probe.call_args.args[2]["width"])
 
-    def test_dense_history_floor_above_budget_declines_before_probe(self):
-        # Even one explicit forward target precludes omitting that column.
+    def test_large_shuffled_history_retains_explicit_dangling_and_reciprocal_links(self):
         rows = [{"id":str(i), "replaces":str(i-1)} for i in range(70000)]
-        rows[-1]["replaced_by"] = "missing"
+        rows[23]["replaced_by"] = "missing"
+        random.Random(812).shuffle(rows)
+        indices = {row["id"]: i for i, row in enumerate(rows)}
+        expected = source._history_reference("1", rows)
+        self.assertEqual("23", expected[0]["id"])
+        selected = [indices[row["id"]] for row in expected]
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows,0)), \
+             patch.object(NativeProbe, "request") as probe:
+            probe.return_value = {"indices":selected, "fields":[[0,6]]*20}
+            with patch.object(source, "_history_reference", side_effect=AssertionError("unexpected replay")):
+                self.assertEqual(expected, source._history(Path("."), "1"))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual([3,3,3,1], packet["width"])
+            self.assertIs(packet["binary"], True)
+            stream = base64.b64decode(packet["columns"] + "==")
+            self.assertEqual(len(rows)*10, len(stream))
+            ids = {row["id"]:int.from_bytes(stream[j:j+3], "big")
+                   for row,j in zip(rows, range(0, len(stream), 10))}
+            self.assertEqual(packet["record_id"], ids["1"])
+            self.assertEqual(len(rows), len(set(ids.values())))
+            target = indices["23"] * 10
+            dangling = int.from_bytes(stream[target+6:target+9], "big")
+            self.assertNotIn(dangling, {0, *ids.values()})
+            self.assertNotEqual(stream[target+9], stream[indices["1"]*10+9])
+            for row in rows:
+                row.setdefault("replaced_by", str(int(row["id"]) + 1))
+            probe.return_value = {"indices":selected}
+            self.assertEqual([rows[i] for i in selected], NativeMemoryHistory.select("1", rows))
+            packet = probe.call_args.args[2]
+            self.assertEqual([3,3,3], packet["width"])
+            stream = base64.b64decode(packet["columns"])
+            ids = {row["id"]:int.from_bytes(stream[j:j+3], "big")
+                   for row,j in zip(rows, range(0, len(stream), 9))}
+            for row,j in zip(rows, range(0, len(stream), 9)):
+                for key, start in (("replaces", j+3), ("replaced_by", j+6)):
+                    if row[key] in ids:
+                        self.assertEqual(ids[row[key]], int.from_bytes(stream[start:start+3], "big"))
+            probe.return_value = {"indices":selected, "fields":[]}
+            self.assertEqual(expected, source._history(Path("."), "1"))
+
+    def test_dense_history_floor_above_budget_declines_before_probe(self):
+        rows = [{"id":str(i), "replaces":str(i-1), "replaced_by":str(i+1)} for i in range(90000)]
         random.Random(812).shuffle(rows)
         with patch.object(NativeProbe, "request", side_effect=AssertionError("above budget")):
             self.assertIsNone(NativeMemoryHistory.select("1", rows, fields=("id",)))

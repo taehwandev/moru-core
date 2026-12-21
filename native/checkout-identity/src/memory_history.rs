@@ -1,7 +1,8 @@
-//! owner: MemoryHistory; allowed imports: serde_json, std::collections, MemoryTerms;
+//! owner: MemoryHistory; allowed imports: serde_json, std::collections, MemoryTerms, MemoryJson;
 //! forbidden imports: filesystem, processes, stores, writes, providers, clock, authority;
 //! callers/tests: MemoryProcess history dispatch and memory_history_tests;
 //! verification: Python _history traversal, duplicate-order, cycle, cap, and schema parity.
+use crate::memory_json::MemoryJson;
 use crate::memory_terms::MemoryTerms;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -210,9 +211,13 @@ impl MemoryHistory {
     fn dense(payload: &Value) -> Option<Value> {
         let fields = payload.get("fields");
         let text = payload.get("columns")?.as_str()?;
-        if payload.as_object()?.len() != 4 + 2 * usize::from(fields.is_some())
+        let binary = match payload.get("binary") {
+            Some(Value::Bool(true)) => true,
+            None => false,
+            _ => return None,
+        };
+        if payload.as_object()?.len() != 4 + usize::from(binary) + 2 * usize::from(fields.is_some())
             || payload.get("unicode")?.as_str()? != MemoryTerms::version()
-            || !text.bytes().all(|c| c.is_ascii_hexdigit())
         {
             return None;
         }
@@ -221,8 +226,28 @@ impl MemoryHistory {
             None => &[],
         };
         let widths = Self::dense_widths(payload.get("width")?, fields.map(|_| schemas.len()))?;
+        let decoded;
+        let bytes = if binary {
+            if widths.iter().any(|&n| n > 8) || !payload.get("width")?.is_array() {
+                return None;
+            }
+            decoded = MemoryJson::base64_bytes(text)?;
+            decoded.as_slice()
+        } else {
+            if !text.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            text.as_bytes()
+        };
+        let number = |cell: &[u8]| {
+            if binary {
+                Some(cell.iter().fold(0u64, |n, &b| (n << 8) | u64::from(b)))
+            } else {
+                u64::from_str_radix(std::str::from_utf8(cell).ok()?, 16).ok()
+            }
+        };
         let stride = widths.iter().sum();
-        let rows = text.as_bytes().chunks_exact(stride);
+        let rows = bytes.chunks_exact(stride);
         if !rows.remainder().is_empty() {
             return None;
         }
@@ -234,7 +259,7 @@ impl MemoryHistory {
                 return Some(0);
             }
             let cell = row.get(stride - widths[3]..)?;
-            let slot = usize::from_str_radix(std::str::from_utf8(cell).ok()?, 16).ok()?;
+            let slot = usize::try_from(number(cell)?).ok()?;
             schemas.get(slot).map(|_| slot)
         };
         let links = rows.map(|row| {
@@ -245,7 +270,7 @@ impl MemoryHistory {
                 }
                 let cell = row.get(offset..offset + width)?;
                 offset += width;
-                u64::from_str_radix(std::str::from_utf8(cell).ok()?, 16).ok()
+                number(cell)
             };
             let (id, prior, next) = (read(widths[0])?, read(widths[1])?, read(widths[2])?);
             if id.max(prior).max(next) > maximum {
@@ -261,7 +286,7 @@ impl MemoryHistory {
         if let Some(fields) = fields {
             let selected = indices
                 .iter()
-                .map(|&i| schema_at(text.as_bytes().get(i * stride..(i + 1) * stride)?))
+                .map(|&i| schema_at(bytes.get(i * stride..(i + 1) * stride)?))
                 .collect::<Option<Vec<_>>>()?;
             result["fields"] = Self::positions(
                 schemas.len(),

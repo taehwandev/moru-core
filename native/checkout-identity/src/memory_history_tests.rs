@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn binary_rows_preserve_explicit_links_and_validate_every_cell() {
+    // [2, 1, 0, 1], [1, 0, 2, 0], with two-byte id and predecessor.
+    let mut packet = json!({"unicode":MemoryTerms::version(), "record_id":1,
+        "binary":true, "width":[2,2,1,1], "columns":"AAIAAQABAAEAAAIA",
+        "fields":[10,11], "schemas":[[11],[10]]});
+    let run = |input: &Value| MemoryHistory::evaluate(input);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1],"fields":[[0],[1]]}))
+    );
+    // Explicit missing successor wins over the inferred link to 2.
+    packet["columns"] = json!("AAIAAQABAAEAAAMA");
+    assert_eq!(run(&packet), Some(json!({"indices":[1],"fields":[[1]]})));
+    for (key, bad) in [
+        ("binary", json!(false)),
+        ("binary", json!(1)),
+        ("width", json!([9, 1, 1, 1])),
+        ("width", json!(1)),
+        ("columns", json!("AAIAAQACAAEAAAIA")),
+        ("columns", json!("AAIABwABAAEAAAIA")),
+        ("columns", json!("AAIAAQABAAEAAAI")),
+        ("columns", json!("AAIAAQABAAEAAAIA=")),
+        ("columns", json!("AAIAAQABAAEAAAI!")),
+    ] {
+        let mut invalid = packet.clone();
+        invalid[key] = bad;
+        assert!(run(&invalid).is_none(), "{key}");
+    }
+}
+
+#[test]
 fn dense_graph_reuses_duplicate_fork_rules_and_projects_by_schema() {
     let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
         "width":1,"columns":"2900310121011000",

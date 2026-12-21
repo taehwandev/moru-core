@@ -3,6 +3,7 @@
 Owner: NativeMemoryHistory. Allowed: stdlib/NativeProbe/memory wire sizing. Forbidden: traversal/field decisions,
 store reads/writes/providers. Caller: project-memory history. Tests: native history.
 """
+import base64
 import json
 import unicodedata
 
@@ -64,16 +65,27 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
             widths[3] = len(format(len(schemas) - 1, "x")) if len(schemas) > 1 else 0
         dense["width"] = widths
         if sum(widths) * len(records) + len(json.dumps(dense)) > _MEMORY_PACKET_BYTES:
-            return None
+            # A single dangling forward link can require the entire column.
+            # Keep every cell and use whole bytes instead of hex digits.
+            widths = [(n + 1) // 2 for n in widths]
+            dense.update(binary=True, width=widths)
+            size = (4 * sum(widths) * len(records) + 2) // 3
+            if size + len(json.dumps(dense)) > _MEMORY_PACKET_BYTES:
+                return None
     encode = "".join(f"{{{i}:0{n}x}}" for i, n in enumerate(widths) if n).format
     stream = []
+    raw = bytearray()
     for index, record in enumerate(records):
         row = packed_link(record)
         if schemas:
             reference = packet["records"][index][3]
             row.append(table[reference if type(reference) is int else index])
-        stream.append(encode(*row))
-    dense["columns"] = "".join(stream)
+        if "binary" in dense:
+            for cell, size in zip(row, widths):
+                raw.extend(cell.to_bytes(size, "big"))
+        else:
+            stream.append(encode(*row))
+    dense["columns"] = base64.b64encode(raw).rstrip(b"=").decode("ascii") if raw else "".join(stream)
     return dense
 
 

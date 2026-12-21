@@ -28,9 +28,8 @@ impl Write for ProjectionBudget {
 
 pub(crate) struct MemoryJson;
 impl MemoryJson {
-    // Unpadded base64 is a single ASCII JSON string. Only accept canonical
-    // trailing bits and a flat UTF-8 array, never a nested probe or profile.
-    pub(super) fn utf8_texts(encoded: &str, limit: usize) -> Option<Vec<String>> {
+    // Unpadded base64 is a single ASCII JSON string with canonical trailing bits.
+    pub(super) fn base64_bytes(encoded: &str) -> Option<Vec<u8>> {
         let mut bytes = Vec::with_capacity(encoded.len() * 3 / 4);
         let (mut buffer, mut bits) = (0u16, 0);
         for c in encoded.bytes() {
@@ -53,7 +52,12 @@ impl MemoryJson {
         if bits == 6 || buffer != 0 {
             return None;
         }
-        let texts: Vec<String> = serde_json::from_slice(&bytes).ok()?;
+        Some(bytes)
+    }
+
+    // Only accept a flat UTF-8 array, never a nested probe or profile.
+    pub(super) fn utf8_texts(encoded: &str, limit: usize) -> Option<Vec<String>> {
+        let texts: Vec<String> = serde_json::from_slice(&Self::base64_bytes(encoded)?).ok()?;
         texts
             .iter()
             .all(|s| s.chars().count() <= limit)
