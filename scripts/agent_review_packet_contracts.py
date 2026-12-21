@@ -155,16 +155,35 @@ def _scope_request(request):
     return dict(request, scope_words=list(words), scopes=scopes)
 
 
-def _native_contract_plan(root, rel, imports, scopes, index):
+def _import_declarations(tree):
+    # Keep only supported, top-level forms. Preserve declaration order and
+    # repeated aliases so the planner can resolve the effective binding.
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module:
+            yield node.module, node.level, [(a.name, a.asname) for a in node.names]
+        elif isinstance(node, ast.Import):
+            names = [(a.name, a.asname) for a in node.names if a.asname or '.' not in a.name]
+            if names:
+                yield None, 0, names
+
+
+def _local_imports(declarations):
+    return {
+        alias or name: (module, name, level) if module else (name, '', 0)
+        for module, level, names in declarations for name, alias in names
+    }
+
+
+def _native_contract_plan(root, rel, declarations, scopes, index):
     if not scopes:
         return None
     constants = sorted(name for name, node in index.items() if isinstance(node, (ast.Assign, ast.AnnAssign)))
-    if not imports and not constants:
+    if not declarations and not constants:
         return None
     reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', _scope_request({
         'root': str(Path(root).resolve()),
         'rel': rel,
-        'imports': {name: [mod, imp, lvl] for name, (mod, imp, lvl) in imports.items()},
+        **({'import_declarations': declarations} if declarations else {'imports': {}}),
         'scopes': scopes,
         'local_index': sorted(index.keys()),
         'local_consts': constants,
@@ -244,19 +263,12 @@ class ReviewContracts:
     @classmethod
     def collect(cls, root, rel, text, symbols, read_source):
         tree, index = _contract_index(text)
-        sections, omissions, imports, scopes, seen = [], [], {}, [], set()
+        sections, omissions, scopes, seen = [], [], [], set()
         if tree is None:
             return sections, omissions
         if '*' in index:
             return sections, [dict(kind='contract', path=rel, reason='wildcard_import_requires_explicit_context')]
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom) and node.module:
-                for alias in node.names:
-                    imports[alias.asname or alias.name] = (node.module, alias.name, node.level)
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.asname or '.' not in alias.name:
-                        imports[alias.asname or alias.name] = (alias.name, '', 0)
+        declarations = list(_import_declarations(tree))
         for name in symbols:
             if name not in index or index[name] is None:
                 continue
@@ -264,9 +276,10 @@ class ReviewContracts:
             if scope['loads']:
                 scopes.append(scope)
         if NativeProbe.available():
-            native_plan = _native_contract_plan(root, rel, imports, scopes, index)
+            native_plan = _native_contract_plan(root, rel, declarations, scopes, index)
             if native_plan is not None:
                 return _apply_native_contract_plan(cls._section, rel, text, index, read_source, *native_plan)
+        imports = _local_imports(declarations)
         for name, attribute in dict.fromkeys(_local_references(scopes)):
             if len(seen) >= 32:
                 omissions.append(dict(kind='contract', path=rel, reason='contract_count_budget'))

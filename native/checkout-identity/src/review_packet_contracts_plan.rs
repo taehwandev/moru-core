@@ -5,11 +5,12 @@
 //! verification: unambiguous local imports, 32-contract cap and sensitive-name detection.
 use serde_json::{json, Map, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Component, Path, PathBuf},
 };
 
 const MAX_CONTRACTS: usize = 32;
+type Imports<'a> = HashMap<&'a str, (&'a str, &'a str, usize)>;
 const SENSITIVE_TOKENS: [&str; 5] = ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"];
 
 pub(super) struct ReviewPacketContractsPlan;
@@ -21,7 +22,7 @@ impl ReviewPacketContractsPlan {
             return None;
         }
         let rel = payload.get("rel")?.as_str()?;
-        let imports = payload.get("imports")?.as_object()?;
+        let imports = Self::imports(payload)?;
         let references = Self::references(payload)?;
         let local_index: HashSet<&str> = payload
             .get("local_index")?
@@ -47,19 +48,10 @@ impl ReviewPacketContractsPlan {
                 }));
                 break;
             }
-            if let Some(imp) = imports.get(name) {
+            if let Some(&(module, imported, level)) = imports.get(name) {
                 if local_index.contains(name) {
                     continue;
                 }
-                let imp_arr = imp.as_array()?;
-                if imp_arr.len() != 3 {
-                    return None;
-                }
-                let (module, imported, level) = (
-                    imp_arr[0].as_str()?,
-                    imp_arr[1].as_str()?,
-                    usize::try_from(imp_arr[2].as_u64()?).ok()?,
-                );
                 if imported.is_empty() && attribute.is_empty() {
                     continue;
                 }
@@ -100,6 +92,50 @@ impl ReviewPacketContractsPlan {
             sensitive.insert(name.to_owned(), json!(Self::is_sensitive(name)));
         }
         Some(json!({"actions": actions, "omissions": omissions, "sensitive": sensitive}))
+    }
+
+    fn imports(payload: &Value) -> Option<Imports<'_>> {
+        let mut bindings = HashMap::new();
+        let rows = match (payload.get("imports"), payload.get("import_declarations")) {
+            (Some(legacy), None) => {
+                for (name, row) in legacy.as_object()? {
+                    let [module, imported, level] = row.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    let level = usize::try_from(level.as_u64()?).ok()?;
+                    bindings.insert(name.as_str(), (module.as_str()?, imported.as_str()?, level));
+                }
+                return Some(bindings);
+            }
+            (None, Some(rows)) => rows.as_array()?,
+            _ => return None,
+        };
+        for declaration in rows {
+            let [module, level, names] = declaration.as_array()?.as_slice() else {
+                return None;
+            };
+            let level = usize::try_from(level.as_u64()?).ok()?;
+            let module = match module {
+                Value::Null if level == 0 => None,
+                value => Some(value.as_str().filter(|s| !s.is_empty())?),
+            };
+            for pair in names.as_array()? {
+                let [name, alias] = pair.as_array()?.as_slice() else {
+                    return None;
+                };
+                let name = name.as_str().filter(|s| !s.is_empty() && *s != "*")?;
+                let binding = match alias {
+                    Value::Null if module.is_none() && name.contains('.') => return None,
+                    Value::Null => name,
+                    value => value.as_str().filter(|s| !s.is_empty())?,
+                };
+                let (source, symbol) = module.map_or((name, ""), |source| (source, name));
+                // A later supported import replaces an earlier alias before
+                // scope shadowing, local collisions and the contract budget.
+                bindings.insert(binding, (source, symbol, level));
+            }
+        }
+        Some(bindings)
     }
 
     fn references(payload: &Value) -> Option<Vec<(&str, &str)>> {
@@ -218,6 +254,36 @@ impl ReviewPacketContractsPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_imports_bind_before_reference_resolution_and_preserve_relative_levels() {
+        let mut payload = json!({"import_declarations":[
+            [null,0,[["old","call"],["pkg.core","core"],["tools",null]]],
+            ["new",2,[["fetch","call"],["LIMIT",null],["other","core"]]],
+            [null,0,[["pkg.final","core"]]]
+        ]});
+        let legacy = json!({"imports":{
+            "call":["new","fetch",2], "LIMIT":["new","LIMIT",2],
+            "core":["pkg.final","",0], "tools":["tools","",0]
+        }});
+        assert_eq!(
+            ReviewPacketContractsPlan::imports(&payload).unwrap(),
+            ReviewPacketContractsPlan::imports(&legacy).unwrap()
+        );
+        payload["imports"] = json!({});
+        assert!(ReviewPacketContractsPlan::imports(&payload).is_none());
+        for row in [
+            json!([null, 1, [["x", null]]]),
+            json!(["m", false, [["x", null]]]),
+            json!([null, 0, [["pkg.core", null]]]),
+            json!(["m", 0, [["*", null]]]),
+            json!(["m", 0, [["x", false]]]),
+            json!(["m", 0, [["x"]]]),
+        ] {
+            let bad = json!({"import_declarations":[row]});
+            assert!(ReviewPacketContractsPlan::imports(&bad).is_none());
+        }
+    }
 
     #[test]
     fn bindings_are_local_but_visible_pairs_are_deduplicated_across_definitions() {

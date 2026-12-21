@@ -10,6 +10,50 @@ class ContractTests(unittest.TestCase):
     setUp = fixture.ReviewPacketTest.setUp
     write = fixture.ReviewPacketTest.write
 
+    def test_import_alias_overwrites_are_planned_from_ordered_declarations(self):
+        import agent_review_packet_contracts as contracts
+
+        self.write('new.py', 'def fetch(): return 1\nLIMIT = 7\n')
+        self.write('tools.py', 'def use(): return 2\n')
+        fixture.git(self.root, 'add', 'new.py', 'tools.py')
+        self.write('app.py', 'import old as call, pkg.core as api, pkg.ignored\n'
+                   'from .new import fetch as call, LIMIT, other as api\n'
+                   'import tools as api\nfrom . import call\n'
+                   'def run(): return call(), api.use(), LIMIT\n')
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = ReviewPacket.build(self.root, ['app.py'])
+        self.assertCountEqual([row['symbol'] for row in expected['contracts']], ['fetch', 'use', 'LIMIT'])
+        plan = {'actions': [dict(kind='imported', path=path, symbol=name) for path, name in
+                            [('new.py', 'LIMIT'), ('new.py', 'fetch'), ('tools.py', 'use')]], 'omissions': []}
+        for reply in (plan, None, {'actions': [False], 'omissions': []}):
+            requests = []
+
+            def respond(_, op, payload):
+                if op == 'review-packet-contracts-plan':
+                    self.assertNotIn('imports', payload)
+                    requests.append(payload['import_declarations'])
+                    return reply
+
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=respond),
+                  patch.object(contracts, '_local_imports', wraps=contracts._local_imports) as fallback):
+                packet = ReviewPacket.build(self.root, ['app.py'])
+            self.assertEqual(packet, expected)
+            self.assertEqual(fallback.call_count, int(reply is not plan))
+            self.assertEqual(requests, [[
+                (None, 0, [('old', 'call'), ('pkg.core', 'api')]),
+                ('new', 1, [('fetch', 'call'), ('LIMIT', None), ('other', 'api')]),
+                (None, 0, [('tools', 'api')]),
+            ]])
+
+    def test_unsupported_only_imports_do_not_start_a_probe(self):
+        import agent_review_packet_contracts as contracts
+
+        text = 'import package.submodule\nfrom . import api\ndef run(): return api(), package.x\n'
+        with patch.object(fixture.NativeProbe, 'available', return_value=True), \
+                patch.object(fixture.NativeProbe, 'request', side_effect=AssertionError):
+            self.assertEqual(contracts.ReviewContracts.collect(self.root, 'app.py', text, ['run'], None), ([], []))
+
     def test_oversized_scopes_preserve_shadowing_and_order_in_one_bounded_request(self):
         import agent_review_packet_contracts as contracts
 
