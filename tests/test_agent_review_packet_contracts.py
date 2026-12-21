@@ -197,6 +197,42 @@ class ContractTests(unittest.TestCase):
                 [1, 0, name, 100], [101, 0, 'Box', 1], [102, 101, 'run', 1]])
             self.assertEqual(bindings['assigned'], {name: 100})
 
+    def test_shared_method_spelling_retains_distinct_parents_across_oversized_targets(self):
+        import agent_review_packet_contracts as contracts
+
+        method = '한' * 320
+        body = ''.join(f'class C{i}:\n    def {method}(self): pass\n' for i in range(200))
+        self.assertLess(len(body.encode()), 256 * 1024)
+        modules = {path: body for path in ('a.py', 'b.py', 'c.py')}
+        for path, source in modules.items():
+            self.write(path, source)
+        text = ('from a import C199 as A\nfrom b import C199 as B\nfrom c import C199 as C\n'
+                f'def use(): return A.{method}, B.{method}, C.{method}\n')
+        sources = [('app.py', text, ['use'])]
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect_many(self.root, sources, modules.__getitem__)
+        self.assertEqual([(s['path'], s['start_line']) for s in expected[0]],
+                         [(path, 400) for path in modules])
+        actions = [dict(kind='imported', path=path, symbol=symbol)
+                   for symbol in (f'C199.{method}', 'C199') for path in modules]
+        for found in (400, 399):
+            positions = [[400, 200], [found, 200], [400, 200]]
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=[
+                      {'actions': actions, 'omissions': []}, {'positions': positions}]) as probe,
+                  patch.object(contracts, '_target_fallback', wraps=contracts._target_fallback) as fallback):
+                actual = contracts.ReviewContracts.collect_many(
+                    self.root, sources, modules.__getitem__, combined_diff=True)
+            self.assertEqual(actual, expected)
+            self.assertEqual(probe.call_count, 2)
+            self.assertEqual(fallback.call_count, 0 if found == 400 else 3)
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), contracts._PROBE_BYTES)
+            for row in payload['targets']:
+                tree = row['bindings']['sparse_tree']
+                self.assertEqual(tree[1], [201, 1, method, 1])
+                self.assertEqual(tree[-1], [400, 200, 1, 1])
+
     def test_local_collisions_are_planned_before_selecting_scopes_and_constants(self):
         import agent_review_packet_contracts as contracts
 

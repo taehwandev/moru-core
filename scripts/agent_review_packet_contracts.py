@@ -373,6 +373,13 @@ def _counted_target(target):
     groups = {}
     for slot, parent, name in facts['sparse_tree']:
         groups.setdefault((parent, name), [slot, parent, name, 0])[3] += 1
+    # A shared method spelling may occur under thousands of distinct parents.
+    # Only its spelling refers back to a row. Slots remain original AST slots.
+    first = {}
+    for i, row in enumerate(groups.values()):
+        ref = first.setdefault(row[2], i)
+        if ref != i and len(str(ref)) <= len(row[2]):
+            row[2] = ref
     bindings = {key: Counter(facts[key]) for key in ('assigned', 'stored', 'imports')}
     bindings['sparse_tree'] = list(groups.values())
     return dict(target, bindings=bindings)

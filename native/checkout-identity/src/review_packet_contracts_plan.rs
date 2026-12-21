@@ -154,7 +154,17 @@ impl<'a> LocalBindings<'a> {
                 _ => return None,
             };
             let parent = usize::try_from(parent.as_u64()?).ok()?;
-            let name = name.as_str()?;
+            // Counted rows can borrow a spelling from an earlier literal.
+            // Never borrow its slot or parent, or follow a chain of aliases.
+            let name = if counted && !name.is_string() {
+                let first = usize::try_from(name.as_u64()?).ok()?;
+                if first >= i {
+                    return None;
+                }
+                tree.get(first)?.get(2)?.as_str()?
+            } else {
+                name.as_str()?
+            };
             if count == 0
                 || slot <= previous
                 || parent >= slot
@@ -597,6 +607,26 @@ mod tests {
         let mut mixed = target;
         mixed["bindings"]["stored"] = json!([]);
         assert!(LocalBindings::positions(&mixed).is_none());
+    }
+
+    #[test]
+    fn repeated_method_references_borrow_only_an_earlier_literal_spelling() {
+        let target = json!({"bindings":{
+            "sparse_tree":[[10,0,"A",1],[11,0,"B",1],[12,8,"run",1],[13,10,2,1],[14,11,2,2]],
+            "assigned":{}, "stored":{}, "imports":{}
+        }, "symbols":["A.run","B.run","run","A","B"]});
+        assert_eq!(
+            ReviewPacketContractsPlan::plan(&json!({"targets":[target]})),
+            Some(json!({"positions":[[13,null,null,10,11]]}))
+        );
+        for bad in [json!(3), json!(4), json!(5), json!(false), json!(-1)] {
+            let mut broken = target.clone();
+            broken["bindings"]["sparse_tree"][4][2] = bad;
+            assert!(LocalBindings::positions(&broken).is_none());
+        }
+        let mut forward = target;
+        forward["bindings"]["sparse_tree"][0][2] = json!(1);
+        assert!(LocalBindings::positions(&forward).is_none());
     }
 
     #[test]
