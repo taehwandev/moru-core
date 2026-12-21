@@ -95,13 +95,20 @@ fn ordered_diff(request: &Value, positions: &Value) -> Option<Value> {
         }
         blocks.push((i, j, 1));
     }
-    render_aligned(request, old, rows.len(), blocks)
+    render_aligned(request, old, rows.len(), blocks, None)
 }
 
-fn render_aligned(request: &Value, old: usize, new: usize, blocks: Blocks) -> Option<Value> {
+fn render_aligned(
+    request: &Value,
+    old: usize,
+    new: usize,
+    blocks: Blocks,
+    display: Option<Blocks>,
+) -> Option<Value> {
     let spans = request.get("definition_spans")?;
     let changes = block_gaps(blocks, old, new);
-    let mut reply = hunks(request, old, &changes, None)?;
+    let visible = display.map(|rows| block_gaps(rows, old, new));
+    let mut reply = hunks(request, old, visible.as_deref().unwrap_or(&changes), None)?;
     let (selected, outside) = select_definitions(spans, &changes)?;
     reply["definitions"] = json!(selected);
     reply["unindexed"] = json!(outside);
@@ -371,16 +378,17 @@ fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
         *counts.entry(line).or_insert(0usize) += 1;
     }
     let blocks = aligned_blocks(&old, &new, &counts, &previous)?;
-    // Autojunk removes popular rows as seeds. If any shared row is
-    // popular, require every remaining seed to be unique and each run
-    // to contain one. The seed can then extend across the full run.
+    // Autojunk removes popular rows as seeds. Unique remaining seeds
+    // extend to the entire aligned run. Repeated seeds could tie across
+    // runs, so leave those to the reference matcher.
     let threshold = new.len() / 100 + 1;
     if new.len() >= 200
         && counts
             .iter()
             .any(|(&line, &n)| n > threshold && previous.contains(line))
     {
-        for &(_, start, width) in &blocks {
+        let mut display = Vec::new();
+        for &(left, start, width) in &blocks {
             let mut anchored = false;
             for &line in &new[start..start + width] {
                 match counts[line] {
@@ -389,12 +397,18 @@ fn aligned_diff(request: &Value, rows: &Value) -> Option<Value> {
                     _ => return None,
                 }
             }
-            if !anchored {
-                return None;
+            // Without a seed, SequenceMatcher only extends an equal prefix.
+            // Subsequent runs start after at least one unmatched row on
+            // each side, so they cannot extend a preceding match.
+            if anchored || (left == 0 && start == 0) {
+                display.push((left, start, width));
             }
         }
+        if display.len() != blocks.len() {
+            return render_aligned(request, old.len(), new.len(), blocks, Some(display));
+        }
     }
-    render_aligned(request, old.len(), new.len(), blocks)
+    render_aligned(request, old.len(), new.len(), blocks, None)
 }
 
 fn shared_runs(lines: &[&str], shared: impl Fn(&str) -> bool) -> Vec<std::ops::Range<usize>> {
@@ -651,6 +665,25 @@ mod test {
                 "+last",
                 "+"
             ])
+        );
+    }
+
+    #[test]
+    fn popular_prefix_is_retained_but_later_unseeded_rows_only_match_definitions() {
+        let mut old = vec!["same"; 4101];
+        old[2100] = "old";
+        let mut new = old.clone();
+        new[2100] = "new";
+        let request = json!({
+            "before":"a/p", "after":"b/p", "aligned_lines":[old,new],
+            "definition_spans":[[1,2100],[2101,2101],[2102,4101]]
+        });
+        assert_eq!(
+            render(&request),
+            Some(json!({
+                "line_ops":["--- a/p","+++ b/p","@@ -2098,2004 +2098,2004 @@",[" ",3],["-",2001],["+",2001]],
+                "definitions":[1],"unindexed":false
+            }))
         );
     }
 

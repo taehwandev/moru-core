@@ -592,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn large_popular_runs_need_a_unique_display_anchor_and_keep_rows_on_decline() {
+    fn large_popular_runs_distinguish_display_anchors_and_keep_rows_on_decline() {
         let repeated = "    # same\n".repeat(4096);
         let review = |left: &str, right: &str| {
             let input = json!({"texts":[
@@ -610,11 +610,16 @@ mod tests {
             })
         );
         assert_eq!(accepted["lines"][0][4098], "# anchor");
-        for (a, b) in [
-            ("", ""),
-            ("# a\n# b", "# b\n# a"),
-            ("# a\n# a\n# b", "# a\n# a\n# b"),
-        ] {
+        let unseeded = review("", "");
+        assert_eq!(
+            unseeded["change"],
+            json!({
+                "line_ops":["--- a/p","+++ b/p","@@ -1,4098 +1,4098 @@",[" ",1],["-",4097],["+",4097]],
+                "definitions":[0],"unindexed":false
+            })
+        );
+        assert_eq!(unseeded["lines"][1][4097], "    # same");
+        for (a, b) in [("# a\n# b", "# b\n# a"), ("# a\n# a\n# b", "# a\n# a\n# b")] {
             let declined = review(a, b);
             assert!(declined.get("change").is_none());
             assert_eq!(declined["lines"][1][1], "    return 1");

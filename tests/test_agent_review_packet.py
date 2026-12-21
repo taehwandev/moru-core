@@ -303,6 +303,30 @@ class ReviewPacketTest(unittest.TestCase):
             if combined:
                 probe.assert_called_once()
 
+    def test_popular_only_body_is_visible_without_marking_unchanged_functions(self):
+        tail = [f"def f{i}(): return {i}" for i in range(20)] * 210
+        old, new = ["# before", *tail], ["# after", *tail]
+        args = ("p.py", "\n".join(old), "\n".join(new))
+        with patch.object(NativeProbe, "available", return_value=False), \
+                patch.object(NativeProbe, "request", return_value=None):
+            _, (expected, _, names, outside), _ = packet_module._packet_change(*args)
+        self.assertEqual((len(expected), names, outside), (3 + len(old) + len(new), [], True))
+        valid = {"line_ops": [*expected[:3], ["-", len(old)], ["+", len(new)]],
+                 "definitions": [], "unindexed": True}
+        for change in (valid, {**valid, "unindexed": 1}, None):
+            def request(_, action, payload):
+                if action == "normalize-lines":
+                    return {"lines": [old, new], "change": change}
+                return None
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=request) as probe):
+                _, (diff, _, selected, gap), combined = packet_module._packet_change(*args)
+            self.assertEqual((diff, selected, gap), (expected, [], True))
+            self.assertEqual(combined, change is valid)
+            if combined:
+                probe.assert_called_once()
+
     def test_ambiguous_old_lines_bypass_ordered_plan(self):
         old = ["same", "same", *map(str, range(4100))]
         new = old[1:]
