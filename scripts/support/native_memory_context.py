@@ -18,6 +18,8 @@ _OPTIONAL = ("applies_when", "not_when")
 
 
 def _shared_widths(widths):
+    if len(widths) < 2:
+        return widths
     # Share only identical JSON costs, including optional field presence,
     # clipping and workspace evidence. Slots always follow original positions.
     slots, entries, seen = [], [], {}
@@ -27,10 +29,19 @@ def _shared_widths(widths):
             seen[key] = len(entries)
             entries.append(entry)
         slots.append(seen[key])
-    shared = {"entries": entries, "slots": slots}
-    if len(entries) < len(widths) and len(json.dumps(shared)) < len(json.dumps(widths)):
-        return shared
-    return widths
+    # Independently varying strings can make every complete row unique.
+    # One scalar broadcasts a constant column, null preserves an absent field.
+    columns = {}
+    for name in (*_REQUIRED, *_OPTIONAL, "prefix", "sourced"):
+        values = ([entry.get(name) for entry in widths] if name in ("prefix", "sourced")
+                  else [entry["fields"].get(name) for entry in widths])
+        columns[name] = values[0] if values.count(values[0]) == len(values) else values
+    compact = {"columns": columns}
+    if len(entries) < len(widths):
+        shared = {"entries": entries, "slots": slots}
+        if len(json.dumps(shared)) < len(json.dumps(compact)):
+            return shared
+    return compact
 
 
 def _context_packet(scope, today, records, context, limits, sourced):

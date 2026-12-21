@@ -151,22 +151,41 @@ impl MemoryContext {
     // scalars even when ranking uses short ids or shares lexical inputs.
     fn costs(entry: &Value, previous: usize) -> Option<(usize, usize, bool)> {
         let fields = entry.get("fields")?.as_object()?;
-        let sourced = entry.get("sourced")?.as_bool()?;
+        let prefix = entry.get("prefix");
+        if entry.as_object()?.len() != 2 + usize::from(prefix.is_some())
+            || fields
+                .keys()
+                .any(|key| !REQUIRED.contains(&key.as_str()) && !OPTIONAL.contains(&key.as_str()))
+        {
+            return None;
+        }
+        Self::field_costs(
+            |key| fields.get(key),
+            prefix,
+            entry.get("sourced")?.as_bool()?,
+            previous,
+        )
+    }
+
+    fn field_costs<'a>(
+        field: impl Fn(&str) -> Option<&'a Value>,
+        prefix: Option<&Value>,
+        sourced: bool,
+        previous: usize,
+    ) -> Option<(usize, usize, bool)> {
         let width = |value: &Value| usize::try_from(value.as_u64()?).ok().filter(|&n| n >= 2);
-        let mut count = 0;
         let mut size: usize = 0;
         for key in REQUIRED.into_iter().chain(OPTIONAL) {
-            if let Some(value) = fields.get(key) {
+            if let Some(value) = field(key) {
                 size = size
                     .checked_add(key.len() + 6)?
                     .checked_add(width(value)?)?;
-                count += 1;
             } else if REQUIRED.contains(&key) {
                 return None;
             }
         }
-        let body = width(fields.get("body")?)?;
-        let prior = match entry.get("prefix") {
+        let body = width(field("body")?)?;
+        let prior = match prefix {
             Some(prefix) => {
                 let clipped = width(prefix)?.checked_add(1)?; // final ellipsis
                 if clipped >= body || clipped < previous + 2 || clipped > 6 * (previous - 1) + 3 {
@@ -177,12 +196,45 @@ impl MemoryContext {
             None if body <= 6 * previous + 2 => body,
             None => return None,
         };
-        if entry.as_object()?.len() != 2 + usize::from(entry.get("prefix").is_some())
-            || fields.len() != count
-        {
+        Some((size, "previously".len() + 6 + prior, sourced))
+    }
+
+    fn column_costs(
+        columns: &Value,
+        count: usize,
+        previous: usize,
+    ) -> Option<Vec<(usize, usize, bool)>> {
+        let fields = columns.as_object()?;
+        if count == 0 || fields.len() != REQUIRED.len() + OPTIONAL.len() + 2 {
             return None;
         }
-        Some((size, "previously".len() + 6 + prior, sourced))
+        for key in REQUIRED
+            .into_iter()
+            .chain(OPTIONAL)
+            .chain(["prefix", "sourced"])
+        {
+            if fields
+                .get(key)?
+                .as_array()
+                .is_some_and(|v| v.len() != count)
+            {
+                return None;
+            }
+        }
+        (0..count)
+            .map(|index| {
+                let cell = |key: &str| {
+                    let value = fields.get(key)?;
+                    let value = if value.is_array() {
+                        value.get(index)?
+                    } else {
+                        value
+                    };
+                    (!value.is_null()).then_some(value)
+                };
+                Self::field_costs(cell, cell("prefix"), cell("sourced")?.as_bool()?, previous)
+            })
+            .collect()
     }
 
     fn row_costs(
@@ -191,6 +243,9 @@ impl MemoryContext {
         previous: usize,
     ) -> Option<Vec<(usize, usize, bool)>> {
         let (entries, slots) = match widths {
+            Value::Object(table) if table.len() == 1 => {
+                return Self::column_costs(table.get("columns")?, count, previous);
+            }
             Value::Array(rows) if rows.len() == count => (rows, None),
             Value::Object(table) if table.len() == 2 => {
                 let entries = table.get("entries")?.as_array()?;

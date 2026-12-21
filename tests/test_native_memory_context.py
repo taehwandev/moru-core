@@ -25,6 +25,38 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_distinct_width_columns_keep_lazy_sources_and_exact_clipped_parent_costs(self):
+        rows = [row(f"{i:016x}", body="retry", scope="other",
+                    source="s" * (i % 120 + 1), not_when="한" * (i // 120))
+                for i in range(12000)]
+        rows[0].update(status="retired", body='한"\n😀tail')
+        rows[1].update(scope="task", replaces=rows[0]["id"], applies_when="")
+        rows[2].update(scope="task")
+        rows[-1].update(source_files=[{"path":"skip","blob":"a"*40}])
+        with patch.object(source, "MAX_PREVIOUS_CHARS", 4), patch.object(NativeProbe, "available", return_value=True), \
+             patch.object(source, "_source_blob", side_effect=AssertionError("unselected source")):
+            expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=rows[1:3])
+            self.assertEqual('한"\n…', json.loads(expected[1][2:])["previously"])
+            for query in ("", "retry"):
+                with patch.object(NativeProbe, "request", return_value={"candidates":[1,2],"parent_indices":[0]}) as probe:
+                    with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                        self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request=query))
+                    probe.assert_called_once()
+                    packet = probe.call_args.args[2]
+                    self.assertLess(len(json.dumps(packet)), 1024*1024)
+                    columns = packet["widths"]["columns"]
+                    self.assertEqual(18, columns["id"])
+                    self.assertEqual(12, columns["review_on"])
+                    self.assertEqual([7,5], columns["prefix"][:2])
+                    self.assertEqual([None,2,None], columns["applies_when"][:3])
+                    self.assertEqual([False,True], columns["sourced"][-2:])
+                    for key in ("source","not_when","body"):
+                        self.assertEqual([len(json.dumps(r[key], ensure_ascii=False)) for r in rows], columns[key])
+                    probe.return_value = {"candidates":[1,2],"parent_indices":[2]}
+                    with patch.object(source, "_recall_reference", wraps=source._recall_reference) as fallback:
+                        self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request=query))
+                        fallback.assert_called_once()
+
     def test_shared_widths_fit_large_context_without_losing_original_costs(self):
         rows = [row("id-"+str(i).zfill(6)+"z"*100, body="retry", not_when='한"')
                 for i in range(8000)]
