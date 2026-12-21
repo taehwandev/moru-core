@@ -1,4 +1,4 @@
-//! owner: Figma validation layout input; allowed imports: bound probe and ordered JSON;
+//! owner: Figma validation layout and worklist input; allowed imports: bound probe and ordered JSON;
 //! forbidden imports: file reads, providers; callers/tests: schema and loaded CLI;
 //! verification: ordered diagnostics and coverage parity, malformed mask refusal.
 use super::FigmaProcess;
@@ -32,10 +32,10 @@ fn restore(text: &str) -> Option<Value> {
         return None;
     }
     let input = PythonJson::parse(text)?;
-    let [Value::Object(rest), Value::Array(rows)] = input.as_array()?.as_slice() else {
+    let [Value::Object(rest), Value::Array(rows), extra @ ..] = input.as_array()?.as_slice() else {
         return None;
     };
-    if rest.contains_key("layoutNodes") || rows.is_empty() || rows.len() > 32000 {
+    if rest.contains_key("layoutNodes") || rows.len() > 32000 {
         return None;
     }
     let mut remaining = 32000 - rows.len();
@@ -65,7 +65,68 @@ fn restore(text: &str) -> Option<Value> {
     }
     let mut summary = rest.clone();
     summary.insert("layoutNodes".into(), Value::Array(nodes));
+    match extra {
+        [] if !rows.is_empty() => (),
+        [Value::Object(sections)] if !sections.is_empty() => {
+            for (key, column) in sections.iter() {
+                if summary.contains_key(key) {
+                    return None;
+                }
+                summary.insert(key.clone(), worklist(key, column, &mut remaining)?);
+            }
+        }
+        _ => return None,
+    }
     Some(Value::Object(summary))
+}
+
+fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
+    if matches!(key, "textRuns" | "effects") {
+        // These lists contribute only their length. Charge against the same
+        // budget as layout cells before allocating any placeholders.
+        let Value::Number(Number::Integer(size)) = column else {
+            return None;
+        };
+        let size = size.parse::<usize>().ok()?;
+        *remaining = remaining.checked_sub(size)?;
+        return Some(Value::Array(vec![Value::Null; size]));
+    }
+    if !matches!(
+        key,
+        "flowEdges" | "flowInteractions" | "textStyles" | "componentBlueprints"
+    ) {
+        return None;
+    }
+    let cells = column.as_array()?;
+    *remaining = remaining.checked_sub(cells.len())?;
+    let mut items = Vec::with_capacity(cells.len());
+    for cell in cells {
+        if matches!(cell, Value::Null) {
+            items.push(Value::Null);
+            continue;
+        }
+        let mut row = Object::new();
+        match key {
+            "flowEdges" | "flowInteractions" => row.insert("fromNodeId".into(), cell.clone()),
+            "textStyles" => {
+                let [size] = cell.as_array()?.as_slice() else {
+                    return None;
+                };
+                row.insert("fontSize".into(), size.clone());
+            }
+            _ => {
+                let [id, Value::Bool(list)] = cell.as_array()?.as_slice() else {
+                    return None;
+                };
+                row.insert("componentId".into(), id.clone());
+                if *list {
+                    row.insert("structure".into(), Value::Array(Vec::new()));
+                }
+            }
+        }
+        items.push(Value::Object(row));
+    }
+    Some(Value::Array(items))
 }
 
 #[cfg(test)]
@@ -116,6 +177,51 @@ mod tests {
             FigmaProcess::validation_report(&actual),
             FigmaProcess::validation_report(&expected)
         );
+    }
+
+    #[test]
+    fn compact_sections_preserve_exclusion_errors_and_coverage_lengths() {
+        let rest = json!({"schemaVersion":4,"implementationInventory":{
+            "renderedNodeIds":[],"excludedNodes":[{"id":"h","reasons":["hidden"]}]}});
+        let mut original = rest.clone();
+        original["layoutNodes"] = json!([]);
+        original["flowInteractions"] = json!([false,{"fromNodeId":{}},{"fromNodeId":"h"}]);
+        original["flowEdges"] = json!([{"fromNodeId":"h"}]);
+        original["componentBlueprints"] = json!([null,{"componentId":"c","structure":[{}]},{}]);
+        original["textStyles"] = json!([true,{},{"fontSize":false},{"fontSize":-1.5}]);
+        original["textRuns"] = json!([{}, null]);
+        original["effects"] = json!([{}]);
+        let packet = json!([rest,[],{
+            "flowInteractions":[null,[],"h"],"flowEdges":["h"],
+            "componentBlueprints":[null,["c",true],[null,false]],
+            "textStyles":[null,[null],[false],[-1.5]],"textRuns":2,"effects":1
+        }]);
+        let expected = PythonJson::parse(&original.to_string()).unwrap();
+        let actual = restore(&packet.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn sections_cannot_override_fields_or_exceed_the_shared_budget() {
+        for bad in [
+            json!({}),
+            json!({"unknown":[]}),
+            json!({"textStyles":[[]]}),
+            json!({"componentBlueprints":[["c",0]]}),
+            json!({"textRuns":true}),
+            json!({"textRuns":31999,"effects":1}),
+            json!({"effects":-1}),
+        ] {
+            assert!(restore(&json!([{}, [[0]], bad]).to_string()).is_none());
+        }
+        assert!(restore(r#"[{"textRuns":[]},[],{"textRuns":1}]"#).is_none());
     }
 
     #[test]

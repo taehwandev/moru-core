@@ -81,7 +81,7 @@ def _validation_payload(summary):
     if type(summary) is not dict or len(summary) > 32000:
         return None
     nodes = summary.get("layoutNodes")
-    if type(nodes) is not list or not nodes or len(nodes) > 32000:
+    if type(nodes) is not list or len(nodes) > 32000:
         return None
     # Same bit order as figma_validation_rows.rs. Keep null distinct from
     # missing (notably type), and keep malformed row positions for diagnostics.
@@ -107,8 +107,42 @@ def _validation_payload(summary):
         rows.append(row)
     rest = dict(summary)
     del rest["layoutNodes"]
-    text = _summary_text([rest, rows])
+    text = _summary_text([rest, rows]) if rows else None
+    if text is None:
+        text = _validation_sections(rest, rows, remaining)
     return {"layout_text": text} if text is not None else None
+
+
+def _validation_sections(rest, rows, remaining):
+    """Retain each observation consumed by schema validation and coverage."""
+    sections = {}
+    for key in ("textRuns", "effects", "flowEdges", "flowInteractions", "textStyles", "componentBlueprints"):
+        items = rest.get(key)
+        if type(items) is not list or not items:
+            continue
+        remaining -= len(items)
+        if remaining < 0:
+            return None
+        del rest[key]
+        if key in ("textRuns", "effects"):
+            sections[key] = len(items)
+            continue
+        column = []
+        for item in items:
+            if type(item) is not dict:
+                if isinstance(item, dict):
+                    return None
+                column.append(None)
+            elif key == "componentBlueprints":
+                column.append([item.get("componentId"), isinstance(item.get("structure"), list)])
+            elif key == "textStyles":
+                # A null row is malformed. A missing or null font size is valid.
+                column.append([item.get("fontSize")])
+            else:
+                source = item.get("fromNodeId")
+                column.append([] if isinstance(source, (dict, list)) else source)
+        sections[key] = column
+    return _summary_text([rest, rows, sections]) if sections else None
 
 
 def _blocked_text(value):
