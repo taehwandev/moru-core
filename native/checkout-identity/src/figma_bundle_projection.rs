@@ -6,6 +6,9 @@ use super::super::{color_candidates, effect_candidates, gradient_candidates, tar
 use crate::python_json::{Number, Object, PythonJson as Py, Value};
 use std::collections::HashSet;
 
+#[path = "figma_coverage_rows.rs"]
+mod coverage_rows;
+
 pub(super) fn compute(text: &str) -> Option<String> {
     let input = Py::parse(text)?;
     let [kind, data] = input.as_array()?.as_slice() else {
@@ -18,20 +21,6 @@ pub(super) fn compute(text: &str) -> Option<String> {
         "gradients" => gradient_candidates::summarize(data.as_array()?)?,
         "effects" => effect_candidates::summarize(data.as_array()?)?,
         "named-style-groups" => super::named_style_groups(data)?,
-        "coverage-batch" => {
-            let sections = data.as_object()?;
-            if sections.is_empty() || sections.iter().count() > 5 {
-                return None;
-            }
-            let mut results = Vec::new();
-            for (key, payload) in sections.iter() {
-                let result = coverage_section(key, payload)
-                    .map(Value::Array)
-                    .unwrap_or(Value::Null);
-                results.push(Value::Array(vec![string(key), result]));
-            }
-            results
-        }
         "validation-report" => validation_report(data)?,
         "summary-index" => summary_index(data)?,
         "unique-nodes" => node_indices(data, false)?,
@@ -60,98 +49,9 @@ pub(super) fn compute(text: &str) -> Option<String> {
         "component-labels" => component_labels(data)?,
         "blueprint-asset-keys" => asset_keys(data)?,
         "referenced-style-order" => referenced_styles(data)?,
-        key => coverage_section(key, data)?,
+        key => coverage_rows::project(key, data)?,
     };
     Py::render(&Value::Array(rows), false, false)
-}
-
-fn coverage_section(kind: &str, data: &Value) -> Option<Vec<Value>> {
-    Some(match kind {
-        "component-coverage" => {
-            let mut instances = Some(0i128);
-            let mut variants = 0usize;
-            for item in data.as_array()? {
-                let row = item.as_object()?;
-                match row.get("usageCount") {
-                    Some(Value::Number(Number::Integer(n))) => {
-                        instances =
-                            instances.and_then(|sum| sum.checked_add(n.parse::<i128>().ok()?));
-                    }
-                    Some(Value::Number(_)) => instances = None,
-                    _ => {}
-                }
-                variants += usize::from(row.get("variantProperties").is_some_and(Py::truthy));
-            }
-            // Replay mixed floats and overflowing integers with the bound Python sum profile.
-            let total = match instances {
-                Some(n) => Value::Number(Number::Integer(n.to_string())),
-                None => crate::python_sum::PythonSum::sum(
-                    data.as_array()?.iter().map(|item| &item["usageCount"]),
-                )?,
-            };
-            match &total {
-                Value::Number(Number::Integer(n)) if !n.starts_with('-') => {}
-                Value::Number(Number::Float(n)) if n.is_finite() && *n >= 0.0 => {}
-                _ => return None,
-            }
-            vec![total, index(variants)]
-        }
-        "implementation-coverage" => {
-            let [ids, excluded] = data.as_array()?.as_slice() else {
-                return None;
-            };
-            let rendered: HashSet<_> = ids.as_array()?.iter().filter_map(Value::as_str).collect();
-            let omitted = excluded
-                .as_array()?
-                .iter()
-                .filter(|row| row.as_object().is_some())
-                .count();
-            vec![index(rendered.len()), index(omitted)]
-        }
-        "layout-coverage" => {
-            let [nodes, warnings] = data.as_array()?.as_slice() else {
-                return None;
-            };
-            let mut counts = [0usize; 8];
-            let fields = [
-                "opacity",
-                "strokeWeight",
-                "rotation",
-                "absoluteRenderBounds",
-                "constraints",
-            ];
-            for node in nodes.as_array()? {
-                let row = node.as_object()?;
-                counts[0] += usize::from(row.get("renderedPaints").is_some_and(Py::truthy));
-                for (i, field) in fields.iter().enumerate() {
-                    if !matches!(row.get(*field), None | Some(Value::Null)) {
-                        counts[i + 1] += 1;
-                    }
-                }
-            }
-            for warning in warnings.as_array()? {
-                let text = warning.as_str()?;
-                counts[6] += usize::from(text.contains("not renderable standalone"));
-                counts[7] += usize::from(text.contains("Variables") || text.contains("variables"));
-            }
-            counts.into_iter().map(index).collect()
-        }
-        "icon-coverage" => {
-            let rows = data.as_array()?;
-            let mut unclear = 0;
-            let mut named = 0;
-            for row in rows {
-                let icon = row.as_object()?;
-                if icon.get("nameUnclear").is_some_and(Py::truthy) {
-                    unclear += 1;
-                    named += usize::from(icon.get("nearestComponentName").is_some_and(Py::truthy));
-                }
-            }
-            vec![index(rows.len()), index(unclear), index(named)]
-        }
-        "asset-coverage" => asset_coverage(data)?,
-        _ => return None,
-    })
 }
 
 fn string(value: &str) -> Value {
@@ -491,37 +391,6 @@ fn validation_report(data: &Value) -> Option<Vec<Value>> {
     variables.get("metadataAvailable")?;
     let report = crate::figma_validation_report::FigmaReport::render(coverage, &problems)?;
     Some(vec![Value::String(report)])
-}
-
-fn asset_coverage(data: &Value) -> Option<Vec<Value>> {
-    let mut seen = HashSet::new();
-    let mut counts = [0usize; 6];
-    for row in data.as_array()? {
-        let Some(asset) = row.as_object() else {
-            continue;
-        };
-        let Some(id) = asset.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        if id.is_empty() || !seen.insert(id) {
-            continue;
-        }
-        let has = |key| asset.get(key).is_some_and(Py::truthy);
-        let path = has("assetPath");
-        let image = has("imageRefs");
-        let flags = [
-            true,
-            path,
-            image,
-            image && path,
-            has("renderFallbackIds"),
-            has("nearestComponentName"),
-        ];
-        for (count, flag) in counts.iter_mut().zip(flags) {
-            *count += usize::from(flag);
-        }
-    }
-    Some(counts.into_iter().map(index).collect())
 }
 
 #[test]

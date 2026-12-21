@@ -153,6 +153,59 @@ def _blocked_text(value):
     return _summary_text({"blockedNodes": projected}) if changed else None
 
 
+def _coverage_text(value):
+    """Only the fields observed by coverage, in figma_coverage_rows.rs order."""
+    if type(value) is not list or len(value) != 2 or type(value[0]) is not str:
+        return None
+    kind, payload = value
+    sections = payload if kind == "coverage-batch" else {kind: payload}
+    if type(sections) is not dict or not 1 <= len(sections) <= 5:
+        return None
+    columns = {
+        "asset-coverage": ("id", "assetPath", "imageRefs", "renderFallbackIds", "nearestComponentName"),
+        "icon-coverage": ("nameUnclear", "nearestComponentName"),
+        "component-coverage": ("usageCount", "variantProperties"),
+        "layout-coverage": ("renderedPaints", "opacity", "strokeWeight", "rotation",
+                            "absoluteRenderBounds", "constraints"),
+    }
+    compact = {}
+    remaining = 32000
+    for key, data in sections.items():
+        if type(data) is not list:
+            return None
+        if key in ("implementation-coverage", "layout-coverage"):
+            if len(data) != 2 or any(type(part) is not list for part in data):
+                return None
+            data, extra = data
+            remaining -= len(extra)
+        remaining -= len(data)
+        if remaining < 0:
+            return None
+        if key == "implementation-coverage":
+            compact[key] = [data, [{} if isinstance(row, dict) else None for row in extra]]
+            continue
+        if key not in columns:
+            return None
+        rows = []
+        for item in data:
+            if type(item) is not dict:
+                if key != "asset-coverage" or isinstance(item, dict):
+                    return None
+                continue
+            remaining -= len(columns[key])
+            if remaining < 0:
+                return None
+            row = []
+            for field in columns[key]:
+                cell = item.get(field)
+                # Containers contribute only emptiness or nullability. Keep IDs
+                # and numbers intact and leave deduplication and sums to Rust.
+                row.append([None] if type(cell) in (dict, list) and cell else cell)
+            rows.append(row)
+        compact[key] = [rows, extra] if key == "layout-coverage" else rows
+    return _summary_text(["coverage-rows", compact])
+
+
 def request(operation, value, source_file):
     if os.environ.get("MORU_LAUNCHER_BACKEND") == "python":
         return None
@@ -190,6 +243,8 @@ def request(operation, value, source_file):
                      "figma-flow-tree", "figma-flow-edges", "figma-bundle-projection",
                      "figma-asset-signature", "figma-retry-delay", "figma-render-node-id"):
         text = _summary_text(value)
+        if text is None and operation == "figma-bundle-projection":
+            text = _coverage_text(value)
         if text is None and (operation == "figma-text-runs" or (
                 operation == "figma-text-styles" and type(value) is dict)):
             text = _blocked_text(value)
