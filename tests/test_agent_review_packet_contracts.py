@@ -390,6 +390,36 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(pairs, [('X', ''), ('api', 'call'), ('api', '')])
             self.assertEqual(row['scopes'][0]['loads'], [0, 1] * 15000 + [2] * 15000)
 
+    def test_nested_scopes_share_loads_without_sharing_shadowed_names(self):
+        import agent_review_packet_contracts as contracts
+        from agent_review_packet_context import ReviewContext
+
+        text = ('X=1\nY=2\ndef outer(X):\n def middle():\n  def inner(): return ['
+                + 'X,Y,' * 59000 + ']\n')
+        self.assertLess(len(text.encode()), 256 * 1024)
+        names, _ = ReviewContext.changed_defs(ReviewContext.index(text), [], text.splitlines())
+        self.assertEqual(names, ['outer', 'outer.middle', 'outer.middle.inner'])
+        args = self.root, 'app.py', text, names, None
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect(*args)
+        self.assertEqual([row['symbol'] for row in expected[0]], ['Y', 'X'])
+        plan = {'actions': [dict(kind='local', path='app.py', symbol=n) for n in ('Y', 'X')],
+                'omissions': []}
+        for response in (plan, {'actions': [None], 'omissions': []}):
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', return_value=response) as probe,
+                  patch.object(contracts, '_local_references', wraps=contracts._local_references) as fallback):
+                self.assertEqual(contracts.ReviewContracts.collect(*args), expected)
+            probe.assert_called_once()
+            self.assertEqual(fallback.call_count, int(response is not plan))
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), contracts._PROBE_BYTES)
+            self.assertEqual([s['sequence'] for s in payload['scopes']], [0, 0, 0])
+            self.assertEqual([list(seq) for seq in payload['scope_sequences']], [[0, 1] * 59000])
+            words = payload['scope_words']
+            self.assertEqual([[words[i] for i in s['bindings']] for s in payload['scopes']],
+                             [['middle', 'X', 'inner'], ['inner'], []])
+
     def test_partition_keeps_independent_plans_in_order_and_rolls_back_on_late_failure(self):
         import agent_review_packet_contracts as contracts
 

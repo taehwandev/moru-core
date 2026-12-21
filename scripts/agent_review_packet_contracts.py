@@ -232,6 +232,18 @@ def _pair_request(size, request):
               for scope in request['scopes']]
     indexed = dict(request, scope_pairs=list(pairs), scopes=scopes)
     cost = len(json.dumps(indexed))
+    if cost > _PROBE_BYTES and len(scopes) > 1:
+        # Nested definitions can walk the same loads with different bindings.
+        # Share just the ordered syntax, leaving first visible use to Rust.
+        sequences = {}
+        shared = [dict(bindings=scope['bindings'],
+                       sequence=sequences.setdefault(tuple(scope['loads']), len(sequences)))
+                  for scope in scopes]
+        if len(sequences) < len(scopes):
+            compact = dict(indexed, scopes=shared, scope_sequences=list(sequences))
+            compact_cost = len(json.dumps(compact))
+            if compact_cost < cost:
+                cost, indexed = compact_cost, compact
     return (cost, indexed) if cost < size else (size, request)
 
 

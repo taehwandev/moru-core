@@ -401,6 +401,7 @@ impl ReviewPacketContractsPlan {
             Some(_) => return None,
             None => None,
         };
+        let sequences = payload.get("scope_sequences");
         let scopes = match (payload.get("scopes"), payload.get("references")) {
             (Some(scopes), None) => scopes
                 .as_array()?
@@ -412,15 +413,28 @@ impl ReviewPacketContractsPlan {
                         .iter()
                         .map(|value| Self::word(value, words.as_deref()))
                         .collect::<Option<HashSet<_>>>()?;
-                    Some((bindings, scope.get("loads")?.as_array()?))
+                    let loads = match (sequences, scope.get("loads"), scope.get("sequence")) {
+                        (None, Some(rows), None) => rows,
+                        (Some(_), None, Some(index)) => index,
+                        _ => return None,
+                    };
+                    Some((bindings, loads))
                 })
                 .collect::<Option<Vec<_>>>()?,
             // Legacy clients already removed shadowed loads.
-            (None, Some(rows)) => vec![(HashSet::new(), rows.as_array()?)],
+            (None, Some(rows)) if sequences.is_none() => vec![(HashSet::new(), rows)],
             _ => return None,
         };
+        if let Some(table) = sequences {
+            return Self::sequence_references(
+                table.as_array()?,
+                pairs.as_deref()?,
+                scopes,
+                excluded,
+            );
+        }
         for (i, (bindings, loads)) in scopes.into_iter().enumerate() {
-            for row in loads {
+            for row in loads.as_array()? {
                 let pair = match &pairs {
                     Some(table) => *table.get(usize::try_from(row.as_u64()?).ok()?)?,
                     None => decode(row)?,
@@ -432,6 +446,46 @@ impl ReviewPacketContractsPlan {
             }
         }
         Some(references)
+    }
+
+    fn sequence_references<'a>(
+        sequences: &[Value],
+        pairs: &[(&'a str, &'a str)],
+        scopes: Vec<(HashSet<&'a str>, &Value)>,
+        excluded: &HashSet<usize>,
+    ) -> Option<Vec<(&'a str, &'a str)>> {
+        let mut ordered = vec![Vec::new(); scopes.len()];
+        let mut users: Vec<Vec<_>> = (0..sequences.len()).map(|_| Vec::new()).collect();
+        for (i, (bindings, index)) in scopes.into_iter().enumerate() {
+            let group = users.get_mut(usize::try_from(index.as_u64()?).ok()?)?;
+            if !excluded.contains(&i) {
+                group.push((i, bindings));
+            }
+        }
+        // Scan each sequence once. All attributes of a name first become
+        // visible in the same scope, even when earlier owners shadow it.
+        for (sequence, group) in sequences.iter().zip(users) {
+            let mut first = HashMap::new();
+            for index in sequence.as_array()? {
+                let pair = *pairs.get(usize::try_from(index.as_u64()?).ok()?)?;
+                let owner = first.entry(pair.0).or_insert_with(|| {
+                    group
+                        .iter()
+                        .find_map(|(i, bindings)| (!bindings.contains(pair.0)).then_some(*i))
+                });
+                if let Some(i) = *owner {
+                    ordered[i].push(pair);
+                }
+            }
+        }
+        let mut seen = HashSet::new();
+        Some(
+            ordered
+                .into_iter()
+                .flatten()
+                .filter(|pair| seen.insert(*pair))
+                .collect(),
+        )
     }
 
     fn word<'a>(value: &'a Value, words: Option<&[&'a str]>) -> Option<&'a str> {
@@ -789,6 +843,38 @@ mod tests {
             .unwrap()
             .push(json!([0, 4]));
         assert!(ReviewPacketContractsPlan::references(&request, &HashSet::new()).is_none());
+    }
+
+    #[test]
+    fn shared_walks_follow_scope_order_and_validate_excluded_sequences() {
+        let request = json!({
+            "scope_pairs":[["api","get"],["B",""],["api","put"],["C",""]],
+            "scope_sequences":[[0,1,2,0],[3,2]],
+            "scopes":[
+                {"bindings":["api"],"sequence":0},{"bindings":[],"sequence":1},
+                {"bindings":[],"sequence":0}
+            ]
+        });
+        assert_eq!(
+            ReviewPacketContractsPlan::references(&request, &HashSet::new()).unwrap(),
+            vec![("B", ""), ("C", ""), ("api", "put"), ("api", "get")]
+        );
+        let excluded = HashSet::from([1]);
+        assert_eq!(
+            ReviewPacketContractsPlan::references(&request, &excluded).unwrap(),
+            vec![("B", ""), ("api", "get"), ("api", "put")]
+        );
+        for bad in [json!(4), json!(false), json!(-1), json!([0])] {
+            let mut broken = request.clone();
+            broken["scope_sequences"][1][0] = bad.clone();
+            assert!(ReviewPacketContractsPlan::references(&broken, &excluded).is_none());
+            let mut broken = request.clone();
+            broken["scopes"][1]["sequence"] = bad;
+            assert!(ReviewPacketContractsPlan::references(&broken, &excluded).is_none());
+        }
+        let mut mixed = request;
+        mixed["scopes"][1]["loads"] = json!([]);
+        assert!(ReviewPacketContractsPlan::references(&mixed, &excluded).is_none());
     }
 
     #[test]
