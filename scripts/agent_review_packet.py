@@ -443,7 +443,7 @@ class ReviewPacket:
             packet["re_review"] = re_review
 
         try:
-            result = _Assembly.build_native(packet, groups, fixed, render_output=render_output)
+            result = _Assembly.build_native(packet, groups, fixed, render_output=render_output, added_rows=added_rows)
             if result is None:
                 groups = _fallback_groups(diffs, finding_items, sources, contracts, added_rows)
                 pending = _Assembly.prioritize(groups, fixed)
@@ -481,9 +481,7 @@ def _fallback_groups(diffs, findings, sources, contracts, added_rows):
         if role == "context" and key in seen:
             continue
         seen.add(key)
-        if "lines" not in section:
-            rows = added_rows[key[0]]
-            section = dict(section, lines=rows[section["start_line"] - 1:section["end_line"]])
+        section = _Assembly.materialize(section, added_rows)
         target = {"changed": "changed", "helper": "helpers", "context": "contexts"}[role]
         kind = "context" if role == "context" else "definition"
         groups[target].append((kind + "s", section, _omit(kind, key[0], _TOO_BIG, key[1])))

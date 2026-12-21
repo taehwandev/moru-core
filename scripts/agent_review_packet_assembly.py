@@ -8,41 +8,67 @@ import json
 from support.native_probe_transport import NativeProbe
 
 
-def _assembly_request(packet, groups, fixed, render_output):
-    request = {"packet": packet, "groups": groups, "fixed": fixed, "render_output": render_output}
-    if not NativeProbe.available():
-        return request
+def _fits_transport(request):
     # Stop sizing once the ordinary ASCII JSON exceeds the transport budget.
     size = 0
     for part in json.JSONEncoder().iterencode(request):
         size += len(part)
         if size > 1024 * 1024:
-            break
-    else:
+            return False
+    return True
+
+
+def _assembly_request(packet, groups, fixed, render_output, added_rows):
+    request = {"packet": packet, "groups": groups, "fixed": fixed, "render_output": render_output}
+    if not NativeProbe.available() or _fits_transport(request):
         return request
 
     # Index only lines already admitted for this packet. An old assembler
     # requires groups or pending and cannot mistake references for source text.
     pool = {}
 
-    def pack(section):
+    def pack(section, bounded):
         if "lines" not in section:
             return section
-        return dict(section, lines=[pool.setdefault(line, len(pool)) for line in section["lines"]])
+        lines = section["lines"]
+        if bounded:
+            # Quotes and separators alone contribute at least three bytes per line.
+            width = sum(len(line.encode("utf-8")) for line in lines)
+            if width + 3 * len(lines) > packet["max_bytes"]:
+                return dict(section, lines={"count": len(lines), "utf8": width})
+        return dict(section, lines=[pool.setdefault(line, len(pool)) for line in lines])
 
-    request["packed_groups"] = {
-        key: rows if key == "findings" else [pack(row) for row in rows]
-        for key, rows in request.pop("groups").items()
-    }
-    request["line_pool"] = list(pool)
+    request.pop("groups")
+    for key in ("packed_groups", "bounded_groups"):
+        pool.clear()
+        result = {}
+        bounded = key == "bounded_groups"
+        for name, rows in groups.items():
+            if bounded and name == "source_spans":
+                # A huge insertion may disappear, but its small definitions must survive.
+                rows = (ReviewAssembly.materialize(row, added_rows) for row in rows)
+                name = "source_excerpts"
+            result[name] = rows if name == "findings" else [pack(row, bounded) for row in rows]
+        request[key] = result
+        request["line_pool"] = list(pool)
+        if bounded or _fits_transport(request):
+            break
+        del request[key], request["line_pool"]
     return request
 
 
 class ReviewAssembly:
     @staticmethod
-    def build_native(packet, groups, fixed, *, render_output):
+    def materialize(section, added_rows):
+        if "lines" in section:
+            return section
+        rows = added_rows[section["path"]]
+        return dict(section, lines=rows[section["start_line"] - 1:section["end_line"]])
+
+    @staticmethod
+    def build_native(packet, groups, fixed, *, render_output, added_rows):
         result = NativeProbe.request("--review-packet-probe", "assemble",
-                                     _assembly_request(packet, groups, fixed, render_output))
+                                     _assembly_request(packet, groups, fixed, render_output, added_rows))
         if result is None:
             return None
         if set(result) == {"error"} and type(result["error"]) is str:

@@ -130,6 +130,43 @@ class AssemblyTests(unittest.TestCase):
             self.assertEqual(ReviewPacket.render(actual), ReviewPacket.render(expected))
             self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
 
+    def test_unique_large_sections_keep_tiny_added_definitions_and_omit_whole_bodies(self):
+        paths = ["left.py", "right.py", "app.py"]
+        for path in paths[:2]:
+            body = "".join(f"    # {path} {i} {'한😀' * 18}\n" for i in range(1600))
+            self.write(path, f"def huge():\n{body}    pass\ndef tiny():\n    return '+한'\n")
+            fixture.git(self.root, "add", path)
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=8000)
+        self.assertEqual([row["path"] for row in expected["diffs"]], ["app.py"])
+        self.assertEqual([row["path"] for row in expected["definitions"] if row["symbol"] == "tiny"], paths[:2])
+        for reply in ({"packet": expected}, None, {"packet": {"schema_version": 0}}):
+            calls = []
+
+            def respond(_, operation, payload):
+                if operation != "assemble":
+                    return None
+                calls.append(operation)
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                self.assertFalse({"groups", "packed_groups", "pending"} & payload.keys())
+                groups = payload["bounded_groups"]
+                self.assertEqual(groups["diffs"][0]["lines"]["count"], 1607)
+                rows = groups["source_excerpts"]
+                huge = next(s for s in rows if s["symbol"] == "huge")
+                self.assertGreater(huge["lines"]["utf8"], 200000)
+                tiny = next(s for s in rows if s["symbol"] == "tiny")
+                self.assertEqual([payload["line_pool"][i] for i in tiny["lines"]],
+                                 ["def tiny():", "    return '+한'"])
+                return reply
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(ReviewAssembly, "build", wraps=ReviewAssembly.build) as fallback):
+                actual = ReviewPacket.build(self.root, paths, max_bytes=8000)
+            self.assertEqual(calls, ["assemble"])
+            self.assertEqual(ReviewPacket.render(actual), ReviewPacket.render(expected))
+            self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
+
     def test_added_excerpts_share_diff_rows_and_recover_on_old_or_malformed_assembly(self):
         self.write("new.py", "# padding\n" * 400 + "class New:\n    @staticmethod\n    def tiny():\n        return '+한글'\n")
         fixture.git(self.root, "add", "new.py")

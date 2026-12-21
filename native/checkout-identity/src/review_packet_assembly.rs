@@ -151,7 +151,7 @@ impl ReviewPacketAssembly {
             return None;
         }
         let mut fixed = input.get("fixed")?.as_array()?.clone();
-        let spans = prepare_groups(&mut input)?;
+        let spans = prepare_groups(&mut input, max_bytes)?;
         let pool = input
             .get("line_pool")
             .and_then(Value::as_array)
@@ -179,6 +179,12 @@ impl ReviewPacketAssembly {
                 let mut omission = section.omission.clone();
                 omission["reason"] = json!("covered_by_diff");
                 fixed.push(omission);
+                continue;
+            }
+            // The body could not fit even in an empty packet. Keep its original
+            // omission in priority order unless coverage above replaced it.
+            if pool.is_some() && section.bucket != "findings" && section.body["lines"].is_object() {
+                kept[index] = false;
                 continue;
             }
             let mut body = section.body.clone();
@@ -248,12 +254,34 @@ fn line_text<'a>(line: &'a Value, pool: Option<&'a [Value]>) -> Option<&'a str> 
     }
 }
 
-fn prepare_groups(input: &mut Value) -> Option<bool> {
-    if input.get("packed_groups").is_some() || input.get("line_pool").is_some() {
+fn too_wide(lines: &Value, limit: usize) -> Option<bool> {
+    let count = usize::try_from(lines.get("count")?.as_u64()?).ok()?;
+    let bytes = usize::try_from(lines.get("utf8")?.as_u64()?).ok()?;
+    // Even without escaping or indentation each quoted item costs two
+    // delimiters and either a comma or the closing bracket.
+    Some(
+        lines.as_object()?.len() == 2
+            && count != 0
+            && bytes.checked_add(count.checked_mul(3)?)? > limit,
+    )
+}
+
+fn prepare_groups(input: &mut Value, max_bytes: usize) -> Option<bool> {
+    let bounded = input.get("bounded_groups").is_some();
+    if bounded || input.get("packed_groups").is_some() || input.get("line_pool").is_some() {
         if input.get("groups").is_some() || input.get("pending").is_some() {
             return None;
         }
-        let packed = input.get_mut("packed_groups")?.take();
+        let packed = if bounded {
+            if input.get("packed_groups").is_some() {
+                return None;
+            }
+            let groups = input.get_mut("bounded_groups")?.take();
+            groups.get("source_excerpts")?;
+            groups
+        } else {
+            input.get_mut("packed_groups")?.take()
+        };
         let pool = input.get("line_pool")?.as_array()?;
         if !pool.iter().all(Value::is_string)
             || packed.get("contract_excerpts").is_none()
@@ -269,6 +297,9 @@ fn prepare_groups(input: &mut Value) -> Option<bool> {
             }
             for section in sections.as_array()? {
                 if let Some(lines) = section.get("lines") {
+                    if bounded && lines.is_object() && too_wide(lines, max_bytes)? {
+                        continue;
+                    }
                     for line in lines.as_array()? {
                         line_text(line, Some(pool))?;
                     }
@@ -483,6 +514,47 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_sections_preserve_priority_and_reject_unproven_omissions() {
+        let mut input = json!({
+            "packet":{"kind":"review_packet","schema_version":1,"context_only":true,"no_execution":true,
+                      "packet_sha256":"0".repeat(64),"max_bytes":2048,
+                      "files":[{"status":"added","path":"p"}],
+                      "diffs":[],"definitions":[],"contexts":[],"contracts":[],"findings":[]},
+            "fixed":[], "line_pool":["def tiny(): pass"],
+            "bounded_groups":{"diffs":[{"path":"p","lines":{"count":1,"utf8":2046}}],
+                "source_excerpts":[{"path":"p","role":"changed","symbol":"tiny","lines":[0]},
+                                   {"path":"p","role":"changed","symbol":"large",
+                                    "lines":{"count":700,"utf8":0}}],
+                "findings":[], "contract_excerpts":[]}
+        });
+        let mut plain = input.clone();
+        let mut groups = plain
+            .as_object_mut()
+            .unwrap()
+            .remove("bounded_groups")
+            .unwrap();
+        plain.as_object_mut().unwrap().remove("line_pool");
+        groups["diffs"][0]["lines"] = json!(["가".repeat(682)]);
+        groups["source_excerpts"][0]["lines"] = input["line_pool"].clone();
+        groups["source_excerpts"][1]["lines"] = json!(vec![""; 700]);
+        plain["groups"] = groups;
+        let expected = ReviewPacketAssembly::build(plain).unwrap();
+        assert_eq!(expected["packet"]["definitions"][0]["symbol"], "tiny");
+        assert_eq!(expected["packet"]["omissions"][1]["symbol"], "large");
+        assert_eq!(ReviewPacketAssembly::build(input.clone()), Some(expected));
+        for invalid in [
+            json!({"count":1,"utf8":2045}),
+            json!({"count":0,"utf8":9999}),
+            json!({"count":false,"utf8":9999}),
+            json!({"count":u64::MAX,"utf8":1}),
+            json!({"count":1,"utf8":9999,"extra":0}),
+        ] {
+            input["bounded_groups"]["diffs"][0]["lines"] = invalid;
+            assert!(ReviewPacketAssembly::build(input.clone()).is_none());
+        }
+    }
 
     #[test]
     fn packed_lines_keep_added_excerpts_when_the_whole_diff_does_not_fit() {
