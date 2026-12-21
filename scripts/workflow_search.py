@@ -833,12 +833,22 @@ def _pool_large_fields(payload):
         return title_slots
 
 
+def _valid_score_mask(value, fields):
+    if type(value) is not dict or set(value) != {"score", "pending"} or type(value["score"]) is not int:
+        return False
+    flags = value["pending"]
+    return (type(flags) is list and len(flags) == len(fields) == 4 and any(flags)
+            and all(type(flag) is bool and (not flag or not text.isascii())
+                    for flag, text in zip(flags, fields)))
+
+
 def _score_offline_batch(batch, raw_terms, expanded_terms, native):
     scores = None
     if native:
         partial = len(batch) > 1
         payload = {
             "allow_partial": partial,
+            "partial_fields": True,
             # Older probes decline tagged fields instead of scoring mixed case.
             "rows": [
                 (item["score"], [{"raw": field} for field in fields])
@@ -850,13 +860,19 @@ def _score_offline_batch(batch, raw_terms, expanded_terms, native):
         response = NativeProbe.request("--workflow-query-probe", "score-offline", payload)
         if response is not None and set(response) == {"scores"}:
             values = response["scores"]
+            columns = "field_pool" not in payload and "" not in raw_terms and "" not in expanded_terms
             if type(values) is list and len(values) == len(batch) and all(
-                type(value) is int or (partial and value is None) for value in values
+                type(value) is int or (partial and value is None) or (columns and _valid_score_mask(value, fields))
+                for value, (_, fields) in zip(values, batch)
             ):
                 scores = values
     for index, (item, fields) in enumerate(batch):
         if scores is None or scores[index] is None:
             item["score"] += _offline_field_score(fields, raw_terms, expanded_terms)
+        elif isinstance(scores[index], dict):
+            value = scores[index]
+            pending = tuple(text if flag else "" for text, flag in zip(fields, value["pending"]))
+            item["score"] = value["score"] + _offline_field_score(pending, raw_terms, expanded_terms)
         else:
             item["score"] = scores[index]
         yield item

@@ -592,6 +592,36 @@ class WorkflowOfflineFileTests(unittest.TestCase):
             self.assertEqual(rows, [{"score": 4 * search.RAW_TERM_WEIGHT}])
             self.assertEqual(probe.call_args.args[2]["rows"][0][1][0], {"raw": "É한ß"})
 
+    def test_score_batch_replays_only_declined_columns_or_recovers_all_on_invalid_mask(self):
+        import workflow_search as search
+
+        fields = ("X", "ΟΣ", "ΟΣΑ", "x")
+        other = ("", "X", "", "")
+        partial = {"score": 9, "pending": [False, True, True, False]}
+        invalid = [dict(partial, pending=mask) for mask in (
+            None, [False] * 4, [False, 1, True, False], [True], [True] * 5, [True, False, True, False],
+        )]
+        invalid.extend([dict(partial, score=True), dict(partial, extra=0)])
+        for scores, expected in (
+            ([partial], [("", "ΟΣ", "ΟΣΑ", "")]),
+            ([partial, 6], [("", "ΟΣ", "ΟΣΑ", "")]),
+            ([None, 6], [fields]),
+            *[([partial, bad], [fields, other]) for bad in invalid],
+        ):
+            batch = [({"score": -1}, fields), ({"score": 0}, other)][:len(scores)]
+            with self.subTest(scores=scores), patch.object(
+                search.NativeProbe, "request", return_value={"scores": scores},
+            ) as probe, patch.object(search, "_offline_field_score", wraps=search._offline_field_score) as local:
+                result = list(search._score_offline_batch(batch, ["x", "ος"], ["οσ"], True))
+            self.assertEqual([row["score"] for row in result], [17, 6][:len(scores)])
+            self.assertEqual([call.args[0] for call in local.call_args_list], expected)
+            probe.assert_called_once()
+            self.assertIs(probe.call_args.args[2]["partial_fields"], True)
+
+        with patch.object(search.NativeProbe, "request", return_value={"scores": [partial]}):
+            result = list(search._score_offline_batch([({"score": -1}, fields)], [""], [], True))
+            self.assertEqual(result, [{"score": 19}])
+
     def test_mixed_batch_keeps_native_neighbors_and_ranks_recovered_scores(self):
         import workflow_search as search
 
