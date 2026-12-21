@@ -23,6 +23,81 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_visibility_partition_keeps_overlap_leaks_and_reason_errors(self):
+        large = "inherited" * 120000
+        hidden = {"id": "h", "type": "TEXT", "effectiveVisible": False,
+                  "visibilityReasons": [large], "renderedPaints": {"fills": [{"type": "SOLID", "raw": large}]}}
+        inventory = {"renderedNodeIds": ["r", "r", "h", ""],
+                     "excludedNodes": [{"id": "h", "reasons": [large], "name": large},
+                                       False, {"id": "", "reasons": [large, ""]},
+                                       {"id": "x", "reasons": [True]}]}
+        data = {"schemaVersion": 4, "layoutNodes": [hidden, dict(hidden, id="x", visibilityReasons=[0]),
+                {"id": "r", "effectiveVisible": True, "visibilityReasons": [large]}],
+                "implementationInventory": inventory, "flowEdges": [{"fromNodeId": "h"}],
+                "components": [{"componentId": "x", "usageCount": 1, "instanceNodeIds": ["x", "h"]}]}
+        expected = schema._validate_summary_reference(data)
+        for problem in ("layoutNodes[1].visibilityReasons missing for excluded node",
+                        "layoutNodes[2].visibilityReasons present for rendered node",
+                        "implementationInventory.excludedNodes[1] is not an object",
+                        "implementationInventory.excludedNodes[2].reasons missing",
+                        "implementationInventory rendered and excluded node ids overlap: h",
+                        "components[0].instanceNodeIds includes excluded node ids: h, x",
+                        "flowEdges includes excluded source node id: h"):
+            self.assertIn(problem, expected)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(expected, coverage)
+        self.assertEqual(coverage["layoutNodes"]["excluded"], 3)
+        self.assertEqual(coverage["layoutNodes"]["rendered"], 3)
+
+        def reply(command, **kwargs):
+            text = json.loads(kwargs["input"])["layout_text"]
+            self.assertNotIn("inherited", text)
+            rest, rows, columns = json.loads(text)
+            self.assertNotIn("implementationInventory", rest)
+            self.assertEqual(columns["implementationInventory"], [inventory["renderedNodeIds"], [
+                ["h", [len(large)]], None, ["", [len(large), 0]], ["x", [None]]]])
+            self.assertEqual(rows[0][4], [len(large)])
+            self.assertEqual(rows[1][4], [None])
+            self.assertEqual(rows[2][-1], [len(large)])
+            self.assertEqual(rows[0][-1], {"fills": [["SOLID", None]]})
+            def reasons(widths):
+                return [None if n is None else "x" if n else "" for n in widths]
+
+            reduced = dict(data)
+            reduced["layoutNodes"] = [dict(node, visibilityReasons=reasons(row[slot]))
+                                      for node, row, slot in zip(data["layoutNodes"], rows, (4, 4, -1))]
+            ids, cells = columns["implementationInventory"]
+            reduced["implementationInventory"] = {"renderedNodeIds": ids, "excludedNodes": [
+                None if cell is None else {"id": cell[0], "reasons": reasons(cell[1])} for cell in cells]}
+            self.assertEqual(schema._validate_summary_reference(reduced), expected)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(reduced), coverage)
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            inventory["excludedNodes"][0]["id"] = large
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 2)
+        self.assertEqual(hidden["visibilityReasons"], [large])
+
+    def test_visibility_lists_share_budget_and_keep_empty_or_invalid_reasons(self):
+        inventory = {"renderedNodeIds": [], "excludedNodes": [
+            {"id": "a", "name": "x" * 1048576, "reasons": []}, {"id": "b", "reasons": {}}, {}]}
+        data = {"layoutNodes": [], "implementationInventory": inventory}
+        text = _validation_payload(data)["layout_text"]
+        self.assertEqual(json.loads(text)[2]["implementationInventory"], [
+            [], [["a", []], ["b", False], [None, None]]])
+        inventory["excludedNodes"][0]["reasons"] = ["x"] * 32000
+        self.assertIsNone(_validation_payload(data))
+
     def test_nested_paints_keep_field_order_and_diagnostics_in_both_callers(self):
         large = "unused" * 180000
         stack = {"z": [None, {"type": "", "hex": 0}, {"type": "GRADIENT", "stops": [large]}],

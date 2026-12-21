@@ -229,9 +229,59 @@ def _validation_paints(rest, rows, sections, remaining):
         row[0] |= 1 << 12
         row[slot] = groups
         changed = True
-    if not changed:
+    if changed:
+        text = _summary_text([rest, rows, sections] if sections else [rest, rows])
+        if text is not None:
+            return text
+    return _validation_visibility(rest, rows, sections, remaining)
+
+
+def _validation_visibility(rest, rows, sections, remaining):
+    """Keep IDs verbatim. Reason diagnostics only observe type and emptiness."""
+    inventory = rest.get("implementationInventory")
+    if type(inventory) is not dict:
         return None
-    return _summary_text([rest, rows, sections] if sections else [rest, rows])
+    rendered, excluded = inventory.get("renderedNodeIds"), inventory.get("excludedNodes")
+    if type(rendered) is not list or type(excluded) is not list:
+        return None
+    remaining -= len(rendered) + len(excluded)
+    if remaining < 0:
+        return None
+
+    def widths(value):
+        nonlocal remaining
+        if not isinstance(value, list):
+            return None if value is None else False
+        remaining -= len(value)
+        if type(value) is not list or remaining < 0:
+            remaining = -1
+            return None
+        result = []
+        for item in value:
+            if isinstance(item, str) and type(item) is not str:
+                remaining = -1
+                return None
+            result.append(len(item) if type(item) is str else None)
+        return result
+
+    # The inventory column marks both sets of reason arrays as widths.
+    # The original summary is untouched even if the final packet is declined.
+    for row in rows:
+        if row and row[0] & (1 << 5):
+            slot = 1 + bin(row[0] & 31).count("1")
+            row[slot] = widths(row[slot])
+            if remaining < 0:
+                return None
+    cells = []
+    for item in excluded:
+        if isinstance(item, dict) and type(item) is not dict:
+            return None
+        cells.append([item.get("id"), widths(item.get("reasons"))] if type(item) is dict else None)
+        if remaining < 0:
+            return None
+    del rest["implementationInventory"]
+    sections["implementationInventory"] = [rendered, cells]
+    return _summary_text([rest, rows, sections])
 
 
 def _blocked_text(value):

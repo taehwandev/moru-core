@@ -39,6 +39,8 @@ fn restore(text: &str) -> Option<Value> {
         return None;
     }
     let mut remaining = 32000 - rows.len();
+    let compact_reasons = matches!(extra, [Value::Object(columns)]
+        if columns.contains_key("implementationInventory"));
     let mut nodes = Vec::with_capacity(rows.len());
     for row in rows {
         if matches!(row, Value::Null) {
@@ -66,6 +68,8 @@ fn restore(text: &str) -> Option<Value> {
                 let value = values.next()?;
                 let value = if compact && *key == "renderedPaints" {
                     paint_stack(value, &mut remaining)?
+                } else if compact_reasons && *key == "visibilityReasons" {
+                    reason_list(value, &mut remaining)?
                 } else {
                     value.clone()
                 };
@@ -184,7 +188,63 @@ fn gradient_stops(cell: &Value, remaining: &mut usize) -> Option<Value> {
     Some(Value::Array(stops))
 }
 
+fn reason_list(widths: &Value, remaining: &mut usize) -> Option<Value> {
+    // Preserve absent, non-list and empty separately for rendered nodes.
+    if matches!(widths, Value::Null | Value::Bool(false)) {
+        return Some(widths.clone());
+    }
+    let widths = widths.as_array()?;
+    *remaining = remaining.checked_sub(widths.len())?;
+    let mut reasons = Vec::with_capacity(widths.len());
+    for width in widths {
+        reasons.push(match width {
+            Value::Null => Value::Null,
+            Value::Number(Number::Integer(n)) => {
+                // Never allocate using the original string length.
+                let marker = if n.parse::<usize>().ok()? == 0 {
+                    ""
+                } else {
+                    "+"
+                };
+                Value::String(marker.into())
+            }
+            _ => return None,
+        });
+    }
+    Some(Value::Array(reasons))
+}
+
+fn visibility_inventory(column: &Value, remaining: &mut usize) -> Option<Value> {
+    let [Value::Array(rendered), Value::Array(cells)] = column.as_array()?.as_slice() else {
+        return None;
+    };
+    *remaining = remaining
+        .checked_sub(rendered.len())?
+        .checked_sub(cells.len())?;
+    let mut excluded = Vec::with_capacity(cells.len());
+    for cell in cells {
+        if matches!(cell, Value::Null) {
+            excluded.push(Value::Null);
+            continue;
+        }
+        let [id, widths] = cell.as_array()?.as_slice() else {
+            return None;
+        };
+        let mut row = Object::new();
+        row.insert("id".into(), id.clone());
+        row.insert("reasons".into(), reason_list(widths, remaining)?);
+        excluded.push(Value::Object(row));
+    }
+    let mut inventory = Object::new();
+    inventory.insert("renderedNodeIds".into(), Value::Array(rendered.clone()));
+    inventory.insert("excludedNodes".into(), Value::Array(excluded));
+    Some(Value::Object(inventory))
+}
+
 fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
+    if key == "implementationInventory" {
+        return visibility_inventory(column, remaining);
+    }
     if key == "designTokens" && matches!(column, Value::Null) {
         return Some(Value::Object(Object::new()));
     }
@@ -260,6 +320,45 @@ mod tests {
     use super::*;
     use crate::figma_validation::FigmaValidation;
     use serde_json::json;
+
+    #[test]
+    fn compact_visibility_keeps_strict_partition_diagnostics_and_coverage() {
+        let rest = json!({"schemaVersion":4,"flowEdges":[{"fromNodeId":"h"}],
+            "components":[{"componentId":"x","usageCount":1,"instanceNodeIds":["x","h"]}]});
+        let mut original = rest.clone();
+        original["layoutNodes"] = json!([
+            {"id":"h","effectiveVisible":false,"visibilityReasons":["long"]},
+            {"id":"x","effectiveVisible":false,"visibilityReasons":[true]},
+            {"id":"r","effectiveVisible":true,"visibilityReasons":["long"]}]);
+        original["implementationInventory"] = json!({"renderedNodeIds":["r","r","h",""],
+            "excludedNodes":[{"id":"h","reasons":["long"]},false,
+                {"id":"","reasons":["long",""]},{"id":"x","reasons":{}}]});
+        let packet = json!([rest,[[49,"h",false,[4]],[49,"x",false,[null]],[49,"r",true,[4]]],
+            {"implementationInventory":[["r","r","h",""],[["h",[4]],null,["",[4,0]],["x",false]]]}]);
+        let expected = PythonJson::parse(&original.to_string()).unwrap();
+        let actual = restore(&packet.to_string()).unwrap();
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        let coverage = |value| crate::figma_coverage::FigmaCoverage::compute(value).unwrap();
+        assert_eq!(
+            PythonJson::render(&coverage(&actual), false, false),
+            PythonJson::render(&coverage(&expected), false, false)
+        );
+        for invalid in [
+            json!([[], false]),
+            json!([[], [["a"]]]),
+            json!([[], [["a", [true]]]]),
+            json!([[], [["a", [-1]]]]),
+            json!([[], [["a", true]]]),
+        ] {
+            assert!(
+                restore(&json!([{},[],{"implementationInventory":invalid}]).to_string()).is_none()
+            );
+        }
+        assert!(restore(r#"[{},[[32,["raw"]]],{"implementationInventory":[[],[]]}]"#).is_none());
+    }
 
     #[test]
     fn nested_paints_preserve_malformed_positions_and_order() {
