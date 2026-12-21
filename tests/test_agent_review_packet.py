@@ -342,6 +342,41 @@ class ReviewPacketTest(unittest.TestCase):
                 probe.assert_called_once()
                 self.assertIs(probe.call_args.args[2]["allow_definition_overlap"], True)
 
+    def test_separated_repeated_bodies_keep_shifted_changed_names_and_outside_rows(self):
+        body = ["    pass"] * 1050
+        first, last = ["def first():", *body], ["def last():", *body]
+        old = ["def a(): return 0", *first, "def b(): return 0", *last, "def c(): return 0"]
+        new = ["def a(): return 1", *first, "# shift", "def b(): return 1", *last, "def c(): return 1"]
+        args = ("app.py", "\n".join(new), old, new)
+        with patch.object(NativeProbe, "available", return_value=False), \
+                patch.object(NativeProbe, "request", return_value=None):
+            lines, _, names, outside = packet_module._changed_context(*args)
+        self.assertEqual((names, outside), (["a", "b", "c"], True))
+        good = {"lines": lines, "definitions": [0, 1, 2], "unindexed": True}
+        for reply in (good, None, {**good, "definitions": [0, 1, 1]}, {**good, "unindexed": 1}):
+            with patch.object(NativeProbe, "available", return_value=True), \
+                    patch.object(NativeProbe, "request", side_effect=lambda _, op, data:
+                                 reply if op == "unified-diff" else None) as probe, \
+                    patch.object(packet_module._Context, "changed_defs",
+                                 wraps=packet_module._Context.changed_defs) as fallback:
+                display, _, selected, gap = packet_module._changed_context(*args)
+            self.assertEqual((display, selected, gap), (lines, names, outside))
+            self.assertEqual(fallback.call_count, int(reply is not good))
+            self.assertIs(probe.call_args_list[0].args[2]["allow_definition_overlap"], True)
+
+    def test_native_shifted_popular_runs_match_the_full_index(self):
+        env = self.native_packet_environment()
+        body = ["    pass"] * 1050
+        old = ["# old", *body, "# replaced", *body, "# end"]
+        new = ["# new", *body, "# shift", "# insert", *body, "# other"]
+        spans = [[1, 1], [2, 1051], [1052, 1053], [1054, 2103], [2104, 2104]]
+        with patch.dict(os.environ, env, clear=True), patch.object(
+            packet_module.difflib, "unified_diff", side_effect=AssertionError("unexpected fallback"),
+        ):
+            lines, selected = packet_module._render_diff(old, new, "p", spans)
+        self.assertEqual(selected, ([0, 2, 4], False))
+        self.assertEqual(lines, list(packet_module.difflib.unified_diff(old, new, "a/p", "b/p", lineterm="")))
+
     def test_native_popular_line_selection_and_matching_budget(self):
         env = self.native_packet_environment()
         for count, admitted in ((198, True), (199, True), (2100, False)):

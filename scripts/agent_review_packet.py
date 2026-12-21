@@ -136,7 +136,7 @@ def _diff_request(old, new, before, after, spans):
         request["whole_file"] = [len(request.pop("old")), len(request.pop("new"))]
         return request
     if spans is not None:
-        # Ask for an exact single overlap before the full repeated-line match.
+        # Try exact shared runs before the full repeated-line match.
         # The display diff still uses SequenceMatcher's popularity filter.
         request["allow_definition_overlap"] = True
     # The matcher only needs equality. Retain original text locally when

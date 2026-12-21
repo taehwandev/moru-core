@@ -209,25 +209,45 @@ fn matching_blocks(
             return Some((matches, None));
         }
     } else if overlap && need_definitions {
-        // Bound all possible matches on both sides. When the entire windows
-        // agree, the full index has one unique longest block and no matches
-        // outside it. Popular lines can still produce a different display diff.
-        let left = shared_window(old, |line| indices.contains_key(line));
-        let right = shared_window(new, |line| previous.contains(line));
-        if let (Some(a), Some(b)) = (left, right) {
-            if old[a.clone()] == new[b.clone()] {
-                let (display, _) = CompletionProcess::review_line_blocks(old, new, false)?;
-                return Some((display, Some(vec![(a.start, b.start, a.len())])));
-            }
+        // No match can cross a line absent from the opposite snapshot.
+        // With identical runs on both sides the earliest longest run pairs
+        // with its counterpart, even on ties. Both subranges inherit that proof.
+        let left = shared_runs(old, |line| indices.contains_key(line));
+        let right = shared_runs(new, |line| previous.contains(line));
+        if left.len() == right.len()
+            && left
+                .iter()
+                .zip(&right)
+                .all(|(a, b)| old[a.clone()] == new[b.clone()])
+        {
+            let blocks = left
+                .into_iter()
+                .zip(right)
+                .map(|(a, b)| (a.start, b.start, a.len()))
+                .collect();
+            // Popular lines can still produce a different display diff.
+            let (display, _) = CompletionProcess::review_line_blocks(old, new, false)?;
+            return Some((display, Some(blocks)));
         }
     }
     CompletionProcess::review_line_blocks(old, new, need_definitions)
 }
 
-fn shared_window(lines: &[&str], shared: impl Fn(&str) -> bool) -> Option<std::ops::Range<usize>> {
-    let start = lines.iter().position(|line| shared(line))?;
-    let last = lines.iter().rposition(|line| shared(line))?;
-    Some(start..last + 1)
+fn shared_runs(lines: &[&str], shared: impl Fn(&str) -> bool) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    for (i, line) in lines.iter().enumerate() {
+        if !shared(line) {
+            if start < i {
+                runs.push(start..i);
+            }
+            start = i + 1;
+        }
+    }
+    if start < lines.len() {
+        runs.push(start..lines.len());
+    }
+    runs
 }
 
 fn block_gaps(
@@ -358,6 +378,25 @@ mod test {
         assert!(render(&request).is_none());
         request["allow_definition_overlap"] = json!(1);
         assert!(render(&request).is_none());
+    }
+
+    #[test]
+    fn tied_popular_runs_split_on_replacements_without_seeding_display_matches() {
+        let mut old = vec!["pass"; 2103];
+        let mut new = vec!["pass"; 2104];
+        for i in [0, 1051, 2102] {
+            old[i] = "old";
+        }
+        for i in [0, 1051, 1052, 2103] {
+            new[i] = "new";
+        }
+        assert!(matching_blocks(&old, &new, true, false).is_none());
+        let (display, definitions) = matching_blocks(&old, &new, true, true).unwrap();
+        assert!(display.is_empty());
+        assert_eq!(definitions.unwrap(), [(1, 1, 1050), (1052, 1053, 1050)]);
+        // The same number of shared lines is insufficient if a boundary moved.
+        new.swap(1050, 1052);
+        assert!(matching_blocks(&old, &new, true, true).is_none());
     }
 
     #[test]
