@@ -131,6 +131,45 @@ class ProjectLeaderRuleTests(unittest.TestCase):
         self.assertIsNone(self.verdict("Read", {"file_path": str(self.project / "README.md")}))
         self.assertIsNone(self.verdict("Monitor", bash("while true; do ls /x; sleep 10; done")))
 
+    def test_a_leader_feeds_requests_and_summaries_by_quoted_heredoc_only(self) -> None:
+        cli = SUB_RUN.format(project=self.project)
+        bases = (
+            f"{cli} intake --request-file -",
+            f"{cli} inbox-done leadreq-1 --summary-file -",
+            f"{cli} inbox-done leadreq-1 --summary-file=-",
+            f"{cli} report --for leadreq-1 --session s1 --summary-file -",
+        )
+        for base in bases:
+            command = f"{base} <<'EOF'\nDone; `literal` $(literal) > text\nEOF"
+            with self.subTest(command=command):
+                self.assertIsNone(self.verdict("Bash", bash(command)))
+        rejected = []
+        for base in bases:
+            rejected += (
+                f"{base} <<EOF\n$(rm -rf src)\nEOF",
+                f"{base} <<EOF\n`rm -rf src`\nEOF",
+                f"{base} <<EOF\n$HOME\nEOF",
+                f"{base} <<EOF\nE\\\nOF\nrm -rf src\nEOF",
+                f"{base} <<'EOF'\nbody\nEOF\nrm -rf src",
+                f"{base} <<'EOF'\nbody\nEOF\nrm -rf src\nEOF",
+                f"{base} <<'EOF' && rm -rf src\nbody\nEOF",
+                f"{base} <<'EOF' | sh\nrm -rf src\nEOF",
+                f"{base} # <<'EOF'\nrm -rf src\nEOF",
+                f"{base} $(rm -rf src) <<'EOF'\nbody\nEOF",
+            )
+        fake = self.project / "agent_sub_run.py"
+        fake.write_text("pass\n", encoding="utf-8")
+        for base in (
+            "sh -s -- --summary-file -",
+            "python3 - --summary-file -",
+            "rm -rf src --summary-file -",
+            f"python3 {fake} inbox-done leadreq-1 --summary-file -",
+        ):
+            rejected.append(f"{base} <<'EOF'\nrm -rf src\nEOF")
+        for command in rejected:
+            with self.subTest(command=command):
+                self.assertEqual(LEADER_REFUSAL, self.verdict("Bash", bash(command)))
+
     def test_kill_cli_checks_ownership_for_targets_group_members_and_children(self) -> None:
         worker = self.project / ".moru/hq/runs/run-1"
         worker.mkdir(parents=True)

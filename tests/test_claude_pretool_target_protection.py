@@ -133,6 +133,59 @@ class TargetProtectionTests(unittest.TestCase):
                     for command in receipts:
                         self.assertEqual("deny", verdict(command))
 
+    def test_a_leader_with_an_open_read_run_is_told_to_close_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            target = _opt_in_project(base / "lead main")
+            _require_linked_worktree(target)
+            hq = target / ".moru" / "hq"
+            hq.mkdir()
+            (hq / "owner.json").write_text(json.dumps(
+                {"schema": 1, "kind": "leader", "state": "running", "sessionId": "fixture-leader"}
+            ))
+            registry = base / "projects.json"
+            registry.write_text(json.dumps({"projects": [{"root": str(target)}]}))
+            evidence = base / "readonly.json"
+            evidence.write_text(json.dumps(
+                {"route": {"command": "analysis", "gates": []}, "execution_mode": {"read_only": True}}
+            ))
+            cli = Path(gate.__file__).resolve().with_name("agent_sub_run.py")
+            prefix = shlex.join(["python3", str(cli), "--project", str(target)])
+            intake = f"{prefix} intake --request-file - <<'EOF'\nfix it\nEOF"
+
+            def decide(command: str) -> str:
+                return _decide({
+                    "tool_name": "Bash", "cwd": str(target), "session_id": "fixture-leader",
+                    "tool_input": {"command": command},
+                })[1]
+
+            environment = {"MORU_PROJECT_REGISTRY": str(registry), "MORU_PRETOOL_RUNTIME": "claude"}
+            with patch.object(gate, "session_evidence", return_value=evidence):
+                with patch.dict(os.environ, {**environment, "MORU_SESSION_ID": "fixture-leader"}):
+                    out = decide(intake)
+                    self.assertEqual("deny", _decision_of(out))
+                    reason = _reason(out)
+                    self.assertNotIn("start an authorized writable", reason)
+                    self.assertNotIn("moru-hook start", reason)
+                    exits = [part for part in reason.split("`") if " --evidence " in part]
+                    self.assertEqual(["finish", "cancel"], [shlex.split(part)[1] for part in exits])
+                    for command in exits:
+                        with self.subTest(command=command):
+                            command = command.replace('"<reason>"', "'closing the read run'")
+                            answer = decide(command)
+                            self.assertNotEqual("deny", _decision_of(answer), command + "\n" + answer)
+                    # The guidance changed, not the contract: writes stay refused.
+                    self.assertEqual("deny", _decision_of(decide(f"touch {shlex.quote(str(target / 'a'))}")))
+                for other in ({}, {"MORU_SESSION_ID": "another-session"}):
+                    with self.subTest(env=other), patch.dict(os.environ, {**environment, **other}):
+                        if not other:
+                            os.environ.pop("MORU_SESSION_ID", None)
+                        self.assertNotEqual("allow", _decision_of(decide(intake)))
+                        out = decide(f"touch {shlex.quote(str(target / 'a'))}")
+                        self.assertEqual("deny", _decision_of(out))
+                        self.assertIn("start an authorized writable", _reason(out))
+                        self.assertNotIn(" cancel ", _reason(out))
+
     def _check_lead_control(self, prefix, cli, target, other, fake, verdict):
         intake = f"{prefix} intake --request-file -"
         start = f"{prefix} start --for leadreq-test --runtime codex --brief-file -"

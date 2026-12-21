@@ -45,6 +45,7 @@ import io
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from datetime import datetime
@@ -1376,7 +1377,27 @@ def publishes_finished_command(root: Path, session_id: str, command: str, cwd: P
     )
 
 
-def _read_run_mutation_denial(roots: list[Path], session_id: str, kind: str) -> str | None:
+def _leader_read_run_reason(root: Path, evidence: Path, command: str) -> str:
+    """The way out for an HQ leader, who must not be told to open a writing run."""
+
+    launcher = shlex.quote(str(stable_launcher_path()))
+    target = (
+        f"--project {shlex.quote(str(root))} --rules "
+        f"{shlex.quote(str(Path(__file__).resolve().parents[1]))} "
+        f"--evidence {shlex.quote(str(evidence))}"
+    )
+    return (
+        f"Active route `{command}` is read-only, so this HQ leader session cannot record or "
+        "control work while that run is open. Do not start a writing run: close this one with "
+        f"`{launcher} finish {target}`, or, if it cannot finish, `{launcher} cancel {target} "
+        "--abandon-reason \"<reason>\"`, then retry. If the user asked for read-only work, "
+        "record and hand out nothing."
+    )
+
+
+def _read_run_mutation_denial(
+    roots: list[Path], session_id: str, kind: str, cwd: Path | None = None
+) -> str | None:
     """Honor an active read contract even when isolation waives workflow entry.
 
     The lifecycle hooks are exempt alongside `start`, because they write run
@@ -1403,6 +1424,10 @@ def _read_run_mutation_denial(roots: list[Path], session_id: str, kind: str) -> 
         if explicit or route_minimum_effect(command) == "read":
             if _AUTO_START["probing"] and _AUTO_START["root"] is None:
                 _AUTO_START["root"] = root
+            from moru_project_leader import leader_project
+
+            if leader_project(os.environ, cwd) == root.resolve():
+                return _leader_read_run_reason(root, evidence, command)
             return (
                 f"Active route `{command}` is read-only; start an authorized writable "
                 "route for an approved write, e.g. `start --command <route> --request "
@@ -3348,7 +3373,7 @@ def _decide(payload: dict) -> int:
     if tool in BASH_TOOLS and bash_kind == "read_only":
         return _foreground_cli_worker_verdict(tool, payload, allow)
     read_denial = _read_run_mutation_denial(
-        roots, str(payload.get("session_id") or ""), bash_kind
+        roots, str(payload.get("session_id") or ""), bash_kind, cwd
     )
     if read_denial:
         return _read_only_verdict(read_denial, scope.unknown_reason)
