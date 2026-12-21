@@ -255,13 +255,37 @@ def _legacy_search_docs(
     ]
 
 
-def _native_offline_selection(scored, facets, limit):
-    response = NativeProbe.request("--workflow-query-probe", "select-offline", {
+def _offline_rank_payload(scored, facets, limit):
+    from bisect import bisect_left, bisect_right
+
+    paths = [item["path"] for item in scored]
+    if all(a <= b for a, b in zip(paths, islice(paths, 1, None))):
+        # The scan is in path order. A row ordinal breaks equal-score ties
+        # exactly like (path, ordinal), without sending the entire inventory.
+        def slots(members):
+            return [
+                i for path in sorted(set(members))
+                for i in range(bisect_left(paths, path), bisect_right(paths, path))
+            ]
+
+        return {
+            "ordered_scores": [item["score"] for item in scored],
+            "facet_slots": [(name, slots(docs), slots(CONCERNS.get(name, ())))
+                            for name, docs in facets],
+            "limit": limit,
+        }
+    return {
         "rows": [(item["path"], item["score"]) for item in scored],
         "facet_groups": [(name, sorted(paths), sorted(CONCERNS.get(name, ())))
                          for name, paths in facets],
         "limit": limit,
-    })
+    }
+
+
+def _native_offline_selection(scored, facets, limit):
+    response = NativeProbe.request(
+        "--workflow-query-probe", "select-offline", _offline_rank_payload(scored, facets, limit),
+    )
     selected = response.get("selected") if response is not None else None
     if type(selected) is list and all(
         type(row) is list and len(row) == 2

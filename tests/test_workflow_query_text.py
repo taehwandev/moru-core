@@ -266,6 +266,36 @@ class WorkflowOfflineFileTests(unittest.TestCase):
                 self.assertEqual(fallback.call_count, 2 * rescored)
                 self.assertEqual(request.call_count, 2)
 
+    def test_sorted_long_paths_fit_one_selection_with_duplicate_facets(self):
+        import workflow_search as search
+
+        prefix = "검증/" * 24
+        rows = [
+            {"path": f"{prefix}{i // 2:04}.md", "score": 1, "ordinal": i}
+            for i in range(4096)
+        ]
+        rows[-1]["score"] = 3
+        legacy = [(row["path"], row["score"]) for row in rows]
+        self.assertGreater(len(json.dumps(legacy)), 1024 * 1024)
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(search, "_scored_offline_rows", return_value=rows))
+            stack.enter_context(patch.object(search, "facet_docs", return_value={rows[0]["path"], "missing.md"}))
+            stack.enter_context(patch.dict(search.CONCERNS, {"tag": [rows[-1]["path"]] * 2}))
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            selected = [[i, ["tag", "tag"]] for i in (4095, 0, 1)]
+            for reply in ({"selected": selected}, None, {"selected": [[4096, []]]}):
+                with self.subTest(reply=reply), patch.object(
+                    search.NativeProbe, "request", return_value=reply,
+                ) as request:
+                    result = search._legacy_search_docs(Path("."), [], [], ["tag", "tag"], {}, 3)
+                    self.assertEqual([[r["ordinal"], r["matched_facets"]] for r in result], selected)
+                    request.assert_called_once()
+                    payload = request.call_args.args[2]
+                    self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                    self.assertNotIn("rows", payload)
+                    self.assertEqual(payload["ordered_scores"], [1] * 4095 + [3])
+                    self.assertEqual(payload["facet_slots"], [("tag", [0, 1], [4094, 4095])] * 2)
+
     def test_signed_limit_preserves_duplicate_order_on_invalid_selection(self):
         import workflow_search as search
 
