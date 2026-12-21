@@ -58,11 +58,19 @@ fn normalized(field: &Value) -> Option<Cow<'_, str>> {
     (field.as_object()?.len() == 1 && raw.is_ascii()).then(|| Cow::Owned(raw.to_ascii_lowercase()))
 }
 
-pub(crate) struct OfflineScore;
+pub(crate) struct OfflineScore<'a> {
+    groups: [(Vec<&'a str>, i64); 2],
+}
 
-impl OfflineScore {
-    pub(crate) fn batch(payload: &Value) -> Option<Vec<i64>> {
-        let groups = [terms(payload, "raw")?, terms(payload, "expanded")?];
+impl<'a> OfflineScore<'a> {
+    pub(crate) fn prepare(payload: &'a Value) -> Option<Self> {
+        Some(Self {
+            groups: [terms(payload, "raw")?, terms(payload, "expanded")?],
+        })
+    }
+
+    pub(crate) fn batch(payload: &'a Value) -> Option<Vec<i64>> {
+        let scorer = Self::prepare(payload)?;
         payload
             .get("rows")?
             .as_array()?
@@ -71,28 +79,31 @@ impl OfflineScore {
                 let [boost, fields] = row.as_array()?.as_slice() else {
                     return None;
                 };
-                let [description, title, headings, body] = fields.as_array()?.as_slice() else {
-                    return None;
-                };
-                let fields = [
-                    (normalized(description)?, 4),
-                    (normalized(title)?, 3),
-                    (normalized(headings)?, 2),
-                    (normalized(body)?, 1),
-                ];
-                let mut score = boost.as_i64()?;
-                for (terms, weight) in &groups {
-                    for term in terms {
-                        for (field, points) in &fields {
-                            if field.contains(*term) {
-                                score = score.checked_add(weight.checked_mul(*points)?)?;
-                            }
-                        }
-                    }
-                }
-                Some(score)
+                scorer.score(boost.as_i64()?, fields.as_array()?)
             })
             .collect()
+    }
+
+    pub(crate) fn score(&self, mut score: i64, fields: &[Value]) -> Option<i64> {
+        let [description, title, headings, body] = fields else {
+            return None;
+        };
+        let fields = [
+            (normalized(description)?, 4),
+            (normalized(title)?, 3),
+            (normalized(headings)?, 2),
+            (normalized(body)?, 1),
+        ];
+        for (terms, weight) in &self.groups {
+            for term in terms {
+                for (field, points) in &fields {
+                    if field.contains(*term) {
+                        score = score.checked_add(weight.checked_mul(*points)?)?;
+                    }
+                }
+            }
+        }
+        Some(score)
     }
 }
 

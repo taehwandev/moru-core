@@ -33,6 +33,59 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_offline_query_scores_files_without_resending_document_text(self):
+        import workflow_search as search
+        from workflow_wikimap import WikimapSearchResult
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md", "c.md")]
+            paths[0][1].write_text("# One\nprivate", encoding="utf-8")
+            paths[1][1].write_bytes(b"# One\r\nprivate\xff")
+            paths[2][1].write_text("# Σ\nprivate", encoding="utf-8")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search, "_parse_index_descriptions", return_value={"a.md": "One"}))
+            stack.enter_context(patch.object(search, "query_terms", return_value=(
+                ["one"], ["private"], [], {"a.md": -3},
+            )))
+            stack.enter_context(patch.object(search, "infer_concerns_from_request", return_value=[]))
+            unavailable = WikimapSearchResult(results=[], error="offline")
+            stack.enter_context(patch.object(search, "search_wikimap", return_value=unavailable))
+            with patch.object(search.NativeProbe, "available", return_value=False):
+                expected = search.search_docs_outcome(root, "one")
+            self.assertEqual([row["score"] for row in expected.results], [12, 7, 1])
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            complete = {"scored": [["One", 12], ["One", 7], ["Σ", 1]]}
+            for reply in (
+                complete,
+                {"scored": [None, ["One", 7], ["Σ", "", "private"]]},
+                {"scored": [["One", 12], None, ["Σ", "", "private"]]},
+                {"fields": [["One", "", "private"], None, ["Σ", "", "private"]]},
+                {"scored": [["Bad", 55], ["Bad", False], None]},
+                {"scored": [["Bad", 55]]},
+                {"scored": [[False, 55], None, None]},
+                {"scored": [None, None, None], "fields": []},
+                None,
+            ):
+                with self.subTest(reply=reply), patch.object(
+                    search.NativeProbe, "request",
+                    side_effect=lambda _, op, data: reply if op == "extract-offline-files" else None,
+                ) as probe:
+                    self.assertEqual(search.search_docs_outcome(root, "one"), expected)
+                    payload = probe.call_args_list[0].args[2]
+                    self.assertEqual(payload["scoring"], {
+                        "raw": [["one"], 2], "expanded": [["private"], 1],
+                        "metadata": [["One", -3], ["", 0], ["", 0]],
+                    })
+                    if reply is complete:
+                        self.assertEqual([call.args[1] for call in probe.call_args_list],
+                                         ["extract-offline-files", "select-offline"])
+            with patch.object(search.NativeProbe, "request", side_effect=[
+                {"scored": [["Accepted", 40], None, ["Σ", "", "private"]]}, None, None,
+            ]):
+                first = search.search_docs_outcome(root, "one").results[0]
+                self.assertEqual((first["title"], first["score"]), ("Accepted", 40))
+
     def test_candidate_order_and_invalid_replies(self):
         import workflow_search as search
 
@@ -426,8 +479,13 @@ class WorkflowQueryTextTests(unittest.TestCase):
                 "search._OFFLINE_BATCH_CHARS = 2048\n"
                 "probe=search.NativeProbe.request\n"
                 "def observe(*args, **kwargs):\n"
+                "    if args[1] == 'extract-offline-files' and os.environ.get('REJECT_BATCH'):\n"
+                "        args[2].pop('scoring')  # Exercise the existing split scoring path.\n"
                 "    result=probe(*args, **kwargs)\n"
                 "    if args[1] in ('extract-offline-files', 'extract-offline'):\n"
+                "        if result and 'scored' in result and not os.environ.get('REJECT_EXTRACTION'):\n"
+                "            print('compact', len(result['scored']), file=sys.stderr)\n"
+                "            return result\n"
                 "        print('extract-offline', bool(result), file=sys.stderr)\n"
                 "        return {'fields': []} if os.environ.get('REJECT_EXTRACTION') else result\n"
                 "    if args[1] != 'score-offline': return result\n"
@@ -452,6 +510,9 @@ class WorkflowQueryTextTests(unittest.TestCase):
                                         capture_output=True, timeout=10, check=True)
                 self.assertEqual(actual.stdout, expected.stdout)
                 batches = [line.split() for line in actual.stderr.decode().splitlines()]
+                if not override:
+                    self.assertEqual(batches, [["compact", str(len(files))]])
+                    continue
                 self.assertIn(["extract-offline", "True"], batches)
                 batches = [row for row in batches if row[0] != "extract-offline"]
                 self.assertGreater(len(batches), 1)

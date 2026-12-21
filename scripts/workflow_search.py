@@ -221,7 +221,7 @@ def _legacy_search_docs(
 ) -> List[Dict[str, object]]:
     """Preserve the previous in-process scorer as an offline recovery path."""
 
-    rows = _legacy_search_rows(root, doc_boosts)
+    rows = _legacy_search_rows(root, doc_boosts, raw_terms, expanded_terms)
     scored = _scored_offline_rows(rows, raw_terms, expanded_terms)
     facets = [(name, facet_docs(name)) for name in matched_facets]
     if NativeProbe.available():
@@ -259,28 +259,41 @@ def _native_offline_selection(scored, facets, limit):
     return None
 
 
-def _legacy_search_rows(root, doc_boosts):
+def _offline_terms(raw_terms, expanded_terms):
+    return {
+        "raw": [raw_terms, RAW_TERM_WEIGHT],
+        "expanded": [expanded_terms, EXPANDED_TERM_WEIGHT],
+    }
+
+
+def _legacy_search_rows(root, doc_boosts, raw_terms, expanded_terms):
     descriptions = _parse_index_descriptions(root)
 
-    for rel, (title, headings, body) in _offline_fields(root):
-        index_desc = descriptions.get(rel, "")
-        item = {
-            "path": rel,
-            "title": title,
-            "description": index_desc,
-            "score": doc_boosts.get(rel, 0),
+    def scoring(batch):
+        return {
+            **_offline_terms(raw_terms, expanded_terms),
+            "metadata": [[descriptions.get(rel, ""), doc_boosts.get(rel, 0)] for rel, _ in batch],
         }
-        yield item, (index_desc, title, headings, body)
+
+    for rel, row in _offline_fields(root, scoring):
+        index_desc = descriptions.get(rel, "")
+        item = {"path": rel, "title": row[0], "description": index_desc}
+        if len(row) == 2:
+            item["score"] = row[1]
+            yield item, None
+        else:
+            item["score"] = doc_boosts.get(rel, 0)
+            yield item, (index_desc, *row)
 
 
-def _offline_fields(root):
+def _offline_fields(root, scoring=None):
     paths = iter(_searchable_markdown_paths(root))
     native = NativeProbe.available()
     if not native or not root.is_absolute():
         yield from _offline_fields_from_python(paths, native=native)
         return
     while batch := list(islice(paths, _OFFLINE_READ_DOCS)):
-        fields = _extract_offline_file_batch(root, batch)
+        fields = _extract_offline_file_batch(root, batch, scoring)
         if fields is None:
             yield from _offline_fields_from_python(chain(batch, paths), native=True)
             return
@@ -291,15 +304,23 @@ def _offline_fields(root):
                 yield entry[0], row
 
 
-def _extract_offline_file_batch(root, batch):
-    reply = NativeProbe.request("--workflow-query-probe", "extract-offline-files", {
-        "root": str(root), "paths": [rel for rel, _ in batch],
-    })
-    if reply is None or set(reply) != {"fields"}:
+def _extract_offline_file_batch(root, batch, scoring):
+    payload = {"root": str(root), "paths": [rel for rel, _ in batch]}
+    if scoring is not None:
+        payload["scoring"] = scoring(batch)
+    reply = NativeProbe.request("--workflow-query-probe", "extract-offline-files", payload)
+    if reply is None:
         return None
-    rows = reply["fields"]
+    # Old readers ignore scoring and return only the three extracted fields.
+    compact = scoring is not None and set(reply) == {"scored"}
+    if not compact and set(reply) != {"fields"}:
+        return None
+    rows = reply["scored" if compact else "fields"]
     if (type(rows) is list and len(rows) == len(batch)
-            and all(row is None or _offline_fields_row(row) for row in rows)):
+            and all(row is None or _offline_fields_row(row) or (
+                compact and type(row) is list and len(row) == 2
+                and type(row[0]) is str and type(row[1]) is int
+            ) for row in rows)):
         return rows
     return None
 
@@ -367,6 +388,14 @@ def _scored_offline_rows(rows, raw_terms, expanded_terms):
     batch = []
     size = 0
     for item, fields in rows:
+        if fields is None:
+            # A file score is final. Flush any deferred rows before it in input order.
+            if batch:
+                yield from _score_offline_batch(batch, raw_terms, expanded_terms, False)
+                batch = []
+                size = 0
+            yield item
+            continue
         row_size = sum(map(len, fields)) + 32
         if batch and size + row_size > _OFFLINE_BATCH_CHARS:
             yield from _score_offline_batch(batch, raw_terms, expanded_terms, native)
@@ -391,8 +420,7 @@ def _score_offline_batch(batch, raw_terms, expanded_terms, native):
                 (item["score"], [{"raw": field} for field in fields])
                 for item, fields in batch
             ],
-            "raw": [raw_terms, RAW_TERM_WEIGHT],
-            "expanded": [expanded_terms, EXPANDED_TERM_WEIGHT],
+            **_offline_terms(raw_terms, expanded_terms),
         })
         if response is not None and set(response) == {"scores"}:
             values = response["scores"]
