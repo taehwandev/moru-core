@@ -251,6 +251,42 @@ class ReviewPacketTest(unittest.TestCase):
             self.assertEqual(requests, [{"before": "a/whole.py", "after": "b/whole.py",
                                          "definition_spans": [(1, 3), (2, 2)], "whole_file": [0, size]}])
 
+    def test_large_ordered_edits_share_hunks_and_definition_positions(self):
+        old = [f"def f{i}(): return {i}" for i in range(5000)]
+        new = [old[0], "def added(): pass", *old[1:4998], old[-1]]
+        text = "\n".join(new)
+        self.assertLess(len(text.encode()), 256 * 1024)
+        with patch.object(NativeProbe, "available", return_value=False), \
+                patch.object(NativeProbe, "request", return_value=None):
+            expected, _, names, outside = packet_module._changed_context("p.py", text, old, new)
+        self.assertEqual((names, outside), (["added", "f4997", "f4999"], False))
+        symbols = sorted(row.split()[1].split("(")[0] for row in new)
+        runs = [*expected[:3], [" ", 1], ["+", 1], [" ", 3], expected[8], [" ", 3], ["-", 1], [" ", 1]]
+        valid = {"line_ops": runs, "definitions": [symbols.index(name) for name in names], "unindexed": False}
+        for reply in (valid, None, {**valid, "line_ops": runs[:-1]}, {**valid, "lines": expected}):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=lambda _, op, data:
+                               reply if op == "unified-diff" else None) as probe,
+                  patch.object(packet_module._Context, "changed_defs",
+                               wraps=packet_module._Context.changed_defs) as fallback):
+                lines, _, selected, gap = packet_module._changed_context("p.py", text, old, new)
+            self.assertEqual((lines, selected, gap), (expected, names, outside))
+            self.assertEqual(fallback.call_count, int(reply is not valid))
+            payload = probe.call_args_list[0].args[2]
+            self.assertEqual(payload["old_positions"], [5000, [0, None, *range(1, 4998), 4999]])
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            if reply is valid:
+                probe.assert_called_once()
+
+    def test_ambiguous_old_lines_bypass_ordered_plan(self):
+        old = ["same", "same", *map(str, range(4100))]
+        new = old[1:]
+        with patch.object(NativeProbe, "available", return_value=True), \
+                patch.object(NativeProbe, "request", side_effect=AssertionError):
+            diff, selection = packet_module._render_diff(old, new, "p", [])
+        self.assertEqual(diff, list(packet_module.difflib.unified_diff(old, new, "a/p", "b/p", lineterm="")))
+        self.assertIsNone(selection)
+
     def test_whole_removal_rejects_partial_or_inconsistent_runs(self):
         old = ["value"] * 10001
         expected = list(packet_module.difflib.unified_diff(old, [], "a/p", "b/p", lineterm=""))

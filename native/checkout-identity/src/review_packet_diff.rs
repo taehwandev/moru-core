@@ -12,6 +12,9 @@ const CONTEXT: usize = 3;
 type Blocks = Vec<(usize, usize, usize)>;
 
 pub(crate) fn render(request: &Value) -> Option<Value> {
+    if let Some(positions) = request.get("old_positions") {
+        return ordered_diff(request, positions);
+    }
     if request.get("mode").and_then(Value::as_str) == Some("changed_ranges") {
         return changed_ranges(request);
     }
@@ -24,8 +27,6 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
     } else {
         (lines(&request["old"])?, lines(&request["new"])?)
     };
-    let before = request["before"].as_str()?;
-    let after = request["after"].as_str()?;
     let spans = &request["definition_spans"];
     let overlap = match request.get("allow_definition_overlap") {
         Some(flag) if spans.is_array() => flag.as_bool()?,
@@ -35,6 +36,75 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
     let (blocks, definitions) = matching_blocks(&old, &new, spans.is_array(), overlap)?;
     let gaps = |blocks| block_gaps(blocks, old.len(), new.len());
     let changes = gaps(blocks);
+    let source = (!indexed).then_some((old.as_slice(), new.as_slice()));
+    let mut reply = hunks(request, old.len(), &changes, source)?;
+    if !changes.is_empty() {
+        let definition_changes = definitions.map(gaps);
+        if let Some((definitions, unindexed)) = spans
+            .as_array()
+            .filter(|rows| rows.len() <= 4096)
+            .and_then(|_| {
+                select_definitions(spans, definition_changes.as_deref().unwrap_or(&changes))
+            })
+        {
+            reply["definitions"] = json!(definitions);
+            reply["unindexed"] = json!(unindexed);
+        }
+    }
+    Some(reply)
+}
+
+// Every shared row has one old position. Strictly increasing positions
+// prove uniqueness on the new side and exclude crossing matches. Both
+// SequenceMatcher variants therefore keep exactly these blocks.
+fn ordered_diff(request: &Value, positions: &Value) -> Option<Value> {
+    let [old, rows] = positions.as_array()?.as_slice() else {
+        return None;
+    };
+    let old = usize::try_from(old.as_u64()?).ok()?;
+    let rows = rows.as_array()?;
+    let spans = request.get("definition_spans")?;
+    if request.as_object()?.len() != 4
+        || old == 0
+        || rows.is_empty()
+        || old.max(rows.len()) > 256 * 1024
+        || spans.as_array()?.len() > rows.len()
+    {
+        return None;
+    }
+    let mut blocks: Blocks = Vec::new();
+    for (j, row) in rows.iter().enumerate() {
+        if row.is_null() {
+            continue;
+        }
+        let i = usize::try_from(row.as_u64()?).ok()?;
+        if i >= old {
+            return None;
+        }
+        if let Some((left, right, width)) = blocks.last_mut() {
+            if i < *left + *width {
+                return None;
+            }
+            if i == *left + *width && j == *right + *width {
+                *width += 1;
+                continue;
+            }
+        }
+        blocks.push((i, j, 1));
+    }
+    let changes = block_gaps(blocks, old, rows.len());
+    let mut reply = hunks(request, old, &changes, None)?;
+    let (selected, outside) = select_definitions(spans, &changes)?;
+    reply["definitions"] = json!(selected);
+    reply["unindexed"] = json!(outside);
+    Some(reply)
+}
+
+type Source<'a> = Option<(&'a [&'a str], &'a [&'a str])>;
+
+fn hunks(request: &Value, old_len: usize, changes: &[Change], source: Source<'_>) -> Option<Value> {
+    let before = request["before"].as_str()?;
+    let after = request["after"].as_str()?;
     if changes.is_empty() {
         return Some(json!({"lines": []}));
     }
@@ -45,21 +115,16 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
     let mut start = 0;
     for end in 1..=changes.len() {
         if end == changes.len() || changes[end].old_start - changes[end - 1].old_end > 2 * CONTEXT {
-            render_hunk(&mut output, &old, &new, &changes[start..end], indexed);
+            render_hunk(&mut output, old_len, &changes[start..end], source);
             start = end;
         }
     }
     let mut reply = json!({});
-    reply[if indexed { "line_ops" } else { "lines" }] = Value::Array(output);
-    let definition_changes = definitions.map(gaps);
-    if let Some((definitions, unindexed)) = spans
-        .as_array()
-        .filter(|rows| rows.len() <= 4096)
-        .and_then(|_| select_definitions(spans, definition_changes.as_deref().unwrap_or(&changes)))
-    {
-        reply["definitions"] = json!(definitions);
-        reply["unindexed"] = json!(unindexed);
-    }
+    reply[if source.is_none() {
+        "line_ops"
+    } else {
+        "lines"
+    }] = Value::Array(output);
     Some(reply)
 }
 
@@ -320,17 +385,11 @@ fn range(start: usize, end: usize) -> String {
     }
 }
 
-fn render_hunk(
-    output: &mut Vec<Value>,
-    old: &[&str],
-    new: &[&str],
-    changes: &[Change],
-    indexed: bool,
-) {
+fn render_hunk(output: &mut Vec<Value>, old_len: usize, changes: &[Change], source: Source<'_>) {
     let first = &changes[0];
     let last = &changes[changes.len() - 1];
     let leading = first.old_start.min(CONTEXT);
-    let trailing = (old.len() - last.old_end).min(CONTEXT);
+    let trailing = (old_len - last.old_end).min(CONTEXT);
     let old_start = first.old_start - leading;
     let old_end = last.old_end + trailing;
     output.push(Value::String(format!(
@@ -338,26 +397,26 @@ fn render_hunk(
         range(old_start, old_end),
         range(first.new_start - leading, last.new_end + trailing)
     )));
-    let mut emit = |prefix: &str, rows: &[&str]| {
-        if indexed {
-            if !rows.is_empty() {
-                output.push(json!([prefix, rows.len()]));
-            }
-        } else {
+    let mut emit = |prefix: &str, range: std::ops::Range<usize>| {
+        if let Some((old, new)) = source {
+            let rows = if prefix == "+" { new } else { old };
             output.extend(
-                rows.iter()
+                rows[range]
+                    .iter()
                     .map(|line| Value::String(format!("{prefix}{line}"))),
             );
+        } else if !range.is_empty() {
+            output.push(json!([prefix, range.len()]));
         }
     };
     let mut cursor = old_start;
     for change in changes {
-        emit(" ", &old[cursor..change.old_start]);
-        emit("-", &old[change.old_start..change.old_end]);
-        emit("+", &new[change.new_start..change.new_end]);
+        emit(" ", cursor..change.old_start);
+        emit("-", change.old_start..change.old_end);
+        emit("+", change.new_start..change.new_end);
         cursor = change.old_end;
     }
-    emit(" ", &old[cursor..old_end]);
+    emit(" ", cursor..old_end);
 }
 
 #[cfg(test)]
@@ -533,6 +592,32 @@ mod test {
                 "+"
             ])
         );
+    }
+
+    #[test]
+    fn unique_positions_produce_shifted_hunks_and_reject_crossings() {
+        let mut rows: Vec<Value> = (0..5000).map(|i| json!(i)).collect();
+        rows.remove(4998);
+        rows.insert(1, Value::Null);
+        let mut request = json!({
+            "before":"a/p", "after":"b/p", "old_positions":[5000,rows],
+            "definition_spans":[[2,2],[4999,4999],[5000,5000]]
+        });
+        assert_eq!(
+            render(&request),
+            Some(json!({
+                "line_ops":["--- a/p","+++ b/p","@@ -1,4 +1,5 @@",[" ",1],["+",1],[" ",3],
+                            "@@ -4996,5 +4997,4 @@",[" ",3],["-",1],[" ",1]],
+                "definitions":[0,1,2],"unindexed":false
+            }))
+        );
+        for bad in [json!(0), json!(4), json!(5000), json!(true), json!(-1)] {
+            request["old_positions"][1][2] = bad;
+            assert!(render(&request).is_none());
+        }
+        request["old_positions"][1][2] = json!(1);
+        request["old"] = json!([]);
+        assert!(render(&request).is_none());
     }
 
     #[test]

@@ -142,6 +142,17 @@ def _diff_request(old, new, before, after, spans):
     if (not old or not new) and max(len(old), len(new)) > 4096:
         request["whole_file"] = [len(request.pop("old")), len(request.pop("new"))]
         return request
+    if spans is not None and max(len(old), len(new)) > 4096 and NativeProbe.available():
+        # Null means an insertion. A repeated old line has no unique position,
+        # so decline when it occurs on both sides instead of guessing a match.
+        positions = {}
+        for i, line in enumerate(old):
+            positions[line] = i if line not in positions else -1
+        shared = [positions.get(line) for line in new]
+        if -1 in shared:
+            return None
+        return {"before": before, "after": after, "definition_spans": spans,
+                "old_positions": [len(old), shared]}
     if spans is not None:
         # Try exact shared runs before the full repeated-line match.
         # The display diff still uses SequenceMatcher's popularity filter.
@@ -198,9 +209,9 @@ def _expand_line_ops(ops, old, new):
 def _render_diff(old, new, rel, spans=None):
     before, after = f"a/{rel}", f"b/{rel}"
     request = _diff_request(old, new, before, after, spans)
-    reply = NativeProbe.request("--review-packet-probe", "unified-diff", request)
+    reply = NativeProbe.request("--review-packet-probe", "unified-diff", request) if request else None
     lines = reply.get("lines") if reply is not None else None
-    if ("line_ids" in request or "whole_file" in request) and reply is not None:
+    if reply is not None and ("line_ids" in request or "whole_file" in request or "old_positions" in request):
         lines = _expand_line_ops(reply.get("line_ops"), old, new) if "lines" not in reply else None
     if (isinstance(lines, list) and len(lines) >= 4
             and lines[:2] == [f"--- {before}", f"+++ {after}"]
