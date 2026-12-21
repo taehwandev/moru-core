@@ -25,13 +25,45 @@ fn duplicate_slots_keep_first_position_and_explicit_missing_links_stop_search() 
         row("c", Some("a"), None),
         row("b", Some("a"), None),
     ];
-    assert_eq!(MemoryHistory::chain(&rows, "a"), Some(vec![2, 0]));
+    assert_eq!(MemoryHistory::chain(&rows, "a", false), Some(vec![2, 0]));
     rows[0]["replaced_by"] = json!("missing");
-    assert_eq!(MemoryHistory::chain(&rows, "a"), Some(vec![0]));
+    assert_eq!(MemoryHistory::chain(&rows, "a", false), Some(vec![0]));
     rows[0]["replaced_by"] = json!("b");
     rows[3]["replaced_by"] = json!("a");
-    assert_eq!(MemoryHistory::chain(&rows, "a"), Some(vec![3, 0]));
-    assert!(MemoryHistory::chain(&rows, "missing").is_none());
+    assert_eq!(MemoryHistory::chain(&rows, "a", false), Some(vec![3, 0]));
+    assert!(MemoryHistory::chain(&rows, "missing", false).is_none());
+}
+
+#[test]
+fn sparse_schema_references_share_only_inline_names_and_keep_each_link() {
+    let mut packet = json!({"unicode":MemoryTerms::version(),"sparse":true,"key_refs":true,
+        "record_id":"a","fields":["status","id","replaces","body"],
+        "records":[{"id":"outside","keys":["body","id","replaces"]},
+                   {"id":"a","keys":["id","status"]},
+                   {"id":"b","keys":0,"replaces":"a"},
+                   {"id":"c","keys":0,"replaces":"b"},
+                   {"id":"unselected","keys":1}]});
+    assert_eq!(
+        MemoryHistory::evaluate(&packet),
+        Some(json!({"indices":[3,2,1],"fields":[[1,2,3],[1,2,3],[0,1]]}))
+    );
+    for (index, value) in [
+        (2, json!(2)),
+        (2, json!(4)),
+        (4, json!(3)),
+        (4, json!(-1)),
+        (4, json!(true)),
+        (0, json!(["id", "id"])),
+        (4, json!(99)),
+    ] {
+        let mut bad = packet.clone();
+        bad["records"][index]["keys"] = value;
+        assert!(MemoryHistory::evaluate(&bad).is_none());
+    }
+    packet["key_refs"] = json!(false);
+    assert!(MemoryHistory::evaluate(&packet).is_none());
+    packet.as_object_mut().unwrap().remove("key_refs");
+    assert!(MemoryHistory::evaluate(&packet).is_none());
 }
 
 #[test]

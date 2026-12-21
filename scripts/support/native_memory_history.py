@@ -16,8 +16,8 @@ class NativeMemoryHistory:
         if fields is not None and (type(fields) is not tuple
                 or any(type(key) is not str for key in fields) or len(set(fields)) != len(fields)):
             return None
-        links = []
-        for record in records:
+        links, schemas = [], {}
+        for index, record in enumerate(records):
             if (type(record) is not dict or any(type(key) is not str for key in record)
                     or type(record.get("id")) is not str
                     or any(record.get(key) is not None and type(record[key]) is not str
@@ -26,10 +26,15 @@ class NativeMemoryHistory:
                 return None
             links.append({key: record[key] for key in ("id", "replaces", "replaced_by") if key in record})
             if fields is not None:
-                links[-1]["keys"] = list(record)
+                # Reference only an earlier inline schema, never another reference.
+                names = tuple(record)
+                first = schemas.setdefault(names, index)
+                links[-1]["keys"] = list(names) if first == index else first
         packet = {"unicode":unicodedata.unidata_version,"record_id":record_id,"records":links,"sparse":True}
         if fields is not None:
             packet["fields"] = list(fields)
+            if len(schemas) != len(links):
+                packet["key_refs"] = True
         try:
             result = NativeProbe.request("--memory-probe", "history", packet)
         except (OSError, ValueError, RuntimeError):

@@ -26,7 +26,10 @@ impl MemoryHistory {
             None => None,
         };
         let sparse = object.contains_key("sparse");
-        if object.len() != 3 + usize::from(fields.is_some()) + usize::from(sparse)
+        let shared = object.contains_key("key_refs");
+        if object.len()
+            != 3 + usize::from(fields.is_some()) + usize::from(sparse) + usize::from(shared)
+            || (shared && (!sparse || fields.is_none() || !object.get("key_refs")?.as_bool()?))
             || (sparse && !object.get("sparse")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
         {
@@ -35,10 +38,20 @@ impl MemoryHistory {
         let record_id = object.get("record_id")?.as_str()?;
         let records = object.get("records")?.as_array()?;
         let indices = Self::chain(records, record_id, sparse)?;
+        let schema = |index: usize| {
+            let names = records.get(index)?.get("keys")?;
+            if names.is_array() {
+                return Some(index);
+            }
+            let first = usize::try_from(names.as_u64()?).ok()?;
+            (shared && first < index && records[first]["keys"].is_array()).then_some(first)
+        };
+        // A selected row can reference an unselected or superseded row.
+        // Plan only the distinct schemas needed by the bounded chain.
         let mut projection = HashMap::new();
         if fields.is_some() {
             for &index in &indices {
-                projection.insert(index, Vec::new());
+                projection.entry(schema(index)?).or_insert_with(Vec::new);
             }
         }
         let mut keys = HashSet::new();
@@ -57,6 +70,9 @@ impl MemoryHistory {
                 return None;
             }
             if let Some(fields) = &fields {
+                if schema(index)? != index {
+                    continue;
+                }
                 let names = row.get("keys")?.as_array()?;
                 // Reuse the validation set without keeping an unusually wide
                 // schema alive across many narrow rows.
@@ -73,7 +89,7 @@ impl MemoryHistory {
                 if let Some(positions) = projection.get_mut(&index) {
                     for (position, key) in fields.iter().enumerate() {
                         if keys.contains(*key) {
-                            positions.push(Value::from(position));
+                            positions.push(position);
                         }
                     }
                 }
@@ -83,7 +99,7 @@ impl MemoryHistory {
         if fields.is_some() {
             let mut rows = Vec::with_capacity(indices.len());
             for index in indices {
-                rows.push(Value::Array(projection.remove(&index)?));
+                rows.push(json!(projection.get(&schema(index)?)?));
             }
             result["fields"] = Value::Array(rows);
         }

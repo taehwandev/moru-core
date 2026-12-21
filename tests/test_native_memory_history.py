@@ -18,6 +18,54 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_shared_schemas_keep_large_histories_inside_the_existing_wire_limit(self):
+        marker = object()
+        records = [{"id": f"{i:016x}", "body": marker, "status": "active",
+                    "source": "private fixture text", "replaces": f"{i-1:016x}" if i else None,
+                    "created_at": "today", "scope": "task", "review_on": "2099-12-31",
+                    "schema_version": 1, "digest": "digest", "applies_when": None}
+                   for i in range(6000)]
+        start = records[0]["id"]
+        expected = source._history_reference(start, records)
+
+        def request(protocol, operation, packet):
+            self.assertEqual(("--memory-probe", "history"), (protocol, operation))
+            self.assertIs(packet["key_refs"], True)
+            rows = packet["records"]
+            self.assertEqual(list(records[0]), rows[0]["keys"])
+            self.assertTrue(all(type(row["keys"]) is int and row["keys"] == 0 for row in rows[1:]))
+            compact = json.dumps(packet, ensure_ascii=True, allow_nan=False)
+            self.assertNotIn("private fixture text", compact)
+            self.assertLess(len(compact), 1024*1024)
+            expanded = {**packet, "records": [dict(row, keys=rows[0]["keys"]) for row in rows]}
+            del expanded["key_refs"]
+            self.assertGreater(len(json.dumps(expanded)), 1024*1024)
+            positions = [i for i, name in enumerate(packet["fields"]) if name in rows[0]["keys"]]
+            return {"indices": list(range(5999, 5979, -1)), "fields": [positions] * 20}
+
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(records, 0)), \
+                patch.object(NativeProbe, "request", side_effect=request) as probe, \
+                patch.object(source, "_history_reference", side_effect=AssertionError("traversal replay")):
+            actual = source._history(Path("."), start)
+        probe.assert_called_once()
+        self.assertEqual(expected, actual)
+        self.assertIs(actual[0]["body"], marker)
+        self.assertIsNone(actual[0]["applies_when"])
+
+    def test_mixed_schema_decline_and_wrong_projection_fall_back_once(self):
+        rows = [{"id": "outside", "body": "other", "replaces": None}, {"id": "a", "status": "active"},
+                {"id": "b", "body": "later", "replaces": "a"}, {"id": "c", "status": "retired"}]
+        expected = source._history_reference("a", rows)
+        for reply in (None, {"indices": [2, 1], "fields": [[0, 1], [0, 1]]}):
+            with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows, 0)), \
+                    patch.object(NativeProbe, "request", return_value=reply) as probe, \
+                    patch.object(source, "_history_reference", wraps=source._history_reference) as fallback:
+                self.assertEqual(expected, source._history(Path("."), "a"))
+            probe.assert_called_once()
+            fallback.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertEqual([list(rows[0]), list(rows[1]), 0, 1], [r["keys"] for r in packet["records"]])
+
     def test_library_reads_the_member_and_chain_in_one_checked_request(self):
         record_id = "a" * 16
         rows = [{"id":"b"*16, "replaces":record_id}, {"id":record_id, "body":"previous"}]
