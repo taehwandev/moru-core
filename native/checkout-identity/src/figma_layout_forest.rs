@@ -11,7 +11,61 @@ fn count(value: &Value) -> Option<usize> {
     text.parse().ok()
 }
 
-fn field_sets<'a>(input: &'a Value, records: &[Value]) -> Option<Vec<Vec<&'a str>>> {
+struct Field<'a> {
+    key: &'a str,
+    members: Vec<&'a str>,
+}
+
+impl<'a> Field<'a> {
+    fn parse(name: &'a Value, remaining: &mut usize) -> Option<Self> {
+        if let Some(key) = name.as_str() {
+            return Some(Self {
+                key,
+                members: Vec::new(),
+            });
+        }
+        let names = name.as_array()?;
+        *remaining = remaining.checked_sub(names.len())?;
+        let (outer, keys) = names.split_first()?;
+        let key = outer.as_str()?;
+        let allowed: &[&str] = match key {
+            "absoluteBoundingBox" | "absoluteRenderBounds" => &["x", "y", "width", "height"],
+            "constraints" => &["horizontal", "vertical"],
+            "size" => &["x", "y"],
+            "individualStrokeWeights" => &["top", "right", "bottom", "left"],
+            _ => return None,
+        };
+        if keys.is_empty() || keys.len() > allowed.len() {
+            return None;
+        }
+        let mut members = Vec::new();
+        for name in keys {
+            let member = name.as_str()?;
+            if !allowed.contains(&member) || members.contains(&member) {
+                return None;
+            }
+            members.push(member);
+        }
+        Some(Self { key, members })
+    }
+
+    fn decode(&self, cell: &Value) -> Option<Value> {
+        if self.members.is_empty() {
+            return Some(cell.clone());
+        }
+        let values = cell.as_array()?;
+        if self.members.len() != values.len() {
+            return None;
+        }
+        let mut mapping = Object::new();
+        for (&key, value) in self.members.iter().zip(values) {
+            mapping.insert(key.to_owned(), value.clone());
+        }
+        Some(Value::Object(mapping))
+    }
+}
+
+fn field_sets<'a>(input: &'a Value, records: &[Value]) -> Option<Vec<Vec<Field<'a>>>> {
     let shapes = input["shapes"].as_array()?;
     if shapes.is_empty() || shapes.len() > records.len() {
         return None;
@@ -20,7 +74,11 @@ fn field_sets<'a>(input: &'a Value, records: &[Value]) -> Option<Vec<Vec<&'a str
     // The three consumers project layout, blueprint and asset ancestry fields.
     let mut remaining = 32000_usize - 7;
     for record in records {
-        remaining = remaining.checked_sub(1 + record.as_array()?.len())?;
+        let cells = record.as_array()?;
+        remaining = remaining.checked_sub(1 + cells.len())?;
+        for values in cells.iter().skip(2).filter_map(Value::as_array) {
+            remaining = remaining.checked_sub(values.len())?;
+        }
     }
     let mut fields = Vec::new();
     for shape in shapes {
@@ -29,7 +87,8 @@ fn field_sets<'a>(input: &'a Value, records: &[Value]) -> Option<Vec<Vec<&'a str
         let mut seen = HashSet::new();
         let mut keys = Vec::new();
         for name in names {
-            let key = name.as_str()?;
+            let field = Field::parse(name, &mut remaining)?;
+            let key = field.key;
             if !seen.insert(key)
                 || !(super::FIELDS.contains(&key)
                     || matches!(
@@ -49,7 +108,7 @@ fn field_sets<'a>(input: &'a Value, records: &[Value]) -> Option<Vec<Vec<&'a str
             {
                 return None;
             }
-            keys.push(key);
+            keys.push(field);
         }
         fields.push(keys);
     }
@@ -59,7 +118,7 @@ fn field_sets<'a>(input: &'a Value, records: &[Value]) -> Option<Vec<Vec<&'a str
 fn subtree(
     records: &mut std::slice::Iter<'_, Value>,
     depth: usize,
-    shapes: &[Vec<&str>],
+    shapes: &[Vec<Field<'_>>],
 ) -> Option<Value> {
     if depth > super::MAX_DEPTH {
         return None;
@@ -85,8 +144,8 @@ fn subtree(
             return None;
         }
         let mut row = Object::new();
-        for (&key, value) in keys.iter().zip(values) {
-            row.insert(key.to_owned(), value.clone());
+        for (field, value) in keys.iter().zip(values) {
+            row.insert(field.key.to_owned(), field.decode(value)?);
         }
         row
     };
@@ -140,6 +199,25 @@ mod tests {
     }
 
     #[test]
+    fn geometry_fields_round_trip_in_order_and_reject_inconsistent_shapes() {
+        let expected = summarize(r#"[{"id":"1-1","absoluteBoundingBox":{"y":4.25,"x":-0.0},"constraints":{"horizontal":"LEFT"},"size":{"x":3}}]"#).unwrap();
+        let mut packet = json!({"roots":1,"shapes":[["id",["absoluteBoundingBox","y","x"],
+            ["constraints","horizontal"],["size","x"]]],"preorder":[[0,0,"1-1",[4.25,-0.0],["LEFT"],[3]]]});
+        assert_eq!(summarize(&packet.to_string()).unwrap(), expected);
+        for bad in [
+            json!(["absoluteBoundingBox", "x", "x"]),
+            json!(["id", "x", "y"]),
+            json!(["absoluteBoundingBox", "x"]),
+            json!(["size", "x", "y"]),
+            json!(["absoluteBoundingBox", "z", "x"]),
+            json!(["absoluteBoundingBox"]),
+        ] {
+            packet["shapes"][0][1] = bad;
+            assert!(summarize(&packet.to_string()).is_none());
+        }
+    }
+
+    #[test]
     fn rejects_unknown_duplicate_or_misaligned_fields() {
         for (shape, row) in [
             (json!(["id", "id"]), json!([0, 0, "a", "b"])),
@@ -155,6 +233,9 @@ mod tests {
             assert!(summarize(&packet.to_string()).is_none());
         }
         let packet = json!({"roots":8000,"shapes":[["id"]],"preorder":vec![json!([0,0,"a"]);8000]});
+        assert!(summarize(&packet.to_string()).is_none());
+        let packet = json!({"roots":4000,"shapes":[[["absoluteBoundingBox","x","y","width","height"]]],
+            "preorder":vec![json!([0,0,[0,1,2,3]]);4000]});
         assert!(summarize(&packet.to_string()).is_none());
     }
 

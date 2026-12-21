@@ -35,7 +35,13 @@ class LayoutForestTests(unittest.TestCase):
                 self.assertEqual((count, cells), (0, []))
                 return None
             self.assertEqual(len(cells), len(shapes[shape]))
-            node = dict(zip(shapes[shape], cells))
+            node = {}
+            for field, cell in zip(shapes[shape], cells):
+                if isinstance(field, list):
+                    self.assertEqual(len(field) - 1, len(cell))
+                    node[field[0]] = dict(zip(field[1:], cell))
+                else:
+                    node[field] = cell
             if count:
                 node["children"] = [read() for _ in range(count)]
             return node
@@ -43,6 +49,53 @@ class LayoutForestTests(unittest.TestCase):
         decoded = [read() for _ in range(forest["roots"])]
         self.assertIsNone(next(records, None))
         return decoded
+
+    def test_nested_geometry_keeps_order_values_and_source_slots_in_one_request(self):
+        children = [dict(id=f"1-{i}", type="FRAME", itemSpacing=0.002,
+                         absoluteBoundingBox=dict(y=-0.0, x=i, width=20.125, height=8),
+                         absoluteRenderBounds=dict(x=i, width=19.65, height=6, y=0),
+                         constraints=dict(horizontal="LEFT", vertical="TOP")) for i in range(1340)]
+        children[0]["absoluteBoundingBox"] = {"width": None, "extra": 3}
+        children[1]["absoluteRenderBounds"] = None
+        docs = [{"id": "9:1", "children": [None, *children]}, {"id": "9:2", "visible": False,
+                                                            "children": [children[-1]]}]
+        self.assertIsNone(_summary_text(docs))
+        rows = layout._summarize_layout_nodes_reference(docs)
+        paths = [[0], *([0, i + 1] for i in range(len(children))), [1]]
+        inventory = _build_inventory_reference(rows)
+        metrics = layout._summarize_layout_metrics_reference(children[:-1])
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-layout-nodes")
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            recovered = self.unpack(packet["documents"])
+            self.assertEqual(json.dumps(recovered), json.dumps(docs))
+            self.assertEqual(layout._summarize_layout_nodes_reference(recovered), rows)
+            result = dict(layout_nodes_json=json.dumps(rows), inventory_json=json.dumps(inventory),
+                          source_paths_json=json.dumps(paths), metrics_json=json.dumps(metrics))
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            snapshot = layout.LayoutAnalysis.layout_snapshot(docs)
+        run.assert_called_once()
+        self.assertEqual(snapshot, (rows, inventory, paths, metrics))
+        self.assertIs(docs[1]["children"][0], children[-1])
+
+    def test_geometry_declines_bad_reply_and_oversized_nested_values(self):
+        docs = [dict(id=str(i), size={"x": i, "y": 0}, individualStrokeWeights=dict(top=2, bottom=1))
+                for i in range(2300)]
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, b'{"schema_version":1,"result":{"layout_nodes_json":"[1]"}}', b"")
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_nodes(docs),
+                             layout._summarize_layout_nodes_reference(docs))
+            run.assert_called_once()
+            docs[0]["size"]["x"] = "x" * (1024 * 1024)
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_nodes(docs),
+                             layout._summarize_layout_nodes_reference(docs))
+            run.assert_called_once()
 
     def test_wide_snapshot_preserves_null_slots_overlap_metrics_and_source_identity(self):
         children = [dict(id=f"2-{i}", name="cell", type="INSTANCE", componentId="3-2", visible=True,

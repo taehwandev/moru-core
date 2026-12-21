@@ -198,6 +198,15 @@ _LAYOUT_INPUT = frozenset((*_LAYOUT_FIELDS, "id", "name", "type", "absoluteBound
                            "background", "backgroundColor", "fills", "strokes"))
 
 
+_GEOMETRY_KEYS = {
+    "absoluteBoundingBox": {"x", "y", "width", "height"},
+    "absoluteRenderBounds": {"x", "y", "width", "height"},
+    "constraints": {"horizontal", "vertical"},
+    "size": {"x", "y"},
+    "individualStrokeWeights": {"top", "right", "bottom", "left"},
+}
+
+
 def _layout_documents(documents, *, fields=_LAYOUT_INPUT):
     if os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(documents) is not list:
         return documents
@@ -226,7 +235,11 @@ def _layout_documents(documents, *, fields=_LAYOUT_INPUT):
             if "children" in node:
                 children = node["children"]
                 row["children"] = project(children, depth + 1) if type(children) is list else children
-            # Lower bound on JSON visits, ignoring nested property content.
+            # A mapping's own visit is included in the outer value count.
+            if fields is _LAYOUT_INPUT:
+                for key in _GEOMETRY_KEYS:
+                    if type(row.get(key)) is dict:
+                        visits += 2 * len(row[key])
             visits += 2 * len(row)
             rows.append(row)
         return rows
@@ -234,13 +247,13 @@ def _layout_documents(documents, *, fields=_LAYOUT_INPUT):
     try:
         rows = project(documents, 0)
         if deep or visits > 32000:
-            return _layout_preorder(rows, share_fields=visits > 32000)
+            return _layout_preorder(rows, share_fields=visits > 32000, geometry=fields is _LAYOUT_INPUT)
         return rows
     except (ValueError, RecursionError):
         return documents
 
 
-def _layout_preorder(rows, *, share_fields=False):
+def _layout_preorder(rows, *, share_fields=False, geometry=False):
     """Consume projected copies only. Null slots preserve original source paths."""
     pending = list(reversed(rows))
     records = []
@@ -256,13 +269,25 @@ def _layout_preorder(rows, *, share_fields=False):
         if type(children) is not list:
             raise ValueError
         if share_fields:
-            slot = shapes.setdefault(tuple(node), len(shapes))
-            records.append([len(children), slot, *node.values()])
+            keys, cells = [], []
+            for key, value in node.items():
+                # Blueprint callers share whole instances and only read width and height.
+                allowed = geometry and _GEOMETRY_KEYS.get(key)
+                if (allowed and type(value) is dict and 0 < len(value) <= len(allowed)
+                        and all(type(k) is str and k in allowed for k in value)):
+                    keys.append((key, *value))
+                    cells.append(list(value.values()))
+                else:
+                    keys.append(key)
+                    cells.append(value)
+            slot = shapes.setdefault(tuple(keys), len(shapes))
+            records.append([len(children), slot, *cells])
         else:
             records.append([len(children), node])
         pending.extend(reversed(children))
     if shapes:
-        return {"roots": len(rows), "preorder": records, "shapes": [list(keys) for keys in shapes]}
+        fields = [[list(k) if type(k) is tuple else k for k in keys] for keys in shapes]
+        return {"roots": len(rows), "preorder": records, "shapes": fields}
     return {"roots": len(rows), "preorder": records}
 
 
