@@ -155,13 +155,19 @@ fn emit_structure(
 
 fn blueprint_roots(forest: &Value) -> Option<Vec<Value>> {
     use super::layout_nodes::forest::restore;
-    let Some(templates) = forest.get("blueprintTemplates") else {
-        return restore(forest);
+    let (templates, content) = match (
+        forest.get("blueprintTemplates"),
+        forest.get("contentTemplates"),
+    ) {
+        (Some(rows), None) => (rows.as_array()?, false),
+        (None, Some(rows)) => (rows.as_array()?, true),
+        (None, None) => return restore(forest),
+        _ => return None,
     };
-    let templates = templates.as_array()?;
     let records = forest["preorder"].as_array()?;
+    let width = if content { 6 } else { 4 };
     if forest.as_object()?.len() != 3
-        || records.len() > 32000 / 4
+        || records.len() > 32000 / width
         || templates.len() >= records.len()
     {
         return None;
@@ -172,19 +178,36 @@ fn blueprint_roots(forest: &Value) -> Option<Vec<Value>> {
     let mut costs = Vec::new();
     let mut expanded = Vec::new();
     for record in records {
-        let [size, Value::Number(Number::Integer(slot)), id] = record.as_array()?.as_slice() else {
+        let [size, Value::Number(Number::Integer(slot)), id, fields @ ..] =
+            record.as_array()?.as_slice()
+        else {
             return None;
         };
         let index = slot.parse::<usize>().ok()?;
         let template = templates.get(index)?;
         if index == costs.len() {
-            if template.get("id").is_some() || template.get("children").is_some() {
+            if template.get("id").is_some()
+                || template.get("children").is_some()
+                || (content
+                    && (template.get("name").is_some() || template.get("characters").is_some()))
+            {
                 return None;
             }
             costs.push(PythonJson::render(template, false, false)?.len());
         }
         remaining = remaining.checked_sub(*costs.get(index)?)?;
         let mut node = template.as_object()?.clone();
+        match (content, fields) {
+            (false, []) => (),
+            (true, [Value::String(name), Value::String(text)]) => {
+                remaining = remaining.checked_sub(name.len())?.checked_sub(text.len())?;
+                node.insert("name".into(), Value::String(name.clone()));
+                if node.get("type").and_then(Value::as_str) == Some("TEXT") {
+                    node.insert("characters".into(), Value::String(text.clone()));
+                }
+            }
+            _ => return None,
+        }
         node.insert("id".into(), id.clone());
         expanded.push(Value::Array(vec![size.clone(), Value::Object(node)]));
     }

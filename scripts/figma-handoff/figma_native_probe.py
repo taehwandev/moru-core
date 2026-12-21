@@ -682,12 +682,6 @@ def _blueprint_text(value):
             detail["absoluteBoundingBox"] = {k: bounds[k] for k in ("width", "height") if k in bounds}
         definitions.append(detail)
         records.append([size, None, node.get("id", "")])
-    shared = _intern_templates(definitions)
-    if shared is None:
-        return None
-    templates, order = shared
-    for record, slot in zip(records, order):
-        record[1] = slot
     catalog = []
     for item in value["components"]:
         if type(item) is not dict:
@@ -696,8 +690,27 @@ def _blueprint_text(value):
                         if k in item})
     packet = {k: v for k, v in value.items() if k not in ("documents", "forest", "components")}
     packet["components"] = catalog
-    packet["forest"] = {"roots": roots, "preorder": records, "blueprintTemplates": templates}
-    return _summary_text(packet)
+    for field in ("blueprintTemplates", "contentTemplates"):
+        if field == "contentTemplates":
+            # Unique labels should not force a copy of every node's geometry.
+            # These are local projections, never the original document nodes.
+            if 6 * len(records) + len(catalog) > 32000:
+                return None
+            for detail, record in zip(definitions, records):
+                name, text = detail.pop("name", ""), detail.pop("characters", "")
+                if type(name) is not str or type(text) is not str:
+                    return None
+                record.extend((name, text))
+        shared = _intern_templates(definitions)
+        if shared is not None:
+            templates, order = shared
+            for record, slot in zip(records, order):
+                record[1] = slot
+            packet["forest"] = {"roots": roots, "preorder": records, field: templates}
+            encoded = _summary_text(packet)
+            if encoded is not None:
+                return encoded
+    return None
 
 
 def _binding_rows(labels):

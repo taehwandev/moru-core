@@ -28,6 +28,37 @@ fn repeated_blueprint_fields_preserve_included_sizes_and_nested_asset_bindings()
 }
 
 #[test]
+fn distinct_content_follows_the_selected_instance_and_preserves_text_limits() {
+    let text = format!("  첫\n{}  ", "글".repeat(50));
+    let mut packet = json!({"components":[],"max_nodes":1,"included":["1:1","1:2","2:2"],
+        "asset_dedup_by_id":[["2:2","asset"]],"forest":{"roots":2,"contentTemplates":[
+            {"type":"INSTANCE","componentId":"3-4"},{"type":"TEXT"}],
+        "preorder":[[1,0,"1-1","first",""],[0,1,"2-1","hidden","skip"],
+                    [1,0,"1-2","second",""],[0,1,"2-2","title",text]]}});
+    let result = summarize(&packet.to_string()).unwrap();
+    let rows: Value = serde_json::from_str(result["rows_json"].as_str().unwrap()).unwrap();
+    assert_eq!(rows[0]["representativeInstanceId"], "1:2");
+    assert_eq!(rows[0]["name"], "second");
+    assert_eq!(rows[0]["structure"][0]["name"], "title");
+    assert_eq!(rows[0]["structure"][0]["assetDedupKey"], "asset");
+    assert_eq!(
+        rows[0]["structure"][0]["text"],
+        format!("첫 {}", "글".repeat(38))
+    );
+    for bad in [
+        json!([0, 1, "2:1"]),
+        json!([0, 1, "2:1", true, ""]),
+        json!([0, 1, "2:1", "label", 0]),
+    ] {
+        let mut invalid = packet.clone();
+        invalid["forest"]["preorder"][1] = bad;
+        assert!(summarize(&invalid.to_string()).is_none());
+    }
+    packet["forest"]["contentTemplates"][0]["characters"] = json!("conflict");
+    assert!(summarize(&packet.to_string()).is_none());
+}
+
+#[test]
 fn malformed_and_overexpanded_blueprint_templates_decline() {
     let mut packet = json!({"max_nodes":80,"components":[],"forest":{"roots":2,
         "blueprintTemplates":[{}],"preorder":[[0,0,"a"],[0,0,"b"]]}});
