@@ -9,7 +9,7 @@ from json.encoder import encode_basestring
 from datetime import date
 from types import FunctionType
 
-from support.native_memory import (NativeMemory, _encode_ordered_ids, _oversized_ranking,
+from support.native_memory import (NativeMemory, _MEMORY_PACKET_BYTES, _encode_ordered_ids, _oversized_ranking,
                                    _ranking_rows, store_items as _store_items)
 from support.native_probe_transport import NativeProbe
 
@@ -110,8 +110,11 @@ class NativeMemoryAnalysis:
             if "analysis" in record:
                 row["analysis"] = _candidate_fields(record["analysis"]) if binding else True
             rows.append(row)
-        result = NativeMemoryAnalysis._request("analysis-candidates", {
-            "sparse":True, **({} if binding else {"presence":True}), "scope":scope, "binding":binding, "records":rows})
+        packet = {"sparse":True, **({} if binding else {"presence":True}),
+                  "scope":scope, "binding":binding, "records":rows}
+        if binding and _oversized_ranking({"unicode":unicodedata.unidata_version, **packet}):
+            _compact_bindings(packet)
+        result = NativeMemoryAnalysis._request("analysis-candidates", packet)
         if type(result) is not dict or set(result) != {"indices"}:
             return None
         indices = result["indices"]
@@ -207,6 +210,21 @@ def store_output(path, scope, today, binding, *, query=False):
 _OUTPUT_FIELDS = ("id", "digest", "body", "source", "applies_when", "not_when")
 
 
+def _compact_bindings(packet):
+    """Intern exact strings on transport copies, preserving absent and null criteria."""
+    symbols = {}
+
+    def encode(fields):
+        return {key: symbols.setdefault(value, len(symbols)) if value is not None else None
+                for key, value in fields.items()}
+
+    packet["binding"] = encode(packet["binding"])
+    for row in packet["records"]:
+        if type(row.get("analysis")) is dict:
+            row["analysis"] = encode(row["analysis"])
+    packet["binding_codes"] = True
+
+
 def _compact_projection(packet):
     # Compact only copies prepared for sparse ranking or output projection.
     rows = packet["records"]
@@ -215,6 +233,8 @@ def _compact_projection(packet):
         return
     if packet.get("sparse") and not packet.get("output"):
         _encode_ordered_ids(rows)
+        if len(json.dumps(header)) > _MEMORY_PACKET_BYTES:
+            _compact_bindings(packet)
         return
     fields = _OUTPUT_FIELDS[1:]
     if any(type(row[k]) is not str for row in rows for k in fields if k in row):
@@ -224,13 +244,16 @@ def _compact_projection(packet):
             if key in row:
                 row[key] = len(encode_basestring(row[key]))
     packet["widths"] = True
-    if len(json.dumps({**header, "widths": True})) > 1024 * 1024:
+    header["widths"] = True
+    if len(json.dumps(header)) > _MEMORY_PACKET_BYTES:
         widths = [len(encode_basestring(row["id"])) if type(row.get("id")) is str else None
                   for row in rows]
         if _encode_ordered_ids(rows):
             for row, width in zip(rows, widths):
                 if width is not None:
                     row["id_width"] = width
+        if "binding" in packet and len(json.dumps(header)) > _MEMORY_PACKET_BYTES:
+            _compact_bindings(packet)
 
 
 def _restore_plans(plans, records):

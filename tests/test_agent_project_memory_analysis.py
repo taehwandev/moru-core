@@ -17,6 +17,51 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_distinct_large_bindings_keep_case_null_scope_and_durable_replacements(self):
+        from support import native_memory_analysis as owner
+
+        binding = {"question":"Q", "context":"C"}
+        base = dict(id="a", scope="analysis", status="active", review_on="2099-01-01",
+                    body="answer", source="ref", analysis=binding)
+        rows = [base, dict(base, id="b", analysis=dict(binding, question="q")),
+                dict(base, id="c", analysis=dict(binding, context=None)),
+                dict(base, id="d", scope="all"), dict(base, id="e", status="retired", replaces="a"),
+                dict(base, id="f", analysis=dict(binding, inputs="original"))]
+        rows.extend(dict(base, id=f"item{i}", analysis={"question":"한"*290+str(i), "context":"😀"*290})
+                    for i in range(220))
+        self.assertGreater(len(json.dumps([r["analysis"] for r in rows])), 1024*1024)
+        with patch.object(memory, "scan_records", return_value=(rows, 0)), \
+             patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request") as probe:
+            for output in (False, True):
+                entry, size = memory._analysis_output_reference(rows[5])
+                probe.return_value = {"indices":[5], **({"plans":[[size,list(entry)[:-1]]]} if output else {})}
+                actual, plans = memory._analysis_read(Path("."), "analysis", binding, output=output)
+                self.assertEqual([rows[5]], actual)
+                self.assertIs(rows[5], actual[0])
+                self.assertEqual([{"item":entry, "size":size}] if output else None, plans)
+                probe.assert_called_once()
+                packet = probe.call_args.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                self.assertTrue(packet["binding_codes"])
+                sent = packet["records"]
+                self.assertEqual(packet["binding"], sent[5]["analysis"])
+                self.assertNotEqual(sent[0]["analysis"], sent[1]["analysis"])
+                self.assertIsNone(sent[2]["analysis"]["context"])
+                self.assertEqual(sent[0]["id"], sent[4]["replaces"])
+                probe.reset_mock()
+            for criteria, indices in ((binding, [0,4,5]), ({"context":None}, [2])):
+                probe.return_value = {"indices":indices}
+                expected = memory._analysis_candidates_reference("analysis", criteria, rows)
+                self.assertEqual(expected, owner.NativeMemoryAnalysis.candidates("analysis", criteria, rows))
+                self.assertLess(len(json.dumps(probe.call_args.args[2])), 1024*1024)
+                probe.return_value = {"indices":[1]}
+                self.assertIsNone(owner.NativeMemoryAnalysis.candidates("analysis", criteria, rows))
+            probe.return_value = {"indices":[1]}
+            self.assertEqual(([rows[5]], None), memory._analysis_read(Path("."), "analysis", binding, output=True))
+        self.assertEqual({"question":"Q", "context":"C"}, binding)
+        self.assertEqual("original", rows[5]["analysis"]["inputs"])
+
     def test_oversized_ids_keep_order_links_and_original_costs(self):
         from support import native_memory_analysis as owner
         binding = {"question": "Q", "context": "C"}

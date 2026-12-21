@@ -143,7 +143,13 @@ impl MemoryAnalysis {
             _ => return None,
         };
         let widths = object.contains_key("widths");
-        if object.len() != 5 + usize::from(output) + usize::from(sparse) + usize::from(widths)
+        let coded = object.contains_key("binding_codes");
+        if object.len()
+            != 5 + usize::from(output)
+                + usize::from(sparse)
+                + usize::from(widths)
+                + usize::from(coded)
+            || (coded && (!sparse || !object.get("binding_codes")?.as_bool()?))
             || (widths && !(sparse && output && object.get("widths")?.as_bool()?))
             || (sparse && !object.get("sparse")?.as_bool()?)
         {
@@ -160,7 +166,7 @@ impl MemoryAnalysis {
         } else {
             MemoryRecall::rank(scope, today, "", records)?
         };
-        let (question, context) = Self::target(object.get("binding")?)?;
+        let (question, context) = Self::target(object.get("binding")?, coded)?;
         let mut result = Vec::new();
         for index in indices {
             let record = records.get(index)?;
@@ -219,7 +225,9 @@ impl MemoryAnalysis {
         let object = payload.as_object()?;
         let sparse = object.contains_key("sparse");
         let presence = object.contains_key("presence");
-        if object.len() != 4 + usize::from(sparse) + usize::from(presence)
+        let coded = object.contains_key("binding_codes");
+        if object.len() != 4 + usize::from(sparse) + usize::from(presence) + usize::from(coded)
+            || (coded && (!sparse || presence || !object.get("binding_codes")?.as_bool()?))
             || (presence && (!sparse || !object.get("presence")?.as_bool()?))
             || (sparse && !object.get("sparse")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
@@ -233,13 +241,13 @@ impl MemoryAnalysis {
             if criteria.is_empty() != presence
                 || criteria.iter().any(|(key, value)| {
                     !matches!(key.as_str(), "question" | "context")
-                        || !(value.is_string() || value.is_null())
+                        || !Self::criterion(value, coded)
                 })
             {
                 return None;
             }
         } else {
-            Self::target(binding)?;
+            Self::target(binding, false)?;
         }
         let records = object.get("records")?.as_array()?;
         let mut indices = Vec::new();
@@ -273,7 +281,7 @@ impl MemoryAnalysis {
             if (!sparse && fields.len() != 2)
                 || fields.iter().any(|(key, value)| {
                     !matches!(key.as_str(), "question" | "context")
-                        || !(value.is_null() || value.is_string())
+                        || !Self::criterion(value, coded)
                 })
             {
                 return None;
@@ -291,20 +299,22 @@ impl MemoryAnalysis {
         Some(json!({ "indices": indices }))
     }
 
-    fn target(binding: &Value) -> Option<(&str, &str)> {
+    fn target(binding: &Value, coded: bool) -> Option<(&Value, &Value)> {
         if binding.as_object()?.len() != 2 {
             return None;
         }
-        Some((
-            binding.get("question")?.as_str()?,
-            binding.get("context")?.as_str()?,
-        ))
+        let q = binding.get("question")?;
+        let c = binding.get("context")?;
+        (!q.is_null() && !c.is_null() && Self::criterion(q, coded) && Self::criterion(c, coded))
+            .then_some((q, c))
     }
 
-    fn matches(analysis: &Value, question: &str, context: &str) -> Option<bool> {
-        let q = Self::nullable_str(&analysis["question"])?;
-        let c = Self::nullable_str(&analysis["context"])?;
-        Some(q == Some(question) && c == Some(context))
+    fn matches(analysis: &Value, question: &Value, context: &Value) -> Option<bool> {
+        let q = &analysis["question"];
+        let c = &analysis["context"];
+        let coded = question.is_u64();
+        (Self::criterion(q, coded) && Self::criterion(c, coded))
+            .then_some(q == question && c == context)
     }
 
     fn clean_line(value: &str) -> Option<&str> {
@@ -319,12 +329,13 @@ impl MemoryAnalysis {
         (!trimmed.is_empty()).then_some(trimmed)
     }
 
-    fn nullable_str(value: &Value) -> Option<Option<&str>> {
-        match value {
-            Value::Null => Some(None),
-            Value::String(text) => Some(Some(text.as_str())),
-            _ => None,
-        }
+    fn criterion(value: &Value, coded: bool) -> bool {
+        value.is_null()
+            || if coded {
+                value.is_u64()
+            } else {
+                value.is_string()
+            }
     }
 }
 

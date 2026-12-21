@@ -2,6 +2,42 @@ use super::*;
 use crate::memory_json::PROJECTION_BYTES;
 
 #[test]
+fn binding_symbols_match_both_columns_only_in_preloaded_requests() {
+    let mut input = fused_request(json!([fused_row("z"), fused_row("b"), fused_row("a")]));
+    input["sparse"] = json!(true);
+    input["binding_codes"] = json!(true);
+    input["binding"] = json!({"question":0,"context":1});
+    input["records"][0]["analysis"] = input["binding"].clone();
+    input["records"][1]["analysis"] = json!({"question":1,"context":0});
+    input["records"][2]["analysis"] = input["binding"].clone();
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-recall", p);
+    assert_eq!(run(&input), Some(json!({"indices":[2,0]})));
+    assert!(MemoryAnalysis::selection(&input).is_none());
+    for (path, bad) in [
+        ("/binding_codes", json!(false)),
+        ("/binding/question", json!(null)),
+        ("/binding/context", json!("1")),
+        ("/records/1/analysis/question", json!(-1)),
+        ("/records/0/analysis/context", json!(true)),
+    ] {
+        let mut invalid = input.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    let mut partial = json!({"unicode":MemoryTerms::version(),"scope":"analysis",
+        "sparse":true,"binding_codes":true,"binding":{"context":null},
+        "records":[{"scope":"analysis","analysis":{"question":0}},
+                   {"scope":"analysis","analysis":{"context":null}},
+                   {"scope":"analysis","analysis":{"context":0}}]});
+    let filter = |p: &Value| MemoryAnalysis::evaluate("analysis-candidates", p);
+    assert_eq!(filter(&partial), Some(json!({"indices":[0,1]})));
+    partial["binding"]["context"] = json!(0);
+    assert_eq!(filter(&partial), Some(json!({"indices":[2]})));
+    partial["records"][0]["analysis"]["question"] = json!("0");
+    assert!(filter(&partial).is_none());
+}
+
+#[test]
 fn compact_ids_rank_by_code_and_charge_original_quoted_width() {
     let mut original = fused_row("한😀\n\"");
     let rows = MemoryAnalysis::project_rows([&original].into_iter()).unwrap();
