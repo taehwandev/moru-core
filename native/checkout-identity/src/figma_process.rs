@@ -21,8 +21,6 @@ use std::{
 
 #[path = "figma_frames.rs"]
 mod frames;
-#[path = "figma_validation_rows.rs"]
-mod validation_rows;
 #[path = "figma_bundle_manifest.rs"]
 mod bundle_manifest;
 #[path = "figma_target.rs"]
@@ -76,6 +74,8 @@ mod plan;
 mod direct_profile {
     include!(concat!(env!("OUT_DIR"), "/figma_direct_profile.rs"));
 }
+#[path = "figma_validation_rows.rs"]
+mod validation_rows;
 
 struct Outcome {
     code: i32,
