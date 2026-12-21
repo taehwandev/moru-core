@@ -33,6 +33,56 @@ def install(home, project):
 
 
 class WorkflowOfflineFileTests(unittest.TestCase):
+    def test_file_score_prefix_consumes_only_confirmed_paths_and_rebuilds_metadata(self):
+        import workflow_search as search
+
+        root = Path("/fixture")
+        paths = [(name, root / name) for name in ("a.md", "b.md", "c.md", "d.md")]
+        calls = []
+
+        def reply(_, operation, payload):
+            if operation == "select-offline":
+                return None
+            self.assertEqual(operation, "extract-offline-files")
+            self.assertIs(payload.get("allow_prefix"), True)
+            calls.append((payload["paths"], payload["scoring"]["metadata"]))
+            if len(calls) == 1:
+                return {"scored": [["A", 1]], "consumed": 1}
+            return {"scored": [["B", 8], ["C", 7], ["D", 8]]}
+
+        with patch.object(search, "_searchable_markdown_paths", return_value=paths), \
+                patch.object(search, "_OFFLINE_READ_DOCS", 3), \
+                patch.object(search, "_parse_index_descriptions", return_value={"c.md": "third"}), \
+                patch.object(search.NativeProbe, "available", return_value=True), \
+                patch.object(search.NativeProbe, "request", side_effect=reply):
+            rows = search._legacy_search_docs(root, [], [], [], {"b.md": 8, "d.md": 8}, -1)
+        self.assertEqual([row["title"] for row in rows], ["B", "D", "C"])
+        self.assertEqual(calls, [
+            (["a.md", "b.md", "c.md"], [["", 0], ["", 8], ["third", 0]]),
+            (["b.md", "c.md", "d.md"], [["", 8], ["third", 0], ["", 8]]),
+        ])
+
+    def test_invalid_progress_reverts_only_the_unconsumed_suffix(self):
+        import workflow_search as search
+
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+            root = Path(directory)
+            paths = [(name, root / name) for name in ("a.md", "b.md", "c.md")]
+            paths[1][1].write_bytes(b"# B\r\nmatch\xff")
+            paths[2][1].write_text("# C\nmatch", encoding="utf-8")
+            stack.enter_context(patch.object(search, "_searchable_markdown_paths", return_value=paths))
+            stack.enter_context(patch.object(search.NativeProbe, "available", return_value=True))
+            for consumed, rows in ((0, []), (True, [["X", 99]]), (2, [["X", 99]]),
+                                   (-1, []), (3, [[1], [2], [3]]), (1, [[1, 2]])):
+                with self.subTest(consumed=consumed), patch.object(
+                    search.NativeProbe, "request", side_effect=[
+                        {"scored": [["A", 9]], "consumed": 1},
+                        {"scored": rows, "consumed": consumed}, None, None, None,
+                    ],
+                ):
+                    result = search._legacy_search_docs(root, ["match"], [], [], {}, 8)
+                    self.assertEqual([(r["title"], r["score"]) for r in result], [("A", 9), ("B", 2), ("C", 2)])
+
     def test_offline_query_scores_files_without_resending_document_text(self):
         import workflow_search as search
         from workflow_wikimap import WikimapSearchResult
@@ -481,6 +531,7 @@ class WorkflowQueryTextTests(unittest.TestCase):
                 "def observe(*args, **kwargs):\n"
                 "    if args[1] == 'extract-offline-files' and os.environ.get('REJECT_BATCH'):\n"
                 "        args[2].pop('scoring')  # Exercise the existing split scoring path.\n"
+                "        args[2].pop('allow_prefix')\n"
                 "    result=probe(*args, **kwargs)\n"
                 "    if args[1] in ('extract-offline-files', 'extract-offline'):\n"
                 "        if result and 'scored' in result and not os.environ.get('REJECT_EXTRACTION'):\n"

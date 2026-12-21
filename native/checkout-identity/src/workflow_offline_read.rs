@@ -8,6 +8,35 @@ use crate::{doc_transcript::DocTranscript, workflow_offline_score::OfflineScore}
 use serde_json::{json, Value};
 use std::path::Path;
 
+// Plan against the guarded reader's existing limit. It rechecks the actual bytes.
+const READ_BUDGET: u64 = 128 * 1024;
+
+fn read_prefix<'a>(root: &Path, paths: &[&'a str]) -> Option<(usize, Vec<&'a str>)> {
+    let root = root.canonicalize().ok()?;
+    let mut remaining = READ_BUDGET;
+    let mut admitted = Vec::new();
+    for (index, &name) in paths.iter().enumerate() {
+        let path = root.join(name);
+        let Ok(stat) = path.symlink_metadata() else {
+            continue;
+        };
+        // Isolate unusable files as null rows. Never defer a file that cannot
+        // fit even on its own, or the caller could retry it indefinitely.
+        if !stat.is_file()
+            || stat.len() > READ_BUDGET
+            || !path.canonicalize().is_ok_and(|p| p.starts_with(&root))
+        {
+            continue;
+        }
+        let Some(next) = remaining.checked_sub(stat.len()) else {
+            return Some((index, admitted));
+        };
+        remaining = next;
+        admitted.push(name);
+    }
+    Some((paths.len(), admitted))
+}
+
 pub(super) fn batch(payload: &Value) -> Option<Value> {
     let root = Path::new(payload.get("root")?.as_str()?);
     let rows = payload.get("paths")?.as_array()?;
@@ -23,8 +52,21 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
     }) {
         return None;
     }
-    let Some(texts) = DocTranscript::read_documents(root, &paths) else {
-        return Some(json!({"fields": vec![Value::Null; paths.len()]}));
+    let (count, admitted) = match payload.get("allow_prefix") {
+        Some(Value::Bool(true)) if payload.get("scoring").is_some() => read_prefix(root, &paths)?,
+        None => (paths.len(), paths.clone()),
+        _ => return None,
+    };
+    let ordered = extract_files(root, &paths[..count], &admitted)?;
+    match payload.get("scoring") {
+        Some(scoring) => score_files(scoring, ordered, paths.len()),
+        None => Some(json!({"fields": ordered})),
+    }
+}
+
+fn extract_files(root: &Path, paths: &[&str], admitted: &[&str]) -> Option<Vec<Value>> {
+    let Some(texts) = DocTranscript::read_documents(root, admitted) else {
+        return Some(vec![Value::Null; paths.len()]);
     };
     let contents = paths
         .iter()
@@ -42,16 +84,13 @@ pub(super) fn batch(payload: &Value) -> Option<Value> {
             }
         })
         .collect::<Vec<_>>();
-    match payload.get("scoring") {
-        Some(scoring) => score_files(scoring, ordered),
-        None => Some(json!({"fields": ordered})),
-    }
+    Some(ordered)
 }
 
-fn score_files(scoring: &Value, mut rows: Vec<Value>) -> Option<Value> {
+fn score_files(scoring: &Value, mut rows: Vec<Value>, requested: usize) -> Option<Value> {
     let scorer = OfflineScore::prepare(scoring)?;
     let metadata = scoring.get("metadata")?.as_array()?;
-    if metadata.len() != rows.len() {
+    if metadata.len() != requested || rows.is_empty() || rows.len() > requested {
         return None;
     }
     for (row, meta) in rows.iter_mut().zip(metadata) {
@@ -76,6 +115,9 @@ fn score_files(scoring: &Value, mut rows: Vec<Value>) -> Option<Value> {
             *row = json!([title, score]);
         }
     }
+    if rows.len() < requested {
+        return Some(json!({"scored": rows, "consumed": rows.len()}));
+    }
     Some(json!({"scored": rows}))
 }
 
@@ -92,10 +134,11 @@ fn compact_scores_preserve_positions_and_defer_unsupported_rows() {
         json!(["ONE", "", ""]),
     ];
     assert_eq!(
-        score_files(&query, rows.clone()),
+        score_files(&query, rows.clone(), 4),
         Some(json!({"scored": [["One", 12], null, ["Σ", "", "private"], ["ONE", "", ""]]}))
     );
-    assert!(score_files(&query, vec![]).is_none());
+    assert!(score_files(&query, vec![], 4).is_none());
+    assert!(score_files(&query, rows.clone(), 5).is_none());
     query["metadata"][1][1] = json!(false);
-    assert!(score_files(&query, rows).is_none());
+    assert!(score_files(&query, rows, 4).is_none());
 }

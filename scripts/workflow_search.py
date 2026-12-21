@@ -292,11 +292,13 @@ def _offline_fields(root, scoring=None):
     if not native or not root.is_absolute():
         yield from _offline_fields_from_python(paths, native=native)
         return
-    while batch := list(islice(paths, _OFFLINE_READ_DOCS)):
+    pending = []
+    while batch := pending + list(islice(paths, _OFFLINE_READ_DOCS - len(pending))):
         fields = _extract_offline_file_batch(root, batch, scoring)
         if fields is None:
             yield from _offline_fields_from_python(chain(batch, paths), native=True)
             return
+        pending = batch[len(fields):]
         for entry, row in zip(batch, fields):
             if row is None:
                 yield from _offline_fields_from_python((entry,), native=False)
@@ -308,15 +310,22 @@ def _extract_offline_file_batch(root, batch, scoring):
     payload = {"root": str(root), "paths": [rel for rel, _ in batch]}
     if scoring is not None:
         payload["scoring"] = scoring(batch)
+        payload["allow_prefix"] = True
     reply = NativeProbe.request("--workflow-query-probe", "extract-offline-files", payload)
     if reply is None:
         return None
     # Old readers ignore scoring and return only the three extracted fields.
-    compact = scoring is not None and set(reply) == {"scored"}
-    if not compact and set(reply) != {"fields"}:
+    keys = set(reply)
+    count = len(batch)
+    compact = scoring is not None and "scored" in reply
+    if compact and keys == {"scored", "consumed"}:
+        count = reply["consumed"]
+        if type(count) is not int or not 0 < count < len(batch):
+            return None
+    elif keys != ({"scored"} if compact else {"fields"}):
         return None
     rows = reply["scored" if compact else "fields"]
-    if (type(rows) is list and len(rows) == len(batch)
+    if (type(rows) is list and len(rows) == count
             and all(row is None or _offline_fields_row(row) or (
                 compact and type(row) is list and len(row) == 2
                 and type(row[0]) is str and type(row[1]) is int

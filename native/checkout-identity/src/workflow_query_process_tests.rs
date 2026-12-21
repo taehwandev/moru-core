@@ -168,6 +168,39 @@ fn offline_files_keep_declines_in_source_order() {
     );
 }
 
+// test_file_score_prefix_consumes_only_confirmed_paths_and_rebuilds_metadata
+#[test]
+fn offline_scoring_splits_on_raw_bytes_and_isolates_unreadable_positions() {
+    let workspace = scratch();
+    let root = workspace.path();
+    let budget = 128 * 1024;
+    fs::write(root.join("huge.md"), vec![b'x'; budget + 1]).unwrap();
+    fs::write(root.join("full.md"), "\r\n".repeat(budget / 2)).unwrap();
+    fs::write(root.join("next.md"), "# X").unwrap();
+    let op = "extract-offline-files";
+    let mut input = json!({
+        "root": root, "allow_prefix": true,
+        "paths": ["huge.md", "missing.md", "full.md", "next.md"],
+        "scoring": {"raw": [["x"], 2], "expanded": [[], 1],
+                    "metadata": [["", 0], ["", 0], ["", 4], ["", 5]]}
+    });
+    assert_eq!(
+        query(op, input.clone()),
+        Some(json!({"scored": [null, null, ["", 4]], "consumed": 3}))
+    );
+    input["paths"] = json!(["next.md"]);
+    input["scoring"]["metadata"] = json!([["", 5]]);
+    assert_eq!(
+        query(op, input.clone()),
+        Some(json!({"scored": [["X", 11]]}))
+    );
+    input["allow_prefix"] = json!(1);
+    assert!(query(op, input.clone()).is_none());
+    input["allow_prefix"] = json!(true);
+    input["paths"] = json!(["../escape.md"]);
+    assert!(query(op, input).is_none());
+}
+
 // test_decline_or_invalid_candidates_preserve_scan_order_and_boundaries
 #[test]
 fn project_candidates_skip_nested_repos_dependencies_and_deep_files() {
