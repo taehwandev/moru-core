@@ -29,16 +29,7 @@ fn metadata(value: &Value) -> Option<HashMap<String, &Value>> {
         .collect()
 }
 
-fn add_instance<'a>(
-    usage: &mut BTreeMap<String, Usage<'a>>,
-    screen: &'a str,
-    node: &Value,
-    id: String,
-) -> Option<()> {
-    let Some(component) = node["componentId"].as_str().filter(|id| !id.is_empty()) else {
-        return Some(());
-    };
-    let entry = usage.entry(Target::offline_id(component)?).or_default();
+fn add_instance<'a>(entry: &mut Usage<'a>, screen: &'a str, details: Option<&Value>, id: String) {
     entry.count += 1;
     if !id.is_empty() {
         entry.instances.push(id);
@@ -46,6 +37,7 @@ fn add_instance<'a>(
     if entry.screens.last().copied() != Some(screen) {
         entry.screens.push(screen);
     }
+    let Some(node) = details else { return };
     if entry.variants.is_empty() {
         if let Some(props) = node["componentProperties"].as_object() {
             for (name, prop) in props.iter() {
@@ -58,7 +50,6 @@ fn add_instance<'a>(
     if entry.name.is_empty() {
         entry.name = node.get("name").map(PythonJson::string).unwrap_or_default();
     }
-    Some(())
 }
 
 fn catalog_row(
@@ -118,10 +109,94 @@ fn catalog_row(
     Some(Value::Object(row))
 }
 
+fn repeated_usage<'a>(
+    input: &'a Value,
+    included: Option<&HashSet<&str>>,
+) -> Option<(BTreeMap<String, Usage<'a>>, Option<usize>)> {
+    let screens = input["instanceScreens"].as_object()?;
+    let templates = input["instanceTemplates"].as_array()?;
+    if templates.is_empty() || templates.len() > 32000 || screens.len() > 32000 {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut slots = Vec::new();
+    let mut positions = BTreeMap::new();
+    let mut groups = Vec::new();
+    let mut observations = 0;
+    let mut remaining = 32000_usize;
+    for (screen, rows) in screens.iter() {
+        let rows = rows.as_array()?;
+        remaining = remaining.checked_sub(rows.len())?;
+        observations += rows.len();
+        for row in rows {
+            if let Some(raw) = row.as_str() {
+                let id = Target::offline_id(raw)?;
+                if !id.is_empty() {
+                    seen.insert(id);
+                }
+                continue;
+            }
+            remaining = remaining.checked_sub(2)?;
+            let [raw, Value::Number(Number::Integer(slot))] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            let slot = slot.parse::<usize>().ok()?;
+            if slot == slots.len() {
+                let node = templates.get(slot)?;
+                if node["type"].as_str() != Some("INSTANCE")
+                    || node.get("id").is_some()
+                    || node.get("children").is_some()
+                {
+                    return None;
+                }
+                slots.push(None);
+            }
+            let position = slots.get_mut(slot)?;
+            let id = Target::offline_id(&PythonJson::string(raw))?;
+            if (!id.is_empty() && !seen.insert(id.clone()))
+                || included.is_some_and(|ids| !ids.contains(id.as_str()))
+            {
+                continue;
+            }
+            // Only the first eligible occurrence can contribute a new name or
+            // variant from this template. Never expand properties per instance.
+            let details = if position.is_none() {
+                let node = templates.get(slot)?;
+                let component = node["componentId"].as_str().filter(|s| !s.is_empty())?;
+                let index = positions
+                    .entry(Target::offline_id(component)?)
+                    .or_insert_with(|| {
+                        groups.push(Usage::default());
+                        groups.len() - 1
+                    });
+                *position = Some(*index);
+                Some(node)
+            } else {
+                None
+            };
+            add_instance(groups.get_mut((*position)?)?, screen, details, id);
+        }
+    }
+    if slots.len() != templates.len() {
+        return None;
+    }
+    let usage = positions
+        .into_iter()
+        .map(|(key, index)| (key, std::mem::take(&mut groups[index])))
+        .collect();
+    Some((usage, Some(observations)))
+}
+
 fn collect_usage<'a>(
     input: &'a Value,
     included: Option<&HashSet<&str>>,
 ) -> Option<(BTreeMap<String, Usage<'a>>, Option<usize>)> {
+    if input.get("instanceScreens").is_some() || input.get("instanceTemplates").is_some() {
+        if input.get("documents").is_some() || input.get("screenRows").is_some() {
+            return None;
+        }
+        return repeated_usage(input, included);
+    }
     let (documents, flat) = match (input.get("documents"), input.get("screenRows")) {
         (Some(documents), None) => (documents.as_object()?, false),
         (None, Some(rows)) => (rows.as_object()?, true),
@@ -178,7 +253,10 @@ fn collect_usage<'a>(
                 continue;
             }
             if instance && included.is_none_or(|ids| ids.contains(id.as_str())) {
-                add_instance(&mut usage, screen, node, id)?;
+                if let Some(component) = node["componentId"].as_str().filter(|id| !id.is_empty()) {
+                    let entry = usage.entry(Target::offline_id(component)?).or_default();
+                    add_instance(entry, screen, Some(node), id);
+                }
             }
         }
     }
@@ -300,6 +378,46 @@ mod tests {
             expected["observations"] = json!(7);
             assert_eq!(summarize(&flat.to_string()), Some(expected));
         }
+    }
+
+    #[test]
+    fn shared_instances_preserve_first_eligible_details_and_screen_order() {
+        let a = json!({"type":"INSTANCE","componentId":"9-1","name":"A"});
+        let b = json!({"type":"INSTANCE","componentId":"9:1","name":"B",
+            "componentProperties":{"Mode":{"type":"VARIANT","value":"On"}}});
+        let mut shared = json!({"instanceTemplates":[a,b],"includeLabels":true,
+            "instanceScreens":{"Z":["3-1",["3:1",0],["3-2",1]],"A":[["",0],["3:3",0],["3-4",1]]}});
+        let mut flat = json!({"includeLabels":true,"screenRows":{"Z":["3-1",a,b],"A":[a,a,b]}});
+        flat["screenRows"]["Z"][1]["id"] = json!("3:1");
+        flat["screenRows"]["Z"][2]["id"] = json!("3-2");
+        flat["screenRows"]["A"][1]["id"] = json!("3:3");
+        flat["screenRows"]["A"][2]["id"] = json!("3-4");
+        for filter in [json!(null), json!([]), json!(["3:1", "3:3", "3:4"])] {
+            shared["included"] = filter.clone();
+            flat["included"] = filter;
+            assert_eq!(
+                summarize(&shared.to_string()).unwrap(),
+                summarize(&flat.to_string()).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_slots_or_conflicting_sources_decline_the_entire_catalog() {
+        let template = json!({"type":"INSTANCE","componentId":"9:1"});
+        let mut packet = json!({"instanceTemplates":[template]});
+        for rows in [
+            json!([]),
+            json!([["a", 0], ["a", 1]]),
+            json!([["", true]]),
+            json!([["", 0, 0]]),
+        ] {
+            packet["instanceScreens"] = json!({"s":rows});
+            assert!(summarize(&packet.to_string()).is_none());
+        }
+        packet["instanceScreens"] = json!({"s":[["a",0]]});
+        packet["documents"] = json!({});
+        assert!(summarize(&packet.to_string()).is_none());
     }
 
     #[test]

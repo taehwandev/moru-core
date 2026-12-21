@@ -429,6 +429,42 @@ def _intern_templates(nodes):
     return templates, order
 
 
+def _catalog_text(value):
+    """Intern instance definitions, keeping non-instance ID claims in preorder."""
+    screens = value.get("screenRows") if type(value) is dict else None
+    if type(screens) is not dict or len(screens) > 32000:
+        return None
+    definitions, references, projected = [], [], {}
+    remaining = 32000
+    for screen, rows in screens.items():
+        if type(rows) is not list or len(rows) > remaining:
+            return None
+        remaining -= len(rows)
+        cells = []
+        for row in rows:
+            if type(row) is str:
+                cells.append(row)
+                continue
+            if type(row) is not dict or row.get("type") != "INSTANCE":
+                return None
+            remaining -= 2
+            if remaining < 0:
+                return None
+            definitions.append({k: v for k, v in row.items() if k != "id"})
+            cell = [row.get("id", "")]
+            references.append(cell)
+            cells.append(cell)
+        projected[screen] = cells
+    shared = _intern_templates(definitions)
+    if shared is None:
+        return None
+    templates, order = shared
+    for cell, slot in zip(references, order):
+        cell.append(slot)
+    packet = {key: item for key, item in value.items() if key != "screenRows"}
+    return _summary_text(dict(packet, instanceScreens=projected, instanceTemplates=templates))
+
+
 def _style_text(value):
     """Separate repeated style definitions from ordered samples and sparse runs."""
     paired = type(value) is dict
@@ -616,6 +652,8 @@ def request(operation, value, source_file):
             text = _visibility_text(value)
         if text is None and operation == "figma-asset-inventory":
             text = _inventory_text(value)
+        if text is None and operation == "figma-component-catalog":
+            text = _catalog_text(value)
         if text is None and operation == "figma-paint-candidates":
             text = _paint_text(value)
         if text is None and operation == "figma-bundle-projection":
