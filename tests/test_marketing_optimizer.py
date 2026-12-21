@@ -188,7 +188,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             values = base + [n.replace(",", "") for n in tokens]
             selected = [values.index(n) for n in expected["verified_numbers"]]
             reply = dict(primary=0, intro=2, evidence=[False, False], signals=[True, False, True, False],
-                         selected=selected)
+                         selected=selected, widths=list(map(len, tokens)))
             for result in (reply, dict(reply, selected=selected[:-1]), None):
                 with (patch.object(self.mod.NativeProbe, "available", return_value=True),
                       patch.object(self.mod.NativeProbe, "request", return_value=result) as send):
@@ -197,7 +197,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                     data = send.call_args.args[-1]
                     self.assertEqual(set(data), {"version", "markers", "url_masks", "prefixes", "evidence", "ledger"})
                     self.assertEqual((data["version"], data["url_masks"]), (7, "0"))
-                    self.assertEqual(data["ledger"]["tokens"], tokens)
+                    self.assertEqual(data["ledger"]["runs"], tokens)
             self.assertFalse(_ledger_fits(base, tokens))
             self.assertTrue(_ledger_fits(base, ["7777"] * 16384, layout=True))
             self.assertFalse(_ledger_fits(base, ["7777"] * 16383 + ["1,234"], layout=True))
@@ -214,14 +214,14 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
             values = base + ["1234", "1234", "٣", "7"]
             selected = [values.index(n) for n in expected["verified_numbers"]]
             reply = dict(primary=0, intro=2, evidence=[False, False], signals=[True, False, True, False],
-                         selected=selected)
+                         selected=selected, widths=list(map(len, tokens)))
             for response in (reply, dict(reply, selected=[0], signals=[False] * 4), None):
                 with (patch.object(self.mod.NativeProbe, "available", return_value=True),
                       patch.object(self.mod.NativeProbe, "request", return_value=response) as send):
                     self.assertEqual(self.mod.resolve_profile(project=tmp), expected)
                     send.assert_called_once()
                     payload = send.call_args.args[-1]
-                    self.assertEqual(payload["ledger"], {"defaults": base, "tokens": tokens})
+                    self.assertEqual(payload["ledger"], {"defaults": base, "runs": tokens})
                     self.assertNotIn("Private", str(payload))
 
     def test_plain_guide_keeps_first_archetype_and_complete_boundary_evidence(self):
@@ -251,17 +251,49 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                         "version": 2, "signals": [False, False, True, False, True, True],
                     })
 
+    def test_numeric_run_positions_drive_both_profile_routes_and_fall_back_together(self):
+        from support import marketing_catalog as catalog
+        source = "Private 1.23.٤,567 8,9 1.23.٤,567"
+        runs = ["1.23.٤,567", "8,9", "1.23.٤,567"]
+        widths = [4, 5, 1, 1, 4, 5]
+        base = ["8"]
+        expected = ["1.23", "8", "9", "٤567"]
+        ranked = {"selected": [1, 0, 4, 2], "widths": widths}
+        with (patch.object(self.mod.NativeProbe, "available", return_value=True),
+              patch.object(self.mod.NativeProbe, "request", return_value=ranked) as send):
+            with patch.object(catalog, "_ledger_tokens", side_effect=AssertionError("fallback")):
+                self.assertEqual(catalog._profile_ledger(source, base), expected)
+            self.assertEqual(send.call_args.args[-1], {"defaults": base, "runs": runs})
+            with tempfile.TemporaryDirectory() as tmp:
+                text = source + "\n|---|\n```"
+                defaults = dict(catalog.ARCHETYPES["saas"]["defaults"], verified_numbers=base)
+                reply = dict(ranked, primary=0, signals=[True, False, True, False],
+                             intro=0, evidence=[False, False])
+                for response in (reply, dict(reply, widths=widths[:-1]), dict(reply, widths=[1]*6),
+                                 dict(reply, selected=[0]), dict(reply, widths=[True]), None):
+                    send.reset_mock()
+                    send.return_value = response
+                    with patch.object(catalog, "_ledger_tokens", wraps=catalog._ledger_tokens) as local:
+                        data = catalog._profile_evidence(Path(tmp), {}, text, text.lower(), defaults)
+                        self.assertEqual(local.call_count, int(response is not reply))
+                    self.assertEqual(data["verified_numbers"], expected)
+                    self.assertTrue(data["signals"]["verifiable_numeric_table"])
+                    send.assert_called_once()
+                    self.assertEqual(send.call_args.args[-1]["ledger"], {"defaults": base, "runs": runs})
+                    self.assertNotIn("Private", str(send.call_args))
+
     def test_short_grouped_ledger_keeps_spelling_and_recovers_from_missing_numbers(self):
         from support.marketing_catalog import _profile_ledger
         wide = "١٢" + ",٣٤٥" * 10
         tokens = ["1,234", "1234", "٣", wide]
         expected = ["1234", "9", wide.replace(",", ""), "٣"]
         with (patch.object(self.mod.NativeProbe, "available", return_value=True),
-              patch.object(self.mod.NativeProbe, "request", return_value={"selected": [1, 0, 4, 3]}) as probe):
+              patch.object(self.mod.NativeProbe, "request", return_value={
+                  "selected": [1, 0, 4, 3], "widths": list(map(len, tokens))}) as probe):
             with patch("support.marketing_catalog.sorted", side_effect=AssertionError("fallback"), create=True):
                 self.assertEqual(_profile_ledger("private " + " ".join(tokens), ["9"]), expected)
             probe.assert_called_once_with("--completion-probe", "marketing-profile-ledger",
-                                          {"defaults": ["9"], "tokens": tokens})
+                                          {"defaults": ["9"], "runs": tokens})
             probe.return_value = {"selected": [0]}
             self.assertEqual(_profile_ledger(" ".join(tokens), ["9"]), expected)
             probe.reset_mock()
@@ -283,7 +315,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 fallback = self.mod.resolve_profile(project=tmp)
             self.assertEqual(fallback["verified_numbers"], expected)
             self.assertTrue(fallback["signals"]["verifiable_numeric_table"])
-            receipt = {"schema_version": 1, "result": {"selected": selected}}
+            receipt = {"schema_version": 1, "result": {"selected": selected, "widths": list(map(len, tokens))}}
             done = subprocess.CompletedProcess([], 0, json.dumps(receipt).encode(), b"")
             with (patch.dict("os.environ", {"OPENROUTER_API_KEY": "synthetic-key"}, clear=True),
                   patch.object(self.mod.NativeProbe, "available", return_value=True),
@@ -292,7 +324,7 @@ class UniversalMarketingOptimizerTests(unittest.TestCase):
                 self.assertEqual(self.mod.resolve_profile(project=tmp), fallback)
             run.assert_called_once()
             self.assertEqual(run.call_args.args[0][-2:], ["--completion-probe", "marketing-profile-ledger"])
-            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"defaults": defaults, "tokens": tokens})
+            self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"defaults": defaults, "runs": tokens})
             self.assertNotIn("OPENROUTER_API_KEY", run.call_args.kwargs["env"])
 
     def test_discovery_ledger_falls_back_on_invalid_projection_and_unbounded_input(self):

@@ -188,7 +188,7 @@ def _ledger_fits(defaults, tokens, *, layout=False):
         fits = len(tokens) <= 4096 and len(tokens) + sum(len(n) > 32 for n in tokens) <= 4096
     return (fits and type(defaults) is list and 0 < len(defaults) <= 60
             and all(type(v) is str and re.fullmatch(r"[0-9.]{1,32}", v) for v in defaults)
-            and all(len(n) <= 32 or len(n) - n.count(",") <= 32 for n in tokens))
+            and all(len(n) <= 32 or (len(n) <= 42 and len(n) - n.count(",") <= 32) for n in tokens))
 
 
 def _ledger_values(defaults, tokens, selected):
@@ -213,17 +213,44 @@ def _local_ledger(defaults, tokens):
     return sorted(numbers)[:60]
 
 
+def _ledger_input(defaults, runs):
+    # Previous readers require tokens, so cannot mistake a run for one claim.
+    key = "runs" if any("." in n or "," in n for n in runs) else "tokens"
+    return {"defaults": defaults, key: runs}
+
+
+def _layout_ledger(defaults, text, dense):
+    runs = _numeric_runs(text)
+    if runs and _ledger_fits(defaults, runs, layout=True):
+        return _ledger_input(defaults, runs), None, dense or len(runs) > 4096
+    return None, _local_ledger(defaults, _ledger_tokens(text) if runs else []), dense
+
+
+def _ranked_values(ledger, reply, *, dense=False):
+    defaults = ledger["defaults"]
+    if "runs" in ledger:
+        tokens = _run_tokens(ledger["runs"], reply.get("widths"))
+        if tokens is None or not _ledger_fits(defaults, tokens, layout=dense):
+            return None
+    else:
+        tokens = ledger["tokens"]
+    return _ledger_values(defaults, tokens, reply["selected"])
+
+
 def _profile_ledger(text: str, defaults: List[str]) -> List[str]:
-    tokens = _ledger_tokens(text)
-    if (_ledger_fits(defaults, tokens) and NativeProbe.available()
-            and (len(defaults) + len(tokens) > 60 or any("," in n or not n.isascii() for n in tokens))):
-        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
-            "defaults": defaults, "tokens": tokens,
-        })
-        if type(reply) is dict and set(reply) == {"selected"}:
-            values = _ledger_values(defaults, tokens, reply["selected"])
+    if not NativeProbe.available():
+        return _local_ledger(defaults, _ledger_tokens(text))
+    runs = _numeric_runs(text)
+    if (_ledger_fits(defaults, runs)
+            and (len(defaults) + len(runs) > 60 or any("," in n or not n.isascii() for n in runs))):
+        ledger = _ledger_input(defaults, runs)
+        reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", ledger)
+        keys = {"selected", "widths"} if "runs" in ledger else {"selected"}
+        if type(reply) is dict and set(reply) == keys:
+            values = _ranked_values(ledger, reply)
             if values is not None:
                 return values
+    tokens = _ledger_tokens(text) if any("." in n or "," in n for n in runs) else runs
     return _local_ledger(defaults, tokens)
 
 
@@ -338,12 +365,9 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
         offline or len(candidates) == 1 or (bool(candidates) and (dense or lines[0][0] in markup)))
     project_layout = (len(candidates) <= 16_384 and (use_layout or (not dense and len(candidates) >= 2))
                       and NativeProbe.available())
-    batch = False
+    ledger = None
     if use_layout and project_layout:
-        tokens = _ledger_tokens(readme_text)
-        batch = bool(tokens) and _ledger_fits(base, tokens, layout=True)
-        dense = dense or (batch and len(tokens) > 4096)
-        nums = None if batch else _local_ledger(base, tokens)
+        ledger, nums, dense = _layout_ledger(base, readme_text, dense)
     else:
         nums = _profile_ledger(readme_text, base)
     if project_layout:
@@ -355,8 +379,8 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
         if use_layout:
             layout["prefixes"] = "".join(line[0] if line[0] in markup else "." for line in lines)
             layout["evidence"] = boundaries + tests
-            if batch:
-                layout["ledger"] = {"defaults": base, "tokens": tokens}
+            if ledger:
+                layout["ledger"] = ledger
         markers = [pipe, rule, table, listing, nums is not None and len(nums) >= 3,
                    llms, schema, json_ld, fence, sitemap, github]
         reply = NativeProbe.request("--completion-probe", "marketing-profile-ledger", {
@@ -365,10 +389,12 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
             "markers": markers,
         })
         keys = {"primary", "signals", "intro", "evidence"} if layout else {"primary", "signals"}
-        if batch:
+        if ledger:
             keys.add("selected")
+            if "runs" in ledger:
+                keys.add("widths")
             if type(reply) is dict and set(reply) == keys:
-                nums = _ledger_values(base, tokens, reply["selected"])
+                nums = _ranked_values(ledger, reply, dense=dense)
                 if nums is None:
                     reply = None
         if type(reply) is dict and set(reply) == keys:
@@ -387,7 +413,7 @@ def _profile_evidence(root, pkg_json, readme_text, lower, defaults):
                 selected = index
                 numeric_table, has_llms_or_jsonld, has_quickstart, has_canonical_graph = signals
     if nums is None:
-        nums = _local_ledger(base, tokens)
+        nums = _local_ledger(base, _ledger_tokens(readme_text))
     has_not_for, has_test_suite = evidence if evidence is not None else (any(boundaries), any(tests))
     if intro is None:
         intro = next((i for i, line in enumerate(lines) if line[0] not in markup), len(lines))
