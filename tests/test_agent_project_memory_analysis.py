@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -17,6 +18,39 @@ import agent_project_memory as memory
 
 
 class AnalysisProjectionTests(unittest.TestCase):
+    def test_dense_output_preserves_each_width_and_fits_both_wire_limits(self):
+        from support import native_memory_analysis as owner
+
+        records = [dict(id=f"한{i:05d}", digest="d", body="x"*(i % 310),
+                        source="ref", applies_when="yes", not_when="no") for i in range(60000)]
+        records[0].update(id=records[1]["id"], body="\0😀")
+        records[2] = {"id":"", "body":"\n"}
+        records[-1]["id"] = "한"*65535
+        layouts = [list(records[i]) for i in (0, 2)]
+        rows = [[memory._analysis_output_reference(row)[1], int(i == 2)] for i,row in enumerate(records)]
+        wire = json.dumps({"schema_version":1, "result":{"plans":{"layouts":layouts, "rows":rows}}},
+                          separators=(",", ":")).encode()
+        reply = owner.NativeProbe._result(wire)
+        self.assertIsNotNone(reply)
+        with patch.object(owner.NativeProbe, "available", return_value=True), \
+             patch.object(owner.NativeProbe, "request", return_value=reply) as probe:
+            actual = owner.project_output(records)
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLessEqual(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual(packet["column_bytes"], [3,1,2,1,1,1])
+            raw = base64.b64decode(packet["records"] + "==")
+            self.assertEqual(len(raw), 9*len(records))
+            self.assertEqual(raw[:9], bytes([0,0,8,3,0,9,5,5,4]))
+            self.assertEqual(raw[18:27], bytes([0,0,2,0,0,4,0,0,0]))
+            self.assertEqual(raw[-9:-6], bytes([1,0,1]))
+            self.assertEqual(len(records), len(actual))
+            for i in (0,1,2,309,-1):
+                item, size = memory._analysis_output_reference(records[i])
+                self.assertEqual({"item":item, "size":size}, actual[i])
+            reply["plans"]["rows"][-1][0] += 1
+            self.assertIsNone(owner.project_output(records))
+
     def test_dense_chain_keeps_exact_binding_and_selected_costs_without_id_sort(self):
         import base64
         from support import native_memory_analysis as owner

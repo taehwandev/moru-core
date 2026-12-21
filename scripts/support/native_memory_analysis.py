@@ -3,6 +3,7 @@
 Owner: NativeMemoryAnalysis. Allowed: stdlib/NativeMemory profile/NativeProbe. Forbidden: matching,
 normalization, freshness checks, store writes/providers. Tests: native analysis.
 """
+import base64
 import json
 import unicodedata
 from json.encoder import encode_basestring
@@ -226,6 +227,27 @@ def _compact_bindings(packet):
     packet["binding_codes"] = True
 
 
+def _output_columns(packet, rows):
+    columns = [[len(encode_basestring(row[key])) if key in row else None for key in _OUTPUT_FIELDS]
+               for row in rows]
+    packet.update(widths=True, columns=True, records=columns)
+    header = {"unicode": unicodedata.unidata_version, **packet}
+    if len(json.dumps(header)) <= _MEMORY_PACKET_BYTES:
+        return
+    # Zero denotes absence. Even an empty string costs two quotes. Size each
+    # field separately so one long identifier cannot widen all six columns.
+    widths = [max(1, (max(row[i] or 0 for row in columns).bit_length() + 7) // 8)
+              for i in range(len(_OUTPUT_FIELDS))]
+    size = (4 * len(columns) * sum(widths) + 2) // 3
+    if size + len(json.dumps({**header, "column_bytes": widths, "records": ""})) > _MEMORY_PACKET_BYTES:
+        return
+    raw = bytearray()
+    for row in columns:
+        for value, width in zip(row, widths):
+            raw.extend((value or 0).to_bytes(width, "big"))
+    packet.update(column_bytes=widths, records=base64.b64encode(raw).rstrip(b"=").decode("ascii"))
+
+
 def _compact_projection(packet):
     # Compact only copies prepared for sparse ranking or output projection.
     rows = packet["records"]
@@ -236,9 +258,7 @@ def _compact_projection(packet):
         # Already selected. Positions identify these rows, including duplicates.
         # Only ranking needs identifiers and replacement order.
         if all(type(value) is str for row in rows for value in row.values()):
-            packet.update(widths=True, columns=True, records=[
-                [len(encode_basestring(row[key])) if key in row else None for key in _OUTPUT_FIELDS]
-                for row in rows])
+            _output_columns(packet, rows)
         return
     if packet.get("output"):
         fields = _OUTPUT_FIELDS[1:]

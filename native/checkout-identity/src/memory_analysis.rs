@@ -218,11 +218,47 @@ impl MemoryAnalysis {
         used.into_iter().all(|seen| seen).then_some(records)
     }
 
+    fn decode_columns(widths: &Value, records: &Value) -> Option<Vec<Value>> {
+        let mut sizes = [0usize; OUTPUT_FIELDS.len()];
+        if widths.as_array()?.len() != sizes.len() {
+            return None;
+        }
+        for (size, value) in sizes.iter_mut().zip(widths.as_array()?) {
+            *size = usize::try_from(value.as_u64()?).ok()?;
+            if !(1..=8).contains(size) {
+                return None;
+            }
+        }
+        let bytes = MemoryJson::base64_bytes(records.as_str()?)?;
+        let stride = sizes.iter().sum::<usize>();
+        if bytes.is_empty() || bytes.len() % stride != 0 {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(bytes.len() / stride);
+        for mut row in bytes.chunks_exact(stride) {
+            let mut cells = Vec::with_capacity(sizes.len());
+            for size in sizes {
+                let (field, rest) = row.split_at(size);
+                row = rest;
+                let mut buf = [0; 8];
+                buf[8 - size..].copy_from_slice(field);
+                cells.push(match u64::from_be_bytes(buf) {
+                    0 => Value::Null,
+                    width => Value::from(width),
+                });
+            }
+            rows.push(Value::Array(cells));
+        }
+        Some(rows)
+    }
+
     fn output(payload: &Value) -> Option<Value> {
         let object = payload.as_object()?;
         let widths = object.contains_key("widths");
         let columns = object.contains_key("columns");
-        if object.len() != 2 + usize::from(widths) + usize::from(columns)
+        let bytes = object.get("column_bytes");
+        if object.len()
+            != 2 + usize::from(widths) + usize::from(columns) + usize::from(bytes.is_some())
             || (columns && (!widths || !object.get("columns")?.as_bool()?))
             || (widths && !object.get("widths")?.as_bool()?)
             || object.get("unicode")?.as_str()? != MemoryTerms::version()
@@ -236,9 +272,18 @@ impl MemoryAnalysis {
         } else {
             Projection::Text
         };
+        let decoded;
+        let records = object.get("records")?;
+        let rows = match bytes {
+            Some(sizes) if columns => {
+                decoded = Self::decode_columns(sizes, records)?;
+                &decoded
+            }
+            Some(_) => return None,
+            None => records.as_array()?,
+        };
         let mut packet = json!({});
-        packet[if widths { "plans" } else { "rows" }] =
-            Self::projection(object.get("records")?.as_array()?.iter(), format)?;
+        packet[if widths { "plans" } else { "rows" }] = Self::projection(rows.iter(), format)?;
         Self::bound_projection(&mut packet)?;
         (!packet.as_object()?.is_empty()).then_some(packet)
     }

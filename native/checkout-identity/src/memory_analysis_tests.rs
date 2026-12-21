@@ -379,6 +379,43 @@ fn compact_analysis_reuses_ordered_fields_for_store_indices_and_output_only() {
 }
 
 #[test]
+fn binary_columns_preserve_missing_fields_and_big_endian_costs() {
+    let input = json!({"unicode":MemoryTerms::version(), "widths":true, "columns":true,
+        "column_bytes":[1,1,2,1,1,1], "records":"BAABAAAAAAQAAAgAAAA"});
+    let rows = json!([{"id":"한😀","body":"x".repeat(254)}, {"id":"한😀","body":"\u{0}"}]);
+    let projected = MemoryAnalysis::project_rows(rows.as_array().unwrap().iter()).unwrap();
+    let expected = MemoryAnalysis::plans(&projected).unwrap();
+    let run = |p: &Value| MemoryAnalysis::evaluate("analysis-output", p);
+    assert_eq!(run(&input), Some(json!({"plans":expected})));
+    for (path, bad) in [
+        ("/column_bytes", json!([1, 1, 2])),
+        ("/column_bytes/0", json!(0)),
+        ("/column_bytes/1", json!(9)),
+        ("/column_bytes/2", json!(true)),
+        ("/columns", json!(false)),
+        ("/records", json!("")),
+        ("/records", json!("BAABAAAAAAQAAAgAAA")),
+        ("/records", json!("BAABAAAAAAQAAAgAAAB")),
+        ("/records", json!("AQABAAAAAAQAAAgAAAA")),
+    ] {
+        let mut invalid = input.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+}
+
+#[test]
+fn dense_output_columns_fit_in_one_request_and_one_response() {
+    let input = json!({"unicode":MemoryTerms::version(), "widths":true, "columns":true,
+        "column_bytes":[1,1,1,1,1,1], "records":"IgMEBQUE".repeat(60_000)});
+    assert!(MemoryJson::projection_fits(&input));
+    let output = MemoryAnalysis::evaluate("analysis-output", &input).unwrap();
+    assert!(MemoryJson::projection_fits(&output));
+    assert_eq!(output["plans"]["layouts"], json!([OUTPUT_FIELDS]));
+    assert_eq!(output["plans"]["rows"].as_array().unwrap().len(), 60_000);
+}
+
+#[test]
 fn output_columns_match_original_character_costs_without_ranking_or_ids() {
     let rows = json!([{"id":"한😀","source":"x"}, {"id":"한😀","body":"\u{0}"},
                       {"id":""}, {"body":"\n"}, {}]);
