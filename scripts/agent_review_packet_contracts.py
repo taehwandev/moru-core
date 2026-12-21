@@ -12,6 +12,8 @@ from pathlib import Path
 
 from support.native_probe_transport import NativeProbe
 
+_PROBE_BYTES = 1024 * 1024
+
 
 def _redact(node):
     result = copy.deepcopy(node)
@@ -157,8 +159,9 @@ def _local_references(scopes):
 def _scope_request(request):
     # Keep the original probe shape while it fits. Intern syntax only, including
     # empty attributes. Shadowing and first-visible-use order belong to Rust.
-    if len(json.dumps(request)) <= 1024 * 1024:
-        return request
+    size = len(json.dumps(request))
+    if size <= _PROBE_BYTES:
+        return size, request
     words = {}
 
     def ordinal(word):
@@ -168,7 +171,40 @@ def _scope_request(request):
         'bindings': [ordinal(name) for name in scope['bindings']],
         'loads': [(ordinal(name), ordinal(attr)) for name, attr in scope['loads']],
     } for scope in request['scopes']]
-    return dict(request, scope_words=list(words), scopes=scopes)
+    indexed = dict(request, scope_words=list(words), scopes=scopes)
+    return min((size, request), (len(json.dumps(indexed)), indexed), key=lambda item: item[0])
+
+
+def _pair_request(size, request):
+    # Intern syntactic pairs, never visible uses. Even a shadowed load keeps
+    # its position. Pairs may contain raw names or existing word ordinals.
+    pairs = {}
+    scopes = [dict(scope, loads=[pairs.setdefault(pair, len(pairs)) for pair in scope['loads']])
+              for scope in request['scopes']]
+    indexed = dict(request, scope_pairs=list(pairs), scopes=scopes)
+    cost = len(json.dumps(indexed))
+    return (cost, indexed) if cost < size else (size, request)
+
+
+def _plan_batches(requests):
+    # Match the transport's ASCII JSON encoding including wrapper and commas.
+    wrapper = len(json.dumps({'batch': []}))
+    total = sum(size for size, _ in requests)
+    if len(requests) > 1:
+        total += wrapper + 2 * (len(requests) - 1)
+    if total <= _PROBE_BYTES:
+        return [[row for _, row in requests]]
+    batches, batch, used = [], [], wrapper
+    for size, row in requests:
+        size, row = _pair_request(size, row)
+        if size > _PROBE_BYTES:
+            return []
+        if batch and used + 2 + size > _PROBE_BYTES:
+            batches.append(batch)
+            batch, used = [], wrapper
+        used += size + (2 if batch else 0)
+        batch.append(row)
+    return [*batches, batch]
 
 
 def _import_declarations(tree):
@@ -209,28 +245,35 @@ def _contract_inputs(text, symbols):
 
 
 def _native_contract_plans(root, inputs):
-    requests = {}
+    requests = []
     for rel, (_, _, facts, declarations, candidates) in inputs.items():
         if candidates and (declarations or facts['assigned']):
-            requests[rel] = _scope_request({
+            requests.append(_scope_request({
                 'root': str(Path(root).resolve()), 'rel': rel,
                 **({'import_declarations': declarations} if declarations else {'imports': {}}),
                 'scopes': [scope for _, scope in candidates],
                 'scope_names': [name for name, _ in candidates],
                 'local_bindings': facts,
-            })
+            }))
     if not requests:
-        return {}
-    batched = len(requests) > 1
-    payload = {'batch': list(requests.values())} if batched else next(iter(requests.values()))
-    reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
-    if not isinstance(reply, dict):
-        return {}
-    rows = reply.get('plans') if batched else [reply]
-    if not isinstance(rows, list) or len(rows) != len(requests):
-        return {}
-    plans = {rel: _decode_plan(row) for rel, row in zip(requests, rows)}
-    return plans if all(plans.values()) else {}
+        return {}, False
+    batches = _plan_batches(requests)
+    plans = {}
+    for batch in batches:
+        batched = len(batch) > 1
+        payload = {'batch': batch} if batched else batch[0]
+        reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
+        if not isinstance(reply, dict):
+            return {}, False
+        rows = reply.get('plans') if batched else [reply]
+        if not isinstance(rows, list) or len(rows) != len(batch):
+            return {}, False
+        for source, row in zip(batch, rows):
+            plan = _decode_plan(row)
+            if plan is None:
+                return {}, False
+            plans[source['rel']] = plan
+    return plans, len(batches) < len(plans)
 
 
 def _decode_plan(reply):
@@ -259,7 +302,7 @@ def _qualified_node(index, symbol):
     return None
 
 
-def _imported_nodes(plans, read_source):
+def _imported_nodes(plans, read_source, resolve_targets):
     # Read only after action selection. Keep all AST nodes local and share a
     # guarded snapshot across symbols, including duplicate requests by callers.
     names = {}
@@ -283,7 +326,7 @@ def _imported_nodes(plans, read_source):
     # Reuse the process saved by combining source plans. Never launch a
     # per-import probe or spend an extra process on single-source packets.
     flags = None
-    if len(plans) > 1 and targets:
+    if resolve_targets and targets:
         payload = {'targets': [row for _, _, row in targets]}
         reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', payload)
         rows = reply['resolved'] if isinstance(reply, dict) and set(reply) == {'resolved'} else None
@@ -359,12 +402,12 @@ class ReviewContracts:
     @classmethod
     def collect_many(cls, root, sources, read_source):
         inputs = ((rel, (text, *_contract_inputs(text, symbols))) for rel, text, symbols in sources)
-        plans = {}
+        plans, resolve_targets = {}, False
         if sources and NativeProbe.available():
             prepared = dict(inputs)
-            plans = _native_contract_plans(root, prepared)
+            plans, resolve_targets = _native_contract_plans(root, prepared)
             inputs = prepared.items()
-        modules = _imported_nodes(plans, read_source)
+        modules = _imported_nodes(plans, read_source, resolve_targets)
         sections, omissions = [], []
         for rel, (text, index, facts, declarations, candidates) in inputs:
             if '*' in index:

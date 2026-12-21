@@ -245,6 +245,26 @@ impl ReviewPacketContractsPlan {
             Some(_) => return None,
             None => None,
         };
+        let decode = |row: &'a Value| {
+            let [name, attr] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            Some((
+                Self::word(name, words.as_deref())?,
+                Self::word(attr, words.as_deref())?,
+            ))
+        };
+        let pairs = match payload.get("scope_pairs") {
+            Some(table) if payload.get("scopes").is_some() => Some(
+                table
+                    .as_array()?
+                    .iter()
+                    .map(&decode)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            Some(_) => return None,
+            None => None,
+        };
         let scopes = match (payload.get("scopes"), payload.get("references")) {
             (Some(scopes), None) => scopes
                 .as_array()?
@@ -265,13 +285,10 @@ impl ReviewPacketContractsPlan {
         };
         for (i, (bindings, loads)) in scopes.into_iter().enumerate() {
             for row in loads {
-                let [name, attr] = row.as_array()?.as_slice() else {
-                    return None;
+                let pair = match &pairs {
+                    Some(table) => *table.get(usize::try_from(row.as_u64()?).ok()?)?,
+                    None => decode(row)?,
                 };
-                let pair = (
-                    Self::word(name, words.as_deref())?,
-                    Self::word(attr, words.as_deref())?,
-                );
                 // A shadowed use cannot consume a later definition's first visible reference.
                 if !excluded.contains(&i) && !bindings.contains(pair.0) && seen.insert(pair) {
                     references.push(pair);
@@ -475,6 +492,39 @@ mod tests {
         ] {
             assert!(ReviewPacketContractsPlan::references(&invalid, &HashSet::new()).is_none());
         }
+    }
+
+    #[test]
+    fn pair_tables_preserve_order_after_shadowing_and_validate_every_load() {
+        let mut request = json!({
+            "scope_pairs":[["api","f"],["X",""],["api",""]],
+            "scopes":[
+                {"bindings":["api"],"loads":[0,1,0,2]},
+                {"bindings":[],"loads":[2,0,1,0]}
+            ]
+        });
+        let expected = vec![("X", ""), ("api", ""), ("api", "f")];
+        assert_eq!(
+            ReviewPacketContractsPlan::references(&request, &HashSet::new()).unwrap(),
+            expected
+        );
+        request["scope_words"] = json!(["api", "X", "f", ""]);
+        request["scope_pairs"] = json!([[0, 2], [1, 3], [0, 3]]);
+        request["scopes"][0]["bindings"] = json!([0]);
+        assert_eq!(
+            ReviewPacketContractsPlan::references(&request, &HashSet::new()).unwrap(),
+            expected
+        );
+        for bad in [json!(3), json!(false), json!(-1), json!([0, 2])] {
+            request["scopes"][0]["loads"][0] = bad;
+            assert!(ReviewPacketContractsPlan::references(&request, &HashSet::from([0])).is_none());
+        }
+        request["scopes"][0]["loads"][0] = json!(0);
+        request["scope_pairs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([0, 4]));
+        assert!(ReviewPacketContractsPlan::references(&request, &HashSet::new()).is_none());
     }
 
     #[test]

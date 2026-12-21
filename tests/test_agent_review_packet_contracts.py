@@ -161,6 +161,55 @@ class ContractTests(unittest.TestCase):
                 dict(bindings=[], loads=[('𐐀', ''), ('상한', '')]),
             ])
 
+    def test_repeated_load_pairs_fit_one_packet_without_preselecting_visible_uses(self):
+        import agent_review_packet_contracts as contracts
+
+        text = ('X=1\nclass Api:\n def call(self):pass\ndef run(): return [' + 'X,api.call,' * 15000 + ']\n')
+        sources = [(f'{i}.py', text, ['run']) for i in range(3)]
+        plans = [{'actions': [dict(kind='local', path=rel, symbol='X')], 'omissions': []}
+                 for rel, _, _ in sources]
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect_many(self.root, sources, None)
+        with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+              patch.object(fixture.NativeProbe, 'request', return_value={'plans': plans}) as probe,
+              patch.object(contracts, '_local_references', side_effect=AssertionError)):
+            self.assertEqual(contracts.ReviewContracts.collect_many(self.root, sources, None), expected)
+        probe.assert_called_once()
+        payload = probe.call_args.args[2]
+        self.assertLessEqual(len(json.dumps(payload)), 1024 * 1024)
+        for row in payload['batch']:
+            pairs = row['scope_pairs']
+            self.assertEqual(pairs, [('X', ''), ('api', 'call'), ('api', '')])
+            self.assertEqual(row['scopes'][0]['loads'], [0, 1] * 15000 + [2] * 15000)
+
+    def test_partition_keeps_independent_plans_in_order_and_rolls_back_on_late_failure(self):
+        import agent_review_packet_contracts as contracts
+
+        sources = [(f'{i}.py', f'LIMIT={i}\ndef run(): return LIMIT\n', ['run']) for i in range(5)]
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect_many(self.root, sources, None)
+        for bad in (False, True):
+            paths = []
+
+            def respond(_, op, payload):
+                self.assertLessEqual(len(json.dumps(payload)), 700)
+                batch = payload.get('batch', [payload])
+                paths.extend(row['rel'] for row in batch)
+                plans = [{'actions': [dict(kind='local', path=row['rel'], symbol='LIMIT')], 'omissions': []}
+                         for row in batch]
+                if bad and len(paths) == 5:
+                    return {'plans': []}
+                return {'plans': plans} if 'batch' in payload else plans[0]
+
+            with (patch.object(contracts, '_PROBE_BYTES', 700),
+                  patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=respond) as probe,
+                  patch.object(contracts, '_local_references', wraps=contracts._local_references) as fallback):
+                self.assertEqual(contracts.ReviewContracts.collect_many(self.root, sources, None), expected)
+            self.assertEqual(paths, [rel for rel, _, _ in sources])
+            self.assertTrue(1 < probe.call_count <= len(paths))
+            self.assertEqual(fallback.call_count, 5 if bad else 0)
+
     def test_shadowing_is_per_definition_before_contract_selection(self):
         import agent_review_packet_contracts as contracts
 
