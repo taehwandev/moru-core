@@ -6,7 +6,10 @@
 use crate::page_verify_offline::{self, answer_text};
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+#[path = "page_verify_answers/stream.rs"]
+mod stream;
 
 pub(super) fn probe(payload: &Value) -> Option<Value> {
     let answer = payload.get("answer")?.as_str()?;
@@ -54,18 +57,26 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     }
     // As in parse_array, consume the first '[' through the last ']' even inside prose.
     let block = answer.get(answer.find('[')?..=answer.rfind(']')?)?;
-    let raw: Vec<Value> = serde_json::from_str(block).ok()?;
-    if raw.len() > 1024 || !ids.iter().all(Value::is_string) {
+    if !ids.iter().all(Value::is_string) {
         return None;
     }
     let fields = payload.as_object()?.len() - usize::from(expanded);
     let result = match (payload.get("kind")?.as_str()?, fields) {
-        ("checklist", 3) => checklist(ids, raw),
-        ("checklist-menu", 6) => checklist_menu(payload, ids, raw),
-        ("code", 3) => adjudicate(ids, &raw, None),
+        ("checklist", 3) | ("checklist-menu", 6) => {
+            let raw: Vec<Value> = serde_json::from_str(block).ok()?;
+            if raw.len() > 1024 {
+                return None;
+            }
+            if fields == 3 {
+                checklist(ids, raw)
+            } else {
+                checklist_menu(payload, ids, raw)
+            }
+        }
+        ("code", 3) => adjudicate(ids, block, None),
         (kind @ ("code-combined" | "code-repeated"), count @ (4 | 5)) => combine_code(
             ids,
-            &raw,
+            block,
             payload.get("screens")?.as_array()?,
             kind == "code-repeated",
             if count == 5 {
@@ -78,8 +89,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
                 &[]
             },
         ),
-        ("screen", 6) => adjudicate(ids, &raw, Some(payload)),
-        ("screen-error", 3) => adjudicate(ids, &raw, Some(payload)),
+        ("screen", 6) | ("screen-error", 3) => adjudicate(ids, block, Some(payload)),
         _ => None,
     }?;
     // A sparse answer still emits a default verdict for every requested ID.
@@ -92,7 +102,7 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
 
 fn combine_code<'a>(
     ids: &'a [Value],
-    raw: &[Value],
+    block: &str,
     screens: &[Value],
     repeated: bool,
     unmatched: &'a [Value],
@@ -134,7 +144,7 @@ fn combine_code<'a>(
         }
         unique.push(id.clone());
     }
-    let mut grounded = adjudicate(&unique, raw, None)?;
+    let mut grounded = adjudicate(&unique, block, None)?;
     let mut code = serde_json::Map::new();
     for row in grounded.get_mut("rows")?.as_array_mut()? {
         let key = row.get("id")?.as_str()?.to_owned();
@@ -206,26 +216,15 @@ fn clipped(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
-fn adjudicate(ids: &[Value], raw: &[Value], screen: Option<&Value>) -> Option<Value> {
-    let mut by_id = HashMap::new();
-    for row in raw {
-        // Requested IDs are strings. Other hashable scalars cannot match;
-        // Python must still raise for unhashable list and dictionary keys.
-        match row.get("id") {
-            Some(Value::String(id)) => {
-                by_id.insert(id.as_str(), row);
-            }
-            Some(Value::Array(_) | Value::Object(_)) => return None,
-            _ => {}
-        }
-    }
+fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>) -> Option<Value> {
+    let by_id = stream::last_answers(ids, block)?;
     // A failed observation overrides every usable answer. Keep checking the
     // last answer for each ID so Python still raises on unhashable verdicts.
     let observer_failed = screen.is_some_and(|context| context["kind"] == "screen-error");
     let mut rows = Vec::with_capacity(ids.len());
     let mut citations = Vec::with_capacity(ids.len());
     for id in ids {
-        let answer = by_id.get(id.as_str()?).copied().unwrap_or(&Value::Null);
+        let answer = by_id.get(id.as_str()?)?;
         let verdict = match answer.get("verdict") {
             Some(Value::String(v)) if matches!(v.as_str(), "pass" | "fail") => v.as_str(),
             Some(Value::Array(_) | Value::Object(_)) => return None,

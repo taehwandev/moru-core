@@ -8,6 +8,26 @@ from test_page_verify import verify, verify_judging
 
 
 class AnswerBatchTests(unittest.TestCase):
+    def test_dense_verdicts_use_the_last_requested_answer_or_replay_locally(self):
+        stale = [{"id": "a", "verdict": []}] + [{"id": "other", "verdict": {}}] * 1500
+        last = {"id": "a", "verdict": "fail", "evidence": "a.rs:4", "reason": "broken"}
+        answer = json.dumps(stale + [last])
+        for reply, parses in (({"rows": [last]}, 0), ({"rows": []}, 1), (None, 1)):
+            ask = Mock(return_value=answer)
+            with (patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                               reply if op == "page-verify-answers" else None) as send,
+                  patch.object(verify_judging, "parse_array", wraps=verify_judging.parse_array) as parse):
+                self.assertEqual(verify.judge_code(self.items[:1], "private", ask=ask),
+                                 {"a": {"verdict": "fail", "evidence": "a.rs:4", "reason": "broken"}})
+                ask.assert_called_once()
+                self.assertEqual(send.call_args_list[0].args[-1], {"kind": "code", "ids": ["a"], "answer": answer})
+                self.assertEqual(parse.call_count, parses)
+        for invalid in ({"id": []}, {"id": "a", "verdict": {}}):
+            ask = Mock(return_value=json.dumps(stale + [last, invalid]))
+            with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
+                verify.judge_code(self.items[:1], "private", ask=ask)
+            ask.assert_called_once()
+
     def test_sparse_screen_and_code_answers_keep_all_ids_without_repeating_the_judge(self):
         items = [dict(id=str(i), claim="private", phase="any", evidence=["code"]) for i in range(4096)]
         answer = json.dumps([dict(id="4095", verdict="fail", reason="bug", evidence="a.rs:1",
