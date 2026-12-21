@@ -102,10 +102,7 @@ impl MemoryContext {
                 // candidate. Skip impossible rows but retain their originals
                 // for predecessor lookup. Ranking already validated links.
                 if (sourced || has_source) && REQUIRED.iter().all(|key| row.get(*key).is_some()) {
-                    let fields = REQUIRED
-                        .into_iter()
-                        .chain(OPTIONAL)
-                        .filter_map(|key| row.get(key).map(|value| (key, value)));
+                    let fields = Self::base_fields(row, None);
                     if let Some((_, size)) = Self::measure(fields) {
                         let variable = sourced || row.get("replaces").is_some_and(Value::is_string);
                         if size > budget
@@ -135,7 +132,7 @@ impl MemoryContext {
                     }
                 }
             } else if prepared {
-                if let Some(bases) = Self::prepare_store(&packet) {
+                if let Some(bases) = Self::prepare_store(&packet, limits) {
                     return Some(bases);
                 }
             }
@@ -198,37 +195,86 @@ impl MemoryContext {
     }
 
     fn base(row: &Value, prior: Option<&Value>) -> Option<String> {
-        let fields = REQUIRED
+        Self::python_payload(Self::base_fields(row, prior))
+    }
+
+    fn base_fields<'a>(
+        row: &'a Value,
+        prior: Option<&'a Value>,
+    ) -> impl Iterator<Item = (&'static str, &'a Value)> + Clone + 'a {
+        REQUIRED
             .into_iter()
             .chain(OPTIONAL)
-            .filter_map(|key| row.get(key).map(|value| (key, value)))
-            .chain(prior.map(|value| ("previously", value)));
-        Self::python_payload(fields)
+            .filter_map(move |key| row.get(key).map(|value| (key, value)))
+            .chain(prior.map(|value| ("previously", value)))
     }
 
     // Only the workspace can supply status. Finalize field order, escaping and
     // clipped predecessor text here. Never send the base fields a second time.
-    fn prepare_store(packet: &Value) -> Option<Value> {
+    fn prepare_store(packet: &Value, limits: &Value) -> Option<Value> {
         let previous = packet.get("previous")?.as_object()?;
+        let items = Self::limit(limits.get("items")?, 256)?;
+        let mut budget = Self::limit(limits.get("chars")?, 1_000_000)?;
+        let mut prefix = match packet.get("prefix") {
+            Some(lines) => lines.as_array()?.clone(),
+            None => Vec::new(),
+        };
+        for line in &prefix {
+            budget = budget.checked_sub(line.as_str()?.strip_prefix("- ")?.chars().count())?;
+        }
         let mut remaining = PROJECTION_BYTES;
         let mut bases = Vec::new();
+        let mut bounds = Vec::new();
         for row in packet.get("selected")?.as_array()? {
+            if prefix.len() >= items {
+                break;
+            }
             let prior = row
                 .get("replaces")
                 .and_then(Value::as_str)
                 .and_then(|key| previous.get(key));
-            let text = Self::base(row, prior)?;
+            let fields = Self::base_fields(row, prior);
+            let (_, size) = Self::measure(fields.clone())?;
+            if size > budget {
+                continue;
+            }
+            let files = match row.get("source_files") {
+                Some(value) => value.as_array()?.as_slice(),
+                None => &[],
+            };
+            // A clipped predecessor can displace the first sourced row.
+            // Until a status check is reachable, ordinary lines are final.
+            if bases.is_empty() && files.is_empty() {
+                prefix.push(Value::String(format!(
+                    "- {}",
+                    Self::python_payload(fields)?
+                )));
+                budget -= size;
+                continue;
+            }
+            if bounds.is_empty() {
+                bounds.resize(items - prefix.len(), 0);
+                bounds[0] = budget;
+            }
+            if !Self::reachable(&mut bounds, size, !files.is_empty()) {
+                continue;
+            }
+            let text = Self::python_payload(fields)?;
             remaining = remaining.checked_sub(text.len())?;
-            let files = row
-                .get("source_files")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            bases.push(Value::Array(vec![Value::String(text), files]));
+            bases.push(Value::Array(vec![
+                Value::String(text),
+                Value::Array(files.to_vec()),
+            ]));
         }
-        let mut result = Self::packet("prepared", bases);
-        if let Some(prefix) = packet.get("prefix") {
-            result["prefix"] = prefix.clone();
-        }
+        let result = if bases.is_empty() {
+            Self::packet("lines", prefix)
+        } else {
+            let mut packet = Self::packet("prepared", bases);
+            if !prefix.is_empty() {
+                packet["prefix"] = Value::Array(prefix);
+            }
+            packet
+        };
         // Repeated predecessors and escaping can inflate the wire representation.
         // On overflow retain the original compact handoff without reranking.
         MemoryJson::projection_fits(&result).then_some(result)
@@ -539,5 +585,6 @@ fn prepared_store_keeps_source_metadata_out_of_json_and_bounds_previous_expansio
     request["indexed"] = json!(true);
     assert!(MemoryContext::evaluate(&request).is_none());
     let oversized = json!({"previous":{"a":"\"".repeat(PROJECTION_BYTES/3)}, "selected":[{"replaces":"a","id":"b"}]});
-    assert!(MemoryContext::prepare_store(&oversized).is_none());
+    let limits = json!({"items":3,"chars":1_000_000,"previous":1_000_000});
+    assert!(MemoryContext::prepare_store(&oversized, &limits).is_none());
 }

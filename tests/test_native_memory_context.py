@@ -25,6 +25,35 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_store_discards_outsize_predecessor_before_reading_the_next_source(self):
+        def evidence(path):
+            return [{"path":path, "blob":"a"*40}]
+
+        prior = row("old", body='"'*180)
+        rows = [row("a", body="😀"), row("b", body="skip", replaces="old", source_files=evidence("never")),
+                row("c", body="next"), row("d", body="x", source_files=evidence("p")), row("e", body="x")]
+        def base(index):
+            return json.dumps({key:rows[index][key] for key in ("id","body","source","review_on")},
+                              ensure_ascii=False)
+
+        prefix = ["- " + base(i) for i in (0,2)]
+        exact = sum(len(base(i)) for i in (0,2,3))
+        packet = {"prefix":prefix, "prepared":[[base(3), evidence("p")], [base(4), []]]}
+        for budget, reply in ((exact-1, {"lines":prefix}), (exact, packet), (exact+32, packet)):
+            with self.subTest(budget=budget), patch.object(source, "MAX_RECALL_CHARS", budget), \
+                 patch.object(NativeMemoryStatus, "evaluate", return_value=None), \
+                 patch.object(source, "_source_blob", return_value="a"*40) as read:
+                expected = source._recall_lines_reference(Path("."), "task", records=[prior], _selected=rows)
+                reads = read.call_args_list
+                self.assertEqual([] if budget < exact else ["p"], [call.args[1] for call in reads])
+                read.reset_mock()
+                with patch.object(source, "store_dir", return_value=Path(".")), \
+                     patch("support.native_memory.store_profile", return_value=reply) as probe, \
+                     patch("support.native_memory.NativeMemory.files", side_effect=AssertionError("second scan")):
+                    self.assertEqual(expected, source.recall_lines(Path("."), "task"))
+                    self.assertEqual(reads, read.call_args_list)
+                    probe.assert_called_once()
+
     def test_shorter_fallback_after_status_has_identical_output_and_lazy_reads(self):
         first = [{"path":"p", "blob":"a"*40}]
         later = [{"path":"unreachable", "blob":"b"*40}]

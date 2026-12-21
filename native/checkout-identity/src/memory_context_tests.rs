@@ -416,6 +416,68 @@ fn indexed_parent_positions_choose_last_duplicate_and_defer_missing_links() {
 }
 
 #[test]
+fn store_context_charges_previous_before_source_and_emits_new_plain_prefix() {
+    let mut skipped = row("b", "skip");
+    skipped["replaces"] = json!("old");
+    skipped["source_files"] = json!([{"path":"never","blob":"a".repeat(40)}]);
+    let mut source = row("d", "x");
+    source["source_files"] = json!([{"path":"p","blob":"a".repeat(40)}]);
+    let mut input = payload(json!([
+        row("a", "😀"),
+        skipped,
+        row("c", "next"),
+        source,
+        row("e", "x"),
+        row("old", &"\"".repeat(180))
+    ]));
+    for key in ["render", "evidence", "prefix", "prepared"] {
+        input[key] = json!(true);
+    }
+    let rows = input["records"].as_array().unwrap();
+    let expected = MemoryContext::project(rows, &[0, 2], &input["limits"], true).unwrap();
+    let size = expected
+        .iter()
+        .map(|v| v.as_str().unwrap().chars().count() - 2)
+        .sum::<usize>();
+    let exact = MemoryContext::base(&rows[3], None).unwrap().chars().count();
+    input["limits"]["chars"] = json!(size + exact);
+    let result = MemoryContext::evaluate(&input).unwrap();
+    assert_eq!(result["prefix"], json!(expected));
+    assert_eq!(result["prepared"][0][1][0]["path"], "p");
+    assert_eq!(result["prepared"].as_array().unwrap().len(), 2);
+    input["limits"]["chars"] = json!(size + exact - 1);
+    assert_eq!(
+        MemoryContext::evaluate(&input),
+        Some(json!({"lines":expected}))
+    );
+}
+
+#[test]
+fn large_prepared_store_keeps_shorter_alternatives_under_the_transport_limit() {
+    let mut first = row("0000", "x");
+    first["source_files"] = json!([{"path":"file","blob":"a".repeat(40)}]);
+    let mut rows = vec![first, row("0001", "short")];
+    for i in 2..802 {
+        rows.push(row(&format!("{i:04}"), &"한".repeat(500)));
+    }
+    rows.push(row("0802", "x"));
+    let mut input = payload(Value::Array(rows));
+    for key in ["render", "evidence", "prefix", "prepared"] {
+        input[key] = json!(true);
+    }
+    input["limits"]["items"] = json!(1);
+    let result = MemoryContext::evaluate(&input).unwrap();
+    assert!(MemoryJson::projection_fits(&result));
+    let prepared = result["prepared"].as_array().unwrap();
+    assert_eq!(prepared.len(), 3);
+    assert!(prepared[2][0].as_str().unwrap().contains("0802"));
+    input.as_object_mut().unwrap().remove("prepared");
+    assert!(!MemoryJson::projection_fits(
+        &MemoryContext::evaluate(&input).unwrap()
+    ));
+}
+
+#[test]
 fn candidate_bounds_include_every_base_that_can_trigger_an_evidence_read() {
     // Enumerate all possible extra charges on two variable rows, including
     // charges which displace an otherwise fitting candidate.
