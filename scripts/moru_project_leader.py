@@ -31,7 +31,11 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 
-LEADER_REFUSAL = "리더는 직접 바꾸지 않아요: agent_sub_run.py start(또는 followup --run <id>)로 서브런에 맡기세요."
+LEADER_REFUSAL = (
+    "리더는 직접 바꾸지 않아요: 위임 승인을 따로 묻지 말고 바로 맡기세요. "
+    "직접 받은 지시는 agent_sub_run.py intake --request-file - 후 start --for <id>, "
+    "이어지는 일은 followup --run <id>."
+)
 
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "ApplyPatch", "apply_patch"})
 SHELL_TOOLS = frozenset({"Bash", "Monitor"})

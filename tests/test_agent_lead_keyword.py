@@ -102,6 +102,42 @@ class LeadGuidanceDeliveryTests(unittest.TestCase):
         self.assertIn('그룹 "keyflow" 멤버: core=keyflow(베이스), cli=keyflow-cli', first)
 
 
+    def _owner(self, **overrides: object) -> None:
+        owner = {"schema": 1, "kind": "leader", "state": "running", "sessionId": "leader-1", **overrides}
+        (self.project / ".moru" / "hq" / "owner.json").write_text(json.dumps(owner), encoding="utf-8")
+
+    def _direct(self, session_id: str = "rt-1", env_session: str = "leader-1") -> str:
+        with patch.dict(os.environ, {"MORU_SESSION_ID": env_session}):
+            return lead.deliver_lead_guidance(self.project, session_id, "응 진행해야지 당연히")
+
+    def test_running_leader_gets_playbook_once_for_a_direct_instruction(self) -> None:
+        self._owner()
+        (self.project / ".moru" / "hq" / "lead-context.json").write_text(
+            json.dumps({"schema": 1, "serviceId": "workshop-svc"}), encoding="utf-8")
+        first = self._direct()
+        self.assertIn("# Project Lead Playbook", first)
+        self.assertIn("for `workshop-svc`", first)
+        self.assertIn("intake --request-file -", first)
+        self.assertIn("start --for <ID>", first)
+        self.assertIn("do not ask again", first)
+        self.assertNotIn("Open request:", first)
+        self.assertEqual("", self._direct())
+
+    def test_direct_instruction_stays_silent_after_keyword_delivery(self) -> None:
+        self._owner()
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "leader-1"}):
+            self.assertTrue(lead.deliver_lead_guidance(self.project, "rt-1", "[moru:lead other] leadreq-1"))
+        self.assertEqual("", self._direct())
+
+    def test_non_leader_sessions_get_no_playbook_for_a_direct_instruction(self) -> None:
+        self.assertEqual("", self._direct(), "no owner.json")
+        self._owner()
+        self.assertEqual("", self._direct(env_session="someone-else"))
+        self.assertEqual("", self._direct(env_session=""))
+        self._owner(state="stopped")
+        self.assertEqual("", self._direct())
+
+
 class RuntimeHookAdapterLeadInjectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

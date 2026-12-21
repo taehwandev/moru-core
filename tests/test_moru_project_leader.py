@@ -93,6 +93,10 @@ class ProjectLeaderRuleTests(unittest.TestCase):
             with self.subTest(tool=tool, tool_input=tool_input):
                 self.assertEqual(LEADER_REFUSAL, self.verdict(tool, tool_input))
 
+    def test_the_refusal_names_the_delegation_path(self) -> None:
+        for part in ("따로 묻지 말고", "intake --request-file -", "start --for <id>", "followup --run <id>"):
+            self.assertIn(part, LEADER_REFUSAL)
+
     def test_a_leader_reads_and_delegates(self) -> None:
         cli = SUB_RUN.format(project=self.project)
         for command in [

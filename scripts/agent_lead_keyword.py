@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Keyword contract and once-per-session project-lead guidance injection.
 
+A running HQ leader gets the same guidance for a direct prompt without the keyword.
+
 Owner: parsing/formatting `[moru:lead <serviceId>] <leadreq id>` prompts and
 delivering condensed `common/skills/project-lead/SKILL.md` guidance once per
 runtime session (deduped by SHA-256 digest).
-Allowed imports: stdlib, support.global_state.
+Allowed imports: stdlib, support.global_state, moru_project_leader.
 Forbidden imports: workflow route builders, gate policy, lifecycle writers.
 Callers/tests: workflow.py, agy_hook_adapter.py, grok_hook_adapter.py,
 agent_mailbox_hook.py; tests/test_agent_lead_keyword.py.
@@ -21,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+from moru_project_leader import leader_project
 from support.global_state import global_state_dir, project_state_dir_target, user_store_write_error
 
 MORU_ROOT = Path(__file__).resolve().parents[1]
@@ -264,6 +267,25 @@ def record_delivery(root: Path, session_id: str, digest: str) -> None:
         return
 
 
+def _lead_service_id(project_root: Path) -> str:
+    try:
+        data = json.loads((project_root / ".moru" / "hq" / "lead-context.json").read_text(encoding="utf-8"))
+        service_id = str(data.get("serviceId") or "").strip() if isinstance(data, dict) else ""
+    except (OSError, ValueError):
+        service_id = ""
+    return service_id or project_root.name
+
+
+def _direct_instruction_note(project_root: Path, moru_root: Path) -> str:
+    cli = f"python3 {moru_root / 'scripts' / 'agent_sub_run.py'} --project {project_root}"
+    return (
+        "Direct instruction to this leader: do not ask again for approval to delegate, and do not open a writing "
+        f"`moru-hook start` here. For work to be done, record it with `{cli} intake --request-file -`, then hand it "
+        f"out at once with `{cli} start --for <ID> --runtime <claude|codex|agy> --brief-file -`. Answer questions "
+        "directly."
+    )
+
+
 def deliver_lead_guidance(
     project_root: Path,
     session_id: str,
@@ -272,16 +294,30 @@ def deliver_lead_guidance(
     moru_root: Path | None = None,
     skill_path: Path | None = None,
 ) -> str:
-    """Return project-lead guidance once per session and guidance revision."""
+    """Return project-lead guidance once per session and guidance revision.
+
+    Without the keyword only this project's running HQ leader gets it, once per session.
+    """
 
     kw = parse_keyword(prompt)
     if kw is None:
-        return ""
-    guidance = render_guidance(project_root, kw.service_id, moru_root=moru_root, skill_path=skill_path)
+        if not session_id or not str(prompt or "").strip():
+            return ""
+        leader = leader_project(os.environ, project_root)
+        if leader is None or _resolve_safe(leader) != _resolve_safe(project_root):
+            return ""
+        if any(entry.get("session_id") == session_id for entry in _read_deliveries(project_root)):
+            return ""
+        service_id = _lead_service_id(project_root)
+    else:
+        service_id = kw.service_id
+    guidance = render_guidance(project_root, service_id, moru_root=moru_root, skill_path=skill_path)
     digest = hashlib.sha256(guidance.encode("utf-8")).hexdigest()
     if session_id and already_delivered(project_root, session_id, digest):
         return ""
     record_delivery(project_root, session_id, digest)
+    if kw is None:
+        return f"{guidance}\n\n{_direct_instruction_note(project_root, moru_root or MORU_ROOT)}"
     cmd = inbox_command(project_root, moru_root=moru_root)
     extra = f" (+{kw.extra_count} more)" if kw.extra_count > 0 else ""
     return (f"{guidance}\n\nOpen request: {kw.leadreq_id}{extra} — read it with `{cmd} show --id {kw.leadreq_id}`; "

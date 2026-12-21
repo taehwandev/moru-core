@@ -63,6 +63,21 @@ class StopContinuationTests(unittest.TestCase):
                 self.assertEqual("running", run.state())
                 self.assertFalse(list((run.project / ".moru").rglob("finish.json")))
 
+    def test_a_running_hq_leader_is_not_held_in_a_continuation_it_may_not_execute(self):
+        for runtime in ("codex", "claude"):
+            for label, state, env_session, held in (
+                    ("leader", "running", "leader-1", False), ("sub run", "running", "worker-1", True),
+                    ("no session", "running", "", True), ("stopped leader", "stopped", "leader-1", True)):
+                with self.subTest(runtime=runtime, label=label):
+                    run = self.run_fixture(runtime)
+                    hq = run.project / ".moru" / "hq"
+                    hq.mkdir(parents=True, exist_ok=True)
+                    (hq / "owner.json").write_text(json.dumps(
+                        {"schema": 1, "kind": "leader", "state": state, "sessionId": "leader-1"}))
+                    with patch.dict(os.environ, {"MORU_SESSION_ID": env_session}):
+                        result = self.stop(run)
+                    self.assertEqual(held, result is not None and result["decision"] == "block")
+
     def test_empty_remaining_work_does_not_hide_observed_requirement_failure(self):
         for runtime in ("codex", "claude"):
             with self.subTest(runtime=runtime):

@@ -1,6 +1,7 @@
 """One bounded continuation for declared executable work in an admitted v2 run.
 
-Owner: premature-stop policy; allowed imports: existing binding/permission/state/graph readers.
+Owner: premature-stop policy; allowed imports: existing binding/permission/state/graph/leader readers.
+A running HQ leader is never continued: its gate refuses the direct edits the reminder would ask for.
 Forbidden: transcript or prompt inference, executing work, new authority or retries.
 Callers/tests: Codex and Claude Stop adapters; test_agent_stop_continuation.
 Verification: partial delivery continues once with delta surface guidance; user stops and global waits win.
@@ -8,6 +9,7 @@ Verification: partial delivery continues once with delta surface guidance; user 
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from agent_execution_capsule_state import read_json_object
@@ -15,6 +17,7 @@ from agent_mailbox_task_binding import stop_ready
 from agent_run_registry import ACTIVE_RUN_STATES, registered_run
 from agent_runtime_session import resolve_runtime_evidence, same_runtime_session
 from agent_work_completion import bound_work_packet, scope_unreconciled
+from moru_project_leader import leader_project
 from workflow_effect_policy import route_minimum_effect
 
 
@@ -143,6 +146,9 @@ def _surface_graph_note(project: Path, preflight: dict, work: dict) -> str:
 def continuation_reason(payload: dict, runtime: str, project: Path, evidence: Path | None = None) -> str | None:
     """Recorded work is the signal; absence of recorded activity proves nothing."""
     try:
+        leader = leader_project(os.environ, project)
+        if leader is not None and leader.resolve() == project.resolve():
+            return None
         identity = {"runtime": runtime, "session_id": str(payload.get("session_id") or "")}
         evidence = evidence or resolve_runtime_evidence(project, identity)
         if evidence is None:
