@@ -129,9 +129,10 @@ fn node_indices(data: &Value, filter_visible: bool) -> Option<Vec<Value>> {
 }
 
 fn screens(data: &Value) -> Option<Vec<Value>> {
-    let (documents, dimensions, images) = match data.as_array()?.as_slice() {
-        [docs, images] => (docs, None, images),
-        [docs, sizes, images] => (docs, Some(sizes.as_object()?), images),
+    let (documents, dimensions, images, compact) = match data.as_array()?.as_slice() {
+        [docs, images] => (docs, None, images, false),
+        [Value::String(tag), docs, images] if tag == "screen-cells" => (docs, None, images, true),
+        [docs, sizes, images] => (docs, Some(sizes.as_object()?), images, false),
         _ => return None,
     };
     let images = images.as_object()?;
@@ -139,28 +140,41 @@ fn screens(data: &Value) -> Option<Vec<Value>> {
         .as_object()?
         .iter()
         .map(|(id, document)| {
+            let field = |key| document.get(key).cloned().unwrap_or_else(|| string(""));
+            let (name, kind, raw_width, raw_height) = if compact {
+                let [name, kind, width, height] = document.as_array()?.as_slice() else {
+                    return None;
+                };
+                (name.clone(), kind.clone(), width, height)
+            } else {
+                let bounds = &document["absoluteBoundingBox"];
+                if dimensions.is_none() && Py::truthy(bounds) && !bounds.is_object() {
+                    return None;
+                }
+                (
+                    field("name"),
+                    field("type"),
+                    &bounds["width"],
+                    &bounds["height"],
+                )
+            };
             let (width, height) = if let Some(sizes) = dimensions {
                 let [width, height] = sizes.get(id)?.as_array()?.as_slice() else {
                     return None;
                 };
                 (width.clone(), height.clone())
             } else {
-                let bounds = &document["absoluteBoundingBox"];
-                if Py::truthy(bounds) && !bounds.is_object() {
-                    return None;
-                }
                 let dimension = |value: &Value| match value {
                     Value::Number(n) => super::super::number::round_number(n).map(Value::Number),
                     _ => Some(Value::Null),
                 };
-                (dimension(&bounds["width"])?, dimension(&bounds["height"])?)
+                (dimension(raw_width)?, dimension(raw_height)?)
             };
-            let field = |key| document.get(key).cloned().unwrap_or_else(|| string(""));
             let mut result = Object::new();
             for (key, value) in [
                 ("id", string(id)),
-                ("name", field("name")),
-                ("type", field("type")),
+                ("name", name),
+                ("type", kind),
                 ("width", width),
                 ("height", height),
                 ("imagePath", images.get(id).cloned().unwrap_or(Value::Null)),
@@ -445,6 +459,16 @@ fn screen_rows_round_raw_geometry_once_and_keep_legacy_sizes() {
     let raw = r#"["screen-rows",[{"2:1":{"absoluteBoundingBox":{"width":2.675,"height":7.9998}},"1:2":{"absoluteBoundingBox":{"width":true}}},{"2:1":"s.png"}]]"#;
     let old = r#"["screen-rows",[{"2:1":{},"1:2":{}},{"2:1":[2.67,8],"1:2":[null,null]},{"2:1":"s.png"}]]"#;
     assert_eq!(compute(raw).unwrap(), compute(old).unwrap());
+    let compact = r#"["screen-rows",["screen-cells",{"2:1":["","",2.675,7.9998],"1:2":["","",true,null]},{"2:1":"s.png"}]]"#;
+    assert_eq!(compute(raw).unwrap(), compute(compact).unwrap());
+    for bad in [
+        r#"["screen-rows",["screen-cells",{"x":["","",1]},{}]]"#,
+        r#"["screen-rows",["screen-cells",{"x":{}},{}]]"#,
+        r#"["screen-rows",["screen-cells",{"x":["","",1e30,2]},{}]]"#,
+        r#"["screen-rows",["screen-cells",{},[]]]"#,
+    ] {
+        assert!(compute(bad).is_none());
+    }
     assert!(compute(r#"["screen-rows",[{"x":{"absoluteBoundingBox":true}},{}]]"#).is_none());
     assert!(
         compute(r#"["screen-rows",[{"x":{"absoluteBoundingBox":{"width":1e30}}},{}]]"#).is_none()

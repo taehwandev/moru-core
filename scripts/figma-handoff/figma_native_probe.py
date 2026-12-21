@@ -738,10 +738,36 @@ def _named_style_text(payload, *, bundled):
     return _summary_text(["named-style-groups", batch] if bundled else {"named": batch})
 
 
+def _screen_text(payload):
+    """Keep screen order and raw dimensions. Rust joins image paths by ID."""
+    if type(payload) is not list or len(payload) != 2:
+        return None
+    documents, images = payload
+    if type(documents) is not dict or type(images) is not dict or len(documents) > 32000:
+        return None
+    cells, paths = {}, {}
+    for key, document in documents.items():
+        if type(key) is not str or type(document) is not dict:
+            return None
+        bounds = document.get("absoluteBoundingBox")
+        if type(bounds) is not dict:
+            if type(bounds) not in (list, str, bool, float, int, type(None)) or bounds:
+                return None
+            bounds = {}
+        cells[key] = [document.get("name", ""), document.get("type", ""),
+                      bounds.get("width"), bounds.get("height")]
+        if key in images:
+            paths[key] = images[key]
+    # A legacy three-field request begins with a document map, never a tag.
+    return _summary_text(["screen-rows", ["screen-cells", cells, paths]])
+
+
 def _compact_bundle_text(value):
     if type(value) is not list or len(value) != 2 or type(value[0]) is not str:
         return None
     kind, payload = value
+    if kind == "screen-rows":
+        return _screen_text(payload)
     if kind == "named-style-groups":
         return _named_style_text(payload, bundled=True)
     if kind in ("effects", "gradients", "solid-colors"):
