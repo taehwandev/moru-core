@@ -1,18 +1,48 @@
 """Owner: deterministic review section packing and source deduplication.
-Allowed imports: hashlib and the private native transport. Forbidden: source I/O, Git and provider execution.
+Allowed imports: hashlib, JSON and the private native transport. Forbidden: source I/O, Git and provider execution.
 Callers/tests: ReviewPacket; test_agent_review_packet_assembly.
 Verification: whole sections, explicit omissions, added-source fallback.
 """
 import hashlib
+import json
 from support.native_probe_transport import NativeProbe
+
+
+def _assembly_request(packet, groups, fixed, render_output):
+    request = {"packet": packet, "groups": groups, "fixed": fixed, "render_output": render_output}
+    if not NativeProbe.available():
+        return request
+    # Stop sizing once the ordinary ASCII JSON exceeds the transport budget.
+    size = 0
+    for part in json.JSONEncoder().iterencode(request):
+        size += len(part)
+        if size > 1024 * 1024:
+            break
+    else:
+        return request
+
+    # Index only lines already admitted for this packet. An old assembler
+    # requires groups or pending and cannot mistake references for source text.
+    pool = {}
+
+    def pack(section):
+        if "lines" not in section:
+            return section
+        return dict(section, lines=[pool.setdefault(line, len(pool)) for line in section["lines"]])
+
+    request["packed_groups"] = {
+        key: rows if key == "findings" else [pack(row) for row in rows]
+        for key, rows in request.pop("groups").items()
+    }
+    request["line_pool"] = list(pool)
+    return request
 
 
 class ReviewAssembly:
     @staticmethod
     def build_native(packet, groups, fixed, *, render_output):
-        result = NativeProbe.request("--review-packet-probe", "assemble", {
-            "packet": packet, "groups": groups, "fixed": fixed, "render_output": render_output,
-        })
+        result = NativeProbe.request("--review-packet-probe", "assemble",
+                                     _assembly_request(packet, groups, fixed, render_output))
         if result is None:
             return None
         if set(result) == {"error"} and type(result["error"]) is str:

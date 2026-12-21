@@ -1,5 +1,6 @@
 """Review assembly retains source once, with budget-safe fallback definitions."""
 import hashlib
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -91,6 +92,43 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual([], packet['diffs'])
         self.assertEqual(['tiny'], [d['symbol'] for d in packet['definitions']])
         self.assertLessEqual(len(ReviewPacket.render(packet).encode()), 4000)
+
+    def test_repeated_large_sources_share_lines_and_recover_the_original_packet(self):
+        repeated = "# " + "한😀" * 15 + "\n"
+        for path in ("left.py", "right.py"):
+            self.write(path, repeated * 2100 + "def tiny():\n    return '+한'\n")
+            fixture.git(self.root, "add", path)
+        paths = ["left.py", "right.py", "app.py"]
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = ReviewPacket.build(self.root, paths, max_bytes=8000)
+        self.assertEqual([d["path"] for d in expected["diffs"]], ["app.py"])
+        self.assertEqual([s["path"] for s in expected["definitions"] if s["symbol"] == "tiny"],
+                         ["left.py", "right.py"])
+        for reply in ({"packet": expected}, None, {"packet": {"no_execution": False}}):
+            calls = []
+
+            def respond(_, operation, payload):
+                if operation != "assemble":
+                    return None
+                calls.append(operation)
+                self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+                self.assertNotIn("groups", payload)
+                table = payload["line_pool"]
+                groups = payload["packed_groups"]
+                self.assertEqual(len(table), len(set(table)))
+                self.assertEqual([table[i] for i in groups["diffs"][2]["lines"]], expected["diffs"][0]["lines"])
+                self.assertEqual(table[groups["diffs"][0]["lines"][3]], "+" + repeated.rstrip("\n"))
+                self.assertEqual(groups["diffs"][0]["lines"][3:], groups["diffs"][1]["lines"][3:])
+                self.assertNotIn("lines", groups["source_spans"][0])
+                return reply
+
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", side_effect=respond),
+                  patch.object(ReviewAssembly, "build", wraps=ReviewAssembly.build) as fallback):
+                actual = ReviewPacket.build(self.root, paths, max_bytes=8000)
+            self.assertEqual(calls, ["assemble"])
+            self.assertEqual(ReviewPacket.render(actual), ReviewPacket.render(expected))
+            self.assertEqual(fallback.call_count, int(reply != {"packet": expected}))
 
     def test_added_excerpts_share_diff_rows_and_recover_on_old_or_malformed_assembly(self):
         self.write("new.py", "# padding\n" * 400 + "class New:\n    @staticmethod\n    def tiny():\n        return '+한글'\n")

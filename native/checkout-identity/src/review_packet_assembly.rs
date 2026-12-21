@@ -151,25 +151,11 @@ impl ReviewPacketAssembly {
             return None;
         }
         let mut fixed = input.get("fixed")?.as_array()?.clone();
-        let mut spans = false;
-        if let Some(groups) = input.get_mut("groups") {
-            if let Some(rows) = groups.as_object_mut()?.remove("source_spans") {
-                if groups.get("source_excerpts").is_some() {
-                    return None;
-                }
-                groups["source_excerpts"] = rows;
-                spans = true;
-            }
-            prepare_evidence(groups)?;
-            let fields = groups.as_object_mut()?;
-            if let Some(rows) = fields.remove("contract_excerpts") {
-                if fields.contains_key("contracts") {
-                    return None;
-                }
-                let contracts = ContractGroups::assemble(rows.as_array()?)?;
-                fields.insert("contracts".into(), Value::Array(contracts));
-            }
-        }
+        let spans = prepare_groups(&mut input)?;
+        let pool = input
+            .get("line_pool")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice);
         let pending = prioritize(&input, &mut fixed)?;
         let added: HashSet<_> = packet["files"]
             .as_array()?
@@ -196,7 +182,7 @@ impl ReviewPacketAssembly {
                 continue;
             }
             let mut body = section.body.clone();
-            if spans
+            let lines = if spans
                 && matches!(section.bucket, "definitions" | "contexts")
                 && body.get("lines").is_none()
             {
@@ -205,7 +191,33 @@ impl ReviewPacketAssembly {
                 }
                 let diffs = input["groups"]["diffs"].as_array()?;
                 let diff = diffs.iter().find(|row| row[1]["path"] == section.path)?;
-                body["lines"] = review_added_excerpt::added_excerpt(&diff[1], &body)?;
+                Some(review_added_excerpt::added_excerpt(&diff[1], &body, pool)?)
+            } else if pool.is_some() && section.bucket != "findings" && body.get("lines").is_some()
+            {
+                Some(
+                    section
+                        .body
+                        .get("lines")?
+                        .as_array()?
+                        .iter()
+                        .map(|line| line_text(line, pool))
+                        .collect::<Option<Vec<_>>>()?,
+                )
+            } else {
+                None
+            };
+            if let Some(lines) = lines {
+                // Borrow repeated lines until their UTF-8 contents alone fit.
+                // The ordinary rendered-size check still decides actual admission.
+                if lines
+                    .iter()
+                    .try_fold(max_bytes, |left, s| left.checked_sub(s.len()))
+                    .is_none()
+                {
+                    kept[index] = false;
+                    continue;
+                }
+                body["lines"] = json!(lines);
             }
             packet[section.bucket].as_array_mut()?.push(body);
             if packet_size(&mut packet, &pending, &fixed, &kept)? > max_bytes {
@@ -227,6 +239,68 @@ impl ReviewPacketAssembly {
             Some(json!({"packet": packet}))
         }
     }
+}
+
+fn line_text<'a>(line: &'a Value, pool: Option<&'a [Value]>) -> Option<&'a str> {
+    match pool {
+        Some(lines) => lines.get(usize::try_from(line.as_u64()?).ok()?)?.as_str(),
+        None => line.as_str(),
+    }
+}
+
+fn prepare_groups(input: &mut Value) -> Option<bool> {
+    if input.get("packed_groups").is_some() || input.get("line_pool").is_some() {
+        if input.get("groups").is_some() || input.get("pending").is_some() {
+            return None;
+        }
+        let packed = input.get_mut("packed_groups")?.take();
+        let pool = input.get("line_pool")?.as_array()?;
+        if !pool.iter().all(Value::is_string)
+            || packed.get("contract_excerpts").is_none()
+            || (packed.get("source_spans").is_some() == packed.get("source_excerpts").is_some())
+        {
+            return None;
+        }
+        // Check references before grouping or count-based omissions can hide
+        // a malformed excerpt. Call signatures have no source line array.
+        for (key, sections) in packed.as_object()? {
+            if key == "findings" {
+                continue;
+            }
+            for section in sections.as_array()? {
+                if let Some(lines) = section.get("lines") {
+                    for line in lines.as_array()? {
+                        line_text(line, Some(pool))?;
+                    }
+                } else if key != "source_spans"
+                    && !(key == "contract_excerpts" && section["role"] == "call_contract")
+                {
+                    return None;
+                }
+            }
+        }
+        input["groups"] = packed;
+    }
+    let Some(groups) = input.get_mut("groups") else {
+        return Some(false);
+    };
+    let spans = groups.get("source_spans").is_some();
+    if let Some(rows) = groups.as_object_mut()?.remove("source_spans") {
+        if groups.get("source_excerpts").is_some() {
+            return None;
+        }
+        groups["source_excerpts"] = rows;
+    }
+    prepare_evidence(groups)?;
+    let fields = groups.as_object_mut()?;
+    if let Some(rows) = fields.remove("contract_excerpts") {
+        if fields.contains_key("contracts") {
+            return None;
+        }
+        let contracts = ContractGroups::assemble(rows.as_array()?)?;
+        fields.insert("contracts".into(), Value::Array(contracts));
+    }
+    Some(spans)
 }
 
 // A legacy caller supplies six groups of prepared triples. New callers send
@@ -409,6 +483,54 @@ fn parse_metadata(input: Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_lines_keep_added_excerpts_when_the_whole_diff_does_not_fit() {
+        let mut input = json!({
+            "packet":{"kind":"review_packet","schema_version":1,"context_only":true,"no_execution":true,
+                      "packet_sha256":"0".repeat(64),"max_bytes":2048,
+                      "files":[{"status":"added","path":"p"}],
+                      "diffs":[],"definitions":[],"contexts":[],"contracts":[],"findings":[]},
+            "fixed":[], "line_pool":["--- a/p","+++ b/p","@@ -0,0 +1,3 @@",
+                                      format!("+{}", "가".repeat(400)), "++한"],
+            "packed_groups":{"diffs":[{"path":"p","lines":[0,1,2,3,3,4]}],
+                             "source_spans":[{"path":"p","role":"changed","symbol":"x",
+                                              "start_line":3,"end_line":3}],
+                             "findings":[], "contract_excerpts":[
+                                {"path":"lib","role":"call_contract","symbol":"api","start_line":1,
+                                 "end_line":1,"signature":"def api():"}]}
+        });
+        let mut plain = input.clone();
+        let mut groups = plain
+            .as_object_mut()
+            .unwrap()
+            .remove("packed_groups")
+            .unwrap();
+        let pool = plain.as_object_mut().unwrap().remove("line_pool").unwrap();
+        groups["diffs"][0]["lines"] = json!([pool[0], pool[1], pool[2], pool[3], pool[3], pool[4]]);
+        plain["groups"] = groups;
+        let expected = ReviewPacketAssembly::build(plain).unwrap();
+        assert_eq!(
+            expected["packet"]["contracts"][0]["signature"],
+            "def api():"
+        );
+        assert_eq!(
+            expected["packet"]["definitions"][0]["lines"],
+            json!(["+한"])
+        );
+        assert_eq!(
+            expected["packet"]["omissions"][0]["reason"],
+            "exceeds_max_bytes"
+        );
+        assert_eq!(ReviewPacketAssembly::build(input.clone()), Some(expected));
+        for bad in [json!(false), json!(5), json!(-1), json!("4")] {
+            input["packed_groups"]["diffs"][0]["lines"][5] = bad;
+            assert!(ReviewPacketAssembly::build(input.clone()).is_none());
+        }
+        input["packed_groups"]["diffs"][0]["lines"][5] = json!(4);
+        input["groups"] = json!({});
+        assert!(ReviewPacketAssembly::build(input).is_none());
+    }
 
     #[test]
     fn evidence_drops_only_covered_contexts_and_builds_omissions_before_priority() {
