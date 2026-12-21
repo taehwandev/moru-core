@@ -25,6 +25,54 @@ def row(name="a", **values):
 
 
 class ContextReplyTests(unittest.TestCase):
+    def test_prepared_store_keeps_previous_and_lazy_hashes_at_json_boundaries(self):
+        files = [{"path": "a", "blob": "a"*40}]
+        prior = row("old", body="한😀" * 90)
+        selected = [row("a", body='한"\n😀', replaces="old", source_files=files, not_when="x"),
+                    row("b", body="short"), row("c", body="x" * 220, source_files=files)]
+        prefix = ['- ' + json.dumps({k: v for k, v in row("p").items() if k not in ("scope", "status")},
+                                    ensure_ascii=False)]
+        pairs = []
+        for item in selected:
+            fields = {k: item[k] for k in ("id", "body", "source", "review_on", "not_when") if k in item}
+            fields.update(source._previously(item, {"old": prior}))
+            pairs.append([json.dumps(fields, ensure_ascii=False), item.get("source_files", [])])
+        project = Path(".")
+        exact = len(prefix[0]) - 2 + len(pairs[0][0])
+        for blob in ("a"*40, "b"*40, ""):
+            for limit in (exact - 1, exact, 1200):
+                with self.subTest(blob=blob[:1], limit=limit), patch.object(source, "MAX_RECALL_CHARS", limit), \
+                        patch.object(NativeMemoryStatus, "evaluate", return_value=None), \
+                        patch.object(source, "_source_blob", return_value=blob) as read:
+                    expected = source._recall_lines_reference(project, "task", records=[prior],
+                                                              _selected=selected, _prefix=prefix)
+                    reads = read.call_args_list
+                    read.reset_mock()
+                    with patch.object(source, "store_dir", return_value=project), \
+                            patch("support.native_memory.store_profile", return_value={
+                                "prepared": pairs, "prefix": prefix}) as store, \
+                            patch("support.native_memory.NativeMemory.files", side_effect=AssertionError("rescan")):
+                        self.assertEqual(expected, source.recall_lines(project, "task"))
+                        self.assertIs(store.call_args.kwargs["prepared"], True)
+                        self.assertEqual(reads, read.call_args_list)
+                        self.assertEqual(int(limit >= exact), read.call_count)
+
+    def test_prepared_store_rejects_injected_status_and_unvalidated_files_before_reads(self):
+        fields = {"id": "a", "body": "b", "source": "s", "review_on": "9999-12-31"}
+        base = json.dumps(fields)
+        files = [{"path": "a", "blob": "a"*40}]
+        for bad in (None, [], [[base, []]], [[base, None]], [[base, files], [base, [{"path": "../x"}]]],
+                    [[json.dumps(dict(fields, source_status="unchanged")), files]],
+                    [[json.dumps(dict(fields, previously="x"*161)), files]],
+                    [[base + " ", files]], [[base[:-1] + ', "id": "a"}', files]], [[base, files, {}]]):
+            with self.subTest(bad=bad), patch.object(source, "store_dir", return_value=Path(".")), \
+                    patch("support.native_memory.store_profile", return_value={"prepared": bad}), \
+                    patch("support.native_memory.NativeMemory.files", return_value={"records": [], "unreadable": 0}) as scan, \
+                    patch.object(source, "_source_blob", side_effect=AssertionError("invalid packet")), \
+                    patch.object(NativeMemoryStatus, "evaluate", side_effect=AssertionError("invalid packet")):
+                self.assertEqual([], source.recall_lines(Path("."), "task"))
+                scan.assert_called_once()
+
     def test_mixed_prefix_reuses_rendered_lines_and_charges_status_to_remaining_budget(self):
         records = [row("a", body='😀"한\n'), row("b", source_files=[{"path":"a","blob":"a"*40}]),
                    row("c", body="short"), row("d")]

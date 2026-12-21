@@ -704,7 +704,7 @@ def _history_reference(record_id: str, records: list[dict[str, Any]]) -> list[di
 def _recall_lines_reference(project: Path, scope: str, *,
                  records: list[dict[str, Any]] | None = None, request: str = "",
                  target_summary: str = "", target_paths: tuple[str, ...] = (),
-                 _selected=None, _prefix=()) -> list[str]:
+                 _selected=None, _prefix=(), _bases=None) -> list[str]:
     """Render bounded, explicitly non-authoritative context for a start result.
 
     `records` lets a caller that already scanned the store reuse that read.
@@ -718,18 +718,24 @@ def _recall_lines_reference(project: Path, scope: str, *,
     selected = (_recall(project, scope, records=records, request=request,
                         target_summary=target_summary, target_paths=target_paths)
                 if _selected is None else _selected)
-    for record in selected:
+    for index, record in enumerate(selected):
         if len(lines) >= MAX_RECALL_ITEMS:
             break
-        fields = {**{key: record[key] for key in ("id", "body", "source", "review_on")},
-                  **{key: record[key] for key in APPLICABILITY_FIELDS if key in record},
-                  **_previously(record, by_id)}
-        # Evidence status only lengthens the payload, so a record that is
-        # already too long is skipped before any of its files are hashed.
-        if size + len(json.dumps(fields, ensure_ascii=False)) > MAX_RECALL_CHARS:
+        if _bases is None:
+            fields = {**{key: record[key] for key in ("id", "body", "source", "review_on")},
+                      **{key: record[key] for key in APPLICABILITY_FIELDS if key in record},
+                      **_previously(record, by_id)}
+            payload = json.dumps(fields, ensure_ascii=False)
+        else:
+            payload = _bases[index]
+        # Charge the base before reading files, then include the workspace suffix.
+        if size + len(payload) > MAX_RECALL_CHARS:
             continue
-        payload = json.dumps({**fields, **_source_status(project, record, blobs)},
-                             ensure_ascii=False)
+        status = _source_status(project, record, blobs)
+        if _bases is None:
+            payload = json.dumps({**fields, **status}, ensure_ascii=False)
+        elif status:
+            payload = payload[:-1] + ", " + json.dumps(status, ensure_ascii=False)[1:]
         if size + len(payload) > MAX_RECALL_CHARS:
             # Skip the oversized record so a shorter one after it still fits.
             continue
@@ -764,7 +770,7 @@ def recall_lines(project: Path, scope: str, *,
                            for row in rows):
                         previous = [{"id":key, "body":body} for key, body in lines["previous"].items()]
                         return _recall_lines_reference(project, scope, records=previous, _selected=rows,
-                                                       _prefix=lines.get("prefix", ()))
+                                                       _prefix=lines.get("prefix", ()), _bases=lines.get("bases"))
                 elif lines is not None:
                     return [_RECALL_HEADER, *lines] if lines else []
             records = scan_records(project)[0]

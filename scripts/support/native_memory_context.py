@@ -27,7 +27,10 @@ class NativeMemoryContext:
                 or not 1 <= limits["previous"] <= 1_000_000):
             return None
         result = store_profile("context", path, scope=scope, today=today.isoformat(),
-                               context=[request, summary, *paths], limits=limits, render=True, evidence=True, prefix=True)
+                               context=[request, summary, *paths], limits=limits,
+                               render=True, evidence=True, prefix=True, prepared=True)
+        if type(result) is dict and set(result) - {"prefix"} == {"prepared"}:
+            return _prepared_store(result, limits)
         if type(result) is dict and set(result) - {"prefix"} == {"selected", "previous"}:
             rows, previous = result["selected"], result["previous"]
             if (type(rows) is not list or not rows or type(previous) is not dict
@@ -161,16 +164,42 @@ def _checked_lines(lines, limits, plain=None, *, exclude=()):
         if type(line) is not str or not line.startswith("- ") or len(line) - 2 > remaining:
             return None
         remaining -= len(line) - 2
-        try:
-            item = json.loads(line[2:])
-        except (ValueError, RecursionError):
-            return None
-        if (type(item) is not dict or any(k not in item for k in _REQUIRED)
-                or list(item) != [k for k in (*_REQUIRED, *_OPTIONAL, "previously") if k in item]
-                or any(type(v) is not str for v in item.values())
-                or item["id"] in exclude
-                or (plain is not None and item["id"] not in plain)
-                or len(item.get("previously", "")) > limits["previous"]
-                or json.dumps(item, ensure_ascii=False) != line[2:]):
+        item = _checked_item(line[2:], limits)
+        if item is None or item["id"] in exclude or (plain is not None and item["id"] not in plain):
             return None
     return lines
+
+
+def _checked_item(text, limits):
+    try:
+        item = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if (type(item) is not dict or any(k not in item for k in _REQUIRED)
+            or list(item) != [k for k in (*_REQUIRED, *_OPTIONAL, "previously") if k in item]
+            or any(type(v) is not str for v in item.values())
+            or len(item.get("previously", "")) > limits["previous"]
+            or json.dumps(item, ensure_ascii=False) != text):
+        return None
+    return item
+
+
+def _prepared_store(packet, limits):
+    pairs = packet["prepared"]
+    if type(pairs) is not list or not pairs:
+        return None
+    rows, bases = [], []
+    for pair in pairs:
+        if (type(pair) is not list or len(pair) != 2
+                or type(pair[0]) is not str or type(pair[1]) is not list):
+            return None
+        text, files = pair
+        item = _checked_item(text, limits)
+        if item is None:
+            return None
+        # The caller validates all source files before the first workspace read.
+        rows.append({"id": item["id"], **({"source_files": files} if files else {})})
+        bases.append(text)
+    if not any("source_files" in row for row in rows):
+        return None
+    return _with_prefix(packet, {"selected": rows, "previous": {}, "bases": bases}, limits)

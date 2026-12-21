@@ -1,7 +1,11 @@
-//! owner: MemoryContext; allowed imports: JSON, std, MemoryRecall and Unicode profile;
+//! owner: MemoryContext; allowed imports: JSON, std, MemoryJson, MemoryRecall and Unicode profile;
 //! forbidden imports: filesystem, processes, stores, writes, providers, authority;
 //! callers/tests: live recall and offline evaluation; verification: Python output oracles.
-use crate::{memory_recall::MemoryRecall, memory_terms::MemoryTerms};
+use crate::{
+    memory_json::{MemoryJson, PROJECTION_BYTES},
+    memory_recall::MemoryRecall,
+    memory_terms::MemoryTerms,
+};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -17,12 +21,15 @@ impl MemoryContext {
         let indexed = object.contains_key("indexed");
         let parents = object.contains_key("parents");
         let prefix = object.contains_key("prefix");
+        let prepared = object.contains_key("prepared");
         if object.len()
             != 6 + usize::from(render)
                 + usize::from(evidence)
                 + usize::from(indexed)
                 + usize::from(parents)
                 + usize::from(prefix)
+                + usize::from(prepared)
+            || (prepared && (indexed || !prefix || !object.get("prepared")?.as_bool()?))
             || (prefix && (!evidence || !object.get("prefix")?.as_bool()?))
             || (parents && (!indexed || !object.get("parents")?.as_bool()?))
             || (indexed && (!evidence || !object.get("indexed")?.as_bool()?))
@@ -96,6 +103,11 @@ impl MemoryContext {
             if let Some((_, lines)) = rendered {
                 packet["prefix"] = Value::Array(lines);
             }
+            if prepared {
+                if let Some(bases) = Self::prepare_store(&packet) {
+                    return Some(bases);
+                }
+            }
             return Some(packet);
         }
         let projected = Self::project(records, &indices, limits, render)?;
@@ -103,6 +115,39 @@ impl MemoryContext {
             if render { "lines" } else { "items" },
             projected,
         ))
+    }
+
+    // Only the workspace can supply status. Finalize field order, escaping and
+    // clipped predecessor text here. Never send the base fields a second time.
+    fn prepare_store(packet: &Value) -> Option<Value> {
+        let previous = packet.get("previous")?.as_object()?;
+        let mut remaining = PROJECTION_BYTES;
+        let mut bases = Vec::new();
+        for row in packet.get("selected")?.as_array()? {
+            let prior = row
+                .get("replaces")
+                .and_then(Value::as_str)
+                .and_then(|key| previous.get(key));
+            let fields = REQUIRED
+                .into_iter()
+                .chain(OPTIONAL)
+                .filter_map(|key| row.get(key).map(|value| (key, value)))
+                .chain(prior.map(|value| ("previously", value)));
+            let text = Self::python_payload(fields)?;
+            remaining = remaining.checked_sub(text.len())?;
+            let files = row
+                .get("source_files")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            bases.push(Value::Array(vec![Value::String(text), files]));
+        }
+        let mut result = Self::packet("prepared", bases);
+        if let Some(prefix) = packet.get("prefix") {
+            result["prefix"] = prefix.clone();
+        }
+        // Repeated predecessors and escaping can inflate the wire representation.
+        // On overflow retain the original compact handoff without reranking.
+        MemoryJson::projection_fits(&result).then_some(result)
     }
 
     // Only the caller can check workspace state. Reuse this ranking and send
@@ -386,3 +431,29 @@ impl MemoryContext {
 #[cfg(test)]
 #[path = "memory_context_tests.rs"]
 mod tests;
+
+#[test]
+fn prepared_store_keeps_source_metadata_out_of_json_and_bounds_previous_expansion() {
+    let old = json!({"id":"z","body":"한😀old","source":"s","scope":"task","status":"active","review_on":"2099-01-01"});
+    let mut row = old.clone();
+    row["id"] = json!("a");
+    row["body"] = json!("a\n\"b");
+    row["replaces"] = json!("z");
+    row["source_files"] = json!([{"path":"p","blob":"a".repeat(40)}]);
+    let mut request = json!({"records":[old,row],"scope":"task","today":"2026-01-01","context":"",
+        "unicode":MemoryTerms::version(),"limits":{"items":3,"chars":1200,"previous":3},
+        "render":true,"evidence":true,"prefix":true,"prepared":true});
+    let result = MemoryContext::evaluate(&request).unwrap();
+    assert_eq!(
+        result["prepared"][0][0],
+        r#"{"id": "a", "body": "a\n\"b", "source": "s", "review_on": "2099-01-01", "previously": "한😀…"}"#
+    );
+    assert_eq!(
+        result["prepared"][0][1],
+        request["records"][1]["source_files"]
+    );
+    request["indexed"] = json!(true);
+    assert!(MemoryContext::evaluate(&request).is_none());
+    let oversized = json!({"previous":{"a":"\"".repeat(PROJECTION_BYTES/3)}, "selected":[{"replaces":"a","id":"b"}]});
+    assert!(MemoryContext::prepare_store(&oversized).is_none());
+}
