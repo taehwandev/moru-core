@@ -272,3 +272,80 @@ class RecallSourceBatchTests(unittest.TestCase):
         self.assertEqual(["custom", "custom"], [row["flag"] for row in rows])
         self.assertEqual(2, custom.call_count)
         self.assertEqual([], self.calls)
+
+
+class PreparedContextStatusTests(unittest.TestCase):
+    def setUp(self):
+        self.fresh = {"source_status": "unchanged"}
+        self.rows = [{"id": key, "body": "한😄", "source": "checked", "review_on": "9999-12-31",
+                      "source_files": [{"path": key, "blob": key * 40}]} for key in "abc"]
+        self.bases = [json.dumps({k: v for k, v in row.items() if k != "source_files"},
+                                 ensure_ascii=False) for row in self.rows]
+        self.limit = len(self.bases[0]) + len(json.dumps(self.fresh))
+
+    def render(self, reply, *, slots=3):
+        self.calls, self.reads = [], []
+
+        def request(protocol, operation, payload):
+            self.assertEqual("source-status", operation)
+            if "context" in payload:
+                self.calls.append(payload)
+                return reply
+
+        def read(project, path):
+            self.reads.append(path)
+            return path * 40
+
+        with patch.object(memory, "MAX_RECALL_CHARS", self.limit), \
+             patch.object(memory, "MAX_RECALL_ITEMS", slots), \
+             patch.object(NativeMemory, "_source_profile", return_value=True), \
+             patch.object(NativeProbe, "request", side_effect=request), \
+             patch.object(memory, "_source_blob", side_effect=read):
+            return memory._recall_lines_reference(Path.cwd(), "task", records=[], _selected=self.rows,
+                                                  _bases=self.bases)
+
+    def test_exact_fit_skips_later_hashes_and_obeys_slot_bound(self):
+        expected = self.render(None)
+        self.assertEqual(["a"], self.reads)
+        reply = {"blobs": {"a": "a"*40}, "result": [self.fresh, None, None]}
+        self.assertEqual(expected, self.render(reply))
+        self.assertFalse(self.reads)
+        self.assertEqual(1, len(self.calls))
+        self.assertNotIn("한", str(self.calls))
+        self.assertEqual(expected, self.render(None, slots=1))
+        self.assertFalse(self.calls)
+
+    def test_skipped_middle_and_interrupted_tail_do_not_replay_the_first_hash(self):
+        self.limit *= 2
+        self.bases[1] += " " * self.limit
+        expected = self.render(None)
+        self.assertEqual(["a", "c"], self.reads)
+        partial = {"blobs": {"a": "a"*40}, "result": [self.fresh, None]}
+        self.assertEqual(expected, self.render(partial))
+        self.assertEqual(["c"], self.reads)
+        with self.assertRaises(UnicodeDecodeError):
+            self.render({**partial, "decode_error": [255]})
+        self.assertEqual([], self.reads)
+        self.assertEqual(expected, self.render({"result": [self.fresh, None, self.fresh],
+                                               "blobs": {"a": "a"*40, "c": "c"*40}}))
+        self.assertEqual([], self.reads)
+
+    def test_plain_rows_and_oversized_warning_preserve_the_remaining_budget(self):
+        del self.rows[1]["source_files"]
+        self.rows[0]["source_files"][0]["blob"] = "0"*40
+        expected = self.render(None)
+        changed = {"source_status": "changed", "unverified_sources": ["a"],
+                   "warning": "Source evidence changed — verify before use"}
+        self.assertEqual(expected, self.render({"blobs": {"a": "a"*40}, "result": [changed, {}, None]}))
+        self.assertEqual([1, 0, 1], self.calls[0]["sizes"])
+        self.assertEqual([], self.reads)
+        self.assertEqual("b", json.loads(expected[1][2:])["id"])
+
+    def test_rejects_missing_extra_misordered_or_unreachable_results_without_caching(self):
+        expected = self.render(None)
+        for hashes, statuses in [("ab", [self.fresh, None, None]), ("a", [None]*3),
+                                 ("a", [self.fresh]), ("", [self.fresh, None, None]),
+                                 ("ba", [self.fresh, self.fresh, None]), ("a", [{}, None, None])]:
+            reply = {"result": statuses, "blobs": {key: key*40 for key in hashes}}
+            self.assertEqual(expected, self.render(reply))
+            self.assertEqual(["a"], self.reads)

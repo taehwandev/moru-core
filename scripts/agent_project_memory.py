@@ -735,6 +735,14 @@ def _recall_lines_reference(project: Path, scope: str, *,
     selected = (_recall(project, scope, records=records, request=request,
                         target_summary=target_summary, target_paths=target_paths)
                 if _selected is None else _selected)
+    if _bases:
+        from support.native_memory_status import NativeMemoryStatus
+        consumed, rendered = NativeMemoryStatus.context(
+            project, selected, _bases, MAX_RECALL_ITEMS - len(lines), MAX_RECALL_CHARS - size, blobs)
+        if consumed:
+            selected, _bases = selected[consumed:], _bases[consumed:]
+            lines.extend(rendered)
+            size += sum(len(line) - 2 for line in rendered)
     for index, record in enumerate(selected):
         if len(lines) >= MAX_RECALL_ITEMS:
             break
