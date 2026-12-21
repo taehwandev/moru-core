@@ -2,6 +2,34 @@ use super::summarize;
 use serde_json::{json, Value};
 
 #[test]
+fn forest_counts_duplicates_in_size_but_keeps_first_instance_on_ties() {
+    let first = json!({"id":"1-1","type":"INSTANCE","componentId":"5-1"});
+    let second = json!({"id":"1:2","type":"INSTANCE","componentId":"5:1"});
+    let nested = json!({"id":"1:1","type":"INSTANCE","componentId":"5:1"});
+    let text = json!({"id":"2:2","type":"TEXT","characters":"Hello"});
+    let mut input = json!({"max_nodes":80,"components":[],"forest":{"roots":2,"preorder":[
+        [1, first],[1, nested],[0,text],[2, second],[0,text],[0,{"id":"2:3"}]
+    ]}});
+    let check = |data: &Value| {
+        let reply = summarize(&data.to_string()).unwrap();
+        serde_json::from_str::<Value>(reply["rows_json"].as_str().unwrap()).unwrap()
+    };
+    let rows = check(&input);
+    assert_eq!(rows[0]["usageCount"], 2);
+    assert_eq!(rows[0]["representativeInstanceId"], "1:1");
+    assert_eq!(rows[0]["structure"].as_array().unwrap().len(), 1);
+    input["included"] = json!(["1:1", "1:2", "2:3"]);
+    assert_eq!(check(&input)[0]["representativeInstanceId"], "1:1");
+    input["forest"]["preorder"][1][1]["id"] = json!("excluded");
+    assert_eq!(check(&input)[0]["representativeInstanceId"], "1:2");
+    input["documents"] = json!({});
+    assert!(summarize(&input.to_string()).is_none());
+    input.as_object_mut().unwrap().remove("documents");
+    input["forest"]["roots"] = json!(1);
+    assert!(summarize(&input.to_string()).is_none());
+}
+
+#[test]
 fn component_blueprints_pick_richest_representative_stop_at_nested_and_order() {
     let small = json!({
         "id": "2-1", "name": "Card", "type": "INSTANCE", "componentId": "10-1",

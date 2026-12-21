@@ -5,7 +5,7 @@ use super::{number::round_number, target::Target};
 use crate::python_json::{Number, Object, PythonJson, Value};
 use std::collections::{HashMap, HashSet};
 #[path = "figma_layout_forest.rs"]
-mod forest;
+pub(super) mod forest;
 #[path = "figma_rendered_paints.rs"]
 mod paints;
 

@@ -115,7 +115,7 @@ _LAYOUT_INPUT = frozenset((*_LAYOUT_FIELDS, "id", "name", "type", "absoluteBound
                            "background", "backgroundColor", "fills", "strokes"))
 
 
-def _layout_documents(documents):
+def _layout_documents(documents, *, fields=_LAYOUT_INPUT):
     if os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(documents) is not list:
         return documents
     remaining = 32000
@@ -137,7 +137,7 @@ def _layout_documents(documents):
             remaining -= len(node)
             if remaining < 0:
                 raise ValueError
-            row = {k: v for k, v in node.items() if k in _LAYOUT_INPUT}
+            row = {k: v for k, v in node.items() if k in fields}
             if "children" in node:
                 children = node["children"]
                 row["children"] = project(children, depth + 1) if type(children) is list else children

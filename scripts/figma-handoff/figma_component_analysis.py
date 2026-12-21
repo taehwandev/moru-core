@@ -253,6 +253,21 @@ def _catalog_documents(documents):
     return screens
 
 
+def _blueprint_documents(documents):
+    if (type(documents) is not dict or not 0 < len(documents) <= 32000
+            or os.environ.get("MORU_LAUNCHER_BACKEND") == "python"):
+        return {"documents": documents}
+    from figma_layout_analysis import _layout_documents
+
+    fields = {"id", "name", "type", "componentId", "absoluteBoundingBox", "characters"}
+    roots = list(documents.values())
+    projected = _layout_documents(roots, fields=fields)
+    if type(projected) is dict:
+        # Blueprint selection observes root order, never the screen keys.
+        return {"forest": projected}
+    return {"documents": documents if projected is roots else dict(zip(documents, projected))}
+
+
 class ComponentAnalysis:
     """Component catalog and blueprint analysis family."""
 
@@ -282,7 +297,7 @@ class ComponentAnalysis:
             receipt = _probe(
                 "figma-component-blueprints",
                 {
-                    "documents": node_documents,
+                    **_blueprint_documents(node_documents),
                     "components": components,
                     "asset_dedup_by_id": (
                         [[row.get("id"), row.get("dedupKey")] for row in asset_candidates]

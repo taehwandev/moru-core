@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -111,6 +112,53 @@ class ComponentBlueprintTests(unittest.TestCase):
         self.assertEqual(len(filtered), 1)
         self.assertEqual(len(filtered[0]["structure"]), 1)
         self.assertEqual(filtered[0]["structure"][0]["name"], "Body")
+
+    def test_deep_blueprints_share_layout_preorder_and_keep_original_fallback(self):
+        from figma_native_probe import _summary_text
+
+        nested = self.rich
+        for _ in range(48):
+            nested = {"type": "FRAME", "children": [None, nested], "fills": ["unused"] * 1000}
+        documents = {"small": self.small, "nested": nested}
+        self.assertIsNone(_summary_text(documents))
+        build = comp.ComponentAnalysis.summarize_component_blueprints
+        expected = comp._summarize_component_blueprints(documents, self.components)
+        self.assertEqual(expected[0]["representativeInstanceId"], "3:1")
+        receipt = {"rows_json": json.dumps(expected)}
+        reference = comp._summarize_component_blueprints
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-component-blueprints")
+            payload = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertNotIn("documents", payload)
+            self.assertNotIn("unused", str(payload))
+            forest = payload["forest"]
+            self.assertEqual(forest["roots"], 2)
+            self.assertEqual(forest["preorder"][2:4], [[2, {"type": "FRAME"}], [0, None]])
+            self.assertEqual(forest["preorder"][-1][1]["characters"], self.rich["children"][1]["characters"])
+            records = iter(forest["preorder"])
+
+            def subtree():
+                count, node = next(records)
+                if count:
+                    node["children"] = [subtree() for _ in range(count)]
+                return node
+
+            decoded = {str(i): subtree() for i in range(forest["roots"])}
+            self.assertEqual(list(records), [])
+            self.assertEqual(reference(decoded, payload["components"]), expected)
+            output = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            return subprocess.CompletedProcess(command, 0, output, b"")
+
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            with patch.object(comp, "_summarize_component_blueprints", side_effect=AssertionError("retry")):
+                self.assertEqual(build(documents, self.components), expected)
+            run.assert_called_once()
+            receipt["rows_json"] = "[false]"
+            self.assertEqual(build(documents, self.components), expected)
+            self.assertEqual(run.call_count, 2)
+        self.assertEqual(len(nested["fills"]), 1000)
 
     def test_native_receipt_and_fallbacks(self) -> None:
         native_rows = [{"componentId": "10:1", "name": "Cards", "usageCount": 2, "structure": []}]

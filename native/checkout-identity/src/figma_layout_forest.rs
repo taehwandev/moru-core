@@ -36,7 +36,7 @@ fn subtree(records: &mut std::slice::Iter<'_, Value>, depth: usize) -> Option<Va
     Some(Value::Object(row))
 }
 
-pub(super) fn restore(input: &Value) -> Option<Vec<Value>> {
+pub(in super::super) fn restore(input: &Value) -> Option<Vec<Value>> {
     let mut records = input["preorder"].as_array()?.iter();
     let roots = count(&input["roots"])?;
     if input.as_object()?.len() != 2 || roots == 0 || roots > records.len() || records.len() > 32000

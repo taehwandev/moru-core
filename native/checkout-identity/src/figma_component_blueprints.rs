@@ -20,66 +20,56 @@ fn blueprint_children(value: &Value) -> Option<&[Value]> {
     Some(value.as_array()?.as_slice())
 }
 
+struct Representative<'a> {
+    usage: usize,
+    size: usize,
+    node: &'a Value,
+}
+
 fn collect_instances<'a>(
     node: &'a Value,
     included: Option<&HashSet<&str>>,
     seen: &mut HashSet<String>,
-    instances: &mut BTreeMap<String, Vec<&'a Value>>,
+    instances: &mut BTreeMap<String, Representative<'a>>,
     depth: usize,
-) -> Option<()> {
+) -> Option<usize> {
     if depth > 128 {
         return None;
     }
     if !node.is_object() {
-        return Some(());
+        return Some(0);
     }
     let id = Target::offline_id(&node.get("id").map(PythonJson::string).unwrap_or_default())?;
     let duplicate = !id.is_empty() && !seen.insert(id.clone());
     if included.is_some_and(|ids| !ids.contains(id.as_str())) {
-        return Some(());
+        return Some(0);
+    }
+    // Claim IDs in preorder but score each subtree only once, on return.
+    // Duplicate instances still contribute to the enclosing subtree size.
+    let mut size = 1usize;
+    if PythonJson::truthy(&node["children"]) {
+        for child in blueprint_children(&node["children"])? {
+            size += collect_instances(child, included, seen, instances, depth + 1)?;
+        }
     }
     if !duplicate && node["type"].as_str() == Some("INSTANCE") {
         if let Some(component) = node["componentId"].as_str().filter(|s| !s.is_empty()) {
-            instances
+            let best = instances
                 .entry(Target::offline_id(component)?)
-                .or_default()
-                .push(node);
-        }
-    }
-    if PythonJson::truthy(&node["children"]) {
-        for child in blueprint_children(&node["children"])? {
-            collect_instances(child, included, seen, instances, depth + 1)?;
-        }
-    }
-    Some(())
-}
-
-fn descendant_count(root: &Value, included: Option<&HashSet<&str>>) -> Option<usize> {
-    let mut count = 0usize;
-    let mut stack = vec![(root, 0usize)];
-    while let Some((node, depth)) = stack.pop() {
-        if depth > 128 {
-            return None;
-        }
-        count += 1;
-        if PythonJson::truthy(&node["children"]) {
-            for child in blueprint_children(&node["children"])? {
-                if !child.is_object() {
-                    continue;
-                }
-                if let Some(ids) = included {
-                    let id = Target::offline_id(
-                        &child.get("id").map(PythonJson::string).unwrap_or_default(),
-                    )?;
-                    if !ids.contains(id.as_str()) {
-                        continue;
-                    }
-                }
-                stack.push((child, depth + 1));
+                .or_insert(Representative {
+                    usage: 0,
+                    size: 0,
+                    node,
+                });
+            best.usage += 1;
+            // Equal sizes cannot be ancestors. Their return order is input order.
+            if size > best.size {
+                best.size = size;
+                best.node = node;
             }
         }
     }
-    Some(count)
+    Some(size)
 }
 
 fn emit_structure(
@@ -204,25 +194,30 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     for entry in input["components"].as_array()? {
         catalog.insert(entry.as_object()?.get("componentId")?.as_str()?, entry);
     }
+    let restored;
+    let roots: Vec<_> = match (input.get("documents"), input.get("forest")) {
+        (Some(documents), None) => documents
+            .as_object()?
+            .iter()
+            .map(|(_, node)| node)
+            .collect(),
+        (None, Some(forest)) => {
+            restored = super::layout_nodes::forest::restore(forest)?;
+            restored.iter().collect()
+        }
+        _ => return None,
+    };
     let mut instances = BTreeMap::new();
     let mut seen = HashSet::new();
-    for (_, document) in input["documents"].as_object()?.iter() {
+    for document in roots {
         collect_instances(document, included.as_ref(), &mut seen, &mut instances, 0)?;
     }
     let mut ordered: Vec<_> = instances.into_iter().collect();
-    ordered.sort_by_key(|(_, nodes)| Reverse(nodes.len()));
+    ordered.sort_by_key(|(_, best)| Reverse(best.usage));
     let mut remaining: usize = 1024 * 1024;
     let mut rows = Vec::new();
-    for (component_id, nodes) in ordered {
-        let mut representative = nodes[0];
-        let mut best = descendant_count(representative, included.as_ref())?;
-        for &candidate in &nodes[1..] {
-            let count = descendant_count(candidate, included.as_ref())?;
-            if count > best {
-                best = count;
-                representative = candidate;
-            }
-        }
+    for (component_id, best) in ordered {
+        let representative = best.node;
         let mut structure = Vec::new();
         if PythonJson::truthy(&representative["children"]) {
             for child in blueprint_children(&representative["children"])? {
@@ -260,7 +255,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         bp.insert("name".into(), name);
         bp.insert(
             "usageCount".into(),
-            Value::Number(Number::Integer(nodes.len().to_string())),
+            Value::Number(Number::Integer(best.usage.to_string())),
         );
         let rep_id = Target::offline_id(
             &representative
