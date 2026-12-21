@@ -798,13 +798,8 @@ def _sweep_archives(root: Path) -> None:
         pass
 
 
-def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, Any]:
-    """Bring a finished worktree sub run's changes into the project folder, uncommitted, like an edit made there.
-
-    The sub run's commits and its uncommitted edits (outside `.moru/`) are applied as one patch; nothing is committed in
-    the project. A patch that does not apply cleanly changes nothing and is reported. With `remove`, the sub run's
-    checkout is retired after successful transfer if its commits are merged and runs settled.
-    """
+def _landing_checkout(project: Path, run_id: str) -> dict[str, Any]:
+    """The finished sub run's verified checkout, or `result` when it was already retired."""
     status = run_status(project, run_id)
     if status.get("state") != "done":
         raise ValueError(f"run {run_id} is {status.get('state')}, not done; land it once it finished")
@@ -818,10 +813,24 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
         latest = _read(_hq(project) / "runs" / status["runId"] / "status.json") or {}
         retirement = latest.get("checkoutRetirement") or {}
         if branch and retirement.get("worktreeRemoved") and inspect_checkout(target_root, work_dir, branch, _git) == "absent":
-            return {"runId": run_id, "landed": False, "files": [], "worktreeRemoved": True}
+            return {"result": {"runId": run_id, "landed": False, "files": [], "worktreeRemoved": True}}
     if (work_dir is None or work_dir.parent != worktrees or not work_dir.is_dir()
             or branch.startswith("release/") or not _hq_checkout_matches(target_root, work_dir, branch, record)):
         raise ValueError(f"run {run_id} has no worktree to land (a readonly or shared run edits nothing apart)")
+    return {"runId": status["runId"], "target": target_root, "work": work_dir, "branch": branch}
+
+
+def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, Any]:
+    """Bring a finished worktree sub run's changes into the project folder, uncommitted, like an edit made there.
+
+    The sub run's commits and its uncommitted edits (outside `.moru/`) are applied as one patch; nothing is committed in
+    the project. A patch that does not apply cleanly changes nothing and is reported. With `remove`, the sub run's
+    checkout is retired after successful transfer if its commits are merged and runs settled.
+    """
+    landing = _landing_checkout(project, run_id)
+    if "result" in landing:
+        return landing["result"]
+    target_root, work_dir, branch = landing["target"], landing["work"], landing["branch"]
     base = _git(target_root, "merge-base", "HEAD", branch).decode().strip()
     paths = _git(work_dir, "ls-files", "-z", "--modified", "--others", "--exclude-standard",
                  "--", ".", ":(exclude).moru")
@@ -1572,8 +1581,11 @@ def _build_parser() -> argparse.ArgumentParser:
     group.add_argument("--req-id")
     unstick = sub.add_parser("unstick", help="recover one system-stalled HQ sub request")
     unstick.add_argument("--req-id", required=True)
-    land = sub.add_parser("land", help="bring a finished worktree sub run's changes into the project, uncommitted")
+    land = sub.add_parser("land", help="bring a finished worktree sub run's changes into the project (uncommitted by default)")
     land.add_argument("--run-id", "--run", required=True)
+    land.add_argument("--commit", action="store_true",
+                      help="for a git_write-approved request: commit onto the default branch (never pushes)")
+    land.add_argument("--message", help="with --commit: message for changes the sub run left uncommitted")
     land.add_argument("--keep-worktree", action="store_true", help="keep the sub run's worktree and branch")
     retire = sub.add_parser("retire", help="remove a finished sub run's worktree and branch when nothing is lost")
     retire.add_argument("--run-id", "--run", required=True)
@@ -1647,6 +1659,15 @@ def _delegate_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("--requested-effect, --approved-effect and --model need --runtime")
     return delegate.delegate_project(project, args.inbox_id, args.to, brief,
                                      wait_seconds=max(0.0, args.wait), run=run)
+
+
+def _land_action(project: Path, args: argparse.Namespace) -> dict[str, Any]:
+    if args.commit:
+        from agent_land_commit import land_commit
+        return land_commit(project, args.run_id, message=args.message, remove=not args.keep_worktree)
+    if args.message:
+        raise ValueError("--message needs --commit")
+    return land_run(project, args.run_id, remove=not args.keep_worktree)
 
 
 def _inbox_history_item(project: Path, payload: Any, item_id: str) -> Any:
@@ -1732,7 +1753,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 result = handoff.wait_for(project, args.inbox_id, timeout=args.timeout, poll_metrics=args.poll_metrics)
         elif args.action == "land":
-            result = land_run(project, args.run_id, remove=not args.keep_worktree)
+            result = _land_action(project, args)
         elif args.action == "retire":
             result = retire_finished_checkout(project, args.run_id, replacement_commit=args.replacement_commit)
             if result.get("kept") == UNMERGED_CHECKOUT and (kept := _checkout_keep_reason(project, args.run_id)):

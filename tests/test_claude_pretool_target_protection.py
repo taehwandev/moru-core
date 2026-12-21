@@ -205,6 +205,9 @@ class TargetProtectionTests(unittest.TestCase):
             f"{prefix} stop --run hqrun-test",
             *(f"{prefix} {action} {selector}" for action in ("land", "retire")
               for selector in ("--run hqrun-test", "--run-id hqrun-test", "--run-id=hqrun-test")),
+            f"{prefix} land --run=hqrun-test --commit --keep-worktree",
+            f"{prefix} land --run-id hqrun-test --commit",
+            f"{prefix} land --run-id hqrun-test --commit --message 'fix(web): keep (both) paths'",
         )
         for command in allowed:
             with self.subTest(command=command):
@@ -260,6 +263,12 @@ class TargetProtectionTests(unittest.TestCase):
             f"{prefix} stop --run #'\ntouch x\n'",
             f"{prefix} preflight --brief-file -{heredoc}",
             f"{prefix} kill --pid 1",
+            f"{prefix} land --run-id hqrun-test --message '--commit'",
+            f"{prefix} land --run-id hqrun-test --commit && git push",
+            f"{prefix} land --run-id ../other --commit",
+            f"{prefix} land --run a --run-id b --commit",
+            f"{prefix} land --commit",
+            f"{prefix} retire --run a --commit",
             f"echo a | {prefix} inbox",
             shlex.join(["python3", str(fake), "--project", str(target), "intake", "--request-file", "note"]),
         )

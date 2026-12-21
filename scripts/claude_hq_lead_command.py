@@ -113,6 +113,15 @@ def _effect(action: str, args: list[str]) -> str | None:
             kind = HQ_MARK_READ
     elif action in {"land", "retire"}:
         # One literal selector only. The CLI checks the resolved checkout receipt.
+        if action == "land" and "--commit" in args:
+            if not allowlisted_cli_args(args, flags=frozenset({"--commit", "--keep-worktree"}),
+                                        valued=frozenset({"--run", "--run-id", "--message"}), choices={}):
+                return None
+            selectors = [i for i, arg in enumerate(args) if arg.partition("=")[0] in {"--run", "--run-id"}]
+            if len(selectors) != 1:
+                return None
+            index = selectors[0]
+            args = args[index:index + (1 if "=" in args[index] else 2)]
         if len(args) == 1 and "=" in args[0]:
             args = args[0].split("=", 1)
         if (len(args) == 2 and args[0] in {"--run", "--run-id"}

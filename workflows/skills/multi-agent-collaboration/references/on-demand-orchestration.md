@@ -73,7 +73,8 @@ is needed merely to name a persona.
    waits as `permission_needed` until the CEO answers in the CEO Room, then goes
    on by itself. Use `status --run-id` and `stop --run-id` as needed, check the results,
    bring a finished worktree run's changes into the project uncommitted with
-   `land --run-id <id>` (it removes that run's worktree), and close each request with `inbox-done --id <id>
+   `land --run-id <id>` (it removes that run's worktree), or commit a
+   `git_write`-approved run with `land --run-id <id> --commit`, and close each request with `inbox-done --id <id>
    --summary <text>` (or `--summary-file`). A request closes as done only after
    a sub run for it, a reported `hand`, or `--handed-to <session id>`; otherwise pass `--direct
    "<reason>"`, which the CEO Room shows. Add `--state failed` when it could not

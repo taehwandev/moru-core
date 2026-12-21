@@ -220,6 +220,19 @@ its sub run sessions stay open until they have been idle for an extended period.
   ```text
   $CLI land --run-id <RUN_ID>
   ```
+- When the owner approved a commit (the request is recorded with
+  `--approved-effect git_write` or higher), commit instead of leaving edits for
+  the owner. Run it without an open lifecycle run of your own; no `git`, `stash`
+  or `finish` step is needed, and it never pushes:
+  ```text
+  $CLI land --run-id <RUN_ID> --commit --message '<commit message>'
+  ```
+  - `--message` is for changes the sub run left uncommitted; its own commits are
+    kept (fast-forward, else a merge commit; verify a `"mode": "merge"` result).
+  - It refuses, changing nothing in the project, without that approval, before
+    the sub run's Moru run finished, off the default branch, with staged changes,
+    or on a conflict. If approval came after the run, send `followup` with
+    `--requested-effect git_write --approved-effect git_write` first.
 - Check the sub runs' reported verification; when more checking is needed,
   follow up the run that did the work or start an `--isolation readonly` sub
   run (the leader runs no builds or tests itself). Then close each request:
