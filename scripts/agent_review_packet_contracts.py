@@ -6,6 +6,7 @@ Verification: static signatures, referenced constants, privacy and no recursion.
 """
 import ast
 import copy
+import json
 import re
 from pathlib import Path
 
@@ -137,20 +138,37 @@ def _local_references(scopes):
                 yield name, attribute
 
 
+def _scope_request(request):
+    # Keep the original probe shape while it fits. Intern syntax only, including
+    # empty attributes. Shadowing and first-visible-use order belong to Rust.
+    if len(json.dumps(request)) <= 1024 * 1024:
+        return request
+    words = {}
+
+    def ordinal(word):
+        return words.setdefault(word, len(words))
+
+    scopes = [{
+        'bindings': [ordinal(name) for name in scope['bindings']],
+        'loads': [(ordinal(name), ordinal(attr)) for name, attr in scope['loads']],
+    } for scope in request['scopes']]
+    return dict(request, scope_words=list(words), scopes=scopes)
+
+
 def _native_contract_plan(root, rel, imports, scopes, index):
     if not scopes:
         return None
     constants = sorted(name for name, node in index.items() if isinstance(node, (ast.Assign, ast.AnnAssign)))
     if not imports and not constants:
         return None
-    reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', {
+    reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', _scope_request({
         'root': str(Path(root).resolve()),
         'rel': rel,
         'imports': {name: [mod, imp, lvl] for name, (mod, imp, lvl) in imports.items()},
         'scopes': scopes,
         'local_index': sorted(index.keys()),
         'local_consts': constants,
-    })
+    }))
     if not isinstance(reply, dict) or not {'actions', 'omissions'}.issubset(reply):
         return None
     actions, omissions = reply['actions'], reply['omissions']

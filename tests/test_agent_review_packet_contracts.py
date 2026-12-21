@@ -10,6 +10,38 @@ class ContractTests(unittest.TestCase):
     setUp = fixture.ReviewPacketTest.setUp
     write = fixture.ReviewPacketTest.write
 
+    def test_oversized_scopes_preserve_shadowing_and_order_in_one_bounded_request(self):
+        import agent_review_packet_contracts as contracts
+
+        source = ('𐐀 = 1\n상한 = 2\ndef hidden(𐐀): return [상한,' + '𐐀,' * 50000
+                  + ']\ndef visible(): return 𐐀, 상한\n')
+        self.assertLess(len(source.encode()), 256 * 1024)
+        args = (self.root, 'app.py', source, ['hidden', 'visible'], None)
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect(*args)
+        self.assertEqual([row['symbol'] for row in expected[0]], ['상한', '𐐀'])
+        plan = {'actions': [dict(kind='local', path='app.py', symbol=name) for name in ('상한', '𐐀')],
+                'omissions': []}
+        for reply in (plan, None, {'actions': [False], 'omissions': []}):
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', return_value=reply) as probe,
+                  patch.object(contracts, '_local_references', wraps=contracts._local_references) as fallback):
+                self.assertEqual(contracts.ReviewContracts.collect(*args), expected)
+            self.assertEqual(fallback.call_count, int(reply is not plan))
+            probe.assert_called_once()
+            _, operation, request = probe.call_args.args
+            self.assertEqual(operation, 'review-packet-contracts-plan')
+            self.assertLessEqual(len(json.dumps(request)), 1024 * 1024)
+            words = request['scope_words']
+            decoded = [dict(bindings=[words[i] for i in scope['bindings']],
+                            loads=[(words[i], words[j]) for i, j in scope['loads']])
+                       for scope in request['scopes']]
+            self.assertGreater(len(json.dumps(decoded)), 1024 * 1024)
+            self.assertEqual(decoded, [
+                dict(bindings=['𐐀'], loads=[('상한', '')] + [('𐐀', '')] * 50000),
+                dict(bindings=[], loads=[('𐐀', ''), ('상한', '')]),
+            ])
+
     def test_shadowing_is_per_definition_before_contract_selection(self):
         import agent_review_packet_contracts as contracts
 

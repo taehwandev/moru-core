@@ -105,6 +105,17 @@ impl ReviewPacketContractsPlan {
     fn references(payload: &Value) -> Option<Vec<(&str, &str)>> {
         let mut seen = HashSet::new();
         let mut references = Vec::new();
+        let words = match payload.get("scope_words") {
+            Some(table) if payload.get("scopes").is_some() => Some(
+                table
+                    .as_array()?
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            Some(_) => return None,
+            None => None,
+        };
         let scopes = match (payload.get("scopes"), payload.get("references")) {
             (Some(scopes), None) => scopes
                 .as_array()?
@@ -114,7 +125,7 @@ impl ReviewPacketContractsPlan {
                         .get("bindings")?
                         .as_array()?
                         .iter()
-                        .map(Value::as_str)
+                        .map(|value| Self::word(value, words.as_deref()))
                         .collect::<Option<HashSet<_>>>()?;
                     Some((bindings, scope.get("loads")?.as_array()?))
                 })
@@ -128,7 +139,10 @@ impl ReviewPacketContractsPlan {
                 let [name, attr] = row.as_array()?.as_slice() else {
                     return None;
                 };
-                let pair = (name.as_str()?, attr.as_str()?);
+                let pair = (
+                    Self::word(name, words.as_deref())?,
+                    Self::word(attr, words.as_deref())?,
+                );
                 // A shadowed use cannot consume a later definition's first visible reference.
                 if !bindings.contains(pair.0) && seen.insert(pair) {
                     references.push(pair);
@@ -136,6 +150,13 @@ impl ReviewPacketContractsPlan {
             }
         }
         Some(references)
+    }
+
+    fn word<'a>(value: &'a Value, words: Option<&[&'a str]>) -> Option<&'a str> {
+        match words {
+            Some(table) => table.get(usize::try_from(value.as_u64()?).ok()?).copied(),
+            None => value.as_str(),
+        }
     }
 
     fn local_sources(root: &Path, rel: &str, module: &str, level: usize) -> Vec<String> {
@@ -223,6 +244,32 @@ mod tests {
         ] {
             assert!(ReviewPacketContractsPlan::references(&invalid).is_none());
         }
+    }
+
+    #[test]
+    fn indexed_loads_keep_first_visible_pair_and_validate_even_hidden_attributes() {
+        let mut request = json!({
+            "scope_words": ["api", "fetch", "상한", "", "send"],
+            "scopes": [
+                {"bindings": [0], "loads": [[0,1],[2,3],[2,3]]},
+                {"bindings": [2], "loads": [[0,1],[0,4],[2,3],[0,1]]}
+            ]
+        });
+        assert_eq!(
+            ReviewPacketContractsPlan::references(&request).unwrap(),
+            vec![("상한", ""), ("api", "fetch"), ("api", "send")]
+        );
+        for bad in [json!(5), json!(-1), json!(false), json!("1")] {
+            request["scopes"][0]["loads"][0][1] = bad;
+            assert!(ReviewPacketContractsPlan::references(&request).is_none());
+        }
+        request["scopes"][0]["loads"][0][1] = json!(1);
+        request["scopes"][1]["bindings"] = json!([7]);
+        assert!(ReviewPacketContractsPlan::references(&request).is_none());
+        assert!(ReviewPacketContractsPlan::references(
+            &json!({"references": [], "scope_words": []})
+        )
+        .is_none());
     }
 
     #[test]
