@@ -277,6 +277,27 @@ def observation_step_text(steps: list[dict]) -> str:
     )
 
 
+def _restore_step_frames(steps, frames, timeline, samples, ids):
+    """Splice the original excerpts into ordered Rust prefixes and mobile suffixes."""
+    if type(frames) is not list or len(frames) != len(steps):
+        return None
+    if ids is not None:
+        timeline = _selected_timeline(samples, ids, timeline)
+    if type(timeline) is not str or not timeline:
+        return None
+    lines = []
+    for step, frame in zip(steps, frames):
+        if type(frame) is not list or len(frame) != 2 or not all(type(part) is str for part in frame):
+            return None
+        head, tail = frame
+        mobile = step["label"].startswith("mobile-")
+        if (head != f"- {step['label']} ({step['seconds']}s): "
+                or tail != (f" [overflowX={step['overflowX']}]" if mobile else "")):
+            return None
+        lines.append(head + step.get("text", "")[:400] + tail)
+    return "\n".join(lines) + "\nTIMELINE:\n" + timeline
+
+
 def _native_evidence_view(steps: list[dict], evidence: dict, include_images: bool) -> tuple[str, list[dict]] | None:
     """Batch step text with timeline or frame selection. All image bytes stay in Python."""
     samples = evidence.get("timeline") or []
@@ -299,30 +320,41 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
         if refs is None:
             return None
         extra["row_refs"] = refs
-    if len(rows) > 1024 or any(len(row["text"]) > 400 for row in rows):
-        # Older probes decline the additional field rather than sampling clipped text.
+    # A full view may exceed the projection budget even with clipped excerpts.
+    # Retain only emptiness and full-text equality in that case.
+    local = sum(len(row["text"][:400].encode("utf-8", "surrogatepass")) for row in rows) > 400_000
+    if local or len(rows) > 1024 or any(len(row["text"]) > 400 for row in rows):
         identities = {"": 0}
         extra["text_ids"] = [identities.setdefault(row["text"], len(identities)) for row in rows]
         first = {}
         for index, row in enumerate(rows):
+            if local:
+                row["text"] = "+" if row["text"] else ""
+                continue
             excerpt = row["text"][:400]
             origin = first.setdefault(excerpt, index)
             row["text"] = ({"excerpt": origin} if len(rows) > 1024 and len(excerpt) >= 32
                            and origin != index else excerpt)
     result = NativeProbe.request("--completion-probe", "page-verify-evidence-view", {
         **extra,
-        "steps": rows, "samples": projected, "include_images": include_images,
+        "local_steps" if local else "steps": rows, "samples": projected, "include_images": include_images,
         "limit": MAX_IMAGES, "late_limit": LATE_IMAGES,
     })
     keys = {"text", "indices", "timeline"} if ids is not None else {"text", "indices"}
+    if local:
+        keys = {"frames", "indices", "timeline"}
     if type(result) is not dict or set(result) != keys:
         return None
-    text, indices = result["text"], result["indices"]
-    if ids is not None:
-        timeline = _selected_timeline(samples, ids, result["timeline"])
-        if timeline is None or type(text) is not str:
-            return None
-        text += "\nTIMELINE:\n" + timeline
+    indices = result["indices"]
+    if local:
+        text = _restore_step_frames(steps, result["frames"], result["timeline"], samples, ids)
+    else:
+        text = result["text"]
+        if ids is not None:
+            timeline = _selected_timeline(samples, ids, result["timeline"])
+            if timeline is None or type(text) is not str:
+                return None
+            text += "\nTIMELINE:\n" + timeline
     if (type(text) is not str or not text.startswith("- ") or "\nTIMELINE:\n" not in text
             or type(indices) is not list or len(indices) > MAX_IMAGES
             or not all(type(i) is int and 0 <= i < len(steps) for i in indices)

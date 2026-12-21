@@ -9,7 +9,13 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn prepare(input: &Row) -> Option<Value> {
-    let steps = input.get("steps")?.as_array()?;
+    let local = input.contains_key("local_steps");
+    if local && !input.contains_key("text_ids") {
+        return None;
+    }
+    let steps = input
+        .get(if local { "local_steps" } else { "steps" })?
+        .as_array()?;
     let samples = input.get("samples")?.as_array()?;
     if input.len()
         != 5 + usize::from(input.contains_key("text_ids"))
@@ -28,9 +34,19 @@ pub(super) fn prepare(input: &Row) -> Option<Value> {
         steps.as_slice()
     };
     let indices = frames(input, sampling)?;
-    let rendered = projection::render("page-verify-step-text", &json!({"rows": steps}))?;
-    let text = rendered.get("text")?.as_str()?;
     let timeline = timeline::render(samples)?;
+    let operation = if local {
+        "page-verify-evidence-view"
+    } else {
+        "page-verify-step-text"
+    };
+    let rendered = projection::render(operation, &json!({"rows": steps}))?;
+    if local {
+        let parts = rendered.get("frames")?;
+        let changes = timeline.get("indices").or_else(|| timeline.get("text"))?;
+        return Some(json!({"frames":parts, "indices":indices, "timeline":changes}));
+    }
+    let text = rendered.get("text")?.as_str()?;
     if let Some(positions) = timeline.get("indices") {
         return Some(json!({"text":text, "indices":indices, "timeline":positions}));
     }
@@ -135,5 +151,38 @@ fn long_view_shares_excerpts_without_merging_distinct_late_steps() {
         1025
     );
     data["steps"][1]["text"] = json!({"excerpt":2});
+    assert!(prepare(data.as_object().unwrap()).is_none());
+}
+
+#[test]
+fn local_frames_preserve_hidden_changes_mobile_numbers_and_timeline_selection() {
+    let mut data = json!({"local_steps":[
+        {"label":"mobile-a","seconds":-0.0,"text":"","overflow":"1.25"},
+        {"label":"late-a","seconds":1,"text":"+"},
+        {"label":"late-a","seconds":2,"text":"+"},
+        {"label":"late-a","seconds":3,"text":"+"}],
+        "samples":[0,0,1],"include_images":true,"limit":3,"late_limit":2,
+        "text_ids":[0,1,1,2],"row_refs":[0,1,2,3]});
+    let reply = prepare(data.as_object().unwrap()).unwrap();
+    assert_eq!(reply["indices"], json!([0, 1, 3]));
+    assert_eq!(reply["timeline"], json!([0, 2]));
+    assert_eq!(
+        reply["frames"][0],
+        json!(["- mobile-a (-0.0s): ", " [overflowX=1.25]"])
+    );
+    assert_eq!(reply["frames"][3], json!(["- late-a (3s): ", ""]));
+    data["samples"] = json!([]);
+    assert_eq!(
+        prepare(data.as_object().unwrap()).unwrap()["timeline"],
+        "(none)"
+    );
+    for invalid in [json!(""), json!("raw"), json!({"excerpt":1})] {
+        data["local_steps"][2]["text"] = invalid;
+        assert!(prepare(data.as_object().unwrap()).is_none());
+    }
+    data["local_steps"][2]["text"] = json!("+");
+    data["text_ids"] = json!([0, 1, 1, 3]);
+    assert!(prepare(data.as_object().unwrap()).is_none());
+    data.as_object_mut().unwrap().remove("text_ids");
     assert!(prepare(data.as_object().unwrap()).is_none());
 }

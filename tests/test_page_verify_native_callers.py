@@ -742,6 +742,41 @@ class OfflineProbeCallerTests(unittest.TestCase):
             self.assertEqual(payload["steps"][-1]["text"], {"excerpt": 0})
             self.assertNotIn("private", str(payload))
 
+    def test_large_distinct_excerpts_use_one_view_and_keep_local_text_at_each_position(self):
+        steps = [dict(label=f"idle-{i}", seconds=i, text=f"{i}:" + "가" * 400 + "hidden")
+                 for i in range(500)]
+        steps[0].update(label="mobile-test", seconds=-0.0, overflowX=1.25)
+        steps[1].update(label="initial", text="")
+        for i in (4, 5, 6):
+            steps[i].update(label="late-same", text="🧪" * 400 + ("b" if i == 6 else "a"))
+        timeline = [{"t": i, "text": str(i // 150)} for i in range(300)]
+        evidence = {"steps": steps, "timeline": timeline}
+        with patch.object(verify.NativeProbe, "available", return_value=False):
+            expected = verify_judging.observation_step_text(steps) + "\nTIMELINE:\n" + verify_judging.timeline_text(evidence)
+            chosen = verify.select_steps(steps)
+        frames = [[f"- {s['label']} ({s['seconds']}s): ", " [overflowX=1.25]" if not i else ""]
+                  for i, s in enumerate(steps)]
+        reply = {"frames": frames, "indices": [0, 1, 4, 6], "timeline": [0, 150]}
+        with (patch.object(verify.NativeProbe, "available", return_value=True),
+              patch.object(verify.NativeProbe, "request", return_value=reply) as send):
+            self.assertEqual(verify_judging._native_evidence_view(steps, evidence, True), (expected, chosen))
+            send.assert_called_once()
+            wire = send.call_args.args[-1]
+            self.assertNotIn("가", str(wire))
+            self.assertNotIn("hidden", str(wire))
+            self.assertEqual(wire["text_ids"][4:7], [4, 4, 5])
+            self.assertEqual(wire["local_steps"][1]["text"], "")
+            self.assertEqual(wire["row_refs"][6], 6)
+            for broken in (dict(reply, frames=frames[:-1]), dict(reply, frames=frames[::-1]),
+                           dict(reply, frames=[["bad", 1], *frames[1:]]), dict(reply, timeline=[0]),
+                           dict(reply, indices=[1, 0]), dict(reply, text="extra"), None):
+                send.return_value = broken
+                self.assertIsNone(verify_judging._native_evidence_view(steps, evidence, True))
+            send.return_value = dict(reply, indices=[], timeline="(none)")
+            view = verify_judging._native_evidence_view(steps, {"timeline": [{"t": 0, "text": None}]}, False)
+            self.assertEqual(view, (expected.split("\nTIMELINE:")[0] + "\nTIMELINE:\n(none)", []))
+            self.assertTrue(steps[-1]["text"].endswith("hidden"))
+
     def test_repeated_control_identity_expands_only_equal_frames(self):
         for same in (True, False):
             steps = [{"label": "initial", "seconds": 0}]

@@ -41,7 +41,7 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
         || rows.len()
             > if matches!(
                 operation,
-                "page-verify-result-table" | "page-verify-step-text"
+                "page-verify-result-table" | "page-verify-step-text" | "page-verify-evidence-view"
             ) {
                 4096
             } else {
@@ -53,6 +53,7 @@ pub(super) fn render(operation: &str, payload: &Value) -> Option<Value> {
     }
     let text = match operation {
         "page-verify-source-packet" => return source_packet(rows, prefix, prior),
+        "page-verify-evidence-view" => return Some(json!({"frames": step_frames(rows)?})),
         "page-verify-step-text" => {
             step_text(serde_json::from_value(payload["rows"].clone()).ok()?)?
         }
@@ -142,6 +143,30 @@ fn observation_number(value: Value) -> Option<String> {
     }
 }
 
+fn step_parts(label: &str, seconds: Value, overflow: Option<Value>) -> Option<[String; 2]> {
+    let head = format!("- {label} ({}s): ", observation_number(seconds)?);
+    let tail = if label.starts_with("mobile-") {
+        format!(" [overflowX={}]", observation_number(overflow?)?)
+    } else if overflow.is_some() {
+        return None;
+    } else {
+        String::new()
+    };
+    Some([head, tail])
+}
+
+fn step_frames(rows: &[Value]) -> Option<Vec<[String; 2]>> {
+    rows.iter()
+        .map(|row| {
+            let step: Step = serde_json::from_value(row.clone()).ok()?;
+            if !matches!(step.text.as_str()?, "" | "+") {
+                return None;
+            }
+            step_parts(&step.label, step.seconds, step.overflow)
+        })
+        .collect()
+}
+
 fn step_text(rows: Vec<Step>) -> Option<String> {
     let mut lines = Vec::new();
     let mut excerpts: Vec<Option<String>> = Vec::with_capacity(rows.len());
@@ -166,19 +191,9 @@ fn step_text(rows: Vec<Step>) -> Option<String> {
             }
             _ => return None,
         };
-        let mut line = format!(
-            "- {} ({}s): {text}",
-            row.label,
-            observation_number(row.seconds)?
-        );
-        if row.label.starts_with("mobile-") {
-            line.push_str(&format!(
-                " [overflowX={}]",
-                observation_number(row.overflow?)?
-            ));
-        } else if row.overflow.is_some() {
-            return None;
-        }
+        let [mut line, suffix] = step_parts(&row.label, row.seconds, row.overflow)?;
+        line.push_str(text);
+        line.push_str(&suffix);
         lines.push(line);
     }
     Some(lines.join("\n"))
