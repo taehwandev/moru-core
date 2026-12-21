@@ -233,6 +233,58 @@ class ExperienceEvaluationTests(unittest.TestCase):
             with patch.object(NativeProbe, "request", return_value=bad):
                 self.assertIsNone(evaluator._default_report())
 
+    def test_custom_snapshot_avoids_second_read_and_binds_case_order(self):
+        from support.native_probe_transport import NativeProbe
+
+        self.fixture["cases"].append({"id": "목록", "category": "listing", "expected_relevant": []})
+        self.load()
+        args = ["--fixture", str(self.path)]
+        expected = io.StringIO()
+        with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}), redirect_stdout(expected):
+            self.assertEqual(evaluator.main(args), 0)
+        report = json.loads(expected.getvalue())
+        packet = {"text": expected.getvalue().rstrip("\n"), "case_count": 2,
+                  "evaluation_date": report["evaluation_date"], "case_ids": ["mixed", "목록"]}
+        actual = io.StringIO()
+        with patch.object(NativeProbe, "request", return_value=packet) as probe, redirect_stdout(actual), \
+                patch.object(evaluator, "load_engine", side_effect=AssertionError("engine import")), \
+                patch.object(evaluator, "load_fixture", side_effect=AssertionError("fixture reload")):
+            self.assertEqual(evaluator.main(args), 0)
+        self.assertEqual(expected.getvalue(), actual.getvalue())
+        probe.assert_called_once()
+        protocol, operation, payload = probe.call_args.args
+        self.assertEqual(("--memory-probe", "experience-report"), (protocol, operation))
+        self.assertEqual(str(self.path), payload["fixture"])
+        self.assertIs(payload["case_ids"], True)
+        self.assertNotIn("evaluation", payload)
+
+        for ids in (None, [], ["mixed"], ["목록", "mixed"], ["mixed", "mixed"], [0], [[]]):
+            with self.subTest(ids=ids), patch.object(NativeProbe, "request", return_value=dict(packet, case_ids=ids)):
+                self.assertIsNone(evaluator._default_report(self.path))
+        with patch.object(NativeProbe, "request", return_value=packet):
+            self.assertIsNone(evaluator._default_report(self.path.with_name("other.json")))
+
+    def test_custom_snapshot_decline_and_historical_engine_use_original_paths(self):
+        self.load()
+        args = ["--fixture", str(self.path)]
+        with patch.object(evaluator, "_default_report", return_value=None) as direct, \
+                patch.object(evaluator, "_native_report", return_value="legacy") as legacy, \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, evaluator.main(args))
+            self.assertEqual("legacy\n", output.getvalue())
+            direct.assert_called_once_with(self.path)
+            legacy.assert_called_once()
+        historical = self.path.parent
+        (historical / "agent_project_memory.py").write_text(
+            "def _digest(record): return 'historical'\n"
+            "def _recall(*args, **kwargs): return []\n"
+            "def recall_lines(*args, **kwargs): return []\n", encoding="utf-8")
+        with patch.object(evaluator, "_default_report", side_effect=AssertionError("historical engine")), \
+                patch.object(evaluator, "_native_report", side_effect=AssertionError("wrong evaluator")), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(0, evaluator.main([*args, "--engine-root", str(historical)]))
+            self.assertEqual([], json.loads(output.getvalue())["cases"][0]["ranked_ids"])
+
     def test_default_cli_native_metrics_match_python_report_bytes(self):
         from native_launcher_support import NATIVE
         from native_pretool_support import environment, prepare

@@ -261,6 +261,34 @@ fn combined_report_keeps_checked_in_limitations_and_rooted_provenance() {
         ExperienceCli::complete(&root, direct.clone()),
         Some(response.clone())
     );
+    let mut custom = direct.clone();
+    custom["fixture"] = json!(path.canonicalize().unwrap());
+    // The old five-field schema is still confined to the default spelling.
+    assert!(ExperienceCli::complete(&root, custom.clone()).is_none());
+    custom["case_ids"] = json!(true);
+    let mut checked = ExperienceCli::complete(&root, custom.clone()).unwrap();
+    let ids: Vec<_> = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].clone())
+        .collect();
+    assert_eq!(
+        checked.as_object_mut().unwrap().remove("case_ids"),
+        Some(Value::Array(ids))
+    );
+    assert_eq!(checked, response);
+    for (key, bad) in [
+        ("case_ids", json!(false)),
+        ("case_ids", json!(1)),
+        ("engine", json!("alternate")),
+        ("unicode", json!("other")),
+        ("extra", json!(true)),
+    ] {
+        let mut invalid = custom.clone();
+        invalid[key] = bad;
+        assert!(ExperienceCli::complete(&root, invalid).is_none());
+    }
     direct["engine"] = json!("other/agent_project_memory.py");
     assert!(ExperienceCli::complete(&root, direct).is_none());
     let text = response["text"].as_str().unwrap();

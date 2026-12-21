@@ -109,55 +109,62 @@ impl ExperienceCli {
     }
 
     pub(super) fn complete(root: &Path, mut payload: Value) -> Option<Value> {
-        let mut source = None;
-        if payload.as_object()?.len() == 5 {
-            let fixture = root.join(DEFAULT_FIXTURE);
-            if payload.get("unicode")?.as_str()? != MemoryTerms::version()
+        let fixture = PathBuf::from(payload.get("fixture")?.as_str()?);
+        let fields = payload.as_object()?.len();
+        let custom = payload.get("case_ids").is_some();
+        let digits = if fields == 2 && payload.get("evaluation").is_some() {
+            payload.get("evaluation")?.get("today")?.as_str()?;
+            640
+        } else {
+            if fields != 5 + usize::from(custom)
+                || payload.get("unicode")?.as_str()? != MemoryTerms::version()
                 || Path::new(payload.get("engine")?.as_str()?) != root.join(ENGINE)
-                || Path::new(payload.get("fixture")?.as_str()?) != fixture
+                || !payload.get("today")?.is_string()
+                || (custom && !payload.get("case_ids")?.as_bool()?)
+                || (!custom && fixture != root.join(DEFAULT_FIXTURE))
             {
                 return None;
             }
-            let digits = usize::try_from(payload.get("digit_limit")?.as_u64()?).ok()?;
-            let (mut data, bytes) =
-                ExperienceFixture::decode(fixture.as_os_str(), digits, false)?.ok()?;
-            ExperienceFixture::validate(&data).ok()?;
-            source = Some(snapshot(&fixture, &bytes)?);
+            usize::try_from(payload.get("digit_limit")?.as_u64()?).ok()?
+        };
+        // The report, input digest and ordered case identities share one read.
+        let (mut data, bytes) =
+            ExperienceFixture::decode(fixture.as_os_str(), digits, false)?.ok()?;
+        ExperienceFixture::validate(&data).ok()?;
+        let source = snapshot(&fixture, &bytes)?;
+        let mut packet = json!({"text": null});
+        if custom {
+            packet["case_ids"] = Value::Array(
+                data["cases"]
+                    .as_array()?
+                    .iter()
+                    .map(|case| case["id"].clone())
+                    .collect(),
+            );
+        }
+        let evaluation = if let Some(input) = payload.get_mut("evaluation") {
+            // Reject stale rows supplied by older callers after file replacement.
+            for key in ["records", "cases"] {
+                if input.get(key)? != data.get(key)? {
+                    return None;
+                }
+            }
+            input.take()
+        } else {
             let mut evaluation = json!({
                 "today":payload.get("today")?, "unicode":MemoryTerms::version(),
                 "limits": Self::limits()?
             });
             evaluation["records"] = data.get_mut("records")?.take();
             evaluation["cases"] = data.get_mut("cases")?.take();
-            payload = json!({"fixture":fixture});
-            payload["evaluation"] = evaluation;
-        }
-        if payload.as_object()?.len() != 2 {
-            return None;
-        }
-        let evaluation = payload.get_mut("evaluation")?.take();
-        let today = evaluation.get("today")?.as_str()?.to_owned();
-        let fixture = Path::new(payload.get("fixture")?.as_str()?);
-        // A caller-supplied evaluation may have been loaded before a file
-        // replacement. Bind the digest to the exact rows and cases we score.
-        let source = match source {
-            Some(source) => source,
-            None => {
-                let (data, bytes) =
-                    ExperienceFixture::decode(fixture.as_os_str(), 640, false)?.ok()?;
-                ExperienceFixture::validate(&data).ok()?;
-                for key in ["records", "cases"] {
-                    if evaluation.get(key)? != data.get(key)? {
-                        return None;
-                    }
-                }
-                snapshot(fixture, &bytes)?
-            }
+            evaluation
         };
+        let today = evaluation.get("today")?.as_str()?.to_owned();
         let report = Self::evaluate(evaluation)?;
-        let count = report.get("case_count")?.as_u64()?;
-        let text = Self::assemble(root, source, &today, report)?;
-        Some(json!({"text": text, "case_count": count, "evaluation_date": today}))
+        packet["case_count"] = report.get("case_count")?.as_u64()?.into();
+        packet["text"] = Self::assemble(root, source, &today, report)?.into();
+        packet["evaluation_date"] = today.into();
+        Some(packet)
     }
 
     fn assemble(root: &Path, source: Value, today: &str, report: Value) -> Option<String> {

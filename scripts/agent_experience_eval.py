@@ -309,22 +309,31 @@ def _native_report(engine, fixture, path: Path) -> str | None:
         "evaluation": _recall_input(engine, fixture["cases"], fixture["records"], today),
         "fixture": str(path),
     })
-    return _checked_report(result, today, path, fixture["cases"])
+    return _checked_report(result, today, path, (case["id"] for case in fixture["cases"]))
 
 
-def _default_report():
+def _default_report(path=DEFAULT_FIXTURE):
     from support.native_probe_transport import NativeProbe
 
     today = date.today()
     result = NativeProbe.request("--memory-probe", "experience-report", {
-        "fixture": str(DEFAULT_FIXTURE), "engine": str(SCRIPTS / "agent_project_memory.py"),
+        "fixture": str(path), "engine": str(SCRIPTS / "agent_project_memory.py"),
         "today": today.isoformat(), "unicode": unicodedata.unidata_version,
         "digit_limit": getattr(sys, "get_int_max_str_digits", lambda: 0)(),
+        **({"case_ids": True} if path != DEFAULT_FIXTURE else {}),
     })
-    return _checked_report(result, today, DEFAULT_FIXTURE)
+    if path == DEFAULT_FIXTURE:
+        return _checked_report(result, today, path)
+    ids = result.get("case_ids") if type(result) is dict else None
+    if (type(ids) is not list or not ids
+            or any(type(key) is not str or not 1 <= len(key) <= 80 or not key.isprintable() for key in ids)
+            or len(set(ids)) != len(ids)):
+        return None
+    packet = {key: value for key, value in result.items() if key != "case_ids"}
+    return _checked_report(packet, today, path, ids)
 
 
-def _checked_report(result, today, path, cases=None):
+def _checked_report(result, today, path, expected_ids=None):
     if (type(result) is not dict or set(result) != {"text", "case_count", "evaluation_date"}
             or result["evaluation_date"] != today.isoformat() or date.today() != today
             or type(result["case_count"]) is not int or result["case_count"] <= 0
@@ -341,7 +350,7 @@ def _checked_report(result, today, path, cases=None):
             or any(type(row) is not dict or type(row.get("id")) is not str for row in report["cases"])
             or type(report.get("inputs")) is not dict or set(report["inputs"]) != {"engine", "fixture"}):
         return None
-    if cases is not None and [row["id"] for row in report["cases"]] != [case["id"] for case in cases]:
+    if expected_ids is not None and [row["id"] for row in report["cases"]] != list(expected_ids):
         return None
     for key, source in (("fixture", path), ("engine", SCRIPTS / "agent_project_memory.py")):
         entry = report["inputs"][key]
@@ -358,8 +367,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
     args = parser.parse_args(argv)
     try:
-        if args.engine_root == SCRIPTS and args.fixture == DEFAULT_FIXTURE:
-            text = _default_report()
+        if args.engine_root == SCRIPTS:
+            text = _default_report(args.fixture)
             if text is not None:
                 print(text)
                 return 0
