@@ -390,6 +390,31 @@ class AnswerBatchTests(unittest.TestCase):
             self.assertFalse(any(c.args[1] in ("page-verify-answers", "page-verify-menu-coverage")
                                  for c in send.call_args_list))
 
+    def test_dense_checklist_retains_ten_valid_claims_and_checks_late_evidence(self):
+        import verify_checklist
+        raw = [None] * 1500 + [{"id": "Loads Clean", "claim": "ready"}]
+        raw.extend({"id": i, "claim": "ready"} for i in range(1, 10))
+        raw.append({"id": "input-reaches-controls", "claim": "pitch"})
+        answer = json.dumps(raw)
+        with patch.object(verify.NativeProbe, "request", return_value=None):
+            expected = verify.derive_checklist("hover", ask=Mock(return_value=answer))
+        self.assertEqual(expected[:2], verify.GENERIC_ITEMS[1:])
+        self.assertEqual(expected[-2]["id"], "9")
+        self.assertEqual(expected[-1]["source"], "menu")
+        plan = {"generic": [1, 2], "derived": expected[2:-1], "flags": [True, False]}
+        ask = Mock(return_value=answer)
+        with (patch.object(verify.NativeProbe, "request", return_value=plan) as send,
+              patch.object(verify_checklist, "parse_array", side_effect=AssertionError)):
+            self.assertEqual(verify.derive_checklist("hover", ask=ask), expected)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[-1]["answer"], answer)
+            ask.assert_called_once()
+        raw.append({"id": "bad", "claim": "late", "evidence": [{}]})
+        ask = Mock(return_value=json.dumps(raw))
+        with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(TypeError):
+            verify.derive_checklist("hover", ask=ask)
+        ask.assert_called_once()
+
     def test_checklist_batch_keeps_remaining_generic_objects_in_order(self):
         answer = 'Here is the list.\n[{"id":"Loads Clean","claim":"Chosen"}]\nDone.'
         derived = {"id": "loads-clean", "claim": "Chosen", "phase": "any",

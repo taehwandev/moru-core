@@ -1,4 +1,4 @@
-//! owner: bounded offline answer selection; allowed imports: serde, JSON and collections;
+//! owner: offline verdict and checklist array traversal; allowed imports: serde, JSON and collections;
 //! forbidden imports: provider, browser, filesystem and network;
 //! callers/tests: page_verify_answers and test_page_verify_answer_batches;
 //! verification: duplicate selection, malformed tails and Python fallback.
@@ -25,34 +25,38 @@ impl<'de, F: FnMut(Value) -> Option<()>> Visitor<'de> for Rows<F> {
     }
 }
 
-fn visit(block: &str, accept: impl FnMut(Value) -> Option<()>) -> Option<()> {
-    let mut input = serde_json::Deserializer::from_str(block);
-    input.deserialize_seq(Rows(accept)).ok()?;
-    input.end().ok()
-}
+pub(super) struct AnswerArray<'a>(pub(super) &'a str);
 
-pub(super) fn last_answers<'a>(ids: &'a [Value], block: &str) -> Option<HashMap<&'a str, Value>> {
-    // The caller bounds the answer text and requested IDs. Hold only one
-    // slot per requested key, even for long runs of unrelated or stale rows.
-    let mut slots = HashMap::with_capacity(ids.len());
-    for id in ids {
-        slots.insert(id.as_str()?, Value::Null);
+impl AnswerArray<'_> {
+    pub(super) fn visit(self, accept: impl FnMut(Value) -> Option<()>) -> Option<()> {
+        let mut input = serde_json::Deserializer::from_str(self.0);
+        input.deserialize_seq(Rows(accept)).ok()?;
+        input.end().ok()
     }
-    visit(block, |row| {
-        match row.get("id") {
-            Some(Value::String(id)) => {
-                if let Some(slot) = slots.get_mut(id.as_str()) {
-                    *slot = row;
-                }
-            }
-            // Python builds the full dictionary before selecting answers.
-            // Unhashable IDs anywhere raise, but only final verdicts matter.
-            Some(Value::Array(_) | Value::Object(_)) => return None,
-            _ => {}
+
+    pub(super) fn last_answers(self, ids: &[Value]) -> Option<HashMap<&str, Value>> {
+        // The caller bounds the answer text and requested IDs. Hold only one
+        // slot per requested key, even for long runs of unrelated or stale rows.
+        let mut slots = HashMap::with_capacity(ids.len());
+        for id in ids {
+            slots.insert(id.as_str()?, Value::Null);
         }
-        Some(())
-    })?;
-    Some(slots)
+        self.visit(|row| {
+            match row.get("id") {
+                Some(Value::String(id)) => {
+                    if let Some(slot) = slots.get_mut(id.as_str()) {
+                        *slot = row;
+                    }
+                }
+                // Python builds the full dictionary before selecting answers.
+                // Unhashable IDs anywhere raise, but only final verdicts matter.
+                Some(Value::Array(_) | Value::Object(_)) => return None,
+                _ => {}
+            }
+            Some(())
+        })?;
+        Some(slots)
+    }
 }
 
 #[cfg(test)]

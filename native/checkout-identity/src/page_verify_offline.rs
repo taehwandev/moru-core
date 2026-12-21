@@ -12,6 +12,7 @@ pub(crate) mod basic;
 mod blocking;
 mod checklist;
 pub(crate) use answer_text::answer_text;
+pub(crate) use checklist::DerivedItems;
 mod citation;
 mod code_citation;
 mod combine;
@@ -75,7 +76,7 @@ pub(crate) fn probe(operation: &str, payload: &Value) -> Option<Value> {
             );
         }
         "page-verify-checklist-items" if input.len() == 1 => {
-            checklist::clean(input.get("items")?.as_array()?)?
+            DerivedItems::clean(input.get("items")?.as_array()?)?
         }
         "page-verify-observer-error" if input.len() == 1 => {
             return observer_error::probe(input);

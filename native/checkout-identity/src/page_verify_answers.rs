@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 #[path = "page_verify_answers/stream.rs"]
 mod stream;
+use stream::AnswerArray;
 
 pub(super) fn probe(payload: &Value) -> Option<Value> {
     let answer = payload.get("answer")?.as_str()?;
@@ -62,17 +63,8 @@ pub(super) fn probe(payload: &Value) -> Option<Value> {
     }
     let fields = payload.as_object()?.len() - usize::from(expanded);
     let result = match (payload.get("kind")?.as_str()?, fields) {
-        ("checklist", 3) | ("checklist-menu", 6) => {
-            let raw: Vec<Value> = serde_json::from_str(block).ok()?;
-            if raw.len() > 1024 {
-                return None;
-            }
-            if fields == 3 {
-                checklist(ids, raw)
-            } else {
-                checklist_menu(payload, ids, raw)
-            }
-        }
+        ("checklist", 3) => checklist(ids, block),
+        ("checklist-menu", 6) => checklist_menu(payload, ids, block),
         ("code", 3) => adjudicate(ids, block, None),
         (kind @ ("code-combined" | "code-repeated"), count @ (4 | 5)) => combine_code(
             ids,
@@ -163,9 +155,10 @@ fn combine_code<'a>(
     Some(merged)
 }
 
-fn checklist(ids: &[Value], raw: Vec<Value>) -> Option<Value> {
-    let cleaned = page_verify_offline::probe("page-verify-checklist-items", &json!({"items":raw}))?;
-    let derived = cleaned.get("rows")?.as_array()?;
+fn checklist(ids: &[Value], block: &str) -> Option<Value> {
+    let mut items = page_verify_offline::DerivedItems::default();
+    AnswerArray(block).visit(|row| items.push(&row))?;
+    let derived = items.into_rows();
     let seen: HashSet<_> = derived
         .iter()
         .filter_map(|row| row["id"].as_str())
@@ -178,14 +171,14 @@ fn checklist(ids: &[Value], raw: Vec<Value>) -> Option<Value> {
     Some(json!({"generic": generic, "derived": derived}))
 }
 
-fn checklist_menu(payload: &Value, ids: &[Value], raw: Vec<Value>) -> Option<Value> {
+fn checklist_menu(payload: &Value, ids: &[Value], block: &str) -> Option<Value> {
     let request = payload.get("request")?.as_str()?;
     let claims = payload.get("claims")?.as_array()?;
     // The shared menu matcher checks the request limit for both entry points.
     if claims.len() != ids.len() || !claims.iter().all(Value::is_string) {
         return None;
     }
-    let mut plan = checklist(ids, raw)?;
+    let mut plan = checklist(ids, block)?;
     // Only the retained generic claims count towards coverage. A derived
     // replacement can discard the sole mention of a pointer or pitch.
     let mut parts = Vec::new();
@@ -217,7 +210,7 @@ fn clipped(text: &str, limit: usize) -> String {
 }
 
 fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>) -> Option<Value> {
-    let by_id = stream::last_answers(ids, block)?;
+    let by_id = AnswerArray(block).last_answers(ids)?;
     // A failed observation overrides every usable answer. Keep checking the
     // last answer for each ID so Python still raises on unhashable verdicts.
     let observer_failed = screen.is_some_and(|context| context["kind"] == "screen-error");

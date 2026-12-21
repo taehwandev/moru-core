@@ -6,21 +6,37 @@
 use super::{answer_text, Row};
 use serde_json::{json, Value};
 
-pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
-    let mut items = Vec::new();
-    for entry in entries {
+#[derive(Default)]
+pub(crate) struct DerivedItems(Vec<Row>);
+
+impl DerivedItems {
+    pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
+        let mut items = Self::default();
+        for entry in entries {
+            items.push(entry)?;
+        }
+        Some(items.into_rows())
+    }
+
+    pub(crate) fn into_rows(self) -> Vec<Row> {
+        self.0
+    }
+
+    pub(crate) fn push(&mut self, entry: &Value) -> Option<()> {
         let Some(row) = entry.as_object() else {
-            continue;
+            return Some(());
         };
         let id = answer_text(entry, "id")?;
         let claim = answer_text(entry, "claim")?;
         if id.is_empty() || claim.is_empty() {
-            continue;
+            return Some(());
         }
+        // Python slices after cleaning the whole array. An invalid evidence
+        // list beyond the display limit must still reach its exception path.
         let phase = answer_text(entry, "phase")?;
         let evidence = evidence_kinds(row.get("evidence"))?;
-        if items.len() < 10 {
-            items.push(Row::from_iter([
+        if self.0.len() < 10 {
+            self.0.push(Row::from_iter([
                 ("id".into(), json!(slug(&id))),
                 (
                     "claim".into(),
@@ -38,8 +54,8 @@ pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
                 ("source".into(), json!("derived")),
             ]));
         }
+        Some(())
     }
-    Some(items)
 }
 
 fn evidence_kinds(value: Option<&Value>) -> Option<Vec<&str>> {
@@ -102,7 +118,7 @@ fn iterable_evidence_preserves_python_iteration_and_declines_lost_order() {
 
 #[test]
 fn standalone_items_use_the_same_spelling_as_answer_batches() {
-    let items = clean(&[
+    let items = DerivedItems::clean(&[
         json!({"id":0,"claim":"skip"}),
         json!({"id":-7,"claim":["화면",false,null],"phase":true}),
         json!({"id":true,"claim":{"a":1},"phase":[]}),
@@ -114,7 +130,7 @@ fn standalone_items_use_the_same_spelling_as_answer_batches() {
     assert_eq!(items[0]["phase"], "True");
     assert_eq!(items[1]["claim"], "{'a': 1}");
     assert_eq!(items[1]["phase"], "any");
-    assert!(clean(&[json!({"id":"a","claim":{"a":1,"b":2}})]).is_none());
+    assert!(DerivedItems::clean(&[json!({"id":"a","claim":{"a":1,"b":2}})]).is_none());
 }
 
 fn slug(id: &str) -> String {

@@ -30,6 +30,28 @@ fn uncovered(request: &str) -> Value {
 }
 
 #[test]
+fn dense_checklist_counts_valid_rows_but_validates_the_tail() {
+    let mut data = input("hover");
+    let mut rows = vec![Value::Null; 1500];
+    rows.push(json!({"id":"Loads Clean","claim":"ready"}));
+    rows.extend((1..10).map(|i| json!({"id":i,"claim":"ready"})));
+    rows.push(json!({"id":"input-reaches-controls","claim":"pitch"}));
+    data["answer"] = json!(rows).to_string().into();
+    let plan = probe(&data).unwrap();
+    assert_eq!(plan["generic"], json!([1]));
+    assert_eq!(plan["derived"].as_array().unwrap().len(), 10);
+    assert_eq!(plan["derived"][9]["id"], "9");
+    assert_eq!(plan["flags"], json!([true, false]));
+    let mut plain = json!({"kind":"checklist","ids":data["ids"],"answer":data["answer"]});
+    assert_eq!(probe(&plain).unwrap()["derived"], plan["derived"]);
+    rows.push(json!({"id":"bad","claim":"late","evidence":[{}]}));
+    data["answer"] = json!(rows).to_string().into();
+    plain["answer"] = data["answer"].clone();
+    assert!(probe(&data).is_none());
+    assert!(probe(&plain).is_none());
+}
+
+#[test]
 fn retained_generic_pointer_covers_the_mouse() {
     let plan = probe(&input("Landing and mouse")).unwrap();
     assert_eq!(plan["generic"], json!([0, 1]));
