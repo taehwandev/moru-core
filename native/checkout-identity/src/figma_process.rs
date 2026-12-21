@@ -21,6 +21,8 @@ use std::{
 
 #[path = "figma_frames.rs"]
 mod frames;
+#[path = "figma_validation_rows.rs"]
+mod validation_rows;
 #[path = "figma_bundle_manifest.rs"]
 mod bundle_manifest;
 #[path = "figma_target.rs"]
@@ -247,8 +249,7 @@ impl FigmaProcess {
         request: &serde_json::Value,
         root: &std::path::Path,
     ) -> Option<serde_json::Value> {
-        let text = Self::bound_input(request, root, "text")?;
-        let summary = PythonJson::parse(text)?;
+        let summary = validation_rows::summary(request, root)?;
         Self::receipt(serde_json::json!({"problems": FigmaValidation::validate(&summary)?}))
     }
 
@@ -475,9 +476,9 @@ impl FigmaProcess {
         request: &serde_json::Value,
         root: &std::path::Path,
     ) -> Option<serde_json::Value> {
-        if request.get("text").is_some() {
-            let text = Self::bound_input(request, root, "text")?;
-            let (report, code) = Self::validation_report(&PythonJson::parse(text)?)?;
+        if request.get("text").is_some() || request.get("layout_text").is_some() {
+            let (report, code) =
+                Self::validation_report(&validation_rows::summary(request, root)?)?;
             return Self::receipt(serde_json::json!({"report": report, "code": code}));
         }
         let path = Self::bound_input(request, root, "path")?;

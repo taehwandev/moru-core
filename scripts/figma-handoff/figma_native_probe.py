@@ -74,6 +74,43 @@ def _summary_text(summary):
         return None
 
 
+def _validation_payload(summary):
+    text = _summary_text(summary)
+    if text is not None:
+        return {"text": text}
+    if type(summary) is not dict or len(summary) > 32000:
+        return None
+    nodes = summary.get("layoutNodes")
+    if type(nodes) is not list or not nodes or len(nodes) > 32000:
+        return None
+    # Same bit order as figma_validation_rows.rs. Keep null distinct from
+    # missing (notably type), and keep malformed row positions for diagnostics.
+    fields = ("id", "type", "visible", "opacity", "effectiveVisible", "visibilityReasons",
+              "renderedPaints", "strokeWeight", "absoluteBoundingBox", "rotation",
+              "absoluteRenderBounds", "constraints")
+    rows = []
+    remaining = 32000 - len(nodes)
+    for node in nodes:
+        if type(node) is not dict:
+            if isinstance(node, dict):
+                return None
+            rows.append(None)
+            continue
+        row = [0]
+        for index, key in enumerate(fields):
+            if key in node:
+                row[0] |= 1 << index
+                row.append(node[key])
+        remaining -= len(row)
+        if remaining < 0:
+            return None
+        rows.append(row)
+    rest = dict(summary)
+    del rest["layoutNodes"]
+    text = _summary_text([rest, rows])
+    return {"layout_text": text} if text is not None else None
+
+
 def _blocked_text(value):
     """Intern fixed-width ID blocks, leaving actual style boundaries to Rust."""
     width = 128  # Must match BLOCK_WIDTH in figma_text_run_projection.rs.
@@ -133,7 +170,13 @@ def request(operation, value, source_file):
         return None
     if not module.NativeProbe.available():
         return None
-    if operation in ("figma-summary-schema", "figma-smoke-analysis", "figma-smoke-frames", "figma-smoke-verdict",
+    if operation in ("figma-summary-schema", "figma-validate-loaded"):
+        payload = _validation_payload(value)
+        if payload is None:
+            return None
+        if operation == "figma-validate-loaded":
+            operation = "figma-validate-cli"
+    elif operation in ("figma-smoke-analysis", "figma-smoke-frames", "figma-smoke-verdict",
                      "figma-smoke-result", "figma-smoke-file-result", "figma-target", "figma-plan", "figma-bundle-manifest", "figma-bundle-prepare",
                      "figma-prototype-interactions", "figma-variables", "figma-component-catalog", "figma-asset-candidates", "figma-asset-inventory",
                      "figma-component-blueprints", "figma-referenced-styles",
@@ -152,12 +195,6 @@ def request(operation, value, source_file):
             text = _blocked_text(value)
         if text is None:
             return None
-        payload = {"text": text}
-    elif operation == "figma-validate-loaded":
-        text = _summary_text(value)
-        if text is None:
-            return None
-        operation = "figma-validate-cli"
         payload = {"text": text}
     elif operation == "figma-validate-cli":
         payload = {"path": value}
