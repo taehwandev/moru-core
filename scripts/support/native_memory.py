@@ -151,6 +151,15 @@ def _fit_lexical(packet, ranking):
     return True
 
 
+def _share_profiles(packed):
+    """Factor identical status, scope and review dates without grouping records."""
+    profiles = {}
+    for cells in packed:
+        profile = tuple(cells[1:4])
+        cells[1:4] = [profiles.setdefault(profile, len(profiles))]
+    return list(profiles)
+
+
 def _pack_ranking(packet, ranking, *, coded):
     """Try positional metadata before asking Python to sort and recode ids."""
     search = "lexical" in ranking
@@ -170,8 +179,11 @@ def _pack_ranking(packet, ranking, *, coded):
             packed[-1].append(row["slot"])
     candidate = {**ranking, "records": packed, "packed": True}
     envelope = candidate if packet is ranking else {**packet, "ranking": candidate}
-    if len(json.dumps(envelope, allow_nan=False)) > _MEMORY_PACKET_BYTES:
-        if not (coded and search and _fit_lexical(envelope, candidate)):
+    if (len(json.dumps(envelope, allow_nan=False)) > _MEMORY_PACKET_BYTES
+            and not (coded and search and _fit_lexical(envelope, candidate))):
+        candidate["profiles"] = _share_profiles(packed)
+        if (len(json.dumps(envelope, allow_nan=False)) > _MEMORY_PACKET_BYTES
+                and not (search and _fit_lexical(envelope, candidate))):
             return False
     ranking.update(candidate)
     return True

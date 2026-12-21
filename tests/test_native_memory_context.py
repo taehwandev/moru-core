@@ -50,7 +50,10 @@ class ContextReplyTests(unittest.TestCase):
                 self.assertEqual(2, entries[slots[1]]["fields"]["applies_when"])
                 self.assertEqual(111, entries[slots[2]]["fields"]["id"])
                 self.assertTrue(entries[slots[-1]]["sourced"])
-                self.assertEqual(packet["ranking"]["records"][0]["id"], packet["ranking"]["records"][1]["replaces"])
+                ranking = packet["ranking"]
+                self.assertEqual(rows[0]["id"], ranking["records"][0][0])
+                self.assertEqual(rows[0]["id"], ranking["records"][1][2])
+                self.assertEqual("retired", ranking["profiles"][ranking["records"][0][1]][0])
 
     def test_oversized_parent_positions_avoid_full_python_index_after_selection(self):
         parent = "한" * 45000

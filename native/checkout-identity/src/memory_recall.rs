@@ -38,26 +38,57 @@ impl MemoryRecall {
         }
         let mut result = payload.clone();
         result.as_object_mut()?.remove("packed");
+        let profiles = result.as_object_mut()?.remove("profiles");
+        let profiles = match profiles.as_ref() {
+            Some(value) => Some(Self::profiles(value)?),
+            None => None,
+        };
         for row in result.get_mut("records")?.as_array_mut()? {
             let cells = row.as_array()?;
-            if cells.len() != 5 + usize::from(search) {
+            let link = if profiles.is_some() { 2 } else { 4 };
+            if cells.len() != link + 1 + usize::from(search) {
                 return None;
             }
             let mut fields = serde_json::Map::new();
-            for (key, value) in ["id", "status", "scope", "review_on", "replaces"]
-                .into_iter()
-                .zip(cells)
-            {
-                if key != "replaces" || !value.is_null() {
-                    fields.insert(key.into(), Value::from(value.as_str()?));
-                }
+            fields.insert("id".into(), Value::from(cells[0].as_str()?));
+            let profile = match &profiles {
+                Some(table) => *table.get(usize::try_from(cells[1].as_u64()?).ok()?)?,
+                None => &cells[1..4],
+            };
+            for (key, value) in ["status", "scope", "review_on"].into_iter().zip(profile) {
+                fields.insert(key.into(), Value::from(value.as_str()?));
+            }
+            if !cells[link].is_null() {
+                fields.insert("replaces".into(), Value::from(cells[link].as_str()?));
             }
             if search {
-                fields.insert("slot".into(), Value::from(cells[5].as_u64()?));
+                fields.insert("slot".into(), Value::from(cells[link + 1].as_u64()?));
             }
             *row = Value::Object(fields);
         }
         Some(Cow::Owned(result))
+    }
+
+    // Check even unused entries and bound expansion before copying a profile
+    // to many positions. Eligibility still runs against the original rows.
+    fn profiles(value: &Value) -> Option<Vec<&[Value]>> {
+        let mut profiles = Vec::new();
+        for entry in value.as_array()? {
+            let cells = entry.as_array()?.as_slice();
+            let [status, scope, review] = cells else {
+                return None;
+            };
+            if !matches!(
+                status.as_str()?,
+                "active" | "pending" | "approved" | "retired"
+            ) || !MemoryRecord::scope(scope.as_str()?)
+                || !MemoryRecord::date(review.as_str()?)
+            {
+                return None;
+            }
+            profiles.push(cells);
+        }
+        Some(profiles)
     }
 
     pub(super) fn preloaded(payload: &Value) -> Option<Vec<usize>> {
@@ -388,6 +419,51 @@ impl MemoryRecall {
 #[cfg(test)]
 #[path = "memory_tests.rs"]
 mod tests;
+
+#[test]
+fn repeated_profiles_preserve_search_listing_and_last_parent_indices() {
+    let mut query = json!({"scope":"task","today":"2026-12-22","unicode":MemoryTerms::version(),
+        "profiles":[["active","task","2099-01-01"],["retired","task","2099-01-01"]],
+        "packed":true,"sparse":true,"context":["",""],"records":[
+            ["old",0,null], ["a",0,"old"], ["a",0,null], ["old",1,null],
+            ["hidden",0,null], ["z",1,"hidden"]]});
+    let recall = |p: &Value| MemoryRecall::evaluate("recall", p);
+    assert_eq!(recall(&query), Some(json!({"indices":[1,2]})));
+    assert!(MemoryRecall::rank_payload(&query).is_none());
+    query.as_object_mut().unwrap().remove("sparse");
+    query["context"] = json!(["retry", ""]);
+    query["lexical"] = json!([["retry", "", ""], ["other", "", ""]]);
+    for (row, slot) in query["records"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip([0, 1, 0, 1, 0, 0])
+    {
+        row.as_array_mut().unwrap().push(json!(slot));
+    }
+    assert_eq!(recall(&query), Some(json!({"indices":[1,2]})));
+    let width = json!({"fields":{"id":3,"body":3,"source":3,"review_on":12},"sourced":false});
+    let packet = json!({"ranking":query, "widths":{"entries":[width],"slots":[0,0,0,0,0,0]},
+        "limits":{"items":2,"chars":900,"previous":4}});
+    assert_eq!(
+        crate::memory_context::MemoryContext::evaluate(&packet),
+        Some(json!({"candidates":[1,2],"parent_indices":[3]}))
+    );
+    for (pointer, bad) in [
+        ("/records/0/1", json!(true)),
+        ("/records/5/1", json!(2)),
+        ("/records/5/2", json!(false)),
+        ("/records/4/3", json!(9)),
+        ("/profiles/1", json!(["active", "task"])),
+        ("/profiles/0/1", json!("a".repeat(500))),
+        ("/profiles/0/2", json!("2026-13-01")),
+        ("/packed", json!(false)),
+    ] {
+        let mut invalid = query.clone();
+        *invalid.pointer_mut(pointer).unwrap() = bad;
+        assert!(recall(&invalid).is_none(), "{pointer}");
+    }
+}
 
 #[test]
 fn positional_ranking_keeps_duplicates_replacements_and_context_parent_positions() {

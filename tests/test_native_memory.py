@@ -16,6 +16,47 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_repeated_metadata_keeps_original_ids_for_listing_search_and_lazy_parent_lookup(self):
+        from support.native_probe_transport import NativeProbe
+
+        rows = [dict(id=f"{i:016x}", body="retry", source="guide",
+                     review_on="2099-01-01", status="active", scope="other")
+                for i in reversed(range(24000))]
+        rows[0].update(status="retired", body="old text", scope="task")
+        rows[1].update(scope="task", replaces=rows[0]["id"])
+        rows[2].update(scope="task", id=rows[1]["id"], status="pending")
+        rows[3].update(scope="task")
+        rows[4].update(status="retired", replaces=rows[3]["id"])
+        rows[-1].update(source_files=[{"path":"skip", "blob":"a"*40}])
+        today = date(2026,12,22)
+        expected = source._recall_lines_reference(Path("."), "task", records=rows, _selected=rows[1:3])
+        self.assertEqual("old text", json.loads(expected[1][2:])["previously"])
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("id sort")), \
+             patch.object(source, "_source_blob", side_effect=AssertionError("unused source")), \
+             patch.object(NativeProbe, "request") as probe:
+            for query in ("", "retry"):
+                selected = source._recall_reference("task", today, rows, query)
+                self.assertEqual(rows[1:3], selected)
+                probe.return_value = {"indices":[1,2]}
+                actual = NativeMemory.recall("task", today, rows, query, "", ())
+                self.assertEqual(list(map(id,selected)), list(map(id,actual)))
+                probe.return_value = {"candidates":[1,2], "parent_indices":[0]}
+                with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                    self.assertEqual(expected, source.recall_lines(Path("."), "task", records=rows, request=query))
+                self.assertEqual(["recall","recall-context"], [c.args[1] for c in probe.call_args_list])
+                for call in probe.call_args_list:
+                    packet = call.args[2]
+                    self.assertLess(len(json.dumps(packet)), 1024*1024)
+                    ranking = packet.get("ranking", packet)
+                    self.assertEqual(len(rows), len(ranking["records"]))
+                    self.assertLess(len(ranking["profiles"]), 10)
+                    for row, cells in zip(rows, ranking["records"]):
+                        self.assertEqual([row["id"], row.get("replaces")], [cells[0], cells[2]])
+                        self.assertEqual([row[k] for k in ("status","scope","review_on")],
+                                         list(ranking["profiles"][cells[1]]))
+                probe.reset_mock()
+
     def test_dense_listing_and_search_skip_python_id_sort_when_original_ids_fit(self):
         from support.native_probe_transport import NativeProbe
 
@@ -102,7 +143,8 @@ class RecallPartsTests(unittest.TestCase):
                 for row, sent in zip(rows, ranking["records"]):
                     parts = [row["body"], row["source"], row.get("applies_when", ""),
                              *(f["path"] for f in row.get("source_files", []))]
-                    self.assertEqual(" ".join(parts), texts[sent["slot"]])
+                    self.assertEqual(row["id"], sent[0])
+                    self.assertEqual(" ".join(parts), texts[sent[3]])
                 probe.reset_mock()
                 probe.return_value = {key:[False]}
                 self.assertEqual(expected, invoke())
@@ -152,11 +194,12 @@ class RecallPartsTests(unittest.TestCase):
                 table = ranking["lexical"]
                 self.assertEqual(1, table["parts"].count("근거자료"))
                 for row, sent in zip(rows, ranking["records"]):
-                    fragments = table["entries"][sent["slot"]]
+                    self.assertEqual(row["id"], sent[0])
+                    fragments = table["entries"][sent[3]]
                     original = [row["body"], row["source"], row.get("applies_when", ""),
                                 *(f["path"] for f in row.get("source_files", []))]
                     self.assertEqual(" ".join(original), " ".join(table["parts"][i] for i in fragments))
-                self.assertEqual(ranking["records"][2]["id"], ranking["records"][4]["replaces"])
+                self.assertEqual(ranking["records"][2][0], ranking["records"][4][2])
                 probe.reset_mock()
                 probe.return_value = {key:[4,4]}
                 self.assertEqual(lines if context else expected, invoke())
