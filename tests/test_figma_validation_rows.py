@@ -23,6 +23,52 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_dense_inventories_keep_diagnostics_first_asset_and_shared_limits(self):
+        data = {"schemaVersion": 4, "layoutNodes": [],
+                "implementationInventory": {"renderedNodeIds": [], "excludedNodes": [
+                    {"id": "h", "reasons": ["hidden"]}]},
+                "assetCandidates": [{"id": str(i)} for i in range(9000)] + [
+                    None, {"id": "h", "imageRefs": ["ref"], "nearestComponentName": "N"},
+                    {"id": "h", "assetPath": "later"}, {"id": [], "renderFallbackIds": ["x"]}],
+                "assetInventory": [{"dedupKey": "x", "usageCount": 1}] * 1400 + [
+                    {"dedupKey": "", "usageCount": False, "nameUnclear": True, "nearestComponentName": "C"}],
+                "components": [{"componentId": "c", "usageCount": 2, "instanceNodeIds": ["h"],
+                                "variantProperties": {"v": 1}}, False]}
+        expected = schema._validate_summary_reference(data)
+        self.assertIn("assetCandidates[9000] is not an object", expected)
+        self.assertIn("assetCandidates[9003].id is not a string id", expected)
+        self.assertIn("assetInventory[1400].usageCount invalid: False", expected)
+        self.assertIn("components[0].instanceNodeIds includes excluded node ids: h", expected)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            self.assertEqual(coverage["assets"]["withPath"], 0)
+            report = cli.format_report(expected, coverage)
+
+        def reply(command, **kwargs):
+            rest, rows, columns = json.loads(json.loads(kwargs["input"])["layout_text"])
+            self.assertEqual(rows, [])
+            self.assertEqual(rest["implementationInventory"], data["implementationInventory"])
+            assets = columns["assetCandidates"]
+            self.assertEqual(assets["masks"], "0" * 9000 + "-a14")
+            self.assertEqual(assets["values"], [str(i) for i in range(9000)] + ["h", "h", []])
+            self.assertEqual(columns["assetInventory"]["masks"], "0" * 1400 + "3")
+            self.assertIs(columns["assetInventory"]["values"][-1], False)
+            self.assertEqual(columns["components"], {"masks": "1-", "values": ["c", 2, ["h"]]})
+            result = ({"problems": expected} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), expected)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            self.assertEqual(run.call_count, 2)
+            data["textRuns"] = [None] * 22000
+            self.assertIsNone(cli._native_loaded_report(data))
+            self.assertEqual(run.call_count, 2)
+        self.assertEqual(data["assetCandidates"][-2]["assetPath"], "later")
+
     def test_wide_screen_list_keeps_id_errors_metadata_and_coverage(self):
         large = "x" * 1048576
         screens = [{"id": str(i), "name": "A", "width": 20, "height": 10} for i in range(4000)]

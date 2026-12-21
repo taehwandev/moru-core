@@ -5,6 +5,9 @@ use super::FigmaProcess;
 use crate::python_json::{Number, Object, PythonJson, Value};
 use std::path::Path;
 
+#[path = "figma_validation_columns.rs"]
+mod inventory_columns;
+
 const FIELDS: &[&str] = &[
     "id",
     "type",
@@ -155,46 +158,6 @@ fn paint_stack(value: &Value, remaining: &mut usize) -> Option<Value> {
     Some(Value::Object(stack))
 }
 
-fn inventory_row(key: &str, cell: &Value) -> Option<Object> {
-    let (fields, flags): (&[&str], &[&str]) = match key {
-        "assetCandidates" => (
-            &["id"],
-            &[
-                "assetPath",
-                "imageRefs",
-                "renderFallbackIds",
-                "nearestComponentName",
-            ],
-        ),
-        "assetInventory" => (
-            &["dedupKey", "usageCount"],
-            &["nameUnclear", "nearestComponentName"],
-        ),
-        "components" => (
-            &["componentId", "usageCount", "instanceNodeIds"],
-            &["variantProperties"],
-        ),
-        _ => return None,
-    };
-    let [values @ .., Value::Number(Number::Integer(bits))] = cell.as_array()?.as_slice() else {
-        return None;
-    };
-    let mask = bits.parse::<usize>().ok()?;
-    if values.len() != fields.len() || mask >> flags.len() != 0 {
-        return None;
-    }
-    let mut row = Object::new();
-    for (field, value) in fields.iter().zip(values) {
-        row.insert((*field).into(), value.clone());
-    }
-    for (index, field) in flags.iter().enumerate() {
-        if mask & (1 << index) != 0 {
-            row.insert((*field).into(), Value::Bool(true));
-        }
-    }
-    Some(row)
-}
-
 fn gradient_stops(cell: &Value, remaining: &mut usize) -> Option<Value> {
     if matches!(cell, Value::Bool(false)) {
         // A malformed stops field must still trigger the non-list diagnostic.
@@ -272,6 +235,9 @@ fn visibility_inventory(column: &Value, remaining: &mut usize) -> Option<Value> 
 }
 
 fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
+    if matches!(key, "assetCandidates" | "assetInventory" | "components") {
+        return inventory_columns::restore(key, column, remaining);
+    }
     if key == "implementationInventory" {
         return visibility_inventory(column, remaining);
     }
@@ -305,9 +271,6 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
             | "colors"
             | "gradients"
             | "componentBlueprints"
-            | "assetCandidates"
-            | "assetInventory"
-            | "components"
     ) {
         return None;
     }
@@ -343,7 +306,7 @@ fn worklist(key: &str, column: &Value, remaining: &mut usize) -> Option<Value> {
                     row.insert("structure".into(), Value::Array(Vec::new()));
                 }
             }
-            _ => row = inventory_row(key, cell)?,
+            _ => return None,
         }
         items.push(Value::Object(row));
     }
@@ -576,8 +539,18 @@ mod tests {
             "assetCandidates":[null,["h",10],["h",1],[[],4]],
             "assetInventory":[["",false,3]],"components":[["c",2,["h"],1],null]
         }]);
+        let dense = json!([rest,[],{
+            "assetCandidates":{"masks":"-a14","values":["h","h",[]]},
+            "assetInventory":{"masks":"3","values":["",false]},
+            "components":{"masks":"1-","values":["c",2,["h"]]}
+        }]);
         let expected = PythonJson::parse(&original.to_string()).unwrap();
         let actual = restore(&packet.to_string()).unwrap();
+        let decoded = restore(&dense.to_string()).unwrap();
+        assert_eq!(
+            PythonJson::render(&actual, false, false).unwrap(),
+            PythonJson::render(&decoded, false, false).unwrap()
+        );
         assert_eq!(
             FigmaValidation::validate(&actual).unwrap(),
             FigmaValidation::validate(&expected).unwrap()
