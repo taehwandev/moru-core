@@ -13,13 +13,9 @@ mod stream;
 use stream::AnswerArray;
 
 pub(super) fn probe(payload: &Value) -> Option<Value> {
-    let answer = payload.get("answer")?.as_str()?;
+    let answer = AnswerArray::answer_text(payload)?;
     let ids = payload.get("ids")?.as_array()?;
-    // Python limits Unicode code points. Transport has its own byte budget.
-    if (answer.len() > 65_536 && answer.chars().nth(65_536).is_some())
-        || ids.is_empty()
-        || ids.len() > 4096
-    {
+    if ids.is_empty() || ids.len() > 4096 {
         return None;
     }
     // Large answer sets cannot fan out one long citation across repeated IDs.
@@ -258,14 +254,19 @@ fn clipped(text: &str, limit: usize) -> String {
 }
 
 fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>) -> Option<Value> {
-    let by_id = AnswerArray(block).last_answers(ids)?;
+    let field = if screen.is_some() {
+        "contradicting_step"
+    } else {
+        "evidence"
+    };
+    let by_id = AnswerArray(block).last_answers(ids, field)?;
     // A failed observation overrides every usable answer. Keep checking the
     // last answer for each ID so Python still raises on unhashable verdicts.
     let observer_failed = screen.is_some_and(|context| context["kind"] == "screen-error");
     let mut rows = Vec::with_capacity(ids.len());
     let mut citations = Vec::with_capacity(ids.len());
     for id in ids {
-        let answer = by_id.get(id.as_str()?)?;
+        let (answer, _) = by_id.get(id.as_str()?)?;
         let verdict = match answer.get("verdict") {
             Some(Value::String(v)) if matches!(v.as_str(), "pass" | "fail") => v.as_str(),
             Some(Value::Array(_) | Value::Object(_)) => return None,

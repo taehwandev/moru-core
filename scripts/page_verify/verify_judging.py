@@ -333,9 +333,12 @@ def _native_evidence_view(steps: list[dict], evidence: dict, include_images: boo
 
 
 def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[dict] | None:
-    if (type(answer) is not str or len(answer) > 65_536 or not 0 < len(items) <= 4096
+    if (type(answer) is not str or len(answer) > 1024 * 1024 or not 0 < len(items) <= 4096
             or not NativeProbe.available()):
         return None
+    # Only the streaming reader can discard stale rows under the retained
+    # answer budget. Older probes reject an object instead of guessing.
+    wire = {"stream": answer} if len(answer) > 65_536 else answer
     ids = [item["id"] for item in items]
     if not all(type(key) is str for key in ids):
         return None
@@ -354,13 +357,13 @@ def _answer_rows(kind: str, items: list[dict], answer: str, **context) -> list[d
         error = context["observer_error"]
         if type(error) is not str or not all(type(label) is str for label in context["labels"]):
             return None
-        rows = native_rows("page-verify-answers", {"kind": "screen-error", "answer": answer, "ids": ids, **budget})
+        rows = native_rows("page-verify-answers", {"kind": "screen-error", "answer": wire, "ids": ids, **budget})
         if (rows is None or len(rows) != len(ids)
                 or any(row != {"id": key, "verdict": "unobserved"} for row, key in zip(rows, ids))):
             return None
         reason = f"observer failed: {error}"
         return [{"id": key, "verdict": "unobserved", "reason": reason} for key in order or ids]
-    rows = native_rows("page-verify-answers", {"kind": kind, "answer": answer, "ids": ids, **budget, **context})
+    rows = native_rows("page-verify-answers", {"kind": kind, "answer": wire, "ids": ids, **budget, **context})
     if rows is None or len(rows) != len(ids):
         return None
     keys = {"id", "verdict", "reason", "evidence"} if kind == "code" else {"id", "verdict", "reason"}

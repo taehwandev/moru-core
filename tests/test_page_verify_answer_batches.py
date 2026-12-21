@@ -76,6 +76,58 @@ class AnswerBatchTests(unittest.TestCase):
                 verify.judge_code(self.items[:1], "private", ask=ask)
             ask.assert_called_once()
 
+    def test_long_verdicts_preserve_request_order_and_reuse_the_original_on_decline(self):
+        items = [self.items[1], self.items[0], dict(self.items[1], claim="private copy")]
+        stale = {"id": "a", "verdict": [], "reason": "x" * 40000}
+        final = {"id": "a", "verdict": "fail", "reason": {"z": 1, "a": False},
+                 "evidence": "." * 310 + " file.js:4", "contradicting_step": "unknown"}
+        answer = "prefix " + json.dumps([stale, stale, final]) + " tail"
+        for kind in ("screen", "screen-error", "code", "code-repeated"):
+            def run(ask):
+                if kind == "code":
+                    return verify_judging.judge_code(items, "private source", ask=ask)
+                if kind == "code-repeated":
+                    screens = [dict(item, verdict="pass", reason=str(i)) for i, item in enumerate(items)]
+                    return verify_judging._judge_code_into(screens, items, "private source", ask=ask)
+                evidence = {"observerError": "offline"} if kind == "screen-error" else {}
+                return verify_judging.judge_loaded(items, evidence, {}, ask=ask)
+
+            with (patch.object(verify.NativeProbe, "available", return_value=False),
+                  patch.object(verify.NativeProbe, "request", return_value=None)):
+                expected = run(Mock(return_value=answer))
+            if kind == "code":
+                rows = [dict(expected[item["id"]], id=item["id"]) for item in items]
+                self.assertEqual(rows[1]["verdict"], "fail")
+            else:
+                fields = ("id", "verdict") if kind == "screen-error" else ("id", "verdict", "reason")
+                rows = [{k: row[k] for k in fields} for row in expected]
+            for reply in ({"rows": rows}, {"rows": rows[1:] + rows[:1]}, None):
+                ask = Mock(return_value=answer)
+                with (patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                                   reply if op == "page-verify-answers" else None) as send,
+                      patch.object(verify_judging, "parse_array", wraps=verify_judging.parse_array) as parse):
+                    self.assertEqual(run(ask), expected)
+                    ask.assert_called_once()
+                    self.assertEqual(parse.call_count, int(reply != {"rows": rows}))
+                    packets = [c.args[-1] for c in send.call_args_list if c.args[1] == "page-verify-answers"]
+                    self.assertEqual(len(packets), 1)
+                    self.assertEqual(packets[0]["answer"], {"stream": answer})
+                    self.assertEqual(packets[0]["kind"], kind)
+                    self.assertEqual(packets[0]["ids"], ["b", "a", "b"])
+                    self.assertNotIn("private", str(packets))
+
+    def test_long_verdicts_keep_late_python_errors_and_the_transport_boundary(self):
+        prefix = "x" * 65537
+        for tail, error in (('[{"id":[]}]', TypeError), ('[{"id":"a","verdict":{}}]', TypeError),
+                            ('[] []', json.JSONDecodeError)):
+            ask = Mock(return_value=prefix + tail)
+            with patch.object(verify.NativeProbe, "request", return_value=None), self.assertRaises(error):
+                verify_judging.judge_code(self.items, "local", ask=ask)
+            ask.assert_called_once()
+        with patch.object(verify.NativeProbe, "request") as send:
+            self.assertIsNone(verify_judging._answer_rows("code", self.items, "x" * (1024 * 1024 + 1)))
+            send.assert_not_called()
+
     def test_sparse_screen_and_code_answers_keep_all_ids_without_repeating_the_judge(self):
         items = [dict(id=str(i), claim="private", phase="any", evidence=["code"]) for i in range(4096)]
         answer = json.dumps([dict(id="4095", verdict="fail", reason="bug", evidence="a.rs:1",
