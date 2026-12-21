@@ -141,10 +141,12 @@ def _layout_documents(documents, *, fields=_LAYOUT_INPUT):
         return documents
     remaining = 32000
     deep = False
+    visits = 1
 
     def project(nodes, depth):
-        nonlocal remaining, deep
+        nonlocal remaining, deep, visits
         remaining -= len(nodes)
+        visits += len(nodes)
         if depth > 128 or remaining < 0:
             raise ValueError
         # Each children array consumes two levels of the 48-level JSON budget.
@@ -162,20 +164,25 @@ def _layout_documents(documents, *, fields=_LAYOUT_INPUT):
             if "children" in node:
                 children = node["children"]
                 row["children"] = project(children, depth + 1) if type(children) is list else children
+            # Lower bound on JSON visits, ignoring nested property content.
+            visits += 2 * len(row)
             rows.append(row)
         return rows
 
     try:
         rows = project(documents, 0)
-        return _layout_preorder(rows) if deep else rows
+        if deep or visits > 32000:
+            return _layout_preorder(rows, share_fields=visits > 32000)
+        return rows
     except (ValueError, RecursionError):
         return documents
 
 
-def _layout_preorder(rows):
+def _layout_preorder(rows, *, share_fields=False):
     """Consume projected copies only. Null slots preserve original source paths."""
     pending = list(reversed(rows))
     records = []
+    shapes = {}
     while pending:
         node = pending.pop()
         if type(node) is not dict:
@@ -186,8 +193,14 @@ def _layout_preorder(rows):
         children = node.pop("children", [])
         if type(children) is not list:
             raise ValueError
-        records.append([len(children), node])
+        if share_fields:
+            slot = shapes.setdefault(tuple(node), len(shapes))
+            records.append([len(children), slot, *node.values()])
+        else:
+            records.append([len(children), node])
         pending.extend(reversed(children))
+    if shapes:
+        return {"roots": len(rows), "preorder": records, "shapes": [list(keys) for keys in shapes]}
     return {"roots": len(rows), "preorder": records}
 
 

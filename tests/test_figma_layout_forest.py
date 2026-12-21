@@ -1,4 +1,4 @@
-"""Offline layout traversal transport and rollback on deeply nested frames."""
+"""Offline layout traversal transport and rollback on deep and wide frames."""
 import json
 from pathlib import Path
 import subprocess
@@ -9,6 +9,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "figma-handoff"))
 
 import figma_layout_analysis as layout
+from figma_asset_analysis import _ancestry_payload
+from figma_component_analysis import _blueprint_documents
 from figma_native_probe import _summary_text
 from figma_summary import _layout_sources
 from figma_visibility_analysis import _build_inventory_reference
@@ -23,6 +25,86 @@ def nested(depth):
 
 
 class LayoutForestTests(unittest.TestCase):
+    def unpack(self, forest):
+        shapes = forest["shapes"]
+        records = iter(forest["preorder"])
+
+        def read():
+            count, shape, *cells = next(records)
+            if shape is None:
+                self.assertEqual((count, cells), (0, []))
+                return None
+            self.assertEqual(len(cells), len(shapes[shape]))
+            node = dict(zip(shapes[shape], cells))
+            if count:
+                node["children"] = [read() for _ in range(count)]
+            return node
+
+        decoded = [read() for _ in range(forest["roots"])]
+        self.assertIsNone(next(records, None))
+        return decoded
+
+    def test_wide_snapshot_preserves_null_slots_overlap_metrics_and_source_identity(self):
+        children = [dict(id=f"2-{i}", name="cell", type="INSTANCE", componentId="3-2", visible=True,
+                         itemSpacing=i % 4, layoutMode="VERTICAL", rotation=0) for i in range(2000)]
+        docs = [{"id": "1:1", "children": [None, *children]},
+                {"id": "1:2", "visible": False, "children": [children[-1]]}]
+        self.assertIsNone(_summary_text(docs))
+        rows = layout._summarize_layout_nodes_reference(docs)
+        paths = [[0], *([0, i + 1] for i in range(len(children))), [1]]
+        inventory = _build_inventory_reference(rows)
+        metrics = layout._summarize_layout_metrics_reference(children[:-1])
+        self.assertEqual(rows[-2]["visibilityReasons"], ["ancestor:1:2.visible=false"])
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-layout-nodes")
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            forest = packet["documents"]
+            self.assertEqual(len(forest["shapes"]), 3)
+            decoded = self.unpack(forest)
+            self.assertEqual(decoded, docs)
+            self.assertEqual(layout._summarize_layout_nodes_reference(decoded), rows)
+            result = dict(layout_nodes_json=json.dumps(rows), inventory_json=json.dumps(inventory),
+                          source_paths_json=json.dumps(paths), metrics_json=json.dumps(metrics))
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            result = layout.LayoutAnalysis.layout_snapshot(docs)
+        run.assert_called_once()
+        self.assertEqual(result, (rows, inventory, paths, metrics))
+        selected, _ = _layout_sources(docs, paths, rows, set(inventory["renderedNodeIds"]))
+        self.assertIs(selected[-1], children[-2])
+        self.assertIs(docs[1]["children"][0], children[-1])
+
+    def test_shared_forests_keep_blueprint_and_ancestry_fields_separate(self):
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}):
+            for project, count in ((_blueprint_documents, 3700), (_ancestry_payload, 4700)):
+                children = [dict(id=f"2:{i}", name="node", componentId="1:2", type="INSTANCE")
+                            for i in range(count)]
+                root = {"id": "1:1", "children": children}
+                packet = json.loads(_summary_text(project({"screen": root})))
+                if project is _ancestry_payload:
+                    keys, forest = packet["document_forest"]
+                    self.assertEqual(keys, ["screen"])
+                    expected = [dict(id=n["id"], name="node", componentId="1:2") for n in children]
+                else:
+                    forest = packet["forest"]
+                    expected = children
+                self.assertEqual(self.unpack(forest), [{"id": "1:1", "children": expected}])
+                self.assertIn("type", children[0])
+
+    def test_wide_packet_still_over_budget_uses_original_documents(self):
+        docs = [dict(id=str(i), name="item", type="TEXT", visible=True, opacity=1,
+                     itemSpacing=2, layoutMode="VERTICAL", rotation=0) for i in range(3000)]
+        expected = layout._summarize_layout_nodes_reference(docs)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run") as run:
+            self.assertIsNone(_summary_text(layout._layout_documents(docs)))
+            self.assertEqual(layout.LayoutAnalysis.summarize_layout_nodes(docs), expected)
+            run.assert_not_called()
+
     def test_deep_snapshot_crosses_transport_once_without_losing_overlap_or_paths(self):
         docs, leaf = nested(40)
         rows = layout._summarize_layout_nodes_reference(docs)
