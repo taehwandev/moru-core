@@ -41,6 +41,25 @@ fn cells<'a, const N: usize>(
     Some(fields.map(|key| &row[key]))
 }
 
+// The compact stream retains three states per cell. Borrow representatives
+// so both input forms use the same null and Python truthiness predicates.
+fn state_rows<const N: usize>(
+    text: &str,
+) -> Option<impl Iterator<Item = [&'static Value; N]> + '_> {
+    static STATES: [Value; 3] = [Value::Null, Value::Bool(false), Value::Bool(true)];
+    if text.len() > 32000 * N
+        || text.len() % N != 0
+        || !text.bytes().all(|b| matches!(b, b'0'..=b'2'))
+    {
+        return None;
+    }
+    Some(
+        text.as_bytes()
+            .chunks_exact(N)
+            .map(|row| std::array::from_fn(|i| &STATES[usize::from(row[i] - b'0')])),
+    )
+}
+
 fn coverage_section(kind: &str, data: &Value, compact: bool) -> Option<Vec<Value>> {
     Some(match kind {
         "component-coverage" => {
@@ -104,11 +123,17 @@ fn coverage_section(kind: &str, data: &Value, compact: bool) -> Option<Vec<Value
                 "absoluteRenderBounds",
                 "constraints",
             ];
-            for node in nodes.as_array()? {
-                let row = cells(node, compact, fields)?;
+            let mut count_node = |row: [&Value; 6]| {
                 counts[0] += usize::from(Py::truthy(row[0]));
                 for i in 1..row.len() {
                     counts[i] += usize::from(!matches!(row[i], Value::Null));
+                }
+            };
+            if compact && nodes.as_str().is_some() {
+                state_rows(nodes.as_str()?)?.for_each(count_node);
+            } else {
+                for node in nodes.as_array()? {
+                    count_node(cells(node, compact, fields)?);
                 }
             }
             for warning in warnings.as_array()? {
@@ -136,29 +161,15 @@ fn coverage_section(kind: &str, data: &Value, compact: bool) -> Option<Vec<Value
     })
 }
 
-fn asset_coverage(data: &Value, compact: bool) -> Option<Vec<Value>> {
+fn asset_coverage<'a>(data: &'a Value, compact: bool) -> Option<Vec<Value>> {
     let mut seen = HashSet::new();
     let mut counts = [0usize; 6];
-    for row in data.as_array()? {
-        if !compact && !row.is_object() {
-            continue;
-        }
-        let [id, path, image, fallback, component] = cells(
-            row,
-            compact,
-            [
-                "id",
-                "assetPath",
-                "imageRefs",
-                "renderFallbackIds",
-                "nearestComponentName",
-            ],
-        )?;
+    let mut count_asset = |id: &'a Value, [path, image, fallback, component]: [&Value; 4]| {
         let Some(id) = id.as_str() else {
-            continue;
+            return;
         };
         if id.is_empty() || !seen.insert(id) {
-            continue;
+            return;
         }
         let path = Py::truthy(path);
         let image = Py::truthy(image);
@@ -173,6 +184,31 @@ fn asset_coverage(data: &Value, compact: bool) -> Option<Vec<Value>> {
         for (count, flag) in counts.iter_mut().zip(flags) {
             *count += usize::from(flag);
         }
+    };
+    if compact && data.is_object() {
+        let ids = data["ids"].as_array()?;
+        let text = data["states"].as_str()?;
+        if data.as_object()?.len() != 2 || ids.len().checked_mul(4)? != text.len() {
+            return None;
+        }
+        for (id, flags) in ids.iter().zip(state_rows(text)?) {
+            count_asset(id, flags);
+        }
+    } else {
+        let fields = [
+            "id",
+            "assetPath",
+            "imageRefs",
+            "renderFallbackIds",
+            "nearestComponentName",
+        ];
+        for row in data.as_array()? {
+            if !compact && !row.is_object() {
+                continue;
+            }
+            let [id, path, image, fallback, component] = cells(row, compact, fields)?;
+            count_asset(id, [path, image, fallback, component]);
+        }
     }
     Some(counts.into_iter().map(index).collect())
 }
@@ -181,6 +217,30 @@ fn asset_coverage(data: &Value, compact: bool) -> Option<Vec<Value>> {
 mod tests {
     use super::super::compute;
     use serde_json::json;
+
+    #[test]
+    fn dense_coverage_matches_positional_rows_and_rejects_bad_columns() {
+        let packed = json!(["coverage-rows", {
+            "layout-coverage": ["111012222000", ["Variables not renderable standalone"]],
+            "asset-coverage": {"ids": ["a","a",null,"b"], "states": "1200200000002222"}
+        }]);
+        let rows = json!(["coverage-rows", {
+            "layout-coverage": [[[{},0,false,null,{},["x"]],[[1],1,1,null,null,null]], ["Variables not renderable standalone"]],
+            "asset-coverage": [["a","",[1],null,null],["a","later",null,null,null],[null,null,null,null,null],["b",1,1,1,1]]
+        }]);
+        assert_eq!(
+            compute(&packed.to_string()).unwrap(),
+            compute(&rows.to_string()).unwrap()
+        );
+        for bad in [
+            json!({"layout-coverage":["123000",[]]}),
+            json!({"layout-coverage":["0".repeat(32001*6),[]]}),
+            json!({"layout-coverage":["11",[]]}),
+            json!({"asset-coverage":{"ids":["a","b"],"states":"2000"}}),
+        ] {
+            assert!(compute(&json!(["coverage-rows", bad]).to_string()).is_none());
+        }
+    }
 
     #[test]
     fn all_sections_preserve_counts_and_single_section_shape() {

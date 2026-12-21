@@ -859,6 +859,36 @@ def _coverage_text(kind, payload):
     sections = payload if kind == "coverage-batch" else {kind: payload}
     if type(sections) is not dict or not 1 <= len(sections) <= 5:
         return None
+    text = _coverage_rows(sections, packed=False)
+    if text is None and ("layout-coverage" in sections or "asset-coverage" in sections):
+        return _coverage_rows(sections, packed=True)
+    return text
+
+
+def _coverage_states(items, fields, assets):
+    """Preserve null, falsey and truthy cells. Rust selects the predicate per column."""
+    states = bytearray()
+    ids = []
+    for item in items:
+        if type(item) is not dict:
+            if not assets or isinstance(item, dict):
+                return None
+            continue
+        if assets:
+            node_id = item.get("id")
+            if isinstance(node_id, str) and type(node_id) is not str:
+                return None
+            ids.append(node_id if type(node_id) is str else None)
+        for field in fields:
+            value = item.get(field)
+            if type(value) not in (list, dict, str, int, float, bool, type(None)):
+                return None
+            states.append(48 if value is None else 49 + bool(value))
+    text = states.decode("ascii")
+    return {"ids": ids, "states": text} if assets else text
+
+
+def _coverage_rows(sections, packed):
     columns = {
         "asset-coverage": ("id", "assetPath", "imageRefs", "renderFallbackIds", "nearestComponentName"),
         "icon-coverage": ("nameUnclear", "nearestComponentName"),
@@ -884,6 +914,13 @@ def _coverage_text(kind, payload):
             continue
         if key not in columns:
             return None
+        if packed and key in ("asset-coverage", "layout-coverage"):
+            assets = key == "asset-coverage"
+            states = _coverage_states(data, columns[key][int(assets):], assets)
+            if states is None:
+                return None
+            compact[key] = states if assets else [states, extra]
+            continue
         rows = []
         for item in data:
             if type(item) is not dict:

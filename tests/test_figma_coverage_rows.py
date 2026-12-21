@@ -39,6 +39,33 @@ def projected(data, rows):
 
 
 class CoverageRows(unittest.TestCase):
+    def test_large_layout_and_assets_keep_null_truth_and_duplicate_order(self):
+        node = {"renderedPaints": {}, "opacity": 0, "strokeWeight": False, "rotation": None,
+                "absoluteRenderBounds": {}, "constraints": ["x"]}
+        data = {"layoutNodes": [node] * 6000, "warnings": ["Variables not renderable standalone"],
+                "assetCandidates": [{"id": "a", "imageRefs": ["img"], "assetPath": ""},
+                                    {"id": "a", "assetPath": "later"}, None, {"id": []}] * 2000}
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            expected = coverage_report(data)
+        rows = [["asset-coverage", [1, 0, 1, 0, 0, 0]], ["layout-coverage", [0, 6000, 6000, 0, 6000, 6000, 1, 1]]]
+        report, sent = projected(data, rows)
+        self.assertEqual(report, expected)
+        self.assertEqual(len(sent), 1)
+        kind, sections = sent[0]
+        self.assertEqual(kind, "coverage-rows")
+        self.assertEqual(sections["layout-coverage"], ["111012" * 6000, data["warnings"]])
+        self.assertEqual(sections["asset-coverage"], {"ids": ["a", "a", None] * 2000,
+                                                     "states": "120020000000" * 2000})
+        rows[0][1] = [1, 1, 1, 1, 0, 0]
+        rows[1][1] = None
+        changed, _ = projected(data, rows)
+        self.assertEqual(changed["assets"]["withPath"], 1)
+        self.assertEqual(changed["layoutNodes"], expected["layoutNodes"])
+        self.assertIs(data["layoutNodes"][0], node)
+        self.assertEqual(projected({"layoutNodes": [node] * 32000, "warnings": ["x"]}, [0] * 8)[1], [])
+        invalid = dict(node, renderedPaints=object())
+        self.assertEqual(projected({"layoutNodes": [invalid] * 6000}, [0] * 8)[1], [])
+
     def test_one_batch_keeps_order_and_partial_decline(self):
         data = fixture()
         with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
