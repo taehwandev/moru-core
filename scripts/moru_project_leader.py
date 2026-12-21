@@ -32,9 +32,9 @@ from collections.abc import Mapping
 from pathlib import Path
 
 LEADER_REFUSAL = (
-    "리더는 직접 바꾸지 않아요: 위임 승인을 따로 묻지 말고 바로 맡기세요. "
-    "직접 받은 지시는 agent_sub_run.py intake --request-file - 후 start --for <id>, "
-    "이어지는 일은 followup --run <id>."
+    "리더는 직접 바꾸지 않아요. 승인된 작업은 위임 승인을 따로 묻지 말고 모루 서브런에 맡기세요. "
+    "이어지는 일은 followup --run <id>, 새로 직접 받은 일은 agent_sub_run.py intake --request-file - 후 "
+    "start --for <id>를 쓰세요. 푸시·배포·로그인 변경·추가 비용은 별도 승인이 필요해요."
 )
 
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "ApplyPatch", "apply_patch"})

@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -15,9 +16,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import agent_lead_keyword as lead  # noqa: E402
 import agent_mailbox_hook as mailbox_hook  # noqa: E402
+import agent_sub_run as sub  # noqa: E402
 import agy_hook_adapter as agy_adapter  # noqa: E402
 import agy_hook_state  # noqa: E402
 import grok_hook_adapter as grok_adapter  # noqa: E402
+import moru_project_leader as leader_gate  # noqa: E402
 import workflow  # noqa: E402
 from agent_mailbox_delivery import SessionDelivery  # noqa: E402
 from workflow_route import resolve_docs  # noqa: E402
@@ -123,11 +126,58 @@ class LeadGuidanceDeliveryTests(unittest.TestCase):
         self.assertNotIn("Open request:", first)
         self.assertEqual("", self._direct())
 
-    def test_direct_instruction_stays_silent_after_keyword_delivery(self) -> None:
+    def test_first_direct_instruction_after_hq_gets_only_the_scoped_note(self) -> None:
+        self._owner()
+        keyword = "[moru:lead other] leadreq-1"
+        self.assertTrue(lead.deliver_lead_guidance(self.project, "rt-1", keyword))
+        with patch.object(lead, "render_guidance", side_effect=AssertionError("already sent")):
+            note = self._direct()
+        self.assertIn("do not ask again", note)
+        self.assertIn("intake --request-file -", note)
+        self.assertIn("followup --run", note)
+        self.assertIn("--requested-effect git_write --approved-effect git_write", note)
+        self.assertIn("--no-madang-ticket", note)
+        self.assertIn("paid", note)
+        self.assertNotIn("Project Lead Playbook", note)
+        self.assertNotIn("leadreq-1", note)
+        self.assertEqual("", self._direct())
+        self.assertEqual("", lead.deliver_lead_guidance(self.project, "rt-1", keyword))
+        self.assertTrue(lead.deliver_lead_guidance(self.project, "rt-1", "[moru:lead changed] leadreq-2"))
+        self.assertEqual("", self._direct(), "a playbook update must preserve the direct note marker")
+
+    def test_hq_notices_do_not_consume_direct_guidance(self) -> None:
         self._owner()
         with patch.dict(os.environ, {"MORU_SESSION_ID": "leader-1"}):
-            self.assertTrue(lead.deliver_lead_guidance(self.project, "rt-1", "[moru:lead other] leadreq-1"))
+            for prompt in ("[moru:result] read results", "HQ: 요청 leadreq-123 가 아직 열려 있어요."):
+                notice = lead.deliver_lead_guidance(self.project, "rt-1", prompt)
+                self.assertNotIn("Direct instruction to this leader", notice)
+        self.assertIn("Direct instruction to this leader", self._direct())
         self.assertEqual("", self._direct())
+
+    def test_local_commit_handoff_queues_one_scoped_request_and_keeps_leader_read_only(self) -> None:
+        self._owner()
+        env = {"MORU_SESSION_ID": "leader-1"}
+        for cmd in ("git clone /example/source copy", "git commit --allow-empty -m init", "git push"):
+            self.assertIsNotNone(leader_gate.denial("Bash", {"command": cmd}, env, self.project))
+        note = lead._direct_instruction_note(self.project, ROOT)
+        examples = note.split("`")[1::2]
+
+        def queue(command: str, text: str) -> dict:
+            self.assertIsNone(leader_gate.denial("Bash", {"command": command}, env, self.project))
+            with patch.dict(os.environ, env), patch("sys.stdin", io.StringIO(text)), redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(0, sub.main(shlex.split(command)[2:]))
+            return json.loads(out.getvalue())
+
+        item = queue(next(c for c in examples if " intake " in c), "Make a local empty commit. I will push.")
+        start = next(c for c in examples if " start " in c).replace("<ID>", item["id"])
+        flags = " ".join(c for c in examples if c.startswith("--"))
+        queue(start.replace("<claude|codex|agy|grok>", "codex") + f" {flags} --wait 0", "Local commit only")
+        record, = (self.project / ".moru/hq/sub-requests").glob("*.json")
+        request = json.loads(record.read_text())
+        self.assertEqual(item["id"], request["inboxId"])
+        self.assertEqual(("git_write", "git_write"), (request["requestedEffect"], request["approvedEffect"]))
+        self.assertIs(request["madangTicket"], False)
+        self.assertFalse(request.get("allowRawAgents"))
 
     def test_non_leader_sessions_get_no_playbook_for_a_direct_instruction(self) -> None:
         self.assertEqual("", self._direct(), "no owner.json")
@@ -277,6 +327,17 @@ class RuntimeHookAdapterLeadInjectionTests(unittest.TestCase):
         self.assertIn("leadreq-x1", first_ctx)
 
         self.assertEqual("", run_mailbox("codex", "codex-s1", "[moru:lead keyflow] leadreq-x2"))
+
+        (self.project / ".moru" / "hq" / "owner.json").write_text(json.dumps({
+            "schema": 1, "kind": "leader", "state": "running", "sessionId": "lead-session",
+        }))
+        with patch.dict(os.environ, {"MORU_SESSION_ID": "lead-session"}):
+            direct = json.loads(run_mailbox("codex", "codex-s1", "Clone locally and commit. I'll push."))
+            ctx = direct["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("do not ask again", ctx)
+            self.assertIn("start --for <ID>", ctx)
+            self.assertNotIn("# Project Lead Playbook", ctx)
+            self.assertEqual("", run_mailbox("codex", "codex-s1", "continue"))
 
         self.assertEqual("", run_mailbox("codex", "codex-s2", "normal prompt"))
         self.assertEqual("", run_mailbox("claude", "claude-s3", "[moru:lead keyflow] leadreq-x3"))

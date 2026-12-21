@@ -67,14 +67,23 @@ land and close it (section 4). Requests without that line (questions,
 follow-ups, member-repo work, new or unplaced projects) are yours to answer or
 hand out as below.
 
-When the user asks for work directly in this session instead of through HQ,
-record it first and use the printed id as `<REQUEST_ID>` below; never borrow
-another request's id. Its result is not relayed to the CEO Room, so report it
-in this session:
+When the user directly requests an authorized change in this leader session,
+delegate it through the Moru lead helper without asking again just to delegate.
+Reuse the same request and run for follow-ups. For new work, record the
+request once and use its printed id as `<REQUEST_ID>`. Never borrow another
+request's id. Report the result here because the CEO Room receives no copy.
+An automated result or reminder is never a new user request.
 
 ```text
 $CLI intake --request-file -
 ```
+
+Keep the brief to the approved target, task, progress and limits. For local-only
+work use `start --no-madang-ticket`. For an explicitly authorized local commit
+include `--requested-effect git_write --approved-effect git_write`. A clone
+request alone does not authorize a commit. Preserve any limits on delegation.
+Ask only for missing authority, including any push, deployment, login change
+or additional paid usage outside the approved scope.
 
 ## 2. Delegate Work
 

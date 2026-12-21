@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
@@ -246,14 +247,19 @@ def already_delivered(root: Path, session_id: str, digest: str) -> bool:
     )
 
 
-def record_delivery(root: Path, session_id: str, digest: str) -> None:
-    """Record that this session now holds this project-lead guidance. Never raises."""
+def record_delivery(root: Path, session_id: str, digest: str, *, direct_digest: str = "") -> None:
+    """Remember the playbook and the direct instruction separately in one session slot."""
 
     path = _state_path(root)
     if path is None or not session_id or not digest:
         return
-    deliveries = [entry for entry in _read_deliveries(root) if entry.get("session_id") != session_id]
-    deliveries.append({"session_id": session_id, "digest": digest})
+    deliveries = _read_deliveries(root)
+    previous = next((item for item in deliveries if item.get("session_id") == session_id), {})
+    entry = {"session_id": session_id, "digest": digest}
+    if note := direct_digest or previous.get("direct_digest"):
+        entry["direct_digest"] = note
+    deliveries = [item for item in deliveries if item.get("session_id") != session_id]
+    deliveries.append(entry)
     payload = {
         "schema_version": SCHEMA_VERSION,
         "deliveries": deliveries[-MAX_REMEMBERED_SESSIONS:],
@@ -277,13 +283,41 @@ def _lead_service_id(project_root: Path) -> str:
 
 
 def _direct_instruction_note(project_root: Path, moru_root: Path) -> str:
-    cli = f"python3 {moru_root / 'scripts' / 'agent_sub_run.py'} --project {project_root}"
+    cli = shlex.join(["python3", str(moru_root / "scripts" / "agent_sub_run.py"), "--project", str(project_root)])
     return (
-        "Direct instruction to this leader: do not ask again for approval to delegate, and do not open a writing "
-        f"`moru-hook start` here. For work to be done, record it with `{cli} intake --request-file -`, then hand it "
-        f"out at once with `{cli} start --for <ID> --runtime <claude|codex|agy> --brief-file -`. Answer questions "
-        "directly."
+        "Direct instruction to this leader. Answer questions directly. For authorized changes, delegate via Moru "
+        "and do not ask again just to delegate. Do not open a writing run here. Reuse the related request and "
+        "run (`followup --run <ID> --brief-file -`). For new work use "
+        f"`{cli} intake --request-file -` then `{cli} start --for <ID> --runtime <claude|codex|agy|grok> --brief-file -`. "
+        "For a local-only start add `--no-madang-ticket`. Only for explicitly approved local Git writes add "
+        "`--requested-effect git_write --approved-effect git_write`. Preserve target and delegation limits. "
+        "Push, deployment, login changes and extra paid use require separate authorization."
     )
+
+
+def _leader_prompt_guidance(
+    project: Path, session_id: str, prompt: str, moru_root: Path, skill_path: Path | None,
+) -> str:
+    """HQ notifications can deliver the playbook, but cannot consume a user's first direct hint."""
+
+    if not session_id or not prompt.strip():
+        return ""
+    leader = leader_project(os.environ, project)
+    if leader is None or _resolve_safe(leader) != _resolve_safe(project):
+        return ""
+    previous = next((item for item in _read_deliveries(project) if item.get("session_id") == session_id), {})
+    digest = previous.get("digest")
+    notice = prompt.lstrip().startswith(("[moru:", "HQ: 요청 leadreq-"))
+    note = "" if notice else _direct_instruction_note(project, moru_root)
+    direct_digest = hashlib.sha256(note.encode()).hexdigest() if note else ""
+    if digest and (notice or previous.get("direct_digest") == direct_digest):
+        return ""
+    guidance = ""
+    if not digest:
+        guidance = render_guidance(project, _lead_service_id(project), moru_root=moru_root, skill_path=skill_path)
+        digest = hashlib.sha256(guidance.encode()).hexdigest()
+    record_delivery(project, session_id, digest, direct_digest=direct_digest)
+    return "\n\n".join(part for part in (guidance, note) if part)
 
 
 def deliver_lead_guidance(
@@ -301,23 +335,12 @@ def deliver_lead_guidance(
 
     kw = parse_keyword(prompt)
     if kw is None:
-        if not session_id or not str(prompt or "").strip():
-            return ""
-        leader = leader_project(os.environ, project_root)
-        if leader is None or _resolve_safe(leader) != _resolve_safe(project_root):
-            return ""
-        if any(entry.get("session_id") == session_id for entry in _read_deliveries(project_root)):
-            return ""
-        service_id = _lead_service_id(project_root)
-    else:
-        service_id = kw.service_id
-    guidance = render_guidance(project_root, service_id, moru_root=moru_root, skill_path=skill_path)
+        return _leader_prompt_guidance(project_root, session_id, str(prompt or ""), moru_root or MORU_ROOT, skill_path)
+    guidance = render_guidance(project_root, kw.service_id, moru_root=moru_root, skill_path=skill_path)
     digest = hashlib.sha256(guidance.encode("utf-8")).hexdigest()
     if session_id and already_delivered(project_root, session_id, digest):
         return ""
     record_delivery(project_root, session_id, digest)
-    if kw is None:
-        return f"{guidance}\n\n{_direct_instruction_note(project_root, moru_root or MORU_ROOT)}"
     cmd = inbox_command(project_root, moru_root=moru_root)
     extra = f" (+{kw.extra_count} more)" if kw.extra_count > 0 else ""
     return (f"{guidance}\n\nOpen request: {kw.leadreq_id}{extra} — read it with `{cmd} show --id {kw.leadreq_id}`; "
