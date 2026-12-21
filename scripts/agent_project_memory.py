@@ -644,6 +644,27 @@ def _previously(record: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> dic
     return {"previously": body}
 
 
+def _history_member(packet, record_id):
+    """Accept a checked older member only on a full, connected newest-first window."""
+    from support.native_memory import _history_rows
+    if type(packet) is not dict or set(packet) not in ({"items"}, {"items", "member"}):
+        return False
+    rows = packet["items"]
+    if not _history_rows(rows, _HISTORY_FIELDS) or len(rows) > MAX_HISTORY_ITEMS:
+        return False
+    ids = {row["id"] for row in rows}
+    if "member" not in packet:
+        return record_id in ids
+    member = packet["member"]
+    prior = rows[-1].get("replaces")
+    return (type(member) is dict and set(member) == {"id", "offset"} and member["id"] == record_id
+            and type(member["offset"]) is int and member["offset"] >= MAX_HISTORY_ITEMS
+            and len(ids) == MAX_HISTORY_ITEMS and record_id not in ids and all(map(ID_RE.fullmatch, ids))
+            and type(prior) is str and ID_RE.fullmatch(prior) and prior not in ids
+            and (member["offset"] == MAX_HISTORY_ITEMS) == (prior == record_id)
+            and all(row.get("replaces") == older["id"] for row, older in zip(rows, rows[1:])))
+
+
 def _history(project: Path, record_id: str, *, store_attempted: bool = False) -> list[dict[str, Any]]:
     """The replacement chain through `record_id`, newest first; read-only.
 
@@ -658,15 +679,11 @@ def _history(project: Path, record_id: str, *, store_attempted: bool = False) ->
     if (not store_attempted and projected and type(record_id) is str
             and _context_bound(scan_records, _STORE_SCAN_BINDING)
             and all(_context_bound(globals().get(name), mark) for name, mark in _HISTORY_READ_BINDINGS.items())):
-        from support.native_memory import store_items
+        from support.native_memory import store_profile
         path = _record_path(project, record_id)
-        rows = store_items("history", path.parent, record_id=record_id, fields=_HISTORY_FIELDS, require_record=True)
-        # A capped or disconnected chain may not include the named member.
-        # Keep explicit validation for such replies and unsupported scans.
-        if (rows and len(rows) <= MAX_HISTORY_ITEMS
-                and any(row.get("id") == record_id for row in rows)
-                and all(row.keys() <= set(_HISTORY_FIELDS) for row in rows)):
-            return rows
+        packet = store_profile("history", path.parent, record_id=record_id, fields=_HISTORY_FIELDS, require_record=True)
+        if _history_member(packet, record_id):
+            return packet["items"]
     _existing(project, record_id)
     records = scan_records(project)[0]
     selected = (NativeMemoryHistory.select(record_id, records, fields=_HISTORY_FIELDS) if projected

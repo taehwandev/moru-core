@@ -327,6 +327,45 @@ fn missing_predecessor_stops_backward_walk_cleanly() {
 }
 
 #[test]
+fn checked_store_attests_only_an_older_member_on_a_reciprocal_chain() {
+    let records = (0..30)
+        .map(|i| {
+            json!({"id":format!("{i:016x}"),
+            "replaces":(i>0).then(||format!("{:016x}",i-1))})
+        })
+        .collect();
+    let mut input = request("0000000000000000", records);
+    input["fields"] = json!(["id", "replaces"]);
+    let original = MemoryHistory::store_items(input.clone()).unwrap();
+    assert_eq!(original["items"].as_array().unwrap().len(), 20);
+    assert!(original.get("member").is_none());
+    input["require_record"] = json!(true);
+    for start in [0, 9, 10] {
+        input["record_id"] = json!(format!("{start:016x}"));
+        let packet = MemoryHistory::store_items(input.clone()).unwrap();
+        assert_eq!(packet["items"], original["items"]);
+        if start == 10 {
+            assert!(packet.get("member").is_none());
+        } else {
+            assert_eq!(
+                packet["member"],
+                json!({"id":input["record_id"], "offset":29-start})
+            );
+        }
+    }
+    input["record_id"] = json!("0000000000000000");
+    input["records"][0]["replaced_by"] = json!("0000000000000002");
+    let disconnected = MemoryHistory::store_items(input.clone()).unwrap();
+    assert!(disconnected.get("member").is_none());
+    input["records"][0]["replaced_by"] = json!("0000000000000001");
+    input["records"][29]["replaced_by"] = input["record_id"].clone();
+    let cycle = MemoryHistory::store_items(input.clone()).unwrap();
+    assert!(cycle.get("member").is_none());
+    input["require_record"] = json!(false);
+    assert!(MemoryHistory::store_items(input).is_none());
+}
+
+#[test]
 fn backward_walk_caps_at_twenty_indices_after_longer_forward_walk() {
     let mut records = Vec::new();
     for i in 0..25 {
