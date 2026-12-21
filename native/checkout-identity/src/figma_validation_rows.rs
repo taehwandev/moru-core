@@ -95,7 +95,8 @@ fn shaped_layout(batch: &Value, remaining: &mut usize) -> Option<Vec<Value>> {
     if batch.as_object()?.len() != 3 {
         return None;
     }
-    let ids = batch["ids"].as_array()?;
+    let mixed = batch.get("idCells").is_some();
+    let ids = batch[if mixed { "idCells" } else { "ids" }].as_array()?;
     let order = batch["order"].as_array()?;
     let shapes = batch["shapes"].as_array()?;
     *remaining = remaining.checked_sub(ids.len() + order.len() + shapes.len())?;
@@ -115,17 +116,44 @@ fn shaped_layout(batch: &Value, remaining: &mut usize) -> Option<Vec<Value>> {
     }
     let mut bytes = 1024usize * 1024;
     let mut nodes = Vec::with_capacity(ids.len());
+    let mut next = 0;
     for (id, slot) in ids.iter().zip(order) {
-        let (Value::String(_), Value::Number(Number::Integer(index))) = (id, slot) else {
+        let Value::Number(Number::Integer(index)) = slot else {
             return None;
         };
         let index = index.parse::<usize>().ok()?;
+        if mixed {
+            if index > next {
+                return None;
+            }
+            next += usize::from(index == next);
+        }
         bytes = bytes.checked_sub(*widths.get(index)?)?;
-        let mut node = shapes[index].as_object()?.clone();
-        node.insert("id".into(), id.clone());
-        nodes.push(Value::Object(node));
+        nodes.push(restore_shape(&shapes[index], id, mixed, remaining)?);
     }
-    Some(nodes)
+    (!mixed || next == shapes.len()).then_some(nodes)
+}
+
+fn restore_shape(shape: &Value, cell: &Value, mixed: bool, remaining: &mut usize) -> Option<Value> {
+    // Null marks a non-object. An empty cell means an object without an ID,
+    // while a one-element cell retains a literal non-string ID, including null.
+    let mut node = shape.as_object()?.clone();
+    let id = match cell {
+        Value::String(_) => cell,
+        Value::Null if mixed && node.is_empty() => return Some(Value::Null),
+        Value::Array(values) if mixed && values.is_empty() => return Some(Value::Object(node)),
+        Value::Array(values) if mixed => {
+            let [id] = values.as_slice() else { return None };
+            if matches!(id, Value::String(_)) {
+                return None;
+            }
+            *remaining = remaining.checked_sub(1)?;
+            id
+        }
+        _ => return None,
+    };
+    node.insert("id".into(), id.clone());
+    Some(Value::Object(node))
 }
 
 fn layout_node(
@@ -404,6 +432,48 @@ mod tests {
         ] {
             assert!(restore(&bad.to_string()).is_none());
         }
+    }
+
+    #[test]
+    fn mixed_templates_preserve_invalid_rows_and_distinguish_missing_from_null() {
+        let shape = json!({"type":"TEXT","effectiveVisible":true});
+        let rest = json!({"schemaVersion":4,"implementationInventory":{
+            "renderedNodeIds":["None","False","a"],"excludedNodes":[]}});
+        let batch = json!({"idCells":["a",null,[],[null],[false]],
+                           "order":[0,1,0,0,0],"shapes":[shape,{}]});
+        let mut original = rest.clone();
+        original["layoutNodes"] = json!([shape, null, shape, shape, shape]);
+        original["layoutNodes"][0]["id"] = json!("a");
+        original["layoutNodes"][3]["id"] = json!(null);
+        original["layoutNodes"][4]["id"] = json!(false);
+        let expected = PythonJson::parse(&original.to_string()).unwrap();
+        let actual = restore(&json!([rest, batch]).to_string()).unwrap();
+        let nodes = actual["layoutNodes"].as_array().unwrap();
+        assert!(nodes[2].get("id").is_none());
+        assert!(matches!(nodes[3].get("id"), Some(Value::Null)));
+        assert_eq!(
+            FigmaValidation::validate(&actual).unwrap(),
+            FigmaValidation::validate(&expected).unwrap()
+        );
+        assert_eq!(
+            FigmaProcess::validation_report(&actual).unwrap(),
+            FigmaProcess::validation_report(&expected).unwrap()
+        );
+        for cell in [json!(null), json!(["a"]), json!([false, 1]), json!(false)] {
+            let mut bad = batch.clone();
+            bad["idCells"][2] = cell;
+            assert!(restore(&json!([rest, bad]).to_string()).is_none());
+        }
+        for order in [
+            json!([1, 0, 0, 0, 0]),
+            json!([0, 0, 0, 0, 0]),
+            json!([0, 1, 0, 2, 0]),
+        ] {
+            let mut bad = batch.clone();
+            bad["order"] = order;
+            assert!(restore(&json!([rest, bad]).to_string()).is_none());
+        }
+        assert!(restore(&json!([rest,batch,{"effects":31987}]).to_string()).is_none());
     }
 
     #[test]

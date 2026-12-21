@@ -23,6 +23,59 @@ def summary():
 
 
 class ValidationRows(unittest.TestCase):
+    def test_mixed_templates_preserve_positions_missing_null_and_typed_ids(self):
+        nodes = [dict(id=str(i), type="FRAME", visible=True, effectiveVisible=True,
+                      opacity=1, rotation=0, strokeWeight=1) for i in range(4600)]
+        del nodes[1]["id"]
+        nodes[2] = False
+        for i, value in enumerate((None, False, 0, [], {}, ["한", 1]), start=3):
+            nodes[i]["id"] = value
+        nodes[-1].update(visible=1, strokeWeight=-1)
+        data = {"schemaVersion": 4, "layoutNodes": nodes, "textRuns": [{}] * 500,
+                "implementationInventory": {"renderedNodeIds": ["None", "False"], "excludedNodes": []}}
+        errors = schema._validate_summary_reference(data)
+        self.assertIn("layoutNodes[1].id missing", errors)
+        self.assertIn("layoutNodes[2] is not an object", errors)
+        self.assertIn("layoutNodes[4599].strokeWeight invalid: -1", errors)
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+            coverage = coverage_report(data)
+            report = cli.format_report(errors, coverage)
+        self.assertEqual(coverage["layoutNodes"]["total"], 4599)
+
+        def reply(command, **kwargs):
+            rest, batch = json.loads(json.loads(kwargs["input"])["layout_text"])
+            cells = batch["idCells"]
+            self.assertEqual(cells[:9], ["0", [], None, [None], [False], [0], [[]], [{}], [["한", 1]]])
+            self.assertEqual(batch["order"][:4], [0, 0, 1, 0])
+            rebuilt = []
+            for cell, slot in zip(cells, batch["order"]):
+                shape = batch["shapes"][slot]
+                if cell is None or cell == []:
+                    rebuilt.append(None if cell is None else shape)
+                else:
+                    rebuilt.append(dict(shape, id=cell if isinstance(cell, str) else cell[0]))
+            rest["layoutNodes"] = rebuilt
+            self.assertEqual(schema._validate_summary_reference(rest), errors)
+            with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": "python"}):
+                self.assertEqual(coverage_report(rest), coverage)
+            result = ({"problems": errors} if command[-1] == "figma-summary-schema"
+                      else {"report": report, "code": 1})
+            body = json.dumps({"schema_version": 1, "result": result}).encode()
+            return subprocess.CompletedProcess(command, 0, body, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+             patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            self.assertEqual(schema.validate_summary(data), errors)
+            self.assertEqual(cli._native_loaded_report(data), (report, 1))
+            run.side_effect = None
+            run.return_value = subprocess.CompletedProcess([], 125, b"", b"")
+            self.assertEqual(schema.validate_summary(data), errors)
+            self.assertEqual(run.call_count, 3)
+        self.assertNotIn("id", nodes[1])
+        self.assertIs(nodes[2], False)
+        nodes[1]["id"] = float("inf")
+        self.assertIsNone(_validation_payload(data))
+
     def test_shared_layout_joins_compact_inventories_before_both_reports(self):
         ids = [str(i) for i in range(4800)]
         nodes = [dict(id=key, type="FRAME", visible=True, opacity=1, effectiveVisible=True,

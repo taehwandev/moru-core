@@ -132,9 +132,23 @@ def _layout_shapes(summary, nodes, fields):
     if 2 * len(nodes) >= 32000:
         return None
     ids, definitions = [], []
+    mixed = False
+    wrapped = 0
     for node in nodes:
-        if type(node) is not dict or type(node.get("id")) is not str:
-            return None
+        if type(node) is not dict:
+            if isinstance(node, dict):
+                return None
+            mixed = True
+            ids.append(None)
+            definitions.append({})
+            continue
+        if type(node.get("id")) is str:
+            ids.append(node["id"])
+        else:
+            # A missing ID and a literal null produce different inventory IDs.
+            mixed = True
+            wrapped += "id" in node
+            ids.append([node["id"]] if "id" in node else [])
         shape = {key: node[key] for key in fields[1:] if key in node}
         # Bounds diagnostics observe the four coordinate types, never magnitudes.
         # Coverage only counts non-null values for the three trailing fields.
@@ -153,16 +167,16 @@ def _layout_shapes(summary, nodes, fields):
             if shape.get(key) is not None:
                 shape[key] = True
         definitions.append(shape)
-        ids.append(node["id"])
     shared = _intern_templates(definitions, charge_repeats=True)
     if shared is None:
         return None
     shapes, order = shared
     rest = _validation_rest(summary)
-    batch = {"shapes": shapes, "ids": ids, "order": order}
+    # The distinct field makes older readers decline the entire mixed batch.
+    batch = {"shapes": shapes, "idCells" if mixed else "ids": ids, "order": order}
     text = _summary_text([rest, batch])
     if text is None:
-        remaining = 32000 - len(ids) - len(order) - len(shapes)
+        remaining = 32000 - len(ids) - len(order) - len(shapes) - wrapped
         if remaining >= 0:
             text = _validation_sections(rest, batch, remaining)
     return {"layout_text": text} if text is not None else None
