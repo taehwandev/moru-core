@@ -1,8 +1,9 @@
 //! owner: unified diff rendering over admitted normalized snapshot lines.
-//! allowed imports: bounded JSON and in-memory collections.
+//! allowed imports: bounded line matching, JSON and in-memory collections.
 //! forbidden imports: filesystem, Git, path admission, providers and authority.
 //! callers/tests: ReviewPacket and exact Python/native packet parity fixtures.
 //! verification: replacement, insertion, deletion, hunk separation and fallback.
+use crate::completion_process::CompletionProcess;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -13,7 +14,13 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
     let new = lines(&request["new"])?;
     let before = request["before"].as_str()?;
     let after = request["after"].as_str()?;
-    let changes = changes(&old, &new)?;
+    let spans = &request["definition_spans"];
+    let (blocks, definitions) = match ordered_blocks(&old, &new) {
+        Some(ordered) => (ordered, None),
+        None => CompletionProcess::review_line_blocks(&old, &new, spans.is_array())?,
+    };
+    let gaps = |blocks| block_gaps(blocks, old.len(), new.len());
+    let changes = gaps(blocks);
     if changes.is_empty() {
         return Some(json!({"lines": []}));
     }
@@ -26,8 +33,9 @@ pub(crate) fn render(request: &Value) -> Option<Value> {
         }
     }
     let mut reply = json!({"lines": output});
+    let definition_changes = definitions.map(gaps);
     if let Some((definitions, unindexed)) =
-        select_definitions(&request["definition_spans"], &changes)
+        select_definitions(spans, definition_changes.as_deref().unwrap_or(&changes))
     {
         reply["definitions"] = json!(definitions);
         reply["unindexed"] = json!(unindexed);
@@ -95,21 +103,31 @@ struct Change {
 
 // With unique, order-preserving common lines, SequenceMatcher must retain every
 // common line. Any selected matching block leaves all others on either side.
-fn changes(old: &[&str], new: &[&str]) -> Option<Vec<Change>> {
+fn ordered_blocks(old: &[&str], new: &[&str]) -> Option<Vec<(usize, usize, usize)>> {
     let indices: HashMap<_, _> = new.iter().copied().zip(0..).collect();
     if indices.len() != new.len() || old.iter().collect::<HashSet<_>>().len() != old.len() {
         return None;
     }
-    let matches = old
+    let matches: Vec<_> = old
         .iter()
         .enumerate()
-        .filter_map(|(i, line)| indices.get(*line).map(|&j| (i, j)));
-    let mut changes = Vec::new();
+        .filter_map(|(i, line)| indices.get(*line).map(|&j| (i, j, 1)))
+        .collect();
+    matches
+        .windows(2)
+        .all(|pair| pair[0].1 < pair[1].1)
+        .then_some(matches)
+}
+
+fn block_gaps(
+    mut blocks: Vec<(usize, usize, usize)>,
+    old_len: usize,
+    new_len: usize,
+) -> Vec<Change> {
+    blocks.push((old_len, new_len, 0));
     let (mut old_start, mut new_start) = (0, 0);
-    for (old_end, new_end) in matches.chain(std::iter::once((old.len(), new.len()))) {
-        if new_end < new_start {
-            return None;
-        }
+    let mut changes = Vec::new();
+    for (old_end, new_end, size) in blocks {
         if old_start != old_end || new_start != new_end {
             changes.push(Change {
                 old_start,
@@ -118,10 +136,10 @@ fn changes(old: &[&str], new: &[&str]) -> Option<Vec<Change>> {
                 new_end,
             });
         }
-        old_start = old_end + 1;
-        new_start = new_end + 1;
+        old_start = old_end + size;
+        new_start = new_end + size;
     }
-    Some(changes)
+    changes
 }
 
 fn range(start: usize, end: usize) -> String {
@@ -169,6 +187,68 @@ fn render_hunk(output: &mut Vec<String>, old: &[&str], new: &[&str], changes: &[
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn reordered_ties_keep_earliest_old_then_earliest_new_block() {
+        let reply = render(&json!({
+            "old": ["a", "b", "a", "x", "x", "y"],
+            "new": ["b", "a", "b", "x", "x", "z"],
+            "before": "a", "after": "b",
+            "definition_spans": [[1, 1], [3, 4], [6, 6]],
+        }))
+        .unwrap();
+        assert_eq!(
+            reply["lines"],
+            json!([
+                "--- a",
+                "+++ b",
+                "@@ -1,6 +1,6 @@",
+                "+b",
+                " a",
+                " b",
+                "-a",
+                " x",
+                " x",
+                "-y",
+                "+z"
+            ])
+        );
+        assert_eq!(reply["definitions"], json!([0, 1, 2]));
+        assert_eq!(reply["unindexed"], false);
+    }
+
+    #[test]
+    fn popular_lines_extend_both_sides_of_an_anchor_and_an_empty_prefix_match() {
+        let mut old = vec![""; 205];
+        old[100] = "anchor";
+        let mut new = old.clone();
+        new[2] = "first";
+        new[203] = "last";
+        let reply = render(&json!({"old": old, "new": new, "before": "a", "after": "b"})).unwrap();
+        assert_eq!(
+            reply["lines"],
+            json!([
+                "--- a",
+                "+++ b",
+                "@@ -1,6 +1,6 @@",
+                " ",
+                " ",
+                "-",
+                "+first",
+                " ",
+                " ",
+                " ",
+                "@@ -201,5 +201,5 @@",
+                " ",
+                " ",
+                " ",
+                "-",
+                "-",
+                "+last",
+                "+"
+            ])
+        );
+    }
 
     #[test]
     fn deletion_checks_both_adjacent_lines_and_deduplicates_nested_spans() {

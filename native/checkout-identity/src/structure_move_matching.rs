@@ -1,12 +1,46 @@
-//! owner: ordered line similarity for unstaged source moves and copies.
+//! owner: bounded line matching for structural review and packet diffs.
 //! allowed imports: JSON and standard-library collections.
 //! forbidden imports: filesystem, Git execution, writes and approval.
-//! callers/tests: structural review through the private completion probe.
+//! callers/tests: structural review and review_packet_diff parity fixtures.
 //! verification: Python SequenceMatcher parity for candidates and line counts.
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub(super) struct StructureMoveMatching;
+
+type Blocks = Vec<(usize, usize, usize)>;
+
+impl super::CompletionProcess {
+    // The display diff uses SequenceMatcher's autojunk heuristic. Changed
+    // definitions use the full index and need another pass only when it differs.
+    pub(crate) fn review_line_blocks(
+        old: &[&str],
+        new: &[&str],
+        need_definitions: bool,
+    ) -> Option<(Blocks, Option<Blocks>)> {
+        let mut budget = StructureMoveMatching::WORK_BUDGET;
+        let mut positions = StructureMoveMatching::positions(new);
+        let threshold = new.len() / 100 + 1;
+        let filtered = new.len() >= 200 && positions.values().any(|rows| rows.len() > threshold);
+        let mut collect = |index: &HashMap<&str, Vec<usize>>| {
+            let mut blocks = Vec::new();
+            StructureMoveMatching::matching_blocks(old, new, index, &mut budget, |i, j, len| {
+                blocks.push((i, j, len));
+            })?;
+            blocks.sort_unstable();
+            Some(blocks)
+        };
+        let definitions = if filtered && need_definitions {
+            Some(collect(&positions)?)
+        } else {
+            None
+        };
+        if filtered {
+            positions.retain(|_, rows| rows.len() <= threshold);
+        }
+        Some((collect(&positions)?, definitions))
+    }
+}
 
 impl StructureMoveMatching {
     pub(super) const WORK_BUDGET: usize = 4_000_000;
@@ -78,7 +112,7 @@ impl StructureMoveMatching {
         let mut pending = vec![(0, previous.len(), 0, current.len())];
         let mut prior_row = HashMap::new();
         let mut row = HashMap::new();
-        // Split around each longest block as SequenceMatcher does with no junk/popular lines.
+        // Split around each longest block, resolving ties in source order.
         while let Some((left, left_end, right, right_end)) = pending.pop() {
             *budget = budget.checked_sub(left_end - left)?;
             let (mut best_left, mut best_right, mut best_size) = (left, right, 0);
@@ -100,6 +134,22 @@ impl StructureMoveMatching {
                     }
                 }
                 std::mem::swap(&mut row, &mut prior_row);
+            }
+            // Popular lines cannot seed a match but can extend either edge.
+            // With no seed the forward loop still consumes a common prefix.
+            while best_left > left
+                && best_right > right
+                && previous[best_left - 1] == current[best_right - 1]
+            {
+                best_left -= 1;
+                best_right -= 1;
+                best_size += 1;
+            }
+            while best_left + best_size < left_end
+                && best_right + best_size < right_end
+                && previous[best_left + best_size] == current[best_right + best_size]
+            {
+                best_size += 1;
             }
             if best_size == 0 {
                 continue;
