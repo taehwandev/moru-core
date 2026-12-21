@@ -652,6 +652,17 @@ def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> bytes:
     return done.stdout
 
 
+def _checkout_target(project: Path, record: dict[str, Any]) -> Path:
+    target = Path(str(record.get("targetRepo") or project)).resolve()
+    # A leader's shell admission covers its own primary only. The dispatcher
+    # also retires member checkouts outside interactive leader sessions.
+    if target != project.resolve() and os.environ.get("MORU_SESSION_ID"):
+        from moru_project_leader import leader_project
+        if leader_project(os.environ, project) == project:
+            raise ValueError("checkout is outside the leader project")
+    return target
+
+
 def _hq_checkout_matches(root: Path, work: Path, branch: str, record: dict[str, Any]) -> bool:
     """Bind Control branch names to the registered request checkout."""
     request = work.name.removeprefix("hq-")
@@ -798,7 +809,7 @@ def land_run(project: Path, run_id: str, *, remove: bool = True) -> dict[str, An
     if status.get("state") != "done":
         raise ValueError(f"run {run_id} is {status.get('state')}, not done; land it once it finished")
     _, record = _checkout_receipt(project, run_id)
-    target_root = Path(str((record or {}).get("targetRepo") or project)).resolve()
+    target_root = _checkout_target(project, record or {})
     worktrees = (target_root / ".moru" / "worktrees").resolve()
     work_dir = Path(str((record or {}).get("workDir") or "")).resolve() if record and record.get("workDir") else None
     branch = str((record or {}).get("branch") or "")
@@ -1004,7 +1015,7 @@ def retire_finished_checkout(project: Path, run_id: str, *, inspect_only: bool =
         chain = set(ordered_chain)
         if not record or not record.get("workDir"):
             return kept("no worktree")
-        target_root = Path(str(record.get("targetRepo") or project)).resolve()
+        target_root = _checkout_target(project, record)
         work_dir = Path(str(record["workDir"])).resolve()
         branch = str(record.get("branch") or "")
         if work_dir.parent != (target_root / ".moru" / "worktrees").resolve() or not branch:
@@ -1562,10 +1573,10 @@ def _build_parser() -> argparse.ArgumentParser:
     unstick = sub.add_parser("unstick", help="recover one system-stalled HQ sub request")
     unstick.add_argument("--req-id", required=True)
     land = sub.add_parser("land", help="bring a finished worktree sub run's changes into the project, uncommitted")
-    land.add_argument("--run-id", required=True)
+    land.add_argument("--run-id", "--run", required=True)
     land.add_argument("--keep-worktree", action="store_true", help="keep the sub run's worktree and branch")
     retire = sub.add_parser("retire", help="remove a finished sub run's worktree and branch when nothing is lost")
-    retire.add_argument("--run-id", required=True)
+    retire.add_argument("--run-id", "--run", required=True)
     retire.add_argument("--replacement-commit", help="full published SHA for an explicitly identified legacy replacement")
     hand = sub.add_parser("hand", help="send a part of a request to another open session; it reports back")
     hand.add_argument("--for", dest="inbox_id", required=True)

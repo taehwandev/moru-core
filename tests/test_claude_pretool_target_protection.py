@@ -101,8 +101,8 @@ class TargetProtectionTests(unittest.TestCase):
 
                 for command in (
                     f"{prefix} inbox-done --id leadreq-test --direct answer",
-                    f"{prefix} land --run-id hqrun-test",
-                    f"{prefix} retire --run-id hqrun-test",
+                    f"{prefix} land --run-id hqrun-test --force",
+                    f"{prefix} retire --run-id hqrun-test --replacement-commit abc",
                     f"{prefix} inbox --project={shlex.quote(str(other))}",
                     f"{prefix} inbox --pro={shlex.quote(str(other))}",
                     f"{prefix} inbox-done --id leadreq-test --summary='--record-only'",
@@ -130,7 +130,7 @@ class TargetProtectionTests(unittest.TestCase):
                                   side_effect=lambda root, _: evidence if root == ticket.resolve() else None):
                     for command in reads:
                         self.assertEqual("allow", verdict(command))
-                    for command in receipts:
+                    for command in (*receipts, f"{prefix} land --run hqrun-test", f"{prefix} retire --run hqrun-test"):
                         self.assertEqual("deny", verdict(command))
 
     def test_a_leader_with_an_open_read_run_is_told_to_close_it(self) -> None:
@@ -203,6 +203,8 @@ class TargetProtectionTests(unittest.TestCase):
             f"{prefix} delegate --for leadreq-test --to web --brief-file - --runtime claude{heredoc}",
             f"{prefix} hand --for leadreq-test --session s1 --brief-file -{heredoc}",
             f"{prefix} stop --run hqrun-test",
+            *(f"{prefix} {action} {selector}" for action in ("land", "retire")
+              for selector in ("--run hqrun-test", "--run-id hqrun-test", "--run-id=hqrun-test")),
         )
         for command in allowed:
             with self.subTest(command=command):
@@ -216,6 +218,13 @@ class TargetProtectionTests(unittest.TestCase):
 
         followup = f"{prefix} followup --run hqrun-test --brief-file -"
         rejected = [moved(command, other) for command in (intake + heredoc, start + heredoc, followup + heredoc)]
+        for action in ("land", "retire"):
+            base = f"{prefix} {action} --run hqrun-test"
+            rejected.extend((moved(base, other), f"{prefix} {action}", f"{prefix} {action} --run ../other",
+                             f"{prefix} {action} --ru hqrun-test", f"echo x | {base}"))
+            rejected.extend(f"{base} {extra}" for extra in (
+                "--force", "--keep-worktree", "--replacement-commit abc", "--run-id other",
+                "--target /tmp", "&& touch x", "> output"))
         for base in (intake, start, followup):
             rejected += (
                 f"{base} <<EOF\n$(touch x)\nEOF",

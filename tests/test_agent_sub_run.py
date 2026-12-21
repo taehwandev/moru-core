@@ -445,6 +445,22 @@ class SubRunTests(unittest.TestCase):
              **({"reqId": "subreq-9"} if ticket_policy else {})}))
         return work
 
+    def test_leader_checkout_commands_reject_member_receipt_before_git(self):
+        work = self.finished_worktree_run()
+        (self.hq / "owner.json").write_text(json.dumps(
+            {"schema": 1, "kind": "leader", "state": "running", "sessionId": "fixture-leader"}))
+        path = self.hq / "sub-requests" / "subreq-9.processed.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), targetRepo=str(self.project.parent))))
+        with patch.dict(os.environ, MORU_SESSION_ID="fixture-leader"), patch.object(
+                sub, "_git", side_effect=AssertionError("foreign git operation")):
+            with self.assertRaisesRegex(ValueError, "outside the leader project"):
+                sub.land_run(self.project, "hqrun-9")
+            result = sub.retire_finished_checkout(self.project, "hqrun-9")
+            self.assertIn("verification failed", result["kept"])
+        self.assertTrue(work.is_dir())
+        for action in ("land", "retire"):
+            self.assertEqual("hqrun-9", sub._build_parser().parse_args([action, "--run", "hqrun-9"]).run_id)
+
     def test_land_matches_owner_branch_to_request_and_registered_checkout(self):
         work = self.finished_worktree_run()
         (self.project / ".git/info/exclude").write_text(".moru/\n")

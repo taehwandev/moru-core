@@ -111,6 +111,14 @@ def _effect(action: str, args: list[str]) -> str | None:
         flags = {"--poll-metrics"}
         if "--for" not in options:
             kind = HQ_MARK_READ
+    elif action in {"land", "retire"}:
+        # One literal selector only. The CLI checks the resolved checkout receipt.
+        if len(args) == 1 and "=" in args[0]:
+            args = args[0].split("=", 1)
+        if (len(args) == 2 and args[0] in {"--run", "--run-id"}
+                and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}", args[1])):
+            return HQ_LEAD_CONTROL
+        return None
     elif action == "inbox-done":
         # The legacy command can retire worktrees. Only an explicit
         # record-only invocation can be admitted as a receipt write.
