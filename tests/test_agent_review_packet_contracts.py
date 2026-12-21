@@ -298,6 +298,41 @@ class ContractTests(unittest.TestCase):
                 (None, 0, [('tools', 'api')]),
             ]])
 
+    def test_large_import_lists_keep_ordered_alias_slots_and_guarded_source_reads(self):
+        import agent_review_packet_contracts as contracts
+
+        modules = {'old.py': 'i5=0\ni6=1\n', 'new.py': 'def fetch(): pass\n'}
+        for path, source in modules.items():
+            self.write(path, source)
+        text = ('from old import ' + ','.join(f'i{i}' for i in range(38600)) +
+                '\nfrom .new import fetch as i5\nif flag: import private\n'
+                'def use(): return i5, i6, private\n')
+        self.assertLess(len(text.encode()), 256 * 1024)
+        args = self.root, 'app.py', text, ['use']
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = contracts.ReviewContracts.collect(*args, modules.__getitem__)
+        self.assertEqual([r['symbol'] for r in expected[0]], ['fetch', 'i6'])
+        plan = {'actions': [dict(kind='imported', path=path, symbol=symbol)
+                            for path, symbol in [('new.py', 'fetch'), ('old.py', 'i6')]], 'omissions': []}
+        for reply in (plan, None, {'actions': [False], 'omissions': []}):
+            reads = []
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', return_value=reply) as probe,
+                  patch.object(contracts, '_local_imports', wraps=contracts._local_imports) as fallback):
+                actual = contracts.ReviewContracts.collect(*args, lambda rel: reads.append(rel) or modules[rel])
+            self.assertEqual(actual, expected)
+            self.assertEqual(reads, ['new.py', 'old.py'])
+            probe.assert_called_once()
+            self.assertEqual(fallback.call_count, int(reply is not plan))
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), contracts._PROBE_BYTES)
+            self.assertNotIn('import_declarations', payload)
+            names = payload['local_bindings']['imports']
+            self.assertIn('private', names)
+            old, new = payload['import_slots']
+            self.assertEqual([names[i] for i in old[2]], [f'i{i}' for i in range(38600)])
+            self.assertEqual(new, ('new', 1, [('fetch', old[2][5])]))
+
     def test_unsupported_only_imports_do_not_start_a_probe(self):
         import agent_review_packet_contracts as contracts
 

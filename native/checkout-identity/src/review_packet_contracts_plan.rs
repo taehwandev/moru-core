@@ -320,10 +320,46 @@ impl ReviewPacketContractsPlan {
         Some(json!({"actions": actions, "omissions": omissions, "sensitive": sensitive}))
     }
 
+    fn import_name<'a>(
+        row: &'a Value,
+        slots: Option<&'a [Value]>,
+    ) -> Option<(&'a str, Option<&'a str>)> {
+        let (name, alias) = if let Some(names) = slots {
+            let lookup = |key: &Value| {
+                names
+                    .get(usize::try_from(key.as_u64()?).ok()?)?
+                    .as_str()
+                    .filter(|s| !s.is_empty() && !s.contains('.') && *s != "*")
+            };
+            if let Some(pair) = row.as_array() {
+                let [source, index] = pair.as_slice() else {
+                    return None;
+                };
+                (source.as_str()?, Some(lookup(index)?))
+            } else {
+                (lookup(row)?, None)
+            }
+        } else {
+            let [name, alias] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            let alias = match alias {
+                Value::Null => None,
+                value => Some(value.as_str().filter(|s| !s.is_empty())?),
+            };
+            (name.as_str()?, alias)
+        };
+        (!name.is_empty() && name != "*").then_some((name, alias))
+    }
+
     fn imports(payload: &Value) -> Option<Imports<'_>> {
         let mut bindings = HashMap::new();
-        let rows = match (payload.get("imports"), payload.get("import_declarations")) {
-            (Some(legacy), None) => {
+        let (rows, slots) = match (
+            payload.get("imports"),
+            payload.get("import_declarations"),
+            payload.get("import_slots"),
+        ) {
+            (Some(legacy), None, None) => {
                 for (name, row) in legacy.as_object()? {
                     let [module, imported, level] = row.as_array()?.as_slice() else {
                         return None;
@@ -333,7 +369,16 @@ impl ReviewPacketContractsPlan {
                 }
                 return Some(bindings);
             }
-            (None, Some(rows)) => rows.as_array()?,
+            (None, Some(rows), None) => (rows.as_array()?, None),
+            (None, None, Some(rows)) => (
+                rows.as_array()?,
+                Some(
+                    payload
+                        .pointer("/local_bindings/imports")?
+                        .as_array()?
+                        .as_slice(),
+                ),
+            ),
             _ => return None,
         };
         for declaration in rows {
@@ -346,15 +391,11 @@ impl ReviewPacketContractsPlan {
                 value => Some(value.as_str().filter(|s| !s.is_empty())?),
             };
             for pair in names.as_array()? {
-                let [name, alias] = pair.as_array()?.as_slice() else {
+                let (name, alias) = Self::import_name(pair, slots)?;
+                if alias.is_none() && module.is_none() && name.contains('.') {
                     return None;
-                };
-                let name = name.as_str().filter(|s| !s.is_empty() && *s != "*")?;
-                let binding = match alias {
-                    Value::Null if module.is_none() && name.contains('.') => return None,
-                    Value::Null => name,
-                    value => value.as_str().filter(|s| !s.is_empty())?,
-                };
+                }
+                let binding = alias.unwrap_or(name);
                 let (source, symbol) = module.map_or((name, ""), |source| (source, name));
                 // A later supported import replaces an earlier alias before
                 // scope shadowing, local collisions and the contract budget.
@@ -783,6 +824,36 @@ mod tests {
             let bad = json!({"import_declarations":[row]});
             assert!(ReviewPacketContractsPlan::imports(&bad).is_none());
         }
+    }
+
+    #[test]
+    fn import_slots_use_only_declared_bindings_and_preserve_overwrites() {
+        let request = json!({
+            "local_bindings":{"imports":["call","core","hidden","tools"]},
+            "import_slots":[[null,0,[0,3,["pkg.core",1]]],["new",2,[["fetch",0]]]]
+        });
+        let expected = json!({"imports":{
+            "call":["new","fetch",2],"core":["pkg.core","",0],"tools":["tools","",0]
+        }});
+        assert_eq!(
+            ReviewPacketContractsPlan::imports(&request).unwrap(),
+            ReviewPacketContractsPlan::imports(&expected).unwrap()
+        );
+        for bad in [
+            json!(4),
+            json!(-1),
+            json!(false),
+            json!(["x", null]),
+            json!(["*", 1]),
+            json!(["x", 4]),
+        ] {
+            let mut broken = request.clone();
+            broken["import_slots"][0][2][0] = bad;
+            assert!(ReviewPacketContractsPlan::imports(&broken).is_none());
+        }
+        let mut mixed = request;
+        mixed["import_declarations"] = json!([]);
+        assert!(ReviewPacketContractsPlan::imports(&mixed).is_none());
     }
 
     #[test]

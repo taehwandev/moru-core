@@ -247,6 +247,19 @@ def _pair_request(size, request):
     return (cost, indexed) if cost < size else (size, request)
 
 
+def _import_request(request):
+    # The module binding set also includes conditional imports. Only these
+    # ordered declaration slots represent supported top-level imports.
+    slots = {name: i for i, name in enumerate(request['local_bindings']['imports'])}
+    indexed = dict(request)
+    indexed['import_slots'] = [
+        (module, level, [slots[name] if alias is None else (name, slots[alias])
+                         for name, alias in names])
+        for module, level, names in indexed.pop('import_declarations')
+    ]
+    return len(json.dumps(indexed)), indexed
+
+
 def _plan_batches(requests):
     # Match the transport's ASCII JSON encoding including wrapper and commas.
     wrapper = len(json.dumps({'batch': []}))
@@ -258,6 +271,8 @@ def _plan_batches(requests):
     batches, batch, used = [], [], wrapper
     for size, row in requests:
         size, row = _pair_request(size, row)
+        if size > _PROBE_BYTES and 'import_declarations' in row:
+            size, row = _import_request(row)
         if size > _PROBE_BYTES:
             return []
         if batch and used + 2 + size > _PROBE_BYTES:
