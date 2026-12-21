@@ -44,6 +44,20 @@ def _encode_link_deltas(packet):
             previous[column] = value
 
 
+def _schema_masks(schemas):
+    """Store membership for every key, without filtering by requested fields."""
+    keys, masks = {}, []
+    for names in schemas:
+        mask = 0
+        for name in names:
+            bit = keys.setdefault(name, len(keys))
+            if bit >= 64:  # A Rust u64 holds one schema. Keep wider tables intact.
+                return None
+            mask |= 1 << bit
+        masks.append(mask)
+    return {"keys":list(keys), "masks":masks}
+
+
 def _dense_history(packet, schemas, records, packed_link, symbol_count):
     # Shuffled chains can have large deltas in every column. Preserve the
     # input order and encode each schema only once, even for interleaved rows.
@@ -53,10 +67,19 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
     dense = {"unicode": packet["unicode"], "record_id": packet["record_id"], "width": width,
              "columns": ""}
     table = {first: slot for slot, first in enumerate(schemas.values())}
+    # Keep the schema table out of repeated header estimates as link widths change.
+    schema_bytes = 0
     if schemas:
         dense["fields"] = packet["fields"]
-        dense["schemas"] = [packet["records"][first][3] for first in table]
-    if sum(widths) * len(records) + len(json.dumps(dense)) > _MEMORY_PACKET_BYTES:
+        dense["schemas"] = []
+        entries = [packet["records"][first][3] for first in table]
+        schema_bytes = len(json.dumps(entries)) - 2
+        if sum(widths) * len(records) + len(json.dumps(dense)) + schema_bytes > _MEMORY_PACKET_BYTES:
+            compact = _schema_masks(entries)
+            if compact is not None and (size := len(json.dumps(compact)) - 2) < schema_bytes:
+                entries, schema_bytes = compact, size
+    budget = _MEMORY_PACKET_BYTES - schema_bytes
+    if sum(widths) * len(records) + len(json.dumps(dense)) > budget:
         # A missing link is symbol zero. Keep any nonempty target, even
         # when dangling, and let Rust decide which direction to follow.
         for index, key in enumerate(("replaces", "replaced_by"), 1):
@@ -65,13 +88,13 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
         if schemas:
             widths[3] = len(format(len(schemas) - 1, "x")) if len(schemas) > 1 else 0
         dense["width"] = widths
-        if sum(widths) * len(records) + len(json.dumps(dense)) > _MEMORY_PACKET_BYTES:
+        if sum(widths) * len(records) + len(json.dumps(dense)) > budget:
             # A single dangling forward link can require the entire column.
             # Keep every cell and use whole bytes instead of hex digits.
             widths = [(n + 1) // 2 for n in widths]
             dense.update(binary=True, width=widths)
             size = (4 * sum(widths) * len(records) + 2) // 3
-            if size + len(json.dumps(dense)) > _MEMORY_PACKET_BYTES:
+            if size + len(json.dumps(dense)) > budget:
                 # Round once per row. Three 17-bit links need seven bytes,
                 # leaving five spare bits for an interleaved schema index.
                 bits = max(1, (symbol_count - 1).bit_length())
@@ -81,8 +104,10 @@ def _dense_history(packet, schemas, records, packed_link, symbol_count):
                 stride = (sum(widths) + 7) // 8
                 dense.update(bits=True, width=widths)
                 size = (4 * stride * len(records) + 2) // 3
-                if stride > 8 or size + len(json.dumps(dense)) > _MEMORY_PACKET_BYTES:
+                if stride > 8 or size + len(json.dumps(dense)) > budget:
                     return None
+    if schemas:
+        dense["schemas"] = entries
     encode = "".join(f"{{{i}:0{n}x}}" for i, n in enumerate(widths) if n).format
     stream = []
     raw = bytearray()

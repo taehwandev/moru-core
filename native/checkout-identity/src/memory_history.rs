@@ -237,6 +237,36 @@ impl MemoryHistory {
         Some(cells)
     }
 
+    // Validate every mask, then materialize keys only for the bounded walk.
+    // The ordinary projection still determines field order and presence.
+    fn selected_schemas(keys: &Value, masks: &[Value], selected: &[usize]) -> Option<Vec<Value>> {
+        let names = Self::field_names(keys, Value::as_u64)?;
+        if !(1..=64).contains(&names.len()) {
+            return None;
+        }
+        let mut used = 0u64;
+        for mask in masks {
+            used |= mask.as_u64().filter(|&n| n != 0)?;
+        }
+        if used != u64::MAX >> (64 - names.len()) {
+            return None;
+        }
+        selected
+            .iter()
+            .map(|&slot| {
+                let mask = masks.get(slot)?.as_u64()?;
+                let keys = names
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(bit, &key)| {
+                        (mask & (1u64 << bit) != 0).then_some(Value::from(key))
+                    })
+                    .collect();
+                Some(Value::Array(keys))
+            })
+            .collect()
+    }
+
     fn dense(payload: &Value) -> Option<Value> {
         let fields = payload.get("fields");
         let text = payload.get("columns")?.as_str()?;
@@ -256,9 +286,13 @@ impl MemoryHistory {
         {
             return None;
         }
-        let schemas = match fields {
-            Some(_) => payload.get("schemas")?.as_array()?.as_slice(),
-            None => &[],
+        let (schemas, keys): (&[Value], _) = match (fields, payload.get("schemas")) {
+            (Some(_), Some(Value::Object(table))) if table.len() == 2 => {
+                (table.get("masks")?.as_array()?, Some(table.get("keys")?))
+            }
+            (Some(_), Some(table)) => (table.as_array()?, None),
+            (None, None) => (&[], None),
+            _ => return None,
         };
         let widths =
             Self::dense_widths(payload.get("width")?, fields.map(|_| schemas.len()), bits)?;
@@ -305,10 +339,18 @@ impl MemoryHistory {
         let indices = Self::walk(links, payload.get("record_id")?.as_u64()?, false)?.0;
         let mut result = json!({"indices":indices});
         if let Some(fields) = fields {
-            let selected = indices
+            let mut selected = indices
                 .iter()
                 .map(|&i| schema_at(cells(bytes.get(i * stride..(i + 1) * stride)?)?[3]))
                 .collect::<Option<Vec<_>>>()?;
+            let expanded;
+            let schemas = if let Some(names) = keys {
+                expanded = Self::selected_schemas(names, schemas, &selected)?;
+                selected = (0..expanded.len()).collect();
+                expanded.as_slice()
+            } else {
+                schemas
+            };
             result["fields"] = Self::positions(
                 schemas.len(),
                 &selected,

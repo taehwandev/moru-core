@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn dense_schema_masks_validate_hidden_rows_and_project_in_requested_order() {
+    // Rows 2 and 1 are connected, row 3 is outside the selected chain.
+    let mut packet = json!({"unicode":MemoryTerms::version(),"record_id":1,
+        "width":1,"columns":"210110003002",
+        "fields":[12,99,10,11],"schemas":{"keys":[10,11,12],"masks":[3,5,1]}});
+    let run = |p: &Value| MemoryHistory::evaluate(p);
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1],"fields":[[0,2],[2,3]]}))
+    );
+    for (path, bad) in [
+        ("/schemas/keys/2", json!(11)),
+        ("/schemas/keys/0", json!(false)),
+        ("/schemas/masks/2", json!(8)),
+        ("/schemas/masks/2", json!(0)),
+        ("/schemas/masks/2", json!(-1)),
+        ("/schemas/masks/1", json!(1)),
+        ("/fields/0", json!(99)),
+        ("/columns", json!("210110003003")),
+    ] {
+        let mut invalid = packet.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        assert!(run(&invalid).is_none(), "{path}");
+    }
+    packet["fields"] = json!([63, 62, 0]);
+    packet["schemas"] = json!({"keys":(0..64).collect::<Vec<_>>(),
+        "masks":[1, 1u64 << 63, u64::MAX]});
+    assert_eq!(
+        run(&packet),
+        Some(json!({"indices":[0,1],"fields":[[0],[2]]}))
+    );
+    packet["schemas"]["keys"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(64));
+    assert!(run(&packet).is_none());
+}
+
+#[test]
 fn bit_rows_validate_high_padding_links_and_schema_positions() {
     let mut packet = json!({"unicode":MemoryTerms::version(), "record_id":1,
         "binary":true,"bits":true, "width":[17,17,17,1], "columns":"AAAQAAQAAQAACAAAAAQ",

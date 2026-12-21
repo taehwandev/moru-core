@@ -19,6 +19,52 @@ from support.native_probe_transport import NativeProbe
 
 
 class HistoryProjectionContractTests(unittest.TestCase):
+    def test_many_distinct_schemas_keep_native_walk_and_ordered_field_projection(self):
+        marker = object()
+        rows = []
+        for i in range(24000):
+            optional = {f"extra{bit}":marker for bit in range(14) if (i >> 1) & (1 << bit)}
+            if i % 2:
+                optional["body"] = marker
+            rows.append(dict(id=str(i), replaces=str(i-1), status="active", **optional))
+        random.Random(32).shuffle(rows)
+        member = "9"
+        expected = source._history_reference(member, rows)
+        by_id = {r["id"]:i for i, r in enumerate(rows)}
+        selected = [by_id[r["id"]] for r in expected]
+        fields = source._HISTORY_FIELDS
+        projection = [[i for i, key in enumerate(fields) if key in item] for item in expected]
+        with patch.object(source, "_existing"), patch.object(source, "scan_records", return_value=(rows,0)), \
+             patch.object(NativeProbe, "request", return_value={"indices":selected,"fields":projection}) as probe:
+            with patch.object(source, "_history_reference", side_effect=AssertionError("Python walk")):
+                result = source._history(Path("."), member)
+            self.assertEqual(expected, result)
+            self.assertIs(marker, result[0]["body"])
+            self.assertEqual(list(expected[0]), list(result[0]))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            table = packet["schemas"]
+            keys = table["keys"]
+            self.assertEqual(len(rows), len(table["masks"]))
+            self.assertEqual(len(keys), len(set(keys)))
+            self.assertNotIn("extra", json.dumps(packet))
+            # Recover each schema independently from its slot, including
+            # unselected rows and fields outside the public projection.
+            width = packet["width"]
+            for pos, row in enumerate(rows):
+                start = (4*pos + 3) * width
+                slot = int(packet["columns"][start:start+width], 16)
+                mask = table["masks"][slot]
+                present = {key for i, key in enumerate(keys) if mask & (1 << i)}
+                self.assertEqual(len(row), len(present))
+                self.assertEqual([k for k in fields if k in row],
+                                 [k for k, code in zip(fields, packet["fields"]) if code in present])
+            probe.reset_mock()
+            probe.return_value = {"indices":selected, "fields":projection[::-1]}
+            self.assertEqual(expected, source._history(Path("."), member))
+            probe.assert_called_once()
+
     def test_shuffled_one_way_history_omits_only_zero_columns_and_keeps_all_links(self):
         rows = [{"id":str(i), "replaces":str(i-1)} for i in range(70000)]
         random.Random(812).shuffle(rows)
