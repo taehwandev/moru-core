@@ -86,6 +86,13 @@ impl MemoryRecall {
         records: impl IntoIterator<Item = &'a mut Value>,
         columns: &[usize],
     ) -> Option<()> {
+        let decoded;
+        let table = if let Some(encoded) = table.as_str() {
+            decoded = Value::from(MemoryJson::utf8_texts(encoded, 4)?);
+            &decoded
+        } else {
+            table
+        };
         let parts = table
             .as_array()?
             .iter()
@@ -558,6 +565,19 @@ fn chunk_order_uses_unicode_text_and_preserves_duplicate_links() {
                    [[0],0,null],[[2],1,null]]});
     let run = |p: &Value| MemoryRecall::evaluate("recall", p);
     assert_eq!(run(&query), Some(json!({"indices":[3,1,4,0]})));
+    let mut encoded = query.clone();
+    encoded["id_chunks"] = json!("WyLtlZzwn5iA7ZWc8J+YgCIsInoiLCJBIiwiYSJd");
+    assert_eq!(run(&encoded), run(&query));
+    for invalid in [
+        "WyJhYmNkZSIsInoiLCJBIiwiYSJd",            // oversized piece
+        "WyLtlZzwn5iA7ZWc8J+YgCIsInoiLCJBIiwiIl0", // empty piece
+        "W1tdXQ",                                  // nested array
+        "//8",                                     // invalid UTF-8
+        "!",
+    ] {
+        encoded["id_chunks"] = json!(invalid);
+        assert!(run(&encoded).is_none());
+    }
     let width = json!({"fields":{"id":7,"body":3,"source":3,"review_on":12},"sourced":false});
     let packet = json!({"ranking":query, "widths":{"entries":[width],"slots":[0,0,0,0,0,0]},
         "limits":{"items":4,"chars":900,"previous":4}});

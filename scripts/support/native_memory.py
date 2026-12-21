@@ -123,6 +123,10 @@ def _bounded_text_table(texts, budget):
     fragments = _fragment_table(texts)
     if fragments is not None and len(json.dumps(fragments)) <= budget:
         return fragments
+    return _utf8_text_table(texts, budget)
+
+
+def _utf8_text_table(texts, budget):
     # The outer transport is ASCII JSON. Use unpadded base64 for an inner
     # UTF-8 string array, retaining whitespace and embedded delimiters.
     limit = (budget - 2) * 3 // 4
@@ -233,7 +237,15 @@ def _pack_identifier_chunks(candidate, *, linked=True):
                     chunks[chunk] = len(chunks)
                 refs.append(chunks[chunk])
             cells[index] = refs
-    candidate["id_chunks"] = list(chunks)
+    table = list(chunks)
+    # Distinct non-BMP pieces can cost twelve ASCII bytes per scalar.
+    # Preserve boundaries exactly, without applying lexical fragmentation.
+    budget = _MEMORY_PACKET_BYTES - len(json.dumps(candidate["records"]))
+    if len(json.dumps(table)) > budget:
+        table = _utf8_text_table(table, budget)
+        if table is None:
+            return False
+    candidate["id_chunks"] = table
     return True
 
 

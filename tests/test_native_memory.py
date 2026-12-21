@@ -16,6 +16,72 @@ from support.native_memory import NativeMemory
 
 
 class RecallPartsTests(unittest.TestCase):
+    def test_distinct_unicode_pieces_preserve_ids_links_and_lazy_parent_without_sorting(self):
+        import base64
+        from support import native_memory_analysis as analysis
+        from support import native_memory_consolidation as groups
+        from support.native_probe_transport import NativeProbe
+
+        pieces = [chr(0x10000+i) + "한😀😀" for i in range(26000)]
+        self.assertGreater(len(json.dumps("".join(pieces))), 1024*1024)
+        binding = {"question":"q", "context":"C"}
+        base = dict(scope="task", status="active", review_on="2099-01-01",
+                    source="guide", body="retry", analysis=binding)
+        rows = [dict(base, id="".join(pieces[i:i+1000])) for i in reversed(range(0,len(pieces),1000))]
+        rows.append(dict(base, id="a", replaces=rows[0]["id"]))
+        rows[0]["body"] = "prior"
+        today = date(2026,12,22)
+        expected = source._recall_reference("task", today, rows, "retry")
+        positions = [rows.index(row) for row in expected]
+        lines = source._recall_lines_reference(Path("."), "task", records=rows, _selected=expected)
+        self.assertEqual("prior", json.loads(lines[1][2:])["previously"])
+        with patch.object(NativeProbe, "available", return_value=True), \
+             patch("support.native_memory._encode_ordered_ids", side_effect=AssertionError("ID sort")), \
+             patch.object(analysis, "_encode_ordered_ids", side_effect=AssertionError("analysis sort")), \
+             patch.object(groups, "_encode_ordered_ids", side_effect=AssertionError("group sort")), \
+             patch.object(NativeProbe, "request") as probe:
+            probe.return_value = {"indices":positions}
+            self.assertEqual(expected, NativeMemory.recall("task", today, rows, "retry", "", ()))
+            self.assertEqual((expected,True), analysis.NativeMemoryAnalysis.shortlist("task", today, rows, binding))
+            probe.return_value = {"candidates":[len(rows)-1], "parent_indices":[0]}
+            with patch.object(source, "_recall_reference", side_effect=AssertionError("ranking replay")):
+                self.assertEqual(lines, source.recall_lines(Path("."), "task", records=rows, request="retry"))
+            order = list(reversed(range(len(rows))))
+            probe.return_value = {"groups":[order]}
+            actual, attempted = groups.NativeMemoryConsolidation.raw_groups("shared-source-groups", rows)
+            self.assertTrue(attempted)
+            self.assertEqual([rows[::-1]], actual)
+            self.assertEqual(["recall","analysis-recall","recall-context","shared-source-text-groups"],
+                             [call.args[1] for call in probe.call_args_list])
+            for call in probe.call_args_list:
+                packet = call.args[2]
+                self.assertLess(len(json.dumps(packet)), 1024*1024)
+                request = packet.get("ranking", packet)
+                table = json.loads(base64.b64decode(request["id_chunks"] + "=="))
+                self.assertEqual(len(pieces)+1, len(table))
+                def unpack(slots):
+                    return "".join(table[i] for i in slots)
+                self.assertEqual([r["id"] for r in rows], [unpack(c[0]) for c in request["records"]])
+                if call.args[1] != "shared-source-text-groups":
+                    self.assertEqual(rows[0]["id"], unpack(request["records"][-1][2]))
+
+    def test_distinct_unicode_table_overflow_keeps_ordered_fallback_and_original_rows(self):
+        from support.native_probe_transport import NativeProbe
+
+        identifier = "".join(chr(0x10000+i) + "한😀😀" for i in range(40000))
+        row = dict(id=identifier, scope="task", status="active", review_on="2099-01-01",
+                   body="retry", source="guide")
+        rows = [row, dict(row, id="a", replaces=identifier)]
+        with patch.object(NativeProbe, "request", return_value={"indices":[1]}) as probe:
+            self.assertEqual(rows[1:], NativeMemory.recall("task", date.today(), rows, "", "", ()))
+            probe.assert_called_once()
+            packet = probe.call_args.args[2]
+            self.assertNotIn("id_chunks", packet)
+            self.assertLess(len(json.dumps(packet)), 1024*1024)
+            self.assertEqual(packet["records"][0]["id"], packet["records"][1]["replaces"])
+            self.assertEqual(identifier, rows[0]["id"])
+            self.assertEqual(identifier, rows[1]["replaces"])
+
     def test_pooled_chain_preserves_every_link_for_search_listing_and_lazy_selection(self):
         import base64
         import struct
