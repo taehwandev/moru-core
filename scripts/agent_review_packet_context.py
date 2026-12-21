@@ -1,12 +1,13 @@
 """AST-only review context selection, with explicit unindexed-change reporting.
 
-Owner: ReviewContext; allowed imports: ast, difflib and private native transport.
+Owner: ReviewContext; allowed imports: ast, difflib, json and private native transport.
 Forbidden: file reads, source execution, provider calls and Git operations.
 Callers/tests: ReviewPacket; test_agent_review_packet exercises setters and budgets.
 Verification: smallest definitions, direct helpers, unsupported context omissions.
 """
 import ast
 import difflib
+import json
 
 from support.native_probe_transport import NativeProbe
 
@@ -77,6 +78,33 @@ def _direct_calls(node):
     return candidates
 
 
+def _helper_plan(func_names, calls):
+    payload = {"mode": "helpers", "func_names": func_names, "calls": calls}
+    limit = 1024 * 1024
+    if sum(map(len, func_names)) > limit or len(json.dumps(payload)) > limit:
+        # Preserve equality of enclosing names without repeating full prefixes.
+        # Zero denotes the module. Rust selects member versus bare callees.
+        slots = {name: i for i, name in enumerate(func_names)}
+        if any(name not in slots for name, _ in calls):
+            return None
+        owners, keys = {"": 0}, []
+        for name in func_names:
+            owner, _, leaf = name.rpartition(".")
+            keys.append((owners.setdefault(owner, len(owners)), leaf))
+        payload = {"mode": "helpers", "func_keys": keys,
+                   "calls": [[slots[name], targets] for name, targets in calls]}
+    reply = NativeProbe.request("--completion-probe", "review-packet-context-plan", payload)
+    if not isinstance(reply, dict):
+        return None
+    if "func_keys" not in payload:
+        return reply["helpers"] if set(reply) == {"helpers"} else None
+    slots = reply.get("helper_slots")
+    if (set(reply) == {"helper_slots"} and isinstance(slots, list)
+            and all(type(i) is int and 0 <= i < len(func_names) for i in slots)):
+        return [func_names[i] for i in slots]
+    return None
+
+
 def _helpers(index, name):
     names = [name] if isinstance(name, str) else name
     calls = [[owner, _direct_calls(index[owner])] for owner in names]
@@ -85,18 +113,14 @@ def _helpers(index, name):
     changed = set(names)
     if NativeProbe.available():
         func_names = [k for k, node in index.items() if isinstance(node, _FUNCS)]
-        reply = NativeProbe.request("--completion-probe", "review-packet-context-plan", {
-            "mode": "helpers", "func_names": func_names, "calls": calls,
-        })
+        helpers = _helper_plan(func_names, calls)
         if (
-            isinstance(reply, dict)
-            and set(reply) == {"helpers"}
-            and isinstance(reply["helpers"], list)
+            isinstance(helpers, list)
             and all(isinstance(c, str) and c not in changed and isinstance(index.get(c), _FUNCS)
-                    for c in reply["helpers"])
-            and len(set(reply["helpers"])) == len(reply["helpers"])
+                    for c in helpers)
+            and len(set(helpers)) == len(helpers)
         ):
-            return reply["helpers"]
+            return helpers
     return _local_helpers(index, calls, changed)
 
 

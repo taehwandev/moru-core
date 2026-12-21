@@ -506,6 +506,39 @@ class ReviewPacketTest(unittest.TestCase):
                 ["D.run", [[False, "shared"], [True, "step"]]],
             ]])
 
+    def test_oversized_helper_owners_resolve_by_slot_without_crossing_classes(self):
+        import agent_review_packet_context as context
+
+        parent = "한" * 160
+        source = (f"class {parent}:\n"
+                  "    def run(self): self.step(); shared(); self.next()\n"
+                  "    def next(self): pass\n    def step(self): pass\n" +
+                  "".join(f"    def f{i}(self): pass\n" for i in range(1200)) +
+                  "class Other:\n    def run(cls): cls.step(); shared()\n"
+                  "    async def step(self): pass\ndef shared(): pass\n")
+        self.assertLess(len(source.encode()), 256 * 1024)
+        index = context.ReviewContext.index(source)
+        changed = [f"{parent}.run", "Other.run", f"{parent}.next"]
+        with patch.object(NativeProbe, "available", return_value=False):
+            expected = context.ReviewContext.helpers(index, changed)
+        self.assertEqual(expected, [f"{parent}.step", "shared", "Other.step"])
+        names = [name for name in index if name not in (parent, "Other")]
+        self.assertGreater(len(json.dumps(names)), 1024 * 1024)
+        slots = [names.index(name) for name in expected]
+        for reply in (slots, [False], [-1], [len(names)], [slots[0]] * 2,
+                      [names.index(changed[2])], None):
+            with (patch.object(NativeProbe, "available", return_value=True),
+                  patch.object(NativeProbe, "request", return_value={"helper_slots": reply}) as probe,
+                  patch.object(context, "_local_helpers", wraps=context._local_helpers) as fallback):
+                self.assertEqual(context.ReviewContext.helpers(index, changed), expected)
+            self.assertEqual(fallback.call_count, int(reply is not slots))
+            probe.assert_called_once()
+            payload = probe.call_args.args[2]
+            self.assertLess(len(json.dumps(payload)), 1024 * 1024)
+            self.assertEqual([payload["func_keys"][i] for i in slots],
+                             [(1, "step"), (0, "shared"), (2, "step")])
+            self.assertEqual(payload["calls"][-1], [names.index(changed[2]), []])
+
     def test_changed_definitions_share_the_native_diff_request(self):
         with patch.dict(os.environ, {"MORU_LAUNCHER_BACKEND": "python"}):
             expected = ReviewPacket.build(self.root, ["app.py"])

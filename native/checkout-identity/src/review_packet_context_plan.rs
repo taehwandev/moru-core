@@ -63,6 +63,10 @@ impl ReviewPacketContextPlan {
     }
 
     fn helpers(payload: &Value) -> Option<Value> {
+        if let Some(calls) = payload.get("calls") {
+            return Self::direct_helpers(payload, calls.as_array()?);
+        }
+        // Older callers send a single owner and already qualified names.
         let mut available: HashSet<&str> = payload
             .get("func_names")?
             .as_array()?
@@ -70,42 +74,83 @@ impl ReviewPacketContextPlan {
             .map(Value::as_str)
             .collect::<Option<_>>()?;
         let mut found = Vec::new();
-        if let Some(calls) = payload.get("calls") {
-            let calls = calls.as_array()?;
-            // Exclude every changed definition, including later owners with no calls.
-            for row in calls {
-                available.remove(row.get(0)?.as_str()?);
-            }
-            for row in calls {
-                let [name, candidates] = row.as_array()?.as_slice() else {
-                    return None;
-                };
-                let owner = name
-                    .as_str()?
-                    .rsplit_once('.')
-                    .map_or("", |(prefix, _)| prefix);
-                for call in candidates.as_array()? {
-                    let [member, target] = call.as_array()?.as_slice() else {
-                        return None;
-                    };
-                    let target = target.as_str()?;
-                    let qualified = member.as_bool()?.then(|| format!("{owner}.{target}"));
-                    let callee = qualified.as_deref().unwrap_or(target);
-                    if let Some(helper) = available.take(callee) {
-                        found.push(helper);
-                    }
-                }
-            }
-        } else {
-            // Older callers send a single owner and already qualified names.
-            available.remove(payload.get("name")?.as_str()?);
-            for candidate in payload.get("candidates")?.as_array()? {
-                if let Some(helper) = available.take(candidate.as_str()?) {
-                    found.push(helper);
-                }
+        available.remove(payload.get("name")?.as_str()?);
+        for candidate in payload.get("candidates")?.as_array()? {
+            if let Some(helper) = available.take(candidate.as_str()?) {
+                found.push(helper);
             }
         }
         Some(json!({"helpers": found}))
+    }
+
+    fn direct_helpers<'a>(payload: &'a Value, calls: &'a [Value]) -> Option<Value> {
+        let (functions, indexed) = match (payload.get("func_names"), payload.get("func_keys")) {
+            (Some(names), None) => (names.as_array()?, false),
+            (None, Some(keys)) => (keys.as_array()?, true),
+            _ => return None,
+        };
+        let mut owners = HashMap::from([("", 0)]);
+        let mut split = |name: &'a str| {
+            let (prefix, leaf) = name.rsplit_once('.').unwrap_or(("", name));
+            let next = owners.len();
+            (*owners.entry(prefix).or_insert(next), leaf)
+        };
+        let mut keys = Vec::new();
+        let mut available = HashMap::new();
+        for (i, function) in functions.iter().enumerate() {
+            let key = if indexed {
+                let [owner, leaf] = function.as_array()?.as_slice() else {
+                    return None;
+                };
+                let leaf = leaf
+                    .as_str()
+                    .filter(|s| !s.is_empty() && !s.contains('.'))?;
+                (usize::try_from(owner.as_u64()?).ok()?, leaf)
+            } else {
+                split(function.as_str()?)
+            };
+            if available.insert(key, i).is_some() && indexed {
+                return None;
+            }
+            keys.push(key);
+        }
+        // Remove all changed definitions, even later owners with no calls.
+        let mut groups = Vec::new();
+        for row in calls {
+            let [name, candidates] = row.as_array()?.as_slice() else {
+                return None;
+            };
+            let key = if indexed {
+                *keys.get(usize::try_from(name.as_u64()?).ok()?)?
+            } else {
+                split(name.as_str()?)
+            };
+            available.remove(&key);
+            groups.push((key.0, candidates.as_array()?));
+        }
+        let mut found = Vec::new();
+        for (owner, candidates) in groups {
+            for call in candidates {
+                let [member, target] = call.as_array()?.as_slice() else {
+                    return None;
+                };
+                let target = target.as_str()?;
+                let scope = match member.as_bool()? {
+                    true if owner == 0 => continue,
+                    true => owner,
+                    false => 0,
+                };
+                if let Some(slot) = available.remove(&(scope, target)) {
+                    found.push(slot);
+                }
+            }
+        }
+        if indexed {
+            Some(json!({"helper_slots": found}))
+        } else {
+            let names: Vec<_> = found.into_iter().map(|i| &functions[i]).collect();
+            Some(json!({"helpers": names}))
+        }
     }
 
     fn sections(payload: &Value) -> Option<Value> {
@@ -180,6 +225,40 @@ mod tests {
         );
         payload["calls"][0][1][0][0] = json!(1);
         assert!(ReviewPacketContextPlan::plan(&payload).is_none());
+    }
+
+    #[test]
+    fn indexed_helpers_keep_owners_separate_and_reject_invalid_slots() {
+        let request = json!({
+            "mode":"helpers",
+            "func_keys":[[1,"run"],[1,"next"],[1,"step"],[0,"shared"],[2,"run"],[2,"step"],[0,"step"],[0,"main"]],
+            "calls":[
+                [0,[[true,"next"],[true,"step"],[false,"shared"],[true,"run"]]],
+                [4,[[false,"shared"],[true,"step"]]],
+                [1,[]],[7,[[true,"step"]]]
+            ]
+        });
+        assert_eq!(
+            ReviewPacketContextPlan::plan(&request),
+            Some(json!({"helper_slots":[2,3,5]}))
+        );
+        for bad in [json!(false), json!(8), json!(-1), json!("0")] {
+            let mut broken = request.clone();
+            broken["calls"][2][0] = bad;
+            assert!(ReviewPacketContextPlan::plan(&broken).is_none());
+        }
+        for bad in [
+            json!([0, "shared"]),
+            json!([false, "step"]),
+            json!([1, "a.b"]),
+        ] {
+            let mut broken = request.clone();
+            broken["func_keys"][2] = bad;
+            assert!(ReviewPacketContextPlan::plan(&broken).is_none());
+        }
+        let mut mixed = request;
+        mixed["func_names"] = json!([]);
+        assert!(ReviewPacketContextPlan::plan(&mixed).is_none());
     }
 
     #[test]
