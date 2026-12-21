@@ -22,7 +22,7 @@ impl ReviewPacketContractsPlan {
         }
         let rel = payload.get("rel")?.as_str()?;
         let imports = payload.get("imports")?.as_object()?;
-        let references = payload.get("references")?.as_array()?;
+        let references = Self::references(payload)?;
         let local_index: HashSet<&str> = payload
             .get("local_index")?
             .as_array()?
@@ -38,18 +38,9 @@ impl ReviewPacketContractsPlan {
 
         let mut actions = Vec::new();
         let mut omissions = Vec::new();
-        let mut seen_refs: HashSet<(String, String)> = HashSet::new();
         let mut seen_ids: HashSet<(String, String)> = HashSet::new();
 
-        for row in references {
-            let pair = row.as_array()?;
-            if pair.len() != 2 {
-                return None;
-            }
-            let (name, attribute) = (pair[0].as_str()?, pair[1].as_str()?);
-            if !seen_refs.insert((name.to_owned(), attribute.to_owned())) {
-                continue;
-            }
+        for (name, attribute) in references {
             if seen_ids.len() >= MAX_CONTRACTS {
                 omissions.push(json!({
                     "kind": "contract", "path": rel, "reason": "contract_count_budget",
@@ -111,8 +102,47 @@ impl ReviewPacketContractsPlan {
         Some(json!({"actions": actions, "omissions": omissions, "sensitive": sensitive}))
     }
 
+    fn references(payload: &Value) -> Option<Vec<(&str, &str)>> {
+        let mut seen = HashSet::new();
+        let mut references = Vec::new();
+        let scopes = match (payload.get("scopes"), payload.get("references")) {
+            (Some(scopes), None) => scopes
+                .as_array()?
+                .iter()
+                .map(|scope| {
+                    let bindings = scope
+                        .get("bindings")?
+                        .as_array()?
+                        .iter()
+                        .map(Value::as_str)
+                        .collect::<Option<HashSet<_>>>()?;
+                    Some((bindings, scope.get("loads")?.as_array()?))
+                })
+                .collect::<Option<Vec<_>>>()?,
+            // Legacy clients already removed shadowed loads.
+            (None, Some(rows)) => vec![(HashSet::new(), rows.as_array()?)],
+            _ => return None,
+        };
+        for (bindings, loads) in scopes {
+            for row in loads {
+                let [name, attr] = row.as_array()?.as_slice() else {
+                    return None;
+                };
+                let pair = (name.as_str()?, attr.as_str()?);
+                // A shadowed use cannot consume a later definition's first visible reference.
+                if !bindings.contains(pair.0) && seen.insert(pair) {
+                    references.push(pair);
+                }
+            }
+        }
+        Some(references)
+    }
+
     fn local_sources(root: &Path, rel: &str, module: &str, level: usize) -> Vec<String> {
-        let mut base = Path::new(rel).parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+        let mut base = Path::new(rel)
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .to_path_buf();
         let bases = if level > 0 {
             let parts_len = base.components().count();
             if level - 1 > parts_len {
@@ -135,7 +165,9 @@ impl ReviewPacketContractsPlan {
             let init_file = target.join("__init__.py");
             for candidate in [py_file, init_file] {
                 if !candidate.is_absolute()
-                    && !candidate.components().any(|c| matches!(c, Component::ParentDir))
+                    && !candidate
+                        .components()
+                        .any(|c| matches!(c, Component::ParentDir))
                     && root.join(&candidate).is_file()
                 {
                     if let Some(posix) = candidate.to_str() {
@@ -165,6 +197,51 @@ impl ReviewPacketContractsPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bindings_are_local_but_visible_pairs_are_deduplicated_across_definitions() {
+        let request = json!({"scopes": [
+            {"bindings":["api"], "loads":[["api","fetch"], ["LIMIT",""]]},
+            {"bindings":["LIMIT"], "loads":[["api","fetch"], ["api","send"], ["LIMIT",""]]},
+            {"bindings":[], "loads":[["api","fetch"], ["LIMIT",""]]}
+        ]});
+        let expected = vec![("LIMIT", ""), ("api", "fetch"), ("api", "send")];
+        assert_eq!(
+            ReviewPacketContractsPlan::references(&request).unwrap(),
+            expected
+        );
+        let legacy =
+            json!({"references": [["LIMIT",""], ["api","fetch"], ["api","send"], ["LIMIT",""]]});
+        assert_eq!(
+            ReviewPacketContractsPlan::references(&legacy).unwrap(),
+            expected
+        );
+        for invalid in [
+            json!({"scopes":[], "references":[]}),
+            json!({"scopes":[{"bindings":[false], "loads":[]}]}),
+            json!({"scopes":[{"bindings":[], "loads":[["api"]]}]}),
+        ] {
+            assert!(ReviewPacketContractsPlan::references(&invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn shadowed_references_do_not_consume_the_contract_budget() {
+        let names: Vec<_> = (0..34).map(|i| format!("C{i}")).collect();
+        let loads: Vec<_> = names.iter().map(|name| json!([name, ""])).collect();
+        let mut payload = json!({
+            "root": "/", "rel": "app.py", "imports": {},
+            "local_index": names, "local_consts": names,
+            "scopes": [{"bindings":["C0","C1"], "loads":loads}]
+        });
+        let result = ReviewPacketContractsPlan::plan(&payload).unwrap();
+        assert_eq!(result["actions"].as_array().unwrap().len(), 32);
+        assert_eq!(result["actions"][0]["symbol"], "C2");
+        assert_eq!(result["omissions"], json!([]));
+        payload["scopes"][0]["bindings"] = json!(["C0"]);
+        let overflow = ReviewPacketContractsPlan::plan(&payload).unwrap();
+        assert_eq!(overflow["omissions"][0]["reason"], "contract_count_budget");
+    }
 
     #[test]
     fn detects_sensitive_names_and_caps_contract_budget() {

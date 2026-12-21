@@ -101,18 +101,55 @@ def _contract_index(text):
     return tree, index
 
 
-def _native_contract_plan(root, rel, imports, references, index):
-    if not references:
+def _reference_scope(definition):
+    """Collect syntax facts in walk order, without resolving names or reading sources."""
+    bindings, loads = [], []
+    for node in ast.walk(definition):
+        if isinstance(node, ast.arg):
+            bindings.append(node.arg)
+        elif isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Store):
+                bindings.append(node.id)
+            elif isinstance(node.ctx, ast.Load):
+                loads.append((node.id, ''))
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            loads.append((node.value.id, node.attr))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            bindings.extend(alias.asname or alias.name.split('.')[0] for alias in node.names)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            bindings.append(node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node is not definition:
+            bindings.append(node.name)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bindings.extend(node.names)
+        elif type(node).__name__ in ('MatchAs', 'MatchStar', 'MatchMapping'):
+            name = getattr(node, 'name', None) or getattr(node, 'rest', None)
+            if name:
+                bindings.append(name)
+    return {'bindings': bindings, 'loads': loads}
+
+
+def _local_references(scopes):
+    for scope in scopes:
+        shadowed = set(scope['bindings'])
+        for name, attribute in scope['loads']:
+            if name not in shadowed:
+                yield name, attribute
+
+
+def _native_contract_plan(root, rel, imports, scopes, index):
+    if not scopes:
+        return None
+    constants = sorted(name for name, node in index.items() if isinstance(node, (ast.Assign, ast.AnnAssign)))
+    if not imports and not constants:
         return None
     reply = NativeProbe.request('--completion-probe', 'review-packet-contracts-plan', {
         'root': str(Path(root).resolve()),
         'rel': rel,
         'imports': {name: [mod, imp, lvl] for name, (mod, imp, lvl) in imports.items()},
-        'references': [[name, attr] for name, attr in references],
+        'scopes': scopes,
         'local_index': sorted(index.keys()),
-        'local_consts': sorted(
-            name for name, node in index.items() if isinstance(node, (ast.Assign, ast.AnnAssign))
-        ),
+        'local_consts': constants,
     })
     if not isinstance(reply, dict) or not {'actions', 'omissions'}.issubset(reply):
         return None
@@ -189,7 +226,7 @@ class ReviewContracts:
     @classmethod
     def collect(cls, root, rel, text, symbols, read_source):
         tree, index = _contract_index(text)
-        sections, omissions, imports, references, seen = [], [], {}, [], set()
+        sections, omissions, imports, scopes, seen = [], [], {}, [], set()
         if tree is None:
             return sections, omissions
         if '*' in index:
@@ -205,26 +242,14 @@ class ReviewContracts:
         for name in symbols:
             if name not in index or index[name] is None:
                 continue
-            nodes = list(ast.walk(index[name]))
-            shadowed = {n.arg for n in nodes if isinstance(n, ast.arg)}
-            shadowed |= {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
-            shadowed |= {a.asname or a.name.split('.')[0] for n in nodes
-                         if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
-            shadowed |= {n.name for n in nodes if isinstance(n, ast.ExceptHandler) and n.name}
-            shadowed |= {n.name for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n is not index[name]}
-            shadowed |= {s for n in nodes if isinstance(n, (ast.Global, ast.Nonlocal)) for s in n.names}
-            shadowed |= {getattr(n, 'name', None) or getattr(n, 'rest', None) for n in nodes
-                         if type(n).__name__ in ('MatchAs', 'MatchStar', 'MatchMapping')}
-            for node in nodes:
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in shadowed:
-                    references.append((node.id, ''))
-                elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id not in shadowed:
-                    references.append((node.value.id, node.attr))
+            scope = _reference_scope(index[name])
+            if scope['loads']:
+                scopes.append(scope)
         if NativeProbe.available():
-            native_plan = _native_contract_plan(root, rel, imports, references, index)
+            native_plan = _native_contract_plan(root, rel, imports, scopes, index)
             if native_plan is not None:
                 return _apply_native_contract_plan(cls._section, rel, text, index, read_source, *native_plan)
-        for name, attribute in dict.fromkeys(references):
+        for name, attribute in dict.fromkeys(_local_references(scopes)):
             if len(seen) >= 32:
                 omissions.append(dict(kind='contract', path=rel, reason='contract_count_budget'))
                 break

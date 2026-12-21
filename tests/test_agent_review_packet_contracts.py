@@ -10,6 +10,55 @@ class ContractTests(unittest.TestCase):
     setUp = fixture.ReviewPacketTest.setUp
     write = fixture.ReviewPacketTest.write
 
+    def test_shadowing_is_per_definition_before_contract_selection(self):
+        import agent_review_packet_contracts as contracts
+
+        self.write('api.py', 'def fetch(): return 1\n')
+        fixture.git(self.root, 'add', 'api.py')
+        self.write('app.py', 'import api\nLIMIT = 4\n'
+                   'def hidden(api):\n    return api.fetch(), LIMIT\n'
+                   'def visible():\n    LIMIT = 2\n    return api.fetch(), LIMIT\n')
+        with patch.object(fixture.NativeProbe, 'available', return_value=False):
+            expected = ReviewPacket.build(self.root, ['app.py'])
+        self.assertEqual([row['symbol'] for row in expected['contracts']], ['LIMIT', 'fetch'])
+        plan = {'actions': [{'kind': 'local', 'path': 'app.py', 'symbol': 'LIMIT'},
+                            {'kind': 'imported', 'path': 'api.py', 'symbol': 'fetch'}], 'omissions': []}
+        for reply in (plan, None, {'actions': [False], 'omissions': []}):
+            requests = []
+
+            def respond(protocol, operation, payload):
+                if operation != 'review-packet-contracts-plan':
+                    return None
+                self.assertNotIn('references', payload)
+                requests.append(payload['scopes'])
+                return reply
+
+            with (patch.object(fixture.NativeProbe, 'available', return_value=True),
+                  patch.object(fixture.NativeProbe, 'request', side_effect=respond),
+                  patch.object(contracts, '_local_references', wraps=contracts._local_references) as fallback):
+                packet = ReviewPacket.build(self.root, ['app.py'])
+            self.assertEqual(packet, expected)
+            self.assertEqual(fallback.call_count, int(reply is not plan))
+            self.assertEqual(len(requests), 1)
+            self.assertEqual([scope['bindings'] for scope in requests[0]], [['api'], ['LIMIT']])
+            for scope in requests[0]:
+                self.assertIn(('api', 'fetch'), scope['loads'])
+                self.assertIn(('LIMIT', ''), scope['loads'])
+
+    def test_local_contract_bindings_apply_even_after_a_load(self):
+        import agent_review_packet_contracts as contracts
+
+        source = ('def run():\n'
+                  '    global explicit\n'
+                  '    print(alias, late, exc, inner, explicit)\n'
+                  '    import other as alias\n'
+                  '    late = 1\n'
+                  '    try: pass\n'
+                  '    except Exception as exc: pass\n'
+                  '    def inner(): pass\n')
+        scope = contracts._reference_scope(contracts.ast.parse(source).body[0])
+        self.assertEqual(list(contracts._local_references([scope])), [('print', ''), ('Exception', '')])
+
     def test_imported_signature_and_referenced_constants_without_execution(self):
         self.write('api.py', 'from pathlib import Path\nPath(__file__).with_name("API_EXECUTED").touch()\n'
                    'LIMIT = 7\ndef fetch(key: str, timeout: int = 3) -> dict:\n    return {"body-must-stay-out": key}\n')
