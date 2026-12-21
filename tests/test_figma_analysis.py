@@ -439,12 +439,58 @@ class OverlappingDocumentAnalysisTests(unittest.TestCase):
             cycle = {"children": []}
             cycle["children"].append(cycle)
             nested = {"A": cycle}
-            self.assertIs(catalog._catalog_documents(nested), nested)
+            self.assertIsNone(catalog._catalog_documents(nested))
+            self.assertIsNone(catalog._catalog_documents({"A": {"children": [{}] * 32000}}))
+            self.assertIsNone(catalog._catalog_documents({"A": {"children": True}}))
         self.assertLess(len(json.dumps(projected)), 512)
         expected = catalog._summarize_components(docs, None)
         self.assertEqual([row["componentId"] for row in expected], ["3:4"])
-        self.assertEqual(catalog._summarize_components(projected, None), expected)
-        self.assertEqual(catalog._summarize_components(projected, None, set()), [])
+        self.assertEqual(projected, {"A": ["1-1", child], "B": [docs["B"]]})
+        restored = {screen: {"children": [{"id": v} if type(v) is str else v for v in rows]}
+                    for screen, rows in projected.items()}
+        self.assertEqual(catalog._summarize_components(restored, None), expected)
+        self.assertEqual(catalog._summarize_components(restored, None, set()), [])
+
+    def test_deep_wide_component_usage_shares_one_screen_ordered_packet(self):
+        import figma_component_analysis as catalog
+        from figma_native_probe import _summary_text
+
+        first = {"id": "3-1", "type": "INSTANCE", "name": "Button", "componentId": "9-1",
+                 "componentProperties": {"Size": {"type": "VARIANT", "value": "S"}}}
+        nested = first
+        for _ in range(64):
+            nested = {"type": "FRAME", "children": [nested]}
+        docs = {"Z": {"children": [{"id": f"1-{i}"} for i in range(11000)] + [nested]},
+                "A": {"children": [dict(first, id="1:8", componentId="8:1"),
+                                   dict(first, id="3:1"), dict(first, id="3:2")]}}
+        included = {"1:8", "3:1", "3:2"}
+        meta = {"components": {"9:1": {"name": "Primary", "componentSetId": "4-2"}},
+                "componentSets": {"4:2": {"name": "Buttons"}}}
+        self.assertIsNone(_summary_text(docs))
+        expected = catalog._summarize_components(docs, meta, included)
+        self.assertEqual(expected[0]["usedInScreens"], ["Z", "A"])
+        self.assertEqual(expected[0]["instanceNodeIds"], ["3:1", "3:2"])
+        receipt = {"rows_json": json.dumps(expected), "labels_json": '["Buttons"]', "observations": 11004}
+
+        def reply(command, **kwargs):
+            self.assertEqual(command[-1], "figma-component-catalog")
+            packet = json.loads(json.loads(kwargs["input"])["text"])
+            self.assertNotIn("documents", packet)
+            self.assertEqual(list(packet["screenRows"]), ["Z", "A"])
+            self.assertEqual(packet["screenRows"]["Z"][-1], first)
+            self.assertEqual(packet["screenRows"]["Z"][8], "1-8")
+            output = json.dumps({"schema_version": 1, "result": receipt}).encode()
+            return subprocess.CompletedProcess(command, 0, output, b"")
+
+        with patch.dict("os.environ", {"MORU_LAUNCHER_BACKEND": ""}, clear=True), \
+                patch.object(Path, "is_file", return_value=True), patch("subprocess.run", side_effect=reply) as run:
+            with patch.object(catalog, "_summarize_components", side_effect=AssertionError("unexpected retry")):
+                self.assertEqual(catalog.ComponentAnalysis.catalog(docs, meta, included),
+                                 (expected, {"9:1": "Buttons"}))
+            run.assert_called_once()
+            for invalid in (None, False, 11003):
+                receipt.update(observations=invalid, rows_json="[]")
+                self.assertEqual(catalog.ComponentAnalysis.catalog(docs, meta, included), (expected, None))
 
     def test_catalog_labels_keep_set_priority_and_isolate_invalid_receipts(self):
         import figma_component_analysis as catalog

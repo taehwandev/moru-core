@@ -217,32 +217,40 @@ def _summarize_component_blueprints(
 
 
 def _catalog_documents(documents):
-    if os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(documents) is not dict:
-        return documents
+    """Catalog usage needs preorder and screen boundaries, never the parent path."""
+    if (os.environ.get("MORU_LAUNCHER_BACKEND") == "python" or type(documents) is not dict
+            or not 0 < len(documents) <= 32000):
+        return None
     remaining = 32000
-
-    def project(node, depth):
-        nonlocal remaining
-        remaining -= 1
-        if remaining < 0 or depth > 24:
-            raise ValueError
-        if type(node) is not dict:
-            return node
-        row = {"id": node["id"]} if "id" in node else {}
-        if node.get("type") == "INSTANCE":
-            for key in ("type", "name", "componentId", "componentProperties"):
-                if key in node:
-                    row[key] = node[key]
-        if "children" in node:
-            children = node["children"]
-            row["children"] = ([project(child, depth + 1) for child in children]
-                               if type(children) is list else children)
-        return row
-
-    try:
-        return {key: project(node, 0) for key, node in documents.items()}
-    except (ValueError, RecursionError):
-        return documents
+    screens = {}
+    fields = ("id", "type", "name", "componentId", "componentProperties")
+    for key, root in documents.items():
+        rows = []
+        pending = [(root, 0)]
+        while pending:
+            node, depth = pending.pop()
+            remaining -= 1
+            # Match the depth supported by the offline layout forest.
+            if remaining < 0 or depth > 128:
+                return None
+            if type(node) is not dict:
+                if isinstance(node, dict):
+                    return None
+                continue
+            children = node.get("children")
+            if children is not None:
+                if type(children) is not list or len(children) + len(pending) > remaining:
+                    return None
+                pending.extend((child, depth + 1) for child in reversed(children))
+            if node.get("type") == "INSTANCE":
+                rows.append({field: node[field] for field in fields if field in node})
+            elif "id" in node:
+                # Even a non-instance can claim an ID before an overlapping screen.
+                if type(node["id"]) is not str:
+                    return None
+                rows.append(node["id"])
+        screens[key] = rows
+    return screens
 
 
 class ComponentAnalysis:
@@ -314,14 +322,19 @@ class ComponentAnalysis:
         if (_probe is not None and (included_node_ids is None
                 or (type(included_node_ids) is set and len(included_node_ids) <= 32000
                     and all(type(node_id) is str for node_id in included_node_ids)))):
+            screens = _catalog_documents(node_documents)
             payload = {
-                "documents": _catalog_documents(node_documents),
+                **({"screenRows": screens} if screens is not None else {"documents": node_documents}),
                 "index": component_index,
                 "included": None if included_node_ids is None else list(included_node_ids),
             }
             if labels:
                 payload["includeLabels"] = True
             receipt = _probe("figma-component-catalog", payload, __file__)
+            if screens is not None and (type(receipt) is not dict
+                    or type(receipt.get("observations")) is not int
+                    or receipt["observations"] != sum(map(len, screens.values()))):
+                receipt = None
             if type(receipt) is dict and type(receipt.get("rows_json")) is str:
                 try:
                     rows = json.loads(receipt["rows_json"])

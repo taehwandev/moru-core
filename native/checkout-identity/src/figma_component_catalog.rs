@@ -118,6 +118,73 @@ fn catalog_row(
     Some(Value::Object(row))
 }
 
+fn collect_usage<'a>(
+    input: &'a Value,
+    included: Option<&HashSet<&str>>,
+) -> Option<(BTreeMap<String, Usage<'a>>, Option<usize>)> {
+    let (documents, flat) = match (input.get("documents"), input.get("screenRows")) {
+        (Some(documents), None) => (documents.as_object()?, false),
+        (None, Some(rows)) => (rows.as_object()?, true),
+        _ => return None,
+    };
+    let mut usage = BTreeMap::new();
+    let mut seen = HashSet::new();
+    let mut observations = 0usize;
+    for (screen, document) in documents.iter() {
+        let mut pending = Vec::new();
+        let rows = if flat {
+            let rows = document.as_array()?;
+            observations = observations.checked_add(rows.len())?;
+            if observations > 32000 {
+                return None;
+            }
+            rows.as_slice()
+        } else {
+            pending.push(document);
+            &[]
+        };
+        let mut rows = rows.iter();
+        while let Some(node) = pending.pop().or_else(|| rows.next()) {
+            if flat {
+                if let Some(raw) = node.as_str() {
+                    let id = Target::offline_id(raw)?;
+                    if !id.is_empty() {
+                        seen.insert(id);
+                    }
+                    continue;
+                }
+                if node["type"].as_str() != Some("INSTANCE") || node.get("children").is_some() {
+                    return None;
+                }
+            } else {
+                if !node.is_object() {
+                    continue;
+                }
+                match &node["children"] {
+                    Value::Array(children) => pending.extend(children.iter().rev()),
+                    // Python iterates characters or object keys, which cannot be nodes.
+                    Value::String(_) | Value::Object(_) => {}
+                    other if !PythonJson::truthy(other) => {}
+                    _ => return None,
+                }
+            }
+            let instance = node["type"].as_str() == Some("INSTANCE");
+            if !instance && node.get("id").is_none() {
+                continue;
+            }
+            let raw_id = node.get("id").map(PythonJson::string).unwrap_or_default();
+            let id = Target::offline_id(&raw_id)?;
+            if !id.is_empty() && !seen.insert(id.clone()) {
+                continue;
+            }
+            if instance && included.is_none_or(|ids| ids.contains(id.as_str())) {
+                add_instance(&mut usage, screen, node, id)?;
+            }
+        }
+    }
+    Some((usage, flat.then_some(observations)))
+}
+
 pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
     let input = PythonJson::parse(text)?;
     let index = &input["index"];
@@ -136,40 +203,7 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
                 .collect::<Option<HashSet<_>>>()?,
         ),
     };
-    let mut usage = BTreeMap::new();
-    let mut seen = HashSet::new();
-    for (screen, document) in input["documents"].as_object()?.iter() {
-        let mut pending = vec![document];
-        while let Some(node) = pending.pop() {
-            if !node.is_object() {
-                continue;
-            }
-            match &node["children"] {
-                Value::Array(children) => pending.extend(children.iter().rev()),
-                // Python iterates characters or object keys, which cannot be nodes.
-                Value::String(_) | Value::Object(_) => {}
-                other if !PythonJson::truthy(other) => {}
-                _ => return None,
-            }
-            // Non-instances can still claim an ID before a later overlapping root.
-            let instance = node["type"].as_str() == Some("INSTANCE");
-            if !instance && node.get("id").is_none() {
-                continue;
-            }
-            let raw_id = node.get("id").map(PythonJson::string).unwrap_or_default();
-            let id = Target::offline_id(&raw_id)?;
-            if !id.is_empty() && !seen.insert(id.clone()) {
-                continue;
-            }
-            if instance
-                && included
-                    .as_ref()
-                    .is_none_or(|ids| ids.contains(id.as_str()))
-            {
-                add_instance(&mut usage, screen, node, id)?;
-            }
-        }
-    }
+    let (usage, observations) = collect_usage(&input, included.as_ref())?;
     let mut entries: Vec<_> = usage.into_iter().collect();
     entries.sort_by_key(|(_, entry)| Reverse(entry.count));
     let mut remaining: usize = 1024 * 1024;
@@ -194,6 +228,9 @@ pub(super) fn summarize(text: &str) -> Option<serde_json::Value> {
         }
     }
     let mut receipt = serde_json::json!({"rows_json": format!("[{}]", rows.join(","))});
+    if let Some(count) = observations {
+        receipt["observations"] = count.into();
+    }
     if let Some(names) = labels {
         let encoded = serde_json::to_string(&names).ok()?;
         if encoded.len() <= remaining {
@@ -240,6 +277,42 @@ mod tests {
                 {"componentId":"8:1","name":"Icon","usageCount":1,"usedInScreens":["first"],"instanceNodeIds":["3:2"]}
             ])
         );
+    }
+
+    #[test]
+    fn flat_screens_share_preorder_deduplication_filters_and_labels() {
+        let instance = json!({"type":"INSTANCE","id":"3-1","componentId":"9-1","name":"Card",
+            "componentProperties":{"Size":{"type":"VARIANT","value":"S"}}});
+        let second = json!({"type":"INSTANCE","id":"3:2","componentId":"9:1"});
+        let shadow = json!({"type":"INSTANCE","id":"1:8","componentId":"8:1"});
+        let anonymous = json!({"type":"INSTANCE","componentId":"9:1"});
+        let mut legacy = json!({"documents":{
+            "first":{"id":"1-8","children":[instance, anonymous]},
+            "second":{"children":[shadow,instance,second,anonymous]}},
+            "includeLabels":true,"index":{"components":{"9-1":{"name":"Primary"}}}});
+        let mut flat = json!({"screenRows":{
+            "first":["1-8",instance,anonymous],"second":[shadow,instance,second,anonymous]},
+            "includeLabels":true,"index":legacy["index"]});
+        for filter in [json!(null), json!(["1:8", "3:2"]), json!([])] {
+            legacy["included"] = filter.clone();
+            flat["included"] = filter;
+            let mut expected = summarize(&legacy.to_string()).unwrap();
+            expected["observations"] = json!(7);
+            assert_eq!(summarize(&flat.to_string()), Some(expected));
+        }
+    }
+
+    #[test]
+    fn mixed_tree_and_row_inputs_cannot_hide_nodes() {
+        for packet in [
+            json!({"documents":{},"screenRows":{}}),
+            json!({"screenRows":{"s":[null]}}),
+            json!({"screenRows":{"s":[{"id":"a"}]}}),
+            json!({"screenRows":{"s":[{"type":"INSTANCE","children":[]}]}}),
+            json!({"screenRows":{"s":vec!["a";32001]}}),
+        ] {
+            assert!(summarize(&packet.to_string()).is_none());
+        }
     }
 
     #[test]
