@@ -176,7 +176,7 @@ class ReviewPacketTest(unittest.TestCase):
                                      "before": "a/notes.txt", "after": "b/notes.txt"},
                 })
 
-    def test_repeated_reordered_and_oversized_diffs_use_python(self):
+    def test_declined_repeated_reordered_and_oversized_diffs_use_python(self):
         old = ["first", "second", "third"]
         for new in (["first", "first"], list(reversed(old)), [str(i) for i in range(4097)]):
             with self.subTest(length=len(new)):
@@ -201,8 +201,8 @@ class ReviewPacketTest(unittest.TestCase):
         self.write("notes.txt", "\n".join(old))
         git(self.root, "add", "notes.txt")
         git(self.root, "commit", "-qm", "unique lines")
-        for new, admitted in ((["inserted", *old[1:-1]], True), (["0", "0"], False),
-                              (list(reversed(old)), False), ([str(i) for i in range(4097)], False)):
+        for new, admitted in ((["inserted", *old[1:-1]], True), (["0", "0"], True),
+                              (list(reversed(old)), True), ([str(i) for i in range(4097)], False)):
             with self.subTest(length=len(new), admitted=admitted):
                 self.write("notes.txt", "\n".join(new))
                 with patch.dict(os.environ, {**env, "MORU_LAUNCHER_BACKEND": "python"}, clear=True):
@@ -219,6 +219,38 @@ class ReviewPacketTest(unittest.TestCase):
                     actual = ReviewPacket.build(self.root, ["notes.txt"], findings=findings)
                 self.assertEqual(actual, expected)
                 self.assertEqual(results["unified-diff"] is not None, admitted)
+
+    def test_popular_lines_affect_diff_but_do_not_select_unchanged_definitions(self):
+        # With no uncommon anchor the displayed hunk replaces every line at 200.
+        # The definition matcher still sees only the changed module comment.
+        for size in (199, 200):
+            body = ["def run():", "    pass"] * (size // 2 - 1)
+            new = ["# new", *body, *(["    pass"] * (size - len(body) - 1))]
+            old = ["# old", *new[1:]]
+            with patch.object(NativeProbe, "available", return_value=False), patch.object(
+                NativeProbe, "request", return_value=None,
+            ):
+                diff, _, names, unindexed = packet_module._changed_context("app.py", "\n".join(new), old, new)
+            self.assertEqual(sum(row.startswith("+") for row in diff[2:]), size if size == 200 else 1)
+            self.assertEqual((names, unindexed), ([], True))
+
+    def test_native_popular_line_selection_and_matching_budget(self):
+        env = self.native_packet_environment()
+        for count, admitted in ((198, True), (199, True), (2100, False)):
+            tail = ["    pass"] * count
+            old, new = ["def old():", *tail], ["def new():", *tail]
+            with patch.dict(os.environ, env, clear=True):
+                reply = NativeProbe.request("--review-packet-probe", "unified-diff", {
+                    "old": old, "new": new, "before": "a", "after": "b",
+                    "definition_spans": [[1, 1], [2, count + 1]],
+                })
+            if not admitted:
+                self.assertIsNone(reply)
+                continue
+            self.assertEqual(reply, {
+                "lines": list(packet_module.difflib.unified_diff(old, new, "a", "b", lineterm="")),
+                "definitions": [0], "unindexed": False,
+            })
 
     def test_native_bounded_metadata_parsing_and_fallback(self):
         env = self.native_packet_environment()
