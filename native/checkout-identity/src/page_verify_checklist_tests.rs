@@ -30,6 +30,40 @@ fn uncovered(request: &str) -> Value {
 }
 
 #[test]
+fn original_fields_preserve_dictionary_order_and_duplicate_key_position() {
+    let answer = r#"[{"id":"a","verdict":"fail",
+        "reason":{"z":0,"a":{"y":false,"b":null},"z":true},
+        "evidence":{"z":"first","a":"file.rs:2"},
+        "contradicting_step":{"z":1,"a":2}}]"#;
+    let code = json!({"kind":"code","answer":answer,"ids":["a"]});
+    let rows = probe(&code).unwrap();
+    assert_eq!(
+        rows["rows"][0]["reason"],
+        "{'z': True, 'a': {'y': False, 'b': None}}"
+    );
+    assert_eq!(
+        rows["rows"][0]["evidence"],
+        "{'z': 'first', 'a': 'file.rs:2'}"
+    );
+    assert_eq!(rows["rows"][0]["verdict"], "fail");
+    let mut screen = json!({"kind":"screen","answer":answer,"ids":["a"],
+        "labels":["{'z': 1, 'a': 2}"],"observer_error":null,"has_timeline":false});
+    assert_eq!(probe(&screen).unwrap()["rows"][0]["verdict"], "fail");
+    screen["labels"] = json!(["{'a': 2, 'z': 1}"]);
+    assert_eq!(probe(&screen).unwrap()["rows"][0]["verdict"], "unobserved");
+
+    let mut data = input("hover");
+    data["answer"] = json!(
+        r#"[{"id":"a","claim":{"z":"pitch","a":1},
+        "evidence":{"text":false,"unknown":[],"code":true}}]"#
+    );
+    let plan = probe(&data).unwrap();
+    assert_eq!(plan["derived"][0]["claim"], "{'z': 'pitch', 'a': 1}");
+    assert_eq!(plan["derived"][0]["evidence"], json!(["text", "code"]));
+    assert_eq!(plan["flags"], json!([false, false]));
+}
+
+#[test]
 fn dense_checklist_counts_valid_rows_but_validates_the_tail() {
     let mut data = input("hover");
     let mut rows = vec![Value::Null; 1500];

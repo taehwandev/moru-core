@@ -374,6 +374,33 @@ class AnswerBatchTests(unittest.TestCase):
                 self.assertEqual(verify.judge_code(self.items[:1], "source", ask=Mock(return_value=answer)), expected)
                 send.assert_called_once()
 
+    def test_original_answer_dictionary_order_affects_screen_citations_and_menu(self):
+        answer = ('[{"id":"a","verdict":"fail","reason":{"z":0,"a":{"y":false,"b":null},"z":true},'
+                  '"contradicting_step":{"z":1,"a":2}}]')
+        reason = "{'z': True, 'a': {'y': False, 'b': None}}"
+        for label, verdict in (("{'z': 1, 'a': 2}", "fail"), ("{'a': 2, 'z': 1}", "unobserved")):
+            evidence = {"steps": [{"label": label, "seconds": 0}]}
+            with patch.object(verify.NativeProbe, "request", return_value=None):
+                expected = verify.judge_loaded(self.items[:1], evidence, {}, ask=Mock(return_value=answer))
+            self.assertEqual(expected[0]["verdict"], verdict)
+            self.assertTrue(expected[0]["reason"].endswith(reason))
+            row = {k: expected[0][k] for k in ("id", "reason", "verdict")}
+            with (patch.object(verify.NativeProbe, "request", side_effect=lambda _, op, data:
+                               {"rows": [row]} if op == "page-verify-answers" else None),
+                  patch.object(verify_judging, "parse_array", side_effect=AssertionError)):
+                self.assertEqual(verify.judge_loaded(self.items[:1], evidence, {}, ask=Mock(return_value=answer)),
+                                 expected)
+
+        raw = [{"id": "a", "claim": {"z": "pitch", "a": 1},
+                "evidence": {"text": False, "unknown": [], "code": True}}]
+        derived = {"id": "a", "claim": "{'z': 'pitch', 'a': 1}", "phase": "any",
+                   "evidence": ["text", "code"], "source": "derived"}
+        plan = {"generic": [0, 1, 2], "derived": [derived], "flags": [False, False]}
+        for reply in (plan, None):
+            with patch.object(verify.NativeProbe, "request", return_value=reply):
+                self.assertEqual(verify.derive_checklist("hover", ask=Mock(return_value=json.dumps(raw))),
+                                 [*verify.GENERIC_ITEMS, derived])
+
     def test_unicode_answer_and_menu_limits_count_characters(self):
         request = "한" * 65532 + " fly"
         answer = "🚀" * 65534 + "[]"

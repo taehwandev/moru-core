@@ -11,7 +11,7 @@ mod answer_text;
 pub(crate) mod basic;
 mod blocking;
 mod checklist;
-pub(crate) use answer_text::answer_text;
+pub(crate) use answer_text::AnswerSource;
 pub(crate) use checklist::DerivedItems;
 mod citation;
 mod code_citation;

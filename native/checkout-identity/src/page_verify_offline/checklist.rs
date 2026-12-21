@@ -3,15 +3,24 @@
 //! callers/tests: derive_checklist through clean_items and offline caller fixtures;
 //! verification: evidence vocabulary, default fields, Unicode lowercase before ASCII filtering and row/claim caps.
 
-use super::{answer_text, Row};
+use super::{AnswerSource, Row};
 use serde_json::{json, Value};
 
-#[derive(Default)]
-pub(crate) struct DerivedItems(Vec<Row>);
+pub(crate) struct DerivedItems {
+    source: AnswerSource,
+    rows: Vec<Row>,
+}
 
 impl DerivedItems {
+    pub(crate) fn new(source: AnswerSource) -> Self {
+        Self {
+            source,
+            rows: Vec::new(),
+        }
+    }
+
     pub(super) fn clean(entries: &[Value]) -> Option<Vec<Row>> {
-        let mut items = Self::default();
+        let mut items = Self::new(AnswerSource::Projected);
         for entry in entries {
             items.push(entry)?;
         }
@@ -19,24 +28,24 @@ impl DerivedItems {
     }
 
     pub(crate) fn into_rows(self) -> Vec<Row> {
-        self.0
+        self.rows
     }
 
     pub(crate) fn push(&mut self, entry: &Value) -> Option<()> {
         let Some(row) = entry.as_object() else {
             return Some(());
         };
-        let id = answer_text(entry, "id")?;
-        let claim = answer_text(entry, "claim")?;
+        let id = self.source.text(entry, "id")?;
+        let claim = self.source.text(entry, "claim")?;
         if id.is_empty() || claim.is_empty() {
             return Some(());
         }
         // Python slices after cleaning the whole array. An invalid evidence
         // list beyond the display limit must still reach its exception path.
-        let phase = answer_text(entry, "phase")?;
-        let evidence = evidence_kinds(row.get("evidence"))?;
-        if self.0.len() < 10 {
-            self.0.push(Row::from_iter([
+        let phase = self.source.text(entry, "phase")?;
+        let evidence = evidence_kinds(row.get("evidence"), self.source)?;
+        if self.rows.len() < 10 {
+            self.rows.push(Row::from_iter([
                 ("id".into(), json!(slug(&id))),
                 (
                     "claim".into(),
@@ -58,7 +67,7 @@ impl DerivedItems {
     }
 }
 
-fn evidence_kinds(value: Option<&Value>) -> Option<Vec<&str>> {
+fn evidence_kinds(value: Option<&Value>, source: AnswerSource) -> Option<Vec<&str>> {
     let known = |name: &str| matches!(name, "screenshots" | "text" | "console" | "code");
     let mut evidence = Vec::new();
     match value {
@@ -75,10 +84,9 @@ fn evidence_kinds(value: Option<&Value>) -> Option<Vec<&str>> {
             }
         }
         Some(Value::Object(fields)) => {
-            // Iterating a dict yields keys. Multiple surviving keys need
-            // insertion order, which the JSON map does not guarantee.
+            // Python iterates dictionary keys, ignoring their values.
             for name in fields.keys().filter(|key| known(key)) {
-                if !evidence.is_empty() {
+                if source == AnswerSource::Projected && !evidence.is_empty() {
                     return None;
                 }
                 evidence.push(name.as_str());
@@ -94,16 +102,17 @@ fn evidence_kinds(value: Option<&Value>) -> Option<Vec<&str>> {
 
 #[test]
 fn iterable_evidence_preserves_python_iteration_and_declines_lost_order() {
+    let projected = AnswerSource::Projected;
     assert_eq!(
-        evidence_kinds(Some(&json!("code"))),
+        evidence_kinds(Some(&json!("code")), projected),
         Some(vec!["screenshots"])
     );
     assert_eq!(
-        evidence_kinds(Some(&json!({"other":1,"code":false}))),
+        evidence_kinds(Some(&json!({"other":1,"code":false})), projected),
         Some(vec!["code"])
     );
     assert_eq!(
-        evidence_kinds(Some(&json!(["code", "text", "code"]))),
+        evidence_kinds(Some(&json!(["code", "text", "code"])), projected),
         Some(vec!["code", "text", "code"])
     );
     for bad in [
@@ -112,7 +121,7 @@ fn iterable_evidence_preserves_python_iteration_and_declines_lost_order() {
         json!(1),
         json!([{}]),
     ] {
-        assert!(evidence_kinds(Some(&bad)).is_none());
+        assert!(evidence_kinds(Some(&bad), projected).is_none());
     }
 }
 

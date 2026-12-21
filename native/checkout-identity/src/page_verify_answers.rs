@@ -3,7 +3,7 @@
 //! callers/tests: derive_checklist, judge_loaded, judge_code, judge_any and test_page_verify_answer_batches;
 //! verification: ordered coverage, duplicate IDs, grounded failures and Python fallback.
 
-use crate::page_verify_offline::{self, answer_text};
+use crate::page_verify_offline::{self, AnswerSource::Original};
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -156,7 +156,7 @@ fn combine_code<'a>(
 }
 
 fn checklist(ids: &[Value], block: &str) -> Option<Value> {
-    let mut items = page_verify_offline::DerivedItems::default();
+    let mut items = page_verify_offline::DerivedItems::new(Original);
     AnswerArray(block).visit(|row| items.push(&row))?;
     let derived = items.into_rows();
     let seen: HashSet<_> = derived
@@ -227,7 +227,7 @@ fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>) -> Option<Valu
             rows.push(json!({"id":id, "verdict":"unobserved"}));
             continue;
         }
-        let mut reason = answer_text(answer, "reason")?;
+        let mut reason = Original.text(answer, "reason")?;
         if screen.is_some() && reason.is_empty() {
             reason = Cow::Borrowed("the judge gave no answer for this item");
         }
@@ -236,9 +236,9 @@ fn adjudicate(ids: &[Value], block: &str, screen: Option<&Value>) -> Option<Valu
         let citation = if screen.is_some() && verdict != "fail" {
             Cow::Borrowed("")
         } else if screen.is_some() {
-            answer_text(answer, "contradicting_step")?
+            Original.text(answer, "contradicting_step")?
         } else {
-            let cited = answer_text(answer, "evidence")?;
+            let cited = Original.text(answer, "evidence")?;
             row["evidence"] = json!(clipped(&cited, 300));
             cited
         };
@@ -414,7 +414,7 @@ mod tests {
         for reason in [
             json!(1.25),
             json!([1.25]),
-            json!({"detail":true,"more":false}),
+            json!({"detail":true,"more":1.25}),
         ] {
             input["answer"] = json!(json!([{"id":"a","reason":reason}]).to_string());
             assert!(probe(&input).is_none());
@@ -469,12 +469,14 @@ mod tests {
         );
         let nested = json!({"evidence":[{"source":["화면.ts:٢",false,0,null]},true,{},[]]});
         assert_eq!(
-            answer_text(&nested, "evidence").unwrap(),
+            Original.text(&nested, "evidence").unwrap(),
             "[{'source': ['화면.ts:٢', False, 0, None]}, True, {}, []]"
         );
         let deep = (0..9).fold(json!(1), |v, _| json!([v]));
         for invalid in [deep, json!(["a", 1.5]), json!(vec![""; 129])] {
-            assert!(answer_text(&json!({"evidence":invalid}), "evidence").is_none());
+            assert!(Original
+                .text(&json!({"evidence":invalid}), "evidence")
+                .is_none());
         }
     }
 
