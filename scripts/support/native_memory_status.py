@@ -4,6 +4,7 @@ Owner: NativeMemoryStatus. Allowed: stdlib/NativeMemory/NativeProbe.
 Forbidden: hashing/ranking/store writes/providers. Caller: project-memory status.
 Verification: test_native_memory_status, test_native_memory_status_batch and transported probes.
 """
+from itertools import islice
 from pathlib import Path
 import unicodedata
 
@@ -30,6 +31,37 @@ def _source_groups(pairs, blobs):
         pending.update(fresh)
         groups.append(files)
     return groups if probes >= 2 else []
+
+
+def fresh_analysis(project, candidates, inputs, status, slots):
+    """Never hash past the earliest possible result cutoff, even for oversized rows."""
+    blobs = {}
+    if (not slots or type(inputs) is not str or type(candidates) is not list
+            or not NativeMemory._ordinary(candidates)
+            or any(type(row) is not dict or type(row.get("analysis")) is not dict
+                   or type(row["analysis"].get("inputs")) is not str for row in candidates)):
+        for index, record in enumerate(candidates):
+            if record["analysis"]["inputs"] != inputs or status(project, record, blobs).get("source_status") != "unchanged":
+                continue
+            yield record, index
+        return
+    current = ((row, i) for i, row in enumerate(candidates) if row["analysis"]["inputs"] == inputs)
+    while True:
+        width = max(1, min(4, slots())) if slots else 1
+        rows = list(islice(current, width))
+        if not rows:
+            return
+        groups = _source_groups(rows, blobs) if len(rows) > 1 else []
+        flags = None
+        if groups and all(groups):
+            flags = NativeMemoryStatus._request(project, groups, blobs, unchanged_only=True)
+            if flags is None:
+                slots = None
+        for offset, (record, index) in enumerate(rows):
+            unchanged = (flags[offset] if flags is not None and offset < len(flags)
+                         else status(project, record, blobs).get("source_status") == "unchanged")
+            if unchanged:
+                yield record, index
 
 
 class NativeMemoryStatus:
@@ -70,7 +102,7 @@ class NativeMemoryStatus:
         return NativeMemoryStatus._request(project, [files], blobs)
 
     @staticmethod
-    def _request(project, groups, blobs):
+    def _request(project, groups, blobs, *, unchanged_only=False):
         if type(project) is not type(Path()):
             return None
         files = [f for group in groups for f in group]
@@ -94,6 +126,8 @@ class NativeMemoryStatus:
                        "files":files,"blobs":cached,"stdin_eof":True,"encoding":"utf-8"}
             if len(groups) > 1:
                 payload["sizes"] = list(map(len, groups))
+                if unchanged_only:
+                    payload["unchanged_only"] = True
             result = NativeProbe.request("--memory-probe", "source-status", payload)
         except (OSError, ValueError, RuntimeError):
             return None
@@ -123,15 +157,15 @@ class NativeMemoryStatus:
         if status is not None:
             rows = [status] if len(groups) == 1 else status
             if (len(added) != len(pending) or type(rows) is not list or len(rows) != len(groups)
-                    or any(not NativeMemoryStatus._valid(row, group, cached, added)
+                    or any(not NativeMemoryStatus._valid(row, group, cached, added, unchanged_only)
                            for row, group in zip(rows, groups))):
                 return None
         blobs.update(added)
         return status
 
     @staticmethod
-    def _valid(status, group, cached, added):
-        if type(status) is not dict:
+    def _valid(status, group, cached, added, unchanged_only):
+        if type(status) is not (bool if unchanged_only else dict):
             return False
         unverified = []
         changed = False
@@ -141,6 +175,8 @@ class NativeMemoryStatus:
             if not actual or actual != file["blob"]:
                 unverified.append(path)
                 changed = changed or bool(actual)
+        if unchanged_only:
+            return status == (not unverified)
         if not unverified:
             return status == {"source_status": "unchanged"}
         state = "changed" if changed else "unavailable"

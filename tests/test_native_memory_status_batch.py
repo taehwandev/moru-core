@@ -11,6 +11,74 @@ from support.native_memory import NativeMemory
 from support.native_probe_transport import NativeProbe
 
 
+class AnalysisSourceBatchTests(unittest.TestCase):
+    def recall(self, reply, *, limit=3, admitted=True, oversized=False):
+        self.calls, self.reads = [], []
+        hashes = {key: key * 40 for key in "abcdef"}
+        rows = [{"id": key, "body": "한" * (1200 if oversized and key == "a" else 1),
+                 "analysis": {"inputs": "old" if key == "b" else "current"},
+                 "source_files": [{"path": key, "blob": hashes[key]}]}
+                for key in hashes]
+        rows[2]["source_files"].append({"path": "a", "blob": "0" * 40})
+        projected = [dict(zip(("item", "size"), memory._analysis_output_reference(row))) for row in rows]
+
+        def request(protocol, operation, payload):
+            self.assertEqual("source-status", operation)
+            self.calls.append(payload)
+            return reply if "sizes" in payload else None
+
+        def read(project, path):
+            self.reads.append(path)
+            return hashes[path]
+
+        with patch.object(memory, "_analysis_lookup", return_value=(rows, projected)), \
+             patch.object(memory.EvidenceInputs, "capture", return_value="current"), \
+             patch.object(memory, "MAX_RECALL_ITEMS", limit), \
+             patch.object(NativeMemory, "_source_profile", return_value=admitted), \
+             patch.object(NativeProbe, "request", side_effect=request), \
+             patch.object(memory, "_source_blob", side_effect=read):
+            return memory._analysis_recall(Path.cwd(), "analysis", "Q", "C")
+
+    def test_freshness_respects_input_identity_shared_hashes_and_remaining_slots(self):
+        expected = self.recall(None, admitted=False)
+        self.assertEqual(["a", "d", "e"], [row["id"] for row in expected])
+        self.assertEqual(list("acde"), self.reads)
+        reply = {"blobs": {key: key * 40 for key in "acd"}, "result": [True, False, True]}
+        self.assertEqual(expected, self.recall(reply))
+        self.assertEqual(["e"], self.reads)
+        self.assertEqual([1, 2, 1], self.calls[0]["sizes"])
+        self.assertIs(self.calls[0]["unchanged_only"], True)
+        self.assertNotIn("current", str(self.calls))
+        self.assertEqual(["a"], [row["id"] for row in self.recall(reply, limit=1)])
+        self.assertEqual(["a"], self.reads)
+        self.assertNotIn("sizes", self.calls[0])
+
+    def test_partial_batch_and_untrusted_flags_cannot_admit_changed_evidence(self):
+        expected = self.recall(None, admitted=False)
+        for result in (None, [True, True, True], [1, False, True], [True], []):
+            with self.subTest(result=result):
+                reply = {"blobs": {key: key * 40 for key in "acd"}, "result": result}
+                self.assertEqual(expected, self.recall(reply))
+                self.assertEqual(list("acde"), self.reads)
+                self.assertEqual(1, sum("sizes" in call for call in self.calls))
+        self.assertEqual(expected, self.recall({"blobs": {"a": "a" * 40}, "result": None}))
+        self.assertEqual(list("cde"), self.reads)
+        with self.assertRaises(UnicodeDecodeError):
+            self.recall({"blobs": {"a": "a" * 40}, "decode_error": [255]})
+        self.assertEqual([], self.reads)
+
+    def test_oversized_items_still_check_sources_and_custom_status_is_lazy(self):
+        expected = self.recall(None, admitted=False, oversized=True)
+        reply = {"blobs": {key: key * 40 for key in "acd"}, "result": [True, False, True]}
+        self.assertEqual(expected, self.recall(reply, oversized=True))
+        self.assertEqual(["d", "e", "f"], [row["id"] for row in expected])
+        self.assertEqual(["e", "f"], self.reads)
+        with patch.object(memory, "_source_status", return_value={"source_status": "unchanged"}) as custom:
+            self.assertEqual(["a", "c"], [row["id"] for row in self.recall(reply, limit=2)])
+            self.assertEqual(2, custom.call_count)
+            self.assertFalse(self.calls)
+
+
 class RecallSourceBatchTests(unittest.TestCase):
     def setUp(self):
         self.a = {"path": "a", "blob": "a" * 40}
